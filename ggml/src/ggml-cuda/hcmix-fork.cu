@@ -124,7 +124,7 @@ static bool hcf_reaches(const ggml_tensor * t, const ggml_tensor * target) {   /
 
 // returns the nodes to skip after i (0: no match)
 int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
-    static const bool on = !getenv("GGML_CUDA_HC_FUSE") || atoi(getenv("GGML_CUDA_HC_FUSE")) != 0;   // on unless GGML_CUDA_HC_FUSE=0
+    static const bool on = getenv("GGML_CUDA_HC_FUSE") && atoi(getenv("GGML_CUDA_HC_FUSE")) != 0;   // off unless GGML_CUDA_HC_FUSE=1 (see the top)
     if (!on) {
         return 0;
     }
