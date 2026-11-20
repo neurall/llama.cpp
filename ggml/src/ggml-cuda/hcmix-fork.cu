@@ -1,3 +1,14 @@
+// fork: one token's hyper-connection mix in two kernels instead of seven (Qwen3.8 / qwen4exp, build_hc_mix).
+//
+// The graph: lo = silu(scale * (W_down . xn)); gate = W_up . lo; mixed[d] = pre_scale * sum_c xn[c, d] * sigmoid(gate[c, d]).
+// Unfused (trace 2026-11-19, RTX 3090): quantize, mmvq down, scale, silu, quantize, mmvq up, hc_pre = 7 launches, ~19.7 us a mix, 97 mixes a token.
+// The weights are 2 x 3.3 MB, ~7 us at the card's bandwidth: the rest is launch gaps and two small kernels each too short to fill the card.
+//
+// Here:
+//   hc_down: grid (row groups, K splits); each block holds its K slice of xn in shared memory and writes partial sums part[ks][r]
+//   hc_up:   every block sums the partials of all rows (L2, a few KB), applies scale + silu, then its rows of W_up, the sigmoid gate and the stream mean
+// The input stays f32 (no q8_1 quantize): the dot reads Q8_0 weights against f32 activations.
+// Matched in ggml_cuda_try_fuse on the MUL_MAT of W_down (on by default, GGML_CUDA_HC_FUSE=0 turns it off; decode perplexity against unquantized HC weights -0.16 +- 0.03%, the unfused graph -0.51 +- 0.08%: f32 activations stay closer than q8_1 ones; 9 us a layer less, 2026-11-19); any other shape or type runs the graph as before.
 #include "common.cuh"
 #include "ggml-impl.h"
 

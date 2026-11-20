@@ -26,7 +26,7 @@
 #include <cstring>
 
 #ifndef LLAMA_IQ2X_PREFETCH
-#define LLAMA_IQ2X_PREFETCH 2048
+#define LLAMA_IQ2X_PREFETCH 2048   // bytes ahead in the weight row, 0 = off; not measured here
 #endif
 
 namespace llama_iq2x_fork {

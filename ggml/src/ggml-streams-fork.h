@@ -1,3 +1,22 @@
+// Two streams for one card's part of a graph (decode: a token is thousands of small kernels, user 2026-11-19: "fuse kernels and parallel streams first").
+//
+// A decode token on one stream runs its kernels one after another although many do not depend on each other: the shared expert beside the routed ones, the
+// delta-net gates beside its input projection, a sublayer's inject weights beside the sublayer. Measured 2026-11-18 (nsys, Qwen3.8 IQ3_S, 2 x RTX 3090): our
+// kernels' times add up to 13.8 ms a token and fill 13.6 ms: next to nothing overlaps.
+//
+// The plan is made from what was launched, not from the graph's ops: a unit is one launch of the backend (a node, or the nodes a fusion ran as one), with the
+// memory it reads and writes. Two units that touch the same memory, at least one of them writing, keep their graph order whatever they are (a data dependency,
+// a buffer the allocator handed out twice, a view of a state tensor): that is the only rule, so a plan is correct for any assignment. A unit goes to the side
+// stream when it may (movable: a pure op that writes memory of its own) and the estimate says it starts earlier there. A unit on one stream that needs a unit of
+// the other waits for an event recorded right behind that unit (not "now": the other stream has gone on meanwhile, and waiting for all of it would undo the gain).
+// A cut (a chunk of a captured graph ends, the streams are joined) starts the plan afresh.
+//
+// More than one stream beside the main one (2026-11-19, plan dump and trace of build side_prio): with one side stream the delta net's k norm and a gate
+// projection were planned behind z (the gate projection, 8.85 MB) on it and waited for z's real end, which the plan does not know: a kernel that fills
+// the card gets its blocks only when the main stream's kernel has handed out its last wave. So a unit that fills the card (fills) holds its side stream
+// until a later unit waits for it; other units go to another side stream or stay on the main one.
+//
+// Pure functions, no backend: tests/test-streams-fork.cpp. The CUDA backend records the units of a graph's first call and plans at capture (ggml-cuda.cu).
 #pragma once
 
 #include <algorithm>

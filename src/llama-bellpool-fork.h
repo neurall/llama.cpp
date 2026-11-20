@@ -1,3 +1,15 @@
+// fork: the decode bell's CPU experts on a pool of its own.
+//
+// The bell (src/llama-moecache-fork.cpp, bell_serve) computes a layer's missing experts on the host while the card computes the cached ones. Through
+// ggml_backend_graph_compute that host chain (up, gate, swiglu, down) took ~100 us for 1.7 experts on Qwen3.8 IQ3_S (2026-11-19), the card waited in
+// 19 of 48 layers a token (1.49 ms); the bytes alone are ~25 us at 127 GB/s. The time is the pool's wake-up and the op-by-op barriers.
+//
+// Here: workers stay up (spin, then sleep after spin_us idle), the input is quantized once, the rows of all missing experts are split over all
+// workers in one phase (up, gate and swiglu of a row by one worker), the down rows in a second phase (each worker quantizes the hidden vectors it
+// reads). Two waits a layer; the single-thread swiglu + quantize step (9-14 us a layer, 2026-11-19) is gone.
+//
+// Pure: no ggml backend calls. The dot and quantize functions come in as pointers (ggml's CPU type traits in the engine; plain float in the test,
+// tests/test-bellpool-fork.cpp).
 #pragma once
 
 #include <algorithm>
