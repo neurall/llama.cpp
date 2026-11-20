@@ -4695,8 +4695,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         ggml_flash_attn_ext_add_sinks(cur, sinks);
         GGML_ASSERT(n_kv_max >= 0 && n_kv_max <= INT32_MAX);
         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
-        // fork: from which K/V length the gather runs, as measured at load (llama-dsplit-fork.cpp dsplit_att_bench; 0: the backend's own rule)
-        if (const int32_t smin = llama_dsplit_sparse_min_fork(); smin > 0 && n_kv_max > 0) { ggml_flash_attn_ext_set_sparse_min(cur, smin); }
+        static const bool gate_decode = [] { const char * e = llama_moe_get_opt("sparse-gate-decode"); return e && atoi(e) != 0; }();
+        if (const int32_t smin = llama_dsplit_sparse_min_fork(); smin > 0 && n_kv_max > 0 && (q->ne[1] > 1 || gate_decode)) { ggml_flash_attn_ext_set_sparse_min(cur, smin); }
         ggml_prec_set_acc(cur, GGML_PREC_F32);
 
         if (v_mla) {
