@@ -153,7 +153,9 @@ pool a card, k 2 instead of 3), and the second drive helps only together with th
 
 `src/llama-layermajor-fork.h` (new; nothing includes it yet, so no rebuild beyond its test): `lm_ring_b`, `lm_groups`, `estimate_layermajor_time`, `lm_pick`,
 `lm_passes_time`. `tests/test-layermajor-fork.cpp`: K3.1 and OLMoE as above, the group kinds, the drive part once, the link part per chunk, the 8-entry cap,
-the refusals (one pass, nothing to stream, every expert in RAM).
+the refusals (one pass, nothing to stream, every expert in RAM). The run order (2026-11-21): `lm_fixed_groups` (groups of N layers, cut at the cards' edge) and
+`lm_run_order` (the (group, pass) steps: layers, token rows, replay, state in/out, the logits rows of the last group); tested with an order checker (every
+layer takes every pass once and in token order, each state read is where the group before left it) over 1-12 layers, all group sizes, 1-4 passes.
 
 ## What the scheduler and graph code need (phase 2)
 
@@ -166,7 +168,8 @@ models copy chosen layers' inputs into a device buffer (`build_layer_inp_dev`, `
   output; each arch opts in (loop bounds, state in at a > 0, state out at b < n_layer, the output head only at b = n_layer). OLMoE: about 5 lines. K3.1: the
   checkpoints as part of the state. Hyper-connection models: n_hc x n_embd. A graph test on the tiny model: a call as groups and chunks gives the logits of the
   same call as passes, bit for bit, on the CPU backend.
-* scheduler: nothing. A group graph is an ordinary graph; its expert splits carry the names the stream hooks read.
+* scheduler: nothing. A group graph is an ordinary graph; its expert splits carry the names the stream hooks read. The stream does need a change first,
+  see "Engine findings" below: as it is, layer-major aborts once the ring is full.
 * memory: the replay of a chunk's view (KV context, recurrent context, hybrid contexts), see above.
 * context: the loop in `llama_context::decode` runs groups outer, chunks inner over the call's ubatches, copies the hidden state rows, takes the outputs
   after the last group only. A refused graph in the middle fails the call (a recurrent memory cannot take back half a call): the plan only picks sizes its
@@ -177,12 +180,57 @@ models copy chosen layers' inputs into a device buffer (`build_layer_inp_dev`, `
 
 Order (each step a commit with its test, OLMoE first; rows go through run.py after each, answers before speeds):
 
-1. memory replay, KV context; test of the replayed inputs.
-2. layer window and hidden-state input/output for OLMoE; the bit-for-bit graph test.
-3. the decode loop behind `--moe layer-major=1`, state in RAM, the stream per graph as today (held groups already upload once).
-4. one stream per call: the call's order for the read-ahead, the RAM blocks of a streamed group kept to its last chunk, held blocks pending to the last chunk.
+1. memory replay, KV context; test of the replayed inputs. (done)
+2. the run order (`lm_run_order`); test. (done)
+3. one stream per call, in pool v2 (it rewrites cs_plan, the ring and the refill): see "Engine findings". Before the loop: without it the loop aborts.
+4. layer window and hidden-state input/output for OLMoE; the bit-for-bit graph test; the decode loop behind `--moe layer-major=1`, state in pinned RAM.
 5. the planner's candidate: the estimator wired in, the decision line, the estimator log.
-6. K3.1: checkpoints in the state, the KDA replay, the checkpoint inside the call; then the hyper-connection models; then sliding windows.
+6. K3.1: checkpoints and the reused DSA selection in the state, the recurrent and hybrid replays, the checkpoint inside the call; then the hyper-connection
+   models; then sliding windows.
+
+## Engine findings (2026-11-21, read before pool v2 and the loop)
+
+File:line at 5051a6f8e4.
+
+* **KV for the whole call, once.** decode() (`src/llama-context.cpp:4360`) claims the call's KV before any graph: `llama_moe_cache_kv_tail_grow_fork`
+  (4861, plan = cells in use + the call's tokens, `llama-moecache-fork.cpp:6151`) and the pass planner's claim (`llama_moe_cache_prefill_ubatch_fork`, 4863 ->
+  `kv_tail_plan(.., n, .., allow_shrink)` at `llama-moecache-fork.cpp:18160`); then `init_batch` (4883) finds every pass's cells up front, `find_slot`
+  refusing any cell the zone does not cover (`llama-kv-cache.cpp:1525`), and a full tier switches KV tier or shrinks the pass in its FAILED_PREPARE branch
+  (4898-4942). The per-graph `llama_moe_cache_kv_tail_prepare_fork` (process_ubatch 3809) plans with no extra cells (`llama-moecache-fork.cpp:6344`): the zone is
+  max(laid out, cells in use, the call's plan) (6164), so it never grows inside the call; it moves only when a graph's lend reaches it, as the lend after the
+  alloc does (3919: rows copied, graph built again). Layer-major changes none of it. Not under the dense split's pass loop (4371-4468) or the refused-pass
+  sub-call (5133-5147): those claim per sub-call.
+* **The loop.** The `do { process_ubatch } while (mctx->next())` at 4993-5351 runs per step of `lm_run_order`; `replay_fork(0)` at each group's first pass
+  (`llama-kv-cache.cpp:3622`); output extraction (5195-5346) in the last group only. Learning that must not see group graphs: the per-pass progress line and
+  its learning (5350 -> `llama-moestate-fork.cpp:1039` -> `llama_moe_cache_pp_pass_learn_fork`, `llama-moecache-fork.cpp:17320`, stored in the state file);
+  the dense split's per-pass timing and decision (3828-3839, a synchronize per pass); the batch thread tuner (5014); the call's learning at synchronize
+  (2276-2278: `llama_dsplit_report_fork`, `llama_moe_cache_prefill_report_fork` -> `g_pp_took[path][n / P]`, `llama-moecache-fork.cpp:17488`). A failed
+  group graph takes the whole call back (seq_rm from its first positions) and runs it again as passes.
+* **The replay is exact for the KV cache.** A replayed pass gets its first n_kv and n_kv_rows (`llama-kv-cache.cpp:3601-3620`); the cells after it are -inf in
+  the mask as empty cells at the first apply and as future positions at the replay (2298, 2320); `kq_mask_k0` comes from the pass's own cells (2420); its K/V
+  rows go to `sinfos[i_cur]` (2014). Recurrent memory: `apply()` runs `find_slot` every time (`llama-memory-recurrent.cpp:1321`; head, rs_z, the cells' src0
+  at 527-731) and `s_copy()` resets the rollback index when read (1375-1393): its replay keeps per pass (head, n, rs_z, the src0 of its cells, rs_idx at the
+  first read). Replaying pass 0's rs_z zeroes each group's own layers' state at its first pass, as needed.
+* **The builder** (OLMoE `src/models/olmoe.cpp`): the loop (71) over the window; a later group's input through the ubatch's embd path (the loop passes a
+  copy with token = nullptr, embd = the state rows; `build_inp_embd` `llama-graph.cpp:4344`, its set_input 562); refused: `f_embedding_scale` != 0 (4483
+  would scale the state) and n_embd_inp != n_embd; `build_inp_out_ids` (69) and the out-ids rows (114) only in the window with the last layer (an unused
+  input asserts in set_input, `llama-graph.cpp:771`); a window that ends early marks the residual stream as its output, no norm and head (148-161); the window
+  in `llama_cparams` beside `nextn_layer_offset` (`llama-cparams.h:22`) and compared in `allow_reuse` (`llama-graph.h:900`): no group reuses another's graph,
+  a group's passes reuse theirs. K3.1 (`src/models/kimi-k31.cpp:262`): the state also holds the residual checkpoints (`resi_stack`, banked every
+  `attn_res_block_size` layers, 322) and `prev_sel` (a non-full indexer layer reuses the previous selection, 555); memory `llama_memory_hybrid_idx_context`
+  (278: attention, KDA, indexer, each its replay); `build_inp_mem_hybrid_k` (273) makes both input sets, so a group of KDA layers only leaves the attention
+  inputs unused.
+* **The hidden state**: pinned host memory of the output device's host buffer type (as `buf_output`, `llama-context.cpp:5556`), rows x n_embd x 4 B (OLMoE
+  8k: 64 MiB; K3.1 13k: 344 MiB plus 344 MiB a checkpoint). The input reaches the graph as a synchronous copy into the scheduler's host input buffer
+  (set_input), so a pass's output may overwrite its own rows; one synchronize at each group's start covers the group before's output copies.
+* **The stream as it is cannot run layer-major** (`llama-moecache-fork.cpp`). cs_begin runs at every graph (pp_freeze 13899, from process_ubatch 4011) with
+  the order of that graph's layers (13615). cs_plan never takes a block holding an expert of a layer outside the graph (13231, "a layer outside the cstream
+  graph"): the experts of the groups already done stay in the ring, and once it is full the next group finds no block and the stream aborts (cs_ahead 13742,
+  cs_layer 13796 and 13802). The call's first graph evicts the ring blocks of the layers outside it, once (13654). What pool v2 must give the stream: the
+  call's layers as the pass (cs_pos per call); a group's blocks pending, its experts resident, until its last pass; a done group's blocks taken first
+  (evict processed only); a streamed group's RAM pool blocks kept to its last pass (cs_release_pool at every cs_begin, 13680); the read-ahead over the next
+  group during the current one's passes; one pass line per group. The call's uploaded bytes come from `llama_moe_cache_counters_fork` (18336) without a
+  change there.
 
 First rows: OLMoE restricted so its prompt streams (sim-vram, sim-ram), `layer-major=1` against `=0` on one build: answers identical, the drive bytes of a
 prompt once, the call time against the estimate. Then K3.1 13k against the passes.
