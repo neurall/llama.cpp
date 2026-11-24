@@ -5652,3 +5652,5 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-24 19:06:58,"dsv4_draft_ub_ring -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.939
 2026-11-24 19:07:13,"dsv4_draft_ub_ring -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9373
 2026-11-24 19:07:13,"dsv4_draft_ub_ring -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9382
+2026-11-24 19:36:29,draft_fit_dry_target -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3676
+2026-11-24 19:36:29,draft_fit_dry_target -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4162
