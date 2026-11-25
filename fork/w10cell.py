@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""w10cell.py: the Windows half of `run.py remote ID test` (what the bash run.sh does on Linux), runs ON the Windows machine (stdlib only).
+    python w10cell.py RUN N PATH ENGINE MODEL [server args...]
+RUN = directory (holds req.json), N = requests, PATH = /v1/chat/completions, ENGINE = a llama-server.exe, or `strata` (Strata's terminal, N:\\Strata, its own defaults, one request at a time,
+32k context, like fork/strata/llama-server; the server arg `--plain` = no drafting, f16 KV). Writes server.log, run.log ("start T", "server ready T", "request R done T: <timings>",
+"script done"), resp-R.json, and a file `done`. The server of the cell is stopped at the end; no other llama-server (a judge) is touched."""
+import json, os, random, subprocess, sys, threading, time, urllib.request
+
+run, n, path, engine, model, *sargs = sys.argv[1:]
+n = int(n)
+STRATA = r"N:\Strata\control\bin\strata.cmd"
+log = lambda s: open(os.path.join(run, "run.log"), "a").write(s + "\n")
+def alive(p): return p.poll() is None
+def cause():   # the server log's last error lines: why it died, shown at once in the PC1 list (run.log is printed there)
+    try: ls_ = open(os.path.join(run, "server.log"), errors="replace").read().splitlines()
+    except OSError: return
+    for l_ in [l_ for l_ in ls_ if " E " in l_ or "error" in l_.lower() or "failed" in l_.lower() or "assert" in l_.lower()][-4:]: log("cause: " + l_.strip()[:220])
+def get(u, t=5):
+    try: return urllib.request.urlopen(u, timeout=t).status == 200
+    except Exception: return False
+
+port = random.randrange(20000, 40000)
+while get(f"http://127.0.0.1:{port}/health", 1): port = random.randrange(20000, 40000)
+log(f"start {time.time():.2f}")
+sl = open(os.path.join(run, "server.log"), "w")
+if engine == "strata":
+    plain = "--plain" in sargs
+    sargs = [a for a in sargs if a != "--plain"]
+    cmd = [STRATA, "launch", "--yes", "--no-tui", "--model-path", model, "--gpu", "0", "--context", "32k", "--parallel", "1", "--vision", "off", "--tune", "skip", "--access", "local",
+           "--port", str(port), "--no-api-key", "--data-dir", r"N:\strata-models"] + (["--kv", "fp16", "--drafting", "off", "--mtp", "off"] if plain else []) + sargs
+    subprocess.run([STRATA, "launch", "--stop"], capture_output=True)   # a server a killed run left behind
+    srv = subprocess.Popen(cmd, stdout=sl, stderr=subprocess.STDOUT)   # `launch` starts the engine and returns once it serves
+    stop = lambda: subprocess.run([STRATA, "launch", "--stop"], capture_output=True)
+else:
+    srv = subprocess.Popen([engine, "-m", model, "--port", str(port)] + sargs, stdout=sl, stderr=subprocess.STDOUT, cwd=os.path.dirname(engine))
+    stop = lambda: subprocess.run(["taskkill", "/F", "/T", "/PID", str(srv.pid)], capture_output=True)
+try:
+    ok = False
+    for _ in range(3600):
+        if get(f"http://127.0.0.1:{port}/health"): ok = True; break
+        if not alive(srv) and (engine != "strata" or srv.returncode): break   # strata's `launch` returns 0 once the server is up; a failure is a code
+        time.sleep(1)
+    if not ok:
+        log("SERVER_DIED"); cause()
+    else:
+        log(f"server ready {time.time():.2f}")
+        REQ_POS = [0]
+        def poll():   # the server's /slots progress, one line a second into stats.log (as run.sh on Linux): run.py on PC1 tails it for the `now:` line
+            import re, threading
+            with open(os.path.join(run, "stats.log"), "a") as f:
+                while alive(srv) or engine == "strata":
+                    try: b_ = urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=4).read().decode(errors="replace")
+                    except Exception: b_ = ""
+                    # a prompt call of several passes updates /slots only at its end: the server log's "N of M done" line (this request's part) is the live count
+                    try: lg = open(os.path.join(run, "server.log"), "rb"); lg.seek(max(REQ_POS[0], os.path.getsize(lg.name) - 65536)); dn = re.findall(rb"(\d+) of \d+ done", lg.read()); lg.close()
+                    except OSError: dn = []
+                    ks = [x.replace(" ", "") for x in re.findall(r'"n_prompt_tokens[a-z_]*": ?\d+|"n_decoded": ?\d+', b_)]   # Strata writes "key": N
+                    if engine == "strata":   # Strata's /status: phase, prompt_tokens, generated (its /slots has only the prompt size)
+                        try: st_ = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=4).read())
+                        except Exception: st_ = {}
+                        if st_.get("busy"):
+                            ks = [f'"n_prompt_tokens":{st_.get("prompt_tokens", 0)}', f'"n_decoded":{st_.get("generated", 0)}'] + ([f'"n_prompt_tokens_done":{st_.get("prompt_tokens", 0)}'] if st_.get("phase") == "answering" else [])
+                    f.write(f"{time.time():.3f} " + " ".join(ks) + (f' "n_prompt_tokens_done":{int(dn[-1])}' if dn and engine != "strata" else "") + "\n"); f.flush()
+                    time.sleep(1)
+        import threading; threading.Thread(target=poll, daemon=True).start()
+        for r in range(1, n + 1):
+            REQ_POS[0] = os.path.getsize(os.path.join(run, "server.log"))
+            rq = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=open(os.path.join(run, "req.json"), "rb").read(), headers={"Content-Type": "application/json"})
+            res_ = {}
+            def _req():
+                try: res_["b"] = urllib.request.urlopen(rq, timeout=7200).read()
+                except Exception as e: res_["b"] = json.dumps({"error": {"message": str(e)}}).encode()
+            th_ = threading.Thread(target=_req, daemon=True); th_.start()
+            while th_.is_alive():   # a server that dies mid-request is seen within a second, not at the 7200 s timeout
+                th_.join(1)
+                if th_.is_alive() and engine != "strata" and not alive(srv): res_["b"] = json.dumps({"error": {"message": f"server died during request {r}"}}).encode(); break
+            body = res_["b"]
+            if b'"error"' in body[:200]:
+                log(f"request {r} failed: {body[:200].decode(errors='replace')}"); cause()
+                if engine != "strata" and not alive(srv): log("SERVER_DIED"); break   # no more requests to a dead server
+            open(os.path.join(run, f"resp-{r}.json"), "wb").write(body)
+            t = (json.loads(body).get("timings") or {}) if body[:1] == b"{" else {}
+            log(f"request {r} done {time.time():.2f}: \"prompt_per_second\":{t.get('prompt_per_second')} \"predicted_per_second\":{t.get('predicted_per_second')}")
+finally:
+    stop()
+    time.sleep(2)
+    log("script done")
+    open(os.path.join(run, "done"), "w").close()

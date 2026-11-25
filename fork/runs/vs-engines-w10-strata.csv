@@ -1,0 +1,9 @@
+name,model,n,test,tokens,args,extra
+qwen38-14k-1k-on,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,,
+qwen38-14k-1k-off,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,--plain,
+qwen38-tetrisc-on,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,tetrisc,1024,,
+qwen38-tetrisc-off,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,tetrisc,1024,--plain,
+ink2m-pf12k1k-on,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,,
+ink2m-pf12k1k-off,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--plain,
+ink2m-tetrisc-on,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,1024,,
+ink2m-tetrisc-off,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,1024,--plain,
