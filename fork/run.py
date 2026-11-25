@@ -1513,20 +1513,21 @@ def stop(p):
         p.wait()
 
 
-POWER_DAY, POWER_NIGHT = (280, 280), (100, 100)   # user 2026-11-24 night: "max 100w pl" (noise); day stays 280 280 (2026-11-19). W per GPU (GPU0 = x4 card, GPU1 = x16)
+POWER_DAY, POWER_NIGHT = (280, 280), (200, 200)   # W per GPU (narrower link, widest link); day 280 280 (2026-11-19), night 200 (user 2026-11-25: the Gainward "on 200w")
+NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 3090 (bottom slot, 350 W max) is loud at night: "keep loud card ... on 100w" (PCI subsystem vendor)
 
 
 def power_schedule(now=None):
-    """the power limits for the time of day: day 07:00-23:50 (x4 220 W, x16 280 W), night 23:50-07:00 (200 W both)."""
+    """the power limits for the time of day: day 07:00-22:00, night 22:00-07:00 (the loud card lower still, NIGHT_LOUD_W)."""
     if "/" in os.environ.get("PERF_POWER", ""):   # run run -pl 220/280: a forced pair for the whole run, day or night
         x4, x16 = (int(v) for v in os.environ["PERF_POWER"].split("/"))
         return (x4, x16)
     t = time.localtime(now)
     m = t.tm_hour * 60 + t.tm_min
-    return POWER_DAY if 7 * 60 <= m < 23 * 60 + 50 else POWER_NIGHT
+    return POWER_DAY if 7 * 60 <= m < 22 * 60 else POWER_NIGHT   # user 2026-11-25 22:20 "nightly silent mode": night starts with the night builds (22:00)
 
 
-def _power_targets_raw(widths, spec=None, maxes=None):
+def _power_targets_raw(widths, spec=None, maxes=None, loud=None):
     """W per GPU for any number of cards. spec (-pl): `285` every card, `220,280,...` one per card (the last repeats), `220/280` the cards on a narrower link than the widest get the first value, the others the second
     (PC1: the x4 card 220, the x16 card 280). No spec: the day/night schedule, mapped the same way."""
     spec = spec or os.environ.get("PERF_POWER", "")
@@ -1536,7 +1537,9 @@ def _power_targets_raw(widths, spec=None, maxes=None):
         return [v[min(i, len(v) - 1)] for i in range(len(widths))]
     if spec and "/" not in spec: return [int(spec)] * len(widths)
     narrow, wide = (int(x) for x in spec.split("/")) if spec else power_schedule()
-    return [narrow if w < max(widths) else wide for w in widths]
+    t = [narrow if w < max(widths) else wide for w in widths]
+    if not spec and loud and power_schedule() == POWER_NIGHT: t = [min(v, NIGHT_LOUD_W) if l else v for v, l in zip(t, loud)]   # loud: per card, from apply_power_schedule
+    return t
 
 
 def joe_widths(widths):
@@ -1550,18 +1553,18 @@ def joe_widths(widths):
 X4_MAX_W = 220   # the x4 card throttles and faults above this (user 2026-10-23): no spec, schedule or `-pl max` may set a narrower-link card higher
 
 
-def power_targets(widths, spec=None, maxes=None):
+def power_targets(widths, spec=None, maxes=None, loud=None):
     """_power_targets_raw, with every card on a narrower link than the widest held to X4_MAX_W"""
-    t = _power_targets_raw(widths, spec, maxes)
+    t = _power_targets_raw(widths, spec, maxes, loud)
     return [min(w, X4_MAX_W) if wd < max(widths) else w for w, wd in zip(t, widths)]
 
 
 def apply_power_schedule():
     """sets the live limits to the schedule's, where they differ (every run start and `run.py stop` call it, so a chain crossing 23:50 or 07:00 changes at its next cell)."""
     try:
-        q = [l.split(",") for l in subprocess.run([NVSMI, "--query-gpu=power.limit,pcie.link.width.current,power.max_limit", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout.splitlines() if l.count(",") == 2]
-        cur = [int(float(a)) for a, _, _ in q]
-        want = power_targets(joe_widths([int(b) for _, b, _ in q]), maxes=[int(float(c)) for _, _, c in q])
+        q = [[x.strip() for x in l.split(",")] for l in subprocess.run([NVSMI, "--query-gpu=power.limit,pcie.link.width.current,power.max_limit,pci.sub_device_id", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout.splitlines() if l.count(",") == 3]
+        cur = [int(float(a)) for a, _, _, _ in q]
+        want = power_targets(joe_widths([int(b) for _, b, _, _ in q]), maxes=[int(float(c)) for _, _, c, _ in q], loud=[d.lower()[-4:] in LOUD_SUBSYS for _, _, _, d in q])
     except Exception:
         return
     for i, w in enumerate(want):
@@ -8844,7 +8847,7 @@ def run_list(name, argv):
     ap.add_argument("--no-stock-gap", dest="no_stock_gap", action="store_true", help="-nrt: no stock cell for a row that has none yet (the one-pass lists never get them)")
     ap.add_argument("-ns", "--no-stats", dest="no_stats", action="store_true", help="No live stats (the default again is on, user 2026-11-21): nothing samples the machine or polls the server while a cell runs (status probes, nvidia-smi / sys / slots samplers on a remote box); only the clock is shown. For timings the monitor cannot touch")
     ap.add_argument("-sc", "-su", "--stock-first", action="store_true", help="every cell runs on the newest official stock binary first, then on -b (same session, so the gain line compares like with like)")
-    ap.add_argument("-day", "--day", action="store_true", help="the day power limits (x4 card 220 W, x16 card 280 W) for the whole run, also at night (the schedule drops to 200/200 W from 23:50): same as -pl 220/280")
+    ap.add_argument("-day", "--day", action="store_true", help="the day power limits (x4 card 220 W, x16 card 280 W) for the whole run, also at night (the schedule drops to 200 W, the loud card 100 W, from 22:00): same as -pl 220/280")
     ap.add_argument("--status", "-status", action="store_true", help="print the table of the cells run today (the -nrt table: t/s, pp, stock, gains) and the cells still to run; nothing is run, started or touched (the web view calls this)")
     ap.add_argument("-nrt", "--not-today", nargs="?", type=int, const=1, default=0, metavar="DAYS", help="skip cells (and so models) that already have their runs in runs.db from the last DAYS days (default 1 = today); a stock pulled within those days is not replaced by a newer release")
     ap.add_argument("-hw", metavar="TEXT", help="rows of the machine whose hardware line holds TEXT (comma list, all must match), any date: -hw 3700 (the old 128 GiB desktop), -hw 3975 or -hw 256g (now); stock, best runs and gains all from those rows")
