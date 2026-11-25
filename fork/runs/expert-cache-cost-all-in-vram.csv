@@ -3,7 +3,7 @@ qwen36-1card-expertcache-off,qwen36,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 --
 qwen36-1card-expertcache-on,qwen36,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 -np 1 --moe on,--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0
 qwen36-2cards-expertcache-off,qwen36,2,pf2k1k,1024,"-ts 1,1 -c 4096 -ub 2048 --moe off",--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0
 qwen36-2cards-expertcache-on,qwen36,2,pf2k1k,1024,"-ts 1,1 -c 4096 -ub 2048 -np 1 --moe on",--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0
-olmoe-1card-expertcache-off,olmoe,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 --moe off,--env PERF_LEDGER=0
-olmoe-1card-expertcache-on,olmoe,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 -np 1 --moe on,--env PERF_LEDGER=0
+olmoe-1card-expertcache-off,olmoei,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 --moe off,--env PERF_LEDGER=0
+olmoe-1card-expertcache-on,olmoei,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 -np 1 --moe on,--env PERF_LEDGER=0
 inkling2mini-1card-expertcache-off,ink2m,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 --moe off,--env PERF_LEDGER=0
 inkling2mini-1card-expertcache-on,ink2m,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 -np 1 --moe on,--env PERF_LEDGER=0

@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+qwen36-1card-expertcache-on-ctldebug,qwen36,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 -np 1 --moe on,--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0 --env LLAMA_SPLIT_CTL_DEBUG=1
+olmoe-1card-expertcache-on-steptime,olmoei,2,pf2k1k,1024,-dev CUDA0 -c 4096 -ub 2048 -np 1 --moe on,--env PERF_LEDGER=0 --env LLAMA_STEP_TIME=1
