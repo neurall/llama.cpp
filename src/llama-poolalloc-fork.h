@@ -381,6 +381,10 @@ static inline size_t poolx_room_give_back_chunks(size_t room_lo, size_t first_un
     }
     return e;
 }
+// Whether CUDA's room gives its unused blocks back after a call: only while the card's cache has fewer free bytes than the whole tail area (room_max). A cache with
+// that much free gains nothing from them, and the next call of a shape still pending would take them again (Qwen3.6 on two cards, every expert in VRAM, 43644 of
+// 53884 blocks free: 84 -> 220 -> 84 MiB around every call, about 30 ms of a 460 ms prompt, 2026-11-25). A cache that fills (KV, a bigger model) gets them back.
+static inline bool poolx_room_give_back_wanted(size_t cache_free_b, size_t room_max) { return cache_free_b < room_max; }
 // After a call: a shape class lent the whole tail area (not seen yet) counts its own passes (`ran`: the class of every pass the call ran) and is seen after
 // its second, when its CUDA graphs exist too (ggml instantiates a graph's CUDA graph at the graph's second call). Until it is seen, each of its passes gets
 // the whole tail area again at its lend (room_lend), before anything of it runs, so the room may give back after any call. GLM 3.0 (build room_tag_fix

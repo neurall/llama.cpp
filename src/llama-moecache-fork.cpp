@@ -8252,6 +8252,19 @@ static void room_lend(moe_cache * mc, ggml_backend_sched_t sched, bool synced, i
     }
     room_apply(mc, sched, synced);
 }
+// the bytes of the free blocks of a card's cache (owner -1 in the classes of its pool)
+static size_t cache_free_bytes(moe_cache * mc, const moe_cache::alias_pool & ap) {
+    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::vector<int32_t> seen;
+    size_t b = 0;
+    for (const auto & sg : ap.segs) {
+        if (sg.pcls < 0 || std::find(seen.begin(), seen.end(), sg.pcls) != seen.end()) { continue; }
+        seen.push_back(sg.pcls);
+        const auto & ps = mc->pool[sg.pcls];
+        b += (size_t) std::count(ps.owner.begin(), ps.owner.end(), -1) * ps.B;
+    }
+    return b;
+}
 // any time (mapping is safe): the room shrinks to room_lo_want; blocks whose bytes are all mapped again go back to the cache's free lists
 static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
     if (ap.room_max == 0 || ap.room_lo_want <= ap.room_lo) {
@@ -11250,6 +11263,8 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
     }
     (void) poolx_room_after_call(g_room_pending, g_room_seen, ran);   // a class not seen yet gets the whole tail area again at its next lend (room_lend)
     g_room_check = false;
+    std::vector<size_t> cache_free;   // per alias pool, counted before g_vram_mtx (cache_free_bytes takes mc->mtx)
+    if (g_cache) { for (const auto & ap : g_cache->alias) { cache_free.push_back(cache_free_bytes(g_cache, ap)); } }
     std::lock_guard<std::mutex> lk(g_vram_mtx);
     for (auto & d : g_vram) {
         size_t f = 0, t = 0;
@@ -11259,7 +11274,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
         const int64_t outside = (int64_t) d.free_at_size - (int64_t) d.pool + (int64_t) (rap ? rap->room_unmapped : 0) - (int64_t) f;
         d.grow_max = std::max<int64_t>(d.grow_max, outside - d.u_prev);
         d.u_prev   = outside;
-        if (rap && !g_rp_growing.load() && rap->room_lo_want >= rap->room_lo) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
+        if (rap && !g_rp_growing.load() && rap->room_lo_want >= rap->room_lo && poolx_room_give_back_wanted(cache_free[(size_t) (rap - g_cache->alias.data())], rap->room_max)) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
             // pins the loader has not made yet keep their page tables' share (the warmup can run before the last reads end)
             typedef size_t (*pending_t)(void);
             auto pend = (pending_t) llama_fork_proc_dev(d.dev, "ggml_backend_fork_pins_pending_fork");

@@ -1444,6 +1444,18 @@ static void test_regress_pool_holds_every_expert() {
     report("never more than the VRAM left", poolx_tail_topup(E, E, area, B, 10 * B + 5) == 10 && poolx_tail_topup(E, E, area, B, 0) == 0 && poolx_tail_topup(E, E, 0, B, (size_t) 5 << 30) == 0);
 }
 
+// [2026-11-25] With every expert in VRAM the cache had 43644 of 53884 blocks free, yet after every call CUDA's room gave its unused blocks back to the cache and the
+// next call of a shape still pending took them again: Qwen3.6 on two cards, request 2, 84 -> 220 -> 84 MiB on each card around the 4-token tail, about 30 ms of a
+// 460 ms prompt (12 + 7 ms grow, 5 + 5 ms give-back). Rule: the room gives back only while the card's cache has fewer free bytes than the whole tail area.
+static void test_regress_room_keeps_while_cache_free() {
+    printf("CUDA's room keeps its blocks while the cache has the tail area free elsewhere:\n");
+    const size_t M = 1024 * 1024, area = 220 * M;
+    report("every expert resident, 43644 blocks of 0.86 MiB free: the room keeps its blocks", !poolx_room_give_back_wanted((size_t) (43644 * 0.86 * M), area));
+    report("a full cache: the room gives back", poolx_room_give_back_wanted(0, area));
+    report("less free than the tail area: the room gives back", poolx_room_give_back_wanted(area - M, area));
+    report("free exactly the tail area: the room keeps its blocks", !poolx_room_give_back_wanted(area, area));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1482,6 +1494,7 @@ int main(int argc, char ** argv) {
     test_regress_draft_area();
     test_regress_room_keeps_queued_uploads();
     test_regress_pool_holds_every_expert();
+    test_regress_room_keeps_while_cache_free();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
