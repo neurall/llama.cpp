@@ -2307,7 +2307,14 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const size_t reserve = (size_t) n_gpu << 30;
     // --moe mode=cache is honored even when the model fits: the fit path returns before the placement is decided
     const char * forced_mode = llama_moe_get_opt("mode");
-    const bool forced_cache = forced_mode && std::string(forced_mode) == "cache";
+    // the cache holds layers with separate gate, up and down expert tensors (llama_moe_cache_init_fork). With none (Inkling 2: merged ffn_gate_up_exps) the cache
+    // placement left every expert in RAM with no cache in front: Inkling 2 Mini on one card, --moe on, decode 31.8 t/s against 78.8 without it (2026-11-25)
+    const bool cacheable = common_model_tensor_bytes(params.model.path, [](const char * name) { return strstr(name, "ffn_gate_exps") != nullptr; }) > 0;
+    const bool forced_cache = forced_mode && std::string(forced_mode) == "cache" && cacheable;
+    if (forced_mode && std::string(forced_mode) == "cache" && !cacheable) {
+        LOG_WRN("%s: --moe mode=cache ignored: no layer of this model has the separate gate, up and down expert tensors the expert cache holds (merged gate_up?): "
+                "a model that fits the VRAM runs without the cache\n", __func__);
+    }
     // GPUs that share system RAM (integrated: Radeon 780M, Strix Halo): the expert cache would copy experts from RAM to the same RAM every miss. Stock
     // placement instead: the weights stay where they are and what the GPU's share cannot hold runs on the CPU over the same memory (780M ROCm, Qwen3.6 35B:
     // 7.8 t/s decode with the cache planned against Vulkan's 18.3 without one)
