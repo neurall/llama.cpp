@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ink-nopool-tet,ink2m,2,tetrisc,1024,,
+ink-pool-tet,ink2m,2,tetrisc,1024,--moe mode=cache,
+ink-nopool-12k,ink2m,2,pf12k1k,2048,,
+ink-pool-12k,ink2m,2,pf12k1k,2048,--moe mode=cache,

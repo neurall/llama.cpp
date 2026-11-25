@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+nsys-static,qwen36,1,pf2k,256,-dev CUDA0 -c 4096 -ub 2048 --moe off,--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0 --wrap 'nsys profile --trace=cuda --sample=none -o /home/o/.claude/jobs/44ecfe4e/tmp/nsys-static --force-overwrite=true'
+nsys-cache,qwen36,1,pf2k,256,-dev CUDA0 -c 4096 -ub 2048 -np 1 --moe on,--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0 --wrap 'nsys profile --trace=cuda --sample=none -o /home/o/.claude/jobs/44ecfe4e/tmp/nsys-cache --force-overwrite=true'

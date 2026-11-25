@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink-tpb1-tet,ink2m,1,tetrisc,1024,-sm tensor -c 32768 env:LLAMA_INK_TP_BISECT=1,
+ink-tpb2-tet,ink2m,1,tetrisc,1024,-sm tensor -c 32768 env:LLAMA_INK_TP_BISECT=2,

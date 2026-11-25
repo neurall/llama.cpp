@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qb-auto,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0
+qb-ub2k,qwen36,2,pf12k1k,1024,-ub 2048,--env PERF_LEDGER=0
+qb-b4ub2,qwen36,2,pf12k1k,1024,-b 4096 -ub 2048,--env PERF_LEDGER=0

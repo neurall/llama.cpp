@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+ink-tp-tet,ink2m,2,tetrisc,1024,-sm tensor -c 32768,
+ink-tp-12k,ink2m,2,pf12k1k,2048,-sm tensor -c 32768,
+ink-tpp2p-tet,ink2m,2,tetrisc,1024,-sm tensor -c 32768 env:GGML_CUDA_P2P=1 env:GGML_CUDA_XCOPY=peer,
+ink-tpp2p-12k,ink2m,2,pf12k1k,2048,-sm tensor -c 32768 env:GGML_CUDA_P2P=1 env:GGML_CUDA_XCOPY=peer,
+ink-auto-tet,ink2m,2,tetrisc,1024,-c 32768,
+ink-auto-12k,ink2m,2,pf12k1k,2048,-c 32768,
+ink-1g-tet,ink2m,2,tetrisc,1024,-c 32768,--env CUDA_VISIBLE_DEVICES=0

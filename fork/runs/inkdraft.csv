@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+ink-d0,ink2m,1,tetrisc,512,,
+ink-d1,ink2m,1,tetrisc,512,-md /m/ink/dspark-mainline-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1,
+ink-d2,ink2m,1,tetrisc,512,-md /m/ink/dspark-mainline-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2 --moe spec-depth=2,
+ink-d3,ink2m,1,tetrisc,512,-md /m/ink/dspark-mainline-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 3 --moe spec-depth=3,
+ink-pool-d0,ink2m,1,tetrisc,512,--moe mode=cache,
+ink-pool-d1,ink2m,1,tetrisc,512,-md /m/ink/dspark-mainline-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe mode=cache,spec-depth=1,
+ink-pool-d3,ink2m,1,tetrisc,512,-md /m/ink/dspark-mainline-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 3 --moe mode=cache,spec-depth=3,

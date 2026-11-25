@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+q36-base,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0
+q36-noew,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0
+q36-noepi,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env GGML_CUDA_MM_EPI=0
+q36-nomulti,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env GGML_CUDA_MM_MULTI=0
+q36-nonq8,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env GGML_CUDA_NORM_Q8=0
+q36-nopdl,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env GGML_CUDA_PDL=0
+q36-alloff,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_EPI=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0 --env GGML_CUDA_PDL=0
