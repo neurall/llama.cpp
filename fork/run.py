@@ -38,9 +38,20 @@ Tests:
 Compare decode t/s only between runs with the same output md5 (tetris/chat): the text
 decides the cache hit rate. LLAMA_MOE_CACHE_DETERMINISTIC=1 makes a build repeat itself.
 """
-import argparse, atexit, math, csv, glob, hashlib, io, json, os, random, re, shlex, shutil, signal, statistics, subprocess, sys, threading, time, urllib.request, urllib.error
+import argparse, atexit, math, csv, functools, glob, hashlib, io, json, os, random, re, shlex, shutil, signal, statistics, subprocess, sys, threading, time, urllib.request, urllib.error
 
 import types, collections, tempfile
+__file__ = os.path.realpath(__file__)   # `run` is a symlink (~/.local/bin/run -> this file): every path beside the script (cfg, prompts, runs, models.ini) is found from its real place
+
+
+def _short_excepthook(et, ev, tb):
+    """an uncaught error as the user reads it: the last frames as file:line function, then the message. No source lines and no ^^^^ markers (Python's own traceback prints a pink caret line under every frame, and a failing cell's screen filled with them, 2026-11-25); RUN_TRACE=1 keeps the full one"""
+    if os.environ.get("RUN_TRACE"): return sys.__excepthook__(et, ev, tb)
+    import traceback
+    fr = traceback.extract_tb(tb)[-4:]
+    for f in fr: sys.stderr.write(f"  {os.path.basename(f.filename)}:{f.lineno} {f.name}\n")
+    sys.stderr.write(f"{et.__name__}: {ev}\n")
+sys.excepthook = _short_excepthook
 __import__("faulthandler").register(signal.SIGUSR1, all_threads=True)   # kill -USR1 PID: every thread's stack to stderr (a run hung between rows, 2026-11-10)
 
 
@@ -204,6 +215,7 @@ and per setting with the environment variable FORK_<SECTION>_<KEY> (upper case),
         if ini and ini.get("path"): return os.path.expanduser(ini["path"])
         return os.path.expanduser(get("models", key)) if key in _FILE.get("models", {}) or key in DEFAULTS["models"] else key
 
+    @functools.lru_cache(maxsize=None)   # once per process: ALIAS_PREFIX called it for each of the 1024 pf<N>k1k aliases, 15 s before `run` printed a line
     def prompts_ini():
         """fork/prompts.ini: [name] sections; path = full path of the input file (default dir = fork/bench, FORK_PROMPTS_DIR moves it), strip / lines / in / alias / tokens / prefix / snippet / test, see the file"""
         import configparser
@@ -2298,8 +2310,9 @@ def slots_progress():
         try:
             ln = open(REMOTE_SLOTS[0]).read().strip().split("\n")[-1]
             if time.time() - float(ln.split()[0]) > 6: return None
+            if '"n_' not in ln: return None   # the engine answers no /slots (Strata): no numbers, not "prompt 0/?"
             g = lambda k: max([int(x) for x in re.findall(r'"%s":(\d+)' % k, ln)] or [0])
-            SLOT_EXACT[0] = None
+            SLOT_EXACT[0] = (g("n_prompt_tokens"), max(g("n_prompt_tokens_processed") + g("n_prompt_tokens_cache"), g("n_prompt_tokens_done")), g("n_decoded"), 0)   # the prompt's total too, not "0/?"
             return max(g("n_prompt_tokens_processed"), LIVE_DONE[0], 0) if g("n_decoded") == 0 else g("n_prompt_tokens"), g("n_decoded"), ""
         except (OSError, ValueError, IndexError): return None
     try:
@@ -5022,21 +5035,21 @@ def cmd_remote(a):
     the same request twice on one server); the row goes into the run history with hw = the machine id."""
     global MODEL, CAMPAIGN
     m = machine(a.id)
-    if m["win"]:
-        sys.exit("remote: linux machines only")
+    W = m["win"]; S = "\\" if W else "/"   # a Windows machine (W10): fork/w10cell.py runs the cell there, the rest of this function is shared
     if getattr(a, "campaign", None): CAMPAIGN = a.campaign
     ssh = ["ssh", "-o", "ServerAliveInterval=30", m["ssh"]]
     if a.what == "push":
         for b in a.builds: push_build(m, b)
         return
     build, MODEL = a.builds[0], a.model
-    exe = f'{m["root"]}/{build}/llama-server'
-    if "ok" not in remote_sh(m, f"test -x {exe} && echo ok", 30):
+    exe = f'{m["root"]}{S}{build}{S}llama-server' + (".exe" if W else "")
+    if not (W and build.startswith(("strata", "adamant"))) and "ok" not in remote_sh(m, f'if exist "{exe}" echo ok' if W else f"test -x {exe} && echo ok", 30):
         sys.exit(f"remote: {exe} not found on {a.id} (run.py remote {a.id} push {build})")
     req = os.path.abspath(a.req or os.path.join(PROMPT_DIR, "req-12k-1k.json"))
-    run = f'{m["root"]}/remote-runs/{time.strftime("%Y%m%d-%H%M%S")}-{build}'
-    remote_sh(m, f"mkdir -p {run}", 30)
+    run = f'{m["root"]}{S}remote-runs{S}{time.strftime("%Y%m%d-%H%M%S")}-{build}'
+    remote_sh(m, f"mkdir {run}" if W else f"mkdir -p {run}", 30)
     rq = json.load(open(req))
+    rq.setdefault("cache_prompt", False)   # every run computes its whole prompt, as a local cell (run 2 reusing run 1's tokens computes them differently: the repeat check fails)
     if os.environ.get("RUN_ANTILOOP"): rq.update(ANTILOOP)
     if getattr(a, "tweak", 0):   # the loop retry (as locally): newlines added to the prompt, a greedy rerun of the same prompt loops again
         msg = rq["messages"][-1]
@@ -5048,19 +5061,53 @@ def cmd_remote(a):
         if isinstance(msg["content"], str): msg["content"] = cut
         else: msg["content"][0]["text"] = cut
     body = json.dumps(rq); sha = hashlib.sha1(body.encode()).hexdigest()[:16]   # the final request (clamped, tweaked, antiloop): kept on the machine by content, uploaded once, reused by every later cell
-    pf = f'{m["root"]}/prompts/{sha}.json'
-    if "ok" not in remote_sh(m, f"test -s {pf} && echo ok", 30):
-        remote_sh(m, f'mkdir -p {m["root"]}/prompts', 30)
-        subprocess.run(ssh + [f"cat > {pf}.part && mv {pf}.part {pf}"], input=body, text=True, check=True)
+    pf = f'{m["root"]}{S}prompts{S}{sha}.json'
+    if "ok" not in remote_sh(m, f'if exist "{pf}" echo ok' if W else f"test -s {pf} && echo ok", 30):
+        if W:
+            remote_sh(m, f'mkdir {m["root"]}{S}prompts', 30); open(f"/tmp/{sha}.json", "w").write(body)
+            subprocess.run(["scp", "-q", f"/tmp/{sha}.json", f'{m["ssh"]}:{pf.replace(chr(92), "/")}'], check=True)
+        else:
+            remote_sh(m, f'mkdir -p {m["root"]}/prompts', 30)
+            subprocess.run(ssh + [f"cat > {pf}.part && mv {pf}.part {pf}"], input=body, text=True, check=True)
         print(f"prompt {sha} uploaded to {a.id} ({len(body) // 1024} KB)", flush=True)
-    remote_sh(m, f"ln -sf {pf} {run}/req.json", 30)
+    remote_sh(m, f'copy /Y "{pf}" "{run}{S}req.json"' if W else f"ln -sf {pf} {run}/req.json", 30)
     ng_env = ""; ng_args = a.args
     if NGPU[0] is not None:   # -ng N: which cards the server may see on this machine (read-only query), the fastest last; 0 = none and no offload
         vis = pick_gpus(NGPU[0], remote_sh(m, GPU_Q_NG, 30)) if NGPU[0] > 0 else ""
         ng_env = f"export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES='{vis}'"
         if NGPU[0] == 0: ng_args = f"{a.args} -dev none -ngl 0"
         print(f"-ng {NGPU[0]}: cards {vis or 'none (CPU only)'} on {a.id}" + (" (fastest last)" if vis else ""), flush=True)
-    script = rf"""cd {run}; echo $$ > run.pid; echo "start $(date +%s.%N)" >> run.log; export LD_LIBRARY_PATH={m["root"]}/{build}; {ng_env}
+    if W:   # Windows: the whole cell runs in w10cell.py on the machine (server, health wait, requests, stop); this call returns when it is done, the rows below read the answers it left
+        eng = "strata" if build.startswith("strata") else exe
+        if eng == "strata": ng_args = "--plain" if "--plain" in ng_args.split() else ""   # Strata takes its own flags: only the list's --plain (drafting off) goes through, not our -np / -c
+        quiet = getattr(a, "tail", "all") == "run"
+        sf = ""   # the learned state of ours: RUN_CLEAN_STATE=1 -> an empty file of its own for this cell; RUN_GLOBAL_HOT=1 -> the (model, test) hot map written into it (fork/hotglobal.py), as a local -cs -gh cell
+        if os.environ.get("RUN_CLEAN_STATE") and not build.startswith(("stock", "strata", "adamant")):
+            lf = f"/tmp/w10state-{os.getpid()}.ini"; open(lf, "w").close()
+            if os.environ.get("RUN_GLOBAL_HOT") and getattr(a, "test", None):
+                import hotglobal; print(hotglobal.before_start(lf, MODEL, a.test), flush=True)
+            subprocess.run(["scp", "-q", lf, f'{m["ssh"]}:{(run + S + "state.ini").replace(chr(92), "/")}'], check=True)
+            sf = f' --moe state={run}{S}state.ini'
+        cmd_w = f'python "{m["root"]}{S}w10cell.py" "{run}" {a.n} {a.path} "{eng}" "{a.model}" {ng_args}{sf}'
+        subprocess.run(["scp", "-q", os.path.join(os.path.dirname(os.path.abspath(__file__)), "w10cell.py"), f'{m["ssh"]}:{m["root"].replace(chr(92), "/")}/w10cell.py'], check=True)
+        _th = []
+        if getattr(a, "slots", None):   # the cell's /slots progress (w10cell.py writes stats.log there): each line stamped with THIS clock for slots_progress
+            def _tail(path=f'{run}{S}stats.log'):
+                p_ = subprocess.Popen(["ssh", "-o", "ServerAliveInterval=30", m["ssh"], f'powershell -NoProfile -c "while (-not (Test-Path \'{path}\')) {{ Start-Sleep 1 }}; Get-Content -Path \'{path}\' -Wait -Tail 0"'],
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                _th.append(p_)
+                with open(a.slots, "w") as f:
+                    for ln in p_.stdout: f.write(f"{time.time():.3f} {ln.split(' ', 1)[1] if ' ' in ln else chr(10)}"); f.flush()
+            import threading; threading.Thread(target=_tail, daemon=True).start()
+        r_ = subprocess.run(["ssh", "-o", "ServerAliveInterval=30", m["ssh"], cmd_w], text=True)
+        for p_ in _th: p_.terminate()
+        if r_.returncode: print(f"w10cell exit {r_.returncode}", flush=True)
+        rl_ = remote_sh(m, f'type "{run}{S}run.log"', 60); print(rl_, flush=True)
+        if getattr(a, "results", None):   # the result lines the list reads (as feed() writes them on Linux): without them every W10 cell showed FAIL with good rows stored
+            for mm in re.finditer(r"request (\d+) done [\d.]+: .*?\"prompt_per_second\":([\d.]+).*?\"predicted_per_second\":([\d.]+)", rl_):
+                open(a.results, "a").write(f"{time.strftime('%F %T')} {build} {a.test} {{}} {mm.group(3)} o/s hit 0.0% {mm.group(2)} i/s\n")
+    else:
+        script = rf"""cd {run}; echo $$ > run.pid; echo "start $(date +%s.%N)" >> run.log; export LD_LIBRARY_PATH={m["root"]}/{build}; {ng_env}
 command -v supervisorctl >/dev/null && supervisorctl stop llama >/dev/null 2>&1; pkill -x llama-server; for i in $(seq 1 30); do pgrep -x llama-server >/dev/null || break; sleep 1; done; pkill -9 -x llama-server   # every old server on the machine (a stopped or crashed run, or the rented image's own `llama` service, stopped through supervisorctl because supervisord restarts a killed one) goes before this one starts: it holds the GPU memory and the pinned pool; -x is the exact process name, no match on this script
 NS={1 if NOSTATS[0] else 0}
 [ $NS = 1 ] || ({SYS_SH}) > sys.log 2>/dev/null & SYSM=$!
@@ -5080,46 +5127,46 @@ done
 curl -s --max-time 3 localhost:$P/moe/stats > final-stats.json 2>/dev/null   # the engine's state at the end of the last request: a short cell is over before a status tick sees it
 kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
 """
-    subprocess.run(ssh + [f"cat > {run}/run.sh"], input=script, text=True, check=True)
-    remote_sh(m, f"cd {run} && touch server.log run.log stats.log && (setsid nohup bash run.sh > run.out 2>&1 < /dev/null &)", 30)   # the subshell: ssh returns at once, nothing keeps its channel open
-    files = f"{run}/run.log" + ("" if getattr(a, "tail", "all") == "run" else f" {run}/server.log") + (f" {run}/stats.log" if a.stats else "")   # tail="run" (the list runner): the request lines only
-    quiet = getattr(a, "tail", "all") == "run"   # a list cell (rcell): run_watched draws it from the two files below, as for a local cell
-    if quiet:   # the second tailed file: the server's /slots progress, one line a second, read by slots_progress like the local server's answer
-        tail = subprocess.Popen(ssh + [f"tail -n 0 -F {run}/stats.log"], stdout=open(a.slots, "w"))
-        tail2 = subprocess.Popen(ssh + [f"tail -n +1 -F {run}/run.log"], stdout=open(a.results + ".log", "w"))   # the second persistent ssh: the requests' lines; no per-poll ssh for data
-    else: tail = tail2 = subprocess.Popen(ssh + [f"tail -n +1 -F {files}"])   # what the machine writes, live; the run goes on if this ssh dies
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # a stopped run.py stops the run on the machine too (below)
-    done_r = 0; t_start = time.time()
-    def feed():   # the finished requests of run.log as the lines a local cell writes to its .run.out (run_watched shows them), the load time to LOAD_FILE
-        nonlocal done_r
-        log = open(a.results + ".log", errors="replace").read()
-        ts = lambda k: (re.search(k + r" ([\d.]+)", log) or [0, None])[1]
-        if ts("server ready") and ts("start") and not os.path.exists(LOAD_FILE):   # once: its mtime is the end of the load (the prompt phase is timed from it); rewriting it every poll kept "now" as the load end, so the estimate blew up (1691 min) and the progress ran backwards
-            open(LOAD_FILE, "w").write(str(float(ts("server ready")) - float(ts("start"))))
-        for mm in list(re.finditer(r"request (\d+) done [\d.]+: .*?\"prompt_per_second\":([\d.]+).*?\"predicted_per_second\":([\d.]+)", log))[done_r:]:
-            open(a.results, "a").write(f"{time.strftime('%F %T')} {build} {a.test} {{}} {mm.group(3)} o/s hit 0.0% {mm.group(2)} i/s\n"); done_r += 1
-    try:
-        if quiet:
-            n = 0
-            while "script done" not in open(a.results + ".log", errors="replace").read():
-                feed(); time.sleep(2); n += 1
-                if n % 5 == 0: remote_sh(m, f"touch {run}/alive", 30)   # the only polling ssh: the keepalive the machine's watchdog looks for
-            feed()
-        else:
-            while "ok" not in remote_sh(m, f"touch {run}/alive; test -f {run}/done && echo ok", 60):
-                time.sleep(5)
-            time.sleep(2)
-    finally:
-        tail.terminate(); tail2.terminate()
-        remote_sh(m, f"test -f {run}/done || kill -9 $(cat {run}/run.pid) $(cat {run}/pid) 2>/dev/null", 60)   # the script first (its loop would restart nothing, but its stats poller dies with the server)
-    if quiet:   # the server's log next to the other cells' (hardware probe lines, load, errors)
-        subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/server.log', os.path.join(QDIR, f"{a.campaign}.remote.server.log")])
-        for _f in ("dmon", "sys"): subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/{_f}.log', os.path.join(QDIR, f"{a.campaign}.remote.{_f}.log")])
-        subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/final-stats.json', os.path.join(QDIR, "final-stats.json")])
+        subprocess.run(ssh + [f"cat > {run}/run.sh"], input=script, text=True, check=True)
+        remote_sh(m, f"cd {run} && touch server.log run.log stats.log && (setsid nohup bash run.sh > run.out 2>&1 < /dev/null &)", 30)   # the subshell: ssh returns at once, nothing keeps its channel open
+        files = f"{run}/run.log" + ("" if getattr(a, "tail", "all") == "run" else f" {run}/server.log") + (f" {run}/stats.log" if a.stats else "")   # tail="run" (the list runner): the request lines only
+        quiet = getattr(a, "tail", "all") == "run"   # a list cell (rcell): run_watched draws it from the two files below, as for a local cell
+        if quiet:   # the second tailed file: the server's /slots progress, one line a second, read by slots_progress like the local server's answer
+            tail = subprocess.Popen(ssh + [f"tail -n 0 -F {run}/stats.log"], stdout=open(a.slots, "w"))
+            tail2 = subprocess.Popen(ssh + [f"tail -n +1 -F {run}/run.log"], stdout=open(a.results + ".log", "w"))   # the second persistent ssh: the requests' lines; no per-poll ssh for data
+        else: tail = tail2 = subprocess.Popen(ssh + [f"tail -n +1 -F {files}"])   # what the machine writes, live; the run goes on if this ssh dies
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # a stopped run.py stops the run on the machine too (below)
+        done_r = 0; t_start = time.time()
+        def feed():   # the finished requests of run.log as the lines a local cell writes to its .run.out (run_watched shows them), the load time to LOAD_FILE
+            nonlocal done_r
+            log = open(a.results + ".log", errors="replace").read()
+            ts = lambda k: (re.search(k + r" ([\d.]+)", log) or [0, None])[1]
+            if ts("server ready") and ts("start") and not os.path.exists(LOAD_FILE):   # once: its mtime is the end of the load (the prompt phase is timed from it); rewriting it every poll kept "now" as the load end, so the estimate blew up (1691 min) and the progress ran backwards
+                open(LOAD_FILE, "w").write(str(float(ts("server ready")) - float(ts("start"))))
+            for mm in list(re.finditer(r"request (\d+) done [\d.]+: .*?\"prompt_per_second\":([\d.]+).*?\"predicted_per_second\":([\d.]+)", log))[done_r:]:
+                open(a.results, "a").write(f"{time.strftime('%F %T')} {build} {a.test} {{}} {mm.group(3)} o/s hit 0.0% {mm.group(2)} i/s\n"); done_r += 1
+        try:
+            if quiet:
+                n = 0
+                while "script done" not in open(a.results + ".log", errors="replace").read():
+                    feed(); time.sleep(2); n += 1
+                    if n % 5 == 0: remote_sh(m, f"touch {run}/alive", 30)   # the only polling ssh: the keepalive the machine's watchdog looks for
+                feed()
+            else:
+                while "ok" not in remote_sh(m, f"touch {run}/alive; test -f {run}/done && echo ok", 60):
+                    time.sleep(5)
+                time.sleep(2)
+        finally:
+            tail.terminate(); tail2.terminate()
+            remote_sh(m, f"test -f {run}/done || kill -9 $(cat {run}/run.pid) $(cat {run}/pid) 2>/dev/null", 60)   # the script first (its loop would restart nothing, but its stats poller dies with the server)
+        if quiet:   # the server's log next to the other cells' (hardware probe lines, load, errors)
+            subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/server.log', os.path.join(QDIR, f"{a.campaign}.remote.server.log")])
+            for _f in ("dmon", "sys"): subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/{_f}.log', os.path.join(QDIR, f"{a.campaign}.remote.{_f}.log")])
+            subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/final-stats.json', os.path.join(QDIR, "final-stats.json")])
     rows = []
     for r in range(1, a.n + 1):
         try:
-            d = json.loads(remote_sh(m, f"cat {run}/resp-{r}.json", 60))
+            d = json.loads(remote_sh(m, f'type "{run}{S}resp-{r}.json"' if W else f"cat {run}/resp-{r}.json", 60))
         except ValueError:
             print(f"request {r}: no valid answer, see {m['ssh']}:{run}/", flush=True)
             continue
@@ -5145,13 +5192,13 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
             for _x in rows: _x["wall_s"] = _tot
     except OSError: pass
     if a.record:
-        vstr = remote_sh(m, f"LD_LIBRARY_PATH={m['root']}/{build} {exe} --version 2>&1", 60)
+        vstr = remote_sh(m, f"{exe} --version 2>&1" if W else f"LD_LIBRARY_PATH={m['root']}/{build} {exe} --version 2>&1", 60) if not build.startswith(("strata", "adamant")) else build
         mv = re.search(r"version: (.*)", vstr)
         loops = any("LOOP" in x["note"] for x in rows)
         HOST[0] = m; hwl = hw_line()   # the machine line and the live power limits of the remote host (read once per cell, they drift on a rented host)
-        pls = "+".join(str(int(float(x))) for x in remote_sh(m, "nvidia-smi --query-gpu=power.limit --format=csv,noheader,nounits 2>/dev/null", 30).split() if re.fullmatch(r"[\d.]+", x))
+        pls = "+".join(str(int(float(x))) for x in remote_sh(m, "nvidia-smi --query-gpu=power.limit --format=csv,noheader,nounits" + (" 2>nul" if W else " 2>/dev/null"), 30).split() if re.fullmatch(r"[\d.]+", x))
         _rd = lambda f: open(os.path.join(QDIR, f"{a.campaign}.remote.{f}.log"), errors="replace").read() if os.path.exists(os.path.join(QDIR, f"{a.campaign}.remote.{f}.log")) else ""
-        _rl = _rd("server"); _t0r = float((re.search(r"server ready ([\d.]+)", open(a.results + ".log", errors="replace").read()) or [0, 0])[1])   # the window after the load
+        _rl = _rd("server"); _t0r = float((re.search(r"server ready ([\d.]+)", open(a.results + ".log", errors="replace").read() if os.path.exists(a.results + ".log") else "") or [0, 0])[1])   # the window after the load (no log: the run died before it wrote one, e.g. an out-of-memory start; the cell then fails with its own reason, not a traceback)
         _sysc = sys_summary(_rd("sys"), _t0r); _sysc["pcie_rx_gbs"] = dmon_summary(_rd("dmon"))
         for row in rows:
             row.update(_sysc); row["pl"] = pls; row["hwline"] = hwl
@@ -5907,6 +5954,8 @@ def set_latest_link(tree, link="/p/bw/latest"):
     """/p/bw/latest -> the tree this build came from (atomic), so the commands given to the user (`sudo /p/bw/latest/resident_pin.sh ...`) never carry a per-build path.
     The scripts live in fork/; each gets a root symlink in the tree (untracked, excluded from git status) so `/p/bw/latest/<script>` works whatever the tree's layout."""
     tree = os.path.abspath(tree)
+    if os.path.realpath(link) == os.path.realpath("/p/bw/wt-mb") and os.path.realpath(tree) != os.path.realpath("/p/bw/wt-mb"):   # the alias `run` is python3 /p/bw/latest/fork/run.py: a side tree's older run.py must not replace the main tree's (2026-11-25: `run run -hw w10` printed help)
+        print(f"latest link kept: {link} -> /p/bw/wt-mb", flush=True); return
     fk = os.path.join(tree, "fork")
     try:
         excl = subprocess.run(["git", "-C", tree, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True).stdout.strip()
@@ -6687,6 +6736,7 @@ def cell_status(t0, expect, label, total=None):
     sf = server_frac()   # the server's own progress, once reliable, replaces the history's estimate for THIS cell; past the estimate with nothing better the estimate grows with the elapsed time
     def bar(done, ex, own=False, c=32, shown=None):   # done and ex in expected seconds: bar, percent, time left (never below 0:00; "+" once past the expectation)
         if own and sf and done > 10: ex = done / sf
+        elif own and not ex and done > 10 and (sf2 := server_frac(True)): ex = done / sf2   # no history (-ns too): the server's own progress
         elif own and ex and done > ex: ex = done * 1.2
         if not ex: return f"[no history] {int(done // 60)}m"
         f = min(done / ex, 0.99); r = max(ex - done, 0)
@@ -7000,6 +7050,7 @@ def gen_expect(model, test):
     except Exception: return None, None
 
 
+CELL_GEN = [None]   # the answer length the running cell asks for (the list's tokens column)
 PHASE = {}   # per cell: t0 and when the first decoded token was seen (cell_status colours and times the phases)
 LAST_ST = [""]
 NOSTATS = [False]   # user 2026-11-21: the live status (server progress, machine lines) is shown by default again; -ns turns it off
@@ -7024,11 +7075,11 @@ def dec_rate(model, test):
     except Exception: return None
 
 
-def server_frac():
+def server_frac(force=False):
     """Share of the cell's time the server reports done (0..1), None until it is reliable (5 % of the prompt, or any decoding, with a history to compare to). While the prompt runs its speed is
     measured (tokens so far over the time since the load ended) and the decode time comes from the earlier runs' decode speed (DEC_RATE): a 12k prompt at 33 t/s plus 1k tokens at 10.7 t/s is
     59 % prompt, not the 45 % that a fixed weighting of 1:15 per token gave. Without a decode speed in the history nothing is guessed (see below)."""
-    if NOSTATS[0]: return None   # -ns: progress from the history estimate alone
+    if NOSTATS[0] and not force: return None   # -ns: progress from the history estimate alone (force: there is none)
     if not PEEK[0]: return None
     n_p, n_d, gen, pn = PEEK[0]
     gen = gen or 0; pn = pn or 0
@@ -7155,7 +7206,9 @@ def hw_line():
 
 
 CELL_TEST = [""]   # the running cell's test and answer length, shown after its name in the status line (set by run_list)
-LOAD_FILE = QDIR + "/load-s.txt"   # written by a cell when its server answers: seconds of load; peek_line shows it; run_watched removes it at each cell start
+_ARGV_PC = next((sys.argv[i + 1] for i, w in enumerate(sys.argv[:-1]) if w in ("-pc", "--machine")), "pc1")
+_ARGV_PC = {"w10": "pc3"}.get(_ARGV_PC, _ARGV_PC)   # the machine this process runs or follows cells on: runs on PC1 and W10 in parallel keep their own live files
+LOAD_FILE = QDIR + ("/load-s.txt" if _ARGV_PC == "pc1" else f"/load-s-{_ARGV_PC}.txt")   # written by a cell when its server answers: seconds of load; peek_line shows it; run_watched removes it at each cell start
 
 
 LIVE_RATE = {}   # live speed of the cell's server: last sample, current rates and the maximum per phase (pp = prompt, t = decode)
@@ -7192,7 +7245,7 @@ def peek_line(exp):
     except (OSError, ValueError): ld = ""
     sp = slots_progress()
     PEEK[0] = None
-    if not sp: return col(33, "    now: ") + ld.rstrip() if ld else ""
+    if not sp: return col(33, "    now: ") + (ld.rstrip() or ("the engine reports no progress (no /slots)" if REMOTE_SLOTS[0] and CELL_BUILD[0].startswith(("strata", "adamant")) else "")) if (ld or (REMOTE_SLOTS[0] and CELL_BUILD[0].startswith(("strata", "adamant")))) else ""
     n_prompt, n_dec, _ = sp
     gen, pn = exp
     if SLOT_EXACT[0]:   # the server's totals replace the earlier runs' medians
@@ -7955,12 +8008,14 @@ def run_watched(cmd, env, expect, label, every=3, total=None, log=None, results=
     """subprocess.run with a status every `every` seconds (cell_status: stats line, a bar for the cell, a bar for the whole run, the finished runs' speeds); returns the exit code.
     The cell's own output goes to `log` (its text would break the in-place redraw). On a terminal the block is redrawn in place and the next cell redraws over the last one;
     each finished cell adds a line to CELL_LINES (run_list prints them at the end); on a failure the log's last lines print."""
+    LIVE_RATE.clear()   # a new cell: its own rates and first-batch clock (a W10 cell writes no load file here, so the clock ran on from the list's first cell: "first batch running 61m")
     out = open(log, "w") if log else None
     try: os.remove(LOAD_FILE)
     except OSError: pass
     p = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT if out else None); t0 = time.time()
     STRIP["vis"] = next((str(x).split("=", 1)[1] for x in cmd if str(x).startswith("CUDA_VISIBLE_DEVICES=")), None)   # the cell's cards (cuda_idx)
     tty = live_tty(); pexp = gen_expect(*peek) if peek else None
+    if pexp and not pexp[0] and CELL_GEN[0]: pexp = (float(CELL_GEN[0]), pexp[1])   # no history: the answer length the list asks for
     DEC_RATE[0] = dec_rate(*peek) if peek else None
     first = True   # draw at once: the previous cell's finished block must not stay up as this cell's (bars at 0 %)
     try:
@@ -8314,24 +8369,61 @@ def live_runs():
     return out
 
 
+LAST_M = [None]   # the machine whose finished line view_many printed last
 def view_many(runs):
-    """bare `run` with runs on several machines: the newest status block of each log, every line prefixed with its machine (pc1, w10), redrawn every 2 s; Ctrl-C quits the view only"""
-    keep_sgr = re.compile(r"\x1b\[[0-9;?]*[A-Za-ln-z]")   # cursor moves and screen clears out, colours (ESC[..m) kept
+    """bare `run` with runs on several machines: what one machine's `run` shows, for all of them. Each machine's log is replayed into its lines (the status frame's cursor-up codes applied):
+    the finished lines (cell results) print ONCE into the scrolling area, prefixed with the machine (pc1, w10), and the live status frames of all machines sit below them and redraw in place.
+    Ctrl-C quits the view only"""
+    CLR = ViewFilter.CLEAR
+    st = {}   # machine -> {log, off, buf, dec, lines [(text, frame)], printed (finished lines already shown)}
+    live_rows = 0
     try:
         while True:
-            h = shutil.get_terminal_size((150, 40)).lines
-            per = max(4, (h - 2) // max(1, len(runs)) - 1)
-            out = ["\x1b[H\x1b[2J"]
+            cols, h = shutil.get_terminal_size((150, 40)); w = max(20, cols - 6)
             for m, rec in runs:
-                lab = HW_LABEL.get(m, m)
+                S = st.get(m)
+                if not S or S["log"] != rec["log"]:
+                    import codecs
+                    S = st[m] = {"log": rec["log"], "off": 0, "buf": "", "dec": codecs.getincrementaldecoder("utf-8")("replace"), "lines": [], "printed": 0, "frame": False, "src": False}
                 try:
-                    with open(rec["log"], "rb") as f:
-                        f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 262144)); t = f.read().decode(errors="replace")
-                except OSError as e: t = f"log: {e}"
-                if "\x1e" in t: t = t[t.rindex("\x1e") + 1:]
-                lines = [l for l in keep_sgr.sub("", t).replace("\r", "").split("\n") if l.strip()][-per:]
-                out += [col(1, f"{lab:<4}") + l for l in lines] + [""]
-            sys.stdout.write("\n".join(out)); sys.stdout.flush()
+                    with open(rec["log"], "rb") as f: f.seek(S["off"]); data = f.read()
+                except OSError: continue
+                S["off"] += len(data); S["buf"] += S["dec"].decode(data).replace("\r", "")
+                while True:
+                    mc = CLR.search(S["buf"]); nl = S["buf"].find("\n")
+                    if mc and (nl < 0 or mc.start() < nl):   # the status block redraws itself: its previous rows go
+                        S["buf"] = S["buf"][mc.end():]; S["frame"] = False
+                        for _ in range(min(int(mc.group(1)), len(S["lines"]))):
+                            if S["lines"][-1][1]: S["lines"].pop()
+                            else: break
+                    elif nl >= 0:
+                        line = S["buf"][:nl]; S["buf"] = S["buf"][nl + 1:]
+                        plain = ANSI_RE.sub("", line)
+                        if re.fullmatch(r"\s*[\^~]+\s*", plain): continue   # traceback marker lines
+                        mt = re.match(r'\s+File "([^"]+)", line (\d+), in (\S+)', plain)
+                        if mt: line = f"  {os.path.basename(mt.group(1))}:{mt.group(2)} {mt.group(3)}"; S["src"] = True
+                        elif S["src"] and plain.startswith("    "): S["src"] = False; continue
+                        else: S["src"] = False
+                        if line.startswith("\x1e"): line = line[1:]; S["frame"] = True
+                        if line.strip() or S["frame"]: S["lines"].append((line, S["frame"]))
+                    else: break
+            out = []
+            for m, rec in runs:   # new finished lines, once
+                S = st.get(m)
+                if not S: continue
+                fin = [l for l, fr in S["lines"] if not fr]
+                if fin[S["printed"]:] and LAST_M[0] not in (None, m): out.append("")   # a blank line between two machines' blocks
+                for l in fin[S["printed"]:]: out.append(ViewFilter.clip(col(1, f"{HW_LABEL.get(m, m):<4}") + l, w + 5)); LAST_M[0] = m
+                S["printed"] = len(fin)
+            live = []
+            for m, rec in runs:   # the live status of each machine, redrawn in place
+                S = st.get(m)
+                if not S: continue
+                fr = [l for l, f in S["lines"] if f]
+                per = max(4, (h - 4) // max(1, len(runs)) - 1)
+                live += [ViewFilter.clip(col(1, f"{HW_LABEL.get(m, m):<4}") + l, w + 5) for l in fr[-per:]] + [""]
+            buf = (f"\x1b[{live_rows}A" if live_rows else "") + "\x1b[J" + "".join(l + "\n" for l in out) + "".join(l + "\n" for l in live)
+            sys.stdout.write(buf); sys.stdout.flush(); live_rows = len(live)
             time.sleep(2)
             runs = live_runs() or runs
     except KeyboardInterrupt:
@@ -8589,6 +8681,12 @@ class ViewFilter:
                 out.append("\033[H\033[2J" if took >= rows_h - 1 else (f"\033[{took}A\033[J" if took else "\033[J"))
             elif nl >= 0:
                 line = self.buf[:nl]; self.buf = self.buf[nl + 1:]
+                plain = ANSI_RE.sub("", line)   # a Python traceback in the log (old logs keep the full one): File lines compact to file:line function, source lines and the ^^^^ marker lines drop
+                if re.fullmatch(r"\s*[\^~]+\s*", plain): continue
+                mt = re.match(r'\s+File "([^"]+)", line (\d+), in (\S+)', plain)
+                if mt: line = f"  {os.path.basename(mt.group(1))}:{mt.group(2)} {mt.group(3)}"; self.src = True
+                elif getattr(self, "src", False) and plain.startswith("    "): self.src = False; continue
+                else: self.src = False
                 if line.startswith("\x1e"): line = line[1:]; self.frame = True; self.budget = max(8, rows_h - 3)
                 if self.frame:   # a status frame: no more rows than the screen has (the rest stays in the log); the last row says how many are hidden
                     if self.budget <= 0: self.rows.append(0); self.hidden += 1; continue
@@ -8620,10 +8718,10 @@ def run_list_detached(name, argv, cmd=None, hw=None):
             return rec
         except (OSError, ValueError, KeyError): return None
     rec = alive(); child = None
-    if name is None and not rec and hw == "pc1" and not explicit_hw:   # bare `run`: every machine's run, prefixed; one run elsewhere is followed as it is
+    if name is None and hw == "pc1" and not explicit_hw:   # bare `run`: every machine's run, prefixed (also while this machine's own run is alive: 2026-11-25 user, `run run` showed only pc1 while w10 ran too); one run elsewhere is followed as it is
         many = live_runs()
         if len(many) > 1: return view_many(many)
-        if many: hw = many[0][0]; LIVE = live_file(hw); rec = alive()
+        if many and not rec: hw = many[0][0]; LIVE = live_file(hw); rec = alive()
     if name is None and not rec and subprocess.call(["pgrep", "-f", "[r]un.py calib"], stdout=subprocess.DEVNULL) == 0:   # a calib is between two probes (each probe is a list of its own): wait for the next one
         print("calib is between two probes: waiting for the next one ...", flush=True)
         for _ in range(180):
@@ -8903,7 +9001,7 @@ def run_list(name, argv):
                 except sqlite3.Error: pass
             return not c.execute(q, a).fetchone()
         except sqlite3.Error: return False
-    rows = [dict(r, _b=b) for r in rows for b in ((sb, o.build) if sb and (o.stock_first or stock_missing(r)) and not (r.get("args") or "").strip() else tuple(BUILDS))]   # a cell with forced server args (dense-split=0/1) is a test of our own settings: stock has none of them, no stock partner   # -sc: the stock cell, then ours; -nrt: the stock cell only where its comparison is missing
+    rows = [dict(r, _b=b) for r in rows for b in ((resolve_build(r['engine']),) if (r.get('engine') or '').strip() else (sb, o.build) if sb and (o.stock_first or stock_missing(r)) and not (r.get("args") or "").strip() else tuple(BUILDS))]   # a cell with forced server args (dense-split=0/1) is a test of our own settings: stock has none of them, no stock partner   # -sc: the stock cell, then ours; -nrt: the stock cell only where its comparison is missing
     for r in rows:   # every stock cell is measured by the clock (PERF_BOX; user 2026-11-21: the default for any stock run, -s, -sc or the -nrt gap, was models bigger than 80% of RAM): the same request as ours, stopped when our prompt time and our answer time have passed
         if not str(r["_b"]).startswith("stock") or "PERF_BOX" in (r.get("extra") or ""): continue
         out0 = int(r.get("tokens") or 1024); mt = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or "")
@@ -9118,9 +9216,11 @@ def run_list(name, argv):
             if o.dry: print(f"[{name}] {tag}: {re.sub(r' pf(?=\d+k)', ' ', shlex.join(cmd[3:]))}", flush=True)
             ex = cell_expect(r["model"], r["test"], r["n"], r["_b"], o.warm)
             tin = TEST_IN.get(r["test"]); tout = int(r["tokens"]) if r.get("tokens") else 0
+            CELL_GEN[0] = tout or None
             CELL_BUILD[0] = str(r.get("_b") or ""); CELL_REF[0] = (os.path.basename(r["model"]), r["test"]); CELL_PROMPT[0] = best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")); CELL_ASKED[0] = int(r["tokens"]) if r.get("tokens") else 0
             CELL_TEST[0] = (re.sub(r"^(\d+k)/(\w+)$", r"\1\2", CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k", r["test"]) else CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k(1k)?", r["test"]) else r["test"] + "  " + (f"{tin}{'t' if tin[-1].isdigit() else ''} in" if tin and tin[0].isdigit() else tin or "") + (f" {tout // 1024}k out" if tout and tout % 1024 == 0 else f" {tout} out" if tout else "")   # "12k in 1k out", "64t in 1k out"
             CELL_TEST[0] += f"  {r['_b']}" + (f"  {r['args'].strip()}" if r.get("args") and r["args"].strip() else "")   # what runs: build, extra server args
+            CELL_GEN[0] = r.get("tokens") or None
             if not o.dry and run_watched(cmd, dict(os.environ, PERF_BUILDS=DEVBUILDS), ex, stock_prefix(r) + r["name"], total=(done_s, total_s, run_t0, rows.index(r) + 1, len(rows)), log=f"{QDIR}/{tag}.list.log", results=f"{QDIR}/{tag}-{r['test']}.run.out", peek=(r["model"], r["test"])): bad.append(tag)
             if not o.dry and not r["_b"].startswith("stock") and not (r.get("args") or "").strip(): learn_bestpp(r["model"], r["test"], tag)
             if not o.dry and not r["_b"].startswith("stock"): learn_att(r["model"], tag)
@@ -9521,10 +9621,10 @@ def run_list_remote(o, rows, name):
 
 def _run_list_remote(o, rows, name, m, here, bad):
     """the cells of the list: `run.py rcell` (server and requests on the machine, files mirrored here) under run_watched, so the screen, the table and the stored rows are the local ones"""
-    REMOTE_SLOTS[0] = f"{QDIR}/remote-slots.txt"
+    REMOTE_SLOTS[0] = f"{QDIR}/remote-slots-{_ARGV_PC}.txt"
     try:
         if not o.dry:   # the machine must answer before anything else: a rented box that is down, restarting or at a new address ends the list here with the reason, not with a traceback
-            try: ok_ssh = subprocess.run(["ssh", "-o", "ConnectTimeout=12", "-o", "BatchMode=yes", m["ssh"], "true"], capture_output=True, timeout=40).returncode == 0
+            try: ok_ssh = subprocess.run(["ssh", "-o", "ConnectTimeout=12", "-o", "BatchMode=yes", m["ssh"], "exit 0"], capture_output=True, timeout=40).returncode == 0
             except subprocess.SubprocessError: ok_ssh = False
             if not ok_ssh:
                 hn = subprocess.run(["ssh", "-G", m["ssh"]], capture_output=True, text=True).stdout
@@ -9532,7 +9632,7 @@ def _run_list_remote(o, rows, name, m, here, bad):
                 sys.exit(f"{o.machine} does not answer over ssh ({ad}): the box is down or restarting, or its address changed. New line from the provider: add  -ssh \"-p PORT root@HOST\"  to this command (or `run.py machine add`).")
         if not o.dry and not m["win"]:   # first action on a machine: anything holding the GPU goes (vast.ai's own `llama` service restarts itself, so supervisor first)
             remote_sh(m, 'command -v supervisorctl >/dev/null && supervisorctl stop llama 2>&1; pkill -x llama-server; sleep 2; echo "gpu used: $(nvidia-smi --query-gpu=memory.used --format=csv,noheader 2>/dev/null | tr "\\n" " ")"', 60)
-        if not o.dry:   # every build and model of the list at once, before the first cell: downloads run on the machine in parallel, the push from here beside them
+        if not o.dry and not m["win"]:   # (a Windows machine: builds and models are put there by hand, N:\\build N:\\m) every build and model of the list at once, before the first cell: downloads run on the machine in parallel, the push from here beside them
             items, pushes, keep = [], [], set()
             for b in dict.fromkeys(os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, r["_b"]))) for r in rows):
                 it, pu = build_plan(m, b); items += it; pushes += [pu] if pu else []
@@ -9551,16 +9651,21 @@ def _run_list_remote(o, rows, name, m, here, bad):
             if not rt: print(f"[{name}] {tag}: test {r['test']} has no remote request (the README tests {', '.join(REMOTE_TESTS)}, or a file prompt-NAME.txt / req-NAME.json in fork/prompts)", flush=True); bad.append(tag); continue
             req, ours, stock = rt
             base = os.path.basename(r["model"])
-            found = remote_sh(m, f"find /m /home/o/m {m['root']}/models /home/o /root -maxdepth 5 -name '{base}' 2>/dev/null | head -1 2>/dev/null", 120).strip().splitlines()
-            found = next((l for l in found if l.startswith("/")), "")   # a login banner (stderr is merged into the result) is not a path
+            if m["win"]:   # Windows machine: the model is named by its full path on the machine (N:\m\X.gguf), checked as it is
+                found = r["model"] if "ok" in remote_sh(m, f'if exist "{r["model"]}" echo ok', 30) else ""
+            else:
+                found = remote_sh(m, f"find /m /home/o/m {m['root']}/models /home/o /root -maxdepth 5 -name '{base}' 2>/dev/null | head -1 2>/dev/null", 120).strip().splitlines()
+                found = next((l for l in found if l.startswith("/")), "")   # a login banner (stderr is merged into the result) is not a path
             if not found and not o.dry: live_clear(); found = push_model(m, r["model"])   # not on the machine yet: download it there (models.ini url) or rsync it
             if not found: print(f"[{name}] {tag}: {base} not found on {o.machine}", flush=True); bad.append(tag); continue
             words, env = split_variant(r["_b"], r.get("args") or "") if not r["_b"].startswith("stock") else ("", {})
             args = f"{stock if r['_b'].startswith('stock') else ours} {nomount_args(words)[0]}".strip()
             ctx_train = gguf_ctx_train(r["model"]) if os.path.exists(r["model"]) else 0
             if not ctx_train and not o.dry:   # the file is on the machine only: its header (metadata and vocabulary come before the tensors) is read over ssh
-                hd = subprocess.run(["ssh", m["ssh"], f"head -c 33554432 '{found}'"], capture_output=True).stdout
-                ctx_train = gguf_ctx_train(None, hd)
+                if m["win"]:   # no `head` in a Windows shell: the same first 32 MiB through powershell
+                    hd = subprocess.run(["ssh", m["ssh"], 'powershell -NoProfile -c "$f=[IO.File]::OpenRead(\'' + found + '\'); $b=New-Object byte[] 33554432; $n=$f.Read($b,0,$b.Length); [Console]::OpenStandardOutput().Write($b,0,$n)"'], capture_output=True).stdout
+                else: hd = subprocess.run(["ssh", m["ssh"], f"head -c 33554432 '{found}'"], capture_output=True).stdout
+                ctx_train = gguf_ctx_train(None, hd) if hd else 0   # an empty answer (no header): the clamp falls back to its default
             mx = clamp_tokens(r["model"], r.get("tokens") or 1024, 12000 if r["test"] == "pf12k1k" else 3000 if r["test"] == "edit4c" else 0, ctx_train)   # the README prompts are about 12k / 3k tokens
             if mx:   # the model holds less than the prompt: both builds get the same shorter prompt, cut in memory by cmd_remote (the table shows its size)
                 args = re.sub(r"\s*-c \d+", "", args) + f" -c {ctx_train}"   # -c is a ceiling (ours sizes the context itself below it, stock takes it as is): both stop at the model's trained context
@@ -9569,12 +9674,13 @@ def _run_list_remote(o, rows, name, m, here, bad):
                     CLAMPED_SHOWN.add((base, mx)); print(f"[{name}] {base} holds {ctx_train} tokens of context: the prompt is cut to about {mx} tokens", flush=True)
             cmd = [sys.executable, os.path.abspath(__file__), "rcell", tag, found, r["_b"], str(r["n"] or 2), r["test"], args, "--machine", o.machine, "--req", os.path.join(here, req), "--clamp", str(mx or 0),
                    "--results", f"{QDIR}/{tag}-{r['test']}.run.out", "--slots", REMOTE_SLOTS[0], "--campaign", key]
-            if not o.dry: live_clear(); push_build(m, r["_b"])   # a build the machine does not have yet goes there first (once)
+            if not o.dry and not m["win"]: live_clear(); push_build(m, r["_b"])   # a build the machine does not have yet goes there first (once)
             if o.dry: print(f"[{name}] {tag} on {o.machine}: {found} {r['test']} -n {r['n'] or 2} args: {args}", flush=True); continue
             if r["model"] != shown: shown = r["model"]; live_clear(); print(col("1;94", first_shard(shown)), flush=True)
             try: os.remove(f"{QDIR}/{tag}-{r['test']}.run.out")
             except OSError: pass
             tin = TEST_IN.get(r["test"]); tout = int(r["tokens"]) if r.get("tokens") else 0
+            CELL_GEN[0] = tout or None
             CELL_BUILD[0] = str(r.get("_b") or ""); CELL_REF[0] = (os.path.basename(r["model"]), r["test"])
             CELL_PROMPT[0] = best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")) if tag not in CLAMPED else f"{CLAMPED[tag] / 1000:.1f}k/" + prompt_txt(r["test"], r.get("tokens")).split("/")[-1]; CELL_ASKED[0] = tout
             CELL_TEST[0] = (re.sub(r"^(\d+k)/(\w+)$", r"\1\2", CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k", r["test"]) else CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k(1k)?", r["test"]) else r["test"] + "  " + (f"{tin}{'t' if tin[-1].isdigit() else ''} in" if tin and tin[0].isdigit() else tin or "") + (f" {tout // 1024}k out" if tout and tout % 1024 == 0 else f" {tout} out" if tout else "")
@@ -12414,7 +12520,7 @@ if __name__ == "__main__":
     TESTS = ["ppl", "ppl3", "pplb", "pplc", "ppll", "tetris", "t100", "chat", "chat2", "chatv", "long1k", "in1k", "agent", "pf2k", "pf3k", "pf4k", "pf5k", "pf6k", "pf7k", "pf8k", "pf9k", "pf10k", "pf11k", "pf12k", "pf12k-stock", "pf128k", "fix", "fix12k", "edit4", "game4", "tetrisc", "game4c", "edit4c", "long1kc", "gen"]
     r = sp.add_parser("run", aliases=["jobs"], help="measured runs of one test for BUILD...")
     r.add_argument("builds", nargs="+")
-    r.add_argument("-t", "--test", default="ppl", type=test_name, choices=TestChoices(TESTS + list(ALIASES)))
+    r.add_argument("-t", "--test", default="ppl", type=test_name, choices=TestChoices(TESTS + list(ALIASES)), metavar="TEST")   # metavar: argparse prints every choice in usage and errors (the 1000 pfNk1k names are noise)
     r.add_argument("-n", type=int, default=1)
     r.add_argument("-e", "--env", action="append", default=[])
     r.add_argument("--note")
@@ -12430,7 +12536,7 @@ if __name__ == "__main__":
     b.add_argument("--builds", required=True, help="comma separated build dirs; names starting with stock run the default variant only")
     b.add_argument("--variants", help="comma separated variant names (default: all of default,cache0,atoff and any --variant)")
     b.add_argument("--variant", action="append", default=[], help="NAME=ARGS: add or override a variant, e.g. gate3='--moe upload-wait=3'")
-    b.add_argument("-t", "--test", default="t100", type=test_name, choices=TestChoices(["ppl", "ppl3", "pplb", "pplc", "ppll", "t100", "tetris"] + TESTS[6:] + list(ALIASES) + list(config.user_tests())))
+    b.add_argument("-t", "--test", default="t100", type=test_name, choices=TestChoices(["ppl", "ppl3", "pplb", "pplc", "ppll", "t100", "tetris"] + TESTS[6:] + list(ALIASES) + list(config.user_tests())), metavar="TEST")
     b.add_argument("--stock-variant", action="append", default=[], help="NAME=ARGS: stock builds also run this placement (e.g. tuned='--n-cpu-moe 30'): the hand-tuned baseline")
     b.add_argument("--rep-from", type=int, default=0, help="first repetition to run (0-based): -n 2 --rep-from 1 repeats only the second repetition, e.g. one that failed")
     b.add_argument("-n", type=int, help="measured runs per cell, interleaved ABBA (default 3 for fix/fix12k, else 2); the first run of a cell is preceded by a discarded one")
