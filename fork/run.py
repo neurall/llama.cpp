@@ -2909,11 +2909,12 @@ def server_run(build, env, args, path, body, render=None):
             res = dict(ok[0]); res["timings"] = {**tm[0], "predicted_n": gen, "prompt_n": pn,
                       "predicted_per_second": gen / max(wall - pms, 1e-3), "prompt_per_second": pn / max(pms, 1e-3), "prompt_ms": pms * 1000}
             return res, logf
-        if os.environ.get("PERF_TBOX") and not os.environ.get("PERF_BOX"):   # PERF_TBOX=<s>: the whole prompt, the answer stopped s seconds after its first token (-ps 2p10s)
+        _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
+        if os.environ.get("PERF_TBOX") and not _box:   # PERF_TBOX=<s>: the whole prompt, the answer stopped s seconds after its first token (-ps 2p10s)
             res = timed_answer_request(path, body, float(os.environ["PERF_TBOX"]), PORT); t_req[1] = time.time()
             return res, logf
-        if os.environ.get("PERF_BOX"):   # PERF_BOX=<our prompt s>,<our answer s>: a stock cell measured by the clock (see timeboxed_request)
-            _pb, _tb = (float(x) for x in os.environ["PERF_BOX"].split(","))
+        if _box:   # PERF_BOX=<our prompt s>,<our answer s>: a stock cell measured by the clock (see timeboxed_request)
+            _pb, _tb = (float(x) for x in _box.split(","))
             res = timeboxed_request(path, body, _pb, _tb, PORT); t_req[1] = time.time()
             return res, logf
         rep = max(1, int(OVR.get("repeat") or 1))   # --repeat N: N requests to this server, the last one is the result (warm)
@@ -3177,7 +3178,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 print("DBG CACHE SWITCH: " + "; ".join(_sw), flush=True)
                 _cs_note = "cache switch: " + "; ".join(_sw)
             _want = os.environ.get("PERF_PTOK")
-            if _want and not os.environ.get("PERF_BOX") and int(t["prompt_n"]) != int(_want):   # a best-prompt cell must feed exactly its stored length: a different one measures another prompt (a pass more or less)
+            if _want and os.environ.get("PERF_BOX", "off") == "off" and int(t["prompt_n"]) != int(_want):   # a best-prompt cell must feed exactly its stored length: a different one measures another prompt (a pass more or less)
                 raise SystemExit(f"PROMPT LENGTH MISMATCH: the cell asked for {_want} prompt tokens, the server counted {t['prompt_n']}: stop, fix the feed, run again")
             row = {"tps": t["predicted_per_second"], "pp_tps": t["prompt_per_second"], "n_gen": t["predicted_n"], "bestpp": bestpp_run(t),
                    "note": (f"boxed: {PROCSTAT['boxed']} " if PROCSTAT.get("boxed") else "") + (f"bp2={os.environ.get('PERF_PNAME') or os.environ.get('PERF_PMARK')} " if os.environ.get("PERF_PNAME") or os.environ.get("PERF_PMARK") else "") + f"prompt_n={t['prompt_n']} prompt_s={t['prompt_ms']/1e3:.1f} {row_layout(logf)}".rstrip() + (f" first_pp={PROCSTAT['rep_first_pp']:.1f}" if PROCSTAT.get("rep_first_pp") else "") + (f" clamped={PROCSTAT['clamped']}" if PROCSTAT.get("clamped") else "")}
