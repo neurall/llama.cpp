@@ -59,6 +59,7 @@ static bool dsplit_card(const llama_model & model, ggml_backend_dev_t d) {
 }
 
 int llama_moe_cache_split_mode_fork();   // llama-moecache-fork.cpp: --moe moe-split, 1 home, 0 expert, -1 unset (the expert card, as staged)
+bool llama_moe_cache_home_holds_all_fork();   // llama-moecache-fork.cpp: every card holds every expert of its own layers (the last prompt call's count)
 
 namespace {
 
@@ -3274,6 +3275,10 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
             // the learned plan (one predictor per path, one pick): the only preference; what follows are facts (a path the user forced, the graph did not fit)
             (void) llama_dsplit_plan_get_fork(model, n_tokens);   // the balance's shares (not a decision input)
             why = g_plan_why.c_str();
+            if (choice == 1 && llama_moe_cache_home_holds_all_fork()) {   // its token ranges would copy every layer's experts to the other card
+                choice = 0;
+                why = "every card holds every expert of its own layers: each layer runs where it sits, as the layer split does";
+            }
             if (choice == 1 && llama_moe_cache_pp_chain_takes_fork(n_tokens) && !llama_moe_cache_pp_yield_fork(why)) {
                 choice = 0;
                 why = "the call's path keeps the pass (set by --moe pp-path / pp-k, or --moe staging=0 and a call that does not stream into the cache's blocks)";

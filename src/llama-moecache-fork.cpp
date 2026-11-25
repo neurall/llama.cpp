@@ -1429,6 +1429,7 @@ static std::atomic<bool> g_pp_no_dense{false};   // this prompt call stays on on
 static std::atomic<int>    g_pp_path_call{0};    // this prompt call's one-card path (PP_*, below), set by llama_moe_cache_pp_decide_fork: what the dense split is weighed against
 static std::atomic<double> g_pp_save_us{0.0};    // what that path is calculated to save over the stream (us): the dense split planner's one-card time less this
 static bool              g_pp_mix_call_built = true;   // the same when the last graph was finished
+static std::atomic<bool> g_pp_home_all{false};   // the last prompt call's layers are on two or more cards, each holding every expert of its own layers (pp_home_holds_all)
 static std::atomic<bool> g_pp_lp_call{false};    // this prompt call's stream runs layer parallel: each card computes its own layers' experts (llama_moe_cache_pp_decide_fork, PP_LP)
 static bool              g_pp_lp_built = false;  // the same when the last graph was finished
 static bool              g_pp_k_built = false;   // the last graph carries the rankings of predicted staging
@@ -13770,6 +13771,7 @@ static int moe_split_mode() {
     return v;
 }
 int llama_moe_cache_split_mode_fork() { return moe_split_mode(); }
+bool llama_moe_cache_home_holds_all_fork() { return g_pp_home_all.load(std::memory_order_relaxed); }
 ggml_backend_dev_t llama_moe_cache_cs_expert_dev_fork(const llama_moe_cache_layer_fork * pub, ggml_backend_dev_t expert) {
     moe_cache * mc = g_cache;
     if (!mc || !pub || !pp_no_staging() || moe_split_mode() == 1 || g_pp_lp_call.load(std::memory_order_relaxed) || pub->jit_n > 0) { return nullptr; }
@@ -20001,13 +20003,15 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     pm.wait_us = pp_wait_us(n); pm.chunk_us = chunk_at(n); pm.dec_f = dec_f; pm.dec_r = dec_r; pm.dec_kc = g_pp_dec_kc;
     pm.Uk = Uk; pm.Mk = Mk;
     pp_metrics_cards(pm, sums);
+    const bool home_all = moe_split_mode() != 0 && pp_home_holds_all(sums, has_slower);   // nothing to copy anywhere: each layer where it sits (--moe moe-split=expert: never)
+    g_pp_home_all = home_all;
     cand(PP_RING, estimate_fullstream_upload_time(pm));
     // layer parallel (user 2026-11-13: the old staging=0 layout as a planner option, priced by its own estimator and weighed on every call): staging=0 with layers on two
     // or more cards; each card computes its own layers' experts, the cached ones where they sit, the others over its own link, the cards in turns. --moe moe-split=expert: never.
     // Where the dense split takes the call with experts on its helpers (its copies placed, the split controller's share for a pass of this size), layer parallel's
     // time is the split's plus the helpers' share of the experts run on one card (each layer's experts on its home card while the other card waits; both use both
     // links): it never wins there, and its pick only moved the split's graphs (Qwen3.6 128k: passes 4576 against 5504, 2882 prompt t/s against 3283)
-    const double lp_us = pp_no_staging() && has_slower && (moe_split_mode() == 1 || (moe_split_mode() != 0 && !ds_x)) ? estimate_layerparallel_time(pm) : 0.0;
+    const double lp_us = pp_no_staging() && has_slower && (moe_split_mode() == 1 || (moe_split_mode() != 0 && (!ds_x || home_all))) ? estimate_layerparallel_time(pm) : 0.0;
     if (lp_us > 0.0) { cand(PP_LP, estimate_layerparallel_upload_time(pm)); }
     // (--moe staging=0: the mix's share on the fastest link's card is that card's shadow of the layer, filled by the stream like any other entry: llama_moe_cache_cs_mix_dev_fork.
     // It was switched off on 2026-11-13 while that share still ran as plain graph inputs with no fetch ahead: 1113 prompt t/s against the stream's 1507.)
@@ -20064,6 +20068,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         if (pp_no_staging()) {
             if (!cs_fits) { ok[PP_RING] = false; ok[PP_MIX] = false; for (int p = PP_K; p < PP_PATHS; ++p) { ok[p] = false; } }
             if (moe_split_mode() == 1 && ok[PP_LP]) { ok[PP_RING] = false; }   // --moe moe-split=home: the stream runs layer parallel
+            if (home_all && ok[PP_LP]) { ok[PP_RING] = false; ok[PP_MIX] = false; for (int p = PP_K; p < PP_K + PP_KN; ++p) { ok[p] = false; } }   // they would copy resident layers
         }
         // a path the pool refused a pass of this size (llama_moe_cache_pp_refused_fork) sits out the calls that would ask it for one again
         for (int p = 0; p < PP_PATHS; ++p) {

@@ -26,6 +26,7 @@ struct pp_sums {
     std::vector<double> Ul, Ml, Lb;   // layer parallel, per card: what its layers' card does not hold, over that card's link (us); of it the bytes only the SSD has; all its layers' expert bytes
     std::vector<pp_miss> miss;
     int64_t n_off = 0;           // experts the fastest card does not hold, counted whether or not a link's rate is known
+    int64_t n_all = 0, n_off_home = 0;   // every expert counted; of them the ones their layer's card does not hold
     explicit pp_sums(size_t n_predictions = 0, size_t n_cards = 0) : Uk(n_predictions, 0.0), Mk(n_predictions, 0.0), Ul(n_cards, 0.0), Ml(n_cards, 0.0), Lb(n_cards, 0.0) {}
 };
 // One expert: S its bytes, Sm the part only the SSD has, on_card whether its layer's card holds it, fastest whether that card has the fastest link, p1 its share of one token's
@@ -38,6 +39,8 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
         if (!on_card && rb > 0.0) { s.Ul[card] += S / rb; s.Ml[card] += Sm; }
     }
     if (!(on_card && fastest)) { ++s.n_off; }
+    ++s.n_all;
+    if (!on_card) { ++s.n_off_home; }
     if (r0 > 0.0 && !(on_card && fastest)) {   // the fastest link's card holds it: copied there, else it streams
         s.U += S / r0; s.M += Sm;
         for (size_t i = 0; i < s.Uk.size(); ++i) {
@@ -51,6 +54,10 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
 // The predictions' k arms rank the experts a pass will ask for and upload those ahead of it. Where the fastest card holds every expert there is nothing to upload, and
 // the ranking and its ids read back are all they add (Qwen3.6 one card, every expert on it, 2026-11-25: k x1 and k x2 trials on the second request's calls).
 static inline bool pp_k_arms_apply(const pp_sums & s) { return s.n_off > 0; }
+// Layers on two or more cards (`layers_on_cards`), each card holding every expert of its own layers: the stream, the mix and the predictions copy the other cards'
+// layers to the fastest card for nothing, the dense split copies them to its helpers. Layer parallel computes each layer where it sits, as the plain layer split does
+// (Qwen3.6 -ts 1,1, every expert in VRAM, 2026-11-25: the stream and the mix copied CUDA1's layers to CUDA0, 3888 MiB a request, 4602 against 6132 prompt i/s off).
+static inline bool pp_home_holds_all(const pp_sums & s, bool layers_on_cards) { return layers_on_cards && s.n_all > 0 && s.n_off_home == 0; }
 // The misses of a pass of n tokens: uploaded (once per expert the pass touches, us), on the CPU (once per token routed to them, us), and their bytes only the SSD has
 static inline void pp_sums_misses(const pp_sums & s, double n, double & up, double & cpu, double & ssd_bytes) {
     up = 0.0; cpu = 0.0; ssd_bytes = 0.0;
