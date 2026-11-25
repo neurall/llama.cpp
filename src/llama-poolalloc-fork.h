@@ -608,7 +608,7 @@ static poolx_pick poolx_pick_slot(const PS & ps, int32_t n_active, Busy busy, Ex
 // Moves that keep the experts of blocks [from, to) in VRAM when that range leaves the cache (a prompt's lend from the front, CUDA's room from the top).
 // owner[b]: >= 0 a layer, -1 free, < -1 not the cache's (lent, KV zone, CUDA's room, another class's bytes). score[b] for an owned block: >= 0 the expert's score
 // (movable), -1 empty, NaN busy (upload in flight, streamed). Sources: owned, movable blocks in the range, hottest first. Destinations: blocks of [0, n_active)
-// outside the range, free or empty first, then the coldest; a move is made only while the source scores above the block it overwrites, so the range keeps
+// outside the range, free or empty first (the highest first), then the coldest; a move is made only while the source scores above the block it overwrites, so the range keeps
 // only experts colder than everything else and none is lost while a free block exists. Returns (source, destination) pairs.
 // (Until 2026-11-25 the destinations were only the blocks behind the range: CUDA's room at the pool's top had none, and evicted the 241 hottest experts
 // of Qwen3.6 with 15214 of 25698 blocks free.)
@@ -626,7 +626,8 @@ static std::vector<std::pair<int32_t, int32_t>> poolx_move_plan(const std::vecto
         cold.push_back({ score[b] < 0 ? -1.0 : score[b], b });
     }
     std::stable_sort(hot.begin(),  hot.end(),  [](const ent & a, const ent & b) { return a.sc > b.sc; });
-    std::stable_sort(cold.begin(), cold.end(), [](const ent & a, const ent & b) { return a.sc < b.sc; });
+    // among equals the highest block first (pick_slot's order): free blocks taken from the front sat in what every prompt's lend borrows next
+    std::stable_sort(cold.begin(), cold.end(), [](const ent & a, const ent & b) { return a.sc < b.sc || (a.sc == b.sc && a.b > b.b); });
     std::vector<std::pair<int32_t, int32_t>> mv;
     for (size_t i = 0; i < hot.size() && i < cold.size() && hot[i].sc > cold[i].sc; ++i) { mv.push_back({ hot[i].b, cold[i].b }); }
     return mv;
