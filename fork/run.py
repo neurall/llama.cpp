@@ -6176,19 +6176,20 @@ def cmd_build(a):
 def devbuilds_to_prune(entries, new):
     """Dev builds to delete after build `new` (user 2026-11-25: no builds older than the last, stock too; ~70 kept builds filled the disk).
     entries: [(name, mtime, is_dir_not_link, size_mb)]. Kept: `new` and the one dev build before it (an A/B pair), the newest stock-*,
-    the newest *_release, rel_* (the last public release, the gate baseline), stubs under 2 MB (strata/adamant launchers), links."""
+    the newest *_release, the newest rel_* (the last public release: the gate and regress baseline; an older one is downloaded again when a
+    regress run needs it), stubs under 2 MB (strata/adamant launchers), links."""
     real = [(n, t) for n, t, d, mb in entries if d and mb >= 2]
     keep = {new}
-    for pick in (lambda n: n.startswith("stock-"), lambda n: n.endswith("_release")):
+    for pick in (lambda n: n.startswith("stock-"), lambda n: n.endswith("_release"), lambda n: n.startswith("rel_")):
         c = sorted((t, n) for n, t in real if pick(n))
         if c: keep.add(c[-1][1])
     dev = sorted((t, n) for n, t in real if not n.startswith(("stock-", "rel_")) and not n.endswith("_release") and n != new)
     if dev: keep.add(dev[-1][1])
-    return sorted(n for n, t in real if n not in keep and not n.startswith("rel_"))
+    return sorted(n for n, t in real if n not in keep)
 
 
 assert devbuilds_to_prune([("a", 1, True, 300), ("b", 2, True, 300), ("c", 3, True, 300), ("stock-1", 1, True, 800), ("stock-2", 2, True, 800),
-                           ("rel_x", 0, True, 800), ("strata", 0, True, 0), ("latest", 9, False, 0), ("y_release", 1, True, 400)], "c") == ["a", "stock-1"]
+                           ("rel_x", 0, True, 800), ("rel_y", 1, True, 800), ("strata", 0, True, 0), ("latest", 9, False, 0), ("y_release", 1, True, 400)], "c") == ["a", "rel_x", "stock-1"]
 
 
 def devbuilds_prune(new):
