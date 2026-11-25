@@ -538,6 +538,13 @@ int main() {
         if (!pp_k_arms_apply(one_off))   { printf("FAIL k arms: an expert off the card is a prediction's to upload\n"); g_fail++; }
         if (!pp_k_arms_apply(no_rate))   { printf("FAIL k arms: an unknown link rate does not hide an expert off the card\n"); g_fail++; }
         if (!pp_k_arms_apply(slow_card)) { printf("FAIL k arms: an expert on the slower card counts as off the fastest\n"); g_fail++; }
+        // layers on two cards, each holding every expert of its own layers (Qwen3.6 -ts 1,1, 2026-11-25): the stream and the mix copied CUDA1's layers to CUDA0,
+        // 3888 MiB a request, 4602 against 6132 prompt i/s off; each layer where it sits is the plain layer split
+        if (!pp_home_holds_all(slow_card, true)) { printf("FAIL home: every layer's card holds its experts, layer parallel only\n"); g_fail++; }
+        if (pp_home_holds_all(slow_card, false)) { printf("FAIL home: all layers on one card is no layer parallel\n"); g_fail++; }
+        if (pp_home_holds_all(one_off, true))    { printf("FAIL home: an expert its card lacks keeps the stream's arms\n"); g_fail++; }
+        if (pp_home_holds_all(no_rate, true))    { printf("FAIL home: an unknown link rate does not hide an expert its card lacks\n"); g_fail++; }
+        if (pp_home_holds_all(pp_sums(4, 2), true)) { printf("FAIL home: no expert counted (no cacheable layer) is no pick\n"); g_fail++; }
     }
     {   // one card or the layer split, from measured ms per token (Qwen3.6 two 3090s 12k/1k 2026-11-24: split 8400 i/s 160 o/s, one card 6200 i/s 151 o/s)
         const double q_one_p = 1000.0 / 6200, q_one_g = 1000.0 / 151, q_spl_p = 1000.0 / 8400, q_spl_g = 1000.0 / 160;
