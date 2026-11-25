@@ -3008,29 +3008,15 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     // did not, in 32-token steps (user 2026-10-24: halving left GLM 3.0 at 8192 for good after one refused 16384, where the size between them fits). Every
     // try below one that fit is a new context: the one that fit is freed first, its buffers would crowd the next. Only an ubatch of ours, the user's -ub is
     // respected. (A GPU fault at run time, Xid 31, kills the CUDA context and cannot be retried.)
+    // Down only (user 2026-11-25): the context's first reserve already cuts the micro-batch to what the card's free VRAM holds (fixed part + per token,
+    // sched_reserve), so a failure here means that size did not fit either; climbing back between a fit and a failure (the bisection of 2026-10-24) built
+    // 8 contexts on W10's RTX 4060 for an actual range of 3616-3936 tokens, each pinning the host inputs again.
     if (lctx == NULL && (!params.ubatch_user || common_autotune_on(params)) && cparams.n_ubatch > 128) {   // a clamp by -ub may still need to go lower
-        uint32_t lo = 0, bad = cparams.n_ubatch;   // the largest size that fit (0: none yet), the smallest that did not
-        while (bad - lo > 32) {
-            const uint32_t m = lo ? (lo + bad) / 2 / 32 * 32 : bad / 2 / 32 * 32;
-            if (m < 128 || m <= lo) {
-                break;
-            }
-            if (lctx) {
-                llama_free(lctx);
-                lctx = NULL;
-            }
-            cparams.n_ubatch = m;
-            LOG_WRN("%s: context creation failed at ubatch %u, trying %u\n", __func__, bad, m);
+        while (!lctx && cparams.n_ubatch / 2 / 32 * 32 >= 128) {
+            const uint32_t bad = cparams.n_ubatch;
+            cparams.n_ubatch = bad / 2 / 32 * 32;
+            LOG_WRN("%s: context creation failed at ubatch %u, trying %u\n", __func__, bad, cparams.n_ubatch);
             lctx = llama_init_from_model(model, cparams);
-            if (lctx) { lo = m; } else { bad = m; }
-        }
-        // the last try was too big: back to the largest that fit. That size can fail on its second try (Kimi K3.1 2026-11-10: 7936 fit, 8064/8000/7968 did not,
-        // 7936 again did not and the whole fork went off: prompt 0.9 t/s through the mapping), so step down from it until one fits
-        for (int k = 0; !lctx && lo >= 128 && k < 8; ++k) {
-            cparams.n_ubatch = lo;
-            lctx = llama_init_from_model(model, cparams);
-            if (!lctx) { LOG_WRN("%s: context creation failed again at ubatch %u, the largest that fit before: trying %u\n", __func__, lo, lo * 15 / 16 / 32 * 32); }
-            lo = lo * 15 / 16 / 32 * 32;
         }
     }
     // still no room: offloading host-weight ops to the GPU needs a staging buffer the size of a weight tensor on top of the compute buffers, which
