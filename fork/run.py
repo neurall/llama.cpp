@@ -6023,6 +6023,7 @@ def cmd_build(a):
         fails = crosstest.run(["-b", a.cross] if a.cross else [])
         if fails: sys.exit(f"build --release: {fails} crossover cells FAIL (run.py test cross): fix the planner, or --no-cross to build anyway")
     log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", f"build-{name}" + ("" if a.machine == "pc1" else f"-{a.machine}") + ".log")
+    if a.machine == "pc1": devbuilds_prune(name)   # old dev builds go before a new one is made (user 2026-11-25; ~70 kept builds filled the disk)
     if a.machine == "pc3" and not a.release:
         sys.exit("build --machine pc3: only the release recipe (clang 20 for the CPU backend, as every published Windows release); the dev bat uses MSVC and fails on the GCC-style kernels. Add --release.")
     if a.machine == "pc3":
@@ -6161,7 +6162,6 @@ def cmd_build(a):
     if os.path.dirname(os.path.abspath(dst)) == os.path.abspath(DEVBUILDS):   # devbuilds/latest -> this build (atomic): queued cells that name "latest" pick it up without a reschedule
         lnk = os.path.join(DEVBUILDS, ".latest.tmp"); os.path.lexists(lnk) and os.remove(lnk); os.symlink(name, lnk); os.replace(lnk, os.path.join(DEVBUILDS, "latest"))
     if a.tree: set_latest_link(a.tree)
-    devbuilds_prune(name)   # only the last builds stay (disk full 2026-11-25)
     if not a.no_regress:
         # the regress is the list fork/runs/regress.csv through `run run` (visible in `run.py run`, rows in the run db); the verdict reads those rows
         r = subprocess.run([sys.executable, os.path.abspath(__file__), "run", "regress", "-b", name, "-nrt"])
