@@ -6521,9 +6521,9 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         std::lock_guard<std::mutex> lk(mc->mtx);
         poolx_zone_take(ps, take, &sg.blocked, [&](int32_t o, int32_t b) {
             layer_state & lo = mc->layers[o];
+            n_evict += lo.slot_expert[b] >= 0;   // an owned block keep-hot emptied (or whose upload was dropped) loses no expert
             evict_slot(mc, lo, b);
             lo.n_own--;
-            n_evict++;
         }, [&](int32_t b) { cls_take_bytes(mc, sg.pcls, b); }, tag);
         n_take += take.size();
     }
