@@ -527,6 +527,18 @@ int main() {
         if (!moe_mode_cache_forced("cache", 1 << 30))                 { printf("FAIL forced cache: a cacheable model keeps --moe mode=cache\n"); g_fail++; }
         if (moe_mode_cache_forced(nullptr, 1 << 30) || moe_mode_cache_forced("stock", 1 << 30)) { printf("FAIL forced cache: no mode=cache, nothing forced\n"); g_fail++; }
     }
+    {   // the predictions' k arms only where the fastest card lacks an expert (Qwen3.6 one card, every expert on it 2026-11-25: k x2 trials, nothing to upload)
+        pp_sums all_on(2, 1), one_off(2, 1), no_rate(2, 1), slow_card(2, 2);
+        pp_sums_add(all_on, 100.0, 1e6, 0.0, true, true, 0.1, 20e3, 20e3, 20e3, 1e3, 0);
+        pp_sums_add(one_off, 100.0, 1e6, 0.0, true, true, 0.1, 20e3, 20e3, 20e3, 1e3, 0);
+        pp_sums_add(one_off, 100.0, 1e6, 0.0, false, true, 0.1, 20e3, 20e3, 20e3, 1e3, 0);
+        pp_sums_add(no_rate, 100.0, 1e6, 0.0, false, true, 0.1, 0.0, 0.0, 0.0, 0.0, 0);        // no link rate measured yet: still an expert to upload
+        pp_sums_add(slow_card, 100.0, 1e6, 0.0, true, false, 0.1, 20e3, 5e3, 5e3, 1e3, 1);     // on the slower card: the stream brings it to the fastest
+        if (pp_k_arms_apply(all_on))     { printf("FAIL k arms: every expert on the fastest card, nothing to predict\n"); g_fail++; }
+        if (!pp_k_arms_apply(one_off))   { printf("FAIL k arms: an expert off the card is a prediction's to upload\n"); g_fail++; }
+        if (!pp_k_arms_apply(no_rate))   { printf("FAIL k arms: an unknown link rate does not hide an expert off the card\n"); g_fail++; }
+        if (!pp_k_arms_apply(slow_card)) { printf("FAIL k arms: an expert on the slower card counts as off the fastest\n"); g_fail++; }
+    }
     {   // one card or the layer split, from measured ms per token (Qwen3.6 two 3090s 12k/1k 2026-11-24: split 8400 i/s 160 o/s, one card 6200 i/s 151 o/s)
         const double q_one_p = 1000.0 / 6200, q_one_g = 1000.0 / 151, q_spl_p = 1000.0 / 8400, q_spl_g = 1000.0 / 160;
         if (place_one_card_pick(false, 0, 0, false, 0, 0, 12000, 1024, false)) { printf("FAIL place: nothing measured runs the estimate's pick (split)\n"); g_fail++; }

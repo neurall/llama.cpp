@@ -25,6 +25,7 @@ struct pp_sums {
     std::vector<double> Uk, Mk;  // the same for a prediction of 2^i x the picks, per i: what the pass's tokens rank that high
     std::vector<double> Ul, Ml, Lb;   // layer parallel, per card: what its layers' card does not hold, over that card's link (us); of it the bytes only the SSD has; all its layers' expert bytes
     std::vector<pp_miss> miss;
+    int64_t n_off = 0;           // experts the fastest card does not hold, counted whether or not a link's rate is known
     explicit pp_sums(size_t n_predictions = 0, size_t n_cards = 0) : Uk(n_predictions, 0.0), Mk(n_predictions, 0.0), Ul(n_cards, 0.0), Ml(n_cards, 0.0), Lb(n_cards, 0.0) {}
 };
 // One expert: S its bytes, Sm the part only the SSD has, on_card whether its layer's card holds it, fastest whether that card has the fastest link, p1 its share of one token's
@@ -36,6 +37,7 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
         s.Lb[card] += S;
         if (!on_card && rb > 0.0) { s.Ul[card] += S / rb; s.Ml[card] += Sm; }
     }
+    if (!(on_card && fastest)) { ++s.n_off; }
     if (r0 > 0.0 && !(on_card && fastest)) {   // the fastest link's card holds it: copied there, else it streams
         s.U += S / r0; s.M += Sm;
         for (size_t i = 0; i < s.Uk.size(); ++i) {
@@ -46,6 +48,9 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
     if (r0 > 0.0 && !on_card) { s.Um += S / r0; s.Mm += Sm; }   // the mix: computed on its home card if a card holds it
     if (!on_card && rl > 0.0) { s.miss.push_back({ std::log1p(-std::min(1.0, p1)), S / rl, rc > 0.0 ? S / rc : 0.0, Sm }); }
 }
+// The predictions' k arms rank the experts a pass will ask for and upload those ahead of it. Where the fastest card holds every expert there is nothing to upload, and
+// the ranking and its ids read back are all they add (Qwen3.6 one card, every expert on it, 2026-11-25: k x1 and k x2 trials on the second request's calls).
+static inline bool pp_k_arms_apply(const pp_sums & s) { return s.n_off > 0; }
 // The misses of a pass of n tokens: uploaded (once per expert the pass touches, us), on the CPU (once per token routed to them, us), and their bytes only the SSD has
 static inline void pp_sums_misses(const pp_sums & s, double n, double & up, double & cpu, double & ssd_bytes) {
     up = 0.0; cpu = 0.0; ssd_bytes = 0.0;
