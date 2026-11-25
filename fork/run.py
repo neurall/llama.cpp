@@ -8286,7 +8286,57 @@ def run_list_pool(model_bytes, mnt="/mnt/huge1g"):
     print(col(33, f"pool {have}->{got}g") + (col(31, f" (wanted {need}g, running without a pool" + (f": {why}" if why else "") + ")") if got < need else ""), flush=True)
 
 
-RUN_LIVE = QDIR + "/run-list.json"   # {pid, log} of the detached list run
+RUN_LIVE = QDIR + "/run-list.json"   # {pid, log} of the detached list run on this host (pc1)
+HW_ALIAS = {"w10": "pc3"}   # the names the user says for a machine id of `run.py machine`
+HW_LABEL = {"pc3": "w10"}
+
+
+def live_file(m):
+    """the {pid, log} file of the detached run of machine m: one per machine, so a list on W10 never blocks or attaches to the one on PC1 (user 2026-11-25)"""
+    return RUN_LIVE if m in (None, "", "pc1") else f"{QDIR}/run-list-{m}.json"
+
+
+def machine_of_argv(argv):
+    """the machine a list or bg command runs on: the value after -pc/--machine (aliases: w10), else pc1"""
+    for i, w in enumerate(argv[:-1]):
+        if w in ("-pc", "--machine"): return HW_ALIAS.get(argv[i + 1], argv[i + 1])
+    return "pc1"
+
+
+def live_runs():
+    """[(machine, {pid, log})] of every detached run alive now"""
+    out = []
+    for f in [RUN_LIVE] + sorted(glob.glob(f"{QDIR}/run-list-*.json")):
+        m = "pc1" if f == RUN_LIVE else os.path.basename(f)[len("run-list-"):-5]
+        if m == "last": continue
+        try: rec = json.load(open(f)); alive_or_raise(rec["pid"]); out.append((m, rec))
+        except (OSError, ValueError, KeyError): pass
+    return out
+
+
+def view_many(runs):
+    """bare `run` with runs on several machines: the newest status block of each log, every line prefixed with its machine (pc1, w10), redrawn every 2 s; Ctrl-C quits the view only"""
+    keep_sgr = re.compile(r"\x1b\[[0-9;?]*[A-Za-ln-z]")   # cursor moves and screen clears out, colours (ESC[..m) kept
+    try:
+        while True:
+            h = shutil.get_terminal_size((150, 40)).lines
+            per = max(4, (h - 2) // max(1, len(runs)) - 1)
+            out = ["\x1b[H\x1b[2J"]
+            for m, rec in runs:
+                lab = HW_LABEL.get(m, m)
+                try:
+                    with open(rec["log"], "rb") as f:
+                        f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 262144)); t = f.read().decode(errors="replace")
+                except OSError as e: t = f"log: {e}"
+                if "\x1e" in t: t = t[t.rindex("\x1e") + 1:]
+                lines = [l for l in keep_sgr.sub("", t).replace("\r", "").split("\n") if l.strip()][-per:]
+                out += [col(1, f"{lab:<4}") + l for l in lines] + [""]
+            sys.stdout.write("\n".join(out)); sys.stdout.flush()
+            time.sleep(2)
+            runs = live_runs() or runs
+    except KeyboardInterrupt:
+        print("\nview closed: the runs go on; `run -hw w10` follows one machine, `run stop` stops them", flush=True)
+        return 0
 
 
 def last_run_rec(r, HW):
@@ -8552,22 +8602,28 @@ class ViewFilter:
         return "".join(out)
 
 
-def run_list_detached(name, argv, cmd=None):
+def run_list_detached(name, argv, cmd=None, hw=None):
+    explicit_hw = hw is not None
     """`run NAME ...` runs the list in a detached process (own session, output in a log) and shows that log: Ctrl-C only closes the view, the run goes on.
     `run NAME ...` again while one runs attaches instead of starting a second: the log is replayed from its start (the status block's cursor codes redraw
     the screen as it was) and followed. `run stop` stops it for real. A dry list (-n) and the detached process itself run inline."""
+    hw = hw or machine_of_argv(cmd or argv); LIVE = live_file(hw)
     if os.environ.get("RUN_DAEMON"):
         try: return run_list(name, argv)
         finally:
-            try: os.remove(RUN_LIVE)
+            try: os.remove(LIVE)
             except OSError: pass
     if any(a in ("-n", "--dry", "--status", "-status", "-nrts") for a in argv): return run_list(name, argv)   # nothing runs: inline, never a detached run (a second --status attached to the first one's output, 2026-11-21)
     def alive():
         try:
-            rec = json.load(open(RUN_LIVE)); alive_or_raise(rec["pid"])
+            rec = json.load(open(LIVE)); alive_or_raise(rec["pid"])
             return rec
         except (OSError, ValueError, KeyError): return None
     rec = alive(); child = None
+    if name is None and not rec and hw == "pc1" and not explicit_hw:   # bare `run`: every machine's run, prefixed; one run elsewhere is followed as it is
+        many = live_runs()
+        if len(many) > 1: return view_many(many)
+        if many: hw = many[0][0]; LIVE = live_file(hw); rec = alive()
     if name is None and not rec and subprocess.call(["pgrep", "-f", "[r]un.py calib"], stdout=subprocess.DEVNULL) == 0:   # a calib is between two probes (each probe is a list of its own): wait for the next one
         print("calib is between two probes: waiting for the next one ...", flush=True)
         for _ in range(180):
@@ -8587,7 +8643,7 @@ def run_list_detached(name, argv, cmd=None):
             p = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + (cmd or ["jobs", name] + list(argv)), stdin=subprocess.DEVNULL, stdout=lf, stderr=lf,
                                  env=dict(os.environ, RUN_DAEMON="1", PYTHONUNBUFFERED="1", COLUMNS=str(shutil.get_terminal_size((100, 24)).columns)), start_new_session=True)
             child = p
-        json.dump({"pid": p.pid, "log": log}, open(RUN_LIVE, "w")); rec = {"pid": p.pid, "log": log}
+        json.dump({"pid": p.pid, "log": log}, open(LIVE, "w")); rec = {"pid": p.pid, "log": log}
         json.dump({"name": name, "argv": list(argv)}, open(QDIR + "/run-list-last.json", "w"))   # `run status` without a list shows this one when none runs
     import signal
     def kill_run(*_):   # SIGINT to the detached run: its Ctrl-C path stops the cell, the server, then the list ends and gives the pool back
@@ -8618,7 +8674,7 @@ def run_list_detached(name, argv, cmd=None):
                     return 0
                 time.sleep(0.5)
         # the next run, with the old log closed first (2026-10-24: a viewer that re-attached from inside the open log kept every old log open, one level deeper per run)
-        if again: return run_list_detached(None, [])
+        if again: return run_list_detached(None, [], hw=hw if explicit_hw else None)
     except KeyboardInterrupt:
         print("\ndetached: the run goes on (Ctrl-C again within 2 s, or Ctrl-\\, stops it); `run NAME ...` re-attaches, `run stop` stops it", flush=True)
         try: time.sleep(2)
@@ -8983,6 +9039,7 @@ def run_list(name, argv):
             pin = "" if o.draft == "auto" else f" --spec-draft-n-max {o.draft} --moe spec-depth={o.draft}"   # auto: the engine's tuner picks and stores the depth
             r["args"] = ((r.get("args") or "") + f" -md {shlex.quote(os.path.expanduser(d))} --spec-type draft-dspark{pin}").strip()
             r["name"] += f"-draft{o.draft}"
+    o.machine = HW_ALIAS.get(o.machine, o.machine)   # -pc w10 = pc3
     if o.machine != "pc1": return run_list_remote(o, rows, name)
     def size(r):   # bytes of the model; a split model counts all its parts (NAME-00001-of-0000N.gguf)
         return sum(os.path.getsize(f) for f in glob.glob(re.sub(r"-\d{5}-of-(\d{5})\.gguf$", r"-*-of-\1.gguf", r["model"]))) if os.path.exists(r["model"]) else 0
@@ -12625,7 +12682,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and (sys.argv[1] in ("-h", "--help") or sys.argv[1] == "run" and len(sys.argv) > 2 and sys.argv[2] in ("-h", "--help")): run_list_help()
     if len(sys.argv) > 2 and sys.argv[1] == "bg" and not os.environ.get("RUN_DAEMON"):   # `bg build NAME ...`: any run.py command as the detached run, so `run` attaches and `run stop` sees it (user 2026-11-09: "run attachable")
         sys.exit(run_list_detached("bg " + " ".join(sys.argv[2:4]), [], cmd=sys.argv[2:]))
-    if len(sys.argv) == 2 and sys.argv[1] == "run": sys.exit(run_list_detached(None, []))   # `jobs` alone: attach to the detached run, if any
+    if len(sys.argv) == 2 and sys.argv[1] == "run": sys.exit(run_list_detached(None, []))
+    if len(sys.argv) == 4 and sys.argv[1] == "run" and sys.argv[2] in ("-hw", "-pc"): sys.exit(run_list_detached(None, [], hw=HW_ALIAS.get(sys.argv[3], sys.argv[3])))   # `run -hw w10`: follow that machine's run only   # `jobs` alone: attach to the detached run, if any
     if len(sys.argv) > 3 and sys.argv[1] == "run" and "-c" in sys.argv[2:-1]:   # `run -c gainers ...` = `run gainers ...`: -c names the campaign list
         i = sys.argv.index("-c", 2); sys.argv[2:i + 2] = [sys.argv[i + 1]] + sys.argv[2:i]
     if len(sys.argv) > 1 and sys.argv[1] in ("sim", "simrec", "runsim"):   # sim replay data (fork/simrec.py): `sim rec` records the truth list's missing rows, `sim [run] MODEL SIZE` replays them from stats.db
