@@ -5782,7 +5782,7 @@ def build_jobs():
         avail = 24.0
     h = time.localtime().tm_hour
     if h >= 22 or h < 7:
-        return 4   # user 2026-11-24: night builds on max 4 threads (fan noise); 2026-11-25 23:00 trial of 32: "too loud"
+        return 8   # user 2026-11-25 23:00: "try 8 threads" (32 too loud; 4 from 2026-11-24)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
 
 def _build_stock(a):
