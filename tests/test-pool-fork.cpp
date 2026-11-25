@@ -1321,6 +1321,9 @@ static void test_regress_room_moves_not_evicts() {
     for (auto & [s, d] : plan) { dst.insert(d); all_free &= owner[d] == -1; all_out &= (d < lo || d >= nb) && s >= lo; }
     report("every expert of the room's blocks gets a destination", (int32_t) plan.size() == room, fmt("%zu of %d", plan.size(), room));
     report("destinations are free blocks, outside the room, distinct", all_free && all_out && (int32_t) dst.size() == (int32_t) plan.size());
+    // the highest free blocks first (pick_slot's order): moved to the front, they sat in the blocks every prompt's lend borrows next
+    report("the highest free blocks first, never the pool's front", !plan.empty() && *dst.begin() == nb - n_exp - room && *dst.rbegin() == nb - n_exp - 1,
+           fmt("blocks %d..%d", dst.empty() ? -1 : *dst.begin(), dst.empty() ? -1 : *dst.rbegin()));
 
     // the same from the front (a prompt's lend): destinations behind the range
     plan = poolx_move_plan(owner, score, nb, 0, room);
