@@ -76,7 +76,7 @@ try:
             def _req():
                 try: res_["b"] = urllib.request.urlopen(rq, timeout=7200).read()
                 except Exception as e: res_["b"] = json.dumps({"error": {"message": str(e)}}).encode()
-            th_ = threading.Thread(target=_req, daemon=True); th_.start()
+            t0_ = time.time(); th_ = threading.Thread(target=_req, daemon=True); th_.start()
             while th_.is_alive():   # a server that dies mid-request is seen within a second, not at the 7200 s timeout
                 th_.join(1)
                 if th_.is_alive() and engine != "strata" and not alive(srv): res_["b"] = json.dumps({"error": {"message": f"server died during request {r}"}}).encode(); break
@@ -84,8 +84,11 @@ try:
             if b'"error"' in body[:200]:
                 log(f"request {r} failed: {body[:200].decode(errors='replace')}"); cause()
                 if engine != "strata" and not alive(srv): log("SERVER_DIED"); break   # no more requests to a dead server
-            open(os.path.join(run, f"resp-{r}.json"), "wb").write(body)
             t = (json.loads(body).get("timings") or {}) if body[:1] == b"{" else {}
+            if t.get("predicted_n") and not t.get("predicted_ms"):   # Strata --plain (Inkling, 0.2.21) reports no decode time: the request's wall time less its prompt time, marked
+                j_ = json.loads(body); t["predicted_ms"] = max(1.0, (time.time() - t0_) * 1000 - (t.get("prompt_ms") or 0)); t["predicted_per_second"] = round(t["predicted_n"] / t["predicted_ms"] * 1000, 2)
+                t["predicted_from_wall"] = 1; j_["timings"] = t; body = json.dumps(j_).encode()
+            open(os.path.join(run, f"resp-{r}.json"), "wb").write(body)
             log(f"request {r} done {time.time():.2f}: \"prompt_per_second\":{t.get('prompt_per_second')} \"predicted_per_second\":{t.get('predicted_per_second')} \"cache_n\":{t.get('cache_n') or 0} \"prompt_n\":{t.get('prompt_n') or 0}")   # cache_n: Strata reuses its prefix even with cache_prompt false, run 2 then computes 5 tokens
 finally:
     stop()

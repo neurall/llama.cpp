@@ -5182,7 +5182,7 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
                          tps=t.get("predicted_per_second"), pp_tps=t.get("prompt_per_second"), n_gen=t.get("predicted_n"), output=txt, ok=0 if loop or not t else 1, args=a.args,
                          note=f"remote {m['ssh']}:{run}" + (" LOOP" if loop else "") + (f" {err}" if err else "")))
         if err: print(f"request {r}: server error: {err}")
-        print(f"request {r}: prompt {t.get('prompt_n')} tokens {t.get('prompt_per_second', 0):.1f} t/s | decode {t.get('predicted_n')} tokens {t.get('predicted_per_second', 0):.2f} t/s"
+        print(f"request {r}: prompt {t.get('prompt_n')} tokens {t.get('prompt_per_second') or 0:.1f} t/s | decode {t.get('predicted_n')} tokens {t.get('predicted_per_second') or 0:.2f} t/s"
               f" | {len(w)} words, distinct 4-grams {len(g4)}{' LOOP' if loop else ''}")
     try:   # the cell's load time from the server's own clock (as a local cell) and its total (load + the requests), stored so -nrt and later tables show them again
         _lm = re.search(r"^(\d+)\.(\d\d)\.(\d{3})\.(\d{3}) \w+ srv\s+llama_server: model loaded", open(os.path.join(QDIR, f"{a.campaign}.remote.server.log"), errors="replace").read(), re.M)
