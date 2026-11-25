@@ -5573,7 +5573,10 @@ static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, i
             // itself is lent, every unit would wait for the experts)
             if (j == 0 && (t->op == GGML_OP_MUL_MAT_ID ||
                            (t->op == GGML_OP_MUL_MAT && s->buffer && ggml_backend_buffer_get_usage(s->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS))) {
-                bytes += t->op == GGML_OP_MUL_MAT_ID && t->src[2] ? (double) s->nb[2] * (double) ggml_nelements(t->src[2]) : (double) ggml_nbytes(s);
+                // an expert's own rows, not nb[2]: the expert cache's views step by a block that holds all three of an expert's tensors (OLMoE: 3x the bytes,
+                // the decode plan put the shared work on 2 side streams with 32 waits a chunk where the stock graph keeps 1 stream and 18)
+                bytes += t->op == GGML_OP_MUL_MAT_ID && t->src[2] ? (double) ggml_row_size(s->type, s->ne[0]) * (double) s->ne[1] * (double) ggml_nelements(t->src[2])
+                                                                  : (double) ggml_nbytes(s);
                 continue;
             }
             u.reads.push_back({ (uintptr_t) s->data, (uintptr_t) s->data + ggml_nbytes(s) });
