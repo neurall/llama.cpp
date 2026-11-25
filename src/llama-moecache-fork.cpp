@@ -6457,7 +6457,7 @@ void llama_moe_cache_kv_tail_detach_fork() {
 // blocks it leaves go back to the free list.
 static void cls_take_bytes(moe_cache * mc, int32_t pc, int32_t b);   // below (grids): another class's block over these bytes gives them back
 static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo, size_t hi, bool do_take, bool do_give,
-                            size_t & n_take, size_t & n_give, size_t & n_evict, int32_t tag = -3) {
+                            size_t & n_take, size_t & n_give, size_t & n_evict, int32_t tag = -3, size_t * n_dropped = nullptr) {
     std::vector<std::pair<size_t, size_t>> rng;
     if (hi > lo) { rng.push_back({ lo, hi }); }
     for (auto & sg : ap.segs) {
@@ -6484,6 +6484,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
             layer_state & lo = mc->layers[j.layer_idx];
             lo.slot_in_flight[j.slot] = false;
             if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
+            if (n_dropped && !j.stream && !j.skipped) { (*n_dropped)++; }   // an expert the cache was to hold: lost like an evicted one
         };
         for (int spin = 0; ; ++spin) {
             bool busy = false;
@@ -8142,14 +8143,13 @@ static bool                   g_room_check = false;   // the room changed: the n
 typedef size_t (*room_set_t)(ggml_backend_buffer_t, size_t);
 // Before CUDA's room takes blocks [from, to) of a class, the uploads into them land where the cache keeps them, so keep_hot_move can move their experts like any
 // other: a landed one is published (the sched is synced, no graph reads a table), a queued one takes a free block outside the range (poolx_retarget), a running one
-// is awaited and published. Adoptions and queued stream uploads are left to kv_blocks_apply (cancelled or dropped, as before). Returns the uploads published.
+// is awaited and published. Adoptions and queued stream uploads are left to kv_blocks_apply (cancelled or dropped, as before). n_pub, n_moved: uploads published, moved.
 // (The room's first grow came 80 ms after the boot fill: keep_hot_move found those blocks busy and the range dropped 241 of Qwen3.6's hottest experts, 2026-11-25.)
-static size_t room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg, int32_t from, int32_t to) {
+static void room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg, int32_t from, int32_t to, size_t & n_pub, size_t & n_moved) {
     auto & ps = mc->pool[sg.pcls];
     auto in_rng = [&](const upload_job & j) {
         return j.layer_idx < mc->layers.size() && mc->layers[j.layer_idx].pcls == sg.pcls && !mc->layers[j.layer_idx].v2u && j.slot >= from && j.slot < to;
     };
-    size_t n_pub = 0;
     for (int spin = 0; spin < 200000; ++spin) {   // 10 s; what is still running then is awaited or dropped by kv_blocks_apply, as before
         bool busy = false;
         {
@@ -8172,6 +8172,7 @@ static size_t room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg,
                 pool_take(mc, j.layer_idx, dst[i]);
                 ls.slot_in_flight[dst[i]] = true;
                 j.slot = dst[i++];
+                n_moved++;
             }
             for (int32_t b = from; b < to && !busy; ++b) {
                 const int32_t o = ps.owner[b];
@@ -8183,12 +8184,11 @@ static size_t room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg,
         if (!busy) { break; }
         std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
-    return n_pub;
 }
 // with no graph and no upload using the pool (the lend's sync, or a call taken back): the blocks CUDA is to get leave the cache, then their chunks are unmapped
 static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) {
     bool any = false;
-    size_t n_settled = 0;
+    bool settled = false;
     for (auto & ap : mc->alias) {
         if (ap.room_max == 0 || ap.room_lo_want >= ap.room_lo) {
             continue;
@@ -8197,7 +8197,7 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
         if (!fn) { ap.room_lo_want = ap.room_lo; continue; }
         if (!synced && sched) { ggml_backend_sched_synchronize(sched); synced = true; }
         const size_t was = ap.room_lo;
-        size_t nt = 0, ng = 0, ne = 0;
+        size_t nt = 0, ng = 0, ne = 0, nd = 0, n_pub = 0, n_moved = 0;
         // the tail area holds the hottest experts: the blocks CUDA takes move theirs into free (else colder) blocks first, so the room evicts only when the pool is full
         // (Qwen3.6 on one card, 2026-11-25: every new call shape took 220 MiB and evicted 241 of its hottest experts with 15214 of 25698 blocks free)
         for (const auto & sg : ap.segs) {
@@ -8206,13 +8206,14 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
             if (ap.room_lo_want >= s1 || was <= s0) { continue; }
             const int32_t from = (int32_t) ((std::max(ap.room_lo_want, s0) - s0) / sg.B);
             const int32_t to   = (int32_t) std::min<size_t>((size_t) sg.n, (std::min(was, s1) - s0 + sg.B - 1) / sg.B);
-            n_settled += room_settle(mc, sg, from, to);
+            room_settle(mc, sg, from, to, n_pub, n_moved);
             std::lock_guard<std::mutex> lk(mc->mtx);
             keep_hot_move(mc, sched, ap, sg, from, to);
         }
         pool_move_begin(ap, ap.room_lo_want, ap.tail_real);   // no upload runs there and none starts until the blocks are CUDA's
-        kv_blocks_apply(mc, ap, ap.room_lo_want, ap.tail_real, true, false, nt, ng, ne, POOLX_ROOM);
+        kv_blocks_apply(mc, ap, ap.room_lo_want, ap.tail_real, true, false, nt, ng, ne, POOLX_ROOM, &nd);
         pool_move_end(ap);
+        settled = settled || n_pub > 0;
         size_t f0 = 0, f1 = 0, tb = 0;
         ggml_backend_dev_memory(ap.dev, &f0, &tb);
         const size_t u = fn(ap.buf, ap.room_vsz - ap.room_lo_want);
@@ -8223,10 +8224,12 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
         ap.room_unmapped = u;
         any = true;
         g_room_check = true;
-        LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: %.0f -> %.0f MiB of the pool's tail (%zu blocks, %zu experts evicted), %.0f MiB of VRAM handed to CUDA, free %.0f -> %.0f MiB\n",
-                ggml_backend_dev_name(ap.dev), (ap.tail_real - was) / 1048576.0, (ap.tail_real - ap.room_lo) / 1048576.0, nt, ne, u / 1048576.0, f0 / 1048576.0, f1 / 1048576.0);
+        LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: %.0f -> %.0f MiB of the pool's tail (%zu blocks, %zu experts evicted, %zu uploads dropped; %zu landed uploads "
+                "published and %zu queued ones sent to free blocks before it), %.0f MiB of VRAM handed to CUDA, free %.0f -> %.0f MiB\n",
+                ggml_backend_dev_name(ap.dev), (ap.tail_real - was) / 1048576.0, (ap.tail_real - ap.room_lo) / 1048576.0, nt, ne, nd, n_pub, n_moved, u / 1048576.0,
+                f0 / 1048576.0, f1 / 1048576.0);
     }
-    if (any || n_settled > 0) {
+    if (any || settled) {
         flush_tables();   // the evicted experts are out of the device tables (the published ones in) before the next graph reads them
     }
     if (any) {
