@@ -5798,7 +5798,7 @@ def _build_stock(a):
              "cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache "
              "-DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF "
              "-DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_SERVER=ON -DGGML_RPC=ON -DGGML_CUDA_CCCL_VERSION=v3.4.3 -DLLAMA_BUILD_UI=OFF; "
-             "cmake --build build --config Release -j $(nproc); "
+             f"cmake --build build --config Release -j {build_jobs()}; "   # build_jobs: 4 at night (fans)
              "cp -L /usr/local/cuda/lib64/libcudart.so.12 /usr/local/cuda/lib64/libcublas.so.12 /usr/local/cuda/lib64/libcublasLt.so.12 build/bin/; "
              f"chown -R {os.getuid()}:{os.getgid()} build")
     log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", f"build-stock-{h}.log")
@@ -5834,7 +5834,7 @@ def _linux_modules(W, log):
     gitc = _git(W, "rev-parse", "--path-format=absolute", "--git-common-dir")
     base = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache", "-e", "CCACHE_MAXSIZE=100G",
             "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}", "-v", f"{gitc}:{gitc}:ro",
-            "-v", os.path.join(W, "fork", "docker") + ":/s:ro"]
+            "-v", os.path.join(W, "fork", "docker") + ":/s:ro", "-e", f"JOBS={build_jobs()}"]   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
     out = []
     for img, mnt, script, lib in (("llama-rel-el8-vk", ["-v", "/lib/x86_64-linux-gnu:/hostlib:ro"], "build-vk.sh", "build-linux-vk/bin/libggml-vulkan.so"),
                                   ("llama-rel-el8-hip", ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"], "build-hip.sh", "build-linux-hip/bin/libggml-hip.so")):
@@ -6103,7 +6103,7 @@ def cmd_build(a):
              "-DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=ON "
              f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS={'ON' if a.release or any(t.startswith('test-') for t in a.targets) else 'OFF'} -DLLAMA_BUILD_UI=OFF "
              "-DCMAKE_EXE_LINKER_FLAGS=\"$SLD -pthread\" -DCMAKE_SHARED_LINKER_FLAGS=\"$SLD\" -DCMAKE_MODULE_LINKER_FLAGS=\"$SLD\" && "
-             + (f"cmake --build {B} -j $(nproc)" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity " + " ".join(a.targets)))
+             + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity " + " ".join(a.targets)))
     lk = queue_lock(wait=True)   # no build while a benchmark runs (a build takes the CPU the measurements use)
     iid = _image("llama-rel-el8", keep=a.release)
     idf = os.path.join(B, ".image-id")   # a build dir keeps the absolute toolkit paths of the image that configured it (CUDA 13.2 paths broke a 13.4 release build, 2026-10-22): another image, or a dir from before this check, is configured afresh; the objects come back from ccache
