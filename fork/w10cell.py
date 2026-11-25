@@ -44,7 +44,7 @@ try:
         log("SERVER_DIED"); cause()
     else:
         log(f"server ready {time.time():.2f}")
-        REQ_POS = [0]
+        REQ_POS = [0]; FIRST_TOK = {}; REQ_R = [0]   # FIRST_TOK[r]: this clock when request r's first answer token showed (Strata --plain misreports its timings)
         def poll():   # the server's /slots progress, one line a second into stats.log (as run.sh on Linux): run.py on PC1 tails it for the `now:` line
             import re, threading
             with open(os.path.join(run, "stats.log"), "a") as f:
@@ -58,13 +58,14 @@ try:
                     if engine == "strata":   # Strata's /status: phase, prompt_tokens, generated (its /slots has only the prompt size)
                         try: st_ = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=4).read())
                         except Exception: st_ = {}
+                        if st_.get("busy") and st_.get("generated", 0) > 0: FIRST_TOK.setdefault(REQ_R[0], time.time())
                         if st_.get("busy"):
                             ks = [f'"n_prompt_tokens":{st_.get("prompt_tokens", 0)}', f'"n_decoded":{st_.get("generated", 0)}'] + ([f'"n_prompt_tokens_done":{st_.get("prompt_tokens", 0)}'] if st_.get("phase") == "answering" else [])
                     f.write(f"{time.time():.3f} " + " ".join(ks) + (f' "n_prompt_tokens_done":{int(dn[-1])}' if dn and engine != "strata" else "") + "\n"); f.flush()
                     time.sleep(1)
         import threading; threading.Thread(target=poll, daemon=True).start()
         for r in range(1, n + 1):
-            REQ_POS[0] = os.path.getsize(os.path.join(run, "server.log"))
+            REQ_POS[0] = os.path.getsize(os.path.join(run, "server.log")); REQ_R[0] = r
             body_ = open(os.path.join(run, "req.json"), "rb").read()
             if engine == "strata" and r > 1:   # Strata keeps its prefix cache even with cache_prompt false (run 2 computed 5 of 13786 tokens): a run tag at the START makes it compute the whole prompt, as our run 2 does
                 j_ = json.loads(body_); m_ = (j_.get("messages") or [{}])[0]
@@ -85,9 +86,12 @@ try:
                 log(f"request {r} failed: {body[:200].decode(errors='replace')}"); cause()
                 if engine != "strata" and not alive(srv): log("SERVER_DIED"); break   # no more requests to a dead server
             t = (json.loads(body).get("timings") or {}) if body[:1] == b"{" else {}
-            if t.get("predicted_n") and not t.get("predicted_ms"):   # Strata --plain (Inkling, 0.2.21) reports no decode time: the request's wall time less its prompt time, marked
-                j_ = json.loads(body); t["predicted_ms"] = max(1.0, (time.time() - t0_) * 1000 - (t.get("prompt_ms") or 0)); t["predicted_per_second"] = round(t["predicted_n"] / t["predicted_ms"] * 1000, 2)
-                t["predicted_from_wall"] = 1; j_["timings"] = t; body = json.dumps(j_).encode()
+            if t.get("predicted_n") and not t.get("predicted_ms"):   # Strata --plain (Inkling, 0.2.21): no decode time, and run 2's prompt time 0.94 s for 18648 tokens in a 160 s request. Both from this clock: start, first answer token (/status), end; marked
+                j_ = json.loads(body); t1_ = time.time(); ft_ = FIRST_TOK.get(r)
+                if ft_ and t0_ < ft_ < t1_:
+                    t["engine_prompt_ms"] = t.get("prompt_ms"); t["prompt_ms"] = (ft_ - t0_) * 1000; t["prompt_per_second"] = round((t.get("prompt_n") or 0) / t["prompt_ms"] * 1000, 1)
+                t["predicted_ms"] = max(1.0, (t1_ - t0_) * 1000 - (t.get("prompt_ms") or 0)); t["predicted_per_second"] = round(t["predicted_n"] / t["predicted_ms"] * 1000, 2)
+                t["timed_by_client"] = 1; j_["timings"] = t; body = json.dumps(j_).encode()
             open(os.path.join(run, f"resp-{r}.json"), "wb").write(body)
             log(f"request {r} done {time.time():.2f}: \"prompt_per_second\":{t.get('prompt_per_second')} \"predicted_per_second\":{t.get('predicted_per_second')} \"cache_n\":{t.get('cache_n') or 0} \"prompt_n\":{t.get('prompt_n') or 0}")   # cache_n: Strata reuses its prefix even with cache_prompt false, run 2 then computes 5 tokens
 finally:
