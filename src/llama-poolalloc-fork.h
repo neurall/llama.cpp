@@ -619,6 +619,22 @@ static std::vector<std::pair<int32_t, int32_t>> poolx_move_plan(const std::vecto
     for (size_t i = 0; i < hot.size() && i < cold.size() && hot[i].sc > cold[i].sc; ++i) { mv.push_back({ hot[i].b, cold[i].b }); }
     return mv;
 }
+// New blocks for uploads still queued (not one byte copied) into blocks [from, to) that leave the cache: the free blocks (owner -1) of [0, n_active) outside the
+// range, the highest first (pick_slot's order: the experts placed best sit at the back), each once. dst[i] is queued[i]'s new block, -1 for a job outside the
+// range or when no free block is left (the range drops that job, as before).
+// (Qwen3.6 on one card, 2026-11-25: CUDA's room grew 80 ms after the boot fill over 241 blocks whose uploads were still queued or not yet published, and
+// dropped them all with 15214 of 25698 blocks free: 281 misses on the first request.)
+static std::vector<int32_t> poolx_retarget(const std::vector<int32_t> & owner, const std::vector<int32_t> & queued, int32_t n_active, int32_t from, int32_t to) {
+    std::vector<int32_t> dst(queued.size(), -1);
+    int32_t d = std::min<int32_t>(n_active, (int32_t) owner.size());
+    for (size_t i = 0; i < queued.size(); ++i) {
+        if (queued[i] < from || queued[i] >= to) { continue; }
+        while (--d >= 0 && (owner[d] != -1 || (d >= from && d < to))) {}
+        if (d < 0) { break; }
+        dst[i] = d;
+    }
+    return dst;
+}
 
 // The picks of one step from one scan. poolx_pick_slot scans every block of the class for each pick: a decode step of Qwen3.8 made 9 to 21 picks of about 40 us
 // each (335 to 854 us a token on the thread the card waits for, 2026-11-19). Between the picks of a step only the picked blocks change (their upload is in
