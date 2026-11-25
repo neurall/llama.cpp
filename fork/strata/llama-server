@@ -10,7 +10,7 @@
 # Every arm: one request at a time (--parallel 1, as every cell), 32k context (the longest cell prompt is 17.7k), no picture reader, no tuning run.
 . /p/bw/sh/env.sh
 case "$1" in
-    --version) echo "version: 1 ($("$S" --version | cut -d"(" -f1 | xargs), engine $(ls -t /p/bw/sh/data/strata/components/engine | head -1 | cut -d- -f1))"; exit 0 ;;
+    --version) echo "version: 1 ($("$S" --version | cut -d"(" -f1 | xargs), engine $([[ $(basename "$(dirname "$0")") =~ -e([0-9]+\.[0-9]+\.[0-9]+)$ ]] && echo "${BASH_REMATCH[1]}" || ls -t /p/bw/sh/data/strata/components/engine | head -1 | cut -d- -f1))"; exit 0 ;;
     --help|-h) echo "usage: llama-server -m MODEL --port PORT (Strata stand-in, other flags are ignored)"; exit 0 ;;
 esac
 model= port=8080
@@ -29,17 +29,25 @@ esac
 # prompt lookup off; the Inkling engine (strata-inkling) has no such option and stops at start on it
 [[ $arm == *-plain || $arm == *-full ]] && [[ $(basename "$model") != Inkling* ]] && args+=(--set suffix-draft=0)
 "$S" launch --stop >/dev/null 2>&1   # a server a killed run left behind
-if [[ $arm == *-nsys ]]; then
+pin=; [[ $arm =~ -e([0-9]+\.[0-9]+\.[0-9]+)$ ]] && pin=${BASH_REMATCH[1]}   # strata-<ver>-e<engine ver>: the same server.py start with that installed engine (0.1.66 fails its own start check on RTX 3090 for Qwen3.8: "layer 0 never rang", 2026-11-25; 0.1.60 ran it 11-18)
+if [[ $arm == *-nsys || -n $pin ]]; then
     # the engine under nsys (engine-nsys.sh beside this file): Strata's own server, started directly on the settings of the model's last launch with the engine
     # replaced by the wrapper. Not through `strata launch`: it checks every engine file against its manifest and puts a changed engine aside.
     last=$(grep -l -F "$model" "$XDG_STATE_HOME"/strata/launch/*-32k.json 2>/dev/null | head -1)
     [ -n "$last" ] || { echo "strata stand-in: no earlier launch of $model (run the -full arm once: its settings are used)" >&2; exit 2; }
+    here=$(dirname "$(readlink -f "$0")")
     export STRATA_NSYS_EXE=$(grep -o '"exe": *"[^"]*"' "$last" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+    exe=$here/engine-nsys.sh; libs=
+    if [ -n "$pin" ]; then
+        libs=$(ls -d /p/bw/sh/data/strata/components/engine/"$pin"-linux-* 2>/dev/null | head -1)
+        [ -x "$libs/strata" ] || { echo "strata stand-in: engine $pin is not installed" >&2; exit 2; }
+        exe=$libs/strata
+    fi
     T=$(dirname "$(dirname "$(readlink -f "$S")")")
     c=$(grep -o '"cwd": *"[^"]*"' "$last" | head -1 | sed 's/.*"\([^"]*\)"$/\1/'); [ -f "$c/serve/server.py" ] && T=$c   # the launch's control component (Inkling: 0.1.66, the terminal's server cannot read its tokenizer)
-    here=$(dirname "$(readlink -f "$0")"); cfg=$(mktemp); ready=$(mktemp -u)
-    "$T/python/bin/python3.12" -c 'import json, sys; d = json.load(open(sys.argv[1])); d.update(exe=sys.argv[3], port=int(sys.argv[4]), log=sys.argv[2] + ".engine.log"); json.dump(d, open(sys.argv[2], "w"))' "$last" "$cfg" "$here/engine-nsys.sh" "$port"
-    echo "strata stand-in ($arm): server.py on the settings of $last, the engine under nsys"
+    cfg=$(mktemp); ready=$(mktemp -u)
+    "$T/python/bin/python3.12" -c 'import json, sys; d = json.load(open(sys.argv[1])); d.update(exe=sys.argv[3], port=int(sys.argv[4]), log=sys.argv[2] + ".engine.log"); d["lib_dirs"] = [sys.argv[5]] if sys.argv[5] else d.get("lib_dirs", []); json.dump(d, open(sys.argv[2], "w"))' "$last" "$cfg" "$exe" "$port" "$libs"
+    echo "strata stand-in ($arm): server.py on the settings of $last, engine $exe"
     "$T/python/bin/python3.12" "$T/serve/server.py" --engine strata --config "$cfg" --port "$port" --no-api-key --gpu "$gpus" --ready-file "$ready" &
     srv=$!
     tail -n +1 -F "$cfg.engine.log" 2>/dev/null & tailpid=$!
