@@ -1423,6 +1423,24 @@ static void test_regress_room_keeps_queued_uploads() {
            fmt("%d %d %d", d2.size() > 0 ? d2[0] : -9, d2.size() > 1 ? d2[1] : -9, d2.size() > 2 ? d2[2] : -9));
 }
 
+// [2026-11-25] A card whose pool holds every expert still left some out: the slot count stopped at n_expert - 1 (the per-layer layout's dummy slot, which the pool
+// does not have), and CUDA's room took its blocks from the tail class's share. OLMoE on one card: the 3.92 MiB class of 8 layers had 504 blocks for 512 experts,
+// its room up to 52 more, while the other class held 5883 blocks no expert of it could use; every prompt streamed what was missing. Rule: when every expert fits,
+// each class holds all of them and the tail class also its tail area's blocks.
+static void test_regress_pool_holds_every_expert() {
+    printf("a pool that fits every expert holds all of them, the room's blocks on top:\n");
+    const size_t M = 1024 * 1024, B = (size_t) (3.92 * M), area = 52 * B;   // the log: "the last 204 MiB of the pool (52 blocks of 3.92 MiB)"
+    const int32_t E = 64, layers = 8;
+    const int32_t slots = poolx_slots_cap(1000, E, true);
+    report("the pool's share is every expert of a layer", slots == E && poolx_slots_cap(1000, E, false) == E - 1, fmt("pool %d, per-layer layout %d", slots, poolx_slots_cap(1000, E, false)));
+    report("what does not fit stays what fits", poolx_slots_cap(40, E, true) == 40 && poolx_slots_cap(-3, E, true) == 0);
+    const int32_t top = poolx_tail_topup(slots, E, area, B, (size_t) 5 << 30);
+    const int32_t nblk = slots * layers + top;
+    report("the tail class holds its experts with the room at its largest", top == 52 && nblk - (int32_t) ((area + B - 1) / B) >= E * layers, fmt("%d blocks, %d for the room", nblk, top));
+    report("no blocks on top while not every expert fits", poolx_tail_topup(E - 1, E, area, B, (size_t) 5 << 30) == 0);
+    report("never more than the VRAM left", poolx_tail_topup(E, E, area, B, 10 * B + 5) == 10 && poolx_tail_topup(E, E, area, B, 0) == 0 && poolx_tail_topup(E, E, 0, B, (size_t) 5 << 30) == 0);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1460,6 +1478,7 @@ int main(int argc, char ** argv) {
     test_regress_room_moves_not_evicts();
     test_regress_draft_area();
     test_regress_room_keeps_queued_uploads();
+    test_regress_pool_holds_every_expert();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

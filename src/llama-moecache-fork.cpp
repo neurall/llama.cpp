@@ -11558,7 +11558,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             }
             // one extra (dummy) slot per layer is allocated on top
             const int64_t fit = (int64_t) ((free - margin) / per_slot) - 1;
-            return (int32_t) std::max<int64_t>(0, std::min<int64_t>(fit, n_expert - 1));
+            return poolx_slots_cap(fit, n_expert, pool_on);
         };
 
         auto alloc_group = [&](ggml_backend_buffer_type_t buft, const std::vector<cand> & cands, bool tables_only) -> bool {
@@ -11688,7 +11688,13 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 if (n_slots < 0 && !order.empty() && sz_dev == ggml_backend_buft_get_device(buft)) {
                     size_t want = 4096;
                     for (size_t c : order) { want += (size_t) nblk[c] * pl.cls[c].B; }
-                    if (sz_free > sz_margin + want) { extra = (int32_t) ((sz_free - sz_margin - want) / pl.cls[order[0]].B); }
+                    size_t left = sz_free > sz_margin + want ? sz_free - sz_margin - want : 0;
+                    // every expert fits: the tail class also holds the blocks CUDA's room takes from it, or each grow of the room evicts that many of its experts
+                    const size_t  back = order.back();
+                    const int32_t top  = poolx_tail_topup(slots, (int32_t) ll[pl.cls[back].members[0]]->ffn_up_exps->ne[2], sz_area + sz_pins, pl.cls[back].B, left);
+                    nblk[back] += top;
+                    left       -= (size_t) top * pl.cls[back].B;
+                    extra = (int32_t) (left / pl.cls[order[0]].B);
                     nblk[order[0]] += extra;
                 }
                 // --moe pool-floor=1: every class can hold one whole layer's experts, paid by the class with the most layers. The prompt chain refuses a pass a class cannot hold
