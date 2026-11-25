@@ -6161,6 +6161,7 @@ def cmd_build(a):
     if os.path.dirname(os.path.abspath(dst)) == os.path.abspath(DEVBUILDS):   # devbuilds/latest -> this build (atomic): queued cells that name "latest" pick it up without a reschedule
         lnk = os.path.join(DEVBUILDS, ".latest.tmp"); os.path.lexists(lnk) and os.remove(lnk); os.symlink(name, lnk); os.replace(lnk, os.path.join(DEVBUILDS, "latest"))
     if a.tree: set_latest_link(a.tree)
+    devbuilds_prune(name)   # only the last builds stay (disk full 2026-11-25)
     if not a.no_regress:
         # the regress is the list fork/runs/regress.csv through `run run` (visible in `run.py run`, rows in the run db); the verdict reads those rows
         r = subprocess.run([sys.executable, os.path.abspath(__file__), "run", "regress", "-b", name, "-nrt"])
@@ -6170,6 +6171,36 @@ def cmd_build(a):
         ref = os.path.basename(os.path.realpath(cur)) if os.path.exists(cur) else None
         bi = dict(l.strip().split("=", 1) for l in open(os.path.join(dst, "BUILD_INFO")) if "=" in l)
         sys.exit(regress_list_verdict(csv_load("run-history.csv"), regress_label(dst), ref, dst, 0.97, bi.get("commit") if bi.get("patch", "0") == "0" else None))
+
+
+def devbuilds_to_prune(entries, new):
+    """Dev builds to delete after build `new` (user 2026-11-25: no builds older than the last, stock too; ~70 kept builds filled the disk).
+    entries: [(name, mtime, is_dir_not_link, size_mb)]. Kept: `new` and the one dev build before it (an A/B pair), the newest stock-*,
+    the newest *_release, rel_* (the last public release, the gate baseline), stubs under 2 MB (strata/adamant launchers), links."""
+    real = [(n, t) for n, t, d, mb in entries if d and mb >= 2]
+    keep = {new}
+    for pick in (lambda n: n.startswith("stock-"), lambda n: n.endswith("_release")):
+        c = sorted((t, n) for n, t in real if pick(n))
+        if c: keep.add(c[-1][1])
+    dev = sorted((t, n) for n, t in real if not n.startswith(("stock-", "rel_")) and not n.endswith("_release") and n != new)
+    if dev: keep.add(dev[-1][1])
+    return sorted(n for n, t in real if n not in keep and not n.startswith("rel_"))
+
+
+assert devbuilds_to_prune([("a", 1, True, 300), ("b", 2, True, 300), ("c", 3, True, 300), ("stock-1", 1, True, 800), ("stock-2", 2, True, 800),
+                           ("rel_x", 0, True, 800), ("strata", 0, True, 0), ("latest", 9, False, 0), ("y_release", 1, True, 400)], "c") == ["a", "stock-1"]
+
+
+def devbuilds_prune(new):
+    ents = []
+    for n in os.listdir(DEVBUILDS):
+        p_ = os.path.join(DEVBUILDS, n)
+        if n.startswith("."): continue
+        isd = os.path.isdir(p_) and not os.path.islink(p_)
+        mb = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p_) for f in fs if not os.path.islink(os.path.join(r, f))) // 2**20 if isd else 0
+        ents.append((n, os.path.getmtime(p_), isd, mb))
+    for n in devbuilds_to_prune(ents, new):
+        shutil.rmtree(os.path.join(DEVBUILDS, n), ignore_errors=True); print(f"build: removed old dev build {n}", flush=True)
 
 
 def cmd_quick(a):
