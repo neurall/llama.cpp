@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink-tpp2p-tet,ink2m,2,tetrisc,1024,-sm tensor env:GGML_CUDA_P2P=1 env:GGML_CUDA_XCOPY=peer,
+ink-tpp2p-12k,ink2m,2,pf12k1k,2048,-sm tensor env:GGML_CUDA_P2P=1 env:GGML_CUDA_XCOPY=peer,

@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+qf-q36,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0

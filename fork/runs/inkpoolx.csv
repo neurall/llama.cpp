@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+ink-nopool-128k16,ink2m,2,pf128k,16,,
+ink-pool-128k16,ink2m,2,pf128k,16,--moe mode=cache,
+ink-nopool-60k16,ink2m,2,pf60k,16,,
+ink-pool-60k16,ink2m,2,pf60k,16,--moe mode=cache,
+ink-nopool-tet8k,ink2m,2,tetrisc,8192,,
+ink-pool-tet8k,ink2m,2,tetrisc,8192,--moe mode=cache,

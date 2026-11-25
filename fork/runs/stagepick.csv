@@ -1,0 +1,9 @@
+name,model,n,test,tokens,args,extra
+glm35-12k-1k,glm35,2,pf12k1k,1024,,--env PERF_LEDGER=0
+glm35-12k-1k-staged,glm35,2,pf12k1k,1024,"--moe staging=1",--env PERF_LEDGER=0
+glm30-12k-1k,glm,2,pf12k1k,1024,,--env PERF_LEDGER=0
+glm30-12k-1k-staged,glm,2,pf12k1k,1024,"--moe staging=1",--env PERF_LEDGER=0
+mimo-12k-1k,mimo,2,pf12k1k,1024,,--env PERF_LEDGER=0
+mimo-12k-1k-staged,mimo,2,pf12k1k,1024,"--moe staging=1",--env PERF_LEDGER=0
+qni4-12k-1k,qn_iq4xs,2,pf12k1k,1024,,--env PERF_LEDGER=0
+qni4-12k-1k-staged,qn_iq4xs,2,pf12k1k,1024,"--moe staging=1",--env PERF_LEDGER=0

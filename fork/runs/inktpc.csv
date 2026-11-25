@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+ink-tp32k-tet,ink2m,1,tetrisc,1024,-sm tensor -c 32768 -lv 4,

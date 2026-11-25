@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+c36-async,qwen36,4,ppl,2048,"--cpu-moe --moe-expert-cache 90",--clean-state --env CUDA_VISIBLE_DEVICES=1
+c36-sync,qwen36,4,ppl,2048,"--cpu-moe --moe-expert-cache 90",--clean-state --env CUDA_VISIBLE_DEVICES=1 --env LLAMA_ASYNC_LOAD=0
+c36-slow,qwen36,4,ppl,2048,"--cpu-moe --moe-expert-cache 90",--clean-state --env CUDA_VISIBLE_DEVICES=1 --env LLAMA_MOE_RD_QD=1 --env LLAMA_MOE_RD_BLK_KB=64
