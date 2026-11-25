@@ -274,7 +274,7 @@ void dsplit_cards_update(const llama_model & model, const dsplit_set & S) {
         // the expert card: the fastest compute first (a shared-memory GPU's "link" is a memcpy, it says nothing about what the card can compute: Radeon 780M 29 GB/s
         // against an RTX 4060's 13, at 1/11 of its compute); cards within 30% of the best count as equal, so two like cards on x16 and x4 still go by link. Among
         // those the fastest link, and within 10% of that the card the one-card passes run on. No probe (compute 0): every card is a candidate, the link decides.
-        auto comp = [](ggml_backend_dev_t d) { const auto * r = llama_gpu_probe_find_fork(d); return r ? r->compute : 0.0; };
+        auto comp = [](ggml_backend_dev_t d) { const auto * r = llama_gpu_probe_find_fork(d); return r ? llama_gpu_probe_rate_fork(*r) : 0.0; };   // the sustained rate (a cold short batch read like cards 0.69:1)
         double ctop = 0.0;
         for (const auto & p : v) { ctop = std::max(ctop, comp(p.second)); }
         double ltop = 0.0;
