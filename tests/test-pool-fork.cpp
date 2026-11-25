@@ -1388,6 +1388,41 @@ static void test_regress_draft_area() {
     report("a release keeps the area's blocks lent, gives the rest back", kept && back);
 }
 
+// [2026-11-25] CUDA's room still evicted its blocks' experts after keep-hot: its first grow came 80 ms after the boot fill, whose uploads into those blocks were still
+// queued or landed but not published. Busy, they could not move, and the range dropped them: Qwen3.6 one card, 241 of 261 blocks with 15214 blocks free. Rule:
+// a queued upload into a range leaving the cache takes a free block outside it (no byte is copied yet), the highest first, while one is left.
+static void test_regress_room_keeps_queued_uploads() {
+    printf("room points the uploads queued into its blocks at free blocks:\n");
+    const int32_t nb = 25698, top = 261, held = 20, lo = nb - top, to = nb - held, n_free = 15214;
+    std::vector<int32_t> owner(nb, 7);   // every block holds an expert, but 15214 free ones low in the pool and the room's own 20 at the top
+    for (int32_t b = 0; b < n_free; ++b) { owner[b] = -1; }
+    for (int32_t b = to; b < nb; ++b) { owner[b] = POOLX_ROOM; }
+    std::vector<int32_t> queued;   // the boot fill's uploads into the 241 blocks the room grows over, plus some elsewhere
+    for (int32_t b = lo; b < to; ++b) { queued.push_back(b); }
+    for (int32_t b = n_free; b < n_free + 50; ++b) { queued.push_back(b); }
+    auto dst = poolx_retarget(owner, queued, nb, lo, to);
+    std::set<int32_t> seen;
+    int32_t n_moved = 0, n_bad = 0;
+    for (size_t i = 0; i < queued.size(); ++i) {
+        const bool in = queued[i] >= lo && queued[i] < to;
+        if (!in) { n_bad += dst[i] != -1; continue; }   // a job outside the range keeps its block
+        if (dst[i] < 0) { continue; }
+        n_moved++;
+        n_bad += owner[dst[i]] != -1 || (dst[i] >= lo && dst[i] < to) || !seen.insert(dst[i]).second;
+    }
+    report("every queued upload of the range gets a free block outside it, each once", dst.size() == queued.size() && n_moved == top - held && n_bad == 0,
+           fmt("%d of %d moved, %d bad", n_moved, top - held, n_bad));
+    report("the highest free blocks first", !seen.empty() && *seen.rbegin() == n_free - 1 && *seen.begin() == n_free - (top - held));
+
+    // free blocks only inside the range or past n_active: none is a destination; fewer free blocks than jobs: the first jobs get them, the rest keep their blocks
+    std::vector<int32_t> o2(100, 3);
+    o2[95] = -1; o2[10] = -1; o2[20] = -1; o2[99] = -1;   // 95: in the range [90, 98); 99: past n_active 98
+    std::vector<int32_t> q2 = { 90, 91, 92 };
+    auto d2 = poolx_retarget(o2, q2, 98, 90, 98);
+    report("only free blocks outside the range and below n_active, the rest keep theirs", d2.size() == 3 && d2[0] == 20 && d2[1] == 10 && d2[2] == -1,
+           fmt("%d %d %d", d2.size() > 0 ? d2[0] : -9, d2.size() > 1 ? d2[1] : -9, d2.size() > 2 ? d2[2] : -9));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1424,6 +1459,7 @@ int main(int argc, char ** argv) {
     test_regress_pool_buffer_limits();
     test_regress_room_moves_not_evicts();
     test_regress_draft_area();
+    test_regress_room_keeps_queued_uploads();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
