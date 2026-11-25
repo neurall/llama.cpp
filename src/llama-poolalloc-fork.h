@@ -353,6 +353,18 @@ static inline poolx_buf_plan poolx_buffer_plan(size_t total, size_t longest_run,
     p.class_cap = std::min(max_alloc, max_span);
     return p;
 }
+// The experts a layer's share of a card holds (slots_for): what fits, at most all of them. The per-layer layout (--moe pool=0) keeps a dummy slot per layer and
+// stops at n_expert - 1; the block pool has none (an uncached expert is -1 in its tables). Its blocks past the shares are only the first class's: a class short
+// of whole layers never got the rest (OLMoE on one card, 2026-11-25: 63 of 64, the 3.92 MiB class 504 blocks for 512 experts).
+static inline int32_t poolx_slots_cap(int64_t fit, int64_t n_expert, bool pool) {
+    return (int32_t) std::max<int64_t>(0, std::min<int64_t>(fit, pool ? n_expert : n_expert - 1));
+}
+// Blocks the tail class (the pool's last, under CUDA's room) gets on top of its share when the share is every expert: its tail area's, which the room takes
+// when it grows (a class without them loses that many experts at every grow). No more than `left`, the bytes past every class's share; the rest goes to the first class.
+static inline int32_t poolx_tail_topup(int32_t slots, int32_t n_expert, size_t area_bytes, size_t B, size_t left) {
+    if (slots < n_expert || B == 0) { return 0; }
+    return (int32_t) std::min((area_bytes + B - 1) / B, left / B);
+}
 // The room's first byte after a give-back: the blocks [room_lo, E) leave the room when every chunk they touch can be mapped again. The driver backs whole
 // chunks (the VMM granularity `gran`, 2 MiB) and a block need not end on a chunk edge (Qwen3.8 IQ4_XS: 2.24 MiB blocks): a give-back counted in bytes
 // handed back a block whose second chunk the driver could not back with 3 MiB free (build room_graphs_clear 2026-11-16: a refill copy into it, abort).
