@@ -517,6 +517,16 @@ int main() {
         if (fits_one_card_pick(23 * G, G, two, 2) != -1)   { printf("FAIL one card: 23 GiB + 1 reserve on 2x23 does not fit one card\n"); g_fail++; }
         if (fits_one_card_pick(5 * G, G, two, 1) != -1)    { printf("FAIL one card: a single card needs no pick\n"); g_fail++; }
     }
+    {   // --moe mode=cache only where the cache can hold a layer (Inkling 2 Mini, merged ffn_gate_up_exps, one card 2026-11-25: the forced cache left every
+        // expert in RAM with 0 cache slots, decode 31.5 o/s against 79 without it)
+        if (!moe_cache_holds_tensor("blk.0.ffn_gate_exps.weight"))   { printf("FAIL cacheable: a separate gate tensor is held\n"); g_fail++; }
+        if (moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight")) { printf("FAIL cacheable: a merged gate_up tensor is not held\n"); g_fail++; }
+        if (moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.scale"))  { printf("FAIL cacheable: a merged gate_up scale is not held\n"); g_fail++; }
+        if (moe_cache_holds_tensor("blk.0.ffn_gate_chexps.weight"))  { printf("FAIL cacheable: chunk experts are not held\n"); g_fail++; }
+        if (moe_mode_cache_forced("cache", 0))                     { printf("FAIL forced cache: no cacheable layer (Inkling 2) runs without the cache\n"); g_fail++; }
+        if (!moe_mode_cache_forced("cache", 1 << 30))                 { printf("FAIL forced cache: a cacheable model keeps --moe mode=cache\n"); g_fail++; }
+        if (moe_mode_cache_forced(nullptr, 1 << 30) || moe_mode_cache_forced("stock", 1 << 30)) { printf("FAIL forced cache: no mode=cache, nothing forced\n"); g_fail++; }
+    }
     {   // one card or the layer split, from measured ms per token (Qwen3.6 two 3090s 12k/1k 2026-11-24: split 8400 i/s 160 o/s, one card 6200 i/s 151 o/s)
         const double q_one_p = 1000.0 / 6200, q_one_g = 1000.0 / 151, q_spl_p = 1000.0 / 8400, q_spl_g = 1000.0 / 160;
         if (place_one_card_pick(false, 0, 0, false, 0, 0, 12000, 1024, false)) { printf("FAIL place: nothing measured runs the estimate's pick (split)\n"); g_fail++; }
