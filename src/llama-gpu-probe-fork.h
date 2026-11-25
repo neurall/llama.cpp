@@ -4,6 +4,7 @@
 
 #include "ggml-backend.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,27 @@ struct llama_gpu_probe_fork_result {
                                  // synchronous (median). What a card costs whoever waits for its result in decode: link latency both ways and compute in ONE
                                  // number, so cards rank right whatever makes them slow (a fast card in a narrow slot, a slow card in a wide one)
 };
+
+// The compute rate the card picks read: the sustained one where measured, else the short batch. The short batch of the card probed first can run before its clocks
+// rise: two like cards on equal links read 8.80 and 12.68 TB*token/s (sustained 13.14 and 13.25, PC1 2026-11-25), the offload pick's 30% gate dropped CUDA0, and a
+// fresh state file moved the offload card and the experts' upload home from one start to the next. The dense split reads the same rate (dsplit_mm_rate).
+static inline double llama_gpu_probe_rate_fork(const llama_gpu_probe_fork_result & r) { return r.compute_sust > 0.0 ? r.compute_sust : r.compute; }
+
+// The offload card among the local GPUs (the card big-batch ops on host weights go to, and the experts' home with the cache): the fastest link among the cards within
+// 30% of the best compute (a shared-memory GPU's upload is a memcpy, it says nothing about what the card can compute: Radeon 780M 29 GB/s against an RTX 4060's 13,
+// at 1/11 of its compute). Links within 15% count as equal: identical setups keep the first GPU. `probe[i].index` is the card's position in `link`; without a probe
+// every card is a candidate and the link decides. Returns a position in `link`.
+static inline size_t llama_offload_pick_fork(const std::vector<double> & link, const std::vector<llama_gpu_probe_fork_result> & probe) {
+    std::vector<double> rate(link.size(), 0.0);
+    for (const auto & r : probe) { if (r.index < rate.size()) { rate[r.index] = llama_gpu_probe_rate_fork(r); } }
+    const double top = rate.empty() ? 0.0 : *std::max_element(rate.begin(), rate.end());
+    size_t pick = 0;
+    double best = -1.0;
+    for (size_t k = 0; k < link.size(); ++k) {
+        if (rate[k] >= 0.7 * top && (best < 0.0 || link[k] > 1.15 * best)) { pick = k; best = link[k]; }
+    }
+    return pick;
+}
 
 // Runs the probe on every GPU (about 1 s per card) and remembers the results for llama_gpu_probe_find_fork().
 // `conc` (optional) receives, for every subset of cards (bit i of the mask = card i, mask 1..2^n-1), the upload rate in GB/s of each member while exactly that

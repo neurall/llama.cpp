@@ -176,6 +176,28 @@ static void test_memory_plan() {
     llama_prefill_mem_fork z; report("no scratch size or tokens given: infeasible", !llama_prefill_mem_plan_fork(z).feasible);
 }
 
+static void test_offload_pick() {
+    printf("Testing the offload card's pick (the fastest link among the fastest computing):\n");
+    // two like cards on equal links (PC1, 2026-11-25): the short batch of the card probed first ran before its clocks rose, its sustained rate is the other's
+    std::vector<llama_gpu_probe_fork_result> like = { card("CUDA0", 26.6, 8.80116e12), card("CUDA1", 26.7, 1.2682e13) };
+    like[0].compute_sust = 1.31426e13; like[1].compute_sust = 1.32457e13; like[1].index = 1;
+    size_t k = llama_offload_pick_fork({ 26.6, 26.7 }, like);
+    report("like cards, the first probed cold: the first card", k == 0, fmt("picked %zu", k));
+    // a shared-memory GPU's link is a memcpy: Radeon 780M 29 GB/s at 1/11 of an RTX 4060's compute (13 GB/s)
+    std::vector<llama_gpu_probe_fork_result> igpu = { card("780M", 29.0, 1.0e12), card("4060", 13.0, 11.0e12) };
+    igpu[1].index = 1;
+    k = llama_offload_pick_fork({ 29.0, 13.0 }, igpu);
+    report("an iGPU with the faster memcpy: the discrete card", k == 1, fmt("picked %zu", k));
+    // like cards, the first on x4 (5.4 GB/s) and the second on x16 (21.6 GB/s)
+    std::vector<llama_gpu_probe_fork_result> slots = { card("x4", 5.4, 1.3e13), card("x16", 21.6, 1.3e13) };
+    slots[1].index = 1;
+    k = llama_offload_pick_fork({ 5.4, 21.6 }, slots);
+    report("like cards on x4 and x16: the x16 card", k == 1, fmt("picked %zu", k));
+    // no probe results: the link decides
+    k = llama_offload_pick_fork({ 5.4, 21.6 }, {});
+    report("no probe: the faster link", k == 1, fmt("picked %zu", k));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -183,6 +205,7 @@ int main(int argc, char ** argv) {
     test_shares();
     test_eval_and_verdict();
     test_memory_plan();
+    test_offload_pick();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
