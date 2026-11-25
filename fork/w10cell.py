@@ -65,7 +65,13 @@ try:
         import threading; threading.Thread(target=poll, daemon=True).start()
         for r in range(1, n + 1):
             REQ_POS[0] = os.path.getsize(os.path.join(run, "server.log"))
-            rq = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=open(os.path.join(run, "req.json"), "rb").read(), headers={"Content-Type": "application/json"})
+            body_ = open(os.path.join(run, "req.json"), "rb").read()
+            if engine == "strata" and r > 1:   # Strata keeps its prefix cache even with cache_prompt false (run 2 computed 5 of 13786 tokens): a run tag at the START makes it compute the whole prompt, as our run 2 does
+                j_ = json.loads(body_); m_ = (j_.get("messages") or [{}])[0]
+                if isinstance(m_.get("content"), str): m_["content"] = f"(run {r})\n" + m_["content"]
+                elif isinstance(m_.get("content"), list) and m_["content"] and "text" in m_["content"][0]: m_["content"][0]["text"] = f"(run {r})\n" + m_["content"][0]["text"]
+                body_ = json.dumps(j_).encode()
+            rq = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body_, headers={"Content-Type": "application/json"})
             res_ = {}
             def _req():
                 try: res_["b"] = urllib.request.urlopen(rq, timeout=7200).read()
@@ -80,7 +86,7 @@ try:
                 if engine != "strata" and not alive(srv): log("SERVER_DIED"); break   # no more requests to a dead server
             open(os.path.join(run, f"resp-{r}.json"), "wb").write(body)
             t = (json.loads(body).get("timings") or {}) if body[:1] == b"{" else {}
-            log(f"request {r} done {time.time():.2f}: \"prompt_per_second\":{t.get('prompt_per_second')} \"predicted_per_second\":{t.get('predicted_per_second')}")
+            log(f"request {r} done {time.time():.2f}: \"prompt_per_second\":{t.get('prompt_per_second')} \"predicted_per_second\":{t.get('predicted_per_second')} \"cache_n\":{t.get('cache_n') or 0} \"prompt_n\":{t.get('prompt_n') or 0}")   # cache_n: Strata reuses its prefix even with cache_prompt false, run 2 then computes 5 tokens
 finally:
     stop()
     time.sleep(2)
