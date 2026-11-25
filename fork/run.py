@@ -8758,7 +8758,8 @@ def run_list(name, argv):
     HW = o.machine.split("-")[0]; HWF[0] = hw_filter(HW)   # rows of this machine (and its current hardware) only count for -nrt and for the stock check (pc1-cli is pc1)
     stock_latest.remote = o.machine.split("-")[0] != "pc1"; stock_latest.skip = o.nodl
     if o.stock: o.build = stock_latest(o.dry)
-    o.build = resolve_build(o.build)   # -b b13563: a build number
+    BUILDS = [resolve_build(b) for b in o.build.split(",")]   # -b b13563: a build number; -b A,B: every row on A then on B, row by row (a paired A/B in one list: one session, resumable with -nrt)
+    o.build = BUILDS[-1]
     rows = list(csv.DictReader(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", name + ".csv"), newline="")))
     for r in rows: r["model"] = fcfg.model(r["model"])   # the model column is a models.ini alias or a path
     for r in rows: r["test"] = test_name(r["test"])   # the test column may say 8k / 60k1k
@@ -8846,7 +8847,7 @@ def run_list(name, argv):
                 except sqlite3.Error: pass
             return not c.execute(q, a).fetchone()
         except sqlite3.Error: return False
-    rows = [dict(r, _b=b) for r in rows for b in ((sb, o.build) if sb and (o.stock_first or stock_missing(r)) and not (r.get("args") or "").strip() else (o.build,))]   # a cell with forced server args (dense-split=0/1) is a test of our own settings: stock has none of them, no stock partner   # -sc: the stock cell, then ours; -nrt: the stock cell only where its comparison is missing
+    rows = [dict(r, _b=b) for r in rows for b in ((sb, o.build) if sb and (o.stock_first or stock_missing(r)) and not (r.get("args") or "").strip() else tuple(BUILDS))]   # a cell with forced server args (dense-split=0/1) is a test of our own settings: stock has none of them, no stock partner   # -sc: the stock cell, then ours; -nrt: the stock cell only where its comparison is missing
     for r in rows:   # every stock cell is measured by the clock (PERF_BOX; user 2026-11-21: the default for any stock run, -s, -sc or the -nrt gap, was models bigger than 80% of RAM): the same request as ours, stopped when our prompt time and our answer time have passed
         if not str(r["_b"]).startswith("stock") or "PERF_BOX" in (r.get("extra") or ""): continue
         out0 = int(r.get("tokens") or 1024); mt = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or "")
@@ -8890,12 +8891,15 @@ def run_list(name, argv):
         import sqlite3
         donepn = {}   # campaign -> the prompt_n of each of those runs (a best-prompt cell counts only runs of its exact prompt)
         done = {}   # campaign -> [(t/s, pp t/s) of today's ok runs of the build under test (a campaign named `latest-...` holds the runs of every build `latest` ever pointed to: only this build's count)]
-        cur = own_build_no(o.build); cur = int(cur) if str(cur).isdigit() else None
-        if cur is None and re.fullmatch(r"b\d+", os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, o.build)))): cur = int(os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, o.build)))[1:])   # --version failed: the directory is named by the build number
+        def _bno(b):
+            n = own_build_no(b); n = int(n) if str(n).isdigit() else None
+            if n is None and re.fullmatch(r"b\d+", os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, b)))): n = int(os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, b)))[1:])   # --version failed: the directory is named by the build number
+            return n
+        cur = {n for n in map(_bno, BUILDS) if n}   # the build numbers under test (one per -b build)
         try:
             for c, t, p, bn, nt in sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute(
                     "select campaign, tps, pp, bno, note from runs where cast(ok as integer)=1 and tps is not null and date(coalesce(start_ts, ts))>=date('now','localtime','-%d days') and coalesce(env,'') not like '%%warmpass%%'" % (o.not_today - 1) + (HWF[0] if HW_TEXT[0] or o.gaps else " and hw='%s'" % (row_hw() if os.environ.get("RUN_SIMJOE") else HW)) + " order by ts"):   # -hw: the rows of that hardware line; --gaps: of the current hardware   # simjoe rows are stored under pc1joe...: -nrt must look there
-                if cur and not o.gaps and not str(c).startswith("stock") and int(bn or 0) != cur: continue   # --gaps: a run of any build fills the cell
+                if cur and not o.gaps and not str(c).startswith("stock") and int(bn or 0) not in cur: continue   # --gaps: a run of any build fills the cell
                 done.setdefault(c, []).append((float(t), float(p or 0))); donepn.setdefault(c, []).append((re.search(r"bp2=(\S+)", nt or "") or [None, None])[1])
         except sqlite3.Error as e: print(f"-nrt: runs.db: {e}", flush=True)
         def today(r):   # today's ok runs of this cell on this build; a campaign named after another label of the same build (um3d-..., latest-...) counts, the build number decides
