@@ -1981,6 +1981,7 @@ struct ggml_backend_sched {
     uint32_t xcopy_touched;                                  // fork: bit b = a copy between two GPUs was just queued with backend b as its source or destination (read and cleared by the split loop)
     uint32_t xcopy_src;                                      // fork: the same, source cards only (the stamp behind a card's hand-off, see ggml_sched_chain_stat)
     uint32_t h2d_pending;                                    // fork: bit b = an upload from the CPU's graph memory is queued on backend b's stream and may not have run yet (ggml_backend_sched_copy_input); the next CPU split waits for it
+    uint32_t ev_waited;                                      // fork: bit b = this graph has host-waited for events[b][cur_copy] (pipeline): the user inputs of b's later splits go in without a wait (ggml_backend_sched_first_wait)
     struct ggml_tensor ** graph_inputs;
     int n_graph_inputs;
     int graph_inputs_capacity;
@@ -3288,7 +3289,25 @@ extern "C" {
 }
 static size_t ggml_backend_sched_expert_pad(ggml_backend_sched_t sched, int backend_id, const struct ggml_tensor * in);
 
+// fork: with the pipeline (n_copies > 1) a card's input copies of this copy index are free once the graph that used them before has finished on that card:
+// one host wait for its event at the card's FIRST split of the graph. The event is recorded again behind every split, so the stock wait at the split that
+// copies a user input waited for this graph's own earlier splits on the card wherever that split was not the card's first: the host followed the card split
+// by split and the cards never overlapped (cache path, Qwen3.6 on two cards: inp_pos at the first full-attention layer, out_ids at the last layer; 18 waits
+// of ~490 ms in one 12k request, nsys 2026-11-26). Called before a split's input copies and before the copy-ahead of the next split.
+static void ggml_backend_sched_first_wait(ggml_backend_sched_t sched, int backend_id) {
+    if (sched->n_copies <= 1 || (sched->ev_waited >> backend_id & 1)) { return; }
+    sched->ev_waited |= 1u << backend_id;
+    if (sched->events[backend_id][sched->cur_copy] != NULL) {
+        SYNC_TIMED(1, ggml_backend_event_synchronize(sched->events[backend_id][sched->cur_copy]));
+    }
+}
+
 static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input, std::vector<ggml_backend_t> & d2h_pending) {
+    // fork: nothing to copy (the output rows of a pass without outputs): no copy and no wait. The cache path's last layer sends its output rows' router picks to
+    // the CPU: a host drain of the card at the end of every prompt pass, for 0 bytes (Qwen3.6 two cards, ffn_moe_topk-39 CUDA1 -> CPU, 33-52 ms a pass)
+    if (ggml_nbytes(input) == 0) {
+        return;
+    }
     const int split_backend_id = split->backend_id;
     ggml_backend_t split_backend = sched->backends[split_backend_id];
     ggml_backend_t input_backend = ggml_backend_sched_get_tensor_backend(sched, input);
@@ -3329,7 +3348,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         }
         // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
-            SYNC_TIMED_NAMED(1, ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]), input->name, ggml_backend_name(input_backend), ggml_backend_name(split_backend));
+            ggml_backend_sched_first_wait(sched, split_backend_id);   // once per graph and card, at its first split (the split loop): no wait for this graph's own splits
         } else {
             SYNC_TIMED_NAMED(1, ggml_backend_synchronize(split_backend), input->name, ggml_backend_name(input_backend), ggml_backend_name(split_backend));
         }
@@ -4070,6 +4089,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     g_sched_gpu_ran_fork = 0;
     struct ggml_backend_sched_split * splits = sched->splits;
     g_in_done.clear();   // a new graph: its user inputs are copied again, once per card (ggml_backend_sched_copy_input)
+    sched->ev_waited = 0;   // a new graph: each card's first split waits for its copy index's event again (ggml_backend_sched_first_wait)
 
     int prev_backend_id = -1;
 
@@ -4824,6 +4844,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         const int64_t tr_t0 = tracing ? ggml_time_us() : 0;
         const prefetch_pending * pf = (pf_on && lookahead[split_id].slot != -1) ? &lookahead[split_id] : NULL;
         const bool    p_is_cpu = prof && ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+        ggml_backend_sched_first_wait(sched, split_backend_id);   // the card's first split of this graph: before its event is recorded again
 
         // ensure the previous split's async work has completed before we start
         // this split, the allocator may have reused buffer regions across splits.
@@ -4952,6 +4973,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                     }
                 }
                 if (!dep) {
+                    ggml_backend_sched_first_wait(sched, nx->backend_id);   // its card's first split of this graph: the copies below may go into its copy index
                     g_cs_cur_entry = g_cs_cur_set >= 0 ? cs_idx[split_id + 1] : -1;   // these copies feed the next split
                     std::vector<ggml_backend_t> nx_d2h;
                     for (int i = 0; i < nx->n_inputs; i++) {
