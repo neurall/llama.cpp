@@ -5481,7 +5481,7 @@ def cmd_bench(a):
                 OVR["pidx"] = pp
                 CAMPAIGN = camp + ("-cold" if i == 0 else "-hot" if i == 1 else "-hot2")
             for build, name, vargs in (cells if i % 2 == 0 else cells[::-1]):
-                if build.startswith("stock") and a.test in ("game4c", "edit4c") and not a.redo_stock and not getattr(a, "par", None):   # a stock cell that is already measured (same build, model and chat test, >= 4 valid runs) is not repeated
+                if build.startswith("stock") and a.test in ("game4c", "edit4c") and not a.redo_stock and os.environ.get("PERF_BOX") != "off" and not getattr(a, "par", None):   # a stock cell that is already measured (same build, model and chat test, >= 4 valid runs) is not repeated
                     have = [r for r in csv_load("run-history.csv") if r["build"] == build and r["test"] == a.test and os.path.basename(r["model"] or "") == os.path.basename(model) and r["ok"] != "0" and num(r, "tps") is not None]
                     if len(have) >= 4:
                         if i == (0 if a.cold_hot else a.rep_from) and (pp in (None, 0)):
@@ -6542,14 +6542,22 @@ def list_stop_now(name, argv, rows, results, bad):
     return True
 
 
-def cell_rows(campaign, t0):
+def skipped_rows(rows, out):
+    """a cell that skipped itself because its stock rows are already recorded stores nothing: it counts as passed, not as `no row stored`
+    (2026-11-26: hy4stockfull stopped at shy4-io). out: the cell's results file."""
+    return rows or ([("1", "0")] if out.startswith("stock cell skipped:") else [])
+
+
+def cell_rows(campaign, t0, outfile=None):
     """(ok, loop) of every row the cell stored in runs.db since t0, and the note of its first failed row"""
     import sqlite3
     try:
         c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         rs = c.execute("select ok, loop, note from runs where campaign=? and ts>=? order by ts, rowid", (campaign, time.strftime("%F %T", time.localtime(t0 - 2)))).fetchall()
     except sqlite3.Error: return [], ""
-    return [(a, b) for a, b, _ in rs], next((n for a, b, n in rs if cell_failed(0, [(a, b)])), rs[-1][2] if rs else "")
+    out = ""
+    if outfile and os.path.exists(outfile) and os.path.getmtime(outfile) >= t0 - 2: out = open(outfile, errors="replace").read()
+    return skipped_rows([(a, b) for a, b, _ in rs], out), next((n for a, b, n in rs if cell_failed(0, [(a, b)])), rs[-1][2] if rs else "")
 
 
 CUR_HWL = [None]   # the machine line of the running list (hw_line()): the GPU class and count of the cells it runs, for the expected time of a cell
@@ -9397,7 +9405,7 @@ def run_list(name, argv):
             CELL_GEN[0] = r.get("tokens") or None
             _t0 = time.time()
             if not o.dry and (_rc := run_watched(cmd, dict(os.environ, PERF_BUILDS=DEVBUILDS), ex, stock_prefix(r) + r["name"], total=(done_s, total_s, run_t0, rows.index(r) + 1, len(rows)), log=f"{QDIR}/{tag}.list.log", results=f"{QDIR}/{tag}-{r['test']}.run.out", peek=(r["model"], r["test"]))): bad.append(tag)
-            if not o.dry: _res[f"{r['_b']}-{r['name']}"] = (_rc, *cell_rows(f"{tag}-{r['test']}", _t0), tag)
+            if not o.dry: _res[f"{r['_b']}-{r['name']}"] = (_rc, *cell_rows(f"{tag}-{r['test']}", _t0, f"{QDIR}/{tag}-{r['test']}.run.out"), tag)
             if not o.dry and not o.keep_going and list_stop_now(name, argv, rows, _res, bad): break
             if not o.dry and not r["_b"].startswith("stock") and not (r.get("args") or "").strip(): learn_bestpp(r["model"], r["test"], tag)
             if not o.dry and not r["_b"].startswith("stock"): learn_att(r["model"], tag)
@@ -9874,7 +9882,7 @@ def _run_list_remote(o, rows, name, m, here, bad):
                 if (_rc := run_watched(cmd, dict(os.environ, PERF_BUILDS=DEVBUILDS), cell_expect(r["model"], r["test"], r["n"], r["_b"], False), stock_prefix(r) + r["name"],
                                log=f"{QDIR}/{tag}.list.log", results=f"{QDIR}/{tag}-{r['test']}.run.out", peek=(r["model"], r["test"]))): bad.append(tag)
             except KeyboardInterrupt: bad.append(tag); break
-            _res[tag] = (_rc, *cell_rows(key, _t0), tag)
+            _res[tag] = (_rc, *cell_rows(key, _t0, f"{QDIR}/{tag}-{r['test']}.run.out"), tag)
             if not o.keep_going and list_stop_now(name, o.argv, rows, _res, bad): break
     finally: REMOTE_SLOTS[0] = None
 
