@@ -18,7 +18,9 @@ def stale_servers(procs, root):
         exe, cmd = (p.get("exe") or "").lower(), p.get("cmd") or ""
         mp = re.search(r"--port\s+(\d+)", cmd)
         if (p.get("name") or "").lower() != "llama-server.exe" or not exe.startswith(rt) or not mp or not 20000 <= int(mp.group(1)) < 40000 or "--host" in cmd: continue
-        par = by.get(p.get("ppid"))
+        par, seen = by.get(p.get("ppid")), set()   # up the ancestors: a server the engine restarted (out of memory at start) is the child of the first server, not of w10cell.py
+        while par is not None and "w10cell.py" not in (par.get("cmd") or "") and par["pid"] not in seen:
+            seen.add(par["pid"]); par = by.get(par.get("ppid"))
         if par is None or "w10cell.py" not in (par.get("cmd") or ""): out.append(p["pid"])
     return out
 
