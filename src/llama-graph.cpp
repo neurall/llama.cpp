@@ -3684,10 +3684,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cb(up, "ffn_moe_up", il);
 
             if (mcache && !mc_mix_b) {
-                up->src[3] = mcache->host_table;
-                ggml_fork_mmid_set_cache_absent(up, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);   // no id equals INT32_MIN: nothing on the host, the router observation stays
+                ggml_tensor * up_p = moe_scaled_product_fork(up);   // the product, under a per-expert scale
+                up_p->src[3] = mcache->host_table;
+                ggml_fork_mmid_set_cache_absent(up_p, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);   // no id equals INT32_MIN: nothing on the host, the router observation stays
                 if (mc_cpu_backend) {
                     // must run where the skip table is honored (CPU), never op-offloaded
+                    ggml_backend_sched_set_tensor_backend(sched, up_p, mc_cpu_backend);
                     ggml_backend_sched_set_tensor_backend(sched, up, mc_cpu_backend);
                 }
             }
@@ -3706,16 +3708,18 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 cb(cur, "ffn_moe_gate", il);
 
                 if (mcache && !mc_mix_b) {
+                    ggml_tensor * gate_p = moe_scaled_product_fork(cur);   // the product, under a per-expert scale
                     if (mc_pred) {
-                        cur->src[4] = mc_pred;
+                        gate_p->src[4] = mc_pred;
                     }
                     if (probs && llama_moe_cache_wants_probs_fork()) {
-                        cur->src[6] = probs;   // policy r: the router's probability of every expert for these tokens, the relevance the cache scores by
+                        gate_p->src[6] = probs;   // policy r: the router's probability of every expert for these tokens, the relevance the cache scores by
                     }
-                    cur->src[3] = mcache->host_table;
-                    ggml_fork_mmid_set_cache_absent(cur, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);
-                    if (mc_ppk) { ggml_format_name(cur, "ffn_moe_defer_ppk-%d", il); }   // the prompt upload observed the pass's ids already: the CPU's op must not count them again
+                    gate_p->src[3] = mcache->host_table;
+                    ggml_fork_mmid_set_cache_absent(gate_p, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);
+                    if (mc_ppk) { ggml_format_name(gate_p, "ffn_moe_defer_ppk-%d", il); }   // the prompt upload observed the pass's ids already: the CPU's op must not count them again
                     if (mc_cpu_backend) {
+                        ggml_backend_sched_set_tensor_backend(sched, gate_p, mc_cpu_backend);
                         ggml_backend_sched_set_tensor_backend(sched, cur, mc_cpu_backend);
                     }
                 }
@@ -4410,9 +4414,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     if (mcache && !mc_pp && !mc_bell) {
-        experts->src[3] = mcache->host_table;
-        ggml_fork_mmid_set_cache_absent(experts, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);
+        ggml_tensor * down_p = moe_scaled_product_fork(experts);   // the product, under a per-expert scale
+        down_p->src[3] = mcache->host_table;
+        ggml_fork_mmid_set_cache_absent(down_p, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);
         if (mc_cpu_backend) {
+            ggml_backend_sched_set_tensor_backend(sched, down_p, mc_cpu_backend);
             ggml_backend_sched_set_tensor_backend(sched, experts, mc_cpu_backend);
         }
 
