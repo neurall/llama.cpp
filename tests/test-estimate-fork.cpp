@@ -549,6 +549,36 @@ int main() {
         check("a model with no layer the cache holds runs stock (Inkling 2), also with --moe on", !moe_place_pick(2, false, "", false, need(14.6 * G, 13.1 * G, 2), free2).cache &&
               !moe_place_pick(2, false, "cache", false, need(14.6 * G, 13.1 * G, 2), free2).cache);
         check("--moe on runs the cache past the room check", moe_place_pick(1, false, "cache", true, 12.0 * G, 10.9 * G).cache);
+        // one card or the layer split on the cache path (moe_cards_estimate), from real rows: Inkling 2 Mini 12k/1k (18642/1024) on two 3090s, one card 1353 i/s
+        // 69 o/s, the stock split 1134 i/s 41 o/s (runs.db 35977-78, 35922-23); Qwen3.6 13744/1024, the stock split with its pipeline ~8.6k i/s, one card ~6k.
+        // The cache path's old pick (place_start_pick on the cache layout) always tied and kept the split.
+        const moe_loop_path ink_mid = moe_loop_cross(24, 6, 18, 3, 24), ink_rel = moe_loop_cross(24, 6, 18, 3, 11), q36_mid = moe_loop_cross(40, 0, 0, 0, 20);
+        check("loop path: Inkling split in the middle, 24 rerun layers on the other card, 3 card changes", ink_mid.cross == 24 && ink_mid.bounds == 3);
+        check("loop path: Inkling split as the release (11/37), 10 rerun layers across, 1 card change", ink_rel.cross == 10 && ink_rel.bounds == 1);
+        check("loop path: a model without a loop, one card change, nothing across", q36_mid.cross == 0 && q36_mid.bounds == 1);
+        moe_cards_in ik;
+        ik.p1 = 1000.0 / 1353; ik.pass_tokens = 16384; ik.passes_per_call = 2; ik.pipe = true; ik.bounds = ink_mid.bounds; ik.cross = ink_mid.cross;
+        ik.act_bytes = 4.0 * 2304; ik.link_gbs = 26.58; ik.res_ms = 0.031; ik.layer_exp_bytes = 584.8e6; ik.used_share = 8.0 / 128;
+        const moe_cards_est ie = moe_cards_estimate(ik, 18642, 1024);
+        printf("cards Inkling: %s (%s)\n", ie.one ? "one card" : "split", ie.why.c_str());
+        check("Inkling 2 Mini takes one card, even with the pipeline on (the rerun layers' experts cross the link)", ie.one && ie.gap_ms > 0);
+        ik.pipe = false;
+        check("Inkling 2 Mini takes one card without the pipeline", moe_cards_estimate(ik, 18642, 1024).one);
+        moe_cards_in q;
+        q.p1 = 1000.0 / 6000; q.pass_tokens = 4096; q.passes_per_call = 2; q.pipe = true; q.bounds = 1; q.act_bytes = 4.0 * 2048; q.link_gbs = 26.61; q.res_ms = 0.031;
+        q.layer_exp_bytes = 226.5e6; q.used_share = 8.0 / 256;
+        const moe_cards_est qe = moe_cards_estimate(q, 13744, 1024);
+        printf("cards Qwen3.6: %s (%s)\n", qe.one ? "one card" : "split", qe.why.c_str());
+        check("Qwen3.6 12k takes the split: the pipeline over 2 passes a call saves more than the hand-offs cost", !qe.one && qe.gap_ms < 0);
+        q.pass_tokens = 16384;
+        check("Qwen3.6 12k in one pass a call takes one card (nothing for the pipeline to overlap)", moe_cards_estimate(q, 13744, 1024).one);
+        q.pass_tokens = 4096; q.pipe = false;
+        check("Qwen3.6 12k without the pipeline takes one card (the split only costs)", moe_cards_estimate(q, 13744, 1024).one);
+        q.pipe = true; q.p1 = -1;
+        const moe_cards_est qu = moe_cards_estimate(q, 13744, 1024);
+        check("one card's prompt time unknown: the pipeline's saving left out and named", qu.one && qu.why.find("unknown: one card's prompt time") != std::string::npos);
+        const moe_cards_est none = moe_cards_estimate(moe_cards_in(), 6000, 600);
+        check("nothing known: one card, no tie rule, the line names what is missing", none.one && none.gap_ms == 0 && none.why.find("the link") != std::string::npos);
     }
     {   // the predictions' k arms only where the fastest card lacks an expert (Qwen3.6 one card, every expert on it 2026-11-25: k x2 trials, nothing to upload)
         pp_sums all_on(2, 1), one_off(2, 1), no_rate(2, 1), slow_card(2, 2);

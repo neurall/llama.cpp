@@ -2023,7 +2023,27 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path);   // llama-m
 LLAMA_API double llama_moe_ram_read_gbs_fork(void);
 LLAMA_API double llama_moe_vram_gbs_fork(ggml_backend_dev_t d);
 LLAMA_API double llama_moe_link_gbs_fork(ggml_backend_dev_t d);
+LLAMA_API double llama_gpu_res_us_fork(ggml_backend_dev_t d);   // src/llama-gpu-probe-fork.cpp: a card's result latency (us), 0 = not measured yet
 static void decide_fork(const char * name, const std::string & value, const std::string & why) { llama_moe_decision_fork(name, value.c_str(), why.c_str()); }
+
+// the cache path's one card / split estimate of this start (common_moe_cache_auto_impl), checked once against the first request that times both phases
+static moe_cards_in g_cards_in;
+static bool         g_cards_set = false, g_cards_one = false;
+
+// The card count cannot change inside a start (the model would load again), so this start's measurement corrects the estimate in the log: the measured prompt
+// time stands in for the unknown one card's (on the split: divided by its pipeline factor) and the estimate runs again for this request. Nothing is stored; a pick
+// the line overturns becomes a unit case (tests/test-estimate-fork.cpp "moe place"). Called by the server after a request (print_timings).
+void common_cards_check(double p_ms, int n_p, double g_ms, int n_g) {
+    static bool done = false;
+    if (!g_cards_set || done || n_p < 1024 || n_g < 128 || p_ms <= 0) { return; }
+    done = true;
+    moe_cards_in in = g_cards_in;
+    const moe_cards_est e0 = moe_cards_estimate(in, n_p, n_g);
+    in.p1 = g_cards_one ? p_ms : p_ms / e0.f;
+    const moe_cards_est e = moe_cards_estimate(in, n_p, n_g);
+    LOG_WRN("%s: cards: %s at start; measured %.3f ms a prompt token (%d), %.2f ms an answer token (%d): the estimate %s: %s\n", __func__,
+        g_cards_one ? "one card" : "the layer split", p_ms, n_p, g_ms, n_g, e.one == g_cards_one ? "holds" : "now picks the other placement", e.why.c_str());
+}
 
 // the decode fusions for the placement taken: off unless GGML_CUDA_EW_CHAIN / MM_MULTI / NORM_Q8 is set
 static void place_fusions_pick() {
@@ -2292,6 +2312,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const std::string arch = arch_id < 0 ? "" : gguf_get_val_str(gguf, arch_id);
     const uint32_t n_expert = get_uint(arch + ".expert_count");
     const uint32_t n_expert_used = get_uint(arch + ".expert_used_count");
+    // the cache path's one card / split estimate (moe_cards_estimate): the layer count, a looped model's rerun layers (inkling2_loop: 6..17 three times), the hidden state
+    const int      n_phys = (int) get_uint(arch + ".block_count"), loop_s = (int) get_uint(arch + ".loop.start"), loop_e = (int) get_uint(arch + ".loop.end"),
+                   loop_n = (int) get_uint(arch + ".loop.count");
+    const uint32_t n_embd = get_uint(arch + ".embedding_length");
     gguf_free(gguf);
     if (n_expert == 0) {
         COM_DBG("%s\n", "not a MoE model, no expert cache");
@@ -2449,20 +2473,33 @@ static void common_moe_cache_auto_impl(common_params & params) {
     // stock placement (the model fitter places layers): only the expert cache and what exists for it stays off (experts on the
     // CPU, repack disabled, cache slots, the big prompt batch that its uploads want); pinned weights and the thread choice stay
     if (use_cache) {
-        // one card or the layer split for a model that fits one card: this start's estimate (place_start_pick), on the cache's layout: the pools hold every
-        // expert (no weight bytes stay in RAM) and the stock micro-batch pipeline is off (tensor overrides), so the split costs nothing it sees and a tie keeps it
+        // one card or the layer split for a model that fits one card: this start's estimate (moe_cards_estimate, common/moe-place-fork.h)
         if (g_gpu_used.size() > 1 && !g_moe_auto_user_ts && params.split_mode != LLAMA_SPLIT_MODE_TENSOR && params.devices.empty()) {
             std::vector<size_t> card_free;
             for (ggml_backend_dev_t d : g_gpu_used) { size_t fr = 0, t = 0; ggml_backend_dev_memory(d, &fr, &t); card_free.push_back(fr); }
             const int pick = fits_one_card_pick(model_size, (size_t) 1 << 30, card_free.data(), (int) card_free.size());
             if (pick >= 0) {
-                place_est_in in;
-                in.used_share = n_expert_used > 0 ? (double) n_expert_used / n_expert : 1.0;
-                in.ram_gbs = ram_gbs;
-                in.n_cards = (int) g_gpu_used.size();
-                const place_start line = place_start_pick(in, moe_auto_est_prompt(params), moe_auto_est_gen(params));
-                if (line.one) { params.devices = { g_gpu_used[pick], nullptr }; }
-                decide_fork("cards", line.label, line.why);
+                // shortcut: the split as two cards, the first one's share of the slots by free VRAM (the loader's rule=mem); more cards count as two, upgrade for 3+ card boxes
+                const int n_slot = n_phys + std::max(0, loop_n - 1) * std::max(0, loop_e - loop_s);
+                const double f0 = (double) card_free[0] / std::max<double>(1.0, (double) (card_free[0] + card_free[1]));
+                const moe_loop_path lp = moe_loop_cross(n_phys, loop_s, loop_e, loop_n, (int) std::lround(n_slot * f0));
+                moe_cards_in in;
+                in.pass_tokens     = params.ubatch_user ? params.n_ubatch : 16384;   // the cache path's largest pass (lowered per request by its pass plan)
+                in.passes_per_call = 2;                                              // n_batch = 2 x the pass (below)
+                in.pipe            = [] { const char * e = llama_moe_get_opt("pipe-stock"); return e && atoi(e) != 0; }();   // as llama_context decides it
+                in.n_cards         = (int) g_gpu_used.size();
+                in.bounds          = lp.bounds;
+                in.cross           = lp.cross;
+                in.act_bytes       = 4.0 * n_embd;
+                for (ggml_backend_dev_t d : g_gpu_used) { const double l = llama_moe_link_gbs_fork(d); in.link_gbs = in.link_gbs > 0 ? std::min(in.link_gbs, l) : l; }
+                for (ggml_backend_dev_t d : g_gpu_used) { const double r = llama_gpu_res_us_fork(d) / 1000; in.res_ms = std::max(in.res_ms, r > 0 ? r : -1.0); }
+                in.layer_exp_bytes = n_phys > 0 ? (double) common_model_tensor_bytes(params.model.path, [](const char * n) { return strstr(n, "_exps") != nullptr; }) / n_phys : 0.0;
+                in.used_share      = n_expert_used > 0 ? (double) n_expert_used / n_expert : 1.0;
+                const double n_p = moe_auto_est_prompt(params), n_g = moe_auto_est_gen(params);
+                const moe_cards_est e = moe_cards_estimate(in, n_p, n_g);
+                g_cards_in = in; g_cards_one = e.one; g_cards_set = true;
+                if (e.one) { params.devices = { g_gpu_used[pick], nullptr }; }   // that card alone, as -dev: other visible cards would still join the dense/expert split
+                decide_fork("cards", e.one ? std::string("one card (estimated): ") + ggml_backend_dev_name(g_gpu_used[pick]) : std::string("layer split (estimated)"), e.why);
             }
         }
         // the expert cache's fusions (Qwen3.8 IQ4_XS 12k/4k on two cards, 2026-11-25: fusions on 15.23-15.37 o/s, off 15.84)
