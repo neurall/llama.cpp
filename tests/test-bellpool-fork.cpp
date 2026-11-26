@@ -182,6 +182,44 @@ int main() {
             assert(o[r] == a * uu);
         }
     }
-    printf("ok: bell pool, 1/3/8 workers, 50 layers each, float and quantized input, wake after sleep, up and gate in one pass, down rows in pairs, clamped SwiGLU, SITU\n");
+    // per-expert scales (NVFP4's second scale, Inkling 2): up and gate products scaled before the activation (SITU here), down rows after, per expert
+    {
+        std::uniform_real_distribution<float> U(-1.0f, 1.0f), S(0.25f, 3.0f);
+        const int n = 3;
+        std::vector<float> x(n_embd);
+        for (float & f : x) { f = U(rng); }
+        std::vector<std::vector<float>> wu(n), wg(n), wd(n), o(n, std::vector<float>(n_embd, -9.0f));
+        bellpool pool(3);
+        bellpool_layer L;
+        L.n_embd = n_embd; L.n_ff = n_ff; L.n = n; L.x = x.data();
+        L.act = 1; L.situ[0] = 1.0f / 2.5f; L.situ[1] = 2.5f; L.situ_u = false;
+        L.up = L.gate = { dot_f32, nullptr, (size_t) n_embd * 4, (size_t) n_embd * 4 };
+        L.down = { dot_f32, nullptr, (size_t) n_ff * 4, (size_t) n_ff * 4 };
+        L.scaled = true;
+        for (int e = 0; e < n; ++e) {
+            wu[e].resize((size_t) n_ff * n_embd); wg[e].resize((size_t) n_ff * n_embd); wd[e].resize((size_t) n_embd * n_ff);
+            for (auto * v : { &wu[e], &wg[e], &wd[e] }) { for (float & f : *v) { f = U(rng); } }
+            L.w_up[e] = (const char *) wu[e].data(); L.w_gate[e] = (const char *) wg[e].data(); L.w_down[e] = (const char *) wd[e].data(); L.out[e] = o[e].data();
+            L.s_up[e] = S(rng); L.s_gate[e] = L.s_up[e]; L.s_down[e] = S(rng);   // Inkling: gate and up share the fused tensor's scale
+        }
+        pool.run(L);
+        for (int e = 0; e < n; ++e) {
+            std::vector<float> h(n_ff);
+            for (int r = 0; r < n_ff; ++r) {
+                float u = 0, g = 0;
+                dot_f32(n_embd, &u, 0, wu[e].data() + (size_t) r * n_embd, 0, x.data(), 0, 1);
+                dot_f32(n_embd, &g, 0, wg[e].data() + (size_t) r * n_embd, 0, x.data(), 0, 1);
+                u *= L.s_up[e]; g *= L.s_gate[e];
+                float a = tanhf(g * (1.0f / 2.5f)) * 2.5f;
+                h[r] = (a * (1.f / (1.f + expf(-g)))) * u;
+            }
+            for (int r = 0; r < n_embd; ++r) {
+                float d = 0;
+                dot_f32(n_ff, &d, 0, wd[e].data() + (size_t) r * n_ff, 0, h.data(), 0, 1);
+                assert(std::fabs(o[e][r] - d * L.s_down[e]) <= 1e-4f * (1.0f + std::fabs(d * L.s_down[e])));
+            }
+        }
+    }
+    printf("ok: bell pool, 1/3/8 workers, 50 layers each, float and quantized input, wake after sleep, up and gate in one pass, down rows in pairs, clamped SwiGLU, SITU, per-expert scales\n");
     return 0;
 }

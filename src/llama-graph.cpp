@@ -2399,6 +2399,9 @@ ggml_tensor * llm_graph_context::build_lora_mm(
 // Qwen3.8-Flash-Next (per-expert scales, GSQ-RCO) answered '!!!!' after long prompts whenever the planner gave the helper card a few experts in some
 // layers, and never with no helper experts or with one card; which runs failed depended on what happened to lie in front of the scale tensor
 // (2026-10-18). The gathers take the ids clamped to a real expert: the rows they scale or shift are the zero rows of skipped slots, any expert is right.
+// fork: set while the expert cache's host chain is built (build_moe_ffn, mc_bell): its ids are the picks the card lacks, -1 for the others, so a per-expert
+// scale gathered by them takes the clamp below (moe_ids_for_gather) as a card's share does
+static thread_local bool g_mm_id_neg_fork = false;
 static ggml_tensor * moe_ids_for_gather(ggml_context * ctx, ggml_tensor * ids, int64_t n_expert, ggml_backend_sched_t sched, ggml_backend_t b) {
     ggml_tensor * f = ggml_cast(ctx, ids, GGML_TYPE_F32);
     ggml_tensor * c = ggml_clamp(ctx, f, 0.0f, (float) (n_expert - 1));
@@ -2477,7 +2480,7 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
         const int64_t n_tokens = cur->ne[2];
         ggml_tensor * s = ggml_reshape_3d(ctx0, w_s, 1, n_expert, 1);
         s = ggml_repeat_4d(ctx0, s, 1, n_expert, n_tokens, 1);
-        s = ggml_get_rows(ctx0, s, mm_id_backend ? moe_ids_for_gather(ctx0, ids, n_expert, sched, mm_id_backend) : ids);   // -1 ids: see moe_ids_for_gather
+        s = ggml_get_rows(ctx0, s, mm_id_backend || g_mm_id_neg_fork ? moe_ids_for_gather(ctx0, ids, n_expert, sched, mm_id_backend) : ids);   // -1 ids: see moe_ids_for_gather
         res = ggml_mul(ctx0, res, s);
     }
     for (const auto & lora : *loras) {
@@ -3230,9 +3233,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // the scheduler's staged copies: K3.1 1k, 2 x 3090, 2026-11-14: 73.3 / 72.2 s against 88.7 / 82.6, and the pass graph loses the two whole expert tensors
     // the copies held on CUDA0 (6336 tokens: 6188 MiB against 7252; 3168: 3094 against 5457). --moe situ-pp=0: the staged copies, as before.
     static const bool situ_pp = [] { const char * e = llama_moe_get_opt("situ-pp"); return !e || atoi(e) != 0; }();
+    // fork: per-expert scales (NVFP4's second scale, Inkling 2) are taken: the cache's products apply them by expert id (mc_sc below), the host chain by its clamped ids
     if (cparams.moe_cache && n_tokens > 0 && n_tokens <= llama_moe_cache_max_batch_fork() && !gate_up_exps && gate_exps && down_exps &&
         !up_exps_b && !gate_exps_b && !down_exps_b &&
-        !up_exps_s && !gate_exps_s && !down_exps_s &&
         // (SITU: Kimi K3, see mc_act; without it K3 ran the scheduler's staged copies only. Its prompts took them until 2026-11-14: the stream into the blocks read
         // one expert at a time then, 486 GB at 1.8 GB/s, 270 s against 77 staged; see situ_pp above)
         (type_op == LLM_FFN_SILU || (type_op == LLM_FFN_SITU && (n_tokens == 1 || situ_pp))) && !weight_before_ffn && loras->empty()) {
@@ -3579,17 +3582,25 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             if (n_tokens > 1) { m->src[3] = sel_dev; m->src[4] = table; }
             return m;
         };
+        // fork: a per-expert scale (NVFP4's second scale) multiplies each product as in build_lora_mm_id, gathered by expert id: the slots only say where a block is
+        ggml_tensor * mc_sc_ids = nullptr;
+        auto mc_sc = [&](ggml_tensor * m, ggml_tensor * w_s) {
+            if (!w_s) { return m; }
+            if (!mc_sc_ids) { mc_sc_ids = ggml_reshape_2d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used, n_tokens); }
+            ggml_tensor * sc = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, w_s, 1, w_s->ne[0], 1), 1, w_s->ne[0], n_tokens, 1);
+            return ggml_mul(ctx0, m, ggml_get_rows(ctx0, sc, mc_sc_ids));
+        };
         {
-            ggml_tensor * up_g   = mc_mm(mcache->up_c,   mc_inp, mc_slot_ids, mcache->dev_table);
-            ggml_tensor * gate_g = mc_mm(mcache->gate_c, mc_inp, mc_slot_ids, mcache->dev_table);
+            ggml_tensor * up_g   = mc_sc(mc_mm(mcache->up_c,   mc_inp, mc_slot_ids, mcache->dev_table), up_exps_s);
+            ggml_tensor * gate_g = mc_sc(mc_mm(mcache->gate_c, mc_inp, mc_slot_ids, mcache->dev_table), gate_exps_s);
             cb(up_g,   "ffn_moe_cache_up",   il);
             cb(gate_g, "ffn_moe_cache_gate", il);
-            down_g = mc_mm(mcache->down_c, mc_act(gate_g, up_g), mc_slot_ids, mcache->dev_table); // [n_embd, n_expert_used, n_tokens]
+            down_g = mc_sc(mc_mm(mcache->down_c, mc_act(gate_g, up_g), mc_slot_ids, mcache->dev_table), down_exps_s); // [n_embd, n_expert_used, n_tokens]
             cb(down_g, "ffn_moe_cache_down", il);
             if (mc_pool_ids) {
-                ggml_tensor * up_p   = mc_mm(mcache->jit_up_c,   mc_inp, mc_pool_ids, mcache->jit_table);
-                ggml_tensor * gate_p = mc_mm(mcache->jit_gate_c, mc_inp, mc_pool_ids, mcache->jit_table);
-                ggml_tensor * down_p = mc_mm(mcache->jit_down_c, mc_act(gate_p, up_p), mc_pool_ids, mcache->jit_table);
+                ggml_tensor * up_p   = mc_sc(mc_mm(mcache->jit_up_c,   mc_inp, mc_pool_ids, mcache->jit_table), up_exps_s);
+                ggml_tensor * gate_p = mc_sc(mc_mm(mcache->jit_gate_c, mc_inp, mc_pool_ids, mcache->jit_table), gate_exps_s);
+                ggml_tensor * down_p = mc_sc(mc_mm(mcache->jit_down_c, mc_act(gate_p, up_p), mc_pool_ids, mcache->jit_table), down_exps_s);
                 cb(down_p, "ffn_moe_jit_down", il);
                 down_g = ggml_add(ctx0, down_g, down_p);
             }
@@ -3603,9 +3614,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             }
             if (mb) {
                 auto on_m = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, mb); return t; };
-                ggml_tensor * up_m   = on_m(ggml_mul_mat_id(ctx0, mcache->up_m,   cur, mc_miss_ids));   // cur: the host copy made before the card's chain was queued, reading mc_inp here would wait for that chain
-                ggml_tensor * gate_m = on_m(ggml_mul_mat_id(ctx0, mcache->gate_m, cur, mc_miss_ids));
-                ggml_tensor * down_m = on_m(ggml_mul_mat_id(ctx0, mcache->down_m, on_m(mc_act(gate_m, up_m)), mc_miss_ids));
+                ggml_tensor * up_m   = on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->up_m,   cur, mc_miss_ids)), up_exps_s));   // cur: the host copy made before the card's chain was queued, reading mc_inp here would wait for that chain
+                ggml_tensor * gate_m = on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->gate_m, cur, mc_miss_ids)), gate_exps_s));
+                ggml_tensor * down_m = on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->down_m, on_m(mc_act(gate_m, up_m)), mc_miss_ids)), down_exps_s));
                 cb(down_m, "ffn_moe_miss_down", il);
                 down_g = ggml_add(ctx0, down_g, down_m);
             } else {
@@ -4339,9 +4350,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_tensor * all_h = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_expert_used, 1);
         ggml_set_input(x_h); ggml_set_input(ids_h); ggml_set_input(all_h);
         ggml_format_name(x_h, "ffn_moe_bell_x-%d", il); ggml_format_name(ids_h, "ffn_moe_bell_miss-%d", il); ggml_format_name(all_h, "ffn_moe_bell_ids-%d", il);
+        g_mm_id_neg_fork = true;   // ids_h holds -1 for the picks the card holds: a per-expert scale gathers by clamped ids
         ggml_tensor * chain = expert_chain(x_h, ids_h);
+        g_mm_id_neg_fork = false;
         std::function<void(ggml_tensor *, int)> each = [&](ggml_tensor * t, int depth) {
-            if (!t || depth > 6) { return; }
+            if (!t || depth > 12) { return; }   // fork: 12, a per-expert scale puts a multiply and its gather between the products (was 6)
             if (t->op == GGML_OP_MUL_MAT_ID) {
                 t->src[3] = llama_moe_cache_bell_table_fork(mcache);
                 ggml_fork_mmid_set_cache_absent(t, mcache->n_slots);

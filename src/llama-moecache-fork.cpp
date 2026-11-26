@@ -20836,6 +20836,7 @@ struct bell_chain {
     int            act   = 0;      // 0: SwiGLU, 1: Kimi's SITU (bellpool_layer::act)
     float          situ[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     bool           situ_u  = false;
+    const ggml_tensor * s_up = nullptr, * s_gate = nullptr, * s_down = nullptr;   // per-expert scales of the products (NVFP4's second scale), host F32 [n_expert]
 };
 static std::unordered_map<const llama_moe_cache_layer_fork *, bell_layer> g_bell_layers;
 static std::vector<bell_chain>                g_bell_chains;   // of the graph built last, in layer order
@@ -21011,32 +21012,68 @@ static ggml_tensor * bell_tanh_scaled(ggml_tensor * t, float & s0, float & s1) {
     if (!bell_scale_of(t, s1) || !bell_unary_is(t->src[0], GGML_UNARY_OP_TANH) || !bell_scale_of(t->src[0]->src[0], s0)) { return nullptr; }
     return t->src[0]->src[0]->src[0];
 }
-static bool bell_situ_match(ggml_tensor * h, bell_chain & c, ggml_tensor * & gate, ggml_tensor * & up) {
+// fork: a product's per-expert scale (build_lora_mm_id: mul(mm, get_rows(repeat(reshape(scale)), ids)), NVFP4's second scale, Inkling 2) is seen through: the
+// matchers below read the product, the pool applies the scale itself (bellpool_layer::scaled). The scale's own ops are not "other" ops of the chain.
+struct bell_unscale_map {
+    std::unordered_map<const ggml_tensor *, ggml_tensor *> to_mm;        // scale multiply -> its product
+    std::unordered_map<const ggml_tensor *, const ggml_tensor *> scale;  // product -> its scale tensor
+    std::unordered_set<const ggml_tensor *> own;                         // the scale multiplies and the ops under their scale side
+    ggml_tensor * operator()(ggml_tensor * t) const { const auto it = t ? to_mm.find(t) : to_mm.end(); return it == to_mm.end() ? t : it->second; }
+};
+static void bell_unscale_scan(ggml_cgraph * g, bell_unscale_map & m) {
+    for (int i = 0; i < ggml_graph_n_nodes(g); ++i) {
+        ggml_tensor * t = ggml_graph_node(g, i);
+        if (t->op != GGML_OP_MUL || !t->src[0] || t->src[0]->op != GGML_OP_MUL_MAT_ID || !t->src[1] || t->src[1]->op != GGML_OP_GET_ROWS) { continue; }
+        const ggml_tensor * leaf = t->src[1]->src[0];
+        while (leaf && (leaf->op == GGML_OP_REPEAT || leaf->op == GGML_OP_RESHAPE || leaf->op == GGML_OP_VIEW)) { leaf = leaf->src[0]; }
+        if (!leaf || leaf->op != GGML_OP_NONE || leaf->type != GGML_TYPE_F32 || leaf->ne[0] != t->src[0]->src[0]->ne[2]) { continue; }
+        m.to_mm[t] = t->src[0];
+        m.scale[t->src[0]] = leaf;
+        m.own.insert(t);
+        std::vector<const ggml_tensor *> st = { t->src[1] };   // the scale side: the gather, its repeat, the id clamp
+        while (!st.empty()) {
+            const ggml_tensor * u = st.back(); st.pop_back();
+            if (!u || u->op == GGML_OP_NONE || m.own.count(u)) { continue; }
+            m.own.insert(u);
+            for (int j = 0; j < GGML_MAX_SRC; ++j) { st.push_back(u->src[j]); }
+        }
+    }
+}
+static bool bell_situ_match(ggml_tensor * h, bell_chain & c, ggml_tensor * & gate, ggml_tensor * & up, const bell_unscale_map & un) {
     if (!h || h->op != GGML_OP_MUL || !h->src[0] || h->src[0]->op != GGML_OP_MUL) { return false; }
     ggml_tensor * a = h->src[0];
-    gate = bell_tanh_scaled(a->src[0], c.situ[0], c.situ[1]);
-    if (!gate || gate->op != GGML_OP_MUL_MAT_ID || !bell_unary_is(a->src[1], GGML_UNARY_OP_SIGMOID) || a->src[1]->src[0] != gate) { return false; }
-    up = h->src[1];
+    gate = un(bell_tanh_scaled(a->src[0], c.situ[0], c.situ[1]));
+    if (!gate || gate->op != GGML_OP_MUL_MAT_ID || !bell_unary_is(a->src[1], GGML_UNARY_OP_SIGMOID) || un(a->src[1]->src[0]) != gate) { return false; }
+    up = un(h->src[1]);
     c.situ_u = false;
-    if (up && up->op != GGML_OP_MUL_MAT_ID) { up = bell_tanh_scaled(up, c.situ[2], c.situ[3]); c.situ_u = true; }
+    if (up && up->op != GGML_OP_MUL_MAT_ID) { up = un(bell_tanh_scaled(up, c.situ[2], c.situ[3])); c.situ_u = true; }
     return up && up->op == GGML_OP_MUL_MAT_ID && up != gate;
 }
 // the host chain is up, gate, an activation of the two the pool knows (SwiGLU, clamped SwiGLU, SITU), down of the bell's input and nothing else: then the pool can run it
 static bool bell_pool_check(bell_chain & c) {
     ggml_tensor * mm[3] = { nullptr, nullptr, nullptr }; int n_mm = 0, n_other = 0;
     ggml_tensor * glu = nullptr;
+    bell_unscale_map un;
+    bell_unscale_scan(c.g, un);
     for (int i = 0; i < ggml_graph_n_nodes(c.g); ++i) {
         ggml_tensor * t = ggml_graph_node(c.g, i);
         if (t->op == GGML_OP_MUL_MAT_ID) { if (n_mm == 3) { return false; } mm[n_mm++] = t; }
         else if (t->op == GGML_OP_GLU) { if (glu) { return false; } glu = t; }
-        else if (t->op != GGML_OP_VIEW && t->op != GGML_OP_RESHAPE && t->op != GGML_OP_NONE) { n_other++; }
+        else if (t->op != GGML_OP_VIEW && t->op != GGML_OP_RESHAPE && t->op != GGML_OP_NONE && !un.own.count(t)) { n_other++; }
     }
+    // the scales the pool applies: host F32, one per expert (a scale the pool cannot read keeps the CPU graph)
+    auto scale_of = [&](const ggml_tensor * p) -> const ggml_tensor * { const auto it = un.scale.find(p); return it == un.scale.end() ? nullptr : it->second; };
+    auto scales_ok = [&](const ggml_tensor * up, const ggml_tensor * gate, const ggml_tensor * down) {
+        c.s_up = scale_of(up); c.s_gate = scale_of(gate); c.s_down = scale_of(down);
+        for (const ggml_tensor * sc : { c.s_up, c.s_gate, c.s_down }) { if (sc && (!sc->data || !sc->buffer || !ggml_backend_buffer_is_host(sc->buffer))) { return false; } }
+        return true;
+    };
     c.act = 0;
     if (!glu) {   // --moe bell-situ=0: Kimi's SITU keeps the CPU graph, as before 2026-11-20
         static const bool situ_ok = [] { const char * e = moe_opt("bell-situ"); return !e || atoi(e) != 0; }();
         ggml_tensor * gate = nullptr, * up = nullptr, * down = nullptr;
         for (int i = 0; i < n_mm; ++i) { if (mm[i]->src[1] && mm[i]->src[1]->op == GGML_OP_MUL) { down = mm[i]; } }
-        if (!situ_ok || n_mm != 3 || !down || !bell_situ_match(down->src[1], c, gate, up)) { return false; }
+        if (!situ_ok || n_mm != 3 || !down || !bell_situ_match(down->src[1], c, gate, up, un)) { return false; }
         if (n_other != (c.situ_u ? 9 : 6) || gate->src[1] != up->src[1]) { return false; }   // the ops of the match and nothing else
         bool all = true;
         for (int i = 0; i < 3; ++i) { all = all && (mm[i] == gate || mm[i] == up || mm[i] == down); }
@@ -21045,6 +21082,7 @@ static bool bell_pool_check(bell_chain & c) {
         if (gate->src[0]->ne[0] != n_embd || gate->src[0]->ne[1] != n_ff || down->src[0]->ne[0] != n_ff || down->src[0]->ne[1] != n_embd || c.b->n_embd != n_embd || c.b->n_used > 16) { return false; }
         bellpool_type tu, tg, td;
         if (!bell_pool_type(up->src[0], n_embd, tu) || !bell_pool_type(gate->src[0], n_embd, tg) || !bell_pool_type(down->src[0], n_ff, td)) { return false; }
+        if (!scales_ok(up, gate, down)) { return false; }
         c.up = up; c.gate = gate; c.down = down; c.limit = 0.0f; c.act = 1;
         return true;
     }
@@ -21055,13 +21093,14 @@ static bool bell_pool_check(bell_chain & c) {
     if (n_mm != 3 || !glu || (gop != GGML_GLU_OP_SWIGLU && !(clamp_ok && gop == GGML_GLU_OP_SWIGLU_CLAMP)) || glu->op_params[1] != 0 || glu->src[1] == nullptr) { return false; }
     c.limit = 0.0f;
     if (gop == GGML_GLU_OP_SWIGLU_CLAMP) { memcpy(&c.limit, &glu->op_params[3], sizeof(float)); if (!(c.limit > 0.0f)) { return false; } }
-    ggml_tensor * gate = glu->src[0], * up = glu->src[1], * down = nullptr;
+    ggml_tensor * gate = un(glu->src[0]), * up = un(glu->src[1]), * down = nullptr;
     for (ggml_tensor * t : mm) { if (t != gate && t != up) { down = t; } }
     if (!down || down->src[1] != glu || gate->op != GGML_OP_MUL_MAT_ID || up->op != GGML_OP_MUL_MAT_ID || gate->src[1] != up->src[1]) { return false; }
     const int64_t n_embd = up->src[0]->ne[0], n_ff = up->src[0]->ne[1];
     if (gate->src[0]->ne[0] != n_embd || gate->src[0]->ne[1] != n_ff || down->src[0]->ne[0] != n_ff || down->src[0]->ne[1] != n_embd || c.b->n_embd != n_embd || c.b->n_used > 16) { return false; }
     bellpool_type tu, tg, td;
     if (!bell_pool_type(up->src[0], n_embd, tu) || !bell_pool_type(gate->src[0], n_embd, tg) || !bell_pool_type(down->src[0], n_ff, td)) { return false; }
+    if (!scales_ok(up, gate, down)) { return false; }
     c.up = up; c.gate = gate; c.down = down;
     return true;
 }
@@ -21106,9 +21145,12 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     L.x = (const float *) ggml_bell_x(c.b);
     L.limit = c.limit; L.act = c.act; L.situ_u = c.situ_u;
     for (int k = 0; k < 4; ++k) { L.situ[k] = c.situ[k]; }
+    L.scaled = c.s_up || c.s_gate || c.s_down;   // per-expert scales (NVFP4's second scale): the pool multiplies, as the chain's ggml_mul did
+    auto scale_at = [](const ggml_tensor * sc, int32_t e) { return sc ? ((const float *) sc->data)[e] : 1.0f; };
     const size_t row = sizeof(float) * (size_t) c.b->n_embd;
     for (int i = 0; i < c.b->n_used; ++i) {
         if (miss[i] < 0) { continue; }
+        if (L.scaled) { L.s_up[L.n] = scale_at(c.s_up, miss[i]); L.s_gate[L.n] = scale_at(c.s_gate, miss[i]); L.s_down[L.n] = scale_at(c.s_down, miss[i]); }
         L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i]); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i]); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i]);
         L.out[L.n] = (float *) ((char *) ggml_bell_rows(c.b) + (size_t) i * row);
         L.n++;
