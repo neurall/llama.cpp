@@ -95,6 +95,7 @@ void     llama_dsplit_note_pass_fork(int64_t pos0);   // llama-dsplit-fork.cpp (
 bool     llama_dsplit_pass_open_fork();
 void     llama_dsplit_pass_end_fork();
 void     llama_dsplit_pass_abandon_fork();   // a pass that ran out of CUDA memory: no sample
+void     llama_dsplit_resident_fork(const llama_model & model, bool on);   // llama-dsplit-fork.cpp: no dense split while the micro-batch pipeline runs the layer split
 void     llama_dsplit_note_fill_fork(double ms, double pin_ms);   // the fill's whole wall and its staging pins (the planner takes each apart)
 uint32_t llama_dsplit_max_pass_fork(const llama_model * model, uint32_t n_ubatch);   // llama-dsplit-fork.cpp: the largest dense-split pass (sliding-window cells)        // src/llama-moecache-fork.cpp: the largest pass every pool can lend for
 bool     llama_moe_cache_refusal_fork(size_t * need, size_t * room);        // the last refused lend: need and room (bytes)
@@ -2317,6 +2318,7 @@ void llama_context::sched_reserve() {
             if (cparams.pipeline_parallel) {
                 LLAMA_LOG_WARN("%s: compute buffer allocation failed, retrying without pipeline parallelism\n", __func__);
                 cparams.pipeline_parallel = false;
+                if (cparams.moe_cache) { llama_dsplit_resident_fork(model, false); }   // the dense split may take passes again
                 sched_new({
                     /*.max_nodes  =*/ max_nodes,
                     /*.parallel   =*/ false,
@@ -5049,6 +5051,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (g_pipe_wait_ctx == this) {   // --moe pipe-stock=1: the pipeline the first reserve could not hold, now over the pool's blocks (a failed reserve drops it again)
             g_pipe_wait_ctx = nullptr;
             cparams.pipeline_parallel = true;
+            llama_dsplit_resident_fork(model, true);   // the layer split overlaps the cards: no pass splits by tokens, no split graph reserved
             sched_need_reserve = true;
             LLAMA_LOG_WARN("%s: pipeline parallelism on from the expert cache's start\n", __func__);
         }
