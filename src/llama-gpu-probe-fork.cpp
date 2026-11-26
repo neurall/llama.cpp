@@ -34,6 +34,7 @@
 
 #include "llama-gpu-probe-fork.h"
 #include "llama-moestate-fork.h"
+#include "llama.h"
 
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -629,4 +630,12 @@ double llama_prefill_plan_eval_fork(const std::vector<const llama_gpu_probe_fork
     double us = -1.0;
     if (split.size() == cards.size()) { prefill_plan_impl(cards, conc, m, nullptr, &split, &us); }
     return us;
+}
+
+// fork: a card's result latency (us) for the planner before the model loads (common.cpp, the cache path's one card / split estimate): this process's probe, else the
+// card's probe=2 section of the state file; 0 when not measured yet (a clean state: the probe runs at load, after the planner)
+LLAMA_API double llama_gpu_res_us_fork(ggml_backend_dev_t dev) {
+    if (const auto * r = llama_gpu_probe_find_fork(dev)) { return r->res_us; }
+    std::string v;
+    return moe_state_enabled() && moe_state_get(probe_section(dev), "res_us", v) ? atof(v.c_str()) : 0.0;
 }

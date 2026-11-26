@@ -8,8 +8,11 @@
 // cache holds (merged ffn_gate_up_exps: Inkling 2, every expert would run from RAM on the CPU), and no room for the cache after the non-expert weights,
 // the KV and the compute buffers. --moe on forces the cache past the last two VRAM checks, never onto a model it cannot hold.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 struct moe_place { bool cache; std::string why; };
 
@@ -29,4 +32,74 @@ static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::st
     }
     snprintf(b, sizeof b, "the pool always: %.1f GiB for non-expert weights, KV and compute buffers, the experts in the rest of the free VRAM %.1f GiB", cache_need / GiB, vram_free / GiB);
     return { true, b };
+}
+
+// One card or the layer split on the cache path, estimated for this start (no stored verdicts). The stock path's estimate (place_start_pick) priced only
+// weights left in RAM, so on the cache path (every expert in the pools) it always tied and the tie kept the split: a broken estimate. Priced here, as the
+// split's time minus one card's for n_p prompt and n_g answer tokens:
+//   - the micro-batch pipeline: P passes of a call over n cards take (P + n - 1) / (n P) of one card's prompt time; only where it runs (pipe) and a call has
+//     2+ passes (the cache path's passes, not the stock 4096 / 8192), and only with one card's prompt time known (p1);
+//   - the hand-off at each card change of a token's path: its hidden state over the link in a prompt pass, the wait for the other card's result in decode
+//     (the probe's result latency: copy both ways, the second card's launch);
+//   - a looped model's rerun layers on another card than the layer whose experts they share: every pass copies those experts, every answer token its
+//     used ones (a floor: the cache's real cost there was never measured).
+// An unknown input drops its term and the line names it. gap >= 0 (the split is no faster, nothing priced included): one card.
+// Real rows behind the tests: Inkling 2 Mini 12k/1k on two 3090s, one card 1353 i/s 69 o/s, the stock split 1134 i/s 41 o/s (runs.db 35977-78, 35922-23;
+// that split had 6.2 GiB of experts on the CPU, the cache path's split was never measured); Qwen3.6 13744/1024, the stock split with its pipeline about
+// 8.6k i/s against one card about 6k.
+
+// A token's path over a two-card split at slot `split` (slots below it on the first card, the output on the last) of a model of n_phys layers whose layers
+// [ls, le) run `count` times; slots: the n_phys layers, then each rerun pass appended (src/models/inkling2-loop.cpp). bounds: card changes along the path
+// (layers 0..le-1, the reruns, layers le.., the output); cross: rerun slots on another card than their layer.
+struct moe_loop_path { int bounds = 0, cross = 0; };
+static inline moe_loop_path moe_loop_cross(int n_phys, int ls, int le, int count, int split) {
+    moe_loop_path r;
+    const bool loop = count > 1 && 0 <= ls && ls < le && le <= n_phys;
+    auto card = [&](int s) { return s < split ? 0 : 1; };
+    std::vector<int> path;
+    for (int s = 0; s < (loop ? le : n_phys); ++s) { path.push_back(s); }
+    for (int k = 1; loop && k < count; ++k) {
+        for (int ip = ls; ip < le; ++ip) {
+            const int s = n_phys + (k - 1) * (le - ls) + (ip - ls);
+            path.push_back(s);
+            r.cross += card(s) != card(ip);
+        }
+    }
+    for (int s = le; loop && s < n_phys; ++s) { path.push_back(s); }
+    for (size_t i = 1; i < path.size(); ++i) { r.bounds += card(path[i]) != card(path[i - 1]); }
+    r.bounds += !path.empty() && card(path.back()) != 1;   // the output layer sits on the last card
+    return r;
+}
+
+struct moe_cards_in {
+    double p1 = -1;                                // one card's ms a prompt token; -1 unknown (before a model runs): the pipeline's saving is left out
+    double pass_tokens = 0, passes_per_call = 1;   // the cache path's prompt pass and the passes a call carries
+    bool   pipe = false;                           // the stock micro-batch pipeline runs on the split (the cache path: --moe pipe-stock=1)
+    int    n_cards = 2, bounds = 1, cross = 0;     // moe_loop_cross
+    double act_bytes = 0;                          // a token's hidden state at a card change (embedding length x 4 B)
+    double link_gbs = 0;                           // the slowest card's host link; 0 unknown
+    double res_ms = -1;                            // a decode step's wait for another card's result (the GPU probe's result latency); -1 unknown
+    double layer_exp_bytes = 0, used_share = 1;    // one layer's expert bytes; experts a token uses / experts
+};
+struct moe_cards_est { bool one; double gap_ms, f; std::string why; };   // f: the split's share of one card's prompt time (the pipeline)
+static inline moe_cards_est moe_cards_estimate(const moe_cards_in & in, double n_p, double n_g) {
+    const double bpms    = in.link_gbs > 0 ? in.link_gbs * 1e6 : 0.0;   // bytes a ms over the link
+    const double P       = in.pass_tokens > 0 ? std::max(1.0, std::min(in.passes_per_call, std::ceil(std::max(1.0, n_p) / in.pass_tokens))) : 1.0;
+    const double f       = in.pipe && in.n_cards > 1 ? (P + in.n_cards - 1) / (in.n_cards * P) : 1.0;
+    const double pipe_p  = in.p1 > 0 ? in.p1 * (f - 1) : 0.0;
+    const double hand_p  = bpms > 0 ? in.bounds * in.act_bytes / bpms : 0.0;
+    const double cross_p = bpms > 0 && in.pass_tokens > 0 ? in.cross * in.layer_exp_bytes / bpms / in.pass_tokens : 0.0;
+    const double hand_g  = in.res_ms > 0 ? in.bounds * in.res_ms : 0.0;
+    const double cross_g = bpms > 0 ? in.cross * in.layer_exp_bytes * in.used_share / bpms : 0.0;
+    const double gap     = n_p * (pipe_p + hand_p + cross_p) + n_g * (hand_g + cross_g);
+    std::string unk;
+    if (in.p1 <= 0 && f < 1) { unk += ", one card's prompt time (the pipeline's saving)"; }
+    if (bpms <= 0)           { unk += ", the link (hand-off and loop copies)"; }
+    if (in.res_ms <= 0)      { unk += ", the result latency (decode hand-off)"; }
+    char b[640];
+    snprintf(b, sizeof b, "estimated for %.0f prompt + %.0f answer tokens: split minus one card %+.2f s; prompt %+.4f ms a token (pipeline %s, %.0f of %.0f-token "
+        "passes a call, x %.3f; hand-off %.4f at %d card changes of %.0f B; loop copies %.4f, %d rerun layers on the other card), decode %+.3f ms a token "
+        "(hand-off %.3f, loop copies %.3f)%s%s", n_p, n_g, gap / 1000, pipe_p + hand_p + cross_p, in.pipe ? "on" : "off", P, in.pass_tokens, f, hand_p,
+        in.bounds, in.act_bytes, cross_p, in.cross, hand_g + cross_g, hand_g, cross_g, unk.empty() ? "" : "; unknown:", unk.empty() ? "" : unk.c_str() + 1);
+    return { gap >= 0, gap, f, b };
 }
