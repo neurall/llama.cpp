@@ -53,6 +53,8 @@ struct bellpool_layer {   // one layer's missing experts for one token
     int   act   = 0;                              // 0: SwiGLU (limit above); 1: Kimi K3/K3.1's SITU, scales situ[0..3] (1/beta, beta, 1/lb, lb), situ_u: the up side's tanh
     float situ[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     bool  situ_u  = false;
+    bool  scaled  = false;                        // per-expert scales (NVFP4's second scale, Inkling 2): up and gate before the activation, down on the output
+    float s_up[16], s_gate[16], s_down[16];       // read only when scaled, one per missing expert
 };
 
 // the rows [lo, hi) of a phase of `total` rows split over n workers, worker w: contiguous, sizes differ by at most one
@@ -116,6 +118,7 @@ struct bellpool {
                 L.up.dot(L.n_embd, &u, 0, L.w_up[e] + (size_t) r * L.up.w_row, 0, qu, 0, 1);
                 L.gate.dot(L.n_embd, &g, 0, L.w_gate[e] + (size_t) r * L.gate.w_row, 0, qg, 0, 1);
             }
+            if (L.scaled) { u *= L.s_up[e]; g *= L.s_gate[e]; }   // as build_lora_mm_id: the products scaled, then the activation
             if (L.act == 1) {   // SITU op by op as the CPU graph: scale, tanh, scale; sigmoid; mul; (up: scale, tanh, scale); mul
                 const float a  = std::tanh(g * L.situ[0]) * L.situ[1];
                 const float sg = 1.0f / (1.0f + std::exp(-g));
@@ -142,11 +145,12 @@ struct bellpool {
             const char * wr = L.w_down[e] + (size_t) r * L.down.w_row;
             if (L.down2 != nullptr && t + 1 < hi && r + 1 < L.n_embd) {   // the next row is this worker's and this expert's
                 L.down2(L.n_ff, &L.out[e][r], &L.out[e][r + 1], wr, wr + L.down.w_row, q);
+                if (L.scaled) { L.out[e][r] *= L.s_down[e]; L.out[e][r + 1] *= L.s_down[e]; }
                 t += 2;
             } else {
                 float s = 0.0f;
                 L.down.dot(L.n_ff, &s, 0, wr, 0, q, 0, 1);
-                L.out[e][r] = s;
+                L.out[e][r] = L.scaled ? s * L.s_down[e] : s;
                 t += 1;
             }
         }
