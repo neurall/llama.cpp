@@ -38,7 +38,7 @@
 #include <random>
 #include <sstream>
 
-int  llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_t n_tokens, int64_t n_used);   // src/llama-moecache-fork.cpp: the prompt chain
+int  llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_t n_tokens, int64_t n_used, int il);   // src/llama-moecache-fork.cpp: the prompt chain
 const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_moe_cache_layer_fork * pub, ggml_backend_dev_t dev, int64_t n, int chunk);
 int llama_moe_cache_cs_chunks_fork();                                             // --moe cs-chunks: a layer's experts in that many parts per card
 int llama_moe_cache_cs_shadow_ix_fork(const llama_moe_cache_layer_fork * part);   // a part's shadow index, -1: the layer itself   // the same: --moe staging=0 expert split
@@ -3243,7 +3243,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         if (mcache && sched) { llama_moe_cache_link_backends_fork(sched); }
         // a prompt call: the prompt chain, or the prompt path for a layer whose blocks cannot hold the pass (a dense split keeps its own path, which stages,
         // unless --moe staging=0: there the layer's cache computes every token's experts and each range takes its rows, see range_cache)
-        const int pp = mcache && (moe_ranges.empty() || no_staging) ? llama_moe_cache_pp_chain_fork(mcache, n_tokens, n_expert_used) : 0;
+        const int pp = mcache && (moe_ranges.empty() || no_staging) ? llama_moe_cache_pp_chain_fork(mcache, n_tokens, n_expert_used, il) : 0;
         mc_pp  = pp > 0;
         mc_cstream = pp == 2;
         // a dense split call that stages (--moe staging=1) keeps its own path, as said above: no card chain beside it. Built, the chain sat in the graph with no reader
