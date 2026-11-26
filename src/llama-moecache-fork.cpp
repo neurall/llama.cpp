@@ -8110,6 +8110,38 @@ std::vector<llama_kv_tail_stat_fork> llama_moe_cache_kv_tail_stats_fork(bool res
 }
 
 
+// The cache's inputs of the micro-batch pipeline's rule (src/llama-pipe-fork.h): the experts of the cached layers and of them the ones held on their layer's own card;
+// with n_pass > 0 also the cards whose pool cannot hold, beside the experts it holds (cached or uploading), the KV of n_ctx cells and the lend of a pass of n_pass
+// tokens at n_ctx cells (its measured graph scaled by need_at_cells; a pass size never measured counts as short). Declared in llama-context.cpp (no header edit).
+void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why) {
+    *experts = 0; *at_home = 0; *cards_short = n_pass > 0 ? 0 : -1;
+    moe_cache * mc = g_cache;
+    if (!mc) { return; }
+    std::lock_guard<std::mutex> lk(mc->mtx);
+    for (const auto & l : mc->layers) {
+        *experts += (int64_t) l.expert_slot.size();
+        for (const int32_t sl : l.expert_slot) { *at_home += sl >= 0; }
+    }
+    if (n_pass == 0) { return; }
+    for (auto & ap : mc->alias) {
+        size_t pool = 0, held = 0;
+        for (auto & sg : ap.segs) {
+            const auto & ps = mc->pool[sg.pcls];
+            for (int32_t b = 0; b < sg.n; ++b) { pool += sg.B; if (ps.owner[b] >= 0) { held += sg.B; } }
+        }
+        const auto it = need_exact(ap, (int32_t) n_pass);
+        const size_t lend = it != ap.need_tok.end() ? need_at_cells(ap, (int32_t) n_pass, it->second, (size_t) n_ctx) : SIZE_MAX;
+        const size_t kv   = ap.kv_fixed + ap.kv_row * (size_t) n_ctx;
+        const bool   shrt = lend == SIZE_MAX || held + kv + lend + ap.draft_c > pool;
+        *cards_short += shrt;
+        if (why) {
+            *why += format("%s%s: experts %.0f MiB + KV of %u cells %.0f MiB + a %u-token pass %s + draft %.0f MiB %s the pool's %.0f MiB", why->empty() ? "" : "; ",
+                    ggml_backend_dev_name(ap.dev), held / 1048576.0, n_ctx, kv / 1048576.0, n_pass, lend == SIZE_MAX ? "never measured" : format("%.0f MiB", lend / 1048576.0).c_str(),
+                    ap.draft_c / 1048576.0, shrt ? "over" : "within", pool / 1048576.0);
+        }
+    }
+}
+
 const char * llama_moe_cache_alias_err_fork() { return g_alias_err.empty() ? nullptr : g_alias_err.c_str(); }
 // llama_context::process_ubatch: the graph of a pass did not fit the blocks the pool lent (ggml_gallocr_reserve: "graph needs X MiB, the external buffer holds Y"); decode then
 // takes the smaller-pass path as for a refusal (DeepSeek 64k, 2026-11-08: a 16384-token pass at 73k cells needed 25.4 GiB against a 20.2 GiB lend and the request died with HTTP 500)
