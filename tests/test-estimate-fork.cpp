@@ -2,6 +2,7 @@
 #include "../src/llama-estimate-fork.h"
 #include "../src/llama-place-fork.h"
 #include "../src/llama-passplan-fork.h"
+#include "../src/llama-pipe-fork.h"
 #include "../common/cpu-topo-fork.h"
 #include "../common/moe-place-fork.h"
 
@@ -737,6 +738,25 @@ int main() {
         if (split_variant_pick(both, no_ring, 3) != 1) { printf("FAIL split variant: a struck variant is never picked\n"); g_fail++; }
         const bool none_ok[3] = { false, false, false };
         if (split_variant_pick(both, none_ok, 3) != -1) { printf("FAIL split variant: nothing allowed is -1\n"); g_fail++; }
+    }
+    {   // pipeline on the cache path (llama-pipe-fork.h): Qwen3.6 on two cards, every expert on its layer's card, 10240 experts
+        auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL pipe rule: %s\n", what); g_fail++; } };
+        llama_pipe_in p; p.stock_ok = true; p.experts = 10240; p.at_home = 10240; p.cards_short = 0;
+        check("every expert at home, room on every card: on", llama_pipe_on(p));
+        llama_pipe_in q = p; q.at_home = 10240 - 256;
+        check("one layer streamed: off", !llama_pipe_on(q) && llama_pipe_why_off(q).find("256 of 10240") == 0);
+        q = p; q.cards_short = 1;
+        check("a card without room for the whole context: off", !llama_pipe_on(q));
+        q = p; q.cards_short = -1;
+        check("room not known yet: off", !llama_pipe_on(q));
+        q = p; q.opt = 0;
+        check("--moe pipe-stock=0: off", !llama_pipe_on(q));
+        q = p; q.opt = 1; q.at_home = 0; q.cards_short = 1;
+        check("--moe pipe-stock=1: on whatever the cache holds", llama_pipe_on(q));
+        q = p; q.stock_ok = false; q.opt = 1;
+        check("one card (stock conditions fail): off, also forced", !llama_pipe_on(q));
+        q = p; q.experts = 0; q.at_home = 0;
+        check("no cached expert layer: off", !llama_pipe_on(q));
     }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;
