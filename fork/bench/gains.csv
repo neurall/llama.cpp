@@ -468,3 +468,67 @@ vk_no_1g_vk-ns-vk-pf1k,2026-11-17 08:37:15,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf1k,280
 vk_no_1g_vk-full-vk-pf1k,2026-11-17 08:37:56,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf1k,280+280,-dev Vulkan0,2,14803.9,-dev Vulkan0,2,14803.9,1
 vk_fa_idx64_vk-fa36-vk-pf36k,2026-11-17 09:58:51,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf36k,280+280,-dev Vulkan0,2,16400.4,-dev Vulkan0,2,16400.4,1
 vk_fa_idx64_vk-fa48-vk-pf36k,2026-11-17 09:59:35,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf36k,280+280,-dev Vulkan0,2,16334,-dev Vulkan0,2,16334,1
+split_ranges_no_relock-qwen36-1card-expertcache-off-pf2k1k,2026-11-25 06:30:49,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,100+100,-dev CUDA0,2,1171.1,-dev CUDA0,2,1171.1,1
+split_ranges_no_relock-qwen36-1card-expertcache-on-pf2k1k,2026-11-25 06:32:38,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,100+100,-dev CUDA0,2,1033.9,-dev CUDA0,2,1033.9,1
+decode_pad_real_token-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 07:30:14,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,100+100,-dev CUDA0 off,2,290.2,-dev CUDA0 off,2,290.2,1
+split_variant_measured-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 07:35:16,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,100+100,-dev CUDA0 off,2,290.9,-dev CUDA0 off,2,290.9,1
+split_variant_measured-qwen36-1card-expertcache-off-pf2k1k,2026-11-25 07:38:30,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,100+100,-dev CUDA0 off,2,1157.8,-dev CUDA0 off,2,1157.8,1
+split_variant_measured-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 07:44:06,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,100+100,-dev CUDA0 off,2,291.7,-dev CUDA0 off,2,291.7,1
+split_variant_measured-qwen36-1card-expertcache-on-pf2k1k,2026-11-25 07:47:18,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,100+100,-dev CUDA0 on,2,1025,-dev CUDA0 on,2,1025,1
+split_variant_measured-olmoe-1card-expertcache-off-pf2k1k,2026-11-25 07:53:37,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,100+100,-dev CUDA0 off,2,3636.3,-dev CUDA0 off,2,3636.3,1
+split_variant_measured-olmoe-1card-expertcache-on-pf2k1k,2026-11-25 07:56:14,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,100+100,-dev CUDA0 on,2,3123.9,-dev CUDA0 on,2,3123.9,1
+cold_start_runs_layer_split_first-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 12:16:28,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 off,2,1444.9,-dev CUDA0 off,2,1444.9,1
+cold_start_runs_layer_split_first-inkling2mini-1card-expertcache-on-pf2k1k,2026-11-25 12:18:16,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 on,2,969,-dev CUDA0 on,2,969,1
+cold_start_runs_layer_split_first-qwen36-1card-expertcache-off-pf2k1k,2026-11-25 12:19:27,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 off,2,5310.5,-dev CUDA0 off,2,5310.5,1
+cold_start_runs_layer_split_first-qwen36-1card-expertcache-on-pf2k1k,2026-11-25 12:20:32,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,4416.8,-dev CUDA0 on,2,4416.8,1
+cold_start_runs_layer_split_first-olmoe-1card-expertcache-off-pf2k1k,2026-11-25 12:24:16,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 off,2,18540.4,-dev CUDA0 off,2,18540.4,1
+cold_start_runs_layer_split_first-olmoe-1card-expertcache-on-pf2k1k,2026-11-25 12:25:30,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 on,2,15934.6,-dev CUDA0 on,2,15934.6,1
+room_settles_pool_holds_all-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 14:24:15,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 off,2,1438.9,-dev CUDA0 off,2,1438.9,1
+room_settles_pool_holds_all-inkling2mini-1card-expertcache-on-pf2k1k,2026-11-25 14:25:31,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 on,2,1444.3,-dev CUDA0 on,2,1444.3,1
+room_settles_pool_holds_all-qwen36-1card-expertcache-off-pf2k1k,2026-11-25 14:26:47,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 off,2,5265.5,-dev CUDA0 off,2,5265.5,1
+room_settles_pool_holds_all-qwen36-1card-expertcache-on-pf2k1k,2026-11-25 14:27:53,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,4499,-dev CUDA0 on,2,4499,1
+room_settles_pool_holds_all-olmoe-1card-expertcache-off-pf2k1k,2026-11-25 14:31:44,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 off,2,18554.2,-dev CUDA0 off,2,18554.2,1
+room_settles_pool_holds_all-olmoe-1card-expertcache-on-pf2k1k,2026-11-25 14:32:59,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 on,2,16250.8,-dev CUDA0 on,2,16250.8,1
+room_settles_pool_holds_all-q1-off-nsys-pf2k1k,2026-11-25 14:40:10,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 off,2,5188.4,-dev CUDA0 off,2,5188.4,1
+room_settles_pool_holds_all-q1-on-nsys-pf2k1k,2026-11-25 14:41:10,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,4340.4,-dev CUDA0 on,2,4340.4,1
+room_settles_pool_holds_all-q1-off-pf2k1k,2026-11-25 14:46:00,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 off,2,5314.2,-dev CUDA0 off,2,5314.2,1
+room_settles_pool_holds_all-q1-on-pf2k1k,2026-11-25 14:47:06,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,4514.8,-dev CUDA0 on,2,4514.8,1
+room_settles_pool_holds_all-q1-on-wnotinplace-pf2k1k,2026-11-25 14:48:11,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,4712.2,-dev CUDA0 on,2,4712.2,1
+cache_fused_sum_no_k_when_resident-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 15:01:20,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 off,2,1446,-dev CUDA0 off,2,1446,1
+cache_fused_sum_no_k_when_resident-inkling2mini-1card-expertcache-on-pf2k1k,2026-11-25 15:02:37,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 on,2,1444.2,-dev CUDA0 on,2,1444.2,1
+cache_fused_sum_no_k_when_resident-qwen36-1card-expertcache-off-pf2k1k,2026-11-25 15:03:52,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 off,2,5333.2,-dev CUDA0 off,2,5333.2,1
+cache_fused_sum_no_k_when_resident-qwen36-1card-expertcache-on-pf2k1k,2026-11-25 15:04:57,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,4911.7,-dev CUDA0 on,2,4911.7,1
+cache_fused_sum_no_k_when_resident-olmoe-1card-expertcache-off-pf2k1k,2026-11-25 15:08:36,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 off,2,18442.8,-dev CUDA0 off,2,18442.8,1
+cache_fused_sum_no_k_when_resident-olmoe-1card-expertcache-on-pf2k1k,2026-11-25 15:09:50,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 on,2,17538.4,-dev CUDA0 on,2,17538.4,1
+room_keeps_lent_when_free-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 15:48:09,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 off,2,1438.8,-dev CUDA0 off,2,1438.8,1
+room_keeps_lent_when_free-inkling2mini-1card-expertcache-on-pf2k1k,2026-11-25 15:49:25,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 on,2,1439.5,-dev CUDA0 on,2,1439.5,1
+room_keeps_lent_when_free-qwen36-1card-expertcache-off-pf2k1k,2026-11-25 15:50:42,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 off,2,5275.6,-dev CUDA0 off,2,5275.6,1
+room_keeps_lent_when_free-qwen36-1card-expertcache-on-pf2k1k,2026-11-25 15:51:47,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,5065.3,-dev CUDA0 on,2,5065.3,1
+room_keeps_lent_when_free-olmoe-1card-expertcache-off-pf2k1k,2026-11-25 15:55:32,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 off,2,18448,-dev CUDA0 off,2,18448,1
+room_keeps_lent_when_free-olmoe-1card-expertcache-on-pf2k1k,2026-11-25 15:56:46,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 on,2,17533,-dev CUDA0 on,2,17533,1
+home_cards_run_own_layers-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 17:37:13,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 off,2,1422,-dev CUDA0 off,2,1422,1
+home_cards_run_own_layers-inkling2mini-1card-expertcache-on-pf2k1k,2026-11-25 17:38:30,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 on,2,1430.2,-dev CUDA0 on,2,1430.2,1
+home_cards_run_own_layers-qwen36-1card-expertcache-off-pf2k1k,2026-11-25 17:39:48,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 off,2,5288.8,-dev CUDA0 off,2,5288.8,1
+home_cards_run_own_layers-qwen36-1card-expertcache-on-pf2k1k,2026-11-25 17:40:55,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,5020.7,-dev CUDA0 on,2,5020.7,1
+home_cards_run_own_layers-olmoe-1card-expertcache-off-pf2k1k,2026-11-25 17:44:40,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 off,2,18469.2,-dev CUDA0 off,2,18469.2,1
+home_cards_run_own_layers-olmoe-1card-expertcache-on-pf2k1k,2026-11-25 17:45:54,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 on,2,17525.2,-dev CUDA0 on,2,17525.2,1
+home_cards_run_own_layers-qwen36-1card-expertcache-on-ctldebug-pf2k1k,2026-11-25 17:47:42,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,2,4994,-dev CUDA0 on,2,4994,1
+home_cards_run_own_layers-olmoe-1card-expertcache-on-steptime-pf2k1k,2026-11-25 17:49:06,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 on,2,17626.4,-dev CUDA0 on,2,17626.4,1
+home_cards_run_own_layers-inkling2mini-1card-expertcache-off-pf2k1k,2026-11-25 18:14:21,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 off,4,1425.7,-dev CUDA0 off,4,1425.7,1
+home_cards_run_own_layers-inkling2mini-1card-expertcache-on-pf2k1k,2026-11-25 18:15:37,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,280+280,-dev CUDA0 on,4,1432.5,-dev CUDA0 on,4,1432.5,1
+home_cards_run_own_layers-qwen36-1card-expertcache-off-pf2k1k,2026-11-25 18:16:53,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 off,4,5291.2,-dev CUDA0 off,4,5291.2,1
+home_cards_run_own_layers-qwen36-1card-expertcache-on-pf2k1k,2026-11-25 18:17:58,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf2k,280+280,-dev CUDA0 on,4,5028.1,-dev CUDA0 on,4,5028.1,1
+home_cards_run_own_layers-olmoe-1card-expertcache-off-pf2k1k,2026-11-25 18:21:42,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 off,4,18465.7,-dev CUDA0 off,4,18465.7,1
+home_cards_run_own_layers-olmoe-1card-expertcache-on-pf2k1k,2026-11-25 18:22:57,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 on,4,17523.6,-dev CUDA0 on,4,17523.6,1
+home_cards_run_own_layers-olmoe-1card-expertcache-off-pf2k1k,2026-11-25 18:43:57,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 off,6,18539.2,-dev CUDA0 off,6,18539.2,1
+home_cards_run_own_layers-olmoe-1card-expertcache-on-pf2k1k,2026-11-25 18:45:57,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,280+280,-dev CUDA0 on,6,17643.2,-dev CUDA0 on,6,17643.2,1
+fit_draft_own_ubatch-olmoei-1card-pf2k1k,2026-11-25 22:49:41,OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,10194.7,-dev CUDA0,2,10194.7,1
+fit_draft_own_ubatch-olmoe-base-1card-pf2k1k,2026-11-25 22:50:53,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,12218.7,-dev CUDA0,2,12218.7,1
+stock-b12728-official-olmoe-base-1card-pf2k1k,2026-11-25 22:51:23,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,5406.2,-dev CUDA0,2,5406.2,1
+stock-b12728-official-olmoei-1card-pf2k1k,2026-11-25 22:51:56,OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,5398.8,-dev CUDA0,2,5398.8,1
+kv_room_first_ubatch-olmoei-1card-pf2k1k,2026-11-25 23:53:45,OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,10769.9,-dev CUDA0,2,10769.9,1
+kv_room_first_ubatch-olmoe-base-1card-pf2k1k,2026-11-25 23:54:53,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,12151.7,-dev CUDA0,2,12151.7,1
+stock-b12728-official-olmoe-base-1card-pf2k1k,2026-11-25 23:55:47,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,5406.2,-dev CUDA0,2,5406.2,1
+stock-b12728-official-olmoe-base-1card-pf2k1k,2026-11-25 23:55:47,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,10117.7,-dev CUDA0,2,5406.2,1.871
+stock-b12728-official-olmoei-1card-pf2k1k,2026-11-25 23:56:12,OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,4,6908.9,-dev CUDA0,4,6908.9,1
+kv_room_first_ubatch-inkling2mini-1card-expertcache-on-pf2k1k,2026-11-26 00:07:46,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,200+100,-dev CUDA0 on,2,808.6,-dev CUDA0 on,2,808.6,1
