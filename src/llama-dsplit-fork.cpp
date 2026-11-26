@@ -80,7 +80,7 @@ struct dsplit_set {
     std::vector<std::pair<ggml_context *, ggml_backend_buffer_t>> bufs;
     std::map<ggml_backend_dev_t, std::unordered_map<const ggml_tensor *, ggml_tensor *>> mirror;
     std::map<ggml_backend_dev_t, dsplit_copies> copies;
-    bool resident = false;   // every weight is in VRAM: no dense split at all (no copies, no split graph reserved, no per-pass decision)
+    bool resident = false;   // every weight is in VRAM, or the micro-batch pipeline runs the layer split (llama_dsplit_resident_fork): no dense split at all (no split graph reserved, no per-pass decision)
     bool failed = false;   // the copies could not be made at load: the dense split stays off
     // cards whose copies got no memory (a small card, a long context): they take no token range, the other cards still split (2026-10-23: one such card
     // used to turn the split off for all of them)
@@ -366,13 +366,22 @@ static void dsplit_update_fill(const dsplit_set & S) {
 
 // the copies can be used: made, and every card's placed or left out (mirror-pool places them at the first decode)
 bool dsplit_copies_ready(const dsplit_set & S) {
-    if (S.mirror.empty() || S.failed) { return false; }
+    if (S.mirror.empty() || S.failed || S.resident) { return false; }
     for (const auto & kv : S.copies) {
         if (!kv.second.placed && !S.bad.count(kv.first)) { return false; }
     }
     return true;
 }
 }  // namespace
+
+// The micro-batch pipeline on the cache path (llama_context, at the expert cache's start): each layer computes where it sits and the cards overlap the passes, so no
+// pass splits by tokens. Reserved for the split, the graphs took the dense split's layout, whose many card crossings a layer the pipeline copies four times and
+// never frees: Qwen3.6 two cards, 8192 tokens, CUDA0 graph 57097 MiB against 2612 for 16384 without the pipeline, passes cut to 3072 and the first request's KV
+// put at q4_0 (fd-12k-pipe, 2026-11-26). Off again when the pipeline is dropped (a reserve that does not fit).
+void llama_dsplit_resident_fork(const llama_model & model, bool on) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_sets[&model].resident = on;
+}
 
 bool llama_dsplit_ready_fork(const llama_model & model) {
     std::lock_guard<std::mutex> lk(g_mu);
