@@ -1,10 +1,13 @@
 // fork: a cache chain's per-expert scale (src/llama-moe-scale-fork.h) on the CPU backend. The chain reads blocks by slot ids (a pool whose blocks hold the
 // experts in another order), its products are scaled by the picks' expert ids: the result must equal the plain chain (the expert tensor by expert ids, each
 // product times its expert's scale), computed here by a loop. Gathered by the slot ids instead, the same ops must differ (the test can fail). No scale: m as it is.
+// The host product of a decode chain (build_lora_mm_id's scaled form, expert ids): the skip table on moe_scaled_product_fork's node zeroes the picks the card
+// holds and leaves the others right; the same table on the scale's multiply (the old placement) skips nothing, the CPU computes the card's picks too.
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "../src/llama-moe-scale-fork.h"
+#include "../ggml/src/ggml-op-slots-fork.h"
 
 #include <cmath>
 #include <cstdio>
@@ -36,7 +39,11 @@ int main() {
         for (int u = 0; u < U; ++u) { ids[(size_t) t * U + u] = (t + 2 * u) % E; slots[(size_t) t * U + u] = table[ids[(size_t) t * U + u]]; }
     }
 
-    ggml_init_params ip = { ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true };
+    const int32_t dummy = 99;   // the cache-absent slot (ggml_fork_mmid_set_cache_absent): the table's "not on the card"
+    std::vector<int32_t> tbl(E);
+    for (int e = 0; e < E; ++e) { tbl[e] = e % 2 == 0 ? table[e] : dummy; }   // experts 0, 2, 4 on the card
+
+    ggml_init_params ip = { ggml_tensor_overhead() * 64 + ggml_graph_overhead(), nullptr, true };
     ggml_context * ctx = ggml_init(ip);
     ggml_tensor * tp  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, K, N, E); ggml_set_input(tp);
     ggml_tensor * tx  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, K, 1, T); ggml_set_input(tx);
@@ -49,10 +56,30 @@ int main() {
     ggml_tensor * good = moe_expert_scale_fork(ctx, m_slots, ts, tid, pin);   // the rule: blocks by slots, scales by experts
     ggml_tensor * bad  = moe_expert_scale_fork(ctx, ggml_mul_mat_id(ctx, tp, tx, tsl), ts, tsl, pin);   // scales by slots: wrong
     ggml_tensor * none = moe_expert_scale_fork(ctx, m_slots, nullptr, tid, pin);
-    ggml_set_output(good); ggml_set_output(bad);
+    ggml_tensor * tw  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, K, N, E); ggml_set_input(tw);    // the host weights, expert order
+    ggml_tensor * ttb = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, E);       ggml_set_input(ttb);
+    ggml_tensor * tv  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N, 1, 1); ggml_set_input(tv);
+    auto host_product = [&](bool on_product) {
+        ggml_tensor * mm = ggml_mul_mat_id(ctx, tw, tx, tid);
+        ggml_tensor * r  = moe_expert_scale_fork(ctx, mm, ts, tid, [](ggml_tensor * t) { return t; });
+        ggml_tensor * p  = on_product ? moe_scaled_product_fork(r) : r;
+        n_pin += p != (on_product ? mm : r);   // the helper must find the product under the scale
+        p->src[3] = ttb;
+        ggml_fork_mmid_set_cache_absent(p, dummy);
+        return r;
+    };
+    ggml_tensor * h_new = host_product(true);
+    ggml_tensor * h_old = host_product(false);
+    ggml_tensor * mm0   = ggml_mul_mat_id(ctx, tw, tx, tid);
+    n_pin += moe_scaled_product_fork(mm0) != mm0;                                     // no scale: the product itself
+    n_pin += moe_scaled_product_fork(ggml_mul(ctx, mm0, tv)) == mm0;                 // another multiply (not a gather by ids): itself
+    n_pin += moe_scaled_product_fork(nullptr) != nullptr;
+    ggml_set_output(good); ggml_set_output(bad); ggml_set_output(h_new); ggml_set_output(h_old);
     ggml_cgraph * gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, good);
     ggml_build_forward_expand(gf, bad);
+    ggml_build_forward_expand(gf, h_new);
+    ggml_build_forward_expand(gf, h_old);
     ggml_gallocr_t ga = ggml_gallocr_new(ggml_backend_get_default_buffer_type(be));
     if (!ggml_gallocr_alloc_graph(ga, gf)) { printf("test-moe-scale-fork: graph allocation: FAILED\n"); return 1; }
     ggml_backend_tensor_set(tp,  pool.data(),  0, ggml_nbytes(tp));
@@ -60,12 +87,17 @@ int main() {
     ggml_backend_tensor_set(tid, ids.data(),   0, ggml_nbytes(tid));
     ggml_backend_tensor_set(tsl, slots.data(), 0, ggml_nbytes(tsl));
     ggml_backend_tensor_set(ts,  s.data(),     0, ggml_nbytes(ts));
+    ggml_backend_tensor_set(tw,  w.data(),     0, ggml_nbytes(tw));
+    ggml_backend_tensor_set(ttb, tbl.data(),   0, ggml_nbytes(ttb));
     if (ggml_backend_graph_compute(be, gf) != GGML_STATUS_SUCCESS) { printf("test-moe-scale-fork: compute: FAILED\n"); return 1; }
     std::vector<float> og((size_t) T * U * N), ob(og.size());
     ggml_backend_tensor_get(good, og.data(), 0, ggml_nbytes(good));
     ggml_backend_tensor_get(bad,  ob.data(), 0, ggml_nbytes(bad));
+    std::vector<float> hn(og.size()), ho(og.size());
+    ggml_backend_tensor_get(h_new, hn.data(), 0, ggml_nbytes(h_new));
+    ggml_backend_tensor_get(h_old, ho.data(), 0, ggml_nbytes(h_old));
 
-    int n_bad = 0, n_diff = 0;
+    int n_bad = 0, n_diff = 0, n_old = 0;
     for (int t = 0; t < T; ++t) {
         for (int u = 0; u < U; ++u) {
             const int e = ids[(size_t) t * U + u];
@@ -77,13 +109,18 @@ int main() {
                 const double tol = 1e-3 * std::fabs(ref) + 1e-9;
                 n_bad  += std::fabs(og[o] - ref) > tol;
                 n_diff += std::fabs(ob[o] - ref) > tol;
+                const bool on_card = tbl[e] != dummy;
+                n_bad += on_card ? hn[o] != 0.0f : std::fabs(hn[o] - ref) > tol;   // the card's picks zero, the host's right
+                n_old += on_card && ho[o] != 0.0f;                                 // the old placement: the card's picks computed again
             }
         }
     }
     n_bad += n_diff == 0;      // the slot-gathered scales must miss somewhere, or the test proves nothing
     n_bad += none != m_slots;  // no scale: the product as it is, no op added
-    n_bad += n_pin != 6;       // each scaled product: its repeat, gather and multiply placed by the caller
-    printf("test-moe-scale-fork: %d bad (%d of %d values off when the scales follow the slots)\n", n_bad, n_diff, T * U * N);
+    n_bad += n_pin != 6;       // each scaled product: its repeat, gather and multiply placed by the caller; the helper finds each product
+    n_bad += n_old == 0;       // the table on the multiply must fail somewhere, or the placement check proves nothing
+    printf("test-moe-scale-fork: %d bad (%d of %d values off when the scales follow the slots, %d computed again with the table on the multiply)\n",
+           n_bad, n_diff, T * U * N, n_old);
     ggml_gallocr_free(ga);
     ggml_free(ctx);
     ggml_backend_free(be);
