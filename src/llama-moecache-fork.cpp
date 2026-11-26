@@ -8118,9 +8118,11 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
     moe_cache * mc = g_cache;
     if (!mc) { return; }
     std::lock_guard<std::mutex> lk(mc->mtx);
+    // an expert the boot fill queued into a block of its layer's class counts as held: the rule is read right behind the boot fill, before its uploads land
+    // (Qwen3.6 12k, 2026-11-26: "0 of 10240 experts on their layer's card" with all 10240 queued, so the rule left the pipeline off on every start)
     for (const auto & l : mc->layers) {
         *experts += (int64_t) l.expert_slot.size();
-        for (const int32_t sl : l.expert_slot) { *at_home += sl >= 0; }
+        for (size_t e = 0; e < l.expert_slot.size(); ++e) { *at_home += l.expert_slot[e] >= 0 || (e < l.queued.size() && l.queued[e]); }
     }
     if (n_pass == 0) { return; }
     for (auto & ap : mc->alias) {
