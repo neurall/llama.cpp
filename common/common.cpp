@@ -2024,6 +2024,7 @@ LLAMA_API double llama_moe_ram_read_gbs_fork(void);
 LLAMA_API double llama_moe_vram_gbs_fork(ggml_backend_dev_t d);
 LLAMA_API double llama_moe_link_gbs_fork(ggml_backend_dev_t d);
 LLAMA_API double llama_gpu_res_us_fork(ggml_backend_dev_t d);   // src/llama-gpu-probe-fork.cpp: a card's result latency (us), 0 = not measured yet
+LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t d);     // src/llama-gpu-probe-fork.cpp: a card's compute rate (weight bytes x tokens / s), 0 = not measured yet
 static void decide_fork(const char * name, const std::string & value, const std::string & why) { llama_moe_decision_fork(name, value.c_str(), why.c_str()); }
 
 // the cache path's one card / split estimate of this start (common_moe_cache_auto_impl), checked once against the first request that times both phases
@@ -2486,7 +2487,9 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 moe_cards_in in;
                 in.pass_tokens     = params.ubatch_user ? params.n_ubatch : 16384;   // the cache path's largest pass (lowered per request by its pass plan)
                 in.passes_per_call = 2;                                              // n_batch = 2 x the pass (below)
-                in.pipe            = [] { const char * e = llama_moe_get_opt("pipe-stock"); return e && atoi(e) != 0; }();   // as llama_context decides it
+                // the micro-batch pipeline as llama_context decides it at the cache's start (src/llama-pipe-fork.h): the model fits one card, so on the split every
+                // card holds its layers' experts; --moe pipe-stock=0 turns it off (the room for the whole context is checked there, after the load)
+                in.pipe            = [] { const char * e = llama_moe_get_opt("pipe-stock"); return !e || atoi(e) != 0; }();
                 in.n_cards         = (int) g_gpu_used.size();
                 in.bounds          = lp.bounds;
                 in.cross           = lp.cross;
@@ -2495,6 +2498,17 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 for (ggml_backend_dev_t d : g_gpu_used) { const double r = llama_gpu_res_us_fork(d) / 1000; in.res_ms = std::max(in.res_ms, r > 0 ? r : -1.0); }
                 in.layer_exp_bytes = n_phys > 0 ? (double) common_model_tensor_bytes(params.model.path, [](const char * n) { return strstr(n, "_exps") != nullptr; }) / n_phys : 0.0;
                 in.used_share      = n_expert_used > 0 ? (double) n_expert_used / n_expert : 1.0;
+                // the cards' compute rates (the GPU probe: this process's, else the card's stored probe section) and one card's prompt time from them: the weight
+                // bytes a token multiplies (the dense ones but the embedding and the output, the used share of the experts) over the fastest card's rate
+                // (Qwen3.6: 1.87 GB a token / 1.3e13 = 0.14 ms, measured 0.146 on one 3090); the layer shares as the split takes them (free VRAM)
+                double rmax = 0.0;
+                for (ggml_backend_dev_t d : g_gpu_used) { const double r = llama_gpu_rate_fork(d); in.rate.push_back(r); rmax = std::max(rmax, r); }
+                in.share = { f0, 1.0 - f0 };
+                in.share.resize(g_gpu_used.size(), 0.0);   // shortcut: more cards count as two (the slots above), upgrade for 3+ card boxes
+                const double dense_b = (double) common_model_tensor_bytes(params.model.path, [](const char * n) {
+                    return strstr(n, "_exps") == nullptr && strstr(n, "token_embd") == nullptr && strncmp(n, "output", 6) != 0; });
+                const double tok_b = dense_b + in.used_share * in.layer_exp_bytes * n_phys;
+                in.p1 = rmax > 0 && tok_b > 0 ? tok_b / rmax * 1e3 : -1.0;
                 const double n_p = moe_auto_est_prompt(params), n_g = moe_auto_est_gen(params);
                 const moe_cards_est e = moe_cards_estimate(in, n_p, n_g);
                 g_cards_in = in; g_cards_one = e.one; g_cards_set = true;

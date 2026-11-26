@@ -80,12 +80,26 @@ struct moe_cards_in {
     double link_gbs = 0;                           // the slowest card's host link; 0 unknown
     double res_ms = -1;                            // a decode step's wait for another card's result (the GPU probe's result latency); -1 unknown
     double layer_exp_bytes = 0, used_share = 1;    // one layer's expert bytes; experts a token uses / experts
+    std::vector<double> rate;                      // each card's compute rate (the GPU probe's, llama_gpu_rate_fork); empty or a 0: equal cards
+    std::vector<double> share;                     // each card's share of the layers on the split; empty: equal shares
 };
 struct moe_cards_est { bool one; double gap_ms, f; std::string why; };   // f: the split's share of one card's prompt time (the pipeline)
 static inline moe_cards_est moe_cards_estimate(const moe_cards_in & in, double n_p, double n_g) {
     const double bpms    = in.link_gbs > 0 ? in.link_gbs * 1e6 : 0.0;   // bytes a ms over the link
-    const double P       = in.pass_tokens > 0 ? std::max(1.0, std::min(in.passes_per_call, std::ceil(std::max(1.0, n_p) / in.pass_tokens))) : 1.0;
-    const double f       = in.pipe && in.n_cards > 1 ? (P + in.n_cards - 1) / (in.n_cards * P) : 1.0;
+    double P = in.pass_tokens > 0 ? std::max(1.0, std::min(in.passes_per_call, std::ceil(std::max(1.0, n_p) / in.pass_tokens))) : 1.0;
+    if (in.pipe && n_p >= 1024) { P = std::max(P, 2.0); }   // under the pipeline llama_context cuts a call of one pass into two
+    // the split's prompt time over the fastest card's: each card computes its share of a pass at its own rate; with the pipeline the P passes of a call overlap
+    // behind the slowest stage, (sum of the stages + (P - 1) x the longest) / P, without it the cards run in turns (the sum). Equal cards: (P + n - 1) / (n P)
+    // with the pipeline, 1 without. One card at a quarter of the other's rate (a 100 W cap at night) makes the split slower than the fast card alone.
+    double rmax = 0.0;
+    for (double r : in.rate) { rmax = std::max(rmax, r); }
+    double st_sum = 0.0, st_max = 0.0;
+    for (int i = 0; i < in.n_cards; ++i) {
+        const double sh = (int) in.share.size() == in.n_cards ? in.share[i] : 1.0 / std::max(1, in.n_cards);
+        const double sl = (int) in.rate.size() == in.n_cards && in.rate[i] > 0 && rmax > 0 ? rmax / in.rate[i] : 1.0;
+        st_sum += sh * sl; st_max = std::max(st_max, sh * sl);
+    }
+    const double f       = in.n_cards > 1 ? (in.pipe ? (st_sum + (P - 1) * st_max) / P : st_sum) : 1.0;
     const double pipe_p  = in.p1 > 0 ? in.p1 * (f - 1) : 0.0;
     const double hand_p  = bpms > 0 ? in.bounds * in.act_bytes / bpms : 0.0;
     const double cross_p = bpms > 0 && in.pass_tokens > 0 ? in.cross * in.layer_exp_bytes / bpms / in.pass_tokens : 0.0;
@@ -93,7 +107,7 @@ static inline moe_cards_est moe_cards_estimate(const moe_cards_in & in, double n
     const double cross_g = bpms > 0 ? in.cross * in.layer_exp_bytes * in.used_share / bpms : 0.0;
     const double gap     = n_p * (pipe_p + hand_p + cross_p) + n_g * (hand_g + cross_g);
     std::string unk;
-    if (in.p1 <= 0 && f < 1) { unk += ", one card's prompt time (the pipeline's saving)"; }
+    if (in.p1 <= 0 && f != 1) { unk += f < 1 ? ", one card's prompt time (the pipeline's saving)" : ", one card's prompt time (the slower card's loss: one card)"; }
     if (bpms <= 0)           { unk += ", the link (hand-off and loop copies)"; }
     if (in.res_ms <= 0)      { unk += ", the result latency (decode hand-off)"; }
     char b[640];
@@ -101,5 +115,5 @@ static inline moe_cards_est moe_cards_estimate(const moe_cards_in & in, double n
         "passes a call, x %.3f; hand-off %.4f at %d card changes of %.0f B; loop copies %.4f, %d rerun layers on the other card), decode %+.3f ms a token "
         "(hand-off %.3f, loop copies %.3f)%s%s", n_p, n_g, gap / 1000, pipe_p + hand_p + cross_p, in.pipe ? "on" : "off", P, in.pass_tokens, f, hand_p,
         in.bounds, in.act_bytes, cross_p, in.cross, hand_g + cross_g, hand_g, cross_g, unk.empty() ? "" : "; unknown:", unk.empty() ? "" : unk.c_str() + 1);
-    return { gap >= 0, gap, f, b };
+    return { gap >= 0 || (in.p1 <= 0 && f > 1), gap, f, b };   // a slower card loses whatever one card's time is
 }
