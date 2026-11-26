@@ -7,4 +7,4 @@ ink2m-w10-sync1,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--moe sync=1,
 ink2m-w10-rh0,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--moe reheat=0,
 ink2m-w10-pchain,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--moe pp-path=chain,
 ink2m-w10-b0st,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,"--moe bell=0,pp-path=stream",
-ink2m-w10-poison,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,"--moe poison=3,ledger=1",--env GGML_SCHED_NAN_CHECK=1 --env PERF_LEDGER=1
+ink2m-w10-poison,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,"--moe poison=3,ledger=1,verify=1",--env GGML_SCHED_NAN_CHECK=1 --env PERF_LEDGER=1
