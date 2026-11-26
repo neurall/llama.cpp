@@ -4308,10 +4308,16 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         ggml_backend_sched_synchronize(sched.get());
         llama_dsplit_pass_done_fork();
     }
-    // fork: every prompt pass is timed for the split factors (llama-dsplit-fork.cpp, dsf): the pass decided last ends at this synchronize, one card or split
+    // fork: every prompt pass is timed for the split factors (llama-dsplit-fork.cpp, dsf): the pass decided last ends at this synchronize, one card or split.
+    // Under the micro-batch pipeline a pass is no sample and gets no synchronize: it waited for the pass before on every card, so the cards never overlapped
+    // (Qwen3.6 12k, two cards, --moe pipe-stock=1, 2026-11-26: passes of 2304 tokens at one card's 6.9k t/s against the stock split's 11.8k)
     if (!fork_resident && ubatch.n_tokens > 1 && llama_dsplit_pass_open_fork()) {
-        ggml_backend_sched_synchronize(sched.get());
-        llama_dsplit_pass_end_fork();
+        if (cparams.pipeline_parallel) {
+            llama_dsplit_pass_abandon_fork();
+        } else {
+            ggml_backend_sched_synchronize(sched.get());
+            llama_dsplit_pass_end_fork();
+        }
     }
     if (!fork_resident) { llama_dsplit_note_pass_fork(ubatch.n_tokens > 1 && ubatch.pos ? (int64_t) ubatch.pos[0] : -1); }
     // fork: --moe dense-split: the configuration of this pass (one card or split over the cards), chosen before the graph is built; a changed choice rebuilds
