@@ -2054,6 +2054,9 @@ _MOE_FLAG = {}
 
 def build_has_moe_flag(build, env):
     if build not in _MOE_FLAG:
+        if not os.path.exists(os.path.join(HERE, build, "llama-server")):   # a build of another machine (W10, -pc pc3: not unpacked here): every such build takes --moe (a moe: word crashed the list, 2026-11-26)
+            _MOE_FLAG[build] = True
+            return True
         h = subprocess.run([os.path.join(HERE, build, "llama-server"), "--help"], capture_output=True, text=True, env={**os.environ, **env}).stdout
         _MOE_FLAG[build] = "--moe " in h
     return _MOE_FLAG[build]
