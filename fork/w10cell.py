@@ -6,6 +6,30 @@ RUN = directory (holds req.json), N = requests, PATH = /v1/chat/completions, ENG
 "script done"), resp-R.json, and a file `done`. The server of the cell is stopped at the end; no other llama-server (a judge) is touched."""
 import json, os, random, subprocess, sys, threading, time, urllib.request
 
+def stale_servers(procs, root):
+    """The pids of OUR llama-servers a stopped or killed cell left running (a stopped W10 list left one with 16.3 GB, so the next cells ran short of commit: 2026-11-26).
+    procs: [{pid, ppid, name, exe, cmd}] of every process. Ours: llama-server.exe under ROOT, started by this script (`--port P`, P in 20000-39999, no --host: the judge's
+    servers listen on 8190/8191 with --host). Stale: its parent is gone or is not a w10cell.py, so no cell owns it. Never by image name: the judge and other servers stay."""
+    import re
+    by = {p["pid"]: p for p in procs}
+    rt = root.rstrip("\\").lower() + "\\"
+    out = []
+    for p in procs:
+        exe, cmd = (p.get("exe") or "").lower(), p.get("cmd") or ""
+        mp = re.search(r"--port\s+(\d+)", cmd)
+        if (p.get("name") or "").lower() != "llama-server.exe" or not exe.startswith(rt) or not mp or not 20000 <= int(mp.group(1)) < 40000 or "--host" in cmd: continue
+        par = by.get(p.get("ppid"))
+        if par is None or "w10cell.py" not in (par.get("cmd") or ""): out.append(p["pid"])
+    return out
+
+def procs_now():
+    """every process (pid, ppid, name, exe, cmd), from CIM"""
+    r = subprocess.run(["powershell", "-NoProfile", "-c", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"],
+                       capture_output=True, text=True, timeout=120)
+    try: js = json.loads(r.stdout or "[]")
+    except ValueError: return []
+    return [{"pid": j.get("ProcessId"), "ppid": j.get("ParentProcessId"), "name": j.get("Name"), "exe": j.get("ExecutablePath"), "cmd": j.get("CommandLine")} for j in (js if isinstance(js, list) else [js])]
+
 run, n, path, engine, model, *sargs = sys.argv[1:]
 n = int(n)
 STRATA = r"N:\Strata\control\bin\strata.cmd"
@@ -32,7 +56,11 @@ if engine == "strata":
     srv = subprocess.Popen(cmd, stdout=sl, stderr=subprocess.STDOUT)   # `launch` starts the engine and returns once it serves
     stop = lambda: subprocess.run([STRATA, "launch", "--stop"], capture_output=True)
 else:
+    root = os.path.dirname(os.path.dirname(engine))   # N:\\build: the builds' directory, every cell's server runs from a build under it
+    for pid in stale_servers(procs_now(), root):   # a server a stopped cell left: it holds pinned and committed memory the new one needs
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True); log(f"stale server {pid} of an earlier cell stopped")
     srv = subprocess.Popen([engine, "-m", model, "--port", str(port)] + sargs, stdout=sl, stderr=subprocess.STDOUT, cwd=os.path.dirname(engine))
+    open(os.path.join(run, "pid"), "w").write(f"{srv.pid} {port}\n")   # run.py stops this server by its pid when the cell is stopped (cmd_remote)
     stop = lambda: subprocess.run(["taskkill", "/F", "/T", "/PID", str(srv.pid)], capture_output=True)
 try:
     ok = False
