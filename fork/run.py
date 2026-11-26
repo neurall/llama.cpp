@@ -12278,8 +12278,9 @@ def _tool_selftest():
     _pr = [_srv(27724, 999, r'"N:\build\cs_chain_scales_w10\llama-server.exe" -m N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf --port 21183'),   # its w10cell.py is gone: stale
            _srv(30001, 500, r'"N:\build\a\llama-server.exe" -m x.gguf --port 30001'), {"pid": 500, "ppid": 1, "name": "python.exe", "exe": "", "cmd": r'python "N:\build\w10cell.py" "N:\build\remote-runs\r" 2'},   # a running cell
            _srv(8190, 1, r'N:\build\stock-de7fa0a3c\llama-server.exe -m q.gguf --host 0.0.0.0 --port 8190', r"N:\build\stock-de7fa0a3c\llama-server.exe"),   # the judge
-           _srv(31000, 999, "llama-server.exe -m x.gguf --port 31000", r"C:\other\llama-server.exe")]   # not under the builds' directory
-    check(_wns["stale_servers"](_pr, "N:\\build") == [27724], "w10cell stale_servers: only the orphan of a stopped cell, not a running cell's, the judge's or one outside N:\\build")
+           _srv(31000, 999, "llama-server.exe -m x.gguf --port 31000", r"C:\other\llama-server.exe"),   # not under the builds' directory
+           _srv(30002, 30001, r'"N:\build\a\llama-server.exe" -m x.gguf --port 30001')]   # the running cell's server restarted itself (out of memory at start): its child
+    check(_wns["stale_servers"](_pr, "N:\\build") == [27724], "w10cell stale_servers: only the orphan of a stopped cell, not a running cell's (nor its restarted child), the judge's or one outside N:\\build")
 
     # 1. compile, help
     py_compile.compile(RUN, doraise=True)
