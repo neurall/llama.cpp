@@ -19547,10 +19547,13 @@ static int g_pp_pass_split = 0;
 // Every prompt pass teaches its path at once (llama_moe_prompt_progress_fork), not only the call's end: the split planner re-plans every pass against the
 // one-card arm, and a stale one-card mean held for a whole call (GLM 3.0 64k, 2026-11-08: a stored stream posterior of one sample said 4 s for a 10144-token
 // pass, one-card passes took 15 s, the 56k call ran one card from the first pass to the last at 491-581 tokens/s while the split does 750-800).
+// the micro-batch pipeline runs (llama_context, llama-pipe-fork.h): a pass's host time is no pass time (the host runs passes ahead), no sample of its path
+static std::atomic<bool> g_pipe_on{false};
+void llama_moe_cache_pipe_set_fork(bool on) { g_pipe_on.store(on, std::memory_order_relaxed); }
 void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     g_pp_ran.n += n; g_pp_ran.P++; g_pp_ran.ub = std::max(g_pp_ran.ub, n); g_pp_ran.Usum += g_pp_U_us;   // every pass, before the cases that teach nothing
-    if (!g_cache || us <= 0.0 || n < 64) { return; }
+    if (!g_cache || us <= 0.0 || n < 64 || g_pipe_on.load(std::memory_order_relaxed)) { return; }
     const int path = pp_cur_path();
     if (path == PP_DENSE) { g_pp_pass_split++; return; }
     if (g_pp_phi[path][1] <= 0.0) { return; }

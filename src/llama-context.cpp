@@ -133,6 +133,7 @@ uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil);
 void llama_moe_decision_fork(const char * name, const char * value, const char * why);
 static std::set<const void *> g_pipe_wait_ctx;   // fork: contexts on the expert cache path whose micro-batch pipeline is decided at the cache's start (llama-pipe-fork.h)
 void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why);   // llama-moecache-fork.cpp
+void llama_moe_cache_pipe_set_fork(bool on);   // llama-moecache-fork.cpp: the pipeline runs (no per-pass samples of the prompt paths)
 static int pipe_stock_opt_fork() { const char * e = llama_moe_get_opt("pipe-stock"); return e ? (atoi(e) != 0 ? 1 : 0) : -1; }   // --moe pipe-stock: -1 unset (the rule), 0, 1
 void llama_moe_cache_vram_watch_fork(bool prompt);   // src/llama-moecache-fork.cpp: the lowest free VRAM per pool card
 void llama_moe_cache_context_live_fork(const void * ctx, const llama_model * model, bool live);   // src/llama-moecache-fork.cpp: the live contexts' models
@@ -2324,7 +2325,7 @@ void llama_context::sched_reserve() {
             if (cparams.pipeline_parallel) {
                 LLAMA_LOG_WARN("%s: compute buffer allocation failed, retrying without pipeline parallelism\n", __func__);
                 cparams.pipeline_parallel = false;
-                if (cparams.moe_cache) { llama_dsplit_resident_fork(model, false); }   // the dense split may take passes again
+                if (cparams.moe_cache) { llama_dsplit_resident_fork(model, false); llama_moe_cache_pipe_set_fork(false); }   // the dense split may take passes again
                 sched_new({
                     /*.max_nodes  =*/ max_nodes,
                     /*.parallel   =*/ false,
@@ -5066,6 +5067,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (off.empty()) {
                 cparams.pipeline_parallel = true;
                 llama_dsplit_resident_fork(model, true);   // the layer split overlaps the cards: no pass splits by tokens, no split graph reserved
+                llama_moe_cache_pipe_set_fork(true);
                 sched_need_reserve = true;
                 pipe_room_check = pi.opt != 1;
             }
@@ -5084,6 +5086,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (!off.empty()) {   // no room for the whole context beside the experts: the cache would evict and stream under passes in flight
                 cparams.pipeline_parallel = false;
                 llama_dsplit_resident_fork(model, false);
+                llama_moe_cache_pipe_set_fork(false);
                 sched_need_reserve = true;
                 sched_reserve();
             }
