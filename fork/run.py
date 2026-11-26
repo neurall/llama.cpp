@@ -6428,6 +6428,8 @@ def run_list_help():
     d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs")
     print("run.py jobs -c NAME [-b B] [-onl TEXT[,TEXT]] [-s] [-dsc] [-nm] [-w] [-r N] [-n]   run the cells of fork/runs/NAME.csv (campaign list: gainers, reg, ctx)\n"
           "  -skp TEXT rows to skip, same matching as -onl (comma list)\n"
+          "  --keep-going, -kg  run every cell even after one failed; default: the list stops at the first failed cell (exit code not 0, no row stored, or a row with ok=0),\n"
+          "           prints the cell, build, note and logs, writes the resume command (that cell first, then the cells not run) to q5h/<list>.resume and exits 1\n"
           "  -sc, -su each cell on the newest stock binary first, then on -b\n"
           "  -al      antiloop: repeat_penalty 1.15 over the last 256 tokens for every cell (same for stock and ours; changes the text, not the speed); also --antiloop before any subcommand\n"
           "  -nrt [DAYS]  skip cells already run in the last DAYS days (default 1 = today; runs.db); a stock pulled within those days is kept, no newer release is looked for\n"
@@ -6453,6 +6455,57 @@ def run_list_help():
             seen[m] = 1
             print(f"  {m:<14} {os.path.basename(r['model']):<52} {-(-sz >> 30) if sz else '?'}")
     print("\nrun.py jobs BUILD... [-t TEST] [-n N] ...   measured runs of one test (below)\n")
+
+
+def cell_failed(rc, rows):
+    """a list cell failed: its exit code is not 0, it stored no row, or a row it stored has ok=0 (rows: (ok, loop) per stored row). A loop row (loop=1) is the
+    cell's own loop retry, not a fail by itself: a cell whose every answer looped exits non-zero (no result line)."""
+    return bool(rc) or not rows or any(str(ok) != "1" and str(loop) != "1" for ok, loop in rows)
+
+
+def list_stop(order, results):
+    """stop the list now? order: the cell keys in run order; results: key -> (rc, rows) of the cells run so far. None while every cell passed, else
+    (the first failed cell, the cells to run again: that one first, then every cell not run yet)."""
+    for i, k in enumerate(order):
+        if k in results and cell_failed(*results[k][:2]): return k, [k] + [x for x in order[i + 1:] if x not in results]
+    return None
+
+
+def resume_argv(argv, names):
+    """the list's own arguments with -onl replaced by exactly these row names (a trailing $: hy4-i$ is not hy4-io)"""
+    out, skip = [], False
+    for x in argv:
+        if skip: skip = False; continue
+        if x in ("-onl", "-o", "--only"): skip = True; continue
+        if x.startswith("--only="): continue
+        out.append(x)
+    return out + ["-onl", ",".join(n + "$" for n in dict.fromkeys(names))]
+
+
+def list_stop_now(name, argv, rows, results, bad):
+    """after each cell: on the first failed cell print which cell, build, note, logs and the resume command (also written to q5h/<list>.resume); True = stop the list"""
+    key = lambda r: f"{r['_b']}-{r['name']}"
+    st = list_stop([key(r) for r in rows], results)
+    if not st: return False
+    r = next(x for x in rows if key(x) == st[0])
+    note, lt = results[st[0]][2:4]
+    cmd = shlex.join([sys.executable, os.path.abspath(__file__), "run", name] + resume_argv(argv, [x.get("_onl") or x["name"] for x in rows if key(x) in st[1]]))
+    rf = os.path.join(QDIR, f"{name}.resume"); open(rf, "w").write(cmd + "\n")
+    live_clear()
+    print(col("1;31", f"\n[{name}] STOPPED at the first failed cell (--keep-going runs on)") + f"\n  cell:   {r['name']}\n  build:  {r['_b']}\n  note:   {(note or '(no row stored)')[:200]}"
+          f"\n  server: {QDIR}/{lt}.server.log\n  cell log: {QDIR}/{lt}.list.log\n  resume ({len(st[1])} cells, in {rf}):\n  {cmd}", flush=True)
+    if st[0] not in bad: bad.append(st[0])
+    return True
+
+
+def cell_rows(campaign, t0):
+    """(ok, loop) of every row the cell stored in runs.db since t0, and the note of its first failed row"""
+    import sqlite3
+    try:
+        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        rs = c.execute("select ok, loop, note from runs where campaign=? and ts>=? order by ts, rowid", (campaign, time.strftime("%F %T", time.localtime(t0 - 2)))).fetchall()
+    except sqlite3.Error: return [], ""
+    return [(a, b) for a, b, _ in rs], next((n for a, b, n in rs if cell_failed(0, [(a, b)])), rs[-1][2] if rs else "")
 
 
 CUR_HWL = [None]   # the machine line of the running list (hw_line()): the GPU class and count of the cells it runs, for the expected time of a cell
@@ -8864,11 +8917,12 @@ def run_list_detached(name, argv, cmd=None, hw=None):
 def run_list(name, argv):
     """`run.py jobs NAME [-b B] [-o TEXT] [-s] [-dsc] [-nm] [-w] [-r N] [-n]`: run the cells listed in fork/runs/NAME.csv (columns name, model, n, test, tokens, args, extra), one after the other,
     each through `cell` (waits for free GPUs, checks the pool, logs to q5h). The campaign of a row is B-name (B defaults to `latest`, the newest dev build), so a rerun
-    with another build never collides. A failed cell is reported and the list goes on. -o keeps the rows whose name contains TEXT; -d runs the biggest models first, a model's rows together. Before each new model the pool is
+    with another build never collides. The list stops at the first failed cell and writes q5h/NAME.resume (--keep-going: it goes on). -o keeps the rows whose name contains TEXT; -d runs the biggest models first, a model's rows together. Before each new model the pool is
     rebuilt to its size (run_list_pool; --no-pool skips that). Lists: gainers, reg, ctx."""
     ap = argparse.ArgumentParser(prog=f"run.py jobs {name}")
     ap.add_argument("-b", "--build", default="latest"); ap.add_argument("-onl", "-o", "--only", help="rows whose name contains TEXT; comma list: glm-,mimo-"); ap.add_argument("-t", "--test", help="rows whose test is TEXT (comma list): best1k = only the best-prompt input rows, edit4c, tetrisc"); ap.add_argument("-n", "--dry", action="store_true")
     ap.add_argument("-skp", "--skip", help="skip rows whose name contains TEXT; comma list: glm-,mimo-")
+    ap.add_argument("--keep-going", "-kg", dest="keep_going", action="store_true", help="run every cell even after one failed (default: the list stops at the first failed cell and writes q5h/<list>.resume)")
     ap.add_argument("-ng", "--gpus", dest="n_gpus", type=int, metavar="N", help="use only N cards: the best N (fastest slot, then fastest card), the fastest one last; 0 = CPU only. Remote machines (-pc) and this host")
     ap.add_argument("-ev", "--evlog", dest="evlog", default=None, metavar="CATS", help="dev event log on for these categories only (comma list of sched,graph,copy,sync,gpu,upload,rampool,loader,planner,pool,decode,server,sys, or all). Off by default; every category costs time, so ask only for what the question needs. Read with run.py evlog")
     ap.add_argument("-dbg", "--dbg", dest="dbg", action="store_true", help="a dev run: stats and logging on (the engine's research logs and stats.log with planner events, TOK lines every 10 tokens and NVML samples every 100 ms, split pass stamps; run.py's machine samplers, live status probes and server polls). Off by default (user 2026-11-15): a plain run and every benchmark (gainers, gate) measure what users get")
@@ -8925,6 +8979,7 @@ def run_list(name, argv):
     ap.add_argument("-pc", "--machine", default="pc1", help="run the cells on another machine over ssh (`run.py machine`): the builds must be there (`run.py remote ID push BUILD...`), the model is found there by file name, the server and the request run on that machine (`run.py remote`), run.py stays here; -nrt does not apply")
     ap.add_argument("-ssh", "--ssh", metavar="LINE", help="the ssh line of a rented box for this session, in quotes (\" -p 47086 root@93.91.156.104 -L 8080:localhost:8080\"): the machine named by -pc (cld when -pc is not given) is set to it first (~/.ssh/config and machines.csv), see `run.py machine add`")
     o = ap.parse_args([x for x in argv if x not in ("desc", "simjoe")])   # `run gainers desc` works too, and `run gainers simjoe`
+    o.argv = list(argv)   # a resume command repeats them (list_stop_now)
     NOSTATS[0] = bool(o.no_stats); ENGLOG[0] = not o.dbg; NGPU[0] = o.n_gpus   # -dbg: the engine's logs, stats.log and the samplers; the live status needs no switch (-ns: off)
     import resource; _hc = resource.getrlimit(resource.RLIMIT_CORE)[1]
     resource.setrlimit(resource.RLIMIT_CORE, (_hc if o.dbg else 0, _hc))   # user 2026-11-21: core files (2.2-2.5 GB each on the model SSD) only with -dbg; the engine prints its own backtrace
@@ -9019,7 +9074,7 @@ def run_list(name, argv):
         if r["test"] != was and was != r["test"] and (r["model"], r["test"]) not in _picked and not o.status:
             _picked.add((r["model"], r["test"]))   # pfbest1k: the model's best one-pass prompt (models.ini best_prompt), stock cells run the same
     if o.test: rows = [r for r in rows if r["test"] in {x if x.startswith("pf") or x in {r2["test"] for r2 in rows} else "pf" + x for x in o.test.split(",")}]   # best1k = pfbest1k (plain names, no pf prefix)
-    rows = [r for r in rows if not o.only or any(r["name"] == x[:-1] if x.endswith("$") else x in r["name"] for x in o.only.split(","))]   # a trailing $ means the exact name: mimo-i$ is not mimo-io
+    rows = [dict(r, _onl=r["name"]) for r in rows if not o.only or any(r["name"] == x[:-1] if x.endswith("$") else x in r["name"] for x in o.only.split(","))]   # a trailing $ means the exact name: mimo-i$ is not mimo-io; _onl: the name -onl matched (a resume names it, before -ps/-ub/-draft rename the row)
     if o.pt: rows = [r for r in rows if r["name"].rsplit("-", 1)[-1] in o.pt.split(",")]   # before -ps renames the rows
     if o.ps:   # one row per model (its first row keeps the args and the extra words) and per asked size
         _first = {}
@@ -9242,7 +9297,7 @@ def run_list(name, argv):
             pg = OLD_BUILD_PIN_GIB.get(r["model"], max(1, ram_gib - 24))   # old builds: the best share measured per model (2026-11-02, 125 GiB box), else RAM - 24 GiB
             # default pin cap: RAM - 24 GiB (125 GiB -> 101); pinning 110 GiB froze PC1; the rest is mapped
             r["args"] = ((r.get("args") or "") + f" -nm {pg}").strip()   # (model > RAM - 16 GiB: pin at most RAM - 24 GiB, map the rest; `run ... -n` shows it as -nm in the cell's arguments)
-    bad = []; last_model = shown = None
+    bad = []; last_model = shown = None; _res = {}   # _res: the cells run so far, for list_stop
     for b in dict.fromkeys(r["_b"] for r in rows) or [o.build]:   # which binaries the list runs: name, real path, build date
         d = os.path.realpath(os.path.join(DEVBUILDS, b)); bin_ = os.path.join(d, "llama-server")
         print(f"{col(36, b)}: {bin_}  {col(33, time.strftime('%F %H:%M', time.localtime(os.path.getmtime(bin_))))}  {col(94, 'b' + own_build_no(b))}" if os.path.exists(bin_) else f"{b}: {d} (no llama-server)", flush=True)
@@ -9292,7 +9347,10 @@ def run_list(name, argv):
             CELL_TEST[0] = (re.sub(r"^(\d+k)/(\w+)$", r"\1\2", CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k", r["test"]) else CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k(1k)?", r["test"]) else r["test"] + "  " + (f"{tin}{'t' if tin[-1].isdigit() else ''} in" if tin and tin[0].isdigit() else tin or "") + (f" {tout // 1024}k out" if tout and tout % 1024 == 0 else f" {tout} out" if tout else "")   # "12k in 1k out", "64t in 1k out"
             CELL_TEST[0] += f"  {r['_b']}" + (f"  {r['args'].strip()}" if r.get("args") and r["args"].strip() else "")   # what runs: build, extra server args
             CELL_GEN[0] = r.get("tokens") or None
-            if not o.dry and run_watched(cmd, dict(os.environ, PERF_BUILDS=DEVBUILDS), ex, stock_prefix(r) + r["name"], total=(done_s, total_s, run_t0, rows.index(r) + 1, len(rows)), log=f"{QDIR}/{tag}.list.log", results=f"{QDIR}/{tag}-{r['test']}.run.out", peek=(r["model"], r["test"])): bad.append(tag)
+            _t0 = time.time()
+            if not o.dry and (_rc := run_watched(cmd, dict(os.environ, PERF_BUILDS=DEVBUILDS), ex, stock_prefix(r) + r["name"], total=(done_s, total_s, run_t0, rows.index(r) + 1, len(rows)), log=f"{QDIR}/{tag}.list.log", results=f"{QDIR}/{tag}-{r['test']}.run.out", peek=(r["model"], r["test"]))): bad.append(tag)
+            if not o.dry: _res[f"{r['_b']}-{r['name']}"] = (_rc, *cell_rows(f"{tag}-{r['test']}", _t0), tag)
+            if not o.dry and not o.keep_going and list_stop_now(name, argv, rows, _res, bad): break
             if not o.dry and not r["_b"].startswith("stock") and not (r.get("args") or "").strip(): learn_bestpp(r["model"], r["test"], tag)
             if not o.dry and not r["_b"].startswith("stock"): learn_att(r["model"], tag)
             done_s += ex or fill
@@ -9713,13 +9771,16 @@ def _run_list_remote(o, rows, name, m, here, bad):
             tr_ok = run_transfers(m, items, pushes, keep)
             if tr_ok and live_tty() and PRELUDE[0] + PRELUDE[1]: print(f"\033[{PRELUDE[0] + PRELUDE[1]}A\033[J", end="", flush=True)   # the downloads are done: the start lines and the bars go (free disk stays in the stats line)
             PRELUDE[0] = PRELUDE[1] = 0
-        shown = None
+        shown = None; _res = {}   # the cells run so far, for list_stop
         for r in rows:
             key = f"{r['_b']}-{r['name']}-{r['test']}"   # the campaign of the stored rows, what -nrt looks for (before the build name is resolved)
             r["_b"] = os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, r["_b"])))   # `latest` / `stock-latest`: the directory that was pushed
             tag = f"{r['_b']}-{r['name']}"
             rt = remote_test(r["test"])
-            if not rt: print(f"[{name}] {tag}: test {r['test']} has no remote request (the README tests {', '.join(REMOTE_TESTS)}, or a file prompt-NAME.txt / req-NAME.json in fork/prompts)", flush=True); bad.append(tag); continue
+            if not rt:
+                print(f"[{name}] {tag}: test {r['test']} has no remote request (the README tests {', '.join(REMOTE_TESTS)}, or a file prompt-NAME.txt / req-NAME.json in fork/prompts)", flush=True); bad.append(tag); _res[tag] = (1, [], f"test {r['test']} has no remote request", tag)
+                if not o.keep_going and list_stop_now(name, o.argv, rows, _res, bad): break
+                continue
             req, ours, stock = rt
             base = os.path.basename(r["model"])
             if m["win"]:   # Windows machine: the model is named by its full path on the machine (N:\m\X.gguf), checked as it is
@@ -9728,7 +9789,10 @@ def _run_list_remote(o, rows, name, m, here, bad):
                 found = remote_sh(m, f"find /m /home/o/m {m['root']}/models /home/o /root -maxdepth 5 -name '{base}' 2>/dev/null | head -1 2>/dev/null", 120).strip().splitlines()
                 found = next((l for l in found if l.startswith("/")), "")   # a login banner (stderr is merged into the result) is not a path
             if not found and not o.dry: live_clear(); found = push_model(m, r["model"])   # not on the machine yet: download it there (models.ini url) or rsync it
-            if not found: print(f"[{name}] {tag}: {base} not found on {o.machine}", flush=True); bad.append(tag); continue
+            if not found:
+                print(f"[{name}] {tag}: {base} not found on {o.machine}", flush=True); bad.append(tag); _res[tag] = (1, [], f"{base} not found on {o.machine}", tag)
+                if not o.keep_going and list_stop_now(name, o.argv, rows, _res, bad): break
+                continue
             words, env = split_variant(r["_b"], r.get("args") or "") if not r["_b"].startswith("stock") else ("", {})
             args = f"{stock if r['_b'].startswith('stock') else ours} {nomount_args(words)[0]}".strip()
             ctx_train = gguf_ctx_train(r["model"]) if os.path.exists(r["model"]) else 0
@@ -9758,9 +9822,12 @@ def _run_list_remote(o, rows, name, m, here, bad):
             CELL_TEST[0] = (re.sub(r"^(\d+k)/(\w+)$", r"\1\2", CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k", r["test"]) else CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k(1k)?", r["test"]) else r["test"] + "  " + (f"{tin}{'t' if tin[-1].isdigit() else ''} in" if tin and tin[0].isdigit() else tin or "") + (f" {tout // 1024}k out" if tout and tout % 1024 == 0 else f" {tout} out" if tout else "")
             CELL_TEST[0] += f"  {r['_b']}" + (f"  {r['args'].strip()}" if r.get("args") and r["args"].strip() else "")   # what runs: build, extra server args
             try:
-                if run_watched(cmd, dict(os.environ, PERF_BUILDS=DEVBUILDS), cell_expect(r["model"], r["test"], r["n"], r["_b"], False), stock_prefix(r) + r["name"],
-                               log=f"{QDIR}/{tag}.list.log", results=f"{QDIR}/{tag}-{r['test']}.run.out", peek=(r["model"], r["test"])): bad.append(tag)
+                _t0 = time.time()
+                if (_rc := run_watched(cmd, dict(os.environ, PERF_BUILDS=DEVBUILDS), cell_expect(r["model"], r["test"], r["n"], r["_b"], False), stock_prefix(r) + r["name"],
+                               log=f"{QDIR}/{tag}.list.log", results=f"{QDIR}/{tag}-{r['test']}.run.out", peek=(r["model"], r["test"]))): bad.append(tag)
             except KeyboardInterrupt: bad.append(tag); break
+            _res[tag] = (_rc, *cell_rows(key, _t0), tag)
+            if not o.keep_going and list_stop_now(name, o.argv, rows, _res, bad): break
     finally: REMOTE_SLOTS[0] = None
 
 
