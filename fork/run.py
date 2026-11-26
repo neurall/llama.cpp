@@ -2181,6 +2181,8 @@ def cell_diag(env, a):
     if a.ledger: env["PERF_LEDGER"] = "1"
     for kv in (a.env or []):
         k, _, v = kv.partition("="); env[k] = v
+    if env.get("CUDA_VISIBLE_DEVICES") and "GGML_VK_VISIBLE_DEVICES" not in env:   # a 1-card cell hides the other card from Vulkan too (a CUDA+Vulkan release ran "1gpu" on Vulkan1, 2026-11-26); Vulkan numbers the cards in the same PCI order here
+        env["GGML_VK_VISIBLE_DEVICES"] = env["CUDA_VISIBLE_DEVICES"]
     return env, [f"{k}={env[k]}" + (" (--ledger: pool write ledger, decode about 25% slower)" if k == "PERF_LEDGER" else "") for k in DIAG_ENV if env.get(k) not in (None, "", "0")]
 
 
