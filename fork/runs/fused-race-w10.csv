@@ -1,0 +1,10 @@
+name,model,n,test,tokens,args,extra
+ink2m-w10-s0,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,,--env GGML_CUDA_STREAMS=0
+ink2m-w10-bp0,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--moe bell-pool=0,
+ink2m-w10-cg0,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,,--env GGML_CUDA_DISABLE_GRAPHS=1
+ink2m-w10-det,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,"--moe ledger=1,guard=1,verify=1",--env GGML_CUDA_STREAMS_CHECK=1
+ink2m-w10-sync1,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--moe sync=1,
+ink2m-w10-rh0,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--moe reheat=0,
+ink2m-w10-pchain,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--moe pp-path=chain,
+ink2m-w10-b0st,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,"--moe bell=0,pp-path=stream",
+ink2m-w10-poison,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,"--moe poison=3,ledger=1",--env GGML_SCHED_NAN_CHECK=1 --env PERF_LEDGER=1
