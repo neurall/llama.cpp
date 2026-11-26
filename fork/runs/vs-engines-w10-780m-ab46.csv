@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra,engine
+ink2m-tetris-780m-vulkan-a1,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,1024,-dev Vulkan0,,cand6_vkhip
+ink2m-tetris-780m-vulkan-b1,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,1024,-dev Vulkan0,,cand4_vkhip
+ink2m-tetris-780m-vulkan-b2,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,1024,-dev Vulkan0,,cand4_vkhip
+ink2m-tetris-780m-vulkan-a2,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,1024,-dev Vulkan0,,cand6_vkhip
