@@ -8894,7 +8894,8 @@ def run_list_detached(name, argv, cmd=None, hw=None):
                         print("\nthe run ended.\n", flush=True)
                         again = True
                         break
-                    return 0
+                    if child: return child.wait()   # the list's own exit code (1: a failed cell stopped it), so a shell chain sees the fail
+                    return 3 if name else 0   # attached to another run: this call's own list did not run (run.py does not queue)
                 time.sleep(0.5)
         # the next run, with the old log closed first (2026-10-24: a viewer that re-attached from inside the open log kept every old log open, one level deeper per run)
         if again: return run_list_detached(None, [], hw=hw if explicit_hw else None)
