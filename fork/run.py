@@ -1517,6 +1517,18 @@ POWER_DAY, POWER_NIGHT = (280, 280), (200, 200)   # W per GPU (narrower link, wi
 NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 3090 (bottom slot, 350 W max) is loud at night: "keep loud card ... on 100w" (PCI subsystem vendor)
 
 
+NIGHT_FLAG = "/p/bw/data/night-now"
+
+
+def night_early(now=None):
+    """the night-now flag (run.py night) holds from the day it was set until 07:00 of the next morning"""
+    try: st = os.path.getmtime(NIGHT_FLAG)
+    except OSError: return False
+    t = now or time.time()
+    lt = time.localtime(st); end = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, 7, 0, 0, 0, 0, -1))
+    return st <= t < end
+
+
 def power_schedule(now=None):
     """the power limits for the time of day: day 07:00-22:00, night 22:00-07:00 (the loud card lower still, NIGHT_LOUD_W)."""
     if "/" in os.environ.get("PERF_POWER", ""):   # run run -pl 220/280: a forced pair for the whole run, day or night
@@ -1524,6 +1536,7 @@ def power_schedule(now=None):
         return (x4, x16)
     t = time.localtime(now)
     m = t.tm_hour * 60 + t.tm_min
+    if night_early(now): return POWER_NIGHT   # `run.py night`: night mode from now until 07:00 (user 2026-11-26 20:40 "too loud, switch to night mode")
     return POWER_DAY if 7 * 60 <= m < 22 * 60 else POWER_NIGHT   # user 2026-11-25 22:20 "nightly silent mode": night starts with the night builds (22:00)
 
 
@@ -5800,7 +5813,7 @@ def build_jobs():
     except Exception:
         avail = 24.0
     h = time.localtime().tm_hour
-    if h >= 22 or h < 7:
+    if h >= 22 or h < 7 or night_early():
         return 8   # user 2026-11-25 23:00: "try 8 threads" (32 too loud; 4 from 2026-11-24)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
 
