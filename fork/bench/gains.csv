@@ -532,3 +532,6 @@ stock-b12728-official-olmoe-base-1card-pf2k1k,2026-11-25 23:55:47,OLMoE-1B-7B-09
 stock-b12728-official-olmoe-base-1card-pf2k1k,2026-11-25 23:55:47,OLMoE-1B-7B-0924-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,2,10117.7,-dev CUDA0,2,5406.2,1.871
 stock-b12728-official-olmoei-1card-pf2k1k,2026-11-25 23:56:12,OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf,pf2k,200+100,-dev CUDA0,4,6908.9,-dev CUDA0,4,6908.9,1
 kv_room_first_ubatch-inkling2mini-1card-expertcache-on-pf2k1k,2026-11-26 00:07:46,Inkling-2-Mini-UD-IQ4_XS.gguf,pf2k,200+100,-dev CUDA0 on,2,808.6,-dev CUDA0 on,2,808.6,1
+vk_topk_align_release-inkling-tetris-2gpu-ours-draft-tetrisc,2026-11-26 03:37:43,Inkling-2-Mini-UD-IQ4_XS.gguf,tetrisc,200+100,-dev ? spec-depth=2,2,54.6,-dev Vulkan0 spec-depth=2,2,16.7,3.261
+vk_topk_align_release-inkling-tetris-2gpu-ours-draft-tetrisc,2026-11-26 03:37:43,Inkling-2-Mini-UD-IQ4_XS.gguf,tetrisc,200+100,-dev Vulkan0 spec-depth=2,2,16.7,-dev Vulkan0 spec-depth=2,2,16.7,1
+relfix_hy4_place-q36r-12k-cache-one-pf12k1k,2026-11-26 19:28:38,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pf12k,280+280,-dev CUDA0 on,2,6266.7,-dev CUDA0 on,2,6266.7,1
