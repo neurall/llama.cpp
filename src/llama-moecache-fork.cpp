@@ -24774,6 +24774,14 @@ void llama_moe_cache_pp_repass_fork(uint32_t n_tokens, uint32_t ub) {
         f[2] *= n / f[1];   // n x a x cells: the cells stay, the tokens change
         f[1] = n;
     }
+    // the call's plan too (pp_add): its report divides the call's time by these passes. Left at the planner's count, a call the pipeline cut into 2 passes of 3456
+    // was read as 1 pass of 6912 (Qwen3.6 12k, 2026-11-26: "INV phi: ... features for 3456 tokens, the pass had 6912", the compute fit and the decision line off 2x)
+    if (g_pp_n == n_tokens && g_pp_P > 0) {
+        const uint32_t P = (n_tokens + std::max<uint32_t>(1, ub) - 1) / std::max<uint32_t>(1, ub);
+        g_pp_Usum += ((double) P - (double) g_pp_P) * g_pp_U_us;
+        g_pp_P  = P;
+        g_pp_ub = std::min(ub, n_tokens);
+    }
 }
 double llama_moe_cache_att_us_cell_fork() { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); return g_pp_a_us; }   // attention per token and cell (us), 0 = not fitted yet
 std::string llama_moe_cache_pp_path_name_fork(int p) { return p >= 0 && p < PP_PATHS ? pp_path_name(p) : std::string("-"); }
