@@ -1572,8 +1572,23 @@ def power_targets(widths, spec=None, maxes=None, loud=None):
     return [min(w, X4_MAX_W) if wd < max(widths) else w for w, wd in zip(t, widths)]
 
 
+NIGHT_CPU_KHZ = 2800000   # user 2026-11-26 20:50 "reduce cpu usage": night CPU clock cap (3975WX max 4.37 GHz); day lifts it
+
+
+def apply_cpu_schedule():
+    """night (22:00-07:00 or the night-now flag): cap every core's top clock at NIGHT_CPU_KHZ; day: back to the hardware maximum (sudo cpupower)"""
+    try: hw = int(open("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").read())
+    except OSError: return
+    want = min(hw, NIGHT_CPU_KHZ) if power_schedule() == POWER_NIGHT else hw
+    try: cur = int(open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq").read())
+    except OSError: cur = 0
+    if cur != want and subprocess.run(["sudo", "-n", "cpupower", "frequency-set", "-u", f"{want}kHz"], capture_output=True).returncode == 0:
+        print(f"cpu: top clock {cur // 1000} -> {want // 1000} MHz", flush=True)
+
+
 def apply_power_schedule():
     """sets the live limits to the schedule's, where they differ (every run start and `run.py stop` call it, so a chain crossing 23:50 or 07:00 changes at its next cell)."""
+    apply_cpu_schedule()
     try:
         q = [[x.strip() for x in l.split(",")] for l in subprocess.run([NVSMI, "--query-gpu=power.limit,pcie.link.width.current,power.max_limit,pci.sub_device_id", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout.splitlines() if l.count(",") == 3]
         cur = [int(float(a)) for a, _, _, _ in q]
@@ -5814,7 +5829,7 @@ def build_jobs():
         avail = 24.0
     h = time.localtime().tm_hour
     if h >= 22 or h < 7 or night_early():
-        return 8   # user 2026-11-25 23:00: "try 8 threads" (32 too loud; 4 from 2026-11-24)
+        return 4   # user 2026-11-26 20:50 "builds 4t max" at night (8 from 2026-11-25 was too loud)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
 
 def _build_stock(a):
