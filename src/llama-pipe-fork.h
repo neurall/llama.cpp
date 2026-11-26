@@ -28,3 +28,9 @@ static inline std::string llama_pipe_why_off(const llama_pipe_in & p) {
 }
 
 static inline bool llama_pipe_on(const llama_pipe_in & p) { return llama_pipe_why_off(p).empty(); }
+
+// The prompt paths while the pipeline runs: layer parallel computes each layer's experts on the layer's own card from its blocks, with no host step. The other
+// paths copy layers to another card (the stream, the mix, the predictions' arms) or read each layer's picks back to the host (the prompt chain's uploads, the
+// decode chain's CPU side), and a host wait per layer stops the host from queueing the next passes: the cards run in turns (Qwen3.6 12k, two RTX 3090,
+// 2026-11-26: the planner took the prompt chain for a call under the pipeline, 78 waits of ~42 ms on its routers' ids). True: every other path sits out the call.
+static inline bool llama_pipe_lp_only(bool pipe_runs, bool lp_ok) { return pipe_runs && lp_ok; }

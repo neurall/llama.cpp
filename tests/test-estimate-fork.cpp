@@ -767,6 +767,9 @@ int main() {
         check("one card (stock conditions fail): off, also forced", !llama_pipe_on(q));
         q = p; q.experts = 0; q.at_home = 0;
         check("no cached expert layer: off", !llama_pipe_on(q));
+        check("pipeline runs, layer parallel can take the call: layer parallel only", llama_pipe_lp_only(true, true));
+        check("pipeline runs, layer parallel cannot take the call: the planner picks", !llama_pipe_lp_only(true, false));
+        check("no pipeline: the planner picks", !llama_pipe_lp_only(false, true));
     }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;

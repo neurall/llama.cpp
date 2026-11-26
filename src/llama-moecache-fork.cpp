@@ -19,6 +19,7 @@
 #include "llama-splitplan-fork.h"  // the dense split's pure rules (llama_dsplit_may_take_call_fork)
 #include "llama-moe-fetchlist-fork.h"   // the predictor's ordered fetch list (decode and prompt passes)
 #include "llama-moeopts-fork.h"   // the --moe items, arg.cpp's rule
+#include "llama-pipe-fork.h"   // the micro-batch pipeline's rules (llama_pipe_lp_only)
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -20123,6 +20124,11 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                 LLAMA_LOG_WARN("moe-cache: planner: %s sits out a pass of %.0f tokens at %llu cells (the pool refused it %llu tokens x cells)\n", pp_path_name(p).c_str(), n,
                         (unsigned long long) g_pp_cells, (unsigned long long) g_pp_tc[p]);
             }
+        }
+        if (llama_pipe_lp_only(g_pipe_on.load(std::memory_order_relaxed), ok[PP_LP])) {   // llama-pipe-fork.h: no host step per layer under the pipeline
+            static bool told = false;
+            if (!told) { told = true; LLAMA_LOG_WARN("moe-cache: planner: the pipeline runs: prompt calls take layer parallel, every other path sits out (no host step per layer)\n"); }
+            for (int p = 0; p < PP_PATHS; ++p) { ok[p] = ok[p] && p == PP_LP; }
         }
         // Router or full stream (user 2026-11-10): time per token of the path that ran here against the estimate of the other, and the stream as soon as it costs the same or less.
         // A path measured at this size counts with its real time. The estimates: the router waits for its ids, uploads its picks and computes; the full stream uploads every expert
