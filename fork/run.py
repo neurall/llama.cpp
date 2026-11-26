@@ -6489,6 +6489,7 @@ def list_stop_now(name, argv, rows, results, bad):
     if not st: return False
     r = next(x for x in rows if key(x) == st[0])
     note, lt = results[st[0]][2:4]
+    if not note: note = f"exit code {results[st[0]][0]}, {len(results[st[0]][1])} row(s) stored, all ok (an answer check failed: see the cell log)" if results[st[0]][1] else "(no row stored)"
     cmd = shlex.join([sys.executable, os.path.abspath(__file__), "run", name] + resume_argv(argv, [x.get("_onl") or x["name"] for x in rows if key(x) in st[1]]))
     rf = os.path.join(QDIR, f"{name}.resume"); open(rf, "w").write(cmd + "\n")
     live_clear()
