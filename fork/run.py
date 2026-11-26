@@ -5033,6 +5033,12 @@ def pick_gpus(n, smi_out):
 GPU_Q_NG = "nvidia-smi --query-gpu=index,pcie.link.gen.max,pcie.link.width.max,clocks.max.sm,memory.total,name --format=csv,noheader,nounits"
 
 
+def remote_pid(text):
+    """the server pid w10cell.py wrote to the cell's `pid` file ("PID PORT"), None when the text is anything else (no file: an error message)"""
+    t = (text or "").split()
+    return int(t[0]) if len(t) == 2 and t[0].isdigit() and t[1].isdigit() else None
+
+
 def cmd_remote(a):
     """remote ID push BUILD...   |   remote ID test BUILD --model PATH_ON_THE_MACHINE [--req FILE] [--args '...'] [-n 2]
     A server test on a machine reached over ssh (a rented box). push: the build directories go there (rsync, else tar over ssh). test: the server AND the request both run on
@@ -5106,7 +5112,13 @@ def cmd_remote(a):
                 with open(a.slots, "w") as f:
                     for ln in p_.stdout: f.write(f"{time.time():.3f} {ln.split(' ', 1)[1] if ' ' in ln else chr(10)}"); f.flush()
             import threading; threading.Thread(target=_tail, daemon=True).start()
-        r_ = subprocess.run(["ssh", "-o", "ServerAliveInterval=30", m["ssh"], cmd_w], text=True)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))   # run.py stop: the finally below stops the cell's server on the machine (ending ssh left it running, 16.3 GB, 2026-11-26)
+        try: r_ = subprocess.run(["ssh", "-o", "ServerAliveInterval=30", m["ssh"], cmd_w], text=True)
+        finally:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a second stop must not cut this cleanup short
+            if "script done" not in remote_sh(m, f'type "{run}{S}run.log"', 30):   # stopped or cut off: the server the cell started, by its pid (w10cell.py writes it) while that pid is still a llama-server, never all servers by image name
+                pid_ = remote_pid(remote_sh(m, f'type "{run}{S}pid"', 30))
+                if pid_: print(f"stopping the cell's server on {a.id} (pid {pid_}): " + remote_sh(m, f'taskkill /F /T /FI "IMAGENAME eq llama-server.exe" /PID {pid_}', 30).strip(), flush=True)
         for p_ in _th: p_.terminate()
         if r_.returncode: print(f"w10cell exit {r_.returncode}", flush=True)
         rl_ = remote_sh(m, f'type "{run}{S}run.log"', 60); print(rl_, flush=True)
@@ -12239,6 +12251,19 @@ def _tool_selftest():
     check(_cp(12562, 4352) == (12562, 3), "clamp_passes: Kimi K3.1 12562 tokens at 4352 stay, three equal passes of 4188")
     check(_cp(10000, 4900) == (9800, 2), "clamp_passes: 10000 at 4900 run two passes of 4900, not three")
     check(_cp(12000, 7000) == (12000, 2) and _cp(8000, 16384) == (8000, 1) and _cp(8000, None) == (8000, 0), "clamp_passes: fits as it is, one pass, no maximum known")
+
+    # 0b. W10 cells: a stopped cell's server is found by its pid, a stale server of ours (no w10cell.py parent) is stopped, the judge's and a running cell's are not
+    check(_ns["remote_pid"]("27724 21183\r\n") == 27724 and _ns["remote_pid"]("The system cannot find the file specified.") is None and _ns["remote_pid"]("") is None, "remote_pid: the pid of 'PID PORT', None otherwise")
+    import ast as _ast
+    _wt = _ast.parse(open(os.path.join(os.path.dirname(RUN), "w10cell.py")).read())
+    _wns = {}
+    exec(compile(_ast.Module([n_ for n_ in _wt.body if isinstance(n_, _ast.FunctionDef) and n_.name == "stale_servers"], []), "w10cell.py", "exec"), _wns)
+    _srv = lambda pid, ppid, cmd, exe=r"N:\build\cs_chain_scales_w10\llama-server.exe": {"pid": pid, "ppid": ppid, "name": "llama-server.exe", "exe": exe, "cmd": cmd}
+    _pr = [_srv(27724, 999, r'"N:\build\cs_chain_scales_w10\llama-server.exe" -m N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf --port 21183'),   # its w10cell.py is gone: stale
+           _srv(30001, 500, r'"N:\build\a\llama-server.exe" -m x.gguf --port 30001'), {"pid": 500, "ppid": 1, "name": "python.exe", "exe": "", "cmd": r'python "N:\build\w10cell.py" "N:\build\remote-runs\r" 2'},   # a running cell
+           _srv(8190, 1, r'N:\build\stock-de7fa0a3c\llama-server.exe -m q.gguf --host 0.0.0.0 --port 8190', r"N:\build\stock-de7fa0a3c\llama-server.exe"),   # the judge
+           _srv(31000, 999, "llama-server.exe -m x.gguf --port 31000", r"C:\other\llama-server.exe")]   # not under the builds' directory
+    check(_wns["stale_servers"](_pr, "N:\\build") == [27724], "w10cell stale_servers: only the orphan of a stopped cell, not a running cell's, the judge's or one outside N:\\build")
 
     # 1. compile, help
     py_compile.compile(RUN, doraise=True)
