@@ -61,6 +61,7 @@ extern "C" { GGML_API double ggml_backend_pred_get_fork(); }   // ggml-backend.c
 #include <mutex>
 #include <tuple>
 bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_tensor ** u);   // fork, src/llama-moecache-fork.cpp (no header edit): the halves of a split fused gate_up
+#include "llama-moe-scale-fork.h"
 
 int32_t llama_dsplit_sparse_min_fork();   // llama-dsplit-fork.cpp: the measured K/V length from which the sparse attention gather runs (0: backend rule)
 
@@ -3587,8 +3588,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         auto mc_sc = [&](ggml_tensor * m, ggml_tensor * w_s) {
             if (!w_s) { return m; }
             if (!mc_sc_ids) { mc_sc_ids = ggml_reshape_2d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used, n_tokens); }
-            ggml_tensor * sc = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, w_s, 1, w_s->ne[0], 1), 1, w_s->ne[0], n_tokens, 1);
-            return ggml_mul(ctx0, m, ggml_get_rows(ctx0, sc, mc_sc_ids));
+            return moe_expert_scale_fork(ctx0, m, w_s, mc_sc_ids, [](ggml_tensor * t) { return t; });
         };
         {
             ggml_tensor * up_g   = mc_sc(mc_mm(mcache->up_c,   mc_inp, mc_slot_ids, mcache->dev_table), up_exps_s);
@@ -4236,9 +4236,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 m->src[4] = pt.pc->dev_table;
                 return pin(m);
             };
-            ggml_tensor * up_t   = mm(pt.pc->up_c,   x);
-            ggml_tensor * gate_t = mm(pt.pc->gate_c, x);
-            return mm(pt.pc->down_c, pin(mc_act(gate_t, up_t)));
+            // per-expert scales (NVFP4's second scale) as the other chains apply them, gathered by the picks' expert ids, not by their blocks (sl).
+            // Left out, every stream pass ran Inkling 2's experts about 1e4 too large (llama-moe-scale-fork.h)
+            ggml_tensor * sc_ids = nullptr;
+            auto sc = [&](ggml_tensor * m, ggml_tensor * w_s) {
+                if (w_s && !sc_ids) { sc_ids = ggml_reshape_2d(ctx0, cs_ids, n_expert_used, n_tokens); }
+                return moe_expert_scale_fork(ctx0, m, w_s, sc_ids, pin);
+            };
+            ggml_tensor * up_t   = sc(mm(pt.pc->up_c,   x), up_exps_s);
+            ggml_tensor * gate_t = sc(mm(pt.pc->gate_c, x), gate_exps_s);
+            return sc(mm(pt.pc->down_c, pin(mc_act(gate_t, up_t))), down_exps_s);
         };
         std::vector<ggml_tensor *> partial(parts.size());
         for (size_t i = 0; i < parts.size(); ++i) {
@@ -4252,8 +4259,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             static const bool down_chunk = [] { const char * e = moe_opt("down-chunk"); return e && atoi(e) != 0; }();
             const int64_t n_used_c = (int64_t) hparams.n_expert_used(il);
             const int64_t n_chunk  = std::min<int64_t>((n_used_c + 1) / 2, n_tokens / 512);
+            // (not with a down scale: cs_chain then ends in the scale's multiply, and the chunks below take its result for the down matmul)
             if (down_chunk && parts[i].pc && parts.size() == 1 && moe_ranges.empty() && n_chunk > 1 && n_used_c == n_expert_used && !post_exp_norm &&
-                    !weight_before_ffn && !w_part[i] && !cur_part[i]) {
+                    !weight_before_ffn && !w_part[i] && !cur_part[i] && !down_exps_s) {
                 ggml_tensor * d = cs_chain(parts[i], chain_in);
                 ggml_tensor * act = d->src[1], * sl = d->src[2], * sel = d->src[3];
                 auto pin = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, parts[i].b); return t; };
