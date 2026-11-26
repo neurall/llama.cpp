@@ -5093,6 +5093,7 @@ def cmd_remote(a):
             subprocess.run(["scp", "-q", lf, f'{m["ssh"]}:{(run + S + "state.ini").replace(chr(92), "/")}'], check=True)
             sf = f' --moe state={run}{S}state.ini'
         cmd_w = f'python "{m["root"]}{S}w10cell.py" "{run}" {a.n} {a.path} "{eng}" "{a.model}" {ng_args}{sf}'
+        cmd_w = "".join(f'set "{kv}" && ' for kv in (getattr(a, "env", None) or []) if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[^\"&|<>^]*", kv)) + cmd_w   # cmd.exe: the server inherits them
         subprocess.run(["scp", "-q", os.path.join(os.path.dirname(os.path.abspath(__file__)), "w10cell.py"), f'{m["ssh"]}:{m["root"].replace(chr(92), "/")}/w10cell.py'], check=True)
         _th = []
         if getattr(a, "slots", None):   # the cell's /slots progress (w10cell.py writes stats.log there): each line stamped with THIS clock for slots_progress
@@ -9710,6 +9711,7 @@ def _run_list_remote(o, rows, name, m, here, bad):
                     CLAMPED_SHOWN.add((base, mx)); print(f"[{name}] {base} holds {ctx_train} tokens of context: the prompt is cut to about {mx} tokens", flush=True)
             cmd = [sys.executable, os.path.abspath(__file__), "rcell", tag, found, r["_b"], str(r["n"] or 2), r["test"], args, "--machine", o.machine, "--req", os.path.join(here, req), "--clamp", str(mx or 0),
                    "--results", f"{QDIR}/{tag}-{r['test']}.run.out", "--slots", REMOTE_SLOTS[0], "--campaign", key]
+            cmd += [x for kv in re.findall(r"--env\s+(\S+=\S*)", r.get("extra") or "") for x in ("--env", kv)]   # a list row's --env reaches the machine's server (2026-11-26: GGML_CUDA_STREAMS=0 on W10 was dropped)
             if not o.dry and not m["win"]: live_clear(); push_build(m, r["_b"])   # a build the machine does not have yet goes there first (once)
             if o.dry: print(f"[{name}] {tag} on {o.machine}: {found} {r['test']} -n {r['n'] or 2} args: {args}", flush=True); continue
             if r["model"] != shown: shown = r["model"]; live_clear(); print(col("1;94", first_shard(shown)), flush=True)
@@ -9732,7 +9734,7 @@ def cmd_rcell(a):
     """`rcell TAG MODEL BUILD N TEST ARGS --machine ID ...`: one list cell on another machine, the remote counterpart of `cell` (run_list_remote starts it under run_watched)"""
     for k in range(4):   # a looping answer is stored as a failed run and repeated with k newlines added to the prompt (as for a local cell)
         try: cmd_remote(argparse.Namespace(id=a.machine, what="test", builds=[a.build], model=a.model, req=a.req, clamp=int(a.clamp or 0), tweak=k, path="/v1/chat/completions", args=a.args, n=int(a.n), stats=False, record=True,
-                                  tail="run", campaign=a.campaign, test=ALIASES.get(a.test, a.test), results=a.results, slots=a.slots))
+                                  tail="run", campaign=a.campaign, test=ALIASES.get(a.test, a.test), results=a.results, slots=a.slots, env=a.env))
         except SystemExit as e:
             if e.code != 3 or k == 3: raise   # 3 = loop: repeat; any other code ends the cell
             print(f"loop: repeating ({k + 1}/3) with {k + 1} newline(s) added to the prompt", flush=True)
@@ -12625,6 +12627,7 @@ if __name__ == "__main__":
     rc = sp.add_parser("rcell", help="(run -pc) one list cell on another machine")
     for x in ("tag", "model", "build", "n", "test", "args"): rc.add_argument(x)
     for x in ("--machine", "--req", "--results", "--slots", "--campaign"): rc.add_argument(x)
+    rc.add_argument("--env", action="append", default=[], help="K=V for the server on the machine (a list row's --env)")
     rc.add_argument("--clamp", type=int, default=0)
     rm = sp.add_parser("remote", help="a server test on a machine reached over ssh: remote ID push BUILD... | remote ID test BUILD --model PATH (server and request run there, files tailed here)")
     rm.add_argument("id", help="a machine from `run.py machine` (the ssh target may be an alias from ~/.ssh/config)")
