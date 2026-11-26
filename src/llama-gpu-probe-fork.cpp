@@ -639,3 +639,14 @@ LLAMA_API double llama_gpu_res_us_fork(ggml_backend_dev_t dev) {
     std::string v;
     return moe_state_enabled() && moe_state_get(probe_section(dev), "res_us", v) ? atof(v.c_str()) : 0.0;
 }
+
+// fork: a card's compute rate (weight bytes x tokens per second, the sustained one where measured: llama_gpu_probe_rate_fork) for the planner before the model loads
+// (common.cpp, the cache path's one card / split estimate: one card's prompt time and the cards' ratio), read as llama_gpu_res_us_fork reads its latency; 0 = not measured yet
+LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev) {
+    if (const auto * r = llama_gpu_probe_find_fork(dev)) { return llama_gpu_probe_rate_fork(*r); }
+    std::string v;
+    const std::string sec = probe_section(dev);
+    if (!moe_state_enabled()) { return 0.0; }
+    if (moe_state_get(sec, "compute_sust", v) && atof(v.c_str()) > 0.0) { return atof(v.c_str()); }
+    return moe_state_get(sec, "compute", v) ? atof(v.c_str()) : 0.0;
+}

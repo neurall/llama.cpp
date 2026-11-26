@@ -572,7 +572,17 @@ int main() {
         printf("cards Qwen3.6: %s (%s)\n", qe.one ? "one card" : "split", qe.why.c_str());
         check("Qwen3.6 12k takes the split: the pipeline over 2 passes a call saves more than the hand-offs cost", !qe.one && qe.gap_ms < 0);
         q.pass_tokens = 16384;
-        check("Qwen3.6 12k in one pass a call takes one card (nothing for the pipeline to overlap)", moe_cards_estimate(q, 13744, 1024).one);
+        check("Qwen3.6 12k in one pass a call: the pipeline cuts it in two (llama_context), the split", !moe_cards_estimate(q, 13744, 1024).one);
+        q.pass_tokens = 4096;
+        q.rate = { 1.3e13, 1.3e13 }; q.share = { 0.525, 0.475 };
+        check("Qwen3.6 12k, two like cards (probe rates), 21/19 layers: the split", !moe_cards_estimate(q, 13744, 1024).one);
+        q.rate = { 1.3e13, 0.325e13 };
+        const moe_cards_est qs = moe_cards_estimate(q, 13744, 1024);
+        printf("cards Qwen3.6, CUDA1 at a quarter: %s (%s)\n", qs.one ? "one card" : "split", qs.why.c_str());
+        check("Qwen3.6 12k, the second card at a quarter of the rate (100 W at night): one card, the split is ~2x slower", qs.one && qs.f > 2.0);
+        q.p1 = -1;
+        check("a slower card and one card's time unknown: one card", moe_cards_estimate(q, 13744, 1024).one);
+        q.p1 = 1000.0 / 6000; q.rate.clear(); q.share.clear();
         q.pass_tokens = 4096; q.pipe = false;
         check("Qwen3.6 12k without the pipeline takes one card (the split only costs)", moe_cards_estimate(q, 13744, 1024).one);
         q.pipe = true; q.p1 = -1;
