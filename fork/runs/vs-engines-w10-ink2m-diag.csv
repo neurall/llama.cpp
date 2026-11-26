@@ -1,3 +1,5 @@
-name,model,n,test,tokens,args,extra
-ink2m-tetrisc-off-verbose,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,1024,-lv 3,
-ink2m-tetrisc-off-debug,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,1024,-lv 5,
+name,model,n,test,tokens,args,extra,engine
+ink2m-tetrisc-off-verbose,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,1024,-lv 3,,
+ink2m-tetrisc-off-debug,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,1024,-lv 5,,
+ink2m-tetrisc-off-nopo,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,1024,-lv 5 --no-op-offload,,
+ink2m-tetrisc-off-stock,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,1024,,,stock-de7fa0a3c
