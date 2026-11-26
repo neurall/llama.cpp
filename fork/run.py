@@ -6108,7 +6108,7 @@ def cmd_build(a):
             if not cv:
                 sys.exit(f"release zip: no CUDA version from nvcc on the laptop: {(nv.stdout + nv.stderr)[-200:]}")
             z = f"llama-release-b{v.group(1)}-{c.group(1)}-bin-win-cuda-{cv.group(1)}-x64.zip"
-            pkg = (f"set P=N:\\tmp\\pkg& (if exist N:\\tmp\\pkg rmdir /s /q N:\\tmp\\pkg) & mkdir N:\\tmp\\pkg && xcopy /q /y /e N:\\build\\rel-cuda134-clang\\* N:\\tmp\\pkg\\ >nul"
+            pkg = (f"set P=N:\\tmp\\pkg& (if exist N:\\tmp\\pkg rmdir /s /q N:\\tmp\\pkg) & mkdir N:\\tmp\\pkg && xcopy /q /y /e N:\\build\\rel-cuda134-clang\\* N:\\tmp\\pkg\\ >nul & (del /s /q N:\\tmp\\pkg\\*.pdb >nul 2>nul)"
                    f" && cd /d N:\\tmp\\pkg && (for %F in (msvcp140.dll vcruntime140.dll vcruntime140_1.dll) do copy /y C:\\Windows\\System32\\%F . >nul || exit /b 1)"   # the VC runtime from the laptop (the old b11214 zip they were taken from got deleted, 2026-11-26)
                    f""
                    f" && copy /y N:\\llama.cpp\\LICENSE N:\\tmp\\pkg\\ >nul && (if exist N:\\llama.cpp\\release-out\\{z} del N:\\llama.cpp\\release-out\\{z})"

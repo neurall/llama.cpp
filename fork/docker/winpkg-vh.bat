@@ -11,6 +11,7 @@ set P=N:\tmp\pkgvh
 if exist %P% rmdir /s /q %P%
 mkdir %P%
 xcopy /q /y /e N:\build\%1\* %P%\ >nul
+del /s /q %P%\*.pdb >nul 2>nul
 copy /y N:\llama.cpp\build-rel-vk\bin\Release\ggml-vulkan.dll %P%\ >nul
 copy /y N:\build\rel-hip64\ggml-hip.dll %P%\ >nul
 for %%F in (amdhip64_6.dll amd_comgr_2.dll hipblas.dll hipblaslt.dll rocblas.dll cublas64_13.dll cublasLt64_13.dll cudart64_13.dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll LICENSE) do copy /y N:\pkg\rel\%%F %P%\ >nul
