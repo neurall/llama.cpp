@@ -16,6 +16,13 @@ OK = (0, [("1", "0"), ("1", "0")])
 
 
 class ListStop(unittest.TestCase):
+    def test_stock_cell_skipped_as_recorded_is_no_fail(self):
+        out = "stock cell skipped: 4 runs of stock-b12760-official edit4c on Hy4.gguf already recorded\n\nHy4.gguf  edit4c  pc1\n"
+        self.assertIsNone(run.list_stop(ORDER, {"stock-hy4-i": (0, run.skipped_rows([], out))}))
+        self.assertEqual(run.list_stop(ORDER, {"stock-hy4-i": (0, run.skipped_rows([], "server exited"))})[0], "stock-hy4-i")
+        self.assertEqual(run.list_stop(ORDER, {"stock-hy4-i": (1, run.skipped_rows([], out))})[0], "stock-hy4-i")
+        self.assertEqual(run.skipped_rows([("0", "0")], out), [("0", "0")])
+
     def test_all_ok_goes_on(self):
         self.assertIsNone(run.list_stop(ORDER, {"stock-hy4-i": OK, "ours-hy4-i": OK}))
 
