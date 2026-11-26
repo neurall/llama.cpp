@@ -3,6 +3,7 @@
 #include "../src/llama-place-fork.h"
 #include "../src/llama-passplan-fork.h"
 #include "../common/cpu-topo-fork.h"
+#include "../common/moe-place-fork.h"
 
 #include <cmath>
 #include <cstdio>
@@ -526,6 +527,28 @@ int main() {
         if (moe_mode_cache_forced("cache", 0))                     { printf("FAIL forced cache: no cacheable layer (Inkling 2) runs without the cache\n"); g_fail++; }
         if (!moe_mode_cache_forced("cache", 1 << 30))                 { printf("FAIL forced cache: a cacheable model keeps --moe mode=cache\n"); g_fail++; }
         if (moe_mode_cache_forced(nullptr, 1 << 30) || moe_mode_cache_forced("stock", 1 << 30)) { printf("FAIL forced cache: no mode=cache, nothing forced\n"); g_fail++; }
+    }
+    {   // moe place: the pool always (owner 2026-11-26, "static ctx is nonsense"). Release b16903 ran Qwen3.6 35B-A3B (11.4 GiB, 46.6 GiB free on two 3090s)
+        // and Inkling 2 Mini as "fits VRAM (stock)", and a model within 1.25x of the free VRAM ran stock too. Stock now only: no GPU, shared RAM, --moe off, no
+        // layer the cache holds (Inkling 2: merged ffn_gate_up_exps), no room for the cache (GLM 3.0-bit on one 3090 with 10.9 GiB free: out of memory)
+        const double G = 1073741824.0, free2 = 46.6 * G;
+        auto need = [&](double model, double experts, int n_gpu) { return model - experts + 1.5 * G + 0.25 * G * n_gpu; };   // cache_need as common.cpp counts it
+        auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL moe place: %s\n", what); g_fail++; } };
+        const moe_place fits = moe_place_pick(2, false, "", true, need(11.4 * G, 8.4 * G, 2), free2);
+        check("a model that fits the VRAM runs the cache (Qwen3.6)", fits.cache && fits.why.find("the pool always") == 0);
+        check("a model 1.1x the free VRAM runs the cache (stock before: under 1.25x)", moe_place_pick(2, false, "", true, need(1.1 * free2, 0.9 * 1.1 * free2, 2), free2).cache);
+        check("a model 1.3x the free VRAM runs the cache", moe_place_pick(2, false, "", true, need(1.3 * free2, 0.9 * 1.3 * free2, 2), free2).cache);
+        check("--moe mode=retest is automatic", moe_place_pick(2, false, "retest", true, need(11.4 * G, 8.4 * G, 2), free2).cache);
+        const moe_place gpu0 = moe_place_pick(0, false, "", true, need(11.4 * G, 8.4 * G, 0), 0);
+        check("no GPU runs stock", !gpu0.cache && gpu0.why == "no GPU");
+        check("shared RAM runs stock", !moe_place_pick(1, true, "", true, need(11.4 * G, 8.4 * G, 1), free2).cache);
+        const moe_place off = moe_place_pick(2, false, "stock", true, need(11.4 * G, 8.4 * G, 2), free2);
+        check("--moe off runs stock, by hand", !off.cache && off.why.find("--moe off") != std::string::npos);
+        const moe_place nofit = moe_place_pick(1, false, "", true, 12.0 * G, 10.9 * G);
+        check("no room for the cache runs stock", !nofit.cache && nofit.why.find("the cache cannot fit") == 0);
+        check("a model with no layer the cache holds runs stock (Inkling 2), also with --moe on", !moe_place_pick(2, false, "", false, need(14.6 * G, 13.1 * G, 2), free2).cache &&
+              !moe_place_pick(2, false, "cache", false, need(14.6 * G, 13.1 * G, 2), free2).cache);
+        check("--moe on runs the cache past the room check", moe_place_pick(1, false, "cache", true, 12.0 * G, 10.9 * G).cache);
     }
     {   // the predictions' k arms only where the fastest card lacks an expert (Qwen3.6 one card, every expert on it 2026-11-25: k x2 trials, nothing to upload)
         pp_sums all_on(2, 1), one_off(2, 1), no_rate(2, 1), slow_card(2, 2);
