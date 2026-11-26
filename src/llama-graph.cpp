@@ -60,6 +60,7 @@ extern "C" { GGML_API double ggml_backend_pred_get_fork(); }   // ggml-backend.c
 #include <map>
 #include <mutex>
 #include <tuple>
+bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_tensor ** u);   // fork, src/llama-moecache-fork.cpp (no header edit): the halves of a split fused gate_up
 
 int32_t llama_dsplit_sparse_min_fork();   // llama-dsplit-fork.cpp: the measured K/V length from which the sparse attention gather runs (0: backend rule)
 
@@ -2930,6 +2931,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * selected_experts_in,
          ggml_tensor * post_exp_norm,
                float   post_exp_norm_eps) const {
+    // fork: a fused gate_up tensor the expert cache split (its rows de-interleaved in RAM, llama_moe_cache_init_fork) runs as its two halves: the fused
+    // layout is gone, and the halves are what the cache holds
+    if (gate_up_exps && !gate_up_exps_b && !up_exps && !gate_exps) {
+        ggml_tensor * g = nullptr, * u = nullptr;
+        if (llama_gate_up_split_fork(gate_up_exps, &g, &u)) { gate_exps = g; up_exps = u; gate_up_exps = nullptr; }
+    }
     // per-expert scales come from the model (llama_model::get_w_scale, applied by build_lora_mm_id); the fork's path checks below read them
     ggml_tensor * up_exps_s   = model.get_w_scale(up_exps ? up_exps : gate_up_exps);
     ggml_tensor * gate_exps_s = gate_exps ? model.get_w_scale(gate_exps) : nullptr;

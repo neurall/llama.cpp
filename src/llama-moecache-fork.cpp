@@ -11300,6 +11300,78 @@ void llama_moe_cache_vram_oom_fork(int cuda_device, size_t bytes) {
     }
 }
 
+// ---- fused gate_up experts as two tensors (Inkling 2: ffn_gate_up_exps) ----
+// The cache holds an expert as three slices (up, gate, down) of tensors whose per-expert stride is nb[2]: its copies, uploads, RAM-pool reads and slot sizes
+// all use it. A fused gate_up tensor keeps gate and up rows in one slab per expert, so its layers were never cached ("no host-resident expert layers found -
+// disabled": on an 8 GB RTX 4060 Inkling 2 Mini's experts ran on the CPU, 12k prompt 32 t/s where Strata reached 230, 2026-11-26). Its host copy is de-interleaved
+// in place once, before the cache takes the layer (gate_up_deinterleave_fork): both halves are then contiguous tensors with the usual stride, given to the cache
+// and to the graph (llama_gate_up_split_fork, build_moe_ffn) as views; the expert's scale serves both. The fused tensor is not read again by anything (its rows
+// moved). Only weights in host memory this process wrote: not file-mapped (CPU_Mapped: a write would fault or copy the page), not repacked for the CPU (the
+// views carry no repack layout). They have no file location, so the cache copies them from RAM, never from the file (whose layout stays fused).
+#include "llama-gate-up-split-fork.h"
+static std::mutex g_split_mtx;
+static std::deque<llama_layer> g_split_layers;   // the cache's copies of split layers (addresses stay valid)
+static std::unordered_map<const ggml_tensor *, std::pair<ggml_tensor *, ggml_tensor *>> g_gate_up_split;   // fused tensor -> (gate view, up view)
+static std::unordered_map<const ggml_tensor *, const llama_layer *> g_split_shadow;                           // fused tensor -> the cache's layer copy
+static ggml_context * g_split_ctx = nullptr;   // the views' headers; shortcut: kept for the process (two tensor headers a layer)
+void llama_model_w_scale_alias_fork(const llama_model & model, const ggml_tensor * view, const ggml_tensor * parent);   // src/llama-model.cpp
+
+bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_tensor ** u) {
+    std::lock_guard<std::mutex> lk(g_split_mtx);
+    const auto it = g_gate_up_split.find(gu);
+    if (it == g_gate_up_split.end()) { return false; }
+    *g = it->second.first;
+    *u = it->second.second;
+    return true;
+}
+
+// the layer with its fused gate_up tensor split (a copy of it with ffn_gate_exps / ffn_up_exps set), or nullptr when it has none or it cannot be split here
+static const llama_layer * gate_up_split_layer(const llama_model & model, size_t il, std::vector<uint8_t> & tmp) {
+    const llama_layer & l = model.layers[il];
+    ggml_tensor * gu = l.ffn_gate_up_exps;
+    if (!gu || l.ffn_up_exps || l.ffn_gate_exps || !l.ffn_down_exps || !l.ffn_gate_inp || !gu->data || !gu->buffer) { return nullptr; }
+    {
+        std::lock_guard<std::mutex> lk(g_split_mtx);
+        if (const auto it = g_split_shadow.find(gu); it != g_split_shadow.end()) { return it->second; }
+    }
+    if (!ggml_backend_buffer_is_host(gu->buffer) || strcmp(ggml_backend_buffer_name(gu->buffer), "CPU_Mapped") == 0 || !ggml_is_contiguous(gu) ||
+        gu->ne[1] % 2 != 0 || gu->ne[3] != 1 || !ggml_is_quantized(gu->type)) {
+        LLAMA_LOG_WARN("moe-cache: layer %zu not cached: its fused gate_up experts (%s, buffer %s) cannot be split in place\n", il, ggml_type_name(gu->type),
+                ggml_backend_buffer_name(gu->buffer));
+        return nullptr;
+    }
+    const int64_t n_exp = gu->ne[2];
+    const int64_t n_ff  = gu->ne[1] / 2;
+    const size_t  half  = (size_t) n_ff * gu->nb[1];
+    const int64_t t0    = ggml_time_us();
+    tmp.resize(ggml_nbytes(gu));
+    memcpy(tmp.data(), gu->data, ggml_nbytes(gu));
+    gate_up_deinterleave_fork((uint8_t *) gu->data, tmp.data(), n_exp, half);
+    std::lock_guard<std::mutex> lk(g_split_mtx);
+    if (!g_split_ctx) {
+        const ggml_init_params ip = { ggml_tensor_overhead() * (2 * model.layers.size() + 2), nullptr, true };
+        g_split_ctx = ggml_init(ip);
+    }
+    ggml_tensor * g = ggml_view_3d(g_split_ctx, gu, gu->ne[0], n_ff, n_exp, gu->nb[1], half, 0);
+    ggml_tensor * u = ggml_view_3d(g_split_ctx, gu, gu->ne[0], n_ff, n_exp, gu->nb[1], half, (size_t) n_exp * half);
+    ggml_backend_view_init(g);
+    ggml_backend_view_init(u);
+    ggml_format_name(g, "blk.%zu.ffn_gate_exps.weight", il);
+    ggml_format_name(u, "blk.%zu.ffn_up_exps.weight", il);
+    llama_model_w_scale_alias_fork(model, g, gu);
+    llama_model_w_scale_alias_fork(model, u, gu);
+    g_gate_up_split[gu] = { g, u };
+    g_split_layers.push_back(l);
+    llama_layer & sl = g_split_layers.back();
+    sl.ffn_gate_exps    = g;
+    sl.ffn_up_exps      = u;
+    sl.ffn_gate_up_exps = nullptr;
+    g_split_shadow[gu]  = &sl;
+    LLAMA_LOG_INFO("moe-cache: layer %zu: fused gate_up experts split into gate and up halves (%.1f MiB, %.1f ms)\n", il, ggml_nbytes(gu) / 1048576.0,
+            (ggml_time_us() - t0) / 1e3);
+    return &sl;
+}
+
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
                           int32_t predict, int32_t predict_train) {
     std::lock_guard<std::mutex> init_lock(g_init_mtx);
@@ -11329,8 +11401,17 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         std::map<ggml_backend_buffer_type_t, std::vector<cand>> groups;
 
         int n_skip[CSKIP_N] = {};
+        std::vector<uint8_t> split_tmp;   // one fused tensor's bytes while it is split (gate_up_split_layer)
+        size_t n_split = 0;
         for (size_t il = 0; il < model.layers.size(); ++il) {
-            const auto & l = model.layers[il];
+            const llama_layer * lp = &model.layers[il];
+            if (lp->ffn_gate_up_exps && !lp->ffn_up_exps && !lp->ffn_gate_exps) {
+                if (n_split == 0) { const_cast<llama_model &>(model).wait_loaded(); }   // the rows move: every byte of them must have arrived (LLAMA_ASYNC_LOAD)
+                lp = gate_up_split_layer(model, il, split_tmp);
+                if (!lp) { continue; }
+                ++n_split;
+            }
+            const auto & l = *lp;
             const bool loaded = l.ffn_up_exps && l.ffn_gate_exps && l.ffn_down_exps && l.ffn_up_exps->data && l.ffn_gate_exps->data && l.ffn_down_exps->data &&
                                 l.ffn_up_exps->buffer;
             bool on_cpu = false;
@@ -11355,6 +11436,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             groups[ggml_backend_buffer_get_type(l.ffn_gate_inp->buffer)].push_back({(int) il, &l});
         }
 
+        std::vector<uint8_t>().swap(split_tmp);
+        if (n_split > 0) {
+            LLAMA_LOG_WARN("moe-cache: %zu layers keep gate and up experts in one tensor: split into two halves the cache can hold (their rows moved in RAM)\n", n_split);
+        }
         if (groups.empty()) {
             const std::string off = llama_cache_off_line_fork(n_skip);
             if (!off.empty()) {
