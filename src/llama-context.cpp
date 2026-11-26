@@ -129,6 +129,7 @@ void llama_moe_last_pass_fork(bool last);   // llama-moecache-fork.cpp: the ubat
 uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint32_t ceil);
 uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil);
 void llama_moe_decision_fork(const char * name, const char * value, const char * why);
+static const void * g_pipe_wait_ctx = nullptr;   // fork: the context whose --moe pipe-stock=1 pipeline waits for its expert cache's start
 void llama_moe_cache_vram_watch_fork(bool prompt);   // src/llama-moecache-fork.cpp: the lowest free VRAM per pool card
 void llama_moe_cache_context_live_fork(const void * ctx, const llama_model * model, bool live);   // src/llama-moecache-fork.cpp: the live contexts' models
 // fork: the live contexts, so a target finds its draft (the context whose ctx_other it is) when it sizes the pool
@@ -886,6 +887,14 @@ llama_context::llama_context(
         LLAMA_LOG_WARN("%s: pipeline parallelism %s (devices %d, gpu layers %d of %d, split mode %d, offload_kqv %d, tensor overrides %d, pipe-stock %d, moe cache slots %d)\n", __func__,
                 pipeline_parallel ? "on" : "off", (int) model.n_devices(), (int) model.n_gpu_layers(), (int) model.hparams.n_layer_all, (int) model.split_mode(),
                 (int) cparams.offload_kqv, (int) model.has_tensor_overrides(), llama_moe_get_opt("pipe-stock") ? atoi(llama_moe_get_opt("pipe-stock")) : 0, (int) cparams.moe_cache_size);
+        // fork: --moe pipe-stock=1 on the expert cache path waits for the cache's start. Until then the graph reads the host expert weights, and the pipeline's
+        // input copies made them four copies: Qwen3.6 two cards asked for 45505 MiB on CUDA0, the reserve failed and the context ran without the pipeline
+        // (q5h/relfix_hy4_place-q36r-12k-cache-split-pipe.server.log, 2026-11-26). The cache's own reserve reads the pool's blocks (moe_cache_start).
+        if (pipeline_parallel && cparams.moe_cache && model.has_tensor_overrides() && !model.no_alloc()) {
+            g_pipe_wait_ctx = this;
+            pipeline_parallel = false;
+            LLAMA_LOG_WARN("%s: pipeline parallelism waits for the expert cache's start (before it the graph reads the host expert weights)\n", __func__);
+        }
         cparams.pipeline_parallel = pipeline_parallel;
 
         if (cparams.pipeline_parallel) {
@@ -5031,6 +5040,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             apply_moe_alias();
             sched_need_reserve = true;
         }
+        if (g_pipe_wait_ctx == this) {   // --moe pipe-stock=1: the pipeline the first reserve could not hold, now over the pool's blocks (a failed reserve drops it again)
+            g_pipe_wait_ctx = nullptr;
+            cparams.pipeline_parallel = true;
+            sched_need_reserve = true;
+            LLAMA_LOG_WARN("%s: pipeline parallelism on from the expert cache's start\n", __func__);
+        }
         // no cap from the RAM probe (3 x the threads that saturate the read rate): the decode search starts on every hardware thread and steps down
         // itself (user 2026-10-26: start from the most threads; too many costs little, too few a lot)
         sched_reserve(); // the compute graph now includes the cache chain
@@ -5369,6 +5384,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const uint32_t n_ubatch_split = g_split_sub && cparams.moe_cache ? (llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_tokens_all), n_tokens_all) : 0;
     uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
+    // fork: the pipeline overlaps a call's passes across the cards, a call of one pass leaves it nothing: the cache path plans one pass a call up to its ceiling
+    // (Qwen3.6 12k: calls of 6912 tokens, one pass each, 2026-11-26). Two passes at least.
+    if (cparams.pipeline_parallel && cparams.moe_cache && n_tokens_all >= 1024 && n_ubatch_call >= (uint32_t) n_tokens_all) {
+        n_ubatch_call = (uint32_t) ((n_tokens_all / 2 + 31) / 32 * 32);
+    }
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
     if (n_tokens_all > 1) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
     if (cparams.moe_cache && memory && n_tokens_all >= 64) {   // the mask math, checkable against the host pins in the same log (--moe log=m not needed: one line per call)
