@@ -349,6 +349,7 @@ struct moe_cache {
     std::mutex mtx; // guards pending lists + clock (observe runs during graph exec)
 
     std::vector<layer_state> layers;
+    std::vector<int> slot_owner;   // per model layer slot: the slot whose cache layer holds its experts (itself, an earlier slot in a looped model, -1 none)
     // block pool: per size class, which layer owns each block (-1 free) and the free blocks. No block is reserved for a layer: a layer takes a
     // free block, or the block of the lowest-ranked cached expert of ANY layer of the class (see pick_slot)
     struct pool_state {
@@ -3856,9 +3857,11 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
         return;
     }
 
+    // a looped model's later runs of a layer (slot il shares the experts of slot_owner[il]) count in that layer's heat: each run picks its own experts
+    const int il_c = (size_t) il < mc->slot_owner.size() && mc->slot_owner[(size_t) il] >= 0 ? mc->slot_owner[(size_t) il] : il;
     layer_state * ls = nullptr;
     for (auto & l : mc->layers) {
-        if (l.pub.il == il) { ls = &l; break; }
+        if (l.pub.il == il_c) { ls = &l; break; }
     }
     if (!ls) {
         return;
@@ -11309,6 +11312,7 @@ void llama_moe_cache_vram_oom_fork(int cuda_device, size_t bytes) {
 // moved). Only weights in host memory this process wrote: not file-mapped (CPU_Mapped: a write would fault or copy the page), not repacked for the CPU (the
 // views carry no repack layout). They have no file location, so the cache copies them from RAM, never from the file (whose layout stays fused).
 #include "llama-gate-up-split-fork.h"
+#include "llama-moe-loop-fork.h"
 static std::mutex g_split_mtx;
 static std::deque<llama_layer> g_split_layers;   // the cache's copies of split layers (addresses stay valid)
 static std::unordered_map<const ggml_tensor *, std::pair<ggml_tensor *, ggml_tensor *>> g_gate_up_split;   // fused tensor -> (gate view, up view)
@@ -11403,14 +11407,29 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         int n_skip[CSKIP_N] = {};
         std::vector<uint8_t> split_tmp;   // one fused tensor's bytes while it is split (gate_up_split_layer)
         size_t n_split = 0;
+        // fork: the slots that share expert tensors (a looped model: inkling2_loop's slots 24..47 are layers 6..17 run again) get ONE cache layer, the first
+        // slot's; the others are its runs (mc->slot_owner, llama-moe-loop-fork.h). A cache layer per slot left 24 of 48 never read, their boot experts in 768
+        // blocks the stream could not take (2026-11-26)
+        std::vector<const llama_layer *> slot_l(model.layers.size(), nullptr);
+        std::vector<const void *>        slot_up(model.layers.size(), nullptr);
+        bool loaded = false;
         for (size_t il = 0; il < model.layers.size(); ++il) {
             const llama_layer * lp = &model.layers[il];
             if (lp->ffn_gate_up_exps && !lp->ffn_up_exps && !lp->ffn_gate_exps) {
-                if (n_split == 0) { const_cast<llama_model &>(model).wait_loaded(); }   // the rows move: every byte of them must have arrived (LLAMA_ASYNC_LOAD)
-                lp = gate_up_split_layer(model, il, split_tmp);
+                if (!loaded) { const_cast<llama_model &>(model).wait_loaded(); loaded = true; }   // the rows move: every byte of them must have arrived (LLAMA_ASYNC_LOAD)
+                lp = gate_up_split_layer(model, il, split_tmp);   // a slot sharing an earlier slot's fused tensor gets that slot's split layer back
                 if (!lp) { continue; }
-                ++n_split;
             }
+            slot_l[il]  = lp;
+            slot_up[il] = lp->ffn_up_exps;
+        }
+        mc->slot_owner = expert_slot_owner_fork(slot_up);
+        size_t n_alias = 0;
+        for (size_t il = 0; il < model.layers.size(); ++il) {
+            const llama_layer * lp = slot_l[il];
+            if (!lp) { continue; }
+            if (mc->slot_owner[il] != (int) il) { ++n_alias; continue; }   // a run of an earlier slot's experts: that slot's cache layer serves it
+            n_split += model.layers[il].ffn_gate_up_exps != nullptr && !model.layers[il].ffn_up_exps;
             const auto & l = *lp;
             const bool loaded = l.ffn_up_exps && l.ffn_gate_exps && l.ffn_down_exps && l.ffn_up_exps->data && l.ffn_gate_exps->data && l.ffn_down_exps->data &&
                                 l.ffn_up_exps->buffer;
@@ -11437,6 +11456,13 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         }
 
         std::vector<uint8_t>().swap(split_tmp);
+        if (n_alias > 0) {
+            const std::vector<int> runs = expert_slot_runs_fork(mc->slot_owner);
+            size_t n_loop = 0;
+            for (int r : runs) { n_loop += r > 1; }
+            LLAMA_LOG_WARN("moe-cache: %zu layer slots run the experts of an earlier slot (a looped model): one cache layer each, %zu layers run more than once a "
+                    "pass (a prompt pass computes their later runs on the plain path)\n", n_alias, n_loop);
+        }
         if (n_split > 0) {
             LLAMA_LOG_WARN("moe-cache: %zu layers keep gate and up experts in one tensor: split into two halves the cache can hold (their rows moved in RAM)\n", n_split);
         }
@@ -13211,6 +13237,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         }
 
         miss_dev_setup(mc);
+        // one cache layer per expert tensor: two layers over one tensor leave one never read (the lookup by tensor finds the last), its blocks held for nothing
+        GGML_ASSERT(mc->by_up_src.size() == mc->layers.size() && "moe-cache: two cache layers over one expert tensor (a looped model's slots must share one)");
         LLAMA_LOG_WARN("%s: MoE expert cache enabled: %zu layers, slots/layer %d..%d, %d inserts/step, %.1f MiB device memory\n",
                 __func__, mc->layers.size(),
                 std::min_element(mc->layers.begin(), mc->layers.end(), [](auto & a, auto & b) { return a.pub.n_slots < b.pub.n_slots; })->pub.n_slots,
@@ -13829,8 +13857,18 @@ void llama_moe_cache_cs_mix_fork(const llama_moe_cache_layer_fork * part, int ro
 }
 
 static int64_t chain_grid_blocks(moe_cache * mc, const layer_state & l, int64_t enough);   // below (grids)
-int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_t n_tokens, int64_t n_used) {
+int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_t n_tokens, int64_t n_used, int il) {
     moe_cache * mc = g_cache;
+    // fork: a later run of a layer's experts in a prompt pass (a looped model: inkling2_loop runs layers 6..17 three times a pass, slot il is not the cache
+    // layer's own slot) takes the plain path. The layer's one stream entry is given back after its first run, and the chains lend a past layer's blocks to the
+    // layers after it: a later run read other experts there (Inkling 2 Mini, RTX 4060: NaN logits after a 12k prompt, an 18-token prompt read as garbage, 2026-11-26)
+    if (mc && il != pub->il && (g_prompt_call.load(std::memory_order_relaxed) || g_cs_measure.load(std::memory_order_relaxed))) {
+        static std::set<int> told;
+        if (told.insert(pub->il).second) {
+            LLAMA_LOG_WARN("moe-cache: layer %d runs again in a prompt pass as slot %d (a looped layer): its later runs take the plain path\n", pub->il, il);
+        }
+        return -1;
+    }
     if (mc && ((g_pp_cstream_call.load(std::memory_order_relaxed) && g_prompt_call.load(std::memory_order_relaxed)) || g_cs_measure.load(std::memory_order_relaxed))) {   // 2: the stream into the cache's blocks (cs_begin, cs_layer)
         static std::set<std::pair<int, int>> told;   // (layer, reason) logged once: the planner explains what stays off the ring
         auto off = [&](int why, const char * txt, int64_t a = 0, int64_t b = 0) {
