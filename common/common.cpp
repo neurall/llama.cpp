@@ -1565,7 +1565,9 @@ void common_spec_auto(common_params & params) {
             return;
         }
     }
-    if (dft.n_start == 0 && !dft.n_max_user && params.speculative.has_dft()) {
+    const bool mtp_head = std::find(params.speculative.types.begin(), params.speculative.types.end(),
+                                    COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+    if (dft.n_start == 0 && !dft.n_max_user && params.speculative.has_dft() && !mtp_head) {
         // measured (GLM-5.3-Flash, 2.3x VRAM, separate -md draft with MoE experts): the draft's VRAM
         // costs the expert cache more than drafting gains, even at depth 0; --spec-draft-n-max N
         // loads it anyway. Built-in MTP (no -md) is kept: MiMo-V2.6 (2.8x VRAM, 3 dense MTP layers)
