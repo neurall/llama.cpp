@@ -770,6 +770,9 @@ int main() {
         check("pipeline runs, layer parallel can take the call: layer parallel only", llama_pipe_lp_only(true, true));
         check("pipeline runs, layer parallel cannot take the call: the planner picks", !llama_pipe_lp_only(true, false));
         check("no pipeline: the planner picks", !llama_pipe_lp_only(false, true));
+        // under the pipeline the cache path takes the stock path's passes: a 6912-token call from the hill climb's start of 2048 runs 4 x 1728, as static did
+        check("6912 tokens at the start size 2048: passes of 1728", ppx_equal_pass(6912, 2048, 0) == 1728);
+        check("1500 tokens at the start size 2048: one pass", ppx_equal_pass(1500, 2048, 0) == 2048);
     }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;

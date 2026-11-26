@@ -5425,13 +5425,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     bool llama_moe_cache_kv_tail_grow_fork(ggml_backend_sched_t sched, uint32_t n);   // llama-moecache-fork.cpp (no header edit)
     if (cparams.moe_cache && memory) { llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all); }
     const uint32_t n_ubatch_split = g_split_sub && cparams.moe_cache ? (llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_tokens_all), n_tokens_all) : 0;
-    uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
+    // fork: the pipeline overlaps a call's passes across the cards, and a call of one pass leaves it nothing: the cache path plans one pass a call up to its ceiling
+    // (Qwen3.6 12k: calls of 6912 tokens, one pass each, 2026-11-26). Under the pipeline every expert stays in its block (llama-pipe-fork.h), so a pass more uploads
+    // nothing: the passes are the stock path's, its hill climb from 2048 in equal passes, never above the planner's pass (static Qwen3.6 12k: 4 x 1728 a call,
+    // the pipeline fills (P + n - 1) / (n P) of the cards: 0.625 against 0.75 for the 2 halves the cache path ran).
+    const bool pipe_cache = cparams.pipeline_parallel && cparams.moe_cache && n_tokens_all >= 1024;
+    uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split
+        : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)), 0))
+        : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
-    // fork: the pipeline overlaps a call's passes across the cards, a call of one pass leaves it nothing: the cache path plans one pass a call up to its ceiling
-    // (Qwen3.6 12k: calls of 6912 tokens, one pass each, 2026-11-26). Two passes at least.
-    if (cparams.pipeline_parallel && cparams.moe_cache && n_tokens_all >= 1024 && n_ubatch_call >= (uint32_t) n_tokens_all) {
-        n_ubatch_call = (uint32_t) ((n_tokens_all / 2 + 31) / 32 * 32);
-    }
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
     if (n_tokens_all > 1) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
     if (cparams.moe_cache && memory && n_tokens_all >= 64) {   // the mask math, checkable against the host pins in the same log (--moe log=m not needed: one line per call)

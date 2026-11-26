@@ -87,7 +87,9 @@ struct moe_cards_est { bool one; double gap_ms, f; std::string why; };   // f: t
 static inline moe_cards_est moe_cards_estimate(const moe_cards_in & in, double n_p, double n_g) {
     const double bpms    = in.link_gbs > 0 ? in.link_gbs * 1e6 : 0.0;   // bytes a ms over the link
     double P = in.pass_tokens > 0 ? std::max(1.0, std::min(in.passes_per_call, std::ceil(std::max(1.0, n_p) / in.pass_tokens))) : 1.0;
-    if (in.pipe && n_p >= 1024) { P = std::max(P, 2.0); }   // under the pipeline llama_context cuts a call of one pass into two
+    // under the pipeline a call runs the stock path's passes (llama_context: the hill climb of llama_moe_ubadapt_next_fork starts at 2048, equal passes)
+    // shortcut: 2048 is that start, copied; the climb may move it per call (4096 halves P), upgrade to its measured size once a start stores it
+    if (in.pipe && n_p >= 1024) { P = std::max(P, std::ceil(std::min(n_p, in.pass_tokens > 0 ? in.pass_tokens * in.passes_per_call : n_p) / 2048.0)); }
     // the split's prompt time over the fastest card's: each card computes its share of a pass at its own rate; with the pipeline the P passes of a call overlap
     // behind the slowest stage, (sum of the stages + (P - 1) x the longest) / P, without it the cards run in turns (the sum). Equal cards: (P + n - 1) / (n P)
     // with the pipeline, 1 without. One card at a quarter of the other's rate (a 100 W cap at night) makes the split slower than the fast card alone.
