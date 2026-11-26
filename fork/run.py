@@ -6034,7 +6034,7 @@ def cmd_build(a):
     if a.machine == "pc3" and not a.release:
         sys.exit("build --machine pc3: only the release recipe (clang 20 for the CPU backend, as every published Windows release); the dev bat uses MSVC and fails on the GCC-style kernels. Add --release.")
     if a.machine == "pc3":
-        rev = _git(a.repo, "rev-parse", a.commit or "HEAD") if not a.tree else _git(a.tree, "rev-parse", "HEAD")
+        rev = _git(a.tree or a.repo, "rev-parse", a.commit or "HEAD")   # --commit wins over the tree's HEAD (with --tree it was ignored: 2026-11-26 built the wrong commit)
         short = rev[:9]; ref = f"run-build-{name}"; bundle = f"/tmp/{ref}.bundle"
         repo = a.tree or a.repo
         _git(repo, "branch", "-f", ref, rev)
@@ -6180,13 +6180,14 @@ def cmd_build(a):
         sys.exit(regress_list_verdict(csv_load("run-history.csv"), regress_label(dst), ref, dst, 0.97, bi.get("commit") if bi.get("patch", "0") == "0" else None))
 
 
-def devbuilds_to_prune(entries, new):
+def devbuilds_to_prune(entries, new, keep_names=()):
     """Dev builds to delete after build `new` (user 2026-11-25: no builds older than the last, stock too; ~70 kept builds filled the disk).
     entries: [(name, mtime, is_dir_not_link, size_mb)]. Kept: `new` and the one dev build before it (an A/B pair), the newest stock-*,
     the newest *_release, the newest rel_* (the last public release: the gate and regress baseline; an older one is downloaded again when a
-    regress run needs it), stubs under 2 MB (strata/adamant launchers), links."""
+    regress run needs it), stubs under 2 MB (strata/adamant launchers), links, and every name in keep_names (DEVBUILDS/keepbuilds.txt, user 2026-11-26:
+    an A/B against an older build)."""
     real = [(n, t) for n, t, d, mb in entries if d and mb >= 2]
-    keep = {new}
+    keep = {new} | set(keep_names)
     for pick in (lambda n: n.startswith("stock-"), lambda n: n.endswith("_release"), lambda n: n.startswith("rel_")):
         c = sorted((t, n) for n, t in real if pick(n))
         if c: keep.add(c[-1][1])
@@ -6197,6 +6198,7 @@ def devbuilds_to_prune(entries, new):
 
 assert devbuilds_to_prune([("a", 1, True, 300), ("b", 2, True, 300), ("c", 3, True, 300), ("stock-1", 1, True, 800), ("stock-2", 2, True, 800),
                            ("rel_x", 0, True, 800), ("rel_y", 1, True, 800), ("strata", 0, True, 0), ("latest", 9, False, 0), ("y_release", 1, True, 400)], "c") == ["a", "rel_x", "stock-1"]
+assert devbuilds_to_prune([("a", 1, True, 300), ("b", 2, True, 300), ("c", 3, True, 300)], "c", ["a"]) == []   # keepbuilds.txt names stay
 
 
 def devbuilds_prune(new):
@@ -6207,7 +6209,9 @@ def devbuilds_prune(new):
         isd = os.path.isdir(p_) and not os.path.islink(p_)
         mb = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p_) for f in fs if not os.path.islink(os.path.join(r, f))) // 2**20 if isd else 0
         ents.append((n, os.path.getmtime(p_), isd, mb))
-    for n in devbuilds_to_prune(ents, new):
+    try: kb = [k for k in (l.split("#")[0].strip() for l in open(os.path.join(DEVBUILDS, "keepbuilds.txt"))) if k]   # one build name a line, # comments
+    except OSError: kb = []
+    for n in devbuilds_to_prune(ents, new, kb):
         shutil.rmtree(os.path.join(DEVBUILDS, n), ignore_errors=True); print(f"build: removed old dev build {n}", flush=True)
 
 
@@ -7473,7 +7477,21 @@ def live_clear():
 OLDER_MIN_BNO = 13509   # builds before this are not shown as older gainers (user 2026-10-19)
 
 
-def older_gainers(model, test, cur_bno, st, gm, limit=2, min_bno=None, gen=None):
+def same_cell_config(args_a, gpus_a, args_b, gpus_b):
+    """an older row stands under a cell (older_gainers, best_gainer) only from the same configuration: the same draft (the -md file, or none) and, when both
+    are known, the same number of GPUs (par_gpus "2,1": 2). 2026-11-26: 2-GPU rows without a draft stood under the 1-GPU draft cells, read as a 2500 -> 2000
+    prompt regression"""
+    md = lambda a: (re.search(r"(?:^|\s)-md\s+(\S+)", a or "") or [None, None])[1]
+    g = lambda x: str(x or "").split(",")[0].strip()
+    return md(args_a) == md(args_b) and (not g(gpus_a) or not g(gpus_b) or g(gpus_a) == g(gpus_b))
+
+
+assert same_cell_config("-md /a.gguf --spec-type draft-mtp", "1,1", "-np 1 -md /a.gguf --spec-type draft-mtp", "1,1")
+assert not same_cell_config("-md /a.gguf", "1,1", "-np 1", "1,1") and not same_cell_config("", "1,1", "-np 1 -md /a.gguf", "1,1")
+assert not same_cell_config("", "1,1", "-np 1", "2,1") and same_cell_config("", "", "-np 1", "2,1") and not same_cell_config("-md /a", "", "-md /b", "")
+
+
+def older_gainers(model, test, cur_bno, st, gm, limit=2, min_bno=None, gen=None, args=None, gpus=None):
     """earlier builds of ours with a bigger overall gain over the same stock numbers than this build: [(build, bno, date, t, pp, gain t/s, gain pp)], best first"""
     import sqlite3
     if not model or not test or not st or not str(cur_bno).isdigit(): return []
@@ -7482,6 +7500,14 @@ def older_gainers(model, test, cur_bno, st, gm, limit=2, min_bno=None, gen=None)
         rows = c.execute("select coalesce(nullif(\"commit\",''), build), bno, tps, pp, start_ts, rowid from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + " and bno<? and bno>=? and coalesce(env,'') not like '%warmpass%' and n_gen between ? and ?",
                          (os.path.basename(model), ALIASES.get(test, test), int(cur_bno), OLDER_MIN_BNO if min_bno is None else min_bno, (gen or ALIAS_TOKENS.get(test) or 0) // 2, (gen or ALIAS_TOKENS.get(test) or 10**9) * 2)).fetchall()
     except sqlite3.Error: return []
+    if args is not None:   # the cell's configuration only (same_cell_config): its draft, its GPU count
+        try:
+            have = {x[1] for x in c.execute("pragma table_info(runs)")}
+            col = "par_gpus" if "par_gpus" in have else "''"
+            ids = ",".join(str(int(x[5])) for x in rows) or "0"
+            cfg = {rid: (a_, g_) for rid, a_, g_ in c.execute(f"select rowid, args, {col} from runs where rowid in ({ids})")}
+        except sqlite3.Error: cfg = {}
+        rows = [x for x in rows if x[5] in cfg and same_cell_config(args, gpus, *cfg[x[5]])]
     by = {}
     for b, n, t, p, ts, rid in rows: by.setdefault((str(b)[:9], n), []).append((float(t), float(p) if p else None, str(ts)[:10], rid))
     out = []
@@ -7503,7 +7529,7 @@ def hw_label(rid):
     return m.group(1) if m else ""
 
 
-def best_gainer(model, test, all_hw=True, gen=None):
+def best_gainer(model, test, all_hw=True, gen=None, args=None, gpus=None):
     """`run status` (user 2026-11-21: "best gainers from all hw merged", "go as far in history as needed", "we need to know global state of things"): in every
     hardware state of the machine (PC1: since HW_SINCE and before it, 256 and 128 GiB) the build of ours with the biggest overall gain over that state's own stock
     (the median of the build's runs, as older_gainers, any build number), the best of them: dict(t, p, gt, gp, gm, bno, rid, st, sp, sb, sid, hw), None without one"""
@@ -7520,7 +7546,7 @@ def best_gainer(model, test, all_hw=True, gen=None):
                 r = stock_row((model, test), [])
                 if not r or not r[0]: continue
                 st = dict(t=float(r[0]), p=float(r[1]) if r[1] else None)
-                g = older_gainers(model, test, 10**9, st, 0.0, limit=1, min_bno=0, gen=gen)   # gen: the answer length the cell asks (a 64-token answer is no 1k cell)
+                g = older_gainers(model, test, 10**9, st, 0.0, limit=1, min_bno=0, gen=gen, args=args, gpus=gpus)   # gen: the answer length the cell asks (a 64-token answer is no 1k cell); args, gpus: its configuration
                 if not g: continue
                 b, n, d, t, p, gt, gp, rid = g[0]
                 gs = [x for x in (gt, gp) if x]; gm = math.prod(gs) ** (1 / len(gs))
@@ -7870,7 +7896,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         gs = [g for g in (gt, gp) if g]; body[-1]["gm"] = math.prod(gs) ** (1 / len(gs)) if gs else 0   # overall gain: geometric mean of decode and prompt gain
         body[-1]["sb_"] = st.get("sb", "") if st else ""
         body[-1]["old"] = [dict(name=r["name"], is_old=True, out="", id=str(orid), sid="", prompt=r.get("prompt") or "", time="", load="", fail=False, t=f(t, 2), p=f(p, 1), st="", sp="", gt=f(gt, 2), gp=f(gp, 2), gtv=gt, gpv=gp, nost=False, gm=0, old=[],
-                                bt=f"b{n} {d[5:]} {b}", bts=f"b{n} {b}", st_=None, g=gpus_used(orid), bno=n) for b, n, d, t, p, gt, gp, orid in older_gainers(r.get("model"), r.get("test"), st["ob"], st, body[-1]["gm"])] if st and not live and not r.get("ref") else []
+                                bt=f"b{n} {d[5:]} {b}", bts=f"b{n} {b}", st_=None, g=gpus_used(orid), bno=n) for b, n, d, t, p, gt, gp, orid in older_gainers(r.get("model"), r.get("test"), st["ob"], st, body[-1]["gm"], args=r.get("args"), gpus=body[-1].get("g"))] if st and not live and not r.get("ref") else []
     def tl(rid):   # time and load columns of runs.db row rid
         el_, lt_ = run_times(rid)
         return dict(time=f"{int(el_ // 60)}:{int(el_ % 60):02d}" if el_ else "", load=lt_.split(" p ")[0].replace("l ", ""))
@@ -7903,7 +7929,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
             if x.get("section") == "queued": x["section"] = None
     for x, r_ in zip(body, recs):   # `run status`: every cell's line is its best gainer over all builds and the machine's hardware states, each against its own stock (best_gainer); -nrts: of this state
         if not x.get("stfmt") or x.get("section") == "running" or not r_.get("model"): continue
-        bg = best_gainer(r_["model"], r_["test"], all_hw=bool(x.get("section")), gen=r_.get("asked") or None)
+        bg = best_gainer(r_["model"], r_["test"], all_hw=bool(x.get("section")), gen=r_.get("asked") or None, args=r_.get("args"), gpus=x.get("g"))
         if bg and (x.get("section") or not x["t"] or bg["gm"] >= (x["gm"] or 0)):   # status: the best gainer always (its search holds the line's own build)
             x.update(t=f(bg["t"], 2), p=f(bg["p"], 1), gt=f(bg["gt"], 2), gp=f(bg["gp"], 2), gtv=bg["gt"], gpv=bg["gp"], gm=bg["gm"], st=f(bg["st"], 2), sp=f(bg["sp"], 1) if bg["sp"] else "",
                      bt=f"b{bg['bno']} vs b{bg['sb']}", bts=f"b{bg['bno']} vs b{bg['sb']}", id=str(bg["rid"]), sid=str(bg["sid"] or ""), ppl=ppl_pair(r_["model"], bg["bno"]),
@@ -8087,7 +8113,7 @@ def run_watched(cmd, env, expect, label, every=3, total=None, log=None, results=
         if lt and _g and _g > _le: lt += f" p {_tf(_g - _le)} g {_tf(time.time() - _g)}"; CELL_PG[:] = [_g - _le, time.time() - _g]
     except (OSError, ValueError, NameError): pass
     if peek: passes_save(peek[0], peek[1], cmd[5]); prompt_passes_save(peek[0], peek[1], cmd[5])
-    CELL_REC.append(dict(asked=CELL_ASKED[0], ref=ours_reference(peek[0], peek[1]) if peek and str(cmd[5]).startswith("stock") and res else None, sbno=own_build_no(cmd[5]), xfer="" if str(cmd[5]).startswith("stock") else xfer_of(own_build_no(cmd[5]), " ".join(map(str, cmd))), sdate=time.strftime("%F", time.localtime(os.path.getmtime(os.path.join(DEVBUILDS, cmd[5], "llama-server")))) if os.path.exists(os.path.join(DEVBUILDS, cmd[5], "llama-server")) else "", rid=run_id(f"{cmd[3]}-{peek[1]}") if peek else None, build=str(cmd[5]), prompt=CELL_PROMPT[0], model=peek[0] if peek else None, test=peek[1] if peek else None, name=label, el=el, lt=lt, rc=rc or (0 if res else 1), res=res, st=STOCK_REC[0], stock_row=str(cmd[5]).startswith("stock")))
+    CELL_REC.append(dict(args=" ".join(map(str, cmd)), asked=CELL_ASKED[0], ref=ours_reference(peek[0], peek[1]) if peek and str(cmd[5]).startswith("stock") and res else None, sbno=own_build_no(cmd[5]), xfer="" if str(cmd[5]).startswith("stock") else xfer_of(own_build_no(cmd[5]), " ".join(map(str, cmd))), sdate=time.strftime("%F", time.localtime(os.path.getmtime(os.path.join(DEVBUILDS, cmd[5], "llama-server")))) if os.path.exists(os.path.join(DEVBUILDS, cmd[5], "llama-server")) else "", rid=run_id(f"{cmd[3]}-{peek[1]}") if peek else None, build=str(cmd[5]), prompt=CELL_PROMPT[0], model=peek[0] if peek else None, test=peek[1] if peek else None, name=label, el=el, lt=lt, rc=rc or (0 if res else 1), res=res, st=STOCK_REC[0], stock_row=str(cmd[5]).startswith("stock")))
     try:
         if peek: store_gains(CELL_REC[-1], str(cmd[5]), peek[0], ALIASES.get(peek[1], peek[1]), row_hw(), t0)
     except Exception as e: print(f"gains not stored: {e}", flush=True)   # a display problem or a locked db never ends the list
@@ -8395,6 +8421,14 @@ def machine_of_argv(argv):
     for i, w in enumerate(argv[:-1]):
         if w in ("-pc", "--machine"): return HW_ALIAS.get(argv[i + 1], argv[i + 1])
     return "pc1"
+
+
+def live_release(path, pid):
+    """remove a detached run's {pid, log} file only when it names this run: another run may have written its own there already (2026-11-26: `run run`
+    showed the W10 run only while a PC1 list ran, run-list.json was gone)"""
+    try:
+        if json.load(open(path)).get("pid") == pid: os.remove(path)
+    except (OSError, ValueError, AttributeError): pass
 
 
 def live_runs():
@@ -8747,9 +8781,7 @@ def run_list_detached(name, argv, cmd=None, hw=None):
     hw = hw or machine_of_argv(cmd or argv); LIVE = live_file(hw)
     if os.environ.get("RUN_DAEMON"):
         try: return run_list(name, argv)
-        finally:
-            try: os.remove(LIVE)
-            except OSError: pass
+        finally: live_release(LIVE, os.getpid())
     if any(a in ("-n", "--dry", "--status", "-status", "-nrts") for a in argv): return run_list(name, argv)   # nothing runs: inline, never a detached run (a second --status attached to the first one's output, 2026-11-21)
     def alive():
         try:
@@ -9116,7 +9148,7 @@ def run_list(name, argv):
             if STOCK_REC[0] and _rid:   # the label is the build that made the run, not the one `latest` points to now
                 _b = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select bno, start_ts from runs where rowid=?", (_rid,)).fetchone()
                 if _b and _b[0]: STOCK_REC[0]["ob"] = int(_b[0]); STOCK_REC[0]["od"] = str(_b[1])[:10]
-            CELL_REC.append(dict(skipped=True, tag=f"{r['_b']}-{r['name']}", asked=int(r["tokens"]) if r.get("tokens") else 0, ref=ours_reference(r["model"], r["test"]) if r["_b"].startswith("stock") else None, sbno=own_build_no(r["_b"]), xfer="" if r["_b"].startswith("stock") else xfer_of(own_build_no(r["_b"]), r.get("args") or ""), sdate=time.strftime("%F", time.localtime(os.path.getmtime(os.path.join(DEVBUILDS, r["_b"], "llama-server")))) if os.path.exists(os.path.join(DEVBUILDS, r["_b"], "llama-server")) else "", rid=_rid, build=r["_b"], prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"], name=stock_prefix(r) + r["name"], el=_el, lt=_lt, rc=0, res=res, st=STOCK_REC[0], stock_row=r["_b"].startswith("stock")))
+            CELL_REC.append(dict(skipped=True, args=r.get("args") or "", tag=f"{r['_b']}-{r['name']}", asked=int(r["tokens"]) if r.get("tokens") else 0, ref=ours_reference(r["model"], r["test"]) if r["_b"].startswith("stock") else None, sbno=own_build_no(r["_b"]), xfer="" if r["_b"].startswith("stock") else xfer_of(own_build_no(r["_b"]), r.get("args") or ""), sdate=time.strftime("%F", time.localtime(os.path.getmtime(os.path.join(DEVBUILDS, r["_b"], "llama-server")))) if os.path.exists(os.path.join(DEVBUILDS, r["_b"], "llama-server")) else "", rid=_rid, build=r["_b"], prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"], name=stock_prefix(r) + r["name"], el=_el, lt=_lt, rc=0, res=res, st=STOCK_REC[0], stock_row=r["_b"].startswith("stock")))
             CELL_LINES.append(col(1, f"{stock_prefix(r) + r['name']:<{NAMEW[0]}}") + "  " + "  ".join(speed_txt(t, p) for t, p, *_ in res) + gain + (f"  [{col(36, CELL_TEST[0])}]" if CELL_TEST[0] else ""))
         RELAX_STOCK[0] = bool(o.status)
         if o.nrts is not None: print(f"-nrts: nothing runs; {len(rows)} cells show their best run", flush=True)
@@ -9129,7 +9161,7 @@ def run_list(name, argv):
         for r in rows:
             tag = f"{r['_b']}-{r['name']}"; run_ = tag == run_tag
             ex = cell_expect(r["model"], r["test"], r["n"], r["_b"], o.warm)
-            rec = dict(tag=tag, section="running" if run_ else "queued", asked=int(r["tokens"]) if r.get("tokens") else 0, ref=None, sbno="", xfer="", sdate="", rid=None, prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"],
+            rec = dict(tag=tag, args=r.get("args") or "", section="running" if run_ else "queued", asked=int(r["tokens"]) if r.get("tokens") else 0, ref=None, sbno="", xfer="", sdate="", rid=None, prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"],
                        name=stock_prefix(r) + r["name"], el=time.time() - run_since if run_ and run_since else None, est=None if run_ else ex, exp=ex if run_ else None, lt="", rc=0, res=[], st=None, stock_row=r["_b"].startswith("stock"))
             rec.update(last_run_rec(r, HW))   # the values of its last run, with the gain over stock: what it is expected to beat
             if not run_: rec["res"] = []   # a cell that has not run shows no speed: the last run of the same model and test is another cell's number
@@ -12191,6 +12223,9 @@ def _tool_selftest():
         open(ro, "w").write("2026-11-15 18:59:06 b ppl {-np 1} 26.60 t/s hit 99.2% ok\n2026-11-15 18:59:07 b chat {-np 1} 36.3 t/s hit 99% ok\n2026-11-15 18:59:08 b pf12k {-np 1} 36.3 t/s hit 99% pp 1601.9 t/s\n")
         check(cr(ro, 0) == [(26.60, None), (36.3, 1601.9)], "a cell result needs a prompt rate, except for ppl (one token per call)")
         _g = runpy.run_path(RUN, run_name="forkselftest"); _f = _g["fcfg"]
+        _lf = os.path.join(d, "run-list.json"); json.dump({"pid": 1, "log": "x"}, open(_lf, "w")); _g["live_release"](_lf, 2)
+        _kept = os.path.exists(_lf); _g["live_release"](_lf, 1)
+        check(_kept and not os.path.exists(_lf), "live_release: a run removes its own live file only, never the next run's")
         check(_g["ini_put_text"]("[a]\npath = x\n\n[b]\nk = 1\n", "a", "bestpp", "v") == "[a]\npath = x\nbestpp = v\n\n[b]\nk = 1\n", "ini_put_text: a key goes to its section's end")
         _td = tempfile.mkdtemp(); _g["fcfg"].hw_dir = lambda: _td; _g["ini_put"]("a", "k", "1"); _g["ini_put"]("b", "k", "2"); _g["ini_put"]("a", "k", "3")
         check(open(os.path.join(_td, "models.ini")).read() == "[a]\nk = 3\n\n[b]\nk = 2\n", "ini_put: a later write keeps the other sections")
