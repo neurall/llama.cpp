@@ -1572,7 +1572,7 @@ def power_targets(widths, spec=None, maxes=None, loud=None):
     return [min(w, X4_MAX_W) if wd < max(widths) else w for w, wd in zip(t, widths)]
 
 
-NIGHT_CPU_KHZ = 2800000   # user 2026-11-26 20:50 "reduce cpu usage": night CPU clock cap (3975WX max 4.37 GHz); day lifts it
+NIGHT_CPU_KHZ = 2000000   # user 2026-11-26 20:50 "reduce cpu usage": night CPU clock cap (3975WX max 4.37 GHz); day lifts it
 
 
 def apply_cpu_schedule():
