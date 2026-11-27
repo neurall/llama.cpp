@@ -5818,10 +5818,24 @@ def _image(name, keep=False):
     return iid
 
 
+def _rel_prune_pick(files, keep):
+    """the build numbers to prune of (name, mtime) archives: all but the `keep` builds with the newest files. By time, not by number: a release branch counts
+    fewer commits than a dev branch (2026-11-27: release b16923 was pruned the moment it was packed, dev zips b16943 and b17031 beside it)"""
+    newest = {}
+    for f, t in files:
+        m = re.search(r"-b(\d{5})-", f)
+        if m:
+            newest[m.group(1)] = max(newest.get(m.group(1), 0), t)
+    return sorted(newest, key=lambda v: -newest[v])[keep:]
+
+
+assert _rel_prune_pick([("llama-release-b16943-a-win.zip", 5), ("llama-release-b17031-b-win.zip", 4), ("llama-release-b16923-c-x64.tar.gz", 9),
+                        ("cudart-llama-release-b16923-c-x64.tar.gz", 9), ("cudart-llama-bin-win-cuda-13.4-x64.zip", 1)], 2) == ["17031"]
+
+
 def _rel_prune(keep=int(os.environ.get("KEEP_BUILDS", "2"))):
-    """release-out keeps the archives of the `keep` newest build numbers (published releases live on GitHub); the shared cudart-llama-bin-win zip stays"""
-    vers = sorted({int(m.group(1)) for f in os.listdir(REL_OUT) for m in [re.search(r"-b(\d{5})-", f)] if m}, reverse=True)
-    for v in vers[keep:]:
+    """release-out keeps the archives of the `keep` builds packed last (published releases live on GitHub); the shared cudart-llama-bin-win zip stays"""
+    for v in _rel_prune_pick([(f, os.path.getmtime(os.path.join(REL_OUT, f))) for f in os.listdir(REL_OUT)], keep):
         for f in glob.glob(os.path.join(REL_OUT, f"*-b{v}-*")):
             print(f"prune {os.path.basename(f)}", flush=True)
             shutil.rmtree(f) if os.path.isdir(f) else os.remove(f)
