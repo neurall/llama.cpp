@@ -1,0 +1,13 @@
+name,model,n,test,tokens,args,extra
+ms-r1500-v768,olmoei,1,tetrisc,1024,"--moe sim-ram=1500,sim-vram=768",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r1500-v1536,olmoei,1,tetrisc,1024,"--moe sim-ram=1500,sim-vram=1536",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r1500-v3072,olmoei,1,tetrisc,1024,"--moe sim-ram=1500,sim-vram=3072",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r2500-v768,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=768",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r2500-v1536,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r2500-v3072,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=3072",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r4000-v768,olmoei,1,tetrisc,1024,"--moe sim-ram=4000,sim-vram=768",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r4000-v1536,olmoei,1,tetrisc,1024,"--moe sim-ram=4000,sim-vram=1536",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r4000-v3072,olmoei,1,tetrisc,1024,"--moe sim-ram=4000,sim-vram=3072",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r6000-v768,olmoei,1,tetrisc,1024,"--moe sim-ram=6000,sim-vram=768",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r6000-v1536,olmoei,1,tetrisc,1024,"--moe sim-ram=6000,sim-vram=1536",--clean-state --env CUDA_VISIBLE_DEVICES=1
+ms-r6000-v3072,olmoei,1,tetrisc,1024,"--moe sim-ram=6000,sim-vram=3072",--clean-state --env CUDA_VISIBLE_DEVICES=1
