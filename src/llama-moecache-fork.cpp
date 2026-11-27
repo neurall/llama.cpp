@@ -10049,7 +10049,7 @@ static size_t rp_start_want(moe_cache * mc, const std::string & section) {
     const size_t budget = pb ? (size_t) strtoull(pb, nullptr, 10) : 0, used = pu ? (size_t) strtoull(pu, nullptr, 10) : 0;
     const size_t eq = budget > used ? budget - used : 0;
     mc->rp_avail0 = ram_avail_bytes();
-    mc->rp_want0 = eq;
+    mc->rp_want0 = rp_start_pick({ eq, mc->rp_avail0, 0, 0, rp_grow_floor() });   // a fresh start too: never above RAM available less the floor
     std::string v, n;
     if (!section.empty() && moe_state_get(section, rp_need_key(), n)) { mc->rp_need = (size_t) strtoull(n.c_str(), nullptr, 10); }
     if (eq > 0 && !(g && atoi(g) == 0) && !section.empty() && moe_state_get(section, rp_kept_key(), v)) {
