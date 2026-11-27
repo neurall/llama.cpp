@@ -1487,7 +1487,8 @@ def kill_leftovers():
         out = []
         for pid in pids:
             try:
-                if open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z" and not other_cards(pid):
+                st = open(f"/proc/{pid}/stat").read()
+                if st.rsplit(")", 1)[1].split()[0] != "Z" and not other_cards(pid) and st.split("(", 1)[1].rsplit(")", 1)[0] not in ("llama-quantize", "llama-imatrix", "llama-gguf-split"):   # tools that make model files are not runs (a quantize beside a list was killed, 2026-11-27)
                     out.append(pid)
             except OSError:
                 pass
