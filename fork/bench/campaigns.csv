@@ -12972,3 +12972,5 @@ rel_fa_scan-mimo-pf12k1k,2026-11-27 23:32:41,bench /m/m/3/MiMo-V2.6-Flash-RL-GSQ
 rel_fa_scan-ink2m-v2-12k-pf12k1k,2026-11-27 23:37:18,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_fa_scan variants v test pf12k n=2,,
 rel_fa_scan-ink2m-ppll-off-ppll,2026-11-27 23:40:56,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_fa_scan variants v test ppll n=2,,
 rel_fa_scan-ink2m-mg-off-pf12k1k,2026-11-27 23:42:18,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_fa_scan variants v test pf12k n=2,,
+rel_fa_scan-ink2m-simoff-pf12k1k,2026-11-27 23:45:37,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_fa_scan variants v test pf12k n=2,,
+rel_cutfix-ink2m-s16-def-pf12k1k,2026-11-28 00:05:34,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_cutfix variants v test pf12k n=2,,
