@@ -12667,3 +12667,6 @@ cand_fused_dev-ink2m-i-pf19k1k,2026-11-27 03:16:15,bench /m/ink/Inkling-2-Mini-U
 rampool_always-ink2m-i-pf19k1k,2026-11-27 03:18:39,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rampool_always variants v test pf19k n=2,,
 cand_fused_dev-ink2m-o-tetrisc,2026-11-27 03:21:04,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds cand_fused_dev variants v test tetrisc n=2,,
 rampool_always-ink2m-o-tetrisc,2026-11-27 03:22:53,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rampool_always variants v test tetrisc n=2,,
+cand_fused_dev-hy4-i-pf13k1k,2026-11-27 03:25:58,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds cand_fused_dev variants v test pf13k n=2,,
+rampool_always-hy4-i-pf13k1k,2026-11-27 03:32:17,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds rampool_always variants v test pf13k n=2,,
+cand_fused_dev-ink2m-bellcmp-12k-pf12k1k,2026-11-27 03:38:54,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds cand_fused_dev variants v test pf12k n=2,,
