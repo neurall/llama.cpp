@@ -1,0 +1,9 @@
+name,model,n,test,tokens,args,extra
+sf-none,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536,state=/p/bw/data/statefuzz-run/none/moe-state.ini",--env CUDA_VISIBLE_DEVICES=1
+sf-valid,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536,state=/p/bw/data/statefuzz-run/valid/moe-state.ini",--state-from /p/bw/data/statefuzz/valid --env CUDA_VISIBLE_DEVICES=1
+sf-empty,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536,state=/p/bw/data/statefuzz-run/empty/moe-state.ini",--state-from /p/bw/data/statefuzz/empty --env CUDA_VISIBLE_DEVICES=1
+sf-text,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536,state=/p/bw/data/statefuzz-run/text/moe-state.ini",--state-from /p/bw/data/statefuzz/text --env CUDA_VISIBLE_DEVICES=1
+sf-zero,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536,state=/p/bw/data/statefuzz-run/zero/moe-state.ini",--state-from /p/bw/data/statefuzz/zero --env CUDA_VISIBLE_DEVICES=1
+sf-negative,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536,state=/p/bw/data/statefuzz-run/negative/moe-state.ini",--state-from /p/bw/data/statefuzz/negative --env CUDA_VISIBLE_DEVICES=1
+sf-huge,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536,state=/p/bw/data/statefuzz-run/huge/moe-state.ini",--state-from /p/bw/data/statefuzz/huge --env CUDA_VISIBLE_DEVICES=1
+sf-half,olmoei,1,tetrisc,1024,"--moe sim-ram=2500,sim-vram=1536,state=/p/bw/data/statefuzz-run/half/moe-state.ini",--state-from /p/bw/data/statefuzz/half --env CUDA_VISIBLE_DEVICES=1
