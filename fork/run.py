@@ -9961,6 +9961,17 @@ def pool_sanity(mnt="/mnt/huge1g", model=None):
         print(f"pool_sanity: WARNING pool has {used} GiB pages in use but the cache files hold {-(-held >> 30)}: leaked pages, `hugepool unmount` + mount (or reboot) frees them", flush=True)
 
 
+def ram_settled(avail_gib):
+    """True when RAM available stopped rising: the last two 2-second steps each gained under 1 GiB. A server that just ended still frees its pinned
+    weights for seconds; a pool sized in that window came up short (GLM 3.5 after a 127 GiB pin: one size class got 0 blocks, refill at 0 GB/s, 2026-11-27)."""
+    return len(avail_gib) >= 3 and all(b - a < 1.0 for a, b in zip(avail_gib[-3:], avail_gib[-2:]))
+
+
+def mem_avail_gib():
+    try: return next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable:")) / 2**20
+    except Exception: return 0.0
+
+
 def cmd_cell(a):
     """One queue cell (what m111.sh / m111log.sh did, for one test): wait until both GPUs are free, run `bench` for the builds side by side with the campaign TAG-TEST,
     keep the run output in q5h/TAG-TEST.run.out, add the result lines to q5h/TAG.out, log a failed cell (no result line) to the shared error log and exit 1 (the queue marks
@@ -9971,6 +9982,8 @@ def cmd_cell(a):
         used = [int(x) for i, x in enumerate(r.stdout.split()) if card_is_mine(i)]
         if used and max(used) < 600 + int(os.environ.get("VRAM_HELD_MIB") or 0): break   # (a list that really holds VRAM, -rh, leaves that much used)  strict: a stray GPU process is never mistaken for a hold (one GPU process at a time)
         time.sleep(5)
+    ra, t_ra = [mem_avail_gib()], time.time()   # then RAM: the last server's pinned memory is given back before this one sizes its pool
+    while not ram_settled(ra) and time.time() - t_ra < 120: time.sleep(2); ra.append(mem_avail_gib())
     try: os.remove(f"/tmp/perf-{a.builds}.stats.log")   # the planner log appends: one cell, one file
     except OSError: pass
     keep_pool = os.environ.get("RUN_KEEP_POOL") == "1"   # run -nm: the pool stays mounted for the whole list (a remount after fragmentation gets only part of it back: 49-58 of 108 pages, 2026-10-22)
