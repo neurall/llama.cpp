@@ -10003,7 +10003,7 @@ def cmd_cell(a):
     too_big = False
     if os.path.ismount("/mnt/huge1g") and os.path.exists(HUGE_NR):
         need = -(-sum(os.path.getsize(p) for p in glob.glob(re.sub(r"-\d{5}-of-(\d{5})\.gguf$", r"-*-of-\1.gguf", a.model))) >> 30)
-        too_big = int(open(HUGE_NR).read()) < need   # GLM 3.0 (109.4 GiB) in the 108 pool: this cell loads without the pool
+        too_big = int(open(HUGE_NR).read()) < need + 1   # the same test as the -lm pin choice below: a pool it will not pin into is only RAM taken away (GLM 3.5, 128 GiB beside 128 pages)
     if too_big and not kept_get():
         # a model the pool does not hold loads from ordinary RAM, which the reserved pages are not: GLM 3.5 (127.7 GiB) beside the 128-page pool had 108 GiB for its
         # 118 GiB of experts and its RAM pool stalled (2026-11-27, user: "fix unmount for models not fitting ... prior their run"). The next cell that fits mounts it again.
