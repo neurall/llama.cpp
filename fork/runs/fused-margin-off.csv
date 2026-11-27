@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+ink2m-mg-off24,ink2m,1,pf12k1k,1024,"--moe-expert-cache 0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=2
