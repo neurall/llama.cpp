@@ -1186,7 +1186,10 @@ GAME_TEMPLATE = config.prompt("game_template")   # "write smallest html {word} g
 CHAT_LONG = config.prompt("chat_long")
 KEEP_SERVER = False   # --keep-server (a run list does this unless -x): the server outlives the run and the next cell with the same model, build and args uses it (no reload); later runs find the cache the earlier ones filled
 QDIR = os.environ.get("RUN_QDIR") or os.path.join(WORK, "q5h"); os.makedirs(QDIR, exist_ok=True)   # server logs, queue, kept-server and load files of the machine
-KEPT = QDIR + "/kept-server" + (("-cards" + os.environ["CUDA_VISIBLE_DEVICES"].strip().replace(",", "-")) if (os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip() else "") + ".json"   # the kept server: key (model, build, args), pid, log file; one a card set (a PPL list on card 0 stopped the gate's server on card 1, 2026-11-27)
+def kept_path(vis):
+    """the kept server's record for a list on cards vis (CUDA_VISIBLE_DEVICES): one per card set"""
+    return QDIR + "/kept-server" + (("-cards" + vis.strip().replace(",", "-")) if (vis or "").strip() else "") + ".json"
+KEPT = kept_path(os.environ.get("CUDA_VISIBLE_DEVICES"))   # the kept server: key (model, build, args), pid, log file; one a card set (a PPL list on card 0 stopped the gate's server on card 1, 2026-11-27)
 
 
 def runlog(msg):
@@ -10035,6 +10038,10 @@ def cmd_cell(a):
     keep the run output in q5h/TAG-TEST.run.out, add the result lines to q5h/TAG.out, log a failed cell (no result line) to the shared error log and exit 1 (the queue marks
     the task failed), keep the server log as TAG.server.log when one build ran."""
     Q5 = QDIR; U = os.environ.get("PERF_LD_EXTRA", ""); SMI = os.environ.get("NVIDIA_SMI", "nvidia-smi")
+    # the bench process records its kept server under the cards of the cell's --env CUDA_VISIBLE_DEVICES: this process looked under its own (none), never saw
+    # that server and waited for its VRAM forever (2026-11-28: Inkling sim-vram rows, 20 min stuck, the server orphaned)
+    global KEPT
+    KEPT = kept_path(next((kv.split("=", 1)[1] for kv in (a.env or []) if kv.startswith("CUDA_VISIBLE_DEVICES=")), os.environ.get("CUDA_VISIBLE_DEVICES")))
     while not kept_get():   # nothing may still hold GPU memory (a killed script leaves its children running); the kept server is meant to
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True)
         used = [int(x) for i, x in enumerate(r.stdout.split()) if card_is_mine(i)]
