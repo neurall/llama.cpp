@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+ink2m-sv-def1,ink2m,2,pf12k1k,1024,"-c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off
+ink2m-sv-ub2k,ink2m,2,pf12k1k,1024,"-b 2048 -ub 2048 -c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off
+ink2m-sv-ub4k,ink2m,2,pf12k1k,1024,"-b 4096 -ub 4096 -c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off
+ink2m-sv-cpu16,ink2m,2,pf12k1k,1024,"-ncmoe 16 -c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off
+ink2m-sv-2gpu,ink2m,2,pf12k1k,1024,"-c 32768",--env PERF_BOX=off

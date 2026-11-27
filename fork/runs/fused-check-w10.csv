@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+ink2m-w10-check1,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,3,pf12k1k,1024,"--moe check=1",
