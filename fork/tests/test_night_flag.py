@@ -26,8 +26,8 @@ class NightFlag(unittest.TestCase):
 
     def test_empty_flag_set_in_evening_ends_next_10(self):
         self.flag("", at(20, 40))
-        self.assertTrue(run.night_early(at(9, 59, 1)))
-        self.assertFalse(run.night_early(at(10, 1, 1)))
+        self.assertTrue(run.night_early(at(8, 59, 1)))
+        self.assertFalse(run.night_early(at(9, 1, 1)))
 
 
 if __name__ == "__main__":

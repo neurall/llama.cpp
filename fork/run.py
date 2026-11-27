@@ -1518,7 +1518,7 @@ NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 30
 
 
 NIGHT_FLAG = "/p/bw/data/night-now"
-NIGHT_END_H = 10   # user 2026-11-27 "change night mode to be till 10am" (was 07:00)
+NIGHT_END_H = 9   # user 2026-11-27 "full dayly power enabled from 9am globally" (was 10, before that 07:00)
 
 
 def night_early(now=None):
@@ -1536,7 +1536,7 @@ def night_early(now=None):
 
 
 def power_schedule(now=None):
-    """the power limits for the time of day: day 10:00-22:00, night 22:00-10:00 (NIGHT_END_H) (the loud card lower still, NIGHT_LOUD_W)."""
+    """the power limits for the time of day: day 09:00-22:00, night 22:00-09:00 (NIGHT_END_H) (the loud card lower still, NIGHT_LOUD_W)."""
     if "/" in os.environ.get("PERF_POWER", ""):   # run run -pl 220/280: a forced pair for the whole run, day or night
         x4, x16 = (int(v) for v in os.environ["PERF_POWER"].split("/"))
         return (x4, x16)
@@ -1582,7 +1582,7 @@ NIGHT_CPU_KHZ = 2000000   # user 2026-11-26 20:50 "reduce cpu usage": night CPU 
 
 
 def apply_cpu_schedule():
-    """night (22:00-10:00 or the night-now flag): cap every core's top clock at NIGHT_CPU_KHZ; day: back to the hardware maximum (sudo cpupower)"""
+    """night (22:00-09:00 or the night-now flag): cap every core's top clock at NIGHT_CPU_KHZ; day: back to the hardware maximum (sudo cpupower)"""
     try: hw = int(open("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").read())
     except OSError: return
     want = min(hw, NIGHT_CPU_KHZ) if power_schedule() == POWER_NIGHT else hw
