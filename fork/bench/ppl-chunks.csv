@@ -6212,3 +6212,217 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-27 07:36:37,cand_fused_dev -np 1 -ub 512 -b 512 --moe-expert-cache 0 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.586
 2026-11-27 07:38:14,cand_fused_dev -np 1 -ub 512 -b 512 --moe-expert-cache 0 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3933
 2026-11-27 07:38:14,cand_fused_dev -np 1 -ub 512 -b 512 --moe-expert-cache 0 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.586
+2026-11-27 09:49:46,"cand_fused_dev ub=3072 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4345
+2026-11-27 09:49:46,"cand_fused_dev ub=3072 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4585
+2026-11-27 09:54:27,"cand_fused_dev ub=3072 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4345
+2026-11-27 09:54:27,"cand_fused_dev ub=3072 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4585
+2026-11-27 15:36:05,rel_hy4_rd -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3933
+2026-11-27 15:36:05,rel_hy4_rd -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.586
+2026-11-27 15:37:53,rel_hy4_rd -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3933
+2026-11-27 15:37:53,rel_hy4_rd -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.586
+2026-11-27 15:39:39,rel_hy4_rd -np 1 -ub 512 -b 512 --moe mask-tail=0,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3933
+2026-11-27 15:39:39,rel_hy4_rd -np 1 -ub 512 -b 512 --moe mask-tail=0,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.586
+2026-11-27 15:41:14,rel_hy4_rd -np 1 -ub 512 -b 512 --moe mask-tail=0,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3933
+2026-11-27 15:41:14,rel_hy4_rd -np 1 -ub 512 -b 512 --moe mask-tail=0,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.586
+2026-11-27 15:48:27,rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4129
+2026-11-27 15:48:27,rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6153
+2026-11-27 15:49:55,rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4029
+2026-11-27 15:49:55,rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6091
+2026-11-27 15:51:29,"rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154,mask-tail=0",Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4047
+2026-11-27 15:51:29,"rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154,mask-tail=0",Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6098
+2026-11-27 15:52:54,"rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154,mask-tail=0",Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4023
+2026-11-27 15:52:54,"rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154,mask-tail=0",Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.61
+2026-11-27 15:58:18,rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154 --moe-expert-cache 0 -c 2048,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4125
+2026-11-27 15:58:18,rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154 --moe-expert-cache 0 -c 2048,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6155
+2026-11-27 15:59:41,rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154 --moe-expert-cache 0 -c 2048,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4128
+2026-11-27 15:59:41,rel_hy4_rd -np 1 -ub 512 -b 512 --moe sim-vram=7154 --moe-expert-cache 0 -c 2048,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.615
+2026-11-27 16:01:23,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4056
+2026-11-27 16:01:23,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6118
+2026-11-27 16:02:45,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4024
+2026-11-27 16:02:45,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6101
+2026-11-27 16:04:15,stock-b12804-official -np 1 -ub 512 -b 512 --moe sim-vram=7154 --moe-expert-cache 0 -c 2048,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3932
+2026-11-27 16:04:15,stock-b12804-official -np 1 -ub 512 -b 512 --moe sim-vram=7154 --moe-expert-cache 0 -c 2048,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5882
+2026-11-27 16:04:56,stock-b12804-official -np 1 -ub 512 -b 512 --moe sim-vram=7154 --moe-expert-cache 0 -c 2048,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3932
+2026-11-27 16:04:56,stock-b12804-official -np 1 -ub 512 -b 512 --moe sim-vram=7154 --moe-expert-cache 0 -c 2048,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5882
+2026-11-27 16:05:40,stock-b12804-official -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3969
+2026-11-27 16:05:40,stock-b12804-official -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5917
+2026-11-27 16:06:59,stock-b12804-official -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3969
+2026-11-27 16:06:59,stock-b12804-official -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5917
+2026-11-27 16:14:43,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4124
+2026-11-27 16:14:43,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6149
+2026-11-27 16:16:02,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4049
+2026-11-27 16:16:02,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6098
+2026-11-27 16:18:38,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4052
+2026-11-27 16:18:38,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6145
+2026-11-27 16:20:01,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4123
+2026-11-27 16:20:01,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6145
+2026-11-27 16:22:51,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.402
+2026-11-27 16:22:51,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6091
+2026-11-27 16:25:47,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4132
+2026-11-27 16:25:47,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6144
+2026-11-27 16:28:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.409
+2026-11-27 16:28:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6139
+2026-11-27 16:35:57,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4025
+2026-11-27 16:35:57,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 30,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6067
+2026-11-27 16:55:08,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-BF16.gguf,ppl,1,2.9703
+2026-11-27 16:55:08,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-BF16.gguf,ppl,2,2.7055
+2026-11-27 16:55:51,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-BF16.gguf,ppl,1,2.9703
+2026-11-27 16:55:51,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-BF16.gguf,ppl,2,2.7055
+2026-11-27 16:56:44,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-BF16.gguf,ppl,1,2.9703
+2026-11-27 16:56:44,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-BF16.gguf,ppl,2,2.7055
+2026-11-27 16:57:26,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-BF16.gguf,ppl,1,2.9703
+2026-11-27 16:57:26,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-BF16.gguf,ppl,2,2.7055
+2026-11-27 16:58:21,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q8_0.gguf,ppl,1,2.9831
+2026-11-27 16:58:21,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q8_0.gguf,ppl,2,2.703
+2026-11-27 16:58:36,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q8_0.gguf,ppl,1,2.9804
+2026-11-27 16:58:36,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q8_0.gguf,ppl,2,2.702
+2026-11-27 16:59:01,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q8_0.gguf,ppl,1,2.9804
+2026-11-27 16:59:01,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q8_0.gguf,ppl,2,2.702
+2026-11-27 16:59:16,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q8_0.gguf,ppl,1,2.9804
+2026-11-27 16:59:16,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q8_0.gguf,ppl,2,2.702
+2026-11-27 16:59:43,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q6_K.gguf,ppl,1,2.9786
+2026-11-27 16:59:43,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q6_K.gguf,ppl,2,2.6933
+2026-11-27 16:59:58,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q6_K.gguf,ppl,1,2.9521
+2026-11-27 16:59:58,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q6_K.gguf,ppl,2,2.6827
+2026-11-27 17:00:24,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q6_K.gguf,ppl,1,2.9521
+2026-11-27 17:00:24,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q6_K.gguf,ppl,2,2.6827
+2026-11-27 17:00:37,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q6_K.gguf,ppl,1,2.9521
+2026-11-27 17:00:37,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q6_K.gguf,ppl,2,2.6827
+2026-11-27 17:01:04,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_1.gguf,ppl,1,2.815
+2026-11-27 17:01:04,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_1.gguf,ppl,2,2.7436
+2026-11-27 17:01:17,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_1.gguf,ppl,1,2.7943
+2026-11-27 17:01:17,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_1.gguf,ppl,2,2.7313
+2026-11-27 17:01:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_1.gguf,ppl,1,2.8111
+2026-11-27 17:01:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_1.gguf,ppl,2,2.7395
+2026-11-27 17:01:55,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_1.gguf,ppl,1,2.8111
+2026-11-27 17:01:55,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_1.gguf,ppl,2,2.7395
+2026-11-27 17:02:21,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_0.gguf,ppl,1,3.0271
+2026-11-27 17:02:21,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_0.gguf,ppl,2,2.7174
+2026-11-27 17:02:34,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_0.gguf,ppl,1,3.0158
+2026-11-27 17:02:34,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_0.gguf,ppl,2,2.7155
+2026-11-27 17:02:59,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_0.gguf,ppl,1,3.0157
+2026-11-27 17:02:59,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_0.gguf,ppl,2,2.7155
+2026-11-27 17:03:12,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_0.gguf,ppl,1,3.0157
+2026-11-27 17:03:12,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_0.gguf,ppl,2,2.7155
+2026-11-27 17:03:38,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_K_S.gguf,ppl,1,3.0364
+2026-11-27 17:03:38,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_K_S.gguf,ppl,2,2.7594
+2026-11-27 17:03:51,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_K_S.gguf,ppl,1,3.0364
+2026-11-27 17:03:51,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q5_K_S.gguf,ppl,2,2.7594
+2026-11-27 17:04:15,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_K_S.gguf,ppl,1,3.0364
+2026-11-27 17:04:15,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_K_S.gguf,ppl,2,2.7594
+2026-11-27 17:04:28,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_K_S.gguf,ppl,1,3.0396
+2026-11-27 17:04:28,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q5_K_S.gguf,ppl,2,2.7548
+2026-11-27 17:04:54,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_1.gguf,ppl,1,2.9495
+2026-11-27 17:04:54,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_1.gguf,ppl,2,2.7434
+2026-11-27 17:05:07,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_1.gguf,ppl,1,3.0135
+2026-11-27 17:05:07,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_1.gguf,ppl,2,2.7744
+2026-11-27 17:05:32,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_1.gguf,ppl,1,3.0135
+2026-11-27 17:05:32,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_1.gguf,ppl,2,2.7664
+2026-11-27 17:05:44,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_1.gguf,ppl,1,3.0135
+2026-11-27 17:05:44,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_1.gguf,ppl,2,2.7664
+2026-11-27 17:06:10,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ4_NL.gguf,ppl,1,3.106
+2026-11-27 17:06:10,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ4_NL.gguf,ppl,2,2.8194
+2026-11-27 17:06:23,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ4_NL.gguf,ppl,1,3.0995
+2026-11-27 17:06:23,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ4_NL.gguf,ppl,2,2.8144
+2026-11-27 17:06:46,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ4_NL.gguf,ppl,1,3.0995
+2026-11-27 17:06:46,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ4_NL.gguf,ppl,2,2.8144
+2026-11-27 17:06:58,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ4_NL.gguf,ppl,1,3.0995
+2026-11-27 17:06:58,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ4_NL.gguf,ppl,2,2.8144
+2026-11-27 17:07:24,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_0.gguf,ppl,1,2.8888
+2026-11-27 17:07:24,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_0.gguf,ppl,2,2.6904
+2026-11-27 17:07:36,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_0.gguf,ppl,1,2.8888
+2026-11-27 17:07:36,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_0.gguf,ppl,2,2.6904
+2026-11-27 17:08:00,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_0.gguf,ppl,1,2.8888
+2026-11-27 17:08:00,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_0.gguf,ppl,2,2.6904
+2026-11-27 17:08:12,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_0.gguf,ppl,1,2.885
+2026-11-27 17:08:12,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_0.gguf,ppl,2,2.6884
+2026-11-27 17:08:37,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_K_S.gguf,ppl,1,2.8757
+2026-11-27 17:08:37,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_K_S.gguf,ppl,2,2.6919
+2026-11-27 17:08:50,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_K_S.gguf,ppl,1,2.8757
+2026-11-27 17:08:50,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q4_K_S.gguf,ppl,2,2.6919
+2026-11-27 17:09:15,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_K_S.gguf,ppl,1,2.8757
+2026-11-27 17:09:15,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_K_S.gguf,ppl,2,2.6919
+2026-11-27 17:09:27,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_K_S.gguf,ppl,1,2.8757
+2026-11-27 17:09:27,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q4_K_S.gguf,ppl,2,2.6919
+2026-11-27 17:09:52,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ4_XS.gguf,ppl,1,3.0939
+2026-11-27 17:09:52,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ4_XS.gguf,ppl,2,2.845
+2026-11-27 17:10:05,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ4_XS.gguf,ppl,1,3.0828
+2026-11-27 17:10:05,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ4_XS.gguf,ppl,2,2.8397
+2026-11-27 17:10:30,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ4_XS.gguf,ppl,1,3.0828
+2026-11-27 17:10:30,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ4_XS.gguf,ppl,2,2.8397
+2026-11-27 17:10:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ4_XS.gguf,ppl,1,3.0828
+2026-11-27 17:10:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ4_XS.gguf,ppl,2,2.8397
+2026-11-27 17:11:08,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-MXFP4_MOE.gguf,ppl,1,2.8672
+2026-11-27 17:11:08,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-MXFP4_MOE.gguf,ppl,2,2.7724
+2026-11-27 17:11:20,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-MXFP4_MOE.gguf,ppl,1,2.8672
+2026-11-27 17:11:20,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-MXFP4_MOE.gguf,ppl,2,2.7724
+2026-11-27 17:11:45,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-MXFP4_MOE.gguf,ppl,1,2.8672
+2026-11-27 17:11:45,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-MXFP4_MOE.gguf,ppl,2,2.7724
+2026-11-27 17:11:57,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-MXFP4_MOE.gguf,ppl,1,2.8672
+2026-11-27 17:11:57,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-MXFP4_MOE.gguf,ppl,2,2.7724
+2026-11-27 17:12:23,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ3_S.gguf,ppl,1,3.6416
+2026-11-27 17:12:23,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ3_S.gguf,ppl,2,3.3738
+2026-11-27 17:12:36,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ3_S.gguf,ppl,1,3.6713
+2026-11-27 17:12:36,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-IQ3_S.gguf,ppl,2,3.3816
+2026-11-27 17:13:00,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ3_S.gguf,ppl,1,3.6734
+2026-11-27 17:13:00,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ3_S.gguf,ppl,2,3.3825
+2026-11-27 17:13:14,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ3_S.gguf,ppl,1,3.6734
+2026-11-27 17:13:14,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-IQ3_S.gguf,ppl,2,3.3825
+2026-11-27 17:13:40,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q3_K_S.gguf,ppl,1,2.8213
+2026-11-27 17:13:40,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q3_K_S.gguf,ppl,2,2.7449
+2026-11-27 17:13:52,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q3_K_S.gguf,ppl,1,2.8251
+2026-11-27 17:13:52,rel_hy4_rd -np 1 -ub 512 -b 512,olmoe-Q3_K_S.gguf,ppl,2,2.7473
+2026-11-27 17:14:17,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q3_K_S.gguf,ppl,1,2.8251
+2026-11-27 17:14:17,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q3_K_S.gguf,ppl,2,2.7473
+2026-11-27 17:14:29,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q3_K_S.gguf,ppl,1,2.8251
+2026-11-27 17:14:29,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q3_K_S.gguf,ppl,2,2.7473
+2026-11-27 17:14:54,rel_hy4_rd -np 1 -ub 512 -b 512 -lm pin,olmoe-Q2_K.gguf,ppl,1,4.5598
+2026-11-27 17:14:54,rel_hy4_rd -np 1 -ub 512 -b 512 -lm pin,olmoe-Q2_K.gguf,ppl,2,4.6526
+2026-11-27 17:14:56,rel_hy4_rd -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.407
+2026-11-27 17:14:56,rel_hy4_rd -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6164
+2026-11-27 17:16:16,rel_hy4_rd -np 1 -ub 512 -b 512 -lm pin,olmoe-Q2_K.gguf,ppl,1,4.5985
+2026-11-27 17:16:16,rel_hy4_rd -np 1 -ub 512 -b 512 -lm pin,olmoe-Q2_K.gguf,ppl,2,4.6723
+2026-11-27 17:16:15,rel_hy4_rd -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4069
+2026-11-27 17:16:15,rel_hy4_rd -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6161
+2026-11-27 17:31:41,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q2_K.gguf,ppl,1,4.5985
+2026-11-27 17:31:41,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q2_K.gguf,ppl,2,4.6723
+2026-11-27 17:32:48,rel_hy4_rd -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4043
+2026-11-27 17:32:48,rel_hy4_rd -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6066
+2026-11-27 17:46:49,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q2_K.gguf,ppl,1,4.5985
+2026-11-27 17:46:49,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 99,olmoe-Q2_K.gguf,ppl,2,4.6723
+2026-11-27 17:49:08,rel_hy4_rd -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4095
+2026-11-27 17:49:08,rel_hy4_rd -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.612
+2026-11-27 18:02:08,stock-b12804-official -np 1 -ub 512 -b 512,olmoe-Q4_0.gguf,ppl,1,2.8974
+2026-11-27 18:02:08,stock-b12804-official -np 1 -ub 512 -b 512,olmoe-Q4_0.gguf,ppl,2,2.7006
+2026-11-27 18:05:38,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4039
+2026-11-27 18:05:38,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6103
+2026-11-27 18:17:16,stock-b12804-official -np 1 -ub 512 -b 512,olmoe-Q4_0.gguf,ppl,1,2.8974
+2026-11-27 18:17:16,stock-b12804-official -np 1 -ub 512 -b 512,olmoe-Q4_0.gguf,ppl,2,2.7006
+2026-11-27 18:21:56,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4016
+2026-11-27 18:21:56,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6108
+2026-11-27 18:38:27,stock-b12804-official -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4021
+2026-11-27 18:38:27,stock-b12804-official -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5922
+2026-11-27 18:40:34,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4102
+2026-11-27 18:40:34,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6174
+2026-11-27 18:49:35,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4059
+2026-11-27 18:49:35,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6141
+2026-11-27 18:51:12,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3908
+2026-11-27 18:51:12,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5881
+2026-11-27 18:52:37,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3908
+2026-11-27 18:52:37,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5881
+2026-11-27 18:54:13,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4032
+2026-11-27 18:54:13,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6036
+2026-11-27 18:55:58,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4035
+2026-11-27 18:55:58,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6035
+2026-11-27 19:08:05,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4205
+2026-11-27 19:08:05,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6281
+2026-11-27 19:08:30,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4072
+2026-11-27 19:08:30,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6074
+2026-11-27 19:09:48,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4111
+2026-11-27 19:09:48,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6162
+2026-11-27 19:10:17,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.406
+2026-11-27 19:10:17,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6126
+2026-11-27 19:11:52,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4057
+2026-11-27 19:11:52,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6116
+2026-11-27 19:12:13,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4096
+2026-11-27 19:12:13,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6098
