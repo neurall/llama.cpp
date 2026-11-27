@@ -6200,3 +6200,11 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-27 06:42:39,cand_fused_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
 2026-11-27 06:43:34,cand_fused_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
 2026-11-27 06:43:34,cand_fused_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
+2026-11-27 06:44:44,pool_pins_fused -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
+2026-11-27 06:44:44,pool_pins_fused -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
+2026-11-27 06:45:41,pool_pins_fused -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
+2026-11-27 06:45:41,pool_pins_fused -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
+2026-11-27 06:47:26,cand_fused_dev -np 1 -ub 512 -b 512 --moe off -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
+2026-11-27 06:47:26,cand_fused_dev -np 1 -ub 512 -b 512 --moe off -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
+2026-11-27 06:48:21,cand_fused_dev -np 1 -ub 512 -b 512 --moe off -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
+2026-11-27 06:48:21,cand_fused_dev -np 1 -ub 512 -b 512 --moe off -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
