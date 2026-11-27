@@ -12701,3 +12701,6 @@ stock-b12804-official-rg-ink2m-ppl,2026-11-27 06:35:23,bench /m/ink/Inkling-2-Mi
 rel_b16907_dev-fp-ink2m-ub512-ppl,2026-11-27 06:39:20,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_b16907_dev variants v test ppl n=2,,
 cand_fused_dev-fp-ink2m-ub512-ppl,2026-11-27 06:42:34,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds cand_fused_dev variants v test ppl n=2,,
 pool_pins_fused-fp-ink2m-ub512-ppl,2026-11-27 06:44:39,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds pool_pins_fused variants v test ppl n=2,,
+cand_fused_dev-glm35-pf12k1k,2026-11-27 06:47:03,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds cand_fused_dev variants v test pf12k n=2,,
+cand_fused_dev-fp-ink2m-off-ppl,2026-11-27 06:47:21,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds cand_fused_dev variants v test ppl n=2,,
+cand_fused_dev-glm35-pf12k1k,2026-11-27 06:49:41,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds cand_fused_dev variants v test pf12k n=2,,
