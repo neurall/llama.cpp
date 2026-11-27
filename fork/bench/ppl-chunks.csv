@@ -6148,3 +6148,45 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-26 09:21:19,stock-b12760-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5792
 2026-11-26 09:22:53,stock-b12760-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3794
 2026-11-26 09:22:53,stock-b12760-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5792
+2026-11-27 05:52:26,pool_pins_fused -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3643
+2026-11-27 05:52:26,pool_pins_fused -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4109
+2026-11-27 05:55:48,pool_pins_fused -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3645
+2026-11-27 05:55:48,pool_pins_fused -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.424
+2026-11-27 05:59:26,pool_pins_fused -np 1 --cpu-moe -lm pin,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4472
+2026-11-27 05:59:26,pool_pins_fused -np 1 --cpu-moe -lm pin,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5676
+2026-11-27 06:01:47,pool_pins_fused -np 1 --cpu-moe -lm pin,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4583
+2026-11-27 06:01:47,pool_pins_fused -np 1 --cpu-moe -lm pin,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5762
+2026-11-27 06:04:23,pool_pins_fused -np 1 --cpu-moe -lm pin,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1393
+2026-11-27 06:04:23,pool_pins_fused -np 1 --cpu-moe -lm pin,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1324
+2026-11-27 06:06:14,pool_pins_fused -np 1 --cpu-moe -lm pin,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1421
+2026-11-27 06:06:14,pool_pins_fused -np 1 --cpu-moe -lm pin,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1346
+2026-11-27 06:08:21,pool_pins_fused -np 1 --cpu-moe -lm pin,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1299
+2026-11-27 06:08:21,pool_pins_fused -np 1 --cpu-moe -lm pin,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1126
+2026-11-27 06:10:11,pool_pins_fused -np 1 --cpu-moe -lm pin,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1296
+2026-11-27 06:10:11,pool_pins_fused -np 1 --cpu-moe -lm pin,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1124
+2026-11-27 06:12:16,pool_pins_fused -np 1 -lm pin,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5637
+2026-11-27 06:12:16,pool_pins_fused -np 1 -lm pin,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.423
+2026-11-27 06:15:55,pool_pins_fused -np 1 -lm pin,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5637
+2026-11-27 06:15:55,pool_pins_fused -np 1 -lm pin,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.423
+2026-11-27 06:19:48,pool_pins_fused -np 1 -ub 512 -b 512 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3875
+2026-11-27 06:19:48,pool_pins_fused -np 1 -ub 512 -b 512 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5803
+2026-11-27 06:20:41,pool_pins_fused -np 1 -ub 512 -b 512 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3975
+2026-11-27 06:20:41,pool_pins_fused -np 1 -ub 512 -b 512 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5897
+2026-11-27 06:21:49,pool_pins_fused -np 1 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
+2026-11-27 06:21:49,pool_pins_fused -np 1 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
+2026-11-27 06:22:43,pool_pins_fused -np 1 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
+2026-11-27 06:22:43,pool_pins_fused -np 1 -lm pin,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
+2026-11-27 06:23:53,pool_pins_fused -np 1 --cpu-moe --moe-expert-cache 90 -lm pin,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6679
+2026-11-27 06:23:53,pool_pins_fused -np 1 --cpu-moe --moe-expert-cache 90 -lm pin,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5251
+2026-11-27 06:25:00,pool_pins_fused -np 1 --cpu-moe --moe-expert-cache 90 -lm pin,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6662
+2026-11-27 06:25:00,pool_pins_fused -np 1 --cpu-moe --moe-expert-cache 90 -lm pin,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5258
+2026-11-27 06:26:23,"pool_pins_fused -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0 -lm pin",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9386
+2026-11-27 06:26:23,"pool_pins_fused -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0 -lm pin",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.94
+2026-11-27 06:26:52,"pool_pins_fused -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0 -lm pin",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9374
+2026-11-27 06:26:52,"pool_pins_fused -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0 -lm pin",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9401
+2026-11-27 06:27:37,stock-b12804-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-27 06:27:37,stock-b12804-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-27 06:31:30,stock-b12804-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-27 06:31:30,stock-b12804-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-27 06:35:28,stock-b12804-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-27 06:35:28,stock-b12804-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
