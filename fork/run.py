@@ -10107,7 +10107,7 @@ def cmd_cell(a):
             import runlog
             runlog.insert_stats(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t_cell0)), local_hw(), a.builds, a.test, a.tag, args, open(os.path.join(Q5, a.tag + ".stats.log"), errors="replace").read(), model=a.model)
           except Exception as e: print("stats.db:", e, file=sys.stderr)
-        try: shutil.copy(f"/tmp/perf-{a.builds}.log", os.path.join(Q5, a.tag + ".server.log"))
+        try: shutil.copy(f"/tmp/perf-{a.builds}{LOGTAG}-ppl.log" if a.test == "ppl" else f"/tmp/perf-{a.builds}.log", os.path.join(Q5, a.tag + ".server.log"))   # a PPL cell runs no server: its log is the tool's
         except OSError: pass
         try:   # the start before the last one (the cold run of a clean-state cell), when it belongs to this cell
             if _ino(f"/tmp/perf-{a.builds}.log.prev")[0] not in (ino0, pino0, None): shutil.copy(f"/tmp/perf-{a.builds}.log.prev", os.path.join(Q5, a.tag + ".server.prev.log"))
