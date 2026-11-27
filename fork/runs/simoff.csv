@@ -3,3 +3,9 @@ ink2m-simoff,ink2m,1,pf12k1k,1024,"--moe sim-vram=7154 --moe-expert-cache 0",--e
 ink2m-simoff-c32k,ink2m,1,pf12k1k,1024,"--moe sim-vram=7154 --moe-expert-cache 0 -c 32768",--env CUDA_VISIBLE_DEVICES=0
 ink2m-s8-def,ink2m,1,pf12k1k,1024,"--moe sim-vram=7154",--env CUDA_VISIBLE_DEVICES=0
 ink2m-s8-noop,ink2m,1,pf12k1k,1024,"--moe sim-vram=7154 --no-op-offload",--env CUDA_VISIBLE_DEVICES=0
+ink2m-s16-def,ink2m,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
+ink2m-s16-noop,ink2m,1,pf12k1k,1024,"--moe sim-vram=15346 --no-op-offload",--env CUDA_VISIBLE_DEVICES=0
+ink2m-s12-def,ink2m,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
+ink2m-s12-noop,ink2m,1,pf12k1k,1024,"--moe sim-vram=11250 --no-op-offload",--env CUDA_VISIBLE_DEVICES=0
+ink2m-s11-def,ink2m,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
+ink2m-s11-noop,ink2m,1,pf12k1k,1024,"--moe sim-vram=10226 --no-op-offload",--env CUDA_VISIBLE_DEVICES=0

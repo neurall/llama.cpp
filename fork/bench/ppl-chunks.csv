@@ -6478,3 +6478,51 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-27 19:48:58,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
 2026-11-27 19:49:05,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
 2026-11-27 19:49:05,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 21:51:04,fa_scan_rows -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 21:51:04,fa_scan_rows -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 21:52:33,fa_scan_rows -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 21:52:33,fa_scan_rows -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 22:18:15,rel_fa_scan -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.374
+2026-11-27 22:18:15,rel_fa_scan -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4414
+2026-11-27 22:21:23,rel_fa_scan -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3671
+2026-11-27 22:21:23,rel_fa_scan -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4229
+2026-11-27 22:25:02,rel_fa_scan -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4579
+2026-11-27 22:25:02,rel_fa_scan -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5696
+2026-11-27 22:27:22,rel_fa_scan -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4589
+2026-11-27 22:27:22,rel_fa_scan -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5773
+2026-11-27 22:30:07,rel_fa_scan -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1421
+2026-11-27 22:30:07,rel_fa_scan -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1277
+2026-11-27 22:32:00,rel_fa_scan -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1372
+2026-11-27 22:32:00,rel_fa_scan -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1328
+2026-11-27 22:34:15,rel_fa_scan -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1313
+2026-11-27 22:34:15,rel_fa_scan -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1157
+2026-11-27 22:36:04,rel_fa_scan -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1284
+2026-11-27 22:36:04,rel_fa_scan -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.112
+2026-11-27 22:38:14,rel_fa_scan -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-27 22:38:14,rel_fa_scan -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-27 22:41:50,rel_fa_scan -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-27 22:41:50,rel_fa_scan -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-27 22:45:49,rel_fa_scan -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 22:45:49,rel_fa_scan -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 22:47:26,rel_fa_scan -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 22:47:26,rel_fa_scan -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 22:49:22,rel_fa_scan -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 22:49:22,rel_fa_scan -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 22:50:56,rel_fa_scan -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 22:50:56,rel_fa_scan -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 22:52:47,rel_fa_scan -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6632
+2026-11-27 22:52:47,rel_fa_scan -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5226
+2026-11-27 22:53:56,rel_fa_scan -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6641
+2026-11-27 22:53:56,rel_fa_scan -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5239
+2026-11-27 22:55:26,"rel_fa_scan -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9379
+2026-11-27 22:55:26,"rel_fa_scan -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9401
+2026-11-27 22:55:57,"rel_fa_scan -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9424
+2026-11-27 22:55:57,"rel_fa_scan -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.943
+2026-11-27 22:56:47,stock-b12818-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-27 22:56:47,stock-b12818-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-27 23:00:36,stock-b12818-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-27 23:00:36,stock-b12818-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-27 23:04:36,stock-b12818-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-27 23:04:36,stock-b12818-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-27 23:06:08,stock-b12818-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-27 23:06:08,stock-b12818-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
