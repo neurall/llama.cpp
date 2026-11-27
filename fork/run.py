@@ -1521,11 +1521,16 @@ NIGHT_FLAG = "/p/bw/data/night-now"
 
 
 def night_early(now=None):
-    """the night-now flag (run.py night) holds from the day it was set until 07:00 of the next morning"""
-    try: st = os.path.getmtime(NIGHT_FLAG)
+    """the night-now flag (run.py night) holds from when it was set until the next HH:00 after that, HH = the hour written in the flag (user 2026-11-27:
+    "silent mode till 10am"), 7 when it is empty"""
+    try:
+        st = os.path.getmtime(NIGHT_FLAG)
+        with open(NIGHT_FLAG) as fh: txt = fh.read().strip()
     except OSError: return False
+    hh = int(txt) if txt.isdigit() and int(txt) < 24 else 7
     t = now or time.time()
-    lt = time.localtime(st); end = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, 7, 0, 0, 0, 0, -1))
+    lt = time.localtime(st); end = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, 0, 0, 0, 0, -1))
+    if end <= st: end = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, hh, 0, 0, 0, 0, -1))
     return st <= t < end
 
 
