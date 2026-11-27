@@ -1,0 +1,13 @@
+name,model,n,test,tokens,args,extra
+oq-iq3-xxs-gpu,oq-iq3-xxs,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq3-xxs-cpu,oq-iq3-xxs,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq2-xxs-gpu,oq-iq2-xxs,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq2-xxs-cpu,oq-iq2-xxs,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq2-xs-gpu,oq-iq2-xs,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq2-xs-cpu,oq-iq2-xs,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq2-s-gpu,oq-iq2-s,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq2-s-cpu,oq-iq2-s,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq1-s-gpu,oq-iq1-s,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq1-s-cpu,oq-iq1-s,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq1-m-gpu,oq-iq1-m,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
+oq-iq1-m-cpu,oq-iq1-m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0

@@ -19,8 +19,6 @@ oq-q5-k-s-gpu,oq-q5-k-s,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VIS
 oq-q5-k-s-cpu,oq-q5-k-s,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
 oq-q6-k-gpu,oq-q6-k,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
 oq-q6-k-cpu,oq-q6-k,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
-oq-iq3-xxs-gpu,oq-iq3-xxs,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
-oq-iq3-xxs-cpu,oq-iq3-xxs,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
 oq-iq3-s-gpu,oq-iq3-s,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0
 oq-iq3-s-cpu,oq-iq3-s,1,ppl,2048,"-ub 512 -b 512 -ncmoe 99",--clean-state --env CUDA_VISIBLE_DEVICES=0
 oq-iq4-nl-gpu,oq-iq4-nl,1,ppl,2048,"-ub 512 -b 512",--clean-state --env CUDA_VISIBLE_DEVICES=0

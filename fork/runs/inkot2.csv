@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+io-down-nvfp4,ink2m,1,ppl,2048,"-ub 512 -b 512 -ot blk\.([0-9]|1[0-9])\.ffn_down_exps=CPU",--clean-state --env CUDA_VISIBLE_DEVICES=1
+io-down-q50nl,ink2m,1,ppl,2048,"-ub 512 -b 512 -ot blk\.(2[0-3])\.ffn_down_exps=CPU",--clean-state --env CUDA_VISIBLE_DEVICES=1

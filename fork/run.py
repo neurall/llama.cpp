@@ -1683,6 +1683,8 @@ def wait_host_free(limit_s=900):
                 state = st[st.rindex(")") + 2:].split()[0]
                 if state == "Z":
                     continue
+                if other_cards(d):   # a list pinned to cards this one does not use (per-card slots): not ours to wait for
+                    continue
                 if comm.startswith("llama-"):
                     why = f"{comm} (pid {d}) is still alive"
                     break
