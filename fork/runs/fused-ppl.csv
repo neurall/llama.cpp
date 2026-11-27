@@ -1,3 +1,3 @@
 name,model,n,test,tokens,args,extra
 fp-ink2m-ub512,ink2m,4,ppl,2048,"-ub 512 -b 512",--clean-state
-fp-ink2m-off,ink2m,2,ppl,2048,"-ub 512 -b 512 --moe off",--clean-state
+fp-ink2m-off,ink2m,2,ppl,2048,"-ub 512 -b 512 --moe-expert-cache 0",--clean-state
