@@ -32,22 +32,23 @@ static constexpr int32_t POOLX_SHADOW0 = -6;   // the first stream shadow's tag;
 struct poolx_slice { size_t nb2, ts, blck, ne0; };
 struct poolx_block { size_t B = 0, off[3] = { 0, 0, 0 }, len[3] = { 0, 0, 0 }, past[3] = { 0, 0, 0 }; };
 // A block holds the three slices one after the other, each at a multiple of 128 (the CUDA buffer alignment); a quantized matmul reads whole 512-wide tiles of a row, so for rows
-// that are not a multiple of 512 values it reads past the slice end: the block keeps that read (the largest) behind the down slice. B is a multiple of the least common
+// that are not a multiple of 512 values it reads past the slice end: the block keeps that read behind each slice, before the next one starts. B is a multiple of the least common
 // multiple of the type sizes (the kernels take the expert stride as nb[2] / type size).
 static inline poolx_block poolx_block_class(const poolx_slice s[3]) {
     poolx_block c;
-    size_t off = 0, q = 128, guard = 0;
+    size_t off = 0, q = 128;
     for (int k = 0; k < 3; ++k) {
         c.off[k] = off;
         c.len[k] = s[k].nb2;
-        off += poolx_up(s[k].nb2, 128);
         q = q / std::gcd(q, s[k].ts) * s[k].ts;
         if (s[k].ne0 % 512 != 0) {
             c.past[k] = (512 - s[k].ne0 % 512) / s[k].blck * s[k].ts;   // ggml_row_size(type, 512 - ne0 % 512)
-            guard = std::max(guard, c.past[k]);
         }
+        // the read past each slice stays behind that slice: writers put the bytes there (expert_past), so the next slice starts after them. Behind the down
+        // slice only until 2026-11-27: Inkling 2's up and gate rows (2304 values) read 144 bytes past, and an up past write landed on gate's first quant block
+        off += poolx_up(s[k].nb2 + c.past[k], 128);
     }
-    c.B = poolx_up(off + guard, q);
+    c.B = poolx_up(off, q);
     return c;
 }
 

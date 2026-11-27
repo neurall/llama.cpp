@@ -12246,7 +12246,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         for (size_t c = 0; c < pl.cls.size(); ++c) {
                             const auto & ps = mc->pool[pool0 + c];
                             v.cls_base[pool0 + c] = gbase[c];
-                            v.cls_n[pool0 + c]    = ps.off[2] + poolx_up(ps.len[2], 128) + std::max({ ps.past[0], ps.past[1], ps.past[2] });   // pv2_shape_of's bytes
+                            v.cls_n[pool0 + c]    = ps.off[2] + ps.len[2] + ps.past[2];   // pv2_shape_of's bytes
                         }
                         for (const auto & l : mc->layers) { v.E = std::max(v.E, (int32_t) l.pub.up_src->ne[2]); }
                         LLAMA_LOG_WARN("moe-cache: pool-v2 on %s: the heap [0, %.0f) MiB kept as a shadow of the size classes (every expert's place, the lent, zone and room "

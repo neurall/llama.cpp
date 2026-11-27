@@ -35,7 +35,7 @@ static inline pv2_shape pv2_shape_of(const poolx_slice s[3]) {
     pv2_shape sh;
     sh.u = 16;
     for (int k = 0; k < 3; ++k) { sh.u = std::lcm(sh.u, s[k].ts); sh.off[k] = b.off[k]; }
-    sh.n = b.off[2] + poolx_up(b.len[2], 128) + std::max({ b.past[0], b.past[1], b.past[2] });
+    sh.n = b.off[2] + b.len[2] + b.past[2];   // down's slice and its read past (up's and gate's reads past sit behind their own slices, inside off[2])
     return sh;
 }
 
