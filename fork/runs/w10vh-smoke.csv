@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+vh-780m-vulkan,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,1024,-dev Vulkan0,
+vh-780m-hip,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,1024,-dev ROCm0,
