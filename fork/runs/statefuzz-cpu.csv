@@ -1,0 +1,9 @@
+name,model,n,test,tokens,args,extra
+sfc-none,olmoei,1,tetrisc,1024,"-t 1 --moe state=/p/bw/data/statefuzz-run/cpu-none/moe-state.ini",--env CUDA_VISIBLE_DEVICES=
+sfc-valid,olmoei,1,tetrisc,1024,"-t 1 --moe state=/p/bw/data/statefuzz-run/cpu-valid/moe-state.ini",--env CUDA_VISIBLE_DEVICES= --state-from /p/bw/data/statefuzz/valid
+sfc-empty,olmoei,1,tetrisc,1024,"-t 1 --moe state=/p/bw/data/statefuzz-run/cpu-empty/moe-state.ini",--env CUDA_VISIBLE_DEVICES= --state-from /p/bw/data/statefuzz/empty
+sfc-text,olmoei,1,tetrisc,1024,"-t 1 --moe state=/p/bw/data/statefuzz-run/cpu-text/moe-state.ini",--env CUDA_VISIBLE_DEVICES= --state-from /p/bw/data/statefuzz/text
+sfc-zero,olmoei,1,tetrisc,1024,"-t 1 --moe state=/p/bw/data/statefuzz-run/cpu-zero/moe-state.ini",--env CUDA_VISIBLE_DEVICES= --state-from /p/bw/data/statefuzz/zero
+sfc-negative,olmoei,1,tetrisc,1024,"-t 1 --moe state=/p/bw/data/statefuzz-run/cpu-negative/moe-state.ini",--env CUDA_VISIBLE_DEVICES= --state-from /p/bw/data/statefuzz/negative
+sfc-huge,olmoei,1,tetrisc,1024,"-t 1 --moe state=/p/bw/data/statefuzz-run/cpu-huge/moe-state.ini",--env CUDA_VISIBLE_DEVICES= --state-from /p/bw/data/statefuzz/huge
+sfc-half,olmoei,1,tetrisc,1024,"-t 1 --moe state=/p/bw/data/statefuzz-run/cpu-half/moe-state.ini",--env CUDA_VISIBLE_DEVICES= --state-from /p/bw/data/statefuzz/half
