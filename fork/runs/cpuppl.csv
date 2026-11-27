@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+cp-base,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 30",--clean-state --env CUDA_VISIBLE_DEVICES=0
+cp-notune,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 30",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CPU_KERNEL_TUNE=0
+cp-nobelldots,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 30",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_DOTS=0
+cp-noboth,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 30",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CPU_KERNEL_TUNE=0 --env LLAMA_BELL_DOTS=0

@@ -1487,15 +1487,33 @@ def kill_leftovers():
         out = []
         for pid in pids:
             try:
-                if open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z":
+                if open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z" and not other_cards(pid):
                     out.append(pid)
             except OSError:
                 pass
         return out
     t0 = time.time()
-    while left():
-        subprocess.run(["pkill", "-KILL" if time.time() - t0 > 2 else "-TERM", "^llama-"])
+    while (pids := left()):
+        subprocess.run(["kill", "-KILL" if time.time() - t0 > 2 else "-TERM"] + pids)
         time.sleep(1)
+
+
+def cards_disjoint(mine, theirs):
+    """two CUDA_VISIBLE_DEVICES values that name no card in common: a list on card 1 leaves the run on card 0 alone (user 2026-11-27: gate on the free card
+    while a PPL list holds the other). Unset or empty means every card."""
+    m = {x.strip() for x in (mine or "").split(",") if x.strip()}
+    t = {x.strip() for x in (theirs or "").split(",") if x.strip()}
+    return bool(m) and bool(t) and not (m & t)
+
+
+assert cards_disjoint("1", "0") and not cards_disjoint("1", "1,0") and not cards_disjoint(None, "0") and not cards_disjoint("1", "")
+
+
+def other_cards(pid):
+    """a llama-* process of another list, on cards this one does not use"""
+    try: env = dict(x.split("=", 1) for x in open(f"/proc/{pid}/environ").read().split("\0") if "=" in x)
+    except OSError: return False
+    return cards_disjoint(os.environ.get("CUDA_VISIBLE_DEVICES"), env.get("CUDA_VISIBLE_DEVICES"))
 
 
 STOP_WAIT = int(os.environ.get("PERF_STOP_WAIT", "300"))   # seconds a server gets to exit after SIGTERM before it is killed
@@ -8547,7 +8565,9 @@ HW_LABEL = {"pc3": "w10"}
 
 def live_file(m):
     """the {pid, log} file of the detached run of machine m: one per machine, so a list on W10 never blocks or attaches to the one on PC1 (user 2026-11-25)"""
-    return RUN_LIVE if m in (None, "", "pc1") else f"{QDIR}/run-list-{m}.json"
+    cv = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip().replace(",", "-")   # a list pinned to some cards has its own slot beside the one on the others
+    if m in (None, "", "pc1"): return RUN_LIVE if not cv else f"{QDIR}/run-list-pc1-cards{cv}.json"
+    return f"{QDIR}/run-list-{m}.json"
 
 
 def machine_of_argv(argv):

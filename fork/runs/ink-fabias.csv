@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ink-fb-off,ink2m,2,pf12k1k,1024,"-c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off --env RUN_DBG_TOKENS=2
+ink-fb-on,ink2m,2,pf12k1k,1024,"-c 32768 --moe ink-fa-bias=1",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off --env RUN_DBG_TOKENS=2
+ink-fb-on-inkfork,ink2m,2,pf12k1k,1024,"-c 32768 --moe ink-fa-bias=1",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off --env RUN_DBG_TOKENS=2 --env GGML_CUDA_INK_FUSE=fork
