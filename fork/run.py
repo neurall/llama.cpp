@@ -9972,6 +9972,19 @@ def mem_avail_gib():
     except Exception: return 0.0
 
 
+def huge_unmount(mnt="/mnt/huge1g"):
+    """delete the cached models, unmount the 1 GiB page pool, give its pages back to ordinary RAM"""
+    if os.path.ismount(mnt):
+        for f in os.listdir(mnt):
+            try:
+                os.remove(os.path.join(mnt, f))
+            except OSError:
+                subprocess.run(["sudo", "-n", "rm", "-f", os.path.join(mnt, f)])
+        subprocess.run(["sudo", "-n", "umount", mnt], check=True)
+    _sudo_write(HUGE_NR, 0)
+    print(f"unmounted: cache files deleted, mount removed, pool {int(open(HUGE_NR).read().strip())} pages", flush=True)
+
+
 def cmd_cell(a):
     """One queue cell (what m111.sh / m111log.sh did, for one test): wait until both GPUs are free, run `bench` for the builds side by side with the campaign TAG-TEST,
     keep the run output in q5h/TAG-TEST.run.out, add the result lines to q5h/TAG.out, log a failed cell (no result line) to the shared error log and exit 1 (the queue marks
@@ -9988,9 +10001,13 @@ def cmd_cell(a):
     except OSError: pass
     keep_pool = os.environ.get("RUN_KEEP_POOL") == "1"   # run -nm: the pool stays mounted for the whole list (a remount after fragmentation gets only part of it back: 49-58 of 108 pages, 2026-10-22)
     too_big = False
-    if keep_pool and os.path.ismount("/mnt/huge1g") and os.path.exists(HUGE_NR):
+    if os.path.ismount("/mnt/huge1g") and os.path.exists(HUGE_NR):
         need = -(-sum(os.path.getsize(p) for p in glob.glob(re.sub(r"-\d{5}-of-(\d{5})\.gguf$", r"-*-of-\1.gguf", a.model))) >> 30)
-        too_big = int(open(HUGE_NR).read()) < need   # GLM 3.0 (109.4 GiB) in the 108 pool: this cell loads without the pool, the pool is kept
+        too_big = int(open(HUGE_NR).read()) < need   # GLM 3.0 (109.4 GiB) in the 108 pool: this cell loads without the pool
+    if too_big and not kept_get():
+        # a model the pool does not hold loads from ordinary RAM, which the reserved pages are not: GLM 3.5 (127.7 GiB) beside the 128-page pool had 108 GiB for its
+        # 118 GiB of experts and its RAM pool stalled (2026-11-27, user: "fix unmount for models not fitting ... prior their run"). The next cell that fits mounts it again.
+        huge_unmount(); too_big = False
     if not nomount_args(a.args)[1] and not kept_get(): pool_sanity(model=None if keep_pool else a.model)
     # the build name "latest" is the symlink the newest dev build moves (cmd_build): resolved HERE, after the wait, so a queued cell runs the newest binary of the moment, and
     # every row, log and tag carries the real build name
@@ -11070,15 +11087,7 @@ def cmd_hugepool(a):
               + (f", cached files: {', '.join(sorted(os.listdir(mnt)))}" if os.path.ismount(mnt) and os.listdir(mnt) else ""))
         return
     if a.action == "unmount":
-        if os.path.ismount(mnt):
-            for f in os.listdir(mnt):
-                try:
-                    os.remove(os.path.join(mnt, f))
-                except OSError:
-                    subprocess.run(["sudo", "-n", "rm", "-f", os.path.join(mnt, f)])
-            subprocess.run(["sudo", "-n", "umount", mnt], check=True)
-        _sudo_write(HUGE_NR, 0)
-        print(f"unmounted: cache files deleted, mount removed, pool {rd(HUGE_NR)} pages")
+        huge_unmount(mnt)
         return
     if "hugetlb_cma" in open("/proc/cmdline").read():
         sys.exit("the kernel was booted with hugetlb_cma=: those pages cannot be pinned for the GPU, boot without it")
