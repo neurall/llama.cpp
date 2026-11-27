@@ -1518,6 +1518,7 @@ NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 30
 
 
 NIGHT_FLAG = "/p/bw/data/night-now"
+NIGHT_END_H = 10   # user 2026-11-27 "change night mode to be till 10am" (was 07:00)
 
 
 def night_early(now=None):
@@ -1527,7 +1528,7 @@ def night_early(now=None):
         st = os.path.getmtime(NIGHT_FLAG)
         with open(NIGHT_FLAG) as fh: txt = fh.read().strip()
     except OSError: return False
-    hh = int(txt) if txt.isdigit() and int(txt) < 24 else 7
+    hh = int(txt) if txt.isdigit() and int(txt) < 24 else NIGHT_END_H
     t = now or time.time()
     lt = time.localtime(st); end = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, 0, 0, 0, 0, -1))
     if end <= st: end = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, hh, 0, 0, 0, 0, -1))
@@ -1535,14 +1536,14 @@ def night_early(now=None):
 
 
 def power_schedule(now=None):
-    """the power limits for the time of day: day 07:00-22:00, night 22:00-07:00 (the loud card lower still, NIGHT_LOUD_W)."""
+    """the power limits for the time of day: day 10:00-22:00, night 22:00-10:00 (NIGHT_END_H) (the loud card lower still, NIGHT_LOUD_W)."""
     if "/" in os.environ.get("PERF_POWER", ""):   # run run -pl 220/280: a forced pair for the whole run, day or night
         x4, x16 = (int(v) for v in os.environ["PERF_POWER"].split("/"))
         return (x4, x16)
     t = time.localtime(now)
     m = t.tm_hour * 60 + t.tm_min
-    if night_early(now): return POWER_NIGHT   # `run.py night`: night mode from now until 07:00 (user 2026-11-26 20:40 "too loud, switch to night mode")
-    return POWER_DAY if 7 * 60 <= m < 22 * 60 else POWER_NIGHT   # user 2026-11-25 22:20 "nightly silent mode": night starts with the night builds (22:00)
+    if night_early(now): return POWER_NIGHT   # `run.py night`: night mode from now until NIGHT_END_H (user 2026-11-26 20:40 "too loud, switch to night mode")
+    return POWER_DAY if NIGHT_END_H * 60 <= m < 22 * 60 else POWER_NIGHT   # user 2026-11-25 22:20 "nightly silent mode": night starts with the night builds (22:00)
 
 
 def _power_targets_raw(widths, spec=None, maxes=None, loud=None):
@@ -1581,7 +1582,7 @@ NIGHT_CPU_KHZ = 2000000   # user 2026-11-26 20:50 "reduce cpu usage": night CPU 
 
 
 def apply_cpu_schedule():
-    """night (22:00-07:00 or the night-now flag): cap every core's top clock at NIGHT_CPU_KHZ; day: back to the hardware maximum (sudo cpupower)"""
+    """night (22:00-10:00 or the night-now flag): cap every core's top clock at NIGHT_CPU_KHZ; day: back to the hardware maximum (sudo cpupower)"""
     try: hw = int(open("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").read())
     except OSError: return
     want = min(hw, NIGHT_CPU_KHZ) if power_schedule() == POWER_NIGHT else hw
@@ -5833,7 +5834,7 @@ def build_jobs():
     except Exception:
         avail = 24.0
     h = time.localtime().tm_hour
-    if h >= 22 or h < 7 or night_early():
+    if h >= 22 or h < NIGHT_END_H or night_early():
         return 4   # user 2026-11-26 20:50 "builds 4t max" at night (8 from 2026-11-25 was too loud)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
 
