@@ -10191,3 +10191,16 @@ ts,commit,line
 2026-11-27 06:58:08,658a12b058,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-11-27 07:01:01,4814e3c1bf,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-11-27 07:01:01,4814e3c1bf,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:52.62 3:52.27 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-11-27 07:02:01,4814e3c1bf,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-11-27 07:02:01,4814e3c1bf,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:52.62 3:52.27 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-11-27 07:02:01,4814e3c1bf,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:52.49 1:52.29 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-11-27 07:03:41,658a12b058,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-11-27 07:03:41,658a12b058,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:22.03 3:22.29 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-11-27 07:04:15,658a12b058,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-11-27 07:04:15,658a12b058,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:22.03 3:22.29 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-11-27 07:04:15,658a12b058,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:21.71 1:22.36 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-11-27 07:05:31,4814e3c1bf,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-11-27 07:05:31,4814e3c1bf,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.52 3:12.45 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-11-27 07:06:31,4814e3c1bf,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-11-27 07:06:31,4814e3c1bf,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.52 3:12.45 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-11-27 07:06:31,4814e3c1bf,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:25.83 1:27.38 -> 1 (not sure: the value in use stays, 8 slices each)"

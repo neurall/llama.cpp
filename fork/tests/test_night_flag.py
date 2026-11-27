@@ -1,4 +1,4 @@
-"""run.py night_early: the night flag holds until the hour written in it (user 2026-11-27 "silent mode till 10am"), 07:00 when empty.
+"""run.py night_early: the night flag holds until the hour written in it (user 2026-11-27 "silent mode till 10am"), NIGHT_END_H when empty.
 run: python3 fork/tests/test_night_flag.py   (no GPU; imports run.py)"""
 import importlib.util, os, tempfile, time, unittest
 
@@ -24,10 +24,10 @@ class NightFlag(unittest.TestCase):
         self.assertTrue(run.night_early(at(9, 59)))
         self.assertFalse(run.night_early(at(10, 1)))
 
-    def test_empty_flag_set_in_evening_ends_next_7(self):
+    def test_empty_flag_set_in_evening_ends_next_10(self):
         self.flag("", at(20, 40))
-        self.assertTrue(run.night_early(at(6, 59, 1)))
-        self.assertFalse(run.night_early(at(7, 1, 1)))
+        self.assertTrue(run.night_early(at(9, 59, 1)))
+        self.assertFalse(run.night_early(at(10, 1, 1)))
 
 
 if __name__ == "__main__":
