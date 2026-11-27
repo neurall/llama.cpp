@@ -3144,7 +3144,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 res, logf = server_run(build, env, args, "/v1/chat/completions",
                                        {"messages": [{"role": "user", "content": _pf_text}], "max_tokens": int(OVR.get("tokens") or 1024), **GREEDY, "cache_prompt": False,
                                         "reasoning_format": "none", **({"chat_template_kwargs": {"enable_thinking": False}} if OVR.get("nothink") else {}),
-                                        **({"logprobs": True, "top_logprobs": 1} if os.environ.get("RUN_DBG_TOKENS") else {})})   # DeepSeek V4.1 chat answers came back with content "" (everything generated is thinking, 256 of 256 tokens, finish length, no reasoning_content): the parser dropped it; "none" leaves the raw text in content, so every answer is stored and loop-checked (2026-10-26)
+                                        **({"logprobs": True, "top_logprobs": max(1, int(os.environ.get("RUN_DBG_TOKENS") or 1))} if os.environ.get("RUN_DBG_TOKENS") else {})})   # DeepSeek V4.1 chat answers came back with content "" (everything generated is thinking, 256 of 256 tokens, finish length, no reasoning_content): the parser dropped it; "none" leaves the raw text in content, so every answer is stored and loop-checked (2026-10-26)
             else:
               _np = int(OVR.get("tokens") or os.environ.get("PERF_NPRED", 64 if test == "pf128k" else 256 if test == "fix12k" else 32))
               if OVR.get("chat"):   # --chat: an instruct model gets its chat template (raw cut text: Qwen3.8 stopped after 1 token at 40k, 2026-10-18); /completion keeps the clamp and the loop guard
@@ -3231,6 +3231,10 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             if os.environ.get("RUN_DBG_TOKENS"):   # debug: the first generated tokens as the server decoded them (repr), to see what an answer that renders empty is made of
                 _lp = (((res.get("choices") or [{}])[0].get("logprobs") or {}).get("content") or [])
                 print("DBG TOKENS (first 60 of %d): %s" % (len(_lp), [(x.get("token"), x.get("id")) for x in _lp[:40]]), flush=True)
+                if os.environ.get("RUN_DBG_TOKENS") == "2" and _lp:   # every answer token with its top 2 (fork/tokdiff.py: the first token two runs differ at, and how close the pick was there)
+                    _tf = os.path.join(QDIR, f"{build}-{os.path.basename(MODEL)}-{test}.{time.strftime('%H%M%S')}.tok.json")
+                    json.dump([[x.get("token"), x.get("logprob"), [[y.get("token"), y.get("logprob")] for y in (x.get("top_logprobs") or [])]] for x in _lp], open(_tf, "w"))
+                    print(f"DBG TOKENS: {len(_lp)} tokens with top 2 in {_tf}", flush=True)
             if not row["output"]:   # no answer text (DeepSeek pf cells stored 0 characters, 2026-10-26): show what the server did send, so the cause is read from the log
                 print("NO ANSWER TEXT: response keys " + str(sorted(res.keys())) + "; message keys " + str(sorted(_m.keys())) + "; finish " + str((res.get("choices") or [{}])[0].get("finish_reason")) + "; raw " + json.dumps(res, default=str)[:600], flush=True)
             if test == "fix12k":
