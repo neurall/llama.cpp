@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+mt-ink2m-on,ink2m,1,ppl,2048,"-ub 512 -b 512",--clean-state
+mt-ink2m-off,ink2m,1,ppl,2048,"-ub 512 -b 512 --moe mask-tail=0",--clean-state

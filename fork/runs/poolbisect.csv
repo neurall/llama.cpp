@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+pb-situ-pp,ink2m,1,ppl,2048,"-ub 512 -b 512 --moe sim-vram=7154,situ-pp=0",--clean-state --env CUDA_VISIBLE_DEVICES=0
+pb-hc-q8,ink2m,1,ppl,2048,"-ub 512 -b 512 --moe sim-vram=7154,hc-q8=0",--clean-state --env CUDA_VISIBLE_DEVICES=0
+pb-staging,ink2m,1,ppl,2048,"-ub 512 -b 512 --moe sim-vram=7154,staging=0",--clean-state --env CUDA_VISIBLE_DEVICES=0
+pb-sparse-gate,ink2m,1,ppl,2048,"-ub 512 -b 512 --moe sim-vram=7154,sparse-gate=0",--clean-state --env CUDA_VISIBLE_DEVICES=0
+pb-kv-tail,ink2m,1,ppl,2048,"-ub 512 -b 512 --moe sim-vram=7154,kv-tail=0",--clean-state --env CUDA_VISIBLE_DEVICES=0
+pb-pipeline,ink2m,1,ppl,2048,"-ub 512 -b 512 --moe sim-vram=7154,pipeline=0",--clean-state --env CUDA_VISIBLE_DEVICES=0

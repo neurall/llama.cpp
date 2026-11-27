@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+mtt-ink2m-on,ink2m,1,pf12k1k,1024,"-c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off --env RUN_DBG_TOKENS=2
+mtt-ink2m-off,ink2m,1,pf12k1k,1024,"-c 32768 --moe mask-tail=0",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off --env RUN_DBG_TOKENS=2
