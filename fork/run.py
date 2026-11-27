@@ -6164,7 +6164,7 @@ def cmd_build(a):
             print(f"release zip {z}: " + (f"OK, N:\\llama.cpp\\release-out and {REL_OUT}" if ok else f"FAILED, see {log}"), flush=True)
             if ok and not a.cuda_only:   # the published zip: + ggml-vulkan.dll, ggml-hip.dll and the ROCm runtime (fork/docker/winpkg-vh.bat on the laptop, same checkout); the CPU+CUDA zip is not published
                 zv = z.replace("-x64.zip", "-vulkan-hip-x64.zip")
-                r = subprocess.run(ssh + [f"N:\\llama.cpp\\fork\\docker\\winpkg-vh.bat {name} {zv}"], capture_output=True, text=True)
+                r = subprocess.run(ssh + [f"N:\\llama.cpp\\release-out\\wpkgvh.bat {name} {zv}"], capture_output=True, text=True)   # ROCm 7.13 (winbuild-hip7r.bat); winpkg-vh.bat (ROCm 6.4) no longer compiles upstream #31617
                 with open(log, "a") as lf: lf.write(r.stdout + r.stderr)
                 ok = "ZIP_OK" in r.stdout and subprocess.run(["scp", "-q", f"{host}:N:/llama.cpp/release-out/{zv}", os.path.join(REL_OUT, zv)]).returncode == 0
                 if ok: os.remove(os.path.join(REL_OUT, z))
