@@ -125,6 +125,15 @@ static void test_start() {
     CHECK(near(rp_start_pick(r), 217.0));
     r.kept = gib(250.0);  // less RAM available than the room to keep: the equation, as before
     CHECK(near(rp_start_pick(r), 217.0));
+    // GLM 5.3 3.5-bit on PC1, 2026-11-27: budget 211.3 GiB, 108.1 GiB really available (128 GiB of 1 GiB pages reserved beside it). The start took the budget,
+    // the first two size classes took 104 GiB and the third got 0 of 5472 blocks: the request failed. The start is capped at what is available less the floor,
+    // so ggml_rampool_open_fork's share shrinks every class alike
+    rp_size_rule g { gib(211.3), gib(108.1), 0, 0, gib(5.16) };
+    CHECK(near(rp_start_pick(g), 108.1 - 5.16));
+    g.kept = gib(12.0); g.need = gib(13.0);
+    CHECK(near(rp_start_pick(g), 108.1 - 13.0 - 5.16));
+    g.avail = gib(3.0);   // less than the floor: no pool rather than one the next allocation breaks
+    CHECK(rp_start_pick(g) == 0);
     // a grow after short requests stops where the measured need and the floor stay free; with no need measured it is the grow's own
     CHECK(near(rp_grow_cap(gib(2.0), gib(241.7), gib(241.7 - 13.27 - 5.16), gib(13.27), gib(5.16)), 0.0));
     CHECK(near(rp_grow_cap(gib(2.0), gib(241.7), gib(217.0), gib(13.27), gib(5.16)), 2.0));

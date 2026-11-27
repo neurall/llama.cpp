@@ -36,11 +36,15 @@ struct rp_size_rule {
     size_t gfloor;   // what a grow leaves free (rp_grow_floor)
 };
 static inline size_t rp_start_pick(const rp_size_rule & r) {
-    if (r.eq == 0 || r.kept == 0) { return r.eq; }
+    // never more than RAM really available less the floor: the budget is taken at the load's start and can be far above it (GLM 5.3 3.5-bit, 2026-11-27: budget
+    // 211.3 GiB beside 108.1 available; the pool took the budget, its first two size classes took 104 GiB, the third got 0 blocks and the request failed).
+    // Capped here, ggml_rampool_open_fork's share shrinks every class alike.
+    const size_t cap = r.avail > r.gfloor ? r.avail - r.gfloor : 0;
+    if (r.eq == 0 || r.kept == 0) { return std::min(r.eq, cap); }
     const size_t keep = std::max(std::max(r.kept, r.gfloor), r.need > 0 ? r.need + r.gfloor : 0);
-    if (r.avail <= keep) { return r.eq; }   // less RAM than that room: the equation, computed from what is available now
+    if (r.avail <= keep) { return std::min(r.eq, cap); }   // less RAM than that room: the equation, computed from what is available now
     const size_t learned = r.avail - keep;
-    return r.need > 0 ? learned : std::min(learned, r.eq);   // no need measured: the learned start only ever lowers the equation's
+    return std::min(r.need > 0 ? learned : std::min(learned, r.eq), cap);   // no need measured: the learned start only ever lowers the equation's
 }
 // the RAM a request needed beside the pool: available at the start, less the pool, less the least available since
 static inline size_t rp_need_now(size_t avail0, size_t pool, size_t low) {
