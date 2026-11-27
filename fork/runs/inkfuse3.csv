@@ -1,2 +1,3 @@
 name,model,n,test,tokens,args,extra
-if-convstep,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_CONV_STEP=0
+if-mixoff,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_MIX_FUSE=0
+if-hcoff,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_HC_FUSE=0
