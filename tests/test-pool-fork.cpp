@@ -155,7 +155,7 @@ static void test_block_sizing() {
         if (c.B % l != 0 && c.B % std::lcm((size_t) 128, std::max(s[0].ts, std::max(s[1].ts, s[2].ts))) != 0) { fail(fmt("B %zu not a multiple of the type sizes", c.B)); }
         for (int k = 0; k < 3; ++k) {
             if (c.off[k] % 128) { fail(fmt("slice %d at %zu not 128-aligned", k, c.off[k])); }
-            if (k > 0 && c.off[k] < c.off[k - 1] + c.len[k - 1]) { fail(fmt("slice %d overlaps slice %d", k, k - 1)); }
+            if (k > 0 && c.off[k] < c.off[k - 1] + c.len[k - 1] + c.past[k - 1]) { fail(fmt("slice %d starts inside slice %d's read past its end", k, k - 1)); }
             if (c.off[k] + c.len[k] > c.B) { fail(fmt("slice %d (%zu + %zu) does not fit the block %zu", k, c.off[k], c.len[k], c.B)); }
             if (s[k].ne0 % 512 == 0 && c.past[k] != 0) { fail("past guard for a whole-tile row"); }
             if (c.off[k] + c.len[k] + c.past[k] > c.B) { fail(fmt("slice %d: its read past the end (%zu) leaves the block", k, c.past[k])); }
@@ -166,6 +166,11 @@ static void test_block_sizing() {
     poolx_slice q[3] = { { 1048576, 110, 256, 2048 }, { 1048576, 110, 256, 2048 }, { 1310720, 110, 256, 640 } };
     const poolx_block c = poolx_block_class(q);
     report("640-value down rows keep their read-past guard inside the block", c.past[2] > 0 && c.off[2] + c.len[2] + c.past[2] <= c.B);
+    // [Inkling 2 Mini] up and gate rows of 2304 values read 144 bytes past their slices: those bytes are written behind each slice (expert_past), so the next
+    // slice may not start there, or an up past write lands on gate's first quant block (2026-11-27: W10 answers missed the prompt's last ~200 tokens)
+    poolx_slice ik[3] = { { 1492992, 136, 256, 2304 }, { 1492992, 136, 256, 2304 }, { 1492992, 136, 256, 2304 } };
+    const poolx_block ci = poolx_block_class(ik);
+    report("2304-value up and gate rows: the next slice starts behind the read past", ci.past[0] > 0 && ci.off[1] >= ci.off[0] + ci.len[0] + ci.past[0] && ci.off[2] >= ci.off[1] + ci.len[1] + ci.past[1]);
 }
 
 // ---- lend granularity ---------------------------------------------------------------------------------------------------------------------------
