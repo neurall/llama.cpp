@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+fs-ink2m-o,ink2m,2,tetrisc,1024,,
+fs-ink2m-i,ink2m,2,pfbest1k,1024,,
