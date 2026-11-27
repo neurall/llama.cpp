@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ie-q8off,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_Q8_REUSE=0
+ie-fuseoff,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_DISABLE_FUSION=1
+ie-graphsoff,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_DISABLE_GRAPHS=1

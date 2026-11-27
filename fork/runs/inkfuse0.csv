@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+if-elem,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FUSE_OFF=MUL+ADD+SCALE+UNARY+GLU+ADD_ID+SUB+DIV
+if-norm,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FUSE_OFF=RMS_NORM+NORM+ROPE+CONCAT
+if-forkpre,ink2m,1,ppl,2048,"-ub 512 -b 512 -ncmoe 1",--clean-state --env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_MIX_FUSE=0 --env GGML_CUDA_CTRL_FUSE=0 --env GGML_CUDA_HC_FUSE=0
