@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ernie-smoke,ernie55,1,tetrisc,1024,,
+ernie-12k,ernie55,2,pf12k1k,1024,,
+ernie-tetris,ernie55,2,tetrisc,1024,,
