@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink2m-noop-off,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,--no-op-offload,
+ink2m-noop-s1,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,"--no-op-offload --moe sync=1",
