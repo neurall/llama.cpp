@@ -12698,3 +12698,6 @@ pool_pins_fused-rg-qwen36-ppl,2026-11-27 06:23:48,bench /m/q/36/Qwen3.6-35B-A3B-
 pool_pins_fused-rg-olmoe-ppl,2026-11-27 06:26:17,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds pool_pins_fused variants v test ppl n=2,,
 stock-b12804-official-rg-q27-iq4nl-ppl,2026-11-27 06:27:32,bench /m/q/4/Qwen3.8-27B-IQ4_NL.gguf builds stock-b12804-official variants v test ppl n=2,,
 stock-b12804-official-rg-ink2m-ppl,2026-11-27 06:35:23,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds stock-b12804-official variants v test ppl n=2,,
+rel_b16907_dev-fp-ink2m-ub512-ppl,2026-11-27 06:39:20,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_b16907_dev variants v test ppl n=2,,
+cand_fused_dev-fp-ink2m-ub512-ppl,2026-11-27 06:42:34,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds cand_fused_dev variants v test ppl n=2,,
+pool_pins_fused-fp-ink2m-ub512-ppl,2026-11-27 06:44:39,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds pool_pins_fused variants v test ppl n=2,,
