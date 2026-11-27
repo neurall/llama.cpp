@@ -6426,3 +6426,55 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-27 19:11:52,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6116
 2026-11-27 19:12:13,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4096
 2026-11-27 19:12:13,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6098
+2026-11-27 19:13:34,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4038
+2026-11-27 19:13:34,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6107
+2026-11-27 19:14:03,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.406
+2026-11-27 19:14:03,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6062
+2026-11-27 19:15:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3917
+2026-11-27 19:15:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5819
+2026-11-27 19:16:07,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.411
+2026-11-27 19:16:07,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6144
+2026-11-27 19:17:28,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3917
+2026-11-27 19:17:28,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5819
+2026-11-27 19:17:55,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4122
+2026-11-27 19:17:55,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6126
+2026-11-27 19:20:00,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3908
+2026-11-27 19:20:00,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5816
+2026-11-27 19:20:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4104
+2026-11-27 19:20:42,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6099
+2026-11-27 19:21:34,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3908
+2026-11-27 19:21:34,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5816
+2026-11-27 19:22:28,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4074
+2026-11-27 19:22:28,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6095
+2026-11-27 19:23:36,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4041
+2026-11-27 19:23:36,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.609
+2026-11-27 19:24:20,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4069
+2026-11-27 19:24:20,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6081
+2026-11-27 19:25:13,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4093
+2026-11-27 19:25:13,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6129
+2026-11-27 19:26:02,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.4066
+2026-11-27 19:26:02,rel_hy4_rd -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.6093
+2026-11-27 19:39:43,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:39:43,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:39:48,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:39:48,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:41:23,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:41:23,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:41:25,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:41:25,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:43:23,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:43:23,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:43:27,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 --moe-expert-cache 0,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:43:27,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 --moe-expert-cache 0,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:45:09,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:45:09,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ncmoe 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:45:18,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 --moe-expert-cache 0,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:45:18,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 --moe-expert-cache 0,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:47:14,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:47:14,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:47:19,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:47:19,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:48:58,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:48:58,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_down_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
+2026-11-27 19:49:05,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3877
+2026-11-27 19:49:05,mix_fuse_keeps_inputs -np 1 -ub 512 -b 512 -ot ffn_gate_up_exps=CPU,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.577
