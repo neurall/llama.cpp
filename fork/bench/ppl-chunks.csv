@@ -6190,3 +6190,13 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-27 06:31:30,stock-b12804-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
 2026-11-27 06:35:28,stock-b12804-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
 2026-11-27 06:35:28,stock-b12804-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-27 06:36:58,stock-b12804-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-27 06:36:58,stock-b12804-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-27 06:39:25,rel_b16907_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3933
+2026-11-27 06:39:25,rel_b16907_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.586
+2026-11-27 06:40:55,rel_b16907_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3933
+2026-11-27 06:40:55,rel_b16907_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.586
+2026-11-27 06:42:39,cand_fused_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
+2026-11-27 06:42:39,cand_fused_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
+2026-11-27 06:43:34,cand_fused_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3973
+2026-11-27 06:43:34,cand_fused_dev -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5896
