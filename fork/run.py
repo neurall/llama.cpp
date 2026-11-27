@@ -6117,7 +6117,7 @@ def cmd_build(a):
                 r = subprocess.run(ssh + [pkg], stdout=lf, stderr=subprocess.STDOUT)
                 ok = "ZIP_OK" in open(log).read() and subprocess.run(["scp", "-q", f"{host}:N:/llama.cpp/release-out/{z}", os.path.join(REL_OUT, z)], stdout=lf, stderr=subprocess.STDOUT).returncode == 0
             print(f"release zip {z}: " + (f"OK, N:\\llama.cpp\\release-out and {REL_OUT}" if ok else f"FAILED, see {log}"), flush=True)
-            if ok:   # the published zip: + ggml-vulkan.dll, ggml-hip.dll and the ROCm runtime (fork/docker/winpkg-vh.bat on the laptop, same checkout); the CPU+CUDA zip is not published
+            if ok and not a.cuda_only:   # the published zip: + ggml-vulkan.dll, ggml-hip.dll and the ROCm runtime (fork/docker/winpkg-vh.bat on the laptop, same checkout); the CPU+CUDA zip is not published
                 zv = z.replace("-x64.zip", "-vulkan-hip-x64.zip")
                 r = subprocess.run(ssh + [f"N:\\llama.cpp\\fork\\docker\\winpkg-vh.bat {name} {zv}"], capture_output=True, text=True)
                 with open(log, "a") as lf: lf.write(r.stdout + r.stderr)
@@ -12861,6 +12861,7 @@ if __name__ == "__main__":
     bd.add_argument("--no-regress", action="store_true", help="skip the regress cell after the build")
     bd.add_argument("--cross", default="", help="--release: the dev build whose kept stats.logs the crossover audit (test cross) judges before the build; default: every model's newest")
     bd.add_argument("--no-cross", action="store_true", help="--release: skip the crossover audit")
+    bd.add_argument("--cuda-only", action="store_true", help="--machine pc3: no Vulkan + HIP zip (user 2026-11-27: CUDA only until it settles)")
     bd.add_argument("--targets", nargs="+", default=[], help="dev build: more cmake targets beside server, cli and perplexity (a test-* target turns the tests on), e.g. --targets test-scratch-fork")
     qk = sp.add_parser("quick", help="the short benchmark for any machine: --fork build against --stock, short chat answers and a 12k-token prompt, one markdown table (nothing is recorded unless --record)")
     qk.add_argument("--model", required=True, help="the .gguf file (the first part of a split model)")
