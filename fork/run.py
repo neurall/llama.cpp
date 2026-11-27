@@ -1186,7 +1186,7 @@ GAME_TEMPLATE = config.prompt("game_template")   # "write smallest html {word} g
 CHAT_LONG = config.prompt("chat_long")
 KEEP_SERVER = False   # --keep-server (a run list does this unless -x): the server outlives the run and the next cell with the same model, build and args uses it (no reload); later runs find the cache the earlier ones filled
 QDIR = os.environ.get("RUN_QDIR") or os.path.join(WORK, "q5h"); os.makedirs(QDIR, exist_ok=True)   # server logs, queue, kept-server and load files of the machine
-KEPT = QDIR + "/kept-server.json"   # the kept server: key (model, build, args), pid, log file
+KEPT = QDIR + "/kept-server" + (("-cards" + os.environ["CUDA_VISIBLE_DEVICES"].strip().replace(",", "-")) if (os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip() else "") + ".json"   # the kept server: key (model, build, args), pid, log file; one a card set (a PPL list on card 0 stopped the gate's server on card 1, 2026-11-27)
 
 
 def runlog(msg):
