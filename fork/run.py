@@ -6248,14 +6248,15 @@ def cmd_build(a):
         sys.exit(regress_list_verdict(csv_load("run-history.csv"), regress_label(dst), ref, dst, 0.97, bi.get("commit") if bi.get("patch", "0") == "0" else None))
 
 
-def devbuilds_to_prune(entries, new, keep_names=()):
+def devbuilds_to_prune(entries, new, keep_names=(), link_targets=()):
     """Dev builds to delete after build `new` (user 2026-11-25: no builds older than the last, stock too; ~70 kept builds filled the disk).
     entries: [(name, mtime, is_dir_not_link, size_mb)]. Kept: `new` and the one dev build before it (an A/B pair), the newest stock-*,
     the newest *_release, the newest rel_* (the last public release: the gate and regress baseline; an older one is downloaded again when a
-    regress run needs it), stubs under 2 MB (strata/adamant launchers), links, and every name in keep_names (DEVBUILDS/keepbuilds.txt, user 2026-11-26:
-    an A/B against an older build)."""
+    regress run needs it), stubs under 2 MB (strata/adamant launchers), links and the builds they point to (link_targets: stock-latest ->
+    stock-b12804-official was pruned when a newer stock-pr build took the stock slot, 2026-11-27), and every name in keep_names
+    (DEVBUILDS/keepbuilds.txt, user 2026-11-26: an A/B against an older build)."""
     real = [(n, t) for n, t, d, mb in entries if d and mb >= 2]
-    keep = {new} | set(keep_names)
+    keep = {new} | set(keep_names) | set(link_targets)
     for pick in (lambda n: n.startswith("stock-"), lambda n: n.endswith("_release"), lambda n: n.startswith("rel_")):
         c = sorted((t, n) for n, t in real if pick(n))
         if c: keep.add(c[-1][1])
@@ -6267,6 +6268,8 @@ def devbuilds_to_prune(entries, new, keep_names=()):
 assert devbuilds_to_prune([("a", 1, True, 300), ("b", 2, True, 300), ("c", 3, True, 300), ("stock-1", 1, True, 800), ("stock-2", 2, True, 800),
                            ("rel_x", 0, True, 800), ("rel_y", 1, True, 800), ("strata", 0, True, 0), ("latest", 9, False, 0), ("y_release", 1, True, 400)], "c") == ["a", "rel_x", "stock-1"]
 assert devbuilds_to_prune([("a", 1, True, 300), ("b", 2, True, 300), ("c", 3, True, 300)], "c", ["a"]) == []   # keepbuilds.txt names stay
+assert devbuilds_to_prune([("c", 3, True, 300), ("stock-b1-official", 1, True, 800), ("stock-pr9", 2, True, 800), ("stock-latest", 4, False, 0)], "c",
+                          link_targets=["stock-b1-official"]) == []   # a link's target stays beside a newer stock build
 
 
 def devbuilds_prune(new):
@@ -6276,10 +6279,11 @@ def devbuilds_prune(new):
         if n.startswith("."): continue
         isd = os.path.isdir(p_) and not os.path.islink(p_)
         mb = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p_) for f in fs if not os.path.islink(os.path.join(r, f))) // 2**20 if isd else 0
-        ents.append((n, os.path.getmtime(p_), isd, mb))
+        ents.append((n, os.lstat(p_).st_mtime, isd, mb))   # lstat: a link whose target is gone has no mtime of its own to follow
     try: kb = [k for k in (l.split("#")[0].strip() for l in open(os.path.join(DEVBUILDS, "keepbuilds.txt"))) if k]   # one build name a line, # comments
     except OSError: kb = []
-    for n in devbuilds_to_prune(ents, new, kb):
+    links = [os.path.basename(os.readlink(os.path.join(DEVBUILDS, n))) for n, _, isd, _ in ents if not isd and os.path.islink(os.path.join(DEVBUILDS, n))]
+    for n in devbuilds_to_prune(ents, new, kb, links):
         shutil.rmtree(os.path.join(DEVBUILDS, n), ignore_errors=True); print(f"build: removed old dev build {n}", flush=True)
 
 
