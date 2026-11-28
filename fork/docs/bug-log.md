@@ -8,6 +8,13 @@ All times are 2026-10-18, PC1 (RTX 3090 x16 + x4), local time.
 
 ---
 
+## Open and just-fixed bugs (newest first; moved to the dated sections below once verified)
+
+- **2026-11-28 Windows: experts never had a file location.** `llama_model::load_tensors` filled `exps_file_locs` only under `#ifndef _WIN32` (src/llama-model.cpp). On Windows the cache found no file for any expert: no direct reads, the RAM pool off ("rampool: off (no expert tensor stayed mapped ...)"), every expert read from the pageable mapping by one upload worker. Repro: W10 RTX 4060 8 GB, 31 GB RAM, `vs-engines-w10 -onl qwen38-14k-1k-off$`: 3-15 i/s. Fix: `_dup`/`_close` on Windows, the read side (ggml-read-fork.h) already handled Windows descriptors. Verify: W10 log shows the RAM pool on with the expert tensors mapped for direct reads; Qwen3.8 row.
+- **2026-11-28 op offload exit fired with the expert cache placed.** sched_reserve stopped the run ("out of GPU memory for op offload") although the cache streams the prompt's experts. Fix: `opoff_oom_exits_fork(n_gpu_layers, moe_cache)` (src/llama-opoffload-fork.h, test-opoffload-fork). Verified: PC1 sim 8 GB Inkling 12k 1180/1206 i/s, 52/54 o/s, answers read.
+- **2026-11-28 the expert cache turned itself off for fused gate_up experts with an INFO line only.** Inkling 2 (ffn_gate_up_exps) on 8-12 GB ran stock expert placement while placed on the cache. Fix: WARN with the reason (src/llama-cacheskip-fork.h) and the fused support from branch rel_hy4_w10mem_fused (never merged before). Verified: PC1 sim 8 GB 72 -> 1180 i/s.
+- **2026-11-28 static rule "op offload off with the cache" (0388d43cf0) slowed 12 GB** (1048/940 vs 1305/1279 i/s). Reverted; per-pass planner choice in work.
+
 ## Classes: the root cause of each entry
 
 Added 2026-11-12 (user: "keep storing all the found bugs in bug list so later we can identify major design flaw causing them and fix it more systematically"). Every entry from the section "2026-11-10 evening" on carries one class: the root cause, not the symptom. The tally is brought up to date with every batch of entries. The entries before that section are not classified yet.
