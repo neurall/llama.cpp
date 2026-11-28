@@ -5,6 +5,7 @@
 #include "../ggml/src/ggml-rampool-fork.h"
 #include "../ggml/src/ggml-rampool-tune-fork.h"   // rp_start_pick, rp_grow_cap, rp_need_now
 #include "llama-moecache-fork.h"
+#include "llama-cacheskip-fork.h"
 #include "llama-backend-fork.h"
 #include "llama-hostroom-fork.h"
 #include "llama-fork-hooks.h"
@@ -11327,40 +11328,40 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         struct cand { int il; const llama_layer * l; };
         std::map<ggml_backend_buffer_type_t, std::vector<cand>> groups;
 
+        int n_skip[CSKIP_N] = {};
         for (size_t il = 0; il < model.layers.size(); ++il) {
             const auto & l = model.layers[il];
-            if (!l.ffn_up_exps || !l.ffn_gate_exps || !l.ffn_down_exps || !l.ffn_gate_inp) {
-                continue;
-            }
-            if (!l.ffn_up_exps->data || !l.ffn_gate_exps->data || !l.ffn_down_exps->data) {
-                continue; // dry-run / memory-estimation model: weights not loaded, don't bind to it
-            }
-            if (!l.ffn_up_exps->buffer) {
-                continue;
-            }
-            {
+            const bool loaded = l.ffn_up_exps && l.ffn_gate_exps && l.ffn_down_exps && l.ffn_up_exps->data && l.ffn_gate_exps->data && l.ffn_down_exps->data &&
+                                l.ffn_up_exps->buffer;
+            bool on_cpu = false;
+            if (loaded) {
                 // host or CPU-repacked (non-host but CPU device) experts are cacheable
                 ggml_backend_dev_t d = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(l.ffn_up_exps->buffer));
-                const bool on_cpu = ggml_backend_buffer_is_host(l.ffn_up_exps->buffer) ||
-                                    (d && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU);
-                if (!on_cpu) {
-                    continue; // experts already on a device: nothing to cache
-                }
+                on_cpu = ggml_backend_buffer_is_host(l.ffn_up_exps->buffer) || (d && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU);
             }
-            if (!l.ffn_gate_inp->buffer || ggml_backend_buffer_is_host(l.ffn_gate_inp->buffer)) {
-                continue; // no device home for the cache
-            }
-            if (!ggml_is_quantized(l.ffn_up_exps->type) || !ggml_is_quantized(l.ffn_gate_exps->type) || !ggml_is_quantized(l.ffn_down_exps->type)) {
+            const bool router_dev = l.ffn_gate_inp && l.ffn_gate_inp->buffer && !ggml_backend_buffer_is_host(l.ffn_gate_inp->buffer);
+            const bool quant = loaded && ggml_is_quantized(l.ffn_up_exps->type) && ggml_is_quantized(l.ffn_gate_exps->type) && ggml_is_quantized(l.ffn_down_exps->type);
+            const llama_cache_skip_fork why = llama_cache_skip_of_fork(l.ffn_up_exps, l.ffn_gate_exps, l.ffn_down_exps, l.ffn_gate_up_exps, l.ffn_gate_inp,
+                                                                       loaded, on_cpu, router_dev, quant);
+            n_skip[why]++;
+            if (why == CSKIP_NOT_QUANT) {
                 // fork: unquantized experts cannot share the dummy slot (see the check below); the layer stays uncached instead of the whole cache going off
                 // (Hy4-flash IQ2-AH: only the MTP layer 42 keeps BF16 experts, 2026-11-24)
                 LLAMA_LOG_WARN("%s: layer %d not cached: %s experts are not quantized\n", __func__, (int) il, ggml_type_name(l.ffn_up_exps->type));
+            }
+            if (why != CSKIP_NONE) {
                 continue;
             }
             groups[ggml_backend_buffer_get_type(l.ffn_gate_inp->buffer)].push_back({(int) il, &l});
         }
 
         if (groups.empty()) {
-            LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_SLOTS=%d but no host-resident expert layers found - disabled\n", __func__, n_slots);
+            const std::string off = llama_cache_off_line_fork(n_skip);
+            if (!off.empty()) {
+                LLAMA_LOG_WARN("%s\n", off.c_str());
+            } else {
+                LLAMA_LOG_INFO("%s: LLAMA_MOE_CACHE_SLOTS=%d but no host-resident expert layers found - disabled\n", __func__, n_slots);
+            }
             delete mc;
             return;
         }
