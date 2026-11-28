@@ -1,5 +1,9 @@
 #include "llama-model.h"
 
+#ifdef _WIN32
+#include <io.h>   // _dup, _close (the expert tensors' file descriptors)
+#endif
+
 bool g_async_load_fork = false;   // fork: this process loads its weights on a thread (the VRAM need is kept apart, llama-moecache-fork.cpp)
 #include "llama-backend-fork.h"
 
@@ -1590,11 +1594,13 @@ LLAMA_API void llama_model_wait_loaded_fork(const struct llama_model * m) { if (
 llama_model::~llama_model() {
     if (load_thr.joinable()) { load_thr.join(); }
     llama_dsplit_mirror_free_fork(*this);
-#ifndef _WIN32
     for (int fd : exps_fds) {
+#ifdef _WIN32
+        _close(fd);
+#else
         close(fd);
-    }
 #endif
+    }
     for (auto * lora : loras) {
         delete lora;
     }
@@ -2752,8 +2758,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     if (pin_defer.f) { pin_defer.f(0); pin_defer.f = nullptr; }   // before anything copies from the host weights
     }
 
-#ifndef _WIN32
-    {
+    {   // fork: Windows too (it was Linux only: on W10 no expert had a file location, so no direct reads and no RAM pool; every expert came from the
+        // pageable mapping with one upload worker, Qwen3.8 14k on the 8 GB 4060 at 3-15 i/s, 2026-11-28). ggml-read-fork.h reads these descriptors on both.
         std::vector<int> fd_of(ml.files.size(), -1);
         for (auto & layer : layers) {
             for (ggml_tensor * t : { layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps }) {
@@ -2762,14 +2768,17 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                     continue;
                 }
                 if (fd_of[w->idx] < 0) {
+#ifdef _WIN32
+                    fd_of[w->idx] = _dup(ml.files[w->idx]->file_id());
+#else
                     fd_of[w->idx] = dup(ml.files[w->idx]->file_id());
+#endif
                     exps_fds.push_back(fd_of[w->idx]);
                 }
                 exps_file_locs[t] = { fd_of[w->idx], w->offs };
             }
         }
     }
-#endif
 
     if (use_mmap_buffer && !async_load) {   // fork: an asynchronous load hands them over at the end of its thread
         for (auto & mapping : ml.mappings) {
