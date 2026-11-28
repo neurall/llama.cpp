@@ -18777,6 +18777,7 @@ static double     g_pp_U_us  = 0.0;
 // compared the report with the last call alone, and prompts longer than one call never taught it anything: a stale 8 us per token planned a 255k prompt).
 static double     g_pp_a_us  = 0.0;
 static double     g_pp_Usum  = 0.0;   // sum over the planned passes of their upload estimate (us)
+static rls_plan   g_pp_ran;           // the passes of those calls as they ran (each pass's end): the report's plan follows them (rls_plan_ran)
 static double     g_pp_xc    = 0.0;   // sum over the planned tokens of the cells each one's pass attends to (about the cells at the middle of its call)
 static uint64_t   g_pp_cells = 0;     // the cells at the end of the call being planned (set by the context, llama_moe_cache_pp_cells_fork)
 static double     g_fit[5]   = {0, 0, 0, 0, 0};   // decayed sums for the fit: weight, x, y, x*x, x*y (x = cells, y = us per token)
@@ -19427,11 +19428,12 @@ static uint32_t pp_plan(moe_cache * mc, uint32_t n, uint32_t ub_max, uint32_t ub
 // The per-prompt decision line (llama_dsplit_report_fork, called just before the report below) reads the plan of the prompt it reports: its passes, pass size
 // and staging slots. False when the last plan is not of this prompt (no alias, --moe pass-plan=0, or already read).
 bool llama_moe_cache_pass_plan_fork(uint32_t n_tokens, uint32_t & passes, uint32_t & pass_tokens, int & slots) {
-    if (n_tokens != g_pp_n || g_pp_P == 0 || g_pp_ub == 0) {
+    const rls_plan p = rls_plan_ran({ g_pp_n, g_pp_P, g_pp_ub, g_pp_Usum }, g_pp_ran, n_tokens);   // the passes that ran (the report below takes the same)
+    if (n_tokens != p.n || p.P == 0 || p.ub == 0) {
         return false;
     }
-    passes      = g_pp_P;
-    pass_tokens = g_pp_ub;
+    passes      = p.P;
+    pass_tokens = p.ub;
     slots       = g_pp_k.load();
     return true;
 }
@@ -19512,6 +19514,7 @@ static int g_pp_pass_split = 0;
 // pass, one-card passes took 15 s, the 56k call ran one card from the first pass to the last at 491-581 tokens/s while the split does 750-800).
 void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
+    g_pp_ran.n += n; g_pp_ran.P++; g_pp_ran.ub = std::max(g_pp_ran.ub, n); g_pp_ran.Usum += g_pp_U_us;   // every pass, before the cases that teach nothing
     if (!g_cache || us <= 0.0 || n < 64) { return; }
     const int path = pp_cur_path();
     if (path == PP_DENSE) { g_pp_pass_split++; return; }
@@ -19569,6 +19572,11 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         }
     }
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
+    {   // the plan follows the passes that ran (rls_plan_ran): the call's time is divided by them, the compute fit counts their uploads
+        const rls_plan rp = rls_plan_ran({ g_pp_n, g_pp_P, g_pp_ub, g_pp_Usum }, g_pp_ran, n_tokens);
+        g_pp_P = rp.P; g_pp_ub = rp.ub; g_pp_Usum = rp.Usum;
+        g_pp_ran = {};
+    }
     // a split pass (two cards) says nothing about one card, and a report that is not of the planned calls (an unplanned prompt) neither: the totals start again
     const double chain_up = g_pp_up_us.exchange(0.0);
     // a call of P passes: one pass of its size. A call whose passes were not counted here (the chains, a fixed -ub): the passes of the size its decision was made for.
