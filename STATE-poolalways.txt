@@ -63,3 +63,9 @@ FACTS FOR THE NEXT AGENT
 UPDATE 2026-11-28 (second agent): step 1 done: build clean (clang), test-pool/estimate/rls/crossover/room/cacheskip/gpu-fork all pass. Step 2 done: with rls_plan_ran = `return plan;`
   test-rls-fork FAILS 4 checks (Qwen3.6 6912 x3, K3 2436), restored -> all passed. Step 3 done: tests/test-bugreplay-fork.cpp registered, 17 checks OK, planner case prints
   KNOWN FAIL (picks PP_CHAIN, 80 syncs, flag). The WIP message of 88564f01a8 is not reworded (no rebase). Step 4 (harness build + check run): see below if present.
+UPDATE 2026-11-28 10:44: step 4 done. Old-rule check also fails 3 checks of test-bugreplay-fork. Harness build pool_always_port1 (commit b6ad5d3d91). Run: python3 run.py run forcepool-q36
+  -b pool_always_port1 -onl 'fp-q36-12k-cache$' -cs -gh -ns, rows 37132/37133 ok=1: 6618 / 6933 prompt i/s, 158.8 / 159.0 decode o/s, 13744 in 1024 out, vram 24222 MiB.
+  Log (data/q5h/pool_always_port1-fp-q36-12k-cache.server.log): placement = cache (pool always), cards = one card CUDA0, context 262144, KV fixed 0.0 MiB, KV zone from 0.0 MiB,
+  12k calls stream, no INV / moe-cache: OFF / host syncs line. Answer read (code review, coherent, both runs identical); judge server down, rows not judged. No static arm run
+  in this session (11-26 pool_always_fits: static 8232/8836 i/s, cache 6833/7053).
+  OPEN: topk planner KNOWN FAIL; pipeline commits skipped; 88564f01a8 message still says WIP (reword before merge); not merged with csblocks/fusedcache/fusedhold changes.
