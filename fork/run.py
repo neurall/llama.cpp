@@ -1552,6 +1552,7 @@ NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 30
 
 
 NIGHT_FLAG = "/p/bw/data/night-now"
+NIGHT_START_H = 20   # user 2026-11-28 20:35 "make 8pm as default night mode start" (was 22)
 NIGHT_END_H = 9   # user 2026-11-27 "full dayly power enabled from 9am globally" (was 10, before that 07:00)
 
 
@@ -1570,14 +1571,14 @@ def night_early(now=None):
 
 
 def power_schedule(now=None):
-    """the power limits for the time of day: day 09:00-22:00, night 22:00-09:00 (NIGHT_END_H) (the loud card lower still, NIGHT_LOUD_W)."""
+    """the power limits for the time of day: day 09:00-20:00, night 20:00-09:00 (NIGHT_START_H, NIGHT_END_H) (the loud card lower still, NIGHT_LOUD_W)."""
     if "/" in os.environ.get("PERF_POWER", ""):   # run run -pl 220/280: a forced pair for the whole run, day or night
         x4, x16 = (int(v) for v in os.environ["PERF_POWER"].split("/"))
         return (x4, x16)
     t = time.localtime(now)
     m = t.tm_hour * 60 + t.tm_min
     if night_early(now): return POWER_NIGHT   # `run.py night`: night mode from now until NIGHT_END_H (user 2026-11-26 20:40 "too loud, switch to night mode")
-    return POWER_DAY if NIGHT_END_H * 60 <= m < 22 * 60 else POWER_NIGHT   # user 2026-11-25 22:20 "nightly silent mode": night starts with the night builds (22:00)
+    return POWER_DAY if NIGHT_END_H * 60 <= m < NIGHT_START_H * 60 else POWER_NIGHT   # user 2026-11-25 22:20 "nightly silent mode": night starts with the night builds (22:00)
 
 
 def _power_targets_raw(widths, spec=None, maxes=None, loud=None):
@@ -5994,7 +5995,7 @@ def build_jobs():
     except Exception:
         avail = 24.0
     h = time.localtime().tm_hour
-    if h >= 22 or h < NIGHT_END_H or night_early():
+    if h >= NIGHT_START_H or h < NIGHT_END_H or night_early():
         return 4   # user 2026-11-26 20:50 "builds 4t max" at night (8 from 2026-11-25 was too loud)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
 
