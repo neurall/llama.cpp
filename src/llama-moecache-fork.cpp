@@ -6,6 +6,7 @@
 #include "../ggml/src/ggml-rampool-tune-fork.h"   // rp_start_pick, rp_grow_cap, rp_need_now
 #include "llama-moecache-fork.h"
 #include "llama-cacheskip-fork.h"
+#include "llama-hotship-fork.h"
 #include "llama-backend-fork.h"
 #include "llama-hostroom-fork.h"
 #include "llama-fork-hooks.h"
@@ -2837,10 +2838,7 @@ static std::string shipped_hot_path(const std::string & section) {
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n > 0) { dir.assign(buf, (size_t) n); dir = dir.substr(0, dir.find_last_of('/') + 1); }
 #endif
-    if (dir.empty() || section.empty()) { return ""; }
-    std::string name = section;
-    for (char & c : name) { if (!isalnum((unsigned char) c) && c != '-' && c != '.' && c != '_') { c = '_'; } }
-    return dir + "hotmaps/" + name + ".ini";
+    return llama_hotship_path_fork(dir, moe_opt("hot-ship"), section);   // --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h)
 }
 
 // the counts of every cache layer from a shipped map, false when the file is missing or any layer's count differs from the model's experts
