@@ -511,6 +511,15 @@ static void test_call_lend_keep() {
     report("never below a decode graph's lend", ppx_call_lend_keep(100, 5, 10) == 10);
 }
 
+static void test_ssd_rate() {
+    printf("a stream call's SSD rate counts every pass's bytes (W10 Qwen3.8 14k, 2026-11-28)\n");
+    // W10 4060L, b17211, request 2 (row 37327): 5 stream passes of ~50 GB from the SSD each in 146.4 s, the RAM pool readers at 1.75 GB/s.
+    const double g = ppx_ssd_rate_gbs(50e9, 5.0, 146.4e6);
+    report("the measured rate is near the readers' 1.75 GB/s", g > 1.5 && g < 2.0, fmt("%.2f GB/s", g));
+    report("one pass over its own time is that pass's rate", std::fabs(ppx_ssd_rate_gbs(50e9, 1.0, 29e6) - 50.0 / 29.0) < 1e-9);
+    report("no time or no bytes: 0", ppx_ssd_rate_gbs(0, 3, 1e6) == 0.0 && ppx_ssd_rate_gbs(1e9, 3, 0) == 0.0);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -528,6 +537,7 @@ int main(int argc, char ** argv) {
     test_outputs_rows();
     test_no_zone_cap();
     test_call_lend_keep();
+    test_ssd_rate();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

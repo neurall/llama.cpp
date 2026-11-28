@@ -19842,7 +19842,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         if (g_pp_ssd_m > 0.0 && path != PP_DEC && path != PP_CHAIN && path != PP_DENSE && (double) n_tokens >= PP_MIN_BATCH) {
             const unsigned long long rb = pp_self_read_bytes();
             if (rb > g_pp_rb0 + (1ull << 30)) {
-                const double g = g_pp_ssd_m / ((double) us * 1e3);   // mapped bytes through the pass per second: the page cache holds a part of them (DeepSeek 2026-11-03: 30 GB read of 110 GB mapped), so the bytes read alone would over-count
+                const double g = ppx_ssd_rate_gbs(g_pp_ssd_m, P, (double) us);   // every pass read its mapped bytes (llama-passplan-fork.h); mapped bytes through the passes per second: the page cache holds a part of them (DeepSeek 2026-11-03: 30 GB read of 110 GB mapped), so the bytes read alone would over-count
                 g_pp_ssd_gbs = g_pp_ssd_gbs > 0.0 ? 0.7 * g_pp_ssd_gbs + 0.3 * g : g;
             }
         }
