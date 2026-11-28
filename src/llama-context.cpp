@@ -2124,7 +2124,7 @@ void llama_context::sched_reserve() {
                     // so every expert matmul of a prompt pass would run on the CPU (Inkling 2 Mini, 8 GB 4060: the card idle, 30 t/s). An error, not that run.
                     // with the expert cache placed (cparams.moe_cache) the prompt's experts reach the card through the cache's stream, not through op offload's
                     // copies: op offload goes off and the run goes on (Inkling 2 Mini fused cache, 8 GB sim: the exit stopped a run the cache serves, 2026-11-28)
-                    if (model.n_gpu_layers() > 0 && !cparams.moe_cache) {   // a GPU run (layers on the card) without the cache; -ngl 0 asked for the CPU and keeps the old way
+                    if (opoff_oom_exits_fork(model.n_gpu_layers(), cparams.moe_cache)) {   // a GPU run (layers on the card) without the cache; -ngl 0 asked for the CPU and keeps the old way
                     LLAMA_LOG_ERROR("%s: out of GPU memory for op offload (%s%s): not moving the prompt's expert matmuls to the CPU (--no-op-offload does that)\n", __func__, w.c_str(), meas.c_str());
                     throw std::runtime_error("out of GPU memory for op offload's weight copies");
                     }

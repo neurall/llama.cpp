@@ -29,6 +29,12 @@ static inline bool opoff_check_due_fork(bool op_offload, int n_gpu_layers, uint3
 // the micro-batch cut from free VRAM: room = free - margins; graph_tok = graph bytes a token. kv_half (op offload off): the graph takes at most half of the
 // room and the KV the other half, as the op offload off plan does; otherwise the pass takes all of it with one KV cell a token. With --no-op-offload on an
 // 8 GB 4060 the full cut gave the KV 4608 cells and a 12k prompt failed with "Context size has been exceeded" (Inkling 2 Mini, 2026-11-27)
+// op offload's copies do not fit: stop the run (true) or turn op offload off and go on (false). A GPU run without the expert cache stops (its
+// prompt experts would all run on the CPU); with the cache placed the cache streams them to the card; -ngl 0 asked for the CPU (2026-11-28)
+static inline bool opoff_oom_exits_fork(int n_gpu_layers, bool moe_cache) {
+    return n_gpu_layers > 0 && !moe_cache;
+}
+
 static inline uint32_t ub_cut_fork(size_t free_b, size_t margin, double graph_tok, size_t kv_row, uint32_t n_tokens, bool kv_half) {
     if (free_b <= margin || graph_tok <= 0) { return 0; }
     const double room = (double) (free_b - margin);
