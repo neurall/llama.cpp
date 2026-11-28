@@ -13,6 +13,7 @@
 #include "../src/llama-passplan-fork.h"
 #include "../src/llama-kvpad-fork.h"
 #include "../src/llama-poolalloc-fork.h"
+#include "../src/llama-kvzone-fork.h"
 #include "../ggml/src/ggml-sched-fork.h"
 
 #include <cmath>
@@ -472,6 +473,30 @@ static void test_outputs_rows() {
     report("a call without outputs on this pass's tokens: smaller than measured", ppx_need_for_outputs(seen, 1707, row, tok, 0) < seen);
 }
 
+static void test_no_zone_cap() {
+    printf("a pool without a KV zone caps the pass too (Inkling 2 Mini PPL, 2026-11-28, --moe log=w)\n");
+    // call 1 of the chunk (no outputs) lent 2752 tokens: 1159.4 + 61.7 MiB, 2688 tokens: 1161.1 + 60.2 MiB; the graph holds 1151 KiB per output row (start-up reserve).
+    // Call 2 (8192 tokens, 7168 outputs) was planned as passes of 2731: its last pass (2730 outputs) needed 4226.5 MiB, the pool (no KV zone in it) spans 3717.9 MiB.
+    struct seg { size_t base = 0, B = 0; int n = 0, pcls = 0; };
+    struct pool { std::vector<int> kvt; std::vector<seg> segs; size_t span = 0, kv_h = 0, kv_fixed = 0, kv_row = 0, floor_end = 0, tail_end = 0, kv_start = 0; } ap;   // the kv-zone templates read these; kvt empty: no zone
+    const double MiB = 1048576.0, row = 1151.0 * 1024.0;
+    ap.span = 3898506368;
+    std::vector<std::pair<int32_t, size_t>> pts;
+    for (auto m : { std::pair<int32_t, double>{ 2688, 1161.1 + 60.2 }, { 2752, 1159.4 + 61.7 } }) {
+        pts.push_back({ m.first, (size_t) ppx_need_for_outputs(m.second * MiB, 0, row, m.first, 7168) });
+    }
+    double a = 0.0, b = 0.0;
+    const bool line = ppx_lend_line(pts, a, b);
+    const unsigned old_cap = 3680;                                   // the rule before: no zone, the pass was not capped (pp_cap_to_pool returned ub)
+    const unsigned cap = line ? kvz_pass_cap(ap, 16384, 3680, a, b, 1, 0) : 0;
+    const uint32_t passes = (8192 + cap - 1) / std::max(1u, cap), pass = (8192 + passes - 1) / passes;
+    report("old rule: the 2731-token pass is planned, its graph (4226.5 MiB measured) does not fit the 3717.9 MiB pool", old_cap >= 2731 && 4226.5 * MiB > (double) ap.span, fmt("cap %u", old_cap));
+    report("new rule: the cap is below 2731 and its estimate fits the pool", line && cap < 2731 && a + b * cap <= (double) ap.span, fmt("cap %u, a %.0f MiB, b %.3f MiB/token", cap, a / MiB, b / MiB));
+    // the run's own later sizes at all-output passes (independent of the inputs above): 1639 tokens 2532.7 MiB, 1024 tokens 1585.2 MiB: a line through them at the planned pass
+    const double real = 1585.2 + (2532.7 - 1585.2) / (1639 - 1024) * (pass - 1024.0);
+    report("the planned equal pass fits by the run's all-output graphs", real * MiB <= (double) ap.span, fmt("%u passes of %u: %.0f MiB", passes, pass, real));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -487,6 +512,7 @@ int main(int argc, char ** argv) {
     test_ring_floor();
     test_refused_rerun();
     test_outputs_rows();
+    test_no_zone_cap();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
