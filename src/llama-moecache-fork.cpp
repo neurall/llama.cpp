@@ -622,6 +622,7 @@ struct moe_cache {
     uint64_t                 cs_n_direct = 0, cs_n_map = 0;   // the pass so far: slices the RAM pool refused, read O_DIRECT into a pinned slot; slices copied from the mapping (should stay 0)
     uint64_t                 cs_n_up = 0, cs_n_free = 0, cs_n_done = 0, cs_n_cold = 0, cs_n_ahead = 0, cs_n_cp = 0, cs_n_hook = 0, cs_n_claim = 0, cs_n_claim_fut = 0, cs_n_busy = 0;   // the pass so far: experts uploaded, their blocks were free/empty, of computed layers (cold: streamed this pass), of layers ahead; copies
     uint64_t                 cs_n_hot = 0;   // the pass so far: decode-hot experts the stream evicted or claimed over anyway (ring keep-hot: only for the entry needed now)
+    uint64_t                 cs_n_up_loop = 0, cs_n_loop_ent = 0;   // the pass so far: experts streamed into the shadow entries of looped layers' later runs, and those entries
     uint64_t                 cs_n_lost = 0;  // the pass so far: blocks taken over an expert the cache held before the pass with decode value (poolx_ring_lost; claims: its bytes)
     uint64_t                 cs_n_mv = 0, cs_n_tail = 0;   // the pass so far (--moe cs-tail): experts moved out of the blocks the stream took; uploads into the tail
     std::vector<double>      cs_hot_cut;   // per layer: its decode-hot cut (poolx_hot_cut), set at each pass's first plan
@@ -11467,7 +11468,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             size_t n_loop = 0;
             for (int r : runs) { n_loop += r > 1; }
             LLAMA_LOG_WARN("moe-cache: %zu layer slots run the experts of an earlier slot (a looped model): one cache layer each, %zu layers run more than once a "
-                    "pass (their later runs read its blocks on the prompt and decode chains, a stream pass computes them on the plain path; --moe loop-plain=1: every prompt pass does)\n", n_alias, n_loop);
+                    "pass (their later runs read its blocks on the prompt and decode chains, a stream pass streams them again into entries of their own; --moe loop-plain=1: every "
+                    "prompt pass computes them on the plain path)\n", n_alias, n_loop);
         }
         if (n_split > 0) {
             LLAMA_LOG_WARN("moe-cache: %zu layers keep gate and up experts in one tensor: split into two halves the cache can hold (their rows moved in RAM)\n", n_split);
@@ -11650,6 +11652,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 if (pool_on) {
                     int64_t n_all = 0, E = 0;
                     for (const auto & g2 : groups) { n_all += (int64_t) g2.second.size(); for (const auto & c : g2.second) { E = std::max<int64_t>(E, c.l->ffn_up_exps->ne[2]); } }
+                    for (size_t s = 0; s < mc->slot_owner.size(); ++s) { n_all += mc->slot_owner[s] >= 0 && mc->slot_owner[s] != (int) s; }   // a looped layer's later runs: shadows of their own
                     stbl = ggml_new_tensor_1d(tctx, GGML_TYPE_I32, n_all * cs_chunks_max() * GGML_PAD(E, 64));
                     ggml_format_name(stbl, "moe_cache_stbl");
                 }
@@ -13676,9 +13679,13 @@ void llama_moe_cache_link_backends_fork(ggml_backend_sched_t sched) {
 // shadow there (made at the first ask, moe_cache::shadows); nullptr when dev has no class of the layer's shape or too few blocks of it for n experts (the caller keeps
 // those experts on the home card). The views are a same-class layer's on dev (they span every block of the class, the table decides); the table is the shadow's own.
 // chunk (--moe cs-chunks): the card's chunk of the layer, each with a table of its own; the home card's chunk 0 is the layer itself.
-const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_moe_cache_layer_fork * pub, ggml_backend_dev_t dev, int64_t n, int chunk) {
+// il: the graph's slot. A later run of a looped layer (il != pub->il) gets shadows of its own on every card and chunk, the home card's chunk 0 too: its entries
+// in the ring's order are its own, never the layer's (whose blocks the stream gives to the layers after its first run). Its pub.il is the slot: the hook names
+// ("ffn_moe_cs_slots-<slot>-s<index>") and the k arm's ids are the slot's (cs_li maps the slot to the layer, cs_begin).
+const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_moe_cache_layer_fork * pub, ggml_backend_dev_t dev, int64_t n, int chunk, int il) {
     moe_cache * mc = g_cache;
     if (!mc || !pub || !dev) { return nullptr; }
+    const bool run = il >= 0 && il != pub->il;
     std::lock_guard<std::mutex> lock(mc->mtx);
     size_t li = mc->layers.size();
     for (size_t i = 0; i < mc->layers.size(); ++i) { if (&mc->layers[i].pub == pub) { li = i; } }
@@ -13687,8 +13694,8 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
     int k = -1;
     for (int c = 0; c < mc->n_links; ++c) { if (mc->link_dev[c] == dev) { k = c; } }
     if (k < 0) { return nullptr; }
-    if (k == L.link && chunk == 0) { return pub; }
-    const int key = k + (chunk << 8);
+    if (k == L.link && chunk == 0 && !run) { return pub; }
+    const int key = cs_shadow_key_fork(k, chunk, run ? il : -1);
     auto it = mc->shadow_of.find({ li, key });
     if (it == mc->shadow_of.end()) {
         const auto & pa = mc->pool[L.pcls];
@@ -13728,6 +13735,7 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
             mc->shadows.emplace_back();
             layer_state & sh = mc->shadows.back();
             sh.pub            = L.pub;   // the host sources (the RAM pool's keys), il
+            if (run) { sh.pub.il = il; }   // a later run's: its slot
             sh.pub.up_c       = twin ? twin->pub.up_c   : ftw->t3[0];
             sh.pub.gate_c     = twin ? twin->pub.gate_c : ftw->t3[1];
             sh.pub.down_c     = twin ? twin->pub.down_c : ftw->t3[2];
@@ -13735,7 +13743,8 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
             sh.pub.dev_table  = dt;
             sh.pub.host_table = ggml_new_tensor_2d(hctx, GGML_TYPE_I32, 1, E);
             sh.pub.jit_n = 0; sh.pub.up_m = sh.pub.gate_m = sh.pub.down_m = nullptr; sh.pub.pred_w = sh.pub.pred_all = sh.pub.pred_mu = sh.pub.pred_q = nullptr;
-            ggml_format_name(dt, "moe_cache_tbl.%d.s%d.%d", L.pub.il, k, chunk);
+            if (run) { ggml_format_name(dt, "moe_cache_tbl.%d.r%d.s%d.%d", L.pub.il, il, k, chunk); }
+            else     { ggml_format_name(dt, "moe_cache_tbl.%d.s%d.%d", L.pub.il, k, chunk); }
             int32_t * h = (int32_t *) sh.pub.host_table->data;
             for (int64_t e = 0; e < E; ++e) { h[e] = sh.pub.n_slots; }
             const std::vector<int32_t> none((size_t) E, -1);
@@ -13755,7 +13764,11 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
             if (dctx) { ggml_free(dctx); }
         }
         static std::set<int> told;
-        if (told.insert(k * 1000000 + (ix == SIZE_MAX ? 1 : 0)).second) {
+        if (run && told.insert(-1 - k * 2 - (ix == SIZE_MAX ? 1 : 0)).second) {
+            LLAMA_LOG_WARN("moe-cache: loop: layer %d's run as slot %d %s on %s%s\n", L.pub.il, il, ix == SIZE_MAX ? "has no shadow entry" : "streams into a shadow entry of its own",
+                    ggml_backend_dev_name(dev), ix != SIZE_MAX ? " (its table, its wait and its release; further runs alike)" :
+                    have ? ": no memory for its table (the run takes the plain path)" : ": no class of its shape there (the run takes the plain path)");
+        } else if (!run && told.insert(k * 1000000 + (ix == SIZE_MAX ? 1 : 0)).second) {
             LLAMA_LOG_WARN("moe-cache: cstream expert split: layer %d %s on %s%s\n", L.pub.il, ix == SIZE_MAX ? "has no shadow" : "computes a range of its experts also",
                     ggml_backend_dev_name(dev), ix != SIZE_MAX ? " (a shadow over the blocks of its class there; further layers alike)" :
                     have ? ": no memory for its table" : ": no class of its shape there (its experts stay on the home card)");
@@ -13867,20 +13880,24 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
     moe_cache * mc = g_cache;
     // fork: a later run of a layer's experts (a looped model: inkling2_loop runs layers 6..17 three times a pass, slot il is not the cache layer's own slot).
     // A stream pass gives the layer's one ring entry back after its first run, and lends its blocks to the layers after it: a later run on that entry read
-    // other experts there (Inkling 2 Mini, RTX 4060: NaN logits after a 12k prompt, 2026-11-26), so it takes the plain path. The prompt chain uploads each
-    // run's misses by its own picks and the decode chain computes them on the host: those read the layer's blocks at every run (llama-moe-loop-fork.h)
+    // other experts there (Inkling 2 Mini, RTX 4060: NaN logits after a 12k prompt, 2026-11-26). There a later run streams into shadow entries of its own
+    // (the graph's parts, llama_moe_cache_cs_shadow_fork with its slot), never the layer's entry. The prompt chain uploads each run's misses by its own picks
+    // and the decode chain computes them on the host: those read the layer's blocks at every run (llama-moe-loop-fork.h)
+    bool run_shadow = false;
     if (mc && il != pub->il) {
         static const bool loop_plain = [] { const char * e = moe_opt("loop-plain"); return e && atoi(e) != 0; }();
         const bool prompt = g_prompt_call.load(std::memory_order_relaxed);
         const bool stream = (g_pp_cstream_call.load(std::memory_order_relaxed) && prompt) || g_cs_measure.load(std::memory_order_relaxed);
-        const llama_loop_path_fork path = llama_moe_loop_path_of_fork(true, prompt, stream, loop_plain);
+        const llama_loop_path_fork path = llama_moe_loop_path_of_fork(true, prompt, stream, loop_plain, mc->v2.on);
         static std::set<std::pair<int, int>> told;
-        if ((prompt || stream) && told.insert({ pub->il, (path == LOOP_PATH_PLAIN ? 2 : 0) + (stream ? 1 : 0) }).second) {
+        if ((prompt || stream) && told.insert({ pub->il, (int) path * 2 + (stream ? 1 : 0) }).second) {
             LLAMA_LOG_WARN("moe-cache: loop: layer %d runs again as slot %d in a %s pass: %s\n", pub->il, il, stream ? "stream" : "prompt",
                     path == LOOP_PATH_CACHE ? "its later runs read the layer's blocks (the prompt chain uploads what they lost since the run before; --moe loop-plain=1: the plain path)" :
-                    loop_plain ? "its later runs take the plain path (--moe loop-plain=1)" : "its later runs take the plain path (the stream's ring entry is its first run's)");
+                    path == LOOP_PATH_RUN_SHADOW ? "its later runs stream their experts again, each into a shadow entry of its own on the layer's card (--moe loop-plain=1: the plain path)" :
+                    loop_plain ? "its later runs take the plain path (--moe loop-plain=1)" : "its later runs take the plain path (pool-v2's stream has no shadow entries)");
         }
         if (path == LOOP_PATH_PLAIN) { return -1; }
+        run_shadow = path == LOOP_PATH_RUN_SHADOW;
     }
     if (mc && ((g_pp_cstream_call.load(std::memory_order_relaxed) && g_prompt_call.load(std::memory_order_relaxed)) || g_cs_measure.load(std::memory_order_relaxed))) {   // 2: the stream into the cache's blocks (cs_begin, cs_layer)
         static std::set<std::pair<int, int>> told;   // (layer, reason) logged once: the planner explains what stays off the ring
@@ -13899,7 +13916,7 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
                 if (l.pcls < 0) { return off(3, "no size class"); }
                 // (not at the start-up measure: the ring at rest is the smallest, 131 blocks for 512 experts on Qwen3.8, and the layers measured as plain graph inputs)
                 if (const int64_t nb = pp_blocks(mc, l, true); nb < cs_unit((int64_t) l.expert_slot.size()) && !g_cs_measure.load(std::memory_order_relaxed)) { return off(4, "too few blocks in its class", nb, cs_unit((int64_t) l.expert_slot.size())); }
-                if (std::find(g_cs_order_graph.begin(), g_cs_order_graph.end(), li) == g_cs_order_graph.end()) {
+                if (!run_shadow && std::find(g_cs_order_graph.begin(), g_cs_order_graph.end(), li) == g_cs_order_graph.end()) {   // a later run: its shadows enter (cs_range)
                     g_cs_order_graph.push_back(li);
                     g_cs_rng_graph.push_back({ 0, (int32_t) l.expert_slot.size() });   // every expert, unless the graph splits them over the cards (llama_moe_cache_cs_range_fork)
                 }
@@ -15155,6 +15172,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         out.push_back({ e, b });
     }
     mc->cs_n_up += want.size();
+    if (li >= mc->layers.size() && ls.home_li >= 0 && ls.pub.il != mc->layers[(size_t) ls.home_li].pub.il) { mc->cs_n_up_loop += want.size(); mc->cs_n_loop_ent++; }   // a later run's shadow
     ls.ring_pending = true;
     return true;
 }
@@ -15428,6 +15446,11 @@ static void cs_begin(moe_cache * mc) {
         LLAMA_LOG_WARN("moe-cache: cstream: pass %u bytes: planned %.2f GB; copied slices %.2f + %.2f GB, past bytes %.2f + %.2f GB (card 0 + card 1)\n", mc->cs_pass, mc->cs_b_plan / 1e9,
                 mc->cs_b_cp[0] / 1e9, mc->cs_b_cp[1] / 1e9, mc->cs_b_past[0] / 1e9, mc->cs_b_past[1] / 1e9);
     }
+    if (mc->cs_pass > 0 && mc->cs_n_loop_ent > 0 && (n_log <= 6 || mc->cs_pass % 64 == 0)) {   // a looped model (llama-moe-loop-fork.h): its later runs stream again, once a run
+        LLAMA_LOG_WARN("moe-cache: loop: stream pass %u: the later runs of looped layers streamed %llu of the pass's %llu experts again, into shadow entries of their own (%llu plans; once a run)\n",
+                mc->cs_pass, (unsigned long long) mc->cs_n_up_loop, (unsigned long long) mc->cs_n_up, (unsigned long long) mc->cs_n_loop_ent);
+    }
+    mc->cs_n_up_loop = mc->cs_n_loop_ent = 0;
     mc->cs_b_plan = 0;
     for (int k = 0; k < MAX_LINKS; ++k) { mc->cs_b_cp[k] = mc->cs_b_past[k] = 0; }
     mc->cs_n_direct = mc->cs_n_map = mc->cs_n_win = mc->cs_n_ent = 0;
@@ -15457,8 +15480,13 @@ static void cs_begin(moe_cache * mc) {
     mc->cs_pos.assign(mc->layers.size() + mc->shadows.size(), -1);
     int max_il = 0;
     for (const auto & l : mc->layers) { max_il = std::max(max_il, l.pub.il); }
+    max_il = std::max(max_il, (int) mc->slot_owner.size() - 1);
     mc->cs_li.assign((size_t) max_il + 1, -1);
     for (size_t li = 0; li < mc->layers.size(); ++li) { if (mc->layers[li].pub.il >= 0) { mc->cs_li[(size_t) mc->layers[li].pub.il] = (int32_t) li; } }
+    for (size_t s = 0; s < mc->slot_owner.size(); ++s) {   // a looped layer's later runs: their shadows' hooks name the slot (llama_moe_cache_cs_shadow_fork)
+        const int o = mc->slot_owner[s];
+        if (o >= 0 && o != (int) s && mc->cs_li[s] < 0) { mc->cs_li[s] = mc->cs_li[(size_t) o]; }
+    }
     size_t n_snap = 0;
     for (auto & l : mc->layers)  { n_snap += l.pub.dev_table ? (size_t) ggml_nelements(l.pub.dev_table) : 0; }
     for (auto & l : mc->shadows) { n_snap += (size_t) ggml_nelements(l.pub.dev_table); }
@@ -15626,6 +15654,8 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {  
         if (shadow >= 0) {
             if ((size_t) shadow >= mc->shadows.size() || mc->shadows[(size_t) shadow].pub.il != il) { return; }
             li = mc->layers.size() + (size_t) shadow;
+        } else if (mc->layers[li].pub.il != il) {   // a later run of a looped layer with no shadow (the graph's own chain, not built into this graph): never the layer's entry
+            return;
         }
         if (li >= mc->cs_pos.size() || mc->cs_pos[li] < 0) { return; }
         const size_t p = (size_t) mc->cs_pos[li];
