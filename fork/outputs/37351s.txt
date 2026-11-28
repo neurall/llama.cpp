@@ -1,0 +1,34 @@
+run 37351 | stock-b12833-official | pf12k | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 42.84 o/s | prompt 874.6 i/s | 1024 tokens | args: -np 1 -c 16384 | power ? W | 2026-11-28 17:07:09
+
+Here's a thinking process:
+
+1.  **Understand User Request:** The user wants a code review of two provided source files: `common/json-schema-to-grammar.cpp` and `common/arg.cpp`. The code appears to be part of a C++ project (likely Llama.cpp or similar, given the context like `common_chat_schema`, `ggml`, `LLAMA_EXAMPLE_*`, etc.).
+
+2.  **Analyze File 1: `common/json-schema-to-grammar.cpp`**
+    *   **Purpose:** Converts JSON schemas to a grammar format (likely for LLM context/grammar generation).
+    *   **Key Components:**
+        *   `build_repetition`: Handles repetition rules (min/max items, separators).
+        *   `build_min_max_int`: Generates regex-like grammar for integer ranges.
+        *   `PRIMITIVE_RULES`, `STRING_FORMAT_RULES`: Predefined grammar rules for JSON types.
+        *   `common_chat_schema_converter`: Main class handling conversion.
+        *   `visit`: Dispatches based on schema kind.
+        *   `_pattern_to_rule`: Converts regex patterns to grammar.
+        *   `_not_strings`: Generates a trie-based rule to exclude specific strings.
+        *   `_build_object_rule`: Handles JSON object properties, required/optional, additional properties.
+        *   `json_schema_to_grammar`, `build_grammar`: Entry points.
+    *   **Potential Issues/Improvements:**
+        *   *Complexity & Readability:* The code is quite dense. `_pattern_to_rule` has a complex recursive lambda `transform` that parses regex manually. This is error-prone and hard to maintain.
+        *   *Regex Handling:* The manual regex parser handles `^`, `$`, `.`, `()`, `[]`, `|`, `*`, `+`, `?`, `{}`. It throws `unsupported_pattern` or `invalid_pattern`. This is good for safety but might miss edge cases. The `ESCAPED_IN_REGEXPS_BUT_NOT_IN_LITERALS` set is used to escape regex metacharacters in literals. This seems correct but could be simplified.
+        *   *Integer Range Generation (`build_min_max_int`):* Very complex. It tries to generate a compact grammar for integer ranges. It handles negative numbers, min/max, and decimal places. The logic is intricate and might have bugs or produce overly verbose/incorrect grammar for edge cases. For example, the `uniform_range` lambda is recursive and complex.
+        *   *Object Rule Generation (`_build_object_rule`):* Handles required/optional properties and additional properties. The recursive `get_recursive_refs` function generates a grammar for optional properties. It might produce a very large/complex grammar for many optional properties. The logic for `*` (additional properties) vs named optional properties is mixed.
+        *   *Trie for `_not_strings`:* Uses a trie to generate a grammar that rejects specific strings. This is clever but might be inefficient or produce overly complex grammar for many strings.
+        *   *Error Handling:* Uses `_errors` and `_warnings` vectors. Throws exceptions in `check_errors()`. Good, but warnings are printed to stderr, which might not be ideal for library usage.
+        *   *Performance/Resource Management:* Uses `std::map` and `std::unordered_map` for rules. `_add_rule` handles duplicates by appending suffixes. This is fine but could be optimized.
+        *   *Constants/Types:* `MAX_PATTERN_DEPTH = 100` is hardcoded. `decimals_left = 16` in `build_min_max_int` is hardcoded. These might need to be configurable or documented.
+        *   *Missing Includes/Dependencies:* Uses `string_repeat`, `string_join`, `string_split`, `common_unicode_cpt_to_utf8`, `common_trie`, `common_chat_schema`, `common_grammar_builder`, `common_json`. These are likely from other headers. The review should note that external dependencies are assumed.
+        *   *Code Style:* Uses `static` functions, lambdas, `std::function`. Some lambdas capture by reference, which is fine but could be verbose. The `transform` lambda inside `_pattern_to_rule` is deeply nested and captures `i`, `length`, `seq`, etc. This is a bit hard to read.
+        *   *Potential Bugs:*
+            *   `build_repetition`: When `min_items == 0 && max_items == 1`, returns `item_rule + "?"`. Correct.
+            *   `build_min_max_int`: The logic for negative numbers and ranges is complex. Might have off-by-one errors or produce invalid grammar for certain ranges.
+            *   `_pattern_to_rule`: The regex parser doesn't handle character classes with ranges like `[a-z]` properly
+---
