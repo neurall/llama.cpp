@@ -1524,7 +1524,11 @@ void common_spec_auto(common_params & params) {
     const double ratio = vram ? (double) common_model_file_size(params.model.path) / vram : 1e9;
     // measured: Qwen3.8-Flash-Next (1.9x VRAM, 95% cache hits) is fastest at 2, GLM-5.3-Flash (2.3x) at 0
     dft.n_start = ratio <= 1 ? 3 : ratio <= 2 ? 2 : 0;
-    if (!dft.n_max_user) {
+    const bool mtp_head = std::find(params.speculative.types.begin(), params.speculative.types.end(),
+                                    COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+    // fork: an MTP draft keeps the default cap: the draft then takes the room of the target's bell (common_speculative_impl_draft_mtp) and the server's
+    // estimate picks within it. The cap of 2 hid depth 3 and deeper from every model bigger than the VRAM ("--moe spec-depth=3" ran depth 2, 2026-11-28)
+    if (!dft.n_max_user && !mtp_head) {
         dft.n_max = ratio <= 1 ? 5 : 2; // bigger than VRAM: 2 measured best (Qwen); --spec-draft-n-max raises it
     }
     {   // fork: a depth the server's tuner measured on these GPUs before is the start (and a reason to load the draft), not the size guess
@@ -1532,7 +1536,7 @@ void common_spec_auto(common_params & params) {
         char b[32];
         if (llama_state_get(key.first.c_str(), key.second.c_str(), b, sizeof b) && atoi(b) >= 0) {
             dft.n_start = atoi(b);
-            if (!dft.n_max_user) { dft.n_max = std::max(dft.n_max, dft.n_start + 1); }   // room for the tuner to look one step up
+            if (!dft.n_max_user && !mtp_head) { dft.n_max = std::max(dft.n_max, dft.n_start + 1); }   // room for the tuner to look one step up
             LOG_INF("%s: model %.1fx free VRAM: draft depth starts at %d (measured before, [%s] %s), max %d\n", __func__, ratio, dft.n_start,
                     key.first.c_str(), key.second.c_str(), dft.n_max);
             return;
@@ -1540,8 +1544,6 @@ void common_spec_auto(common_params & params) {
     }
     // an MTP head loaded with -md (one layer, shares the target's embeddings: Qwen3.8 shared 1.9 GB) is kept like built-in MTP:
     // measured 1 GPU, Qwen3.8 IQ4_XS 3.7x free VRAM, Adamant's MTP 104-109 o/s vs 69 without; the depth tuner measures from 0
-    const bool mtp_head = std::find(params.speculative.types.begin(), params.speculative.types.end(),
-                                    COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
     if (dft.n_start == 0 && !dft.n_max_user && params.speculative.has_dft() && !mtp_head) {
         // measured (GLM-5.3-Flash, 2.3x VRAM, separate -md draft with MoE experts): the draft's VRAM
         // costs the expert cache more than drafting gains, even at depth 0; --spec-draft-n-max N
