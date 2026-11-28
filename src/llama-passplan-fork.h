@@ -182,3 +182,10 @@ static inline bool ppx_ring_floor(const std::vector<R> & rcls, const std::vector
 static inline int64_t ppx_refused_rerun_from(bool outputs_on_last_only, int64_t n_tokens_prev) {
     return outputs_on_last_only ? n_tokens_prev : 0;
 }
+
+// How much a graph's lend grows when the cells grow by dcells (need_at_cells), for a pass of `tokens` whose masks gain `cols` columns: the host-side mask inputs the
+// cards copy (host_bpc bytes per token per cell, measured at start-up), the per-head folded bias mask the graph builds on the card (rel_bpc per token per cell, see
+// llama_rel_mask_bpc_fork) and the f16 copies of a quantized KV (kv_pc per cell).
+static inline size_t ppx_lend_growth(double host_bpc, double rel_bpc, double tokens, double cols, double kv_pc, double dcells) {
+    return (size_t) ((host_bpc + rel_bpc) * tokens * cols + kv_pc * dcells);
+}

@@ -268,6 +268,8 @@ void llama_moe_cache_note_graph_cells_fork(ggml_backend_dev_t dev, uint32_t n_to
 // host buffer of a pass: H(u, k) = u * (a * k + b) + c for u pass tokens and k cells, fitted from three small reserves at startup (host_calibrate), file level: one context per process
 static double g_host_a = 0.0, g_host_b = 0.0, g_host_c = 0.0, g_host_d = 0.0;
 void llama_moe_cache_pp_cells_fork(uint64_t cells_end);
+void llama_moe_cache_rel_mask_bpc_fork(double bytes_per_token_cell);   // llama-moecache-fork.cpp: the per-head bias mask of the graph (Inkling 2)
+bool llama_rel_fa_bias_opt_fork();   // llama-graph.cpp
 void llama_moe_cache_mask_bpc_fork(double bytes_per_token_cell);   // llama-moecache-fork.cpp: the graph lend's growth with the cells (the cards' copies of the masks)   // llama-moecache-fork.cpp: the cells the next planned call ends at (its compute grows with them); declared here, no header edit
 static bool   g_host_cal = false, g_host_ok = false;
 static uint64_t g_host_held = 0;   // the pinned host buffer the scheduler holds (decode keeps it current)
@@ -2413,7 +2415,8 @@ void llama_context::sched_reserve() {
             g_host_d = std::max(0.0, (r2 - r1) / (k2 - k1));
             g_host_c = std::max(0.0, r1 - g_host_d * k1);
             g_host_ok = h21 > 0 && s1 > 0;
-            if (g_host_ok) { llama_moe_cache_mask_bpc_fork(g_host_a); }   // the cards get copies of the same inputs: the pool's lend estimate grows with the cells by as much
+            if (g_host_ok) { llama_moe_cache_mask_bpc_fork(g_host_a); }
+            llama_moe_cache_rel_mask_bpc_fork(llama_rel_mask_bpc_fork(model.hparams.n_relative_extent > 0, llama_rel_fa_bias_opt_fork() && cparams.flash_attn, cparams.flash_attn, model.hparams.n_head()));   // the cards get copies of the same inputs: the pool's lend estimate grows with the cells by as much
             LLAMA_LOG_WARN("%s: host buffer of a pass: %.0f MiB at (%.0f tokens, %.0f cells), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f) -> %.3f bytes per token per cell + %.0f bytes per token + %.3f bytes per cell + %.0f KiB\n", __func__,
                     h11 / 1048576.0, u1, k1, h21 / 1048576.0, u2, k1, h12 / 1048576.0, u1, k2, h22 / 1048576.0, u2, k2, g_host_a, g_host_b, g_host_d, g_host_c / 1024.0);
         }

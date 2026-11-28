@@ -11,9 +11,11 @@
 //
 // build: cmake --build <dir> --target test-pass-fork;  run: ctest -R test-pass-fork   or   test-pass-fork [iterations] [seed]
 #include "../src/llama-passplan-fork.h"
+#include "../src/llama-kvpad-fork.h"
 #include "../src/llama-poolalloc-fork.h"
 #include "../ggml/src/ggml-sched-fork.h"
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -457,6 +459,19 @@ static void test_refused_rerun() {
     report("logits on every token, first pass refused: from token 0", ppx_refused_rerun_from(false, 0) == 0);
 }
 
+static void test_lend_growth() {
+    printf("lend growth with the cells (Inkling 2 Mini PPL, 2026-11-28)\n");
+    const double MiB = 1048576.0, tok = 2731, c0 = 8192, c1 = 16384;
+    const double base = 2928.4 * MiB;                                   // the graph measured at 8192 cells
+    const double host_bpc = (4226.5 - 2928.4) * MiB / (tok * (c1 - c0)) - 48.0;   // what the start-up calibration saw: the rest of the 60.8 bytes per token per cell
+    const double rel = llama_rel_mask_bpc_fork(true, false, true, 24);
+    report("per-head mask bytes: 24 heads, f16", rel == 48.0);
+    report("no per-head mask: another model, or flash attention's indexed bias", llama_rel_mask_bpc_fork(false, false, true, 24) == 0.0 && llama_rel_mask_bpc_fork(true, true, true, 24) == 0.0);
+    const double est = (base + (double) ppx_lend_growth(host_bpc, rel, tok, c1 - c0, 0.0, c1 - c0)) / MiB;
+    report("the estimate at 16384 cells reaches the graph that ran (4226.5 MiB, 1%)", std::fabs(est - 4226.5) < 42.0, fmt("estimated %.1f MiB", est));
+    report("the estimate no longer fits the 3717.9 MiB lend: the pass is planned smaller", est > 3717.9);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -471,6 +486,7 @@ int main(int argc, char ** argv) {
     test_split_class();
     test_ring_floor();
     test_refused_rerun();
+    test_lend_growth();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
