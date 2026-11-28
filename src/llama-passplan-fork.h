@@ -145,3 +145,32 @@ static inline int ppx_pick_chunks(uint32_t n, const uint32_t * cap_in, const int
 static inline void ppx_cap_err(const uint32_t * est, const uint32_t * now, int n_cand, double * err) {
     for (int i = 0; i < n_cand; ++i) { err[i] = est[i] > 0 && now[i] > 0 && est[i] > now[i] ? (double) est[i] / (double) now[i] - 1.0 : 0.0; }
 }
+// Where a card's ring reserve starts for a layer in N chunks (cs_ring_floor): one entry of the largest class plus two largest blocks short of tail_end, moved down to the
+// block edge of the home it falls in. fe: that start. ring_hi(rc): the class's grid blocks in front of the tail area (the stream never writes the tail area's blocks).
+// False when a class holds less than one entry (ceil(E/N) blocks) between fe and there. R: E, B, gn, gbase. S: base, n, B.
+template <class R>
+static inline int32_t ppx_ring_hi(const R & rc, size_t tail_end) {
+    return std::min<int32_t>((int32_t) rc.gn, tail_end > rc.gbase ? (int32_t) ((tail_end - rc.gbase) / rc.B) : 0);
+}
+template <class R, class S>
+static inline bool ppx_ring_floor(const std::vector<R> & rcls, const std::vector<S> & segs, size_t tail_end, int N, size_t & fe) {
+    if (rcls.empty() || N <= 0) { return false; }
+    size_t Lmax = 0, Bmax = 0;
+    for (const auto & rc : rcls) { Lmax = std::max(Lmax, (size_t) ((rc.E + N - 1) / N) * rc.B); Bmax = std::max<size_t>(Bmax, rc.B); }
+    fe = tail_end - std::min(Lmax + 2 * Bmax, tail_end);
+    for (bool moved = true; moved; ) {
+        moved = false;
+        for (const auto & sg : segs) {
+            const size_t end = sg.base + (size_t) sg.n * sg.B;
+            if (sg.B == 0 || fe <= sg.base || fe >= end) { continue; }
+            const size_t edge = sg.base + (fe - sg.base) / sg.B * sg.B;
+            if (edge < fe) { fe = edge; moved = true; }
+        }
+    }
+    for (const auto & rc : rcls) {
+        const int32_t lo = fe > rc.gbase ? (int32_t) ((fe - rc.gbase + rc.B - 1) / rc.B) : 0;
+        if (ppx_ring_hi(rc, tail_end) - lo < (rc.E + N - 1) / N) { return false; }
+    }
+    return true;
+}
+

@@ -427,6 +427,29 @@ static void test_split_class() {
     report("a stream split is named by its slots, not by its reduce", ggml_sched_cs_split_name("ffn_moe_cs_slots-0") && !ggml_sched_cs_split_name("ffn_moe_cs_rel-0"));
 }
 
+// Qwen3.8 IQ3_S at 8 GB simulated (2026-11-28): the last class's grid counts 163 blocks of the tail area, which the stream never writes; a layer in 1 chunk passed and aborted
+static void test_ring_floor() {
+    printf("Testing the ring reserve's per-class block count (--moe staging=0):\n");
+    struct R { int32_t E, gn; size_t B, gbase; };
+    struct S { size_t base; int n; size_t B; };
+    const size_t B[7] = { 1900800, 2663424, 1749888, 1511424, 2344320, 2201472, 1983744 };
+    const int    n[7] = { 112, 36, 108, 180, 324, 504, 540 };
+    const int    g[7] = { 1781, 1191, 1758, 1911, 1116, 843, 540 };
+    std::vector<R> rc; std::vector<S> sg; size_t base = 0;
+    for (int i = 0; i < 7; ++i) { rc.push_back({ 512, g[i], B[i], 0 }); sg.push_back({ base, n[i], B[i] }); base += (size_t) n[i] * B[i]; }
+    const size_t tail_end = 3386790144ull;
+    // each grid starts where the one before it ends in the memory order, reaching over the next classes: gbase = own base
+    for (int i = 0; i < 7; ++i) { rc[(size_t) i].gbase = sg[(size_t) i].base; }
+    size_t fe = 0;
+    report("the layout ends at 3710140416", base == 3710140416ull);
+    report("a layer in 1 chunk does not fit: the last class has 377 blocks in front of the tail, not 540", !ppx_ring_floor(rc, sg, tail_end, 1, fe));
+    bool all = true;
+    for (int N = 2; N <= 8; ++N) { all = all && ppx_ring_floor(rc, sg, tail_end, N, fe); }
+    report("a layer in 2..8 chunks fits", all);
+    report("at 8 chunks the floor is 168 MiB short of the tail", ppx_ring_floor(rc, sg, tail_end, 8, fe) && (int) ((tail_end - fe) / 1048576.0) == 168);
+    report("the last class's blocks in front of the tail are 377", ppx_ring_hi(rc[6], tail_end) == 377);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -439,6 +462,7 @@ int main(int argc, char ** argv) {
     test_pass_cut();
     test_lend_line();
     test_split_class();
+    test_ring_floor();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
