@@ -21,3 +21,17 @@ static inline std::vector<rr_run> rr_build_runs(const size_t * off, const size_t
     }
     return r;
 }
+
+// The RAM pool's reader holds element e of a tensor and takes its neighbours along: of the next `window` queued jobs q[0..], those of the same tensor at e + 1, e + 2, ...
+// in turn (the queue interleaves a layer's tensors: up e, gate e, down e, up e + 1), that still wait for a read (free), while the run stays within cap bytes
+// (first_bytes the run so far, esz added per element). Returns their queue indices, ascending. A gap in e ends the run.
+struct rr_cand { int tensor; long long e; bool free; };
+static inline std::vector<size_t> rr_pick_next(int tensor, long long e, const rr_cand * q, size_t n, size_t window, size_t esz, size_t first_bytes, size_t cap) {
+    std::vector<size_t> r;
+    long long nxt = e + 1;
+    size_t bytes = first_bytes;
+    for (size_t i = 0; i < n && i < window && bytes + esz <= cap; ++i) {
+        if (q[i].tensor == tensor && q[i].e == nxt && q[i].free) { r.push_back(i); ++nxt; bytes += esz; }
+    }
+    return r;
+}

@@ -20,6 +20,7 @@
 #include "ggml-hist-fork.h"
 #include "ggml-impl.h"
 #include "ggml-read-fork.h"
+#include "../../src/llama-readruns-fork.h"
 #include "ggml-rampool-tune-fork.h"
 
 #include <algorithm>
@@ -415,16 +416,11 @@ void rp_reader(rp_pool * p) {
             const size_t cap_run = sr_blk();
             rp_tensor & t0 = *j.t;
             if (t0.dfd >= 0 && (t0.esz + t0.pad) * 2 <= cap_run) {
-                int64_t nxt = j.e + 1;
-                size_t bytes = (size_t) (t0.esz + t0.pad);
-                for (size_t i = 0; i < q.size() && i < 64 && bytes + t0.esz <= cap_run; ) {
-                    const rp_job & x = q[i];
-                    if (x.t == &t0 && x.e == nxt && t0.rec[x.e].state == RP_READING && !t0.rec[x.e].claimed) {
-                        t0.rec[x.e].claimed = true;
-                        run.push_back(x); q.erase(q.begin() + (std::ptrdiff_t) i);
-                        ++nxt; bytes += t0.esz;
-                    } else { ++i; }
-                }
+                std::vector<rr_cand> cand;
+                for (size_t i = 0; i < q.size() && i < 64; ++i) { cand.push_back({ q[i].t->idx, q[i].e, q[i].t == &t0 && t0.rec[q[i].e].state == RP_READING && !t0.rec[q[i].e].claimed }); }
+                const std::vector<size_t> pick = rr_pick_next(t0.idx, j.e, cand.data(), cand.size(), 64, t0.esz, (size_t) (t0.esz + t0.pad), cap_run);
+                for (size_t k = 0; k < pick.size(); ++k) { t0.rec[q[pick[k]].e].claimed = true; run.push_back(q[pick[k]]); }
+                for (size_t k = pick.size(); k-- > 0; ) { q.erase(q.begin() + (std::ptrdiff_t) pick[k]); }
             }
         }
         rp_tensor & t = *j.t;

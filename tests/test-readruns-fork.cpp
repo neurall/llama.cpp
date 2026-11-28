@@ -4,6 +4,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <vector>
 
 int main() {
     const size_t A = 4096, E = 700 * 1024;   // an expert slice: 0.7 MiB, the next one starts right behind it
@@ -28,6 +29,25 @@ int main() {
     r = rr_build_runs(off, len, 1, A, 0, 4096);
     assert(r.size() == 1 && r[0].count == 1);
     assert(rr_build_runs(off, len, 0, A, 0, 4096).empty());
+    // the pool reader's neighbours: queue up e, gate e, down e, up e+1 ... (tensors 0, 1, 2)
+    {
+        std::vector<rr_cand> q;
+        for (long long e = 5; e < 12; ++e) { for (int t = 0; t < 3; ++t) { q.push_back({ t, e, true }); } }   // reader holds (tensor 0, e 4)
+        auto p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 32u << 20);
+        assert(p.size() == 7 && p[0] == 0 && p[1] == 3 && p[6] == 18);                  // the old rule: no neighbours, 8 reads
+        p = rr_pick_next(1, 4, q.data(), q.size(), 64, E, E, 32u << 20);
+        assert(p.size() == 7 && p[0] == 1);
+        p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 4u << 20);                  // cap: E + 4 x E <= 4 MiB (E = 700 KiB): 4 more
+        assert(p.size() == 4 && p.back() == 9);
+        q[3].free = false;                                                               // e 6 of tensor 0 is claimed elsewhere: the run ends before it
+        p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 32u << 20);
+        assert(p.size() == 1 && p[0] == 0);
+        q[3].free = true; q[3].e = 7;                                                    // a gap in e
+        p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 32u << 20);
+        assert(p.size() == 1);
+        p = rr_pick_next(0, 4, q.data(), q.size(), 4, E, E, 32u << 20);                  // the window: 4 jobs hold e 5 and no more
+        assert(p.size() == 1);
+    }
     printf("test-readruns-fork: ok\n");
     return 0;
 }
