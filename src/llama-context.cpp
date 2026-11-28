@@ -268,8 +268,9 @@ void llama_moe_cache_note_graph_cells_fork(ggml_backend_dev_t dev, uint32_t n_to
 // host buffer of a pass: H(u, k) = u * (a * k + b) + c for u pass tokens and k cells, fitted from three small reserves at startup (host_calibrate), file level: one context per process
 static double g_host_a = 0.0, g_host_b = 0.0, g_host_c = 0.0, g_host_d = 0.0;
 void llama_moe_cache_pp_cells_fork(uint64_t cells_end);
-void llama_moe_cache_rel_mask_bpc_fork(double bytes_per_token_cell);   // llama-moecache-fork.cpp: the per-head bias mask of the graph (Inkling 2)
-bool llama_rel_fa_bias_opt_fork();   // llama-graph.cpp
+void llama_moe_cache_out_row_fork(double row_b);   // llama-moecache-fork.cpp: bytes a graph holds per output token (the logits)
+void llama_moe_cache_call_outputs_fork(uint32_t n_out);   // the outputs of the call being planned
+void llama_moe_cache_pass_outputs_fork(uint32_t n_out);   // the outputs of the pass whose graph is lent
 void llama_moe_cache_mask_bpc_fork(double bytes_per_token_cell);   // llama-moecache-fork.cpp: the graph lend's growth with the cells (the cards' copies of the masks)   // llama-moecache-fork.cpp: the cells the next planned call ends at (its compute grows with them); declared here, no header edit
 static bool   g_host_cal = false, g_host_ok = false;
 static uint64_t g_host_held = 0;   // the pinned host buffer the scheduler holds (decode keeps it current)
@@ -2445,7 +2446,23 @@ void llama_context::sched_reserve() {
             g_host_c = std::max(0.0, r1 - g_host_d * k1);
             g_host_ok = h21 > 0 && s1 > 0;
             if (g_host_ok) { llama_moe_cache_mask_bpc_fork(g_host_a); }
-            llama_moe_cache_rel_mask_bpc_fork(llama_rel_mask_bpc_fork(model.hparams.n_relative_extent > 0, llama_rel_fa_bias_opt_fork() && cparams.flash_attn, cparams.flash_attn, model.hparams.n_head()));   // the cards get copies of the same inputs: the pool's lend estimate grows with the cells by as much
+            {   // the logits: bytes a graph holds per output token, from the graph (512 tokens, every one an output against one output; the first GPU's compute buffer)
+                size_t gi = SIZE_MAX;
+                for (size_t bi = 0; bi < backend_ptrs.size() && gi == SIZE_MAX; ++bi) { if (ggml_backend_dev_is_gpu(ggml_backend_get_device(backend_ptrs[bi]))) { gi = bi; } }
+                if (gi != SIZE_MAX) {
+                    auto gpu_bytes = [&](uint32_t nout) -> double {
+                        llama_kv_reserve_override_fork(4096);
+                        auto mc = memory->init_full();
+                        std::vector<size_t> sz(backend_ptrs.size(), 0);
+                        graph_reserve(512, 1, nout, mc.get(), true, sz.data());
+                        llama_kv_reserve_override_fork(0);
+                        return (double) sz[gi];
+                    };
+                    const double row_b = std::max(0.0, (gpu_bytes(512) - gpu_bytes(1)) / 511.0);
+                    llama_moe_cache_out_row_fork(row_b);
+                    LLAMA_LOG_WARN("%s: a graph holds %.0f KiB per output token (the logits)\n", __func__, row_b / 1024.0);
+                }
+            }
             LLAMA_LOG_WARN("%s: host buffer of a pass: %.0f MiB at (%.0f tokens, %.0f cells), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f) -> %.3f bytes per token per cell + %.0f bytes per token + %.3f bytes per cell + %.0f KiB\n", __func__,
                     h11 / 1048576.0, u1, k1, h21 / 1048576.0, u2, k1, h12 / 1048576.0, u1, k2, h22 / 1048576.0, u2, k2, g_host_a, g_host_b, g_host_d, g_host_c / 1024.0);
         }
@@ -4375,6 +4392,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         // target's graph went back to the free list, the after-prompt refill uploaded experts into them, and the draft's scratch writes (its own streams) raced
         // the target's verify step: illegal memory access at depth 2 and 3 (DeepSeek 4.1 + Lucebox draft, tetris prompt, reasoning off, 2026-10-27)
         // the pool's own context calls it with the lend dropped too (moe_alias_bufs cleared): the KV pad rows in the pool are zeroed there (poison NaN otherwise, 2026-11-11)
+        if (cparams.moe_cache_started && !cparams.ctx_other) { uint32_t no = 0; for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { no += ubatch.output[i] != 0; } llama_moe_cache_pass_outputs_fork(no); }
         { st_piece sp(5); if (cparams.moe_cache_started && !cparams.ctx_other && llama_moe_cache_alias_fork(sched.get(), (int32_t) ubatch.n_tokens)) { reuse = false; } }   // the KV zone moved behind this graph: build it again
         if (!moe_alias_bufs.empty() && llama_moe_cache_pp_short_fork()) { reuse = false; }   // the lend left a layer of the prompt chain too few blocks
         if (const char * why = moe_alias_bufs.empty() ? nullptr : llama_moe_cache_alias_err_fork()) {   // fork: the graph and the KV do not fit the pool: this pass is refused (the request fails, the server lives)
@@ -5225,6 +5243,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
 
     GGML_ASSERT(n_tokens_all <= cparams.n_batch);
+    if (cparams.moe_cache_started && !cparams.ctx_other) { llama_moe_cache_call_outputs_fork(n_outputs_all); }   // fork: the pool's passes carry the call's logits (ppx_need_for_outputs)
 
     GGML_ASSERT((cparams.causal_attn || cparams.n_ubatch >= n_tokens_all) && "non-causal attention requires n_ubatch >= n_tokens");
 

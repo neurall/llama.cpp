@@ -183,9 +183,10 @@ static inline int64_t ppx_refused_rerun_from(bool outputs_on_last_only, int64_t 
     return outputs_on_last_only ? n_tokens_prev : 0;
 }
 
-// How much a graph's lend grows when the cells grow by dcells (need_at_cells), for a pass of `tokens` whose masks gain `cols` columns: the host-side mask inputs the
-// cards copy (host_bpc bytes per token per cell, measured at start-up), the per-head folded bias mask the graph builds on the card (rel_bpc per token per cell, see
-// llama_rel_mask_bpc_fork) and the f16 copies of a quantized KV (kv_pc per cell).
-static inline size_t ppx_lend_growth(double host_bpc, double rel_bpc, double tokens, double cols, double kv_pc, double dcells) {
-    return (size_t) ((host_bpc + rel_bpc) * tokens * cols + kv_pc * dcells);
+// A graph's bytes carry the logits of the pass's outputs (one row of the vocabulary per output token, row_b bytes as the graph measures them). The sizes a pool has
+// measured came from passes with other outputs than the call to plan: llama-perplexity asks logits for the second half of a chunk, so its first passes hold few rows and
+// the passes at the end of the call all of them (Inkling 2 Mini: 2915 MiB at 1707 outputs, 4226 MiB at 2731 outputs, the pool lent 3400). The measured size is taken
+// net of its own rows and the rows of the worst pass of the call (the call's outputs sit at its end: at most min(pass, outputs of the call)) are added.
+static inline double ppx_need_for_outputs(double measured, double measured_out, double row_b, double n_pass, double n_out_call) {
+    return std::max(0.0, measured - measured_out * row_b) + std::min(n_pass, n_out_call) * row_b;
 }
