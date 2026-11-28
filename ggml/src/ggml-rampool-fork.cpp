@@ -52,6 +52,9 @@
 #include <sched.h>
 #endif
 #endif
+#ifdef _WIN32
+#include <malloc.h>   // _aligned_malloc / _aligned_free (rp_bounce_new)
+#endif
 
 namespace {
 
@@ -242,13 +245,20 @@ void rp_thread_setup() {
 #endif
 }
 
-char * rp_bounce_new(size_t n) {
+char * rp_bounce_new(size_t n) {   // sector-aligned: a direct read lands in it (Windows: FILE_FLAG_NO_BUFFERING wants it as O_DIRECT does)
 #ifndef _WIN32
     void * b = nullptr;
     return posix_memalign(&b, RP_SECTOR, n) == 0 ? (char *) b : nullptr;
 #else
-    (void) n;
-    return nullptr;
+    return (char *) _aligned_malloc(n, RP_SECTOR);   // was nullptr: every pool read on Windows failed (bounce != nullptr in the fill)
+#endif
+}
+
+void rp_bounce_free(char * b) {
+#ifndef _WIN32
+    free(b);
+#else
+    _aligned_free(b);
 #endif
 }
 
@@ -438,7 +448,7 @@ void rp_reader(rp_pool * p) {
         }
         p->done_cv.notify_all();
     }
-    free(bounce);
+    rp_bounce_free(bounce);
 }
 
 } // namespace
@@ -611,7 +621,7 @@ void ggml_rampool_fill_fork(void) {
                 g_rp_chunk_done(c.chunks[r.ck - ck0[r.t->cls]], p->ud);
             }
         }
-        free(bounce);
+        rp_bounce_free(bounce);
     };
     std::vector<std::thread> th;
     // the thread count from the fill's own rate (ggml-rampool-tune-fork.h): windows of at least 1 s and 1 GiB, doubled while it reads more than 5% faster
