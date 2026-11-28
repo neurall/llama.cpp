@@ -5,6 +5,7 @@
 // nothing may move under a pass in flight: it runs while the cache holds every expert of its cached layers on the layer's own card (no stream into the blocks,
 // no copy to another card) and each card's pool holds, beside those experts, the KV of the whole context and the lend of a full pass at the context's end
 // (no eviction later). --moe pipe-stock: unset = this rule, 0 = off, 1 = on whatever the cache holds (research).
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
@@ -34,3 +35,16 @@ static inline bool llama_pipe_on(const llama_pipe_in & p) { return llama_pipe_wh
 // decode chain's CPU side), and a host wait per layer stops the host from queueing the next passes: the cards run in turns (Qwen3.6 12k, two RTX 3090,
 // 2026-11-26: the planner took the prompt chain for a call under the pipeline, 78 waits of ~42 ms on its routers' ids). True: every other path sits out the call.
 static inline bool llama_pipe_lp_only(bool pipe_runs, bool lp_ok) { return pipe_runs && lp_ok; }
+
+// The room rule on one card's pool, in bytes: the pipeline never evicts under a pass in flight, so the pool must hold the experts it holds, the KV of the whole context, the draft
+// and the lend of the pass it runs. The lend of a pass of t tokens at the context's cells is the line a + b x t (ppx_lend_line over the measured passes).
+// Checking the cache path's largest pass (16384 tokens, 46 GiB at 262144 cells on Qwen3.6) turned the pipeline off on every start; the pipeline runs the stock tuner's passes.
+static inline bool llama_pipe_pass_fits(double pool, double held, double kv, double draft, double a, double b, double t) {
+    return held + kv + draft + a + b * t <= pool;
+}
+// the largest pass (a multiple of 256 tokens) the pool lends under that rule; 0: not even the line's constant fits
+static inline uint32_t llama_pipe_max_pass(double pool, double held, double kv, double draft, double a, double b) {
+    const double room = pool - held - kv - draft - a;
+    if (room <= 0.0 || b <= 0.0) { return 0; }
+    return (uint32_t) std::min(4294967295.0, room / b) / 256 * 256;
+}

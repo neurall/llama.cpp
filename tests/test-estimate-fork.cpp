@@ -767,6 +767,13 @@ int main() {
         check("one card (stock conditions fail): off, also forced", !llama_pipe_on(q));
         q = p; q.experts = 0; q.at_home = 0;
         check("no cached expert layer: off", !llama_pipe_on(q));
+        {   // the room rule at the pass the pipeline runs: Qwen3.6, 262144 cells, CUDA0 pool 22947 MiB, experts 4536, KV 2560, lend of 16384 tokens 46146 MiB (the 2026-11-28 log)
+            const double M = 1048576.0, pool = 22947 * M, held = 4536 * M, kv = 2560 * M, b = 46146.0 * M / 16384.0;
+            check("room: the 16384-token ceiling's lend does not fit (the old check turned the pipeline off)", !llama_pipe_pass_fits(pool, held, kv, 0, 0, b, 16384));
+            check("room: the stock tuner's 2048-token pass fits", llama_pipe_pass_fits(pool, held, kv, 0, 0, b, 2048));
+            check("room: the largest pass is 5376 tokens", llama_pipe_max_pass(pool, held, kv, 0, 0, b) == 5376);
+            check("room: no room beside the experts and the KV: pass 0", llama_pipe_max_pass(pool, pool, kv, 0, 0, b) == 0);
+        }
         check("pipeline runs, layer parallel can take the call: layer parallel only", llama_pipe_lp_only(true, true));
         check("pipeline runs, layer parallel cannot take the call: the planner picks", !llama_pipe_lp_only(true, false));
         check("no pipeline: the planner picks", !llama_pipe_lp_only(false, true));
