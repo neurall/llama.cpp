@@ -13,6 +13,7 @@
 // 35.0 t/s" where depth 0 alone ran 56 and depth 1 alone 63), the pick was noise, and a 1024-token reply lost 15 o/s against a pinned depth
 // (48 o/s with the tuner, 63-68 pinned).
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 
@@ -25,6 +26,7 @@ struct spec_depth_fork {
     static constexpr double DECAY = 0.985;   // a measured round weighs this much less a round later: a reply's text changes, the last ~65 rounds decide
     static constexpr int    BOUND = 256;     // measured rounds a depth that lost its comparison is left alone (doubled at each loss in a row, 16x at most),
                                              // and the age at which a draft position's acceptance is no longer believed
+    static constexpr int    SETTLE = 8;      // rounds of a block at a request's start: measuring begins when a block is no faster than the one before it
 
     int     cur    = -1;                       // depth in use; -1: no round yet
     int     skip   = 0;                        // rounds left that are not measured
@@ -42,6 +44,9 @@ struct spec_depth_fork {
     int64_t last_t  = 0;
     int     last_n  = 0;
     char    why[320] = "";                     // the last change or comparison, in words (the caller logs it and clears it)
+    bool    settling = false;                  // a request's first rounds: not measured yet
+    int     settle_n = 0, settle_blocks = 0;   // rounds in the block, blocks so far
+    double  settle_us = 0.0, settle_prev = 0.0;   // the block's time, the block before
 
     // the chance that draft k is accepted when the drafts before it were; < 0: no round offered it yet
     double q(int k) const {
@@ -62,10 +67,13 @@ struct spec_depth_fork {
         }
         return t;
     }
-    // us that draft d adds to a round: measured, or the nearest measured one (a draft more costs about the same at any depth); < 0: none measured
+    // us that draft d adds to a round: measured, or for a draft after the first the nearest measured one of those (one draft more costs about the same at
+    // any depth past the first). The first draft also pays for having a draft at all (the catch-up call, the fixed parts of the draft's calls): 9-11 ms
+    // against 5.6 for draft 2 (Qwen3.8 Flash Next IQ4_XS, one RTX 3090, 2026-11-28); taken as draft 2's cost it kept depth 2 from being tried. < 0: none
     double inc_est(int d) const {
+        if (d <= 1) { return d == 1 && inc[1] > 0.0 ? inc[1] : -1.0; }
         for (int o = 0; o <= D_MAX; ++o) {
-            if (d - o >= 1     && inc[d - o] > 0.0) { return inc[d - o]; }
+            if (d - o >= 2     && inc[d - o] > 0.0) { return inc[d - o]; }
             if (d + o <= D_MAX && inc[d + o] > 0.0) { return inc[d + o]; }
         }
         return -1.0;
@@ -80,10 +88,16 @@ struct spec_depth_fork {
         return d > cur ? u + i : std::max(0.25 * u, u - i);
     }
 
-    // a request starts: the pause before it is no round, and its first rounds (the cache refills after the prompt) are not measured
+    // a request starts: the pause before it is no round. Its first rounds run while the expert cache refills what the prompt took: a fifth slower at the
+    // start, level after 20-40 rounds (12k prompt, same model). Measured as they came, depth 0 read 21.3 ms a round (17.8 once level) and draft 1 cost
+    // 12.5 ms (8.9): the estimates built on them sent the pick back to depth 0 twice. They are not measured: measuring begins when a block of SETTLE
+    // rounds is no faster than the block before it (a short prompt: after two blocks), after 8 blocks at the latest
     void begin() {
         last_t = 0;
         skip   = std::max(skip, SKIP);
+        settling = true;
+        settle_n = settle_blocks = 0;
+        settle_us = settle_prev = 0.0;
     }
 
     void move_to(int d) {
@@ -103,16 +117,28 @@ struct spec_depth_fork {
             if (skip > 0) {
                 skip--;
             } else if (!(w >= 4.0 && dt > 5.0 * us / w)) {   // a stall (another slot, a context shift) is no round
-                us = us * DECAY + dt;
-                w  = w  * DECAY + 1.0;
+                // what the drafts were worth does not depend on the cache: counted from the first round
                 const int acc = std::min(n_gen - last_n - 1, cur);
                 for (int k = 1; k <= cur && acc >= k - 1; ++k) {
                     tested[k] = tested[k] * DECAY + 1.0;
                     taken [k] = taken [k] * DECAY + (acc >= k ? 1.0 : 0.0);
                 }
                 for (int k = 1; k <= D_MAX; ++k) { age[k] = k <= cur ? 0 : std::min(age[k] + 1, BOUND + 1); }
-                for (int & l : lost) { l -= l > 0; }
-                n_meas++;
+                if (settling) {
+                    settle_us += dt;
+                    if (++settle_n == SETTLE) {
+                        settle_blocks++;
+                        if ((settle_prev > 0.0 && settle_us >= 0.95 * settle_prev) || settle_blocks >= 8) { settling = false; }
+                        settle_prev = settle_us;
+                        settle_us   = 0.0;
+                        settle_n    = 0;
+                    }
+                } else {
+                    us = us * DECAY + dt;
+                    w  = w  * DECAY + 1.0;
+                    for (int & l : lost) { l -= l > 0; }
+                    n_meas++;
+                }
             }
         }
         last_t = now_us;
@@ -127,11 +153,12 @@ struct spec_depth_fork {
             move_to(d_max);
             return cur;
         }
-        if (skip > 0 || n_meas < N_FAST) {
+        if (skip > 0 || settling || n_meas < N_FAST || w <= 0.0) {
             return cur;
         }
-        // few rounds decide only a clear case: the margin a comparison needs falls to GAIN (and to none for the change being measured) at N_MIN rounds
-        const double margin = 1.0 + (GAIN - 1.0) * N_MIN / std::min(n_meas, N_MIN);
+        // few rounds decide only a clear case: the margin a comparison needs falls to GAIN (and to none for the change being measured) at N_MIN rounds,
+        // and on with the square root of the rounds to half of GAIN at 4 N_MIN: a neighbour 7% faster was not reached from estimates that read it 4-6%
+        const double margin = 1.0 + (GAIN - 1.0) * (n_meas < N_MIN ? (double) N_MIN / n_meas : std::max(0.5, std::sqrt((double) N_MIN / n_meas)));
         const double u_cur  = us / w;
         if (from >= 0) {   // the change being measured: both depths are measured now
             const double t_new = tokens(cur), t_old = tokens(from);
@@ -147,7 +174,7 @@ struct spec_depth_fork {
             }
             const int    deep = std::max(cur, from);
             const double d_us = cur > from ? u_cur - from_us : from_us - u_cur;
-            inc[deep] = std::max(1.0, inc[deep] > 0.0 ? 0.5 * inc[deep] + 0.5 * d_us : d_us);
+            inc[deep] = std::max(1.0, d_us);   // the two depths measured one after the other: this is what the draft costs now, older values are not mixed in
             snprintf(why, sizeof(why), "spec depth: %d %s: %.2f tokens in %.1f ms a round (%.1f t/s) against %.2f in %.1f ms at depth %d (%.1f t/s); draft %d costs a round %.1f ms",
                     cur, keep ? "kept" : "lost", t_new, u_cur / 1e3, r_new * 1e6, t_old, from_us / 1e3, from, r_old * 1e6, deep, inc[deep] / 1e3);
             const int was = from;

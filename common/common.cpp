@@ -1526,6 +1526,12 @@ void common_spec_auto(common_params & params) {
     dft.n_start = ratio <= 1 ? 3 : ratio <= 2 ? 2 : 0;
     const bool mtp_head = std::find(params.speculative.types.begin(), params.speculative.types.end(),
                                     COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+    // fork: an MTP head starts at depth 1 at any model size: its draft step is one layer, and what a draft is worth is known only once one is offered.
+    // From depth 0 the first comparison ran while the expert cache refilled after the prompt (Qwen3.8 Flash Next IQ4_XS, 3.6x free VRAM, 12k prompt,
+    // 2026-11-28: depth 1 pinned 57-63 o/s, depth 2 62-68, no draft 56; MiMo-V2.6, 2.8x: +9% with its MTP layers)
+    if (mtp_head && dft.n_start == 0) {
+        dft.n_start = 1;
+    }
     // fork: an MTP draft keeps the default cap: the draft then takes the room of the target's bell (common_speculative_impl_draft_mtp) and the server's
     // estimate picks within it. The cap of 2 hid depth 3 and deeper from every model bigger than the VRAM ("--moe spec-depth=3" ran depth 2, 2026-11-28)
     if (!dft.n_max_user && !mtp_head) {

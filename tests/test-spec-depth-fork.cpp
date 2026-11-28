@@ -1,11 +1,14 @@
 // Unit test of the server's draft depth pick (common/spec-depth-fork.h). No GPU, no model.
-// A simulated slot: a round at depth d costs base + d * inc (with noise), each draft is accepted with its position's chance when the drafts before it were,
-// and the first two rounds after a change of depth cost a rebuild each (measured: 137 ms entering one-token calls, 175 ms entering two-token calls, Qwen3.8
-// Flash Next with its MTP draft, one RTX 3090, 2026-11-28). The pick must run close to the best fixed depth, on the first request and on the ones after it.
+// A simulated slot: a round at depth d costs base, plus inc1 for the first draft (it also pays for having a draft at all: the catch-up call and the calls'
+// fixed parts), plus inc for each draft after it (with noise); each draft is accepted with its position's chance when the drafts before it were; the first
+// two rounds after a change of depth cost a rebuild each (measured: 137 ms entering one-token calls, 175 ms entering two-token calls, Qwen3.8 Flash Next
+// with its MTP draft, one RTX 3090, 2026-11-28); and the first rounds of a request are slower while the expert cache refills what the prompt took (a fifth
+// at the start, gone after 20-40 rounds; same model, 12k prompt). The pick must run close to the best fixed depth, on the first request and on the ones after.
 // -DSPEC_DEPTH_TEST_OLD runs the same checks on the rule this one replaced (alternating blocks of 8 rounds): it fails them, by the rebuilds.
 // build: cmake --build <dir> --target test-spec-depth-fork;  run: ctest -R test-spec-depth-fork
 #include "../common/spec-depth-fork.h"
 
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -15,15 +18,18 @@ static int g_fail = 0;
 
 struct world {
     const char * name;
-    double base_us, inc_us;          // a round at depth d: base + d * inc
+    double base_us, inc1_us, inc_us; // a round at depth d: base, + inc1 for the first draft, + inc for each one after it
+    double warm;                     // a request's first round costs this share more (the cache refills), falling off over about 12 rounds
     double q[9];                     // [k] chance that draft k is accepted when the drafts before it were
     double pen1_us, pen2_us;         // the first and second round after a change of depth cost this much more
     int    d_max;
+    int    starts[3];                // where a slot may start: the size guess for such a model, or a pick stored by an earlier run (-1: no more)
     double rate(int d) const {       // tokens a us at a fixed depth
         double t = 1.0, p = 1.0;
         for (int k = 1; k <= d; ++k) { p *= q[k]; t += p; }
-        return t / (base_us + d * inc_us);
+        return t / us(d);
     }
+    double us(int d) const { return base_us + (d >= 1 ? inc1_us : 0.0) + std::max(0, d - 1) * inc_us; }
     int best() const { int b = 0; for (int d = 1; d <= d_max; ++d) { if (rate(d) > rate(b)) { b = d; } } return b; }
 };
 
@@ -72,7 +78,7 @@ static run_out request(tuner_t & tn, const world & wd, std::mt19937 & rng, int n
     std::uniform_real_distribution<double> u01(0.0, 1.0);
     std::normal_distribution<double> noise(1.0, 0.08);
     tn.begin();
-    int n_gen = 0, prev = -1, since = 2, changes = 0;
+    int n_gen = 0, prev = -1, since = 2, changes = 0, i_round = 0;
     const int64_t t0 = now;
     now += 3000000;   // the prompt
     const int64_t t_dec0 = now;
@@ -83,7 +89,7 @@ static run_out request(tuner_t & tn, const world & wd, std::mt19937 & rng, int n
         if (d != prev) { if (prev >= 0 && n_tok - n_gen - 1 >= wd.d_max) { changes++; since = 0; } prev = d; }
         int acc = 0;
         while (acc < d && u01(rng) < wd.q[acc + 1]) { acc++; }
-        double dt = (wd.base_us + d * wd.inc_us) * std::max(0.7, noise(rng));
+        double dt = wd.us(d) * std::max(0.7, noise(rng)) * (1.0 + wd.warm * std::exp(-i_round++ / 12.0));
         if (since == 0 && changes > 0) { dt += wd.pen1_us; }
         if (since == 1 && changes > 0) { dt += wd.pen2_us; }
         since++;
@@ -96,14 +102,15 @@ static run_out request(tuner_t & tn, const world & wd, std::mt19937 & rng, int n
 int main() {
     const world worlds[] = {
         // measured 2026-11-28 (pinned depths, 12k prompt): rounds 17.8 / 26.7 / 33.4 ms at depth 0 / 1 / 2, drafts accepted 0.76, then 0.66
-        { "verify 6.7 ms a draft (Qwen3.8 IQ4_XS, one 3090)", 17800, 6700, { 0, 0.76, 0.66, 0.60, 0.50, 0.45, 0.40, 0.35, 0.30 }, 60000, 75000, 5 },
-        { "verify 2 ms a draft (every expert on the card)",   17200, 2000, { 0, 0.80, 0.75, 0.70, 0.65, 0.60, 0.55, 0.50, 0.45 }, 60000, 75000, 5 },
-        { "a draft that misses",                              17800, 6700, { 0, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30 }, 60000, 75000, 5 },
-        { "verify 12 ms a draft (experts on the host)",       17800, 12000, { 0, 0.76, 0.66, 0.60, 0.50, 0.45, 0.40, 0.35, 0.30 }, 60000, 75000, 5 },
+        { "verify 6.7 ms a draft (Qwen3.8 IQ4_XS, one 3090)", 17800, 8900, 6700,  0.2, { 0, 0.76, 0.66, 0.60, 0.50, 0.45, 0.40, 0.35, 0.30 }, 60000, 75000, 5, { 0, 1, 2 } },
+        { "verify 2 ms a draft (every expert on the card)",   17200, 4000, 2000,  0.2, { 0, 0.80, 0.75, 0.70, 0.65, 0.60, 0.55, 0.50, 0.45 }, 60000, 75000, 5, { 2, 3, 4 } },
+        { "a draft that misses",                              17800, 8900, 6700,  0.2, { 0, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30, 0.30 }, 60000, 75000, 5, { 0, 1, 2 } },
+        { "verify 12 ms a draft (experts on the host)",       17800, 14000, 12000, 0.2, { 0, 0.76, 0.66, 0.60, 0.50, 0.45, 0.40, 0.35, 0.30 }, 60000, 75000, 5, { 0, 1, 2 } },
+        { "no refill after the prompt (a short prompt)",      17800, 8900, 6700,  0.0, { 0, 0.76, 0.66, 0.60, 0.50, 0.45, 0.40, 0.35, 0.30 }, 60000, 75000, 5, { 0, 1, 2 } },
     };
     const int n_seed = 48;
     for (const world & wd : worlds) {
-        for (int start : { 0, 2 }) {
+        for (int start : wd.starts) {
             const int    best   = wd.best();
             const double r_best = wd.rate(best);
             double first = 0.0, later = 0.0, worst_later = 1e9, ch_first = 0.0, ch_later = 0.0;
@@ -152,8 +159,10 @@ int main() {
         CHECK(t.tokens(2) == 1.0 + 0.75 + 0.75 * 0.75);   // draft 2 not offered yet: counted as draft 1
         CHECK(t.round_us(2) < 0.0);        // what a draft costs was never measured
         t.inc[1] = 8900.0;
-        CHECK(t.round_us(2) == 26700.0 + 8900.0);         // the nearest measured cost
+        CHECK(t.round_us(2) < 0.0);        // what the first draft costs says nothing of the second (it pays for having a draft at all)
         CHECK(t.round_us(0) == 26700.0 - 8900.0);
+        t.inc[3] = 6700.0;
+        CHECK(t.round_us(2) == 26700.0 + 6700.0);         // the nearest measured cost of a draft after the first
         CHECK(t.settled() == 1);
         t.from = 0;
         CHECK(t.settled() == 0);           // a depth still being measured is not stored
