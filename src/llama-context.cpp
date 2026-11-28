@@ -1,5 +1,6 @@
 #include "../ggml/src/ggml-evlog-fork.h"
 #include "llama-context.h"
+#include "llama-nextnrows-fork.h"
 #include "llama-backend-fork.h"
 #include "llama-kvtier-fork.h"
 #include "llama-opoffload-fork.h"
@@ -3753,7 +3754,8 @@ bool llama_context::h_nextn_dev_alloc() {
     };
     ctx_h_nextn_dev.reset(ggml_init(params));
 
-    h_nextn_dev = ggml_new_tensor_2d(ctx_h_nextn_dev.get(), GGML_TYPE_F32, model.hparams.n_embd_out(), cparams.n_batch + cparams.n_seq_max);
+    // fork: an MTP draft that keeps the last R rows of a call needs R + a spare row + one per seq, not n_batch (llama-nextnrows-fork.h)
+    h_nextn_dev = ggml_new_tensor_2d(ctx_h_nextn_dev.get(), GGML_TYPE_F32, model.hparams.n_embd_out(), h_nextn_tail_rows(cparams.n_batch, h_nextn_tail_state_fork().R, cparams.n_seq_max));
     ggml_set_name(h_nextn_dev, "h_nextn_dev");
 
     // fork: no VRAM beside the block pool: with a pool the rows sit at its start (h_nextn_front_fork); before the pool starts they take a buffer of their
@@ -5294,6 +5296,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
 
     const uint32_t n_tokens_all  = balloc->get_n_tokens();
+    if (cparams.embeddings_nextn_dev) { h_nextn_tail_state_fork().n_call = n_tokens_all; }   // fork: the h_nextn rows keep this call's tail
     const uint32_t n_outputs_all = balloc->get_n_outputs();
 
     if (output_all) {
@@ -9104,4 +9107,12 @@ llama_context * llama_get_ctx_other(struct llama_context * ctx) {
 // lends a draft the target's token embeddings and head (qwen4exp and glm5-next MTP files without them); such a draft keeps a KV of its own
 LLAMA_API bool llama_kv_shared_fork(const llama_context * ctx) {
     return ctx->get_cparams().ctx_other != nullptr && ctx->get_model().arch == LLM_ARCH_GEMMA4_ASSISTANT;
+}
+
+// fork: the h_nextn device rows keep the last n_rows of each call (an MTP draft that keeps that many prompt rows); 0: every row (n_batch). Allocated again
+// at the new size when the rows are on; returns the first row the caller owns (row base + s for seq s), or -1 when the rows are not on the device.
+int64_t llama_set_embeddings_nextn_tail_fork(llama_context * ctx, int32_t n_rows) {
+    h_nextn_tail_state_fork().R = std::max<int32_t>(0, n_rows);
+    if (!ctx->set_embeddings_nextn_dev(true)) { return -1; }
+    return h_nextn_tail_base((int64_t) llama_n_batch(ctx), h_nextn_tail_state_fork().R);
 }

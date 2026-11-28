@@ -11,6 +11,8 @@
 #include "sampling.h"
 #include "../src/llama-ext.h" // fork: llama_set_embeddings_layer_inp_last (DSpark prompt ring)
 #include "draft-ubatch-fork.h"
+#include "../src/llama-nextnrows-fork.h"   // fork: h_nextn_tail_row (the target keeps the tail rows of a call)
+#include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork
 void llama_draft_area_shrink_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit): the draft's area back to its decode calls
 bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.cpp (no header edit): the draft's KV is the target's (Gemma4Assistant)
 
@@ -2166,7 +2168,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     // target decode in place, and row n_batch_tgt + seq_id for the first token of seq_id, uploaded from pending_h
     // pending_h stays on the host: process() and accept() fetch it before the next target decode overwrites the rows
     bool    dev_rows    = false;
-    int32_t n_batch_tgt = 0;
+    int32_t n_batch_tgt = 0;   // fork: the first row the caller owns (row n_batch_tgt + seq_id); n_batch when the target keeps every row
+    int32_t n_tail_rows = 0;   // fork: rows of a call the target keeps (n_keep_prompt + 1, llama-nextnrows-fork.h); 0: every row
+    int32_t n_call_tgt  = 0;   // fork: tokens of the last target decode, for h_nextn_tail_row
     std::vector<int32_t> verify_row0; // [n_seq] device row of the first verify row, see verify_h_rows
 
     // fork, --moe draft-prompt-rows=N (user 2026-11-26: "no hogging vram during prefill"): a prompt pass runs no draft; its last N rows (token k with the
@@ -2260,27 +2264,42 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         n_batch_tgt = (int32_t) llama_n_batch(ctx_tgt);
         verify_row0.assign(n_seq, -1);
 
-        // shared memory and chained heads keep the host rows
-        if (!is_mem_shared && !chain_heads) {
-            dev_rows = llama_set_embeddings_nextn_dev(ctx_tgt, true) && llama_set_ctx_state_src(ctx_dft, ctx_tgt);
-            if (!dev_rows) {
-                llama_set_ctx_state_src(ctx_dft, nullptr);
-                llama_set_embeddings_nextn_dev(ctx_tgt, false);
-            }
-        }
-        SPC_TRC("- target h rows on the device: %s\n", dev_rows ? "yes" : "no");
-        if (const char * o = llama_moe_get_opt("draft-prompt-rows"); o && std::atoi(o) > 0) {
-            if (is_mem_shared || chain_heads || n_seq != 1) {
+        // fork: a prompt pass keeps its last rows and runs no draft, by default (2026-11-28, Qwen3.8 12k one 3090, same session: the full catch-up
+        // 1834/2123 i/s 54.9/57.8 o/s, accepted 78.5/76.1%; the last 512 rows 1929/2224 i/s 55.8/60.2 o/s, 82.0/69.3%). The rows kept: the draft's own
+        // catch-up pass (its n_ubatch, the pass its compute area is sized for), so they go into the draft in one call. --moe draft-prompt-rows=N forces N
+        // (0: the full catch-up, the test arm). Not for shared memory, chained heads or several sequences: those keep the full catch-up.
+        {
+            const char * o   = llama_moe_get_opt("draft-prompt-rows");
+            const bool   can = !is_mem_shared && !chain_heads && n_seq == 1;
+            const int32_t want = o ? std::atoi(o) : (int32_t) llama_n_ubatch(ctx_dft);
+            if (o && want > 0 && !can) {
                 LOG_WRN("%s: --moe draft-prompt-rows is for one sequence and a single MTP head with its own KV: not used here\n", __func__);
-            } else {
-                n_keep_prompt = std::min<int32_t>(std::atoi(o), (int32_t) llama_n_batch(ctx_dft));
+            }
+            if (can && want > 0) {
+                n_keep_prompt = std::min<int32_t>(want, (int32_t) llama_n_batch(ctx_dft));
                 kept_rows.assign(n_seq, {});
                 mtp_answering.assign(n_seq, 0);
                 mtp_answer_pos0.assign(n_seq, 0);
-                LOG_INF("%s: MTP draft: a prompt pass runs no draft and keeps its last %d rows, they go into the draft when the answer starts (--moe draft-prompt-rows)\n",
-                        __func__, n_keep_prompt);
+                LOG_INF("%s: MTP draft: a prompt pass runs no draft and keeps its last %d rows (%s), they go into the draft when the answer starts\n",
+                        __func__, n_keep_prompt, o ? "--moe draft-prompt-rows" : "the draft's catch-up pass, n_ubatch");
             }
         }
+        // shared memory and chained heads keep the host rows
+        if (!is_mem_shared && !chain_heads) {
+            n_tail_rows = n_keep_prompt > 0 ? n_keep_prompt + 1 : 0;   // + 1: the kept token k pairs with row k - 1
+            const int64_t base = llama_set_embeddings_nextn_tail_fork(ctx_tgt, n_tail_rows);
+            dev_rows = base >= 0 && llama_set_ctx_state_src(ctx_dft, ctx_tgt);
+            if (!dev_rows) {
+                llama_set_ctx_state_src(ctx_dft, nullptr);
+                llama_set_embeddings_nextn_dev(ctx_tgt, false);
+                n_tail_rows = 0;
+            } else {
+                n_batch_tgt = (int32_t) base;
+                LOG_INF("%s: MTP draft: the target keeps %s of each call on the device (%d rows with its own)\n", __func__,
+                        n_tail_rows > 0 ? "the last rows" : "every row", n_batch_tgt + (int32_t) n_seq);
+            }
+        }
+        SPC_TRC("- target h rows on the device: %s\n", dev_rows ? "yes" : "no");
     }
 
     ~common_speculative_impl_draft_mtp() override {
@@ -2358,7 +2377,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         std::vector<float> h((size_t) std::max(0, nr) * n_embd);
         if (nr > 0) {
             if (dev_rows) {
-                if (!llama_get_embeddings_nextn_rows(this->params.ctx_tgt, r0, nr, h.data())) {
+                if (!llama_get_embeddings_nextn_rows(this->params.ctx_tgt, h_nextn_tail_row(r0, n_call_tgt, n_tail_rows), nr, h.data())) {
                     return false;
                 }
             } else {
@@ -2416,6 +2435,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         }
 
         const int32_t n_tokens = batch_in.size();
+        n_call_tgt = n_tokens;   // fork: the target's rows of this call (h_nextn_tail_row)
 
         // remember the first and last batch index for each sequence
         std::fill(i_batch_beg.begin(), i_batch_beg.end(), -1);
@@ -2448,7 +2468,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             //                                                       ^--- this is a problem
             // TODO:this is generally true, but would be nice to assert it
             if (dev_rows) {
-                GGML_ASSERT(n_tokens <= n_batch_tgt && "the target batch exceeds the h_nextn device buffer");
+                GGML_ASSERT((n_tail_rows > 0 || n_tokens <= n_batch_tgt) && "the target batch exceeds the h_nextn device buffer");
                 for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
                     if (i_batch_beg[seq_id] >= 0) {
                         llama_set_embeddings_nextn_rows(ctx_tgt, n_batch_tgt + seq_id, 1, pending_h[seq_id].data());
@@ -2469,7 +2489,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                     : batch.add_embd(t.embd, t.pos.data(), seq_id, false);
 
                 if (dev_rows) {
-                    batch.set_embd_state_row(idx, k == i_batch_beg[seq_id] ? n_batch_tgt + seq_id : k - 1);
+                    // fork: with the tail kept, a row before it is gone (a vision prompt pass bigger than the tail): that token pairs with row k - 1 of
+                    // the spare row, the draft's KV gets a worse row there; it is the prompt's head, the answer drafts from the tail
+                    batch.set_embd_state_row(idx, k == i_batch_beg[seq_id] ? n_batch_tgt + seq_id : (int32_t) h_nextn_tail_row(k - 1, n_call_tgt, n_tail_rows));
                     continue;
                 }
 
@@ -2534,8 +2556,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
             if (dev_rows) {
                 // the rows stay on the device until the next target decode, only the pending row comes to the host
-                verify_row0[seq_id] = h_offset;
-                llama_get_embeddings_nextn_rows(ctx_tgt, h_offset + h_rows - 1, 1, pending_h[seq_id].data());
+                verify_row0[seq_id] = (int32_t) h_nextn_tail_row(h_offset, n_call_tgt, n_tail_rows);   // fork: a verify call fits the tail: its rows stay in order
+                llama_get_embeddings_nextn_rows(ctx_tgt, verify_row0[seq_id] + h_rows - 1, 1, pending_h[seq_id].data());
                 continue;
             }
 

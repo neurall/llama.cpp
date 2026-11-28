@@ -1,4 +1,5 @@
 #include "llama-graph.h"
+#include "llama-nextnrows-fork.h"
 #include "llama-passplan-fork.h"
 #include "llama-splitplan-fork.h"
 
@@ -681,8 +682,11 @@ void llm_graph_input_batch_idxs::set_input(const llama_ubatch * ubatch) {
     GGML_ASSERT(ggml_backend_buffer_is_host(idxs->buffer));
 
     int64_t * data = (int64_t *) idxs->data;
+    // fork: the h_nextn rows keep the tail of the call (llama-nextnrows-fork.h); other batch-index inputs (the DSpark layer rows) keep the batch index
+    const bool tail = strcmp(ggml_get_name(idxs), "h_nextn_idxs") == 0;
+    const h_nextn_tail_fork & ts = h_nextn_tail_state_fork();
     for (int64_t i = 0; i < n_tokens; ++i) {
-        data[i] = ubatch->data->batch_idxs[i];
+        data[i] = tail ? h_nextn_tail_row(ubatch->data->batch_idxs[i], ts.n_call, ts.R) : ubatch->data->batch_idxs[i];
     }
 }
 
@@ -6766,6 +6770,7 @@ void llm_graph_context::build_h_nextn_dev() const {
     auto inp = std::make_unique<llm_graph_input_batch_idxs>();
 
     inp->idxs = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_tokens);
+    ggml_set_name(inp->idxs, "h_nextn_idxs");   // fork: set_input maps these to the kept tail rows
     ggml_set_input(inp->idxs);
 
     ggml_build_forward_expand(gf, ggml_set_rows(ctx0, h_nextn_dev, ggml_reshape_2d(ctx0, src, src->ne[0], n_tokens), inp->idxs));

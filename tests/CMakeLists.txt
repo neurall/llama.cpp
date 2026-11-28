@@ -211,6 +211,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-moe-scale-fork.cpp)      # a cache chain's per-expert scales follow the expert ids, not the blocks (src/llama-moe-scale-fork.h), CPU backend
     llama_build_and_test(test-moetopic-fork.cpp)
     llama_build_and_test(test-pass-fork.cpp)
+    llama_build_and_test(test-nextnrows-fork.cpp)
     llama_build_and_test(test-layermajor-fork.cpp)   # the layer-major prompt plan: groups, chunks, time against the passes (src/llama-layermajor-fork.h), no GPU
     llama_build_and_test(test-read-fork.cpp)   # the read wrapper's several drives (--multissd): holders, issue order as a schedule, no I/O
     llama_build_and_test(test-gpu-fork.cpp LINK llama)
