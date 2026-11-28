@@ -1,0 +1,50 @@
+#pragma once
+// fork: the stock micro-batch pipeline on the expert cache path. On two or more cards the static split overlaps the cards over a call's passes (Qwen3.6 12k,
+// two RTX 3090: 8232 / 8836 prompt i/s), the cache path ran them in turns (one card's 6833 / 7053, 2026-11-26), and the cache path is the default for every
+// MoE model (owner 2026-11-26: a loss to the static split is a bug). The pipeline keeps four copies of every card's inputs and never waits between passes, so
+// nothing may move under a pass in flight: it runs while the cache holds every expert of its cached layers on the layer's own card (no stream into the blocks,
+// no copy to another card) and each card's pool holds, beside those experts, the KV of the whole context and the lend of a full pass at the context's end
+// (no eviction later). --moe pipe-stock: unset = this rule, 0 = off, 1 = on whatever the cache holds (research).
+#include <algorithm>
+#include <cstdint>
+#include <string>
+
+struct llama_pipe_in {
+    bool    stock_ok    = false;   // the stock conditions: cards holding layers, every layer on a GPU, layer split, KV on the GPUs, async compute and events
+    int     opt         = -1;      // --moe pipe-stock: -1 unset, 0 off, 1 on
+    int64_t experts     = 0;       // experts of the cached layers
+    int64_t at_home     = 0;       // of them held on their layer's own card
+    int     cards_short = 0;       // cards whose pool cannot hold the KV of the whole context and a full pass's lend beside the experts it holds (-1: not known yet)
+};
+
+// "" = on; otherwise why it is off (for the decision line)
+static inline std::string llama_pipe_why_off(const llama_pipe_in & p) {
+    if (!p.stock_ok) { return "the stock conditions do not hold (one card, a layer off the GPUs, row split, KV in RAM or no async events)"; }
+    if (p.opt == 0)  { return "--moe pipe-stock=0"; }
+    if (p.opt > 0)   { return ""; }
+    if (p.experts <= 0) { return "no expert layer in the cache"; }
+    if (p.at_home < p.experts) { return std::to_string(p.experts - p.at_home) + " of " + std::to_string(p.experts) + " experts not on their layer's card (they stream)"; }
+    if (p.cards_short != 0) { return p.cards_short < 0 ? "the room beside the experts is not known yet" : std::to_string(p.cards_short) + " card(s) cannot hold the whole context's KV and a full pass beside the experts"; }
+    return "";
+}
+
+static inline bool llama_pipe_on(const llama_pipe_in & p) { return llama_pipe_why_off(p).empty(); }
+
+// The prompt paths while the pipeline runs: layer parallel computes each layer's experts on the layer's own card from its blocks, with no host step. The other
+// paths copy layers to another card (the stream, the mix, the predictions' arms) or read each layer's picks back to the host (the prompt chain's uploads, the
+// decode chain's CPU side), and a host wait per layer stops the host from queueing the next passes: the cards run in turns (Qwen3.6 12k, two RTX 3090,
+// 2026-11-26: the planner took the prompt chain for a call under the pipeline, 78 waits of ~42 ms on its routers' ids). True: every other path sits out the call.
+static inline bool llama_pipe_lp_only(bool pipe_runs, bool lp_ok) { return pipe_runs && lp_ok; }
+
+// The room rule on one card's pool, in bytes: the pipeline never evicts under a pass in flight, so the pool must hold the experts it holds, the KV of the whole context, the draft
+// and the lend of the pass it runs. The lend of a pass of t tokens at the context's cells is the line a + b x t (ppx_lend_line over the measured passes).
+// Checking the cache path's largest pass (16384 tokens, 46 GiB at 262144 cells on Qwen3.6) turned the pipeline off on every start; the pipeline runs the stock tuner's passes.
+static inline bool llama_pipe_pass_fits(double pool, double held, double kv, double draft, double a, double b, double t) {
+    return held + kv + draft + a + b * t <= pool;
+}
+// the largest pass (a multiple of 256 tokens) the pool lends under that rule; 0: not even the line's constant fits
+static inline uint32_t llama_pipe_max_pass(double pool, double held, double kv, double draft, double a, double b) {
+    const double room = pool - held - kv - draft - a;
+    if (room <= 0.0 || b <= 0.0) { return 0; }
+    return (uint32_t) std::min(4294967295.0, room / b) / 256 * 256;
+}

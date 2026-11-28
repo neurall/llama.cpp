@@ -390,5 +390,15 @@ static inline bool rls_report_phi_off(double planned, double n1, int learned, bo
     return learned == 0 && streamed && std::fabs(planned - n1) > 32.0;
 }
 
+// The plan a prompt report reads (llama_moe_cache_prefill_report_fork, the decision line): the planner's totals (pp_add) count its own passes, but the context
+// cuts a call after the planner sized it (the KV retry at 3/4, the pass cap after a refusal, the cache tuner, the pipeline's halves). Read with the planner's
+// count, Qwen3.6 12k's call of 2 passes of 3456 was 1 pass of 6912 (2026-11-26, runs.db 36155-36158: "INV phi: ... features for 3456 tokens, the pass had
+// 6912", "passes=1", one upload in the compute fit); K3's 1824 + 612 was 1 of 2436 (2026-11-15). The passes that ran, counted at each pass's end, are the
+// plan where they cover the reported tokens; otherwise the plan stays as it was.
+struct rls_plan { uint32_t n = 0, P = 0, ub = 0; double Usum = 0.0; };   // tokens, passes, largest pass, the passes' upload estimates (us)
+static inline rls_plan rls_plan_ran(const rls_plan & plan, const rls_plan & ran, uint32_t n_report) {
+    return plan.n == n_report && ran.n == n_report && ran.P > 0 ? ran : plan;
+}
+
 // the normal CDF, for the logged p_split only (never a decision input)
 static inline double rls_phi_cdf(double z) { return 0.5 * std::erfc(-z / std::sqrt(2.0)); }

@@ -1339,6 +1339,9 @@ static void test_regress_room_moves_not_evicts() {
     for (auto & [s, d] : plan) { dst.insert(d); all_free &= owner[d] == -1; all_out &= (d < lo || d >= nb) && s >= lo; }
     report("every expert of the room's blocks gets a destination", (int32_t) plan.size() == room, fmt("%zu of %d", plan.size(), room));
     report("destinations are free blocks, outside the room, distinct", all_free && all_out && (int32_t) dst.size() == (int32_t) plan.size());
+    // the highest free blocks first (pick_slot's order): moved to the front, they sat in the blocks every prompt's lend borrows next
+    report("the highest free blocks first, never the pool's front", !plan.empty() && *dst.begin() == nb - n_exp - room && *dst.rbegin() == nb - n_exp - 1,
+           fmt("blocks %d..%d", dst.empty() ? -1 : *dst.begin(), dst.empty() ? -1 : *dst.rbegin()));
 
     // the same from the front (a prompt's lend): destinations behind the range
     plan = poolx_move_plan(owner, score, nb, 0, room);
@@ -1406,6 +1409,71 @@ static void test_regress_draft_area() {
     report("a release keeps the area's blocks lent, gives the rest back", kept && back);
 }
 
+// [2026-11-25] CUDA's room still evicted its blocks' experts after keep-hot: its first grow came 80 ms after the boot fill, whose uploads into those blocks were still
+// queued or landed but not published. Busy, they could not move, and the range dropped them: Qwen3.6 one card, 241 of 261 blocks with 15214 blocks free. Rule:
+// a queued upload into a range leaving the cache takes a free block outside it (no byte is copied yet), the highest first, while one is left.
+static void test_regress_room_keeps_queued_uploads() {
+    printf("room points the uploads queued into its blocks at free blocks:\n");
+    const int32_t nb = 25698, top = 261, held = 20, lo = nb - top, to = nb - held, n_free = 15214;
+    std::vector<int32_t> owner(nb, 7);   // every block holds an expert, but 15214 free ones low in the pool and the room's own 20 at the top
+    for (int32_t b = 0; b < n_free; ++b) { owner[b] = -1; }
+    for (int32_t b = to; b < nb; ++b) { owner[b] = POOLX_ROOM; }
+    std::vector<int32_t> queued;   // the boot fill's uploads into the 241 blocks the room grows over, plus some elsewhere
+    for (int32_t b = lo; b < to; ++b) { queued.push_back(b); }
+    for (int32_t b = n_free; b < n_free + 50; ++b) { queued.push_back(b); }
+    auto dst = poolx_retarget(owner, queued, nb, lo, to);
+    std::set<int32_t> seen;
+    int32_t n_moved = 0, n_bad = 0;
+    for (size_t i = 0; i < queued.size(); ++i) {
+        const bool in = queued[i] >= lo && queued[i] < to;
+        if (!in) { n_bad += dst[i] != -1; continue; }   // a job outside the range keeps its block
+        if (dst[i] < 0) { continue; }
+        n_moved++;
+        n_bad += owner[dst[i]] != -1 || (dst[i] >= lo && dst[i] < to) || !seen.insert(dst[i]).second;
+    }
+    report("every queued upload of the range gets a free block outside it, each once", dst.size() == queued.size() && n_moved == top - held && n_bad == 0,
+           fmt("%d of %d moved, %d bad", n_moved, top - held, n_bad));
+    report("the highest free blocks first", !seen.empty() && *seen.rbegin() == n_free - 1 && *seen.begin() == n_free - (top - held));
+
+    // free blocks only inside the range or past n_active: none is a destination; fewer free blocks than jobs: the first jobs get them, the rest keep their blocks
+    std::vector<int32_t> o2(100, 3);
+    o2[95] = -1; o2[10] = -1; o2[20] = -1; o2[99] = -1;   // 95: in the range [90, 98); 99: past n_active 98
+    std::vector<int32_t> q2 = { 90, 91, 92 };
+    auto d2 = poolx_retarget(o2, q2, 98, 90, 98);
+    report("only free blocks outside the range and below n_active, the rest keep theirs", d2.size() == 3 && d2[0] == 20 && d2[1] == 10 && d2[2] == -1,
+           fmt("%d %d %d", d2.size() > 0 ? d2[0] : -9, d2.size() > 1 ? d2[1] : -9, d2.size() > 2 ? d2[2] : -9));
+}
+
+// [2026-11-25] A card whose pool holds every expert still left some out: the slot count stopped at n_expert - 1 (the per-layer layout's dummy slot, which the pool
+// does not have), and CUDA's room took its blocks from the tail class's share. OLMoE on one card: the 3.92 MiB class of 8 layers had 504 blocks for 512 experts,
+// its room up to 52 more, while the other class held 5883 blocks no expert of it could use; every prompt streamed what was missing. Rule: when every expert fits,
+// each class holds all of them and the tail class also its tail area's blocks.
+static void test_regress_pool_holds_every_expert() {
+    printf("a pool that fits every expert holds all of them, the room's blocks on top:\n");
+    const size_t M = 1024 * 1024, B = (size_t) (3.92 * M), area = 52 * B;   // the log: "the last 204 MiB of the pool (52 blocks of 3.92 MiB)"
+    const int32_t E = 64, layers = 8;
+    const int32_t slots = poolx_slots_cap(1000, E, true);
+    report("the pool's share is every expert of a layer", slots == E && poolx_slots_cap(1000, E, false) == E - 1, fmt("pool %d, per-layer layout %d", slots, poolx_slots_cap(1000, E, false)));
+    report("what does not fit stays what fits", poolx_slots_cap(40, E, true) == 40 && poolx_slots_cap(-3, E, true) == 0);
+    const int32_t top = poolx_tail_topup(slots, E, area, B, (size_t) 5 << 30);
+    const int32_t nblk = slots * layers + top;
+    report("the tail class holds its experts with the room at its largest", top == 52 && nblk - (int32_t) ((area + B - 1) / B) >= E * layers, fmt("%d blocks, %d for the room", nblk, top));
+    report("no blocks on top while not every expert fits", poolx_tail_topup(E - 1, E, area, B, (size_t) 5 << 30) == 0);
+    report("never more than the VRAM left", poolx_tail_topup(E, E, area, B, 10 * B + 5) == 10 && poolx_tail_topup(E, E, area, B, 0) == 0 && poolx_tail_topup(E, E, 0, B, (size_t) 5 << 30) == 0);
+}
+
+// [2026-11-25] With every expert in VRAM the cache had 43644 of 53884 blocks free, yet after every call CUDA's room gave its unused blocks back to the cache and the
+// next call of a shape still pending took them again: Qwen3.6 on two cards, request 2, 84 -> 220 -> 84 MiB on each card around the 4-token tail, about 30 ms of a
+// 460 ms prompt (12 + 7 ms grow, 5 + 5 ms give-back). Rule: the room gives back only while the card's cache has fewer free bytes than the whole tail area.
+static void test_regress_room_keeps_while_cache_free() {
+    printf("CUDA's room keeps its blocks while the cache has the tail area free elsewhere:\n");
+    const size_t M = 1024 * 1024, area = 220 * M;
+    report("every expert resident, 43644 blocks of 0.86 MiB free: the room keeps its blocks", !poolx_room_give_back_wanted((size_t) (43644 * 0.86 * M), area));
+    report("a full cache: the room gives back", poolx_room_give_back_wanted(0, area));
+    report("less free than the tail area: the room gives back", poolx_room_give_back_wanted(area - M, area));
+    report("free exactly the tail area: the room keeps its blocks", !poolx_room_give_back_wanted(area, area));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1443,6 +1511,9 @@ int main(int argc, char ** argv) {
     test_regress_pool_buffer_limits();
     test_regress_room_moves_not_evicts();
     test_regress_draft_area();
+    test_regress_room_keeps_queued_uploads();
+    test_regress_pool_holds_every_expert();
+    test_regress_room_keeps_while_cache_free();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

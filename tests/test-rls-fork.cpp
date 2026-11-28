@@ -203,6 +203,26 @@ int main() {
         check("INV phi: no pass taught it, the end would teach 43 tokens off its features", rls_report_phi_off(1536.0, 9472.0 / 6.0, 0, true), 9472.0 / 6.0);
         check("INV phi: passes of the planned size", !rls_report_phi_off(1536.0, 3072.0 / 2.0, 0, true), 1536.0);
     }
+    {   // the report's plan from the passes that ran (rls_plan_ran). Qwen3.6 12k, 2026-11-26 (runs.db 36155-36158, pipe_first_wait-fpw-12k-pipe.server.log): the planner
+        // planned call 1 as 1 pass of 6912, the context ran 2 of 3456 (features moved to 3456 by the repass); no pass taught the arm (learned 0), the report divided
+        // by 1: "INV phi: stream, layer parallel: features for 3456 tokens, the pass had 6912", "prefill decision: ... passes=1 pass_tokens=6912"
+        const double U = 164e3;
+        const rls_plan plan{ 6912, 1, 6912, U }, ran{ 6912, 2, 3456, 2 * U };
+        const rls_plan q = rls_plan_ran(plan, ran, 6912);
+        check("Qwen3.6 6912: the report divides by the 2 passes that ran", q.P == 2 && q.ub == 3456, q.P);
+        check("Qwen3.6 6912: its average pass is its features' size, no INV phi", !rls_report_phi_off(3456.0, 6912.0 / q.P, 0, true), 6912.0 / q.P);
+        check("Qwen3.6 6912: the compute fit counts both passes' uploads", q.Usum == 2 * U, q.Usum / 1e3);
+        // K3, 2026-11-15 (split_ab-k3-1pass.server.log): the KV retry cut the 2436-token call (planned as 1 pass) to 1824 + 612 ("passes=1 pass_tokens=2436")
+        const rls_plan k = rls_plan_ran({ 2436, 1, 2436, 20.5e6 }, { 2436, 2, 1824, 41e6 }, 2436);
+        check("K3 2436 cut to 1824 + 612: 2 passes, the largest 1824", k.P == 2 && k.ub == 1824, k.P);
+        // the passes that ran are not this report's: the plan stays (a refused pass's rest ran as a call of its own, its tokens counted twice)
+        const rls_plan r = rls_plan_ran({ 10368, 2, 6912, 2 * U }, { 6912, 2, 3456, 2 * U }, 3456);
+        check("passes of another report: the plan as it was", r.P == 2 && r.n == 10368 && r.ub == 6912, r.P);
+        check("nothing ran (no pass counted): the plan as it was", rls_plan_ran(plan, rls_plan{}, 6912).P == 1, 1);
+        // GLM two Vulkan cards, 2026-11-16 (the INV phi entry above): 6 passes planned and run, 1664 then 1536; the passes taught the arm
+        const rls_plan g = rls_plan_ran({ 9472, 6, 1536, 6 * U }, { 9472, 6, 1664, 6 * U }, 9472);
+        check("GLM 9472 in 6 passes: 6, no INV phi (the passes taught)", g.P == 6 && !rls_report_phi_off(1536.0, 9472.0 / g.P, 4, true), 9472.0 / g.P);
+    }
     {   // closed-loop pick simulator (user 2026-11-25: "use simulator to see how our curr code would behave without need for real run"): a fake machine with the
         // measured one-card and split times of a logged miss (fork/docs/bug-log.md), a cold start, six requests of the same size; dsf_pick decides each, the arm
         // that ran feeds its model (one card: the measured mean, known from 2 samples; the split: its RLS, the fill paid once). Pass: at most one losing request

@@ -59,6 +59,7 @@ static bool dsplit_card(const llama_model & model, ggml_backend_dev_t d) {
 }
 
 int llama_moe_cache_split_mode_fork();   // llama-moecache-fork.cpp: --moe moe-split, 1 home, 0 expert, -1 unset (the expert card, as staged)
+bool llama_moe_cache_home_holds_all_fork();   // llama-moecache-fork.cpp: every card holds every expert of its own layers (the last prompt call's count)
 
 namespace {
 
@@ -79,7 +80,7 @@ struct dsplit_set {
     std::vector<std::pair<ggml_context *, ggml_backend_buffer_t>> bufs;
     std::map<ggml_backend_dev_t, std::unordered_map<const ggml_tensor *, ggml_tensor *>> mirror;
     std::map<ggml_backend_dev_t, dsplit_copies> copies;
-    bool resident = false;   // every weight is in VRAM: no dense split at all (no copies, no split graph reserved, no per-pass decision)
+    bool resident = false;   // every weight is in VRAM, or the micro-batch pipeline runs the layer split (llama_dsplit_resident_fork): no dense split at all (no split graph reserved, no per-pass decision)
     bool failed = false;   // the copies could not be made at load: the dense split stays off
     // cards whose copies got no memory (a small card, a long context): they take no token range, the other cards still split (2026-10-23: one such card
     // used to turn the split off for all of them)
@@ -274,7 +275,7 @@ void dsplit_cards_update(const llama_model & model, const dsplit_set & S) {
         // the expert card: the fastest compute first (a shared-memory GPU's "link" is a memcpy, it says nothing about what the card can compute: Radeon 780M 29 GB/s
         // against an RTX 4060's 13, at 1/11 of its compute); cards within 30% of the best count as equal, so two like cards on x16 and x4 still go by link. Among
         // those the fastest link, and within 10% of that the card the one-card passes run on. No probe (compute 0): every card is a candidate, the link decides.
-        auto comp = [](ggml_backend_dev_t d) { const auto * r = llama_gpu_probe_find_fork(d); return r ? r->compute : 0.0; };
+        auto comp = [](ggml_backend_dev_t d) { const auto * r = llama_gpu_probe_find_fork(d); return r ? llama_gpu_probe_rate_fork(*r) : 0.0; };   // the sustained rate (a cold short batch read like cards 0.69:1)
         double ctop = 0.0;
         for (const auto & p : v) { ctop = std::max(ctop, comp(p.second)); }
         double ltop = 0.0;
@@ -365,13 +366,22 @@ static void dsplit_update_fill(const dsplit_set & S) {
 
 // the copies can be used: made, and every card's placed or left out (mirror-pool places them at the first decode)
 bool dsplit_copies_ready(const dsplit_set & S) {
-    if (S.mirror.empty() || S.failed) { return false; }
+    if (S.mirror.empty() || S.failed || S.resident) { return false; }
     for (const auto & kv : S.copies) {
         if (!kv.second.placed && !S.bad.count(kv.first)) { return false; }
     }
     return true;
 }
 }  // namespace
+
+// The micro-batch pipeline on the cache path (llama_context, at the expert cache's start): each layer computes where it sits and the cards overlap the passes, so no
+// pass splits by tokens. Reserved for the split, the graphs took the dense split's layout, whose many card crossings a layer the pipeline copies four times and
+// never frees: Qwen3.6 two cards, 8192 tokens, CUDA0 graph 57097 MiB against 2612 for 16384 without the pipeline, passes cut to 3072 and the first request's KV
+// put at q4_0 (fd-12k-pipe, 2026-11-26). Off again when the pipeline is dropped (a reserve that does not fit).
+void llama_dsplit_resident_fork(const llama_model & model, bool on) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_sets[&model].resident = on;
+}
 
 bool llama_dsplit_ready_fork(const llama_model & model) {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -3274,6 +3284,10 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
             // the learned plan (one predictor per path, one pick): the only preference; what follows are facts (a path the user forced, the graph did not fit)
             (void) llama_dsplit_plan_get_fork(model, n_tokens);   // the balance's shares (not a decision input)
             why = g_plan_why.c_str();
+            if (choice == 1 && llama_moe_cache_home_holds_all_fork()) {   // its token ranges would copy every layer's experts to the other card
+                choice = 0;
+                why = "every card holds every expert of its own layers: each layer runs where it sits, as the layer split does";
+            }
             if (choice == 1 && llama_moe_cache_pp_chain_takes_fork(n_tokens) && !llama_moe_cache_pp_yield_fork(why)) {
                 choice = 0;
                 why = "the call's path keeps the pass (set by --moe pp-path / pp-k, or --moe staging=0 and a call that does not stream into the cache's blocks)";

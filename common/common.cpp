@@ -10,6 +10,7 @@
 #include "../src/llama-place-fork.h"
 #include "../src/llama-hostroom-fork.h"
 #include "cpu-topo-fork.h"
+#include "moe-place-fork.h"
 
 #include "../src/llama-ext.h"
 
@@ -2022,7 +2023,28 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path);   // llama-m
 LLAMA_API double llama_moe_ram_read_gbs_fork(void);
 LLAMA_API double llama_moe_vram_gbs_fork(ggml_backend_dev_t d);
 LLAMA_API double llama_moe_link_gbs_fork(ggml_backend_dev_t d);
+LLAMA_API double llama_gpu_res_us_fork(ggml_backend_dev_t d);   // src/llama-gpu-probe-fork.cpp: a card's result latency (us), 0 = not measured yet
+LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t d);     // src/llama-gpu-probe-fork.cpp: a card's compute rate (weight bytes x tokens / s), 0 = not measured yet
 static void decide_fork(const char * name, const std::string & value, const std::string & why) { llama_moe_decision_fork(name, value.c_str(), why.c_str()); }
+
+// the cache path's one card / split estimate of this start (common_moe_cache_auto_impl), checked once against the first request that times both phases
+static moe_cards_in g_cards_in;
+static bool         g_cards_set = false, g_cards_one = false;
+
+// The card count cannot change inside a start (the model would load again), so this start's measurement corrects the estimate in the log: the measured prompt
+// time stands in for the unknown one card's (on the split: divided by its pipeline factor) and the estimate runs again for this request. Nothing is stored; a pick
+// the line overturns becomes a unit case (tests/test-estimate-fork.cpp "moe place"). Called by the server after a request (print_timings).
+void common_cards_check(double p_ms, int n_p, double g_ms, int n_g) {
+    static bool done = false;
+    if (!g_cards_set || done || n_p < 1024 || n_g < 128 || p_ms <= 0) { return; }
+    done = true;
+    moe_cards_in in = g_cards_in;
+    const moe_cards_est e0 = moe_cards_estimate(in, n_p, n_g);
+    in.p1 = g_cards_one ? p_ms : p_ms / e0.f;
+    const moe_cards_est e = moe_cards_estimate(in, n_p, n_g);
+    LOG_WRN("%s: cards: %s at start; measured %.3f ms a prompt token (%d), %.2f ms an answer token (%d): the estimate %s: %s\n", __func__,
+        g_cards_one ? "one card" : "the layer split", p_ms, n_p, g_ms, n_g, e.one == g_cards_one ? "holds" : "now picks the other placement", e.why.c_str());
+}
 
 // the decode fusions for the placement taken: off unless GGML_CUDA_EW_CHAIN / MM_MULTI / NORM_Q8 is set
 static void place_fusions_pick() {
@@ -2291,6 +2313,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const std::string arch = arch_id < 0 ? "" : gguf_get_val_str(gguf, arch_id);
     const uint32_t n_expert = get_uint(arch + ".expert_count");
     const uint32_t n_expert_used = get_uint(arch + ".expert_used_count");
+    // the cache path's one card / split estimate (moe_cards_estimate): the layer count, a looped model's rerun layers (inkling2_loop: 6..17 three times), the hidden state
+    const int      n_phys = (int) get_uint(arch + ".block_count"), loop_s = (int) get_uint(arch + ".loop.start"), loop_e = (int) get_uint(arch + ".loop.end"),
+                   loop_n = (int) get_uint(arch + ".loop.count");
+    const uint32_t n_embd = get_uint(arch + ".embedding_length");
     gguf_free(gguf);
     if (n_expert == 0) {
         COM_DBG("%s\n", "not a MoE model, no expert cache");
@@ -2305,9 +2331,16 @@ static void common_moe_cache_auto_impl(common_params & params) {
     llama_moe_early_bench_fork(params.model.path.c_str());   // SSD maximum, RAM read and PCIe upload rates: measured once, kept in the state file section [machine]
     // ponytail: weights vs free VRAM minus 1 GiB per GPU for context/compute; fit handles the borderline rest
     const size_t reserve = (size_t) n_gpu << 30;
-    // --moe mode=cache is honored even when the model fits: the fit path returns before the placement is decided
     const char * forced_mode = llama_moe_get_opt("mode");
-    const bool forced_cache = forced_mode && std::string(forced_mode) == "cache";
+    const std::string f = forced_mode ? forced_mode : "";
+    // the cache holds layers with separate gate, up and down expert tensors (llama_moe_cache_init_fork). With none (Inkling 2: merged ffn_gate_up_exps) the cache
+    // placement left every expert in RAM with no cache in front: Inkling 2 Mini on one card, --moe on, decode 31.8 t/s against 78.8 without it (2026-11-25)
+    const bool cacheable = common_model_tensor_bytes(params.model.path, moe_cache_holds_tensor) > 0;
+    const bool forced_cache = moe_mode_cache_forced(forced_mode, cacheable ? 1 : 0);
+    if (f == "cache" && !forced_cache) {
+        LOG_WRN("%s: --moe mode=cache ignored: no layer of this model has the separate gate, up and down expert tensors the expert cache holds (merged gate_up?): "
+                "the model runs the stock placement\n", __func__);
+    }
     // GPUs that share system RAM (integrated: Radeon 780M, Strix Halo): the expert cache would copy experts from RAM to the same RAM every miss. Stock
     // placement instead: the weights stay where they are and what the GPU's share cannot hold runs on the CPU over the same memory (780M ROCm, Qwen3.6 35B:
     // 7.8 t/s decode with the cache planned against Vulkan's 18.3 without one)
@@ -2325,7 +2358,13 @@ static void common_moe_cache_auto_impl(common_params & params) {
             ? string_format("fastest GPU memory %.1f GB/s against RAM read %.1f GB/s (< 2x): no expert cache, it would copy RAM to RAM", best_vram, ram_gbs)
             : std::string("every GPU in use shares system RAM (not measured): no expert cache, it would copy RAM to RAM"));
     }
-    if (n_gpu == 0 || shared_ram || (model_size + reserve <= vram_free && !forced_cache)) {
+    // can the cache fit at all? Its slots come after the non-expert weights, the KV cache and the compute buffers; when those alone do not fit in the free VRAM
+    // there is no cache to measure (GLM 3.0-bit on one 3090 with 10.9 GiB free: out of memory)
+    const size_t expert_bytes = common_model_expert_bytes(params.model.path);
+    const size_t cache_need   = expert_bytes && model_size > expert_bytes ? model_size - expert_bytes + ((size_t) 3 << 29) + ((size_t) n_gpu << 28) : 0; // + 1.5 GiB + 0.25 GiB per GPU
+    // the pool always, also for a model that fits the VRAM (common/moe-place-fork.h); the stock branch below runs a model that fits with --moe off or that the cache cannot hold
+    const moe_place place = moe_place_pick(n_gpu, shared_ram, f, cacheable, (double) cache_need, (double) vram_free);
+    if (n_gpu == 0 || shared_ram || (!place.cache && model_size + reserve <= vram_free)) {
         COM_DBG("MoE model (%.1f GiB) fits free VRAM (%.1f GiB on %d GPUs), no expert cache\n",
             model_size / 1073741824.0, vram_free / 1073741824.0, n_gpu);
         if (n_gpu > 0 && common_autotune_on(params)) {
@@ -2378,8 +2417,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
                     if (ub1 > 512) {
                         ub = ub1;
                         one_card = true;
-                        decide_fork("placement", line.label, string_format("%s: model %.1f GiB fits the card's %.1f GiB free (pass %u there); %s",
-                            ggml_backend_dev_name(g_gpu_used[pick]), model_size / 1073741824.0, card_free[pick] / 1073741824.0, ub1, line.why.c_str()));
+                        decide_fork("placement", line.label, string_format("%s: model %.1f GiB fits the card's %.1f GiB free (pass %u there); %s; no expert cache: %s",
+                            ggml_backend_dev_name(g_gpu_used[pick]), model_size / 1073741824.0, card_free[pick] / 1073741824.0, ub1, line.why.c_str(), place.why.c_str()));
                     } else {
                         LOG_INF("%s: placement one card dropped: the card's pass probe found no pass above 512 tokens, the layer split runs (%s)\n", __func__, line.why.c_str());
                         params.devices.clear();
@@ -2393,7 +2432,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             params.n_batch  = std::max<uint32_t>(params.n_batch, 2 * ub);
             if (params.n_ctx > 0) { params.n_batch = std::min<uint32_t>(params.n_batch, std::max<uint32_t>(params.n_ctx, ub)); }
             params.n_ubatch = ub;
-            if (!shared_ram && !one_card) { decide_fork("placement", "fits VRAM (stock)", string_format("model fits the free VRAM (%.1f GiB), no expert cache", vram_free / 1073741824.0)); }
+            if (!shared_ram && !one_card) { decide_fork("placement", "fits VRAM (stock)", string_format("model fits the free VRAM (%.1f GiB), no expert cache: %s", vram_free / 1073741824.0, place.why.c_str())); }
             const char * why = in_ram ? "experts in RAM: largest pass up to min(context, 16384) whose compute buffer is at most half of the free VRAM left beside the other weights"
                                       : "model fits the VRAM: largest pass up to min(context, 16384) whose compute buffer is at most half of the free VRAM";
             decide_fork("ubatch", std::to_string(ub), why);
@@ -2407,48 +2446,25 @@ static void common_moe_cache_auto_impl(common_params & params) {
     for (size_t i = 0; i < llama_max_devices(); ++i) { g_moe_auto_user_ts = g_moe_auto_user_ts || params.tensor_split[i] != 0.0f; }
     {
         const std::string path = moe_auto_path(params, model_size, n_gpu, vram_max);
-        const char * force = llama_moe_get_opt("mode");
-        const std::string f = force ? force : "";
         if (f == "retest") { std::string sec, pre; moe_auto_split(path, sec, pre); llama_state_erase(sec.c_str(), pre.c_str()); }
         moe_auto_rec st, ca;
         std::string decided;
         moe_auto_read(path, st, ca, decided);
-        std::string mode;
         g_moe_auto_vram_free = vram_free;
-        // can the cache fit at all? Its slots come after the non-expert weights, the KV cache and the compute buffers; when those alone do not fit in the free VRAM
-        // there is no cache to measure (GLM 3.0-bit on one 3090 with 10.9 GiB free: out of memory)
-        const size_t expert_bytes = common_model_expert_bytes(params.model.path);
-        const size_t cache_need   = expert_bytes && model_size > expert_bytes ? model_size - expert_bytes + ((size_t) 3 << 29) + ((size_t) n_gpu << 28) : 0; // + 1.5 GiB + 0.25 GiB per GPU
-        if (f == "stock" || f == "cache") {
-            mode = f;
-            decide_fork("placement", mode, "set by hand: --moe mode=" + f);
-        } else if (!common_autotune_on(params)) {
-            // no measuring: the static rule, cache whenever the model does not fit (and the prompt is not long); nothing is recorded
-            mode = moe_auto_est_prompt(params) < 3000 ? "cache" : "stock";
-            decide_fork("placement", mode, string_format("autotune off: static rule, model %.1f GiB, free VRAM %.1f GiB", model_size / 1073741824.0, vram_free / 1073741824.0));
-            LOG_INF("%s: MoE placement: %s (autotune off: static rule, model %.1f GiB, free VRAM %.1f GiB)\n", __func__, mode.c_str(),
-                model_size / 1073741824.0, vram_free / 1073741824.0);
-        } else if (cache_need > vram_free) {
-            mode = "stock";
-            decide_fork("placement", "stock", string_format("the cache cannot fit: %.1f GiB needed for non-expert weights, KV and compute buffers > free VRAM %.1f GiB", cache_need / 1073741824.0, vram_free / 1073741824.0));
-            LOG_INF("%s: MoE placement: stock (the cache cannot fit: about %.1f GiB for the non-expert weights, KV cache and compute buffers > free VRAM %.1f GiB)\n", __func__,
-                cache_need / 1073741824.0, vram_free / 1073741824.0);
-        } else {
-            // 2026-10-15 (user: "stored stock or cache is bad design, remove it"): the placement is a static rule, not a comparison of stored per-token
-            // times. Those times moved with the prompt length, the split and the pass plan, so the same build on the same model landed on stock (a third of
-            // the speed) on some starts and on the cache on others, and the numbers a first benchmark sees depended on what the state file held.
-            // Rule: the cache when the model is clearly bigger than the free VRAM (it won 1.2x to 2.4x on every such model measured, and stock may not even
-            // start there), stock when it fits or is near the fit line. 2026-10-21 (user: placement is measured, not read from the state file): a remembered failed start no longer decides either; it was an out of memory caused by another process on the GPU that locked a rented 5090 on stock (8 t/s instead of 40). The failure is still written (failed_mib), nothing reads it.
-            // --moe mode=stock|cache decides by hand.
-            const bool clearly_bigger = (double) model_size > 1.25 * (double) vram_free;
-            mode = clearly_bigger ? "cache" : "stock";
+        // 2026-10-15 (user: "stored stock or cache is bad design, remove it"): the placement is a rule, not a comparison of stored per-token times (the same
+        // build on the same model landed on stock on some starts and on the cache on others). 2026-10-21: a remembered failed start no longer decides either
+        // (another process's out of memory locked a rented 5090 on stock, 8 t/s instead of 40); the failure is still written (failed_mib), nothing reads it.
+        // 2026-11-26 (owner: "static ctx is nonsense"): the rule (moe_place_pick) runs the cache also for a model that fits or is near the fit line, where a
+        // static rule ran stock, and with autotune off, where prompts of 3000 tokens or more ran stock.
+        const std::string mode = place.cache ? "cache" : "stock";
+        if (common_autotune_on(params) && f != "stock" && f != "cache") {
             g_moe_auto_file = path;   // the run is still recorded (for the failed-start memory and for reading by hand), never read to decide
             g_moe_auto_mode = mode;
-            decide_fork("placement", mode, string_format("static rule: model %.1f GiB, free VRAM %.1f GiB (%s)", model_size / 1073741824.0, vram_free / 1073741824.0, f.empty() ? "automatic" : "set by hand"));
-            LOG_INF("%s: MoE placement: %s (static rule: model %.1f GiB, free VRAM %.1f GiB; --moe mode=stock|cache decides by hand; %s)\n", __func__,
-                mode.c_str(), model_size / 1073741824.0, vram_free / 1073741824.0, path.c_str());
         }
-        use_cache = mode != "stock";
+        decide_fork("placement", mode, place.why);
+        LOG_INF("%s: MoE placement: %s (%s; model %.1f GiB; --moe off runs stock by hand; %s)\n", __func__, mode.c_str(), place.why.c_str(),
+            model_size / 1073741824.0, path.c_str());
+        use_cache = place.cache;
         llama_moe_decision_fork("stage", "placement decided", "");
         if (!g_moe_auto_mode.empty()) {
             ggml_set_abort_callback(moe_auto_abort_cb);   // a decision that is recorded may also be recorded as failed
@@ -2458,6 +2474,48 @@ static void common_moe_cache_auto_impl(common_params & params) {
     // stock placement (the model fitter places layers): only the expert cache and what exists for it stays off (experts on the
     // CPU, repack disabled, cache slots, the big prompt batch that its uploads want); pinned weights and the thread choice stay
     if (use_cache) {
+        // one card or the layer split for a model that fits one card: this start's estimate (moe_cards_estimate, common/moe-place-fork.h)
+        if (g_gpu_used.size() > 1 && !g_moe_auto_user_ts && params.split_mode != LLAMA_SPLIT_MODE_TENSOR && params.devices.empty()) {
+            std::vector<size_t> card_free;
+            for (ggml_backend_dev_t d : g_gpu_used) { size_t fr = 0, t = 0; ggml_backend_dev_memory(d, &fr, &t); card_free.push_back(fr); }
+            const int pick = fits_one_card_pick(model_size, (size_t) 1 << 30, card_free.data(), (int) card_free.size());
+            if (pick >= 0) {
+                // shortcut: the split as two cards, the first one's share of the slots by free VRAM (the loader's rule=mem); more cards count as two, upgrade for 3+ card boxes
+                const int n_slot = n_phys + std::max(0, loop_n - 1) * std::max(0, loop_e - loop_s);
+                const double f0 = (double) card_free[0] / std::max<double>(1.0, (double) (card_free[0] + card_free[1]));
+                const moe_loop_path lp = moe_loop_cross(n_phys, loop_s, loop_e, loop_n, (int) std::lround(n_slot * f0));
+                moe_cards_in in;
+                in.pass_tokens     = params.ubatch_user ? params.n_ubatch : 16384;   // the cache path's largest pass (lowered per request by its pass plan)
+                in.passes_per_call = 2;                                              // n_batch = 2 x the pass (below)
+                // the micro-batch pipeline as llama_context decides it at the cache's start (src/llama-pipe-fork.h): the model fits one card, so on the split every
+                // card holds its layers' experts; --moe pipe-stock=0 turns it off (the room for the whole context is checked there, after the load)
+                in.pipe            = [] { const char * e = llama_moe_get_opt("pipe-stock"); return !e || atoi(e) != 0; }();
+                in.n_cards         = (int) g_gpu_used.size();
+                in.bounds          = lp.bounds;
+                in.cross           = lp.cross;
+                in.act_bytes       = 4.0 * n_embd;
+                for (ggml_backend_dev_t d : g_gpu_used) { const double l = llama_moe_link_gbs_fork(d); in.link_gbs = in.link_gbs > 0 ? std::min(in.link_gbs, l) : l; }
+                for (ggml_backend_dev_t d : g_gpu_used) { const double r = llama_gpu_res_us_fork(d) / 1000; in.res_ms = std::max(in.res_ms, r > 0 ? r : -1.0); }
+                in.layer_exp_bytes = n_phys > 0 ? (double) common_model_tensor_bytes(params.model.path, [](const char * n) { return strstr(n, "_exps") != nullptr; }) / n_phys : 0.0;
+                in.used_share      = n_expert_used > 0 ? (double) n_expert_used / n_expert : 1.0;
+                // the cards' compute rates (the GPU probe: this process's, else the card's stored probe section) and one card's prompt time from them: the weight
+                // bytes a token multiplies (the dense ones but the embedding and the output, the used share of the experts) over the fastest card's rate
+                // (Qwen3.6: 1.87 GB a token / 1.3e13 = 0.14 ms, measured 0.146 on one 3090); the layer shares as the split takes them (free VRAM)
+                double rmax = 0.0;
+                for (ggml_backend_dev_t d : g_gpu_used) { const double r = llama_gpu_rate_fork(d); in.rate.push_back(r); rmax = std::max(rmax, r); }
+                in.share = { f0, 1.0 - f0 };
+                in.share.resize(g_gpu_used.size(), 0.0);   // shortcut: more cards count as two (the slots above), upgrade for 3+ card boxes
+                const double dense_b = (double) common_model_tensor_bytes(params.model.path, [](const char * n) {
+                    return strstr(n, "_exps") == nullptr && strstr(n, "token_embd") == nullptr && strncmp(n, "output", 6) != 0; });
+                const double tok_b = dense_b + in.used_share * in.layer_exp_bytes * n_phys;
+                in.p1 = rmax > 0 && tok_b > 0 ? tok_b / rmax * 1e3 : -1.0;
+                const double n_p = moe_auto_est_prompt(params), n_g = moe_auto_est_gen(params);
+                const moe_cards_est e = moe_cards_estimate(in, n_p, n_g);
+                g_cards_in = in; g_cards_one = e.one; g_cards_set = true;
+                if (e.one) { params.devices = { g_gpu_used[pick], nullptr }; }   // that card alone, as -dev: other visible cards would still join the dense/expert split
+                decide_fork("cards", e.one ? std::string("one card (estimated): ") + ggml_backend_dev_name(g_gpu_used[pick]) : std::string("layer split (estimated)"), e.why);
+            }
+        }
         // the expert cache's fusions (Qwen3.8 IQ4_XS 12k/4k on two cards, 2026-11-25: fusions on 15.23-15.37 o/s, off 15.84)
         if (!g_gpu_used.empty()) { place_fusions_pick(); }
         auto & tbo = params.tensor_buft_overrides;
