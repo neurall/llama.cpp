@@ -5634,15 +5634,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (!res && (status == GGML_STATUS_FAILED || status == GGML_STATUS_ALLOC_FAILED) && memory && ubatch.n_tokens > 64 && llama_moe_cache_alias_err_fork()) {   // a pool refusal, or a graph that outgrew the lent blocks (process_ubatch)
             // fork: the pool refused this pass (its graph and the KV do not fit): a smaller pass, the passes before it stay. Its graph never ran, so its cells go back, on a recurrent
             // hybrid too, and the rest of the call runs as a call of its own under the smaller limit. The server would halve the whole call instead, and could not take back
-            // what already ran (Qwen3.6, a pass refused at 22016 cells: "inconsistent sequence positions"). Prompt calls only: outputs on the last token at most.
+            // what already ran (Qwen3.6, a pass refused at 22016 cells: "inconsistent sequence positions"). A call with logits on earlier tokens (llama-perplexity) is taken back whole.
             const auto & tk = batch_inp.tokens;
             bool prompt_only = true;
             for (size_t i = 0; prompt_only && i + 1 < tk.size(); ++i) { prompt_only = !tk[i].output; }
-            if (prompt_only) {
+            {   // a call with logits on earlier tokens runs again whole (ppx_refused_rerun_from)
+                const int64_t rerun_from = ppx_refused_rerun_from(prompt_only, n_tokens_prev);
                 size_t need = 0, room = 0;
                 (void) llama_moe_cache_refusal_fork(&need, &room);
                 llama_memory_recurrent_no_compute_fork(true);
-                const bool back = memory->seq_rm(ubatch.seq_id[0][0], ubatch.pos[0], -1);
+                bool back = true;
+                if (rerun_from > 0) { back = memory->seq_rm(ubatch.seq_id[0][0], ubatch.pos[0], -1); }
+                else { for (size_t k = 0; back && k < call_pos_min.size(); ++k) { back = memory->seq_rm(call_pos_min[k].first, call_pos_min[k].second, -1); } }   // the whole call
                 llama_memory_recurrent_no_compute_fork(false);
                 if (!back) { LLAMA_LOG_WARN("%s: a refused pass of %u tokens could not give its cells back (seq_rm from pos %d): the call fails\n", __func__, ubatch.n_tokens, (int) ubatch.pos[0]); }
                 if (back) {
@@ -5651,7 +5654,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     // equal passes over the rest of the call: every pass pays the whole expert upload whatever its token count (DeepSeek 64k, 2026-11-08: a
                     // refused 16384 ran as 12288 + 4096, the 4096 tail took 21 s at 192 tokens/s where two passes of 8192 cost about 30% less)
                     {
-                        const uint32_t left = (uint32_t) (tk.size() - (size_t) n_tokens_prev), passes = (left + u2 - 1) / u2;
+                        const uint32_t left = (uint32_t) (tk.size() - (size_t) rerun_from), passes = (left + u2 - 1) / u2;
                         if (passes > 1) { u2 = std::max<uint32_t>(64, ((left + passes - 1) / passes + 31) / 32 * 32); }
                     }
                     {   // the ceiling in tokens x cells (g_oom_tc, as after a CUDA out-of-memory): later calls and requests never ask for the pass that did not fit
@@ -5665,19 +5668,19 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         const uint64_t prev = g_oom_tc.load();
                         if (tc > 0) { g_oom_tc = prev ? std::min(prev, tc) : tc; }
                     }
-                    LLAMA_LOG_WARN("%s: the pool refused a pass of %u tokens: the rest of this call, %zu tokens, in passes of at most %u\n", __func__, ubatch.n_tokens, tk.size() - (size_t) n_tokens_prev, u2);
+                    LLAMA_LOG_WARN("%s: the pool refused a pass of %u tokens: the %s of this call, %zu tokens, in passes of at most %u\n", __func__, ubatch.n_tokens, rerun_from > 0 ? "rest" : "whole call", tk.size() - (size_t) rerun_from, u2);
                     call_abandon();
                     const uint32_t cap_prev = g_pass_cap_fork;
                     g_pass_cap_fork = u2;
                     llama_batch_ext sub(batch_inp);
-                    sub.tokens.assign(tk.begin() + n_tokens_prev, tk.end());
+                    sub.tokens.assign(tk.begin() + rerun_from, tk.end());
                     const int r = decode(sub);
                     g_pass_cap_fork = cap_prev;
-                    if (r == 0 && n_tokens_prev > 0 && tk.back().output) {   // the output of the last pass: its index in the call, not in the sub-call
-                        const size_t cnt = tk.size() - (size_t) n_tokens_prev;
+                    if (r == 0 && rerun_from > 0 && tk.back().output) {   // the output of the last pass: its index in the call, not in the sub-call
+                        const size_t cnt = tk.size() - (size_t) rerun_from;
                         std::vector<int32_t> head(output_ids.begin(), output_ids.begin() + cnt);
                         std::fill(output_ids.begin(), output_ids.end(), -1);
-                        std::copy(head.begin(), head.end(), output_ids.begin() + n_tokens_prev);
+                        std::copy(head.begin(), head.end(), output_ids.begin() + rerun_from);
                     }
                     return r;
                 }
