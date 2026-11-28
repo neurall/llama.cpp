@@ -11329,6 +11329,13 @@ bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_ten
     return true;
 }
 
+// can a fused gate_up tensor be split in place (the rule above): host memory this process wrote, whole even rows, quantized. The scan asks it before it classifies
+// the layer (llama_cache_skip_of_fork's split), so a layer it cannot split is counted and named, not left out without a word
+static bool gate_up_can_split(const ggml_tensor * gu) {
+    return gu && gu->data && gu->buffer && ggml_backend_buffer_is_host(gu->buffer) && strcmp(ggml_backend_buffer_name(gu->buffer), "CPU_Mapped") != 0 &&
+           ggml_is_contiguous(gu) && gu->ne[1] % 2 == 0 && gu->ne[3] == 1 && ggml_is_quantized(gu->type);
+}
+
 // the layer with its fused gate_up tensor split (a copy of it with ffn_gate_exps / ffn_up_exps set), or nullptr when it has none or it cannot be split here
 static const llama_layer * gate_up_split_layer(const llama_model & model, size_t il, std::vector<uint8_t> & tmp) {
     const llama_layer & l = model.layers[il];
@@ -11338,12 +11345,7 @@ static const llama_layer * gate_up_split_layer(const llama_model & model, size_t
         std::lock_guard<std::mutex> lk(g_split_mtx);
         if (const auto it = g_split_shadow.find(gu); it != g_split_shadow.end()) { return it->second; }
     }
-    if (!ggml_backend_buffer_is_host(gu->buffer) || strcmp(ggml_backend_buffer_name(gu->buffer), "CPU_Mapped") == 0 || !ggml_is_contiguous(gu) ||
-        gu->ne[1] % 2 != 0 || gu->ne[3] != 1 || !ggml_is_quantized(gu->type)) {
-        LLAMA_LOG_WARN("moe-cache: layer %zu not cached: its fused gate_up experts (%s, buffer %s) cannot be split in place\n", il, ggml_type_name(gu->type),
-                ggml_backend_buffer_name(gu->buffer));
-        return nullptr;
-    }
+    if (!gate_up_can_split(gu)) { return nullptr; }
     const int64_t n_exp = gu->ne[2];
     const int64_t n_ff  = gu->ne[1] / 2;
     const size_t  half  = (size_t) n_ff * gu->nb[1];
@@ -11410,49 +11412,52 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         // fork: the slots that share expert tensors (a looped model: inkling2_loop's slots 24..47 are layers 6..17 run again) get ONE cache layer, the first
         // slot's; the others are its runs (mc->slot_owner, llama-moe-loop-fork.h). A cache layer per slot left 24 of 48 never read, their boot experts in 768
         // blocks the stream could not take (2026-11-26)
-        std::vector<const llama_layer *> slot_l(model.layers.size(), nullptr);
-        std::vector<const void *>        slot_up(model.layers.size(), nullptr);
-        bool loaded = false;
+        std::vector<const void *> slot_up(model.layers.size(), nullptr);
         for (size_t il = 0; il < model.layers.size(); ++il) {
-            const llama_layer * lp = &model.layers[il];
-            if (lp->ffn_gate_up_exps && !lp->ffn_up_exps && !lp->ffn_gate_exps) {
-                if (!loaded) { const_cast<llama_model &>(model).wait_loaded(); loaded = true; }   // the rows move: every byte of them must have arrived (LLAMA_ASYNC_LOAD)
-                lp = gate_up_split_layer(model, il, split_tmp);   // a slot sharing an earlier slot's fused tensor gets that slot's split layer back
-                if (!lp) { continue; }
-            }
-            slot_l[il]  = lp;
-            slot_up[il] = lp->ffn_up_exps;
+            const auto & l = model.layers[il];
+            slot_up[il] = l.ffn_up_exps ? (const void *) l.ffn_up_exps : (const void *) l.ffn_gate_up_exps;   // the slot's experts, by their first tensor
         }
         mc->slot_owner = expert_slot_owner_fork(slot_up);
         size_t n_alias = 0;
+        bool waited = false;
         for (size_t il = 0; il < model.layers.size(); ++il) {
-            const llama_layer * lp = slot_l[il];
-            if (!lp) { continue; }
-            if (mc->slot_owner[il] != (int) il) { ++n_alias; continue; }   // a run of an earlier slot's experts: that slot's cache layer serves it
-            n_split += model.layers[il].ffn_gate_up_exps != nullptr && !model.layers[il].ffn_up_exps;
-            const auto & l = *lp;
-            const bool loaded = l.ffn_up_exps && l.ffn_gate_exps && l.ffn_down_exps && l.ffn_up_exps->data && l.ffn_gate_exps->data && l.ffn_down_exps->data &&
-                                l.ffn_up_exps->buffer;
+            if (mc->slot_owner[il] >= 0 && mc->slot_owner[il] != (int) il) { ++n_alias; continue; }   // a run of an earlier slot's experts: that slot's cache layer serves it
+            const auto & l = model.layers[il];
+            // a fused gate_up tensor (Inkling 2) stands for up and gate here; a layer the cache takes is split in place below, after every other check
+            const bool fused = l.ffn_gate_up_exps && !l.ffn_up_exps && !l.ffn_gate_exps;
+            const ggml_tensor * ug = fused ? l.ffn_gate_up_exps : l.ffn_up_exps;
+            const ggml_tensor * gt = fused ? l.ffn_gate_up_exps : l.ffn_gate_exps;
+            const bool loaded = ug && gt && l.ffn_down_exps && ug->data && gt->data && l.ffn_down_exps->data && ug->buffer;
             bool on_cpu = false;
             if (loaded) {
                 // host or CPU-repacked (non-host but CPU device) experts are cacheable
-                ggml_backend_dev_t d = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(l.ffn_up_exps->buffer));
-                on_cpu = ggml_backend_buffer_is_host(l.ffn_up_exps->buffer) || (d && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU);
+                ggml_backend_dev_t d = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(ug->buffer));
+                on_cpu = ggml_backend_buffer_is_host(ug->buffer) || (d && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU);
             }
             const bool router_dev = l.ffn_gate_inp && l.ffn_gate_inp->buffer && !ggml_backend_buffer_is_host(l.ffn_gate_inp->buffer);
-            const bool quant = loaded && ggml_is_quantized(l.ffn_up_exps->type) && ggml_is_quantized(l.ffn_gate_exps->type) && ggml_is_quantized(l.ffn_down_exps->type);
+            const bool quant = loaded && ggml_is_quantized(ug->type) && ggml_is_quantized(gt->type) && ggml_is_quantized(l.ffn_down_exps->type);
             const llama_cache_skip_fork why = llama_cache_skip_of_fork(l.ffn_up_exps, l.ffn_gate_exps, l.ffn_down_exps, l.ffn_gate_up_exps, l.ffn_gate_inp,
-                                                                       loaded, on_cpu, router_dev, quant);
-            n_skip[why]++;
+                                                                       loaded, on_cpu, router_dev, quant, fused && gate_up_can_split(l.ffn_gate_up_exps));
+            const llama_layer * lp = &l;   // the layer the cache takes: a fused one as its copy with the gate and up halves
+            if (why == CSKIP_NONE && fused) {
+                if (!waited) { const_cast<llama_model &>(model).wait_loaded(); waited = true; }   // the rows move: every byte of them must have arrived (LLAMA_ASYNC_LOAD)
+                lp = gate_up_split_layer(model, il, split_tmp);
+                n_split += lp != nullptr;
+            }
+            n_skip[lp ? why : CSKIP_FUSED_GATE_UP]++;
             if (why == CSKIP_NOT_QUANT) {
                 // fork: unquantized experts cannot share the dummy slot (see the check below); the layer stays uncached instead of the whole cache going off
                 // (Hy4-flash IQ2-AH: only the MTP layer 42 keeps BF16 experts, 2026-11-24)
-                LLAMA_LOG_WARN("%s: layer %d not cached: %s experts are not quantized\n", __func__, (int) il, ggml_type_name(l.ffn_up_exps->type));
+                LLAMA_LOG_WARN("%s: layer %d not cached: %s experts are not quantized\n", __func__, (int) il, ggml_type_name(ug->type));
             }
-            if (why != CSKIP_NONE) {
+            if (why == CSKIP_FUSED_GATE_UP || !lp) {
+                LLAMA_LOG_WARN("moe-cache: layer %zu not cached: its fused gate_up experts (%s, buffer %s) cannot be split in place\n", il, ggml_type_name(ug->type),
+                        ggml_backend_buffer_name(ug->buffer));
+            }
+            if (why != CSKIP_NONE || !lp) {
                 continue;
             }
-            groups[ggml_backend_buffer_get_type(l.ffn_gate_inp->buffer)].push_back({(int) il, &l});
+            groups[ggml_backend_buffer_get_type(l.ffn_gate_inp->buffer)].push_back({(int) il, lp});
         }
 
         std::vector<uint8_t>().swap(split_tmp);
