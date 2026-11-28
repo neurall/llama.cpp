@@ -1,6 +1,7 @@
 #include "../ggml/src/ggml-evlog-fork.h"
 #include "llama-context.h"
 #include "llama-nextnrows-fork.h"
+#include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork (C linkage, exported)
 #include "llama-backend-fork.h"
 #include "llama-kvtier-fork.h"
 #include "llama-opoffload-fork.h"
