@@ -3156,6 +3156,7 @@ void common_fork_off_apply(common_params & params) {
         params.prefetch_experts_slots = 0;   // no staging slots (the default -1 is "auto: 3")
         params.n_moe_predict       = 0;     // no router prediction, no predictor training
         params.n_moe_predict_train = 0;
+        params.sampling.backend_sampling = false;   // the server's fork default (common_params_parser_init)
     }
 }
 
@@ -3191,6 +3192,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         llama_moe_set_opt("observe", "0");
     }
     common_fork_off_apply(params);
+    if (params.embedding) { params.sampling.backend_sampling = false; }   // an embedding or rerank context samples nothing
     const common_params orig = params; // before the placement and tuning below change it
     common_init_result_ptr res(new common_init_result(params, model_only));
 

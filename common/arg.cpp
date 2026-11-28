@@ -1392,6 +1392,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         params.sampling.temp = 0.2; // lower temp by default for better quality
     } else if (ex == LLAMA_EXAMPLE_SERVER) {
         params.n_parallel = -1;     // auto by default
+        // fork: the sampler chain runs on the device where its samplers can (the rest of the chain on the CPU, as before): the CPU no longer reads the whole
+        // vocabulary's logits per output row (Qwen3.8 MTP verify of 3 rows: sampling 1.52 -> 0.03 ms a round, the pass +0.26 ms, 2026-11-29). Off for a
+        // request with grammar, a reasoning budget, pre-sampling n_probs or TTS (common_sampler_init, server), and with --fork off or --embeddings
+        params.sampling.backend_sampling = true;
     } else if (ex == LLAMA_EXAMPLE_TOKENIZE) {
         params.parse_special = true; // parse special tokens by default, like the old tokenize tool
     } else if (ex == LLAMA_EXAMPLE_TTS) {
@@ -2305,9 +2309,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
     add_opt(common_arg(
         {"-bs", "--backend-sampling"},
-        "enable backend sampling (experimental) (default: disabled)",
-        [](common_params & params) {
-            params.sampling.backend_sampling = true;
+        {"-no-bs", "--no-backend-sampling"},
+        string_format("run the sampler chain on the device where its samplers can (default: %s)", params.sampling.backend_sampling ? "enabled" : "disabled"),
+        [](common_params & params, bool value) {
+            params.sampling.backend_sampling = value;
         }
     ).set_sampling().set_env("LLAMA_ARG_BACKEND_SAMPLING"));
     add_opt(common_arg(
