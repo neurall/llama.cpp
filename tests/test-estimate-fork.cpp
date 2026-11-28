@@ -730,6 +730,13 @@ int main() {
         if (ub_climb_step({ { 2048, 1859.0 }, { 4096, 1900.0 } }, b, 13744, 4096, false) != 2048) { printf("FAIL ub: 2%% faster is noise, base stays\n"); g_fail++; }
         b = 2048;
         if (ub_climb_step({ { 2048, 1000.0 }, { 4096, 1200.0 } }, b, 20000, 8192, false) != 8192 || b != 4096) { printf("FAIL ub: faster trial becomes base, climb goes on\n"); g_fail++; }
+        // Qwen3.6 12k on two 3090s under the micro-batch pipeline (pool_pipe_room2 rows 37338-41, 2026-11-28): 2048 measured 8831 t/s in 7 passes of
+        // 1963; the climb tried 4096 (4 passes of 3435, ceiling 5376) and ran 7425 i/s. 2 cards fill (7+1)/(2*7) = 0.571 of the call against
+        // (4+1)/(2*4) = 0.625: the estimate is 8831 * 0.571 / 0.625 = 8074 t/s, a loss, so the step is not tried
+        b = 2048;
+        if (ub_climb_step({ { 2048, 8831.0 } }, b, 13740, 5376, false, 2) != 2048) { printf("FAIL ub: under a 2-card pipeline 4 passes fill worse than 7, 4096 must not be tried\n"); g_fail++; }
+        b = 2048;
+        if (ub_climb_step({ { 2048, 8831.0 } }, b, 13740, 5376, false, 1) != 4096) { printf("FAIL ub: without a pipeline the step is tried as before\n"); g_fail++; }
     }
     {   // decode fusions (EW_CHAIN, MM_MULTI, NORM_Q8) on or off, per placement: Qwen3.6 layer split two 3090s 100 W 12k/512 2026-11-24:
         // on 1555 i/s 33.3 o/s, off 1599 i/s 35.2 o/s (fewer kernels, no faster, and they lose the side-stream overlap)
