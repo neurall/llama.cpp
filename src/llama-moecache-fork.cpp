@@ -8091,6 +8091,20 @@ const char * llama_moe_cache_alias_err_fork() { return g_alias_err.empty() ? nul
 // llama_context::process_ubatch: the graph of a pass did not fit the blocks the pool lent (ggml_gallocr_reserve: "graph needs X MiB, the external buffer holds Y"); decode then
 // takes the smaller-pass path as for a refusal (DeepSeek 64k, 2026-11-08: a 16384-token pass at 73k cells needed 25.4 GiB against a 20.2 GiB lend and the request died with HTTP 500)
 void llama_moe_cache_alias_refused_fork(uint32_t n_tokens) {
+    if (g_cache) {   // the estimate's inputs of the miss (the measured size is in the ggml_gallocr_reserve_n_impl line just before: "graph needs X MiB")
+        for (const auto & ap : g_cache->alias) {
+            size_t cells = 0;
+            for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); } }
+            double la = 0.0, lb = 0.0;
+            const bool line = ppx_lend_line(need_pts(ap, cells), la, lb);
+            const auto ex = need_exact(ap, (int32_t) n_tokens);
+            LLAMA_LOG_WARN("moe-cache: refused graph on %s: %u tokens at %zu cells; estimated lend %.1f MiB (%s, %zu sizes measured, mask bytes per token per cell %.2f), buffer lent %.1f MiB\n",
+                    ggml_backend_dev_name(ap.dev), n_tokens, cells,
+                    (ex != ap.need_tok.end() ? (double) need_at_cells(ap, ex->first, ex->second, cells) : line ? la + (double) n_tokens * lb : 0.0) / 1048576.0,
+                    ex != ap.need_tok.end() ? "measured at this size" : "from the line", need_pts(ap, cells).size(), g_mask_bpc.load(),
+                    (double) ap.tail_end / 1048576.0);
+        }
+    }
     if (g_alias_err.empty()) { g_alias_err = "the compute graph of a " + std::to_string(n_tokens) + "-token pass did not fit the blocks the pool lent (its attention grows with the cells)"; }
 }
 
