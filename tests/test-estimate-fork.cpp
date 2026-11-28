@@ -2,7 +2,9 @@
 #include "../src/llama-estimate-fork.h"
 #include "../src/llama-place-fork.h"
 #include "../src/llama-passplan-fork.h"
+#include "../src/llama-pipe-fork.h"
 #include "../common/cpu-topo-fork.h"
+#include "../common/moe-place-fork.h"
 
 #include <cmath>
 #include <cstdio>
@@ -517,6 +519,97 @@ int main() {
         if (fits_one_card_pick(23 * G, G, two, 2) != -1)   { printf("FAIL one card: 23 GiB + 1 reserve on 2x23 does not fit one card\n"); g_fail++; }
         if (fits_one_card_pick(5 * G, G, two, 1) != -1)    { printf("FAIL one card: a single card needs no pick\n"); g_fail++; }
     }
+    {   // --moe mode=cache only where the cache can hold a layer (Inkling 2 Mini, merged ffn_gate_up_exps, one card 2026-11-25: the forced cache left every
+        // expert in RAM with 0 cache slots, decode 31.5 o/s against 79 without it)
+        if (!moe_cache_holds_tensor("blk.0.ffn_gate_exps.weight"))   { printf("FAIL cacheable: a separate gate tensor is held\n"); g_fail++; }
+        if (moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight")) { printf("FAIL cacheable: a merged gate_up tensor is not held\n"); g_fail++; }
+        if (moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.scale"))  { printf("FAIL cacheable: a merged gate_up scale is not held\n"); g_fail++; }
+        if (moe_cache_holds_tensor("blk.0.ffn_gate_chexps.weight"))  { printf("FAIL cacheable: chunk experts are not held\n"); g_fail++; }
+        if (moe_mode_cache_forced("cache", 0))                     { printf("FAIL forced cache: no cacheable layer (Inkling 2) runs without the cache\n"); g_fail++; }
+        if (!moe_mode_cache_forced("cache", 1 << 30))                 { printf("FAIL forced cache: a cacheable model keeps --moe mode=cache\n"); g_fail++; }
+        if (moe_mode_cache_forced(nullptr, 1 << 30) || moe_mode_cache_forced("stock", 1 << 30)) { printf("FAIL forced cache: no mode=cache, nothing forced\n"); g_fail++; }
+    }
+    {   // moe place: the pool always (owner 2026-11-26, "static ctx is nonsense"). Release b16903 ran Qwen3.6 35B-A3B (11.4 GiB, 46.6 GiB free on two 3090s)
+        // and Inkling 2 Mini as "fits VRAM (stock)", and a model within 1.25x of the free VRAM ran stock too. Stock now only: no GPU, shared RAM, --moe off, no
+        // layer the cache holds (Inkling 2: merged ffn_gate_up_exps), no room for the cache (GLM 3.0-bit on one 3090 with 10.9 GiB free: out of memory)
+        const double G = 1073741824.0, free2 = 46.6 * G;
+        auto need = [&](double model, double experts, int n_gpu) { return model - experts + 1.5 * G + 0.25 * G * n_gpu; };   // cache_need as common.cpp counts it
+        auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL moe place: %s\n", what); g_fail++; } };
+        const moe_place fits = moe_place_pick(2, false, "", true, need(11.4 * G, 8.4 * G, 2), free2);
+        check("a model that fits the VRAM runs the cache (Qwen3.6)", fits.cache && fits.why.find("the pool always") == 0);
+        check("a model 1.1x the free VRAM runs the cache (stock before: under 1.25x)", moe_place_pick(2, false, "", true, need(1.1 * free2, 0.9 * 1.1 * free2, 2), free2).cache);
+        check("a model 1.3x the free VRAM runs the cache", moe_place_pick(2, false, "", true, need(1.3 * free2, 0.9 * 1.3 * free2, 2), free2).cache);
+        check("--moe mode=retest is automatic", moe_place_pick(2, false, "retest", true, need(11.4 * G, 8.4 * G, 2), free2).cache);
+        const moe_place gpu0 = moe_place_pick(0, false, "", true, need(11.4 * G, 8.4 * G, 0), 0);
+        check("no GPU runs stock", !gpu0.cache && gpu0.why == "no GPU");
+        check("shared RAM runs stock", !moe_place_pick(1, true, "", true, need(11.4 * G, 8.4 * G, 1), free2).cache);
+        const moe_place off = moe_place_pick(2, false, "stock", true, need(11.4 * G, 8.4 * G, 2), free2);
+        check("--moe off runs stock, by hand", !off.cache && off.why.find("--moe off") != std::string::npos);
+        const moe_place nofit = moe_place_pick(1, false, "", true, 12.0 * G, 10.9 * G);
+        check("no room for the cache runs stock", !nofit.cache && nofit.why.find("the cache cannot fit") == 0);
+        check("a model with no layer the cache holds runs stock (Inkling 2), also with --moe on", !moe_place_pick(2, false, "", false, need(14.6 * G, 13.1 * G, 2), free2).cache &&
+              !moe_place_pick(2, false, "cache", false, need(14.6 * G, 13.1 * G, 2), free2).cache);
+        check("--moe on runs the cache past the room check", moe_place_pick(1, false, "cache", true, 12.0 * G, 10.9 * G).cache);
+        // one card or the layer split on the cache path (moe_cards_estimate), from real rows: Inkling 2 Mini 12k/1k (18642/1024) on two 3090s, one card 1353 i/s
+        // 69 o/s, the stock split 1134 i/s 41 o/s (runs.db 35977-78, 35922-23); Qwen3.6 13744/1024, the stock split with its pipeline ~8.6k i/s, one card ~6k.
+        // The cache path's old pick (place_start_pick on the cache layout) always tied and kept the split.
+        const moe_loop_path ink_mid = moe_loop_cross(24, 6, 18, 3, 24), ink_rel = moe_loop_cross(24, 6, 18, 3, 11), q36_mid = moe_loop_cross(40, 0, 0, 0, 20);
+        check("loop path: Inkling split in the middle, 24 rerun layers on the other card, 3 card changes", ink_mid.cross == 24 && ink_mid.bounds == 3);
+        check("loop path: Inkling split as the release (11/37), 10 rerun layers across, 1 card change", ink_rel.cross == 10 && ink_rel.bounds == 1);
+        check("loop path: a model without a loop, one card change, nothing across", q36_mid.cross == 0 && q36_mid.bounds == 1);
+        moe_cards_in ik;
+        ik.p1 = 1000.0 / 1353; ik.pass_tokens = 16384; ik.passes_per_call = 2; ik.pipe = true; ik.bounds = ink_mid.bounds; ik.cross = ink_mid.cross;
+        ik.act_bytes = 4.0 * 2304; ik.link_gbs = 26.58; ik.res_ms = 0.031; ik.layer_exp_bytes = 584.8e6; ik.used_share = 8.0 / 128;
+        const moe_cards_est ie = moe_cards_estimate(ik, 18642, 1024);
+        printf("cards Inkling: %s (%s)\n", ie.one ? "one card" : "split", ie.why.c_str());
+        check("Inkling 2 Mini takes one card, even with the pipeline on (the rerun layers' experts cross the link)", ie.one && ie.gap_ms > 0);
+        ik.pipe = false;
+        check("Inkling 2 Mini takes one card without the pipeline", moe_cards_estimate(ik, 18642, 1024).one);
+        moe_cards_in q;
+        q.p1 = 1000.0 / 6000; q.pass_tokens = 4096; q.passes_per_call = 2; q.pipe = true; q.bounds = 1; q.act_bytes = 4.0 * 2048; q.link_gbs = 26.61; q.res_ms = 0.031;
+        q.layer_exp_bytes = 226.5e6; q.used_share = 8.0 / 256;
+        const moe_cards_est qe = moe_cards_estimate(q, 13744, 1024);
+        printf("cards Qwen3.6: %s (%s)\n", qe.one ? "one card" : "split", qe.why.c_str());
+        check("Qwen3.6 12k takes the split: the pipeline over 2 passes a call saves more than the hand-offs cost", !qe.one && qe.gap_ms < 0);
+        q.pass_tokens = 16384;
+        check("Qwen3.6 12k in one pass a call: the pipeline cuts it in two (llama_context), the split", !moe_cards_estimate(q, 13744, 1024).one);
+        q.pass_tokens = 4096;
+        q.rate = { 1.3e13, 1.3e13 }; q.share = { 0.525, 0.475 };
+        check("Qwen3.6 12k, two like cards (probe rates), 21/19 layers: the split", !moe_cards_estimate(q, 13744, 1024).one);
+        q.rate = { 1.3e13, 0.325e13 };
+        const moe_cards_est qs = moe_cards_estimate(q, 13744, 1024);
+        printf("cards Qwen3.6, CUDA1 at a quarter: %s (%s)\n", qs.one ? "one card" : "split", qs.why.c_str());
+        check("Qwen3.6 12k, the second card at a quarter of the rate (100 W at night): one card, the split is ~2x slower", qs.one && qs.f > 2.0);
+        q.p1 = -1;
+        check("a slower card and one card's time unknown: one card", moe_cards_estimate(q, 13744, 1024).one);
+        q.p1 = 1000.0 / 6000; q.rate.clear(); q.share.clear();
+        q.pass_tokens = 4096; q.pipe = false;
+        check("Qwen3.6 12k without the pipeline takes one card (the split only costs)", moe_cards_estimate(q, 13744, 1024).one);
+        q.pipe = true; q.p1 = -1;
+        const moe_cards_est qu = moe_cards_estimate(q, 13744, 1024);
+        check("one card's prompt time unknown: the pipeline's saving left out and named", qu.one && qu.why.find("unknown: one card's prompt time") != std::string::npos);
+        const moe_cards_est none = moe_cards_estimate(moe_cards_in(), 6000, 600);
+        check("nothing known: one card, no tie rule, the line names what is missing", none.one && none.gap_ms == 0 && none.why.find("the link") != std::string::npos);
+    }
+    {   // the predictions' k arms only where the fastest card lacks an expert (Qwen3.6 one card, every expert on it 2026-11-25: k x2 trials, nothing to upload)
+        pp_sums all_on(2, 1), one_off(2, 1), no_rate(2, 1), slow_card(2, 2);
+        pp_sums_add(all_on, 100.0, 1e6, 0.0, true, true, 0.1, 20e3, 20e3, 20e3, 1e3, 0);
+        pp_sums_add(one_off, 100.0, 1e6, 0.0, true, true, 0.1, 20e3, 20e3, 20e3, 1e3, 0);
+        pp_sums_add(one_off, 100.0, 1e6, 0.0, false, true, 0.1, 20e3, 20e3, 20e3, 1e3, 0);
+        pp_sums_add(no_rate, 100.0, 1e6, 0.0, false, true, 0.1, 0.0, 0.0, 0.0, 0.0, 0);        // no link rate measured yet: still an expert to upload
+        pp_sums_add(slow_card, 100.0, 1e6, 0.0, true, false, 0.1, 20e3, 5e3, 5e3, 1e3, 1);     // on the slower card: the stream brings it to the fastest
+        if (pp_k_arms_apply(all_on))     { printf("FAIL k arms: every expert on the fastest card, nothing to predict\n"); g_fail++; }
+        if (!pp_k_arms_apply(one_off))   { printf("FAIL k arms: an expert off the card is a prediction's to upload\n"); g_fail++; }
+        if (!pp_k_arms_apply(no_rate))   { printf("FAIL k arms: an unknown link rate does not hide an expert off the card\n"); g_fail++; }
+        if (!pp_k_arms_apply(slow_card)) { printf("FAIL k arms: an expert on the slower card counts as off the fastest\n"); g_fail++; }
+        // layers on two cards, each holding every expert of its own layers (Qwen3.6 -ts 1,1, 2026-11-25): the stream and the mix copied CUDA1's layers to CUDA0,
+        // 3888 MiB a request, 4602 against 6132 prompt i/s off; each layer where it sits is the plain layer split
+        if (!pp_home_holds_all(slow_card, true)) { printf("FAIL home: every layer's card holds its experts, layer parallel only\n"); g_fail++; }
+        if (pp_home_holds_all(slow_card, false)) { printf("FAIL home: all layers on one card is no layer parallel\n"); g_fail++; }
+        if (pp_home_holds_all(one_off, true))    { printf("FAIL home: an expert its card lacks keeps the stream's arms\n"); g_fail++; }
+        if (pp_home_holds_all(no_rate, true))    { printf("FAIL home: an unknown link rate does not hide an expert its card lacks\n"); g_fail++; }
+        if (pp_home_holds_all(pp_sums(4, 2), true)) { printf("FAIL home: no expert counted (no cacheable layer) is no pick\n"); g_fail++; }
+    }
     {   // one card or the layer split, from measured ms per token (Qwen3.6 two 3090s 12k/1k 2026-11-24: split 8400 i/s 160 o/s, one card 6200 i/s 151 o/s)
         const double q_one_p = 1000.0 / 6200, q_one_g = 1000.0 / 151, q_spl_p = 1000.0 / 8400, q_spl_g = 1000.0 / 160;
         if (place_one_card_pick(false, 0, 0, false, 0, 0, 12000, 1024, false)) { printf("FAIL place: nothing measured runs the estimate's pick (split)\n"); g_fail++; }
@@ -655,6 +748,38 @@ int main() {
         if (split_variant_pick(both, no_ring, 3) != 1) { printf("FAIL split variant: a struck variant is never picked\n"); g_fail++; }
         const bool none_ok[3] = { false, false, false };
         if (split_variant_pick(both, none_ok, 3) != -1) { printf("FAIL split variant: nothing allowed is -1\n"); g_fail++; }
+    }
+    {   // pipeline on the cache path (llama-pipe-fork.h): Qwen3.6 on two cards, every expert on its layer's card, 10240 experts
+        auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL pipe rule: %s\n", what); g_fail++; } };
+        llama_pipe_in p; p.stock_ok = true; p.experts = 10240; p.at_home = 10240; p.cards_short = 0;
+        check("every expert at home, room on every card: on", llama_pipe_on(p));
+        llama_pipe_in q = p; q.at_home = 10240 - 256;
+        check("one layer streamed: off", !llama_pipe_on(q) && llama_pipe_why_off(q).find("256 of 10240") == 0);
+        q = p; q.cards_short = 1;
+        check("a card without room for the whole context: off", !llama_pipe_on(q));
+        q = p; q.cards_short = -1;
+        check("room not known yet: off", !llama_pipe_on(q));
+        q = p; q.opt = 0;
+        check("--moe pipe-stock=0: off", !llama_pipe_on(q));
+        q = p; q.opt = 1; q.at_home = 0; q.cards_short = 1;
+        check("--moe pipe-stock=1: on whatever the cache holds", llama_pipe_on(q));
+        q = p; q.stock_ok = false; q.opt = 1;
+        check("one card (stock conditions fail): off, also forced", !llama_pipe_on(q));
+        q = p; q.experts = 0; q.at_home = 0;
+        check("no cached expert layer: off", !llama_pipe_on(q));
+        {   // the room rule at the pass the pipeline runs: Qwen3.6, 262144 cells, CUDA0 pool 22947 MiB, experts 4536, KV 2560, lend of 16384 tokens 46146 MiB (the 2026-11-28 log)
+            const double M = 1048576.0, pool = 22947 * M, held = 4536 * M, kv = 2560 * M, b = 46146.0 * M / 16384.0;
+            check("room: the 16384-token ceiling's lend does not fit (the old check turned the pipeline off)", !llama_pipe_pass_fits(pool, held, kv, 0, 0, b, 16384));
+            check("room: the stock tuner's 2048-token pass fits", llama_pipe_pass_fits(pool, held, kv, 0, 0, b, 2048));
+            check("room: the largest pass is 5376 tokens", llama_pipe_max_pass(pool, held, kv, 0, 0, b) == 5376);
+            check("room: no room beside the experts and the KV: pass 0", llama_pipe_max_pass(pool, pool, kv, 0, 0, b) == 0);
+        }
+        check("pipeline runs, layer parallel can take the call: layer parallel only", llama_pipe_lp_only(true, true));
+        check("pipeline runs, layer parallel cannot take the call: the planner picks", !llama_pipe_lp_only(true, false));
+        check("no pipeline: the planner picks", !llama_pipe_lp_only(false, true));
+        // under the pipeline the cache path takes the stock path's passes: a 6912-token call from the hill climb's start of 2048 runs 4 x 1728, as static did
+        check("6912 tokens at the start size 2048: passes of 1728", ppx_equal_pass(6912, 2048, 0) == 1728);
+        check("1500 tokens at the start size 2048: one pass", ppx_equal_pass(1500, 2048, 0) == 2048);
     }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;

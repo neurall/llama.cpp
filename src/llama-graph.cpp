@@ -4172,7 +4172,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             }
             if (!weight_before_ffn) {
                 // in place: the expert outputs have no other reader, and a 15.5k pass held both (2 x 1.5 GB, the graph's peak on Qwen3.8; the lend evicted them from the cache)
-                static const bool inpl = [] { const char * x = getenv("LLAMA_MOE_WEIGHT_INPLACE"); return !x || atoi(x) != 0; }();
+                // Not in place by default since: the product of an in-place MUL is a view of the experts, so its views point at the experts and CUDA's fused weighted
+                // sum (ggml_cuda_match_moe_weighted_reduction) never matched; the MUL and each ADD ran on their own (Qwen3.6 one card, every expert on the card: 44 ms
+                // of k_bin_bcast against 9 ms without the cache, prompt 4846 against 5084 i/s, 2026-11-25). The product still takes the experts' buffer: the allocator
+                // reuses a parent with one reader, and the fusion keeps the product alive, not the experts (ggml-cuda.cu). LLAMA_MOE_WEIGHT_INPLACE=1: in place.
+                static const bool inpl = [] { const char * x = getenv("LLAMA_MOE_WEIGHT_INPLACE"); return x && atoi(x) != 0; }();
                 e = inpl ? ggml_mul_inplace(ctx0, e, w ? w : weights) : ggml_mul(ctx0, e, w ? w : weights);
                 ggml_backend_sched_set_tensor_backend(sched, e, b);
                 first = first ? first : e;
