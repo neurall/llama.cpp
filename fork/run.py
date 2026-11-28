@@ -1314,6 +1314,16 @@ def kept_get():
     return d if PidProc(d["pid"]).poll() is None else None
 
 
+def kept_kill_rows(rows):
+    """a list's kept servers: the one under its own cards and one under each row's --env CUDA_VISIBLE_DEVICES (the cell's bench records it there; a list
+    that ended stopped only its own and left the rows' server running, 10 GB held, the next list waiting for it, 2026-11-28)"""
+    global KEPT
+    own = KEPT
+    for v in {m.group(1) for r in rows for m in [re.search(r"CUDA_VISIBLE_DEVICES=(\S*)", r.get("extra") or "")] if m}:
+        KEPT = kept_path(v); kept_kill()
+    KEPT = own; kept_kill()
+
+
 def kept_kill():
     """Stops the kept server (it holds the VRAM and the pool) and forgets it."""
     d = kept_get()
@@ -9425,7 +9435,7 @@ def run_list(name, argv):
         for r in rows:
             key = (r["model"], r["_b"].startswith("stock"))   # the official stock binary knows no pool: it runs without one (the pool's RAM is its page cache), ours size it per model
             if key != last_model and not o.no_pool and not o.dry and not nomount_args((r.get("args") or "") + " " + (r.get("extra") or ""))[1]:
-                last_model = key; live_clear(); kept_kill()
+                last_model = key; live_clear(); kept_kill_rows(rows)
                 if key[1]:
                     if os.path.ismount("/mnt/huge1g"):
                         try:
@@ -9469,7 +9479,7 @@ def run_list(name, argv):
         if CELL_LINES and not o.dry:   # the final block, complete for a screenshot: the machine, then every cell with what it measured
             live_clear(); print("\n" + (col(1, hw_line()) + "\n" if any(not x.get("skipped") for x in CELL_REC) else "") + "\n".join(final_table(CELL_REC) or CELL_LINES) + ("\n" + col(90, "repro  " + os.environ["RUNPY_REPRO"]) if os.environ.get("RUNPY_REPRO") else ""), flush=True)   # the command line under the table: copy it to repeat the run; the machine line is at the top already when no cell ran
         if CELL_LINES and not o.dry: open(f"{QDIR}/{o.build}-{name}.list.txt", "a").write("\n".join(CELL_LINES) + "\n")   # the screen shows only the current cell; the finished cells' lines go here
-        if not o.dry: kept_kill()   # the kept server holds the pool: it goes before the unmount
+        if not o.dry: kept_kill_rows(rows)   # the kept server holds the pool: it goes before the unmount
         if not o.no_pool and not o.dry and os.path.ismount("/mnt/huge1g"):
             # under a --wrap like nsys the server outlives the cell and maps the pool: "target is busy" (2026-11-19 trace cells; waiting 2 min for it
             # did not help, nsys keeps it until its own end). The pool then stays for the next list, which takes it down at its end
