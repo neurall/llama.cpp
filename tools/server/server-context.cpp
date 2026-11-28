@@ -344,6 +344,35 @@ static int                                 g_spec_depth_start  = 1;   // where a
 static int                                 g_spec_depth_stored = 1;
 static std::pair<std::string, std::string> g_spec_depth_key;          // where the settled depth is stored (common_spec_state_key), read back at the next start
 
+// dev (--moe spec-log=1): where the time of a draft round goes on the server's thread, a line every 64 rounds ("spec round time: .."). A mark ends a stage:
+// the time since the mark before it is that stage's. Off: one branch a mark.
+struct spec_round_time_fork {
+    enum { DRAFT, BATCH, VERIFY, CATCHUP, SAMPLE, ACCEPT, EMIT, REST, N };
+    int64_t us[N] = {0}, t = 0;
+    int     rounds = 0, tokens = 0;
+    static bool on() { static const bool v = llama_moe_get_opt("spec-log") && atoi(llama_moe_get_opt("spec-log")) > 0; return v; }
+    void mark(int k) {
+        if (!on()) { return; }
+        const int64_t now = ggml_time_us();
+        if (t && now - t < 250000) { us[k] += now - t; }   // a prompt pass or the wait for a request is no stage of a round
+        t = now;
+    }
+    void round(int n_tok) {
+        if (!on()) { return; }
+        tokens += n_tok;
+        if (++rounds < 64) { return; }
+        int64_t sum = 0;
+        for (int64_t v : us) { sum += v; }
+        const double r = 1e-3 / rounds;
+        SRV_INF("spec round time: %.2f ms a round, %.2f tokens (%.1f t/s) = draft steps %.2f + batch %.2f + verify %.2f + draft catch-up %.2f + sample %.2f + accept %.2f + emit %.2f + rest %.2f\n",
+                sum * r, (double) tokens / rounds, tokens * 1e6 / (double) std::max<int64_t>(sum, 1), us[DRAFT] * r, us[BATCH] * r, us[VERIFY] * r, us[CATCHUP] * r, us[SAMPLE] * r,
+                us[ACCEPT] * r, us[EMIT] * r, us[REST] * r);
+        for (int64_t & v : us) { v = 0; }
+        rounds = tokens = 0;
+    }
+};
+static spec_round_time_fork g_spec_rt;
+
 struct server_slot {
     int id;
 
@@ -4121,9 +4150,11 @@ private:
 
         // generate the actual drafts (if any)
         if (!drafting.empty()) {
+            g_spec_rt.mark(spec_round_time_fork::REST);
             queue_tasks.yield_to_queue([&]() {
                 common_speculative_draft(spec.get());
             });
+            g_spec_rt.mark(spec_round_time_fork::DRAFT);
         }
 
         // make checkpoints if needed
@@ -5014,12 +5045,14 @@ private:
         // yield to the queue, so we can still handle metrics tasks while decoding
         // note: the sync is done here too, so that the wait is also covered by the yield
         int ret = 0;
+        g_spec_rt.mark(spec_round_time_fork::BATCH);
         queue_tasks.yield_to_queue([&]() {
             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
             if (ret == 0 && has_output) {
                 llama_synchronize(ctx_tgt);
             }
         });
+        g_spec_rt.mark(spec_round_time_fork::VERIFY);
 
         if (ret != 0) {
             {
@@ -5082,6 +5115,7 @@ private:
             queue_tasks.yield_to_queue([&]() {
                 ok = common_speculative_process(spec.get(), batch.view);
             });
+            g_spec_rt.mark(spec_round_time_fork::CATCHUP);
 
             if (!ok) {
                 SRV_ERR("%s", "failed to process speculative batch\n");
@@ -5273,6 +5307,7 @@ private:
 
             // verify and try to accept the draft
             {
+                g_spec_rt.mark(spec_round_time_fork::REST);
                 common_sampler_ptr smpl_save(common_sampler_clone(slot.smpl.get()));
 
                 GGML_ASSERT(spec_i_batch.size() == n_draft + 1);
@@ -5297,6 +5332,7 @@ private:
                 }
 
                 GGML_ASSERT(accepted.size() >= 1);
+                g_spec_rt.mark(spec_round_time_fork::SAMPLE);
 
                 const uint32_t n_rollback = slot.spec_draft.size() + 1 - accepted.size();
 
@@ -5374,6 +5410,7 @@ private:
             SLT_DBG(slot, "add accepted tokens: sampled=%d, ids.size=%zu, n_draft=%zu\n", slot.sampled, ids.size(), n_draft);
 
             slot.mem.seq_rm(slot.id, slot.prompt.tokens.pos_next(), -1);
+            g_spec_rt.mark(spec_round_time_fork::ACCEPT);
 
             for (size_t i = 0; i < ids.size(); ++i) {
                 completion_token_output result;
@@ -5399,6 +5436,8 @@ private:
             }
 
             slot.print_timings_tg();
+            g_spec_rt.mark(spec_round_time_fork::EMIT);
+            g_spec_rt.round((int) ids.size());
 
             SLT_DBG(slot, "accepted %d/%d draft tokens, new n_tokens = %d\n", (int) n_accepted, (int) n_draft, slot.prompt.n_tokens());
         });
