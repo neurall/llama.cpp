@@ -19012,6 +19012,9 @@ static unsigned long long pp_self_read_bytes() {
         fclose(f);
     }
     return v;
+#elif defined(_WIN32)
+    IO_COUNTERS io;   // Windows has no /proc/self/io: the process's read bytes from the I/O counters (2026-11-28: the stream never learned its SSD rate on W10, every pass priced at the upload alone)
+    return GetProcessIoCounters(GetCurrentProcess(), &io) ? (unsigned long long) io.ReadTransferCount : 0;
 #else
     return 0;
 #endif
