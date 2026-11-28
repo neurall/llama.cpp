@@ -10,6 +10,18 @@ static int g_fail = 0;
 
 int main() {
     const size_t MiB = 1ull << 20;
+    {   // a run without the expert cache (Inkling 2 Mini, 7154 MiB simulated card, 3964 MiB free): 13218152448 bytes at 8192 tokens; the graph is linear through the origin
+        const size_t lt = 13218152448ull, lt2 = lt / 2, free_b = 3964 * MiB, margin = 484 * MiB;
+        const uint32_t u = ub_fit_nocache_fork(lt, lt2, 8192, free_b, margin);
+        const double per_tok = (double) (lt - lt2) / 4096;
+        CHECK((double) lt > (double) (free_b - margin));                     // the configured size does not fit: the miss
+        CHECK(u < 8192 && u >= 128 && u % 32 == 0);
+        CHECK(per_tok * u <= (double) (free_b - margin));                    // the cut size fits
+        CHECK(per_tok * (u + 32) > (double) (free_b - margin));              // and is the largest that does
+        CHECK(ub_fit_nocache_fork(lt, lt2, 8192, 16000 * MiB, margin) == 8192);   // a card that holds it: no cut
+        CHECK(ub_fit_nocache_fork(lt, lt2, 8192, 300 * MiB, margin) == 0);        // none fits
+        printf("no-cache cut: 8192 -> %u\n", u);
+    }
     // RTX 4060 8 GB on W10, Inkling 2 Mini 12k (2026-11-26): "graph 10147 MiB at 8192 tokens, 8356 at 4096: 6566 MiB fixed ... + 0.437 MiB a token;
     // free 5950 MiB < 8737 MiB for a 512-token pass"; Windows margin 484 MiB, KV arena fixed part 1440 MiB, 32768 B a cell
     const opoff_plan_fork p = opoff_plan_fork_calc(10147 * MiB, 8356 * MiB, 8192, 5950 * MiB, 484 * MiB, 0, 1440 * MiB, 32768);
