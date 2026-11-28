@@ -15,6 +15,7 @@
 #include "llama-dsplit-fork.h"
 #include "llama-rls-fork.h"   // the planner's estimator (one RLS per prompt path)
 #include "llama-estimate-fork.h"   // the planner's strategy estimators: metrics in, time per token out
+#include "llama-hostsync-fork.h"   // the host waits a prompt call's path takes (pp_host_syncs)
 #include "llama-splitplan-fork.h"  // the dense split's pure rules (llama_dsplit_may_take_call_fork)
 #include "llama-moe-fetchlist-fork.h"   // the predictor's ordered fetch list (decode and prompt passes)
 #include "llama-moeopts-fork.h"   // the --moe items, arg.cpp's rule
@@ -20211,6 +20212,11 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                 (chain ? std::string("prompt chain") : dec ? std::string("decode chain") : sname).c_str());
         LLAMA_LOG_WARN("moe-cache: %s\n", pl.c_str());
         llama_moe_stats_log_fork("PLN", pl.c_str());
+    }
+    {   // a pass that waits for the host once a layer with nothing to upload (llama-hostsync-fork.h): the per-layer top-k waits, shown until they are fixed
+        const int pth = g_pp_path_call.load(std::memory_order_relaxed);
+        const pp_sync_plan hs = pp_host_syncs(pth, (int) mc->layers.size(), (int) std::ceil((double) n_tokens / n), n, v.size());
+        if (hs.flag) { LLAMA_LOG_WARN("moe-cache: prompt call of %u tokens on %s: %s\n", n_tokens, pp_path_name(pth).c_str(), hs.why.c_str()); }
     }
     llama_moe_stats_io_fork(0);   // the reads of this call start counting here
 }
