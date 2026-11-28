@@ -9955,7 +9955,7 @@ def best_test(model_path, test, remote=False):
 CLAMPED_SHOWN = set()
 CLAMPED = {}   # cell tag -> prompt tokens it was cut to (model with a small trained context)
 REMOTE_TESTS = {   # list test -> (request file in fork/bench, server arguments of ours, of stock): the README's three tests, same -c values as its table
-    "pf12k1k": ("req-12k-1k.json", "-np 1", "-np 1 -c 16384"),
+    "pf12k1k": ("req-12k-1k.json", "-np 1", "-np 1 -c 20480"),   # 20480: Inkling 2 tokenizes this prompt to 18642 tokens, 16384 refused it (2026-11-28)
     "edit4c": ("req-3k-1k-a.json", "-np 1 -c 4096", "-c 4096"),
     "tetrisc": ("req-short-1k.json", "-np 1 -c 1024", "-c 1024")}
 
