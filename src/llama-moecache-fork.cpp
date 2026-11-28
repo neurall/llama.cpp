@@ -21466,7 +21466,9 @@ static bool bell_situ_match(ggml_tensor * h, bell_chain & c, ggml_tensor * & gat
 }
 // the host chain is up, gate, an activation of the two the pool knows (SwiGLU, clamped SwiGLU, SITU), down of the bell's input and nothing else: then the pool can run it
 static bool bell_pool_check(bell_chain & c) {
-    if (c.x->ne[2] != 1) { return false; }   // a job takes one token's input: a call of several tokens runs the host chain (its products read each expert once for all)
+    // a call of several tokens (an MTP verify call) is one job too: each pick reads its own token's input (bellpool_layer::xi). Until 2026-11-28 such a call
+    // ran the host chain as a CPU graph: the card waited 221 us a layer for its rows against 47 for one token (Qwen3.8 Flash Next, 2 tokens, CUPTI trace)
+    if ((int64_t) c.b->n_used * c.x->ne[2] > BELLPOOL_MAX_PICKS) { return false; }
     ggml_tensor * mm[3] = { nullptr, nullptr, nullptr }; int n_mm = 0, n_other = 0;
     ggml_tensor * glu = nullptr;
     bell_unscale_map un;
@@ -21495,7 +21497,7 @@ static bool bell_pool_check(bell_chain & c) {
         for (int i = 0; i < 3; ++i) { all = all && (mm[i] == gate || mm[i] == up || mm[i] == down); }
         if (!all) { return false; }
         const int64_t n_embd = up->src[0]->ne[0], n_ff = up->src[0]->ne[1];
-        if (gate->src[0]->ne[0] != n_embd || gate->src[0]->ne[1] != n_ff || down->src[0]->ne[0] != n_ff || down->src[0]->ne[1] != n_embd || c.b->n_embd != n_embd || c.b->n_used > 16) { return false; }
+        if (gate->src[0]->ne[0] != n_embd || gate->src[0]->ne[1] != n_ff || down->src[0]->ne[0] != n_ff || down->src[0]->ne[1] != n_embd || c.b->n_embd != n_embd) { return false; }
         bellpool_type tu, tg, td;
         if (!bell_pool_type(up->src[0], n_embd, tu) || !bell_pool_type(gate->src[0], n_embd, tg) || !bell_pool_type(down->src[0], n_ff, td)) { return false; }
         if (!scales_ok(up, gate, down)) { return false; }
@@ -21513,7 +21515,7 @@ static bool bell_pool_check(bell_chain & c) {
     for (ggml_tensor * t : mm) { if (t != gate && t != up) { down = t; } }
     if (!down || down->src[1] != glu || gate->op != GGML_OP_MUL_MAT_ID || up->op != GGML_OP_MUL_MAT_ID || gate->src[1] != up->src[1]) { return false; }
     const int64_t n_embd = up->src[0]->ne[0], n_ff = up->src[0]->ne[1];
-    if (gate->src[0]->ne[0] != n_embd || gate->src[0]->ne[1] != n_ff || down->src[0]->ne[0] != n_ff || down->src[0]->ne[1] != n_embd || c.b->n_embd != n_embd || c.b->n_used > 16) { return false; }
+    if (gate->src[0]->ne[0] != n_embd || gate->src[0]->ne[1] != n_ff || down->src[0]->ne[0] != n_ff || down->src[0]->ne[1] != n_embd || c.b->n_embd != n_embd) { return false; }
     bellpool_type tu, tg, td;
     if (!bell_pool_type(up->src[0], n_embd, tu) || !bell_pool_type(gate->src[0], n_embd, tg) || !bell_pool_type(down->src[0], n_ff, td)) { return false; }
     if (!scales_ok(up, gate, down)) { return false; }
@@ -21558,17 +21560,19 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     bellpool_layer L;
     L.n_embd = (int) c.up->src[0]->ne[0]; L.n_ff = (int) c.up->src[0]->ne[1];
     bell_pool_type(c.up->src[0], L.n_embd, L.up); bell_pool_type(c.gate->src[0], L.n_embd, L.gate); bell_pool_type(c.down->src[0], L.n_ff, L.down);
-    L.x = (const float *) ggml_bell_x(c.b);
+    L.x = (const float *) ggml_bell_x(c.b); L.n_x = c.b->n_tok;   // the inputs of the exchange's tokens, pick i is token i / n_used's
     L.limit = c.limit; L.act = c.act; L.situ_u = c.situ_u;
     for (int k = 0; k < 4; ++k) { L.situ[k] = c.situ[k]; }
     L.scaled = c.s_up || c.s_gate || c.s_down;   // per-expert scales (NVFP4's second scale): the pool multiplies, as the chain's ggml_mul did
     auto scale_at = [](const ggml_tensor * sc, int32_t e) { return sc ? ((const float *) sc->data)[e] : 1.0f; };
     const size_t row = sizeof(float) * (size_t) c.b->n_embd;
-    for (int i = 0; i < c.b->n_used; ++i) {
+    const int32_t n_pick = ggml_bell_picks(c.b);
+    for (int i = 0; i < n_pick; ++i) {
         if (miss[i] < 0) { continue; }
         if (L.scaled) { L.s_up[L.n] = scale_at(c.s_up, miss[i]); L.s_gate[L.n] = scale_at(c.s_gate, miss[i]); L.s_down[L.n] = scale_at(c.s_down, miss[i]); }
         L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i]); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i]); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i]);
         L.out[L.n] = (float *) ((char *) ggml_bell_rows(c.b) + (size_t) i * row);
+        L.xi[L.n]  = (uint8_t) (i / c.b->n_used);
         L.n++;
     }
     if (L.n > 0) {   // this library's kernels where measured quicker on this CPU: one row first (bell_dot1_pick), then rows in pairs against the winner
@@ -21593,8 +21597,8 @@ static int bell_tail_skip(ggml_bell * b, int32_t * miss) {
     if (R <= 0) { return 0; }
     const size_t row = sizeof(float) * (size_t) b->n_embd;
     int k = 0;
-    for (int i = R; i < b->n_used; ++i) {
-        if (miss[i] >= 0) { miss[i] = -1; memset((char *) ggml_bell_rows(b) + (size_t) i * row, 0, row); ++k; }
+    for (int i = 0; i < ggml_bell_picks(b); ++i) {   // the rank inside each token's picks
+        if (i % b->n_used >= R && miss[i] >= 0) { miss[i] = -1; memset((char *) ggml_bell_rows(b) + (size_t) i * row, 0, row); ++k; }
     }
     g_bell_n_skip += (uint64_t) k;
     return k;
@@ -21607,7 +21611,7 @@ static void bell_pool_cmp(bell_chain & c, bell_layer & bl, const int32_t * miss)
     if (n_cmp <= 0 || bl.cmp_n >= n_cmp) { return; }
     if (ggml_backend_graph_compute(c.cpu, c.g) != GGML_STATUS_SUCCESS) { GGML_ABORT("moe-cache: bell: the host chain failed"); }
     const int64_t ne = c.b->n_embd;
-    for (int i = 0; i < c.b->n_used; ++i) {
+    for (int i = 0; i < ggml_bell_picks(c.b); ++i) {
         if (miss[i] < 0) { continue; }
         const float * p = (const float *) ggml_bell_rows(c.b) + (size_t) i * ne, * g = (const float *) c.out->data + (size_t) i * ne;
         for (int64_t k = 0; k < ne; ++k) { bl.cmp_diff = std::max(bl.cmp_diff, (double) fabsf(p[k] - g[k])); bl.cmp_ref = std::max(bl.cmp_ref, (double) fabsf(g[k])); }

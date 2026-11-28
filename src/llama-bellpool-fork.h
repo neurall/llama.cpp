@@ -40,21 +40,27 @@ struct bellpool_type {   // one weight type: its dot with the quantized input, a
     size_t           w_row = 0;         // bytes of one weight row
 };
 
-struct bellpool_layer {   // one layer's missing experts for one token
+#define BELLPOOL_MAX_PICKS 64   // the picks of one bell exchange (ggml-bell-fork.h, GGML_BELL_MAX_PICKS)
+
+// one layer's missing picks of one bell exchange: a decode token's, or those of the few tokens of a verify call (an MTP draft's). A pick is an expert
+// for one token: two tokens that miss the same expert are two picks, each reads its own token's input
+struct bellpool_layer {
     int n_embd = 0, n_ff = 0;
     bellpool_type up, gate, down;
     bellpool_dot2_t upgate2 = nullptr;            // an up row and a gate row against the same quantized input in one pass (the input's bytes loaded once)
     bellpool_dot2_t down2   = nullptr;            // two neighbouring down rows of an expert against its hidden vector in one pass
-    int n = 0;                                    // missing experts
-    const char * w_up[16], * w_gate[16], * w_down[16];   // expert matrices: row r at w + r * w_row
-    float * out[16];                              // n_embd floats each
-    const float * x = nullptr;                    // n_embd
+    int n = 0;                                    // missing picks
+    const char * w_up[BELLPOOL_MAX_PICKS], * w_gate[BELLPOOL_MAX_PICKS], * w_down[BELLPOOL_MAX_PICKS];   // expert matrices: row r at w + r * w_row
+    float * out[BELLPOOL_MAX_PICKS];              // n_embd floats each
+    const float * x = nullptr;                    // n_x inputs of n_embd, token by token
+    int n_x = 1;                                  // tokens of the exchange
+    uint8_t xi[BELLPOOL_MAX_PICKS] = {};          // pick e reads input xi[e] (all 0: one token)
     float limit = 0.0f;                           // > 0: ggml_swiglu_clamp's (GLM 5.3 Flash, DeepSeek 4.1): min(gate, limit), clamp(up, -limit, limit) first
     int   act   = 0;                              // 0: SwiGLU (limit above); 1: Kimi K3/K3.1's SITU, scales situ[0..3] (1/beta, beta, 1/lb, lb), situ_u: the up side's tanh
     float situ[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     bool  situ_u  = false;
     bool  scaled  = false;                        // per-expert scales (NVFP4's second scale, Inkling 2): up and gate before the activation, down on the output
-    float s_up[16], s_gate[16], s_down[16];       // read only when scaled, one per missing expert
+    float s_up[BELLPOOL_MAX_PICKS], s_gate[BELLPOOL_MAX_PICKS], s_down[BELLPOOL_MAX_PICKS];   // read only when scaled, one per missing pick
 };
 
 // the rows [lo, hi) of a phase of `total` rows split over n workers, worker w: contiguous, sizes differ by at most one
@@ -104,13 +110,14 @@ struct bellpool {
     // two phases; worker w does its share. Up and gate of a row by the same worker, swiglu inline: no single-thread step between the phases
     void up_gate(int w) {
         const bellpool_layer & L = *job;
-        const void * qu = L.up.quant ? (const void *) qx_up.data() : (const void *) L.x;
-        const void * qg = L.gate.quant ? (const void *) (same_q ? qx_up.data() : qx_gate.data()) : (const void *) L.x;
         int64_t lo, hi;
         bellpool_split((int64_t) L.n * L.n_ff, n_workers, w, lo, hi);
-        const bool two = L.upgate2 != nullptr && qu == qg;
         for (int64_t t = lo; t < hi; ++t) {
             const int e = (int) (t / L.n_ff), r = (int) (t % L.n_ff);
+            const size_t xo = L.xi[e];   // the pick's token
+            const void * qu = L.up.quant ? (const void *) (qx_up.data() + xo * L.up.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
+            const void * qg = L.gate.quant ? (const void *) ((same_q ? qx_up.data() : qx_gate.data()) + xo * L.gate.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
+            const bool two = L.upgate2 != nullptr && qu == qg;
             float u = 0.0f, g = 0.0f;
             if (two) {
                 L.upgate2(L.n_embd, &u, &g, L.w_up[e] + (size_t) r * L.up.w_row, L.w_gate[e] + (size_t) r * L.gate.w_row, qu);
@@ -196,9 +203,16 @@ struct bellpool {
         static const bool timed = [] { const char * e = getenv("LLAMA_BELL_TIME"); return e && atoi(e) != 0; }();
         int64_t t0 = timed ? now_ns() : 0, t1 = 0;
         job = &L;
-        if (L.up.quant)   { qx_up.resize(L.up.q_row);     L.up.quant(L.x, qx_up.data(), L.n_embd); }
+        // each token's input quantized once (a token whose picks are all on the card costs its quantize here: ~1 us)
+        if (L.up.quant) {
+            qx_up.resize((size_t) L.n_x * L.up.q_row);
+            for (int t = 0; t < L.n_x; ++t) { L.up.quant(L.x + (size_t) t * L.n_embd, qx_up.data() + (size_t) t * L.up.q_row, L.n_embd); }
+        }
         same_q = L.up.quant && L.gate.quant == L.up.quant && L.gate.q_row == L.up.q_row;
-        if (L.gate.quant && !same_q) { qx_gate.resize(L.gate.q_row); L.gate.quant(L.x, qx_gate.data(), L.n_embd); }
+        if (L.gate.quant && !same_q) {
+            qx_gate.resize((size_t) L.n_x * L.gate.q_row);
+            for (int t = 0; t < L.n_x; ++t) { L.gate.quant(L.x + (size_t) t * L.n_embd, qx_gate.data() + (size_t) t * L.gate.q_row, L.n_embd); }
+        }
         hu.resize((size_t) L.n * L.n_ff);
         if (L.down.quant) { qh.resize(n_workers); for (auto & b : qh) { if (b.size() < (size_t) L.n * L.down.q_row) { b.resize((size_t) L.n * L.down.q_row); } } }
         for (auto & p : phase_done) { p.store(0, std::memory_order_relaxed); }
