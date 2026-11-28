@@ -499,16 +499,14 @@ static void test_no_zone_cap() {
 
 static void test_call_lend_keep() {
     printf("a call starts with the lend of its own pass, not the call before's (Inkling 2 Mini PPL, 2026-11-28)\n");
-    // pool 3717.9 MiB: classes 3, 2, 1 in [0, 812.5) MiB, class 0 in [812.5, 3717.9) MiB, 624 blocks (4.656 MiB): a layer of 128 experts takes 596 MiB of class 0.
-    // The chunk's last call ran 2048 tokens with 2048 logits rows: 1585.2 MiB at 1024 rows and 2532.7 at 1639 (the run's sizes) put it at 3163 MiB, kept lent. The next
-    // chunk's first pass (2752 tokens, no rows) measured 1159.4 + 61.7 MiB.
-    const double MiB = 1048576.0, pool = 3717.9, c0 = 812.5, blk = (pool - c0) / 624.0, layer = 128 * blk;
-    const double kept = 1585.2 + (2532.7 - 1585.2) / (1639 - 1024) * (2048 - 1024), pass = 1159.4 + 61.7;
-    auto c0_free = [&](double lend) { return pool - std::max(lend, c0); };
-    const double old_keep = kept;   // the rule before: alias_release keeps the last graph's need until the new call's pass ends
-    const double new_keep = (double) ppx_call_lend_keep((size_t) (kept * MiB), (size_t) (pass * MiB), (size_t) (100 * MiB)) / MiB;
-    report("old rule: the stream finds too few class 0 blocks for a layer", c0_free(old_keep) < layer, fmt("%.0f MiB free for %.0f", c0_free(old_keep), layer));
-    report("new rule: the lend comes down to the pass, a layer fits", c0_free(new_keep) >= layer && std::fabs(new_keep - pass) < 0.01, fmt("%.0f MiB free", c0_free(new_keep)));
+    // The abort (ppl_lend_fix3, chunk 2's first call): class 0 has 624 blocks in [812.5, 3717.9) MiB, 519 of them lent (68 + 451 under another class's), 105 claimable,
+    // and a layer needs a run of 128 ("no run of 128 blocks in class 0"). That call's pass (2752 tokens, no logits rows) measured 1159.4 + 61.7 MiB.
+    const double MiB = 1048576.0, c0 = 812.5, blk = (3717.9 - c0) / 624.0;
+    const int lent0 = 68 + 451, claimable = 105, layer = 128;
+    const double kept = c0 + lent0 * blk, pass = 1159.4 + 61.7;
+    auto takeable = [&](double lend) { return claimable + lent0 - (int) std::ceil(std::max(0.0, lend - c0) / blk); };   // blocks back from the lend join the claimable ones
+    const double keep = (double) ppx_call_lend_keep((size_t) (kept * MiB), (size_t) (pass * MiB), 0) / MiB;
+    report("the lend this call starts with leaves a layer's blocks", takeable(keep) >= layer, fmt("lend %.0f MiB: %d blocks for a layer of %d (kept as before: %d)", keep, takeable(keep), layer, takeable(kept)));
     report("a bigger pass keeps the lend; an unknown pass keeps it", ppx_call_lend_keep(100, 200, 10) == 100 && ppx_call_lend_keep(100, 0, 10) == 100);
     report("never below a decode graph's lend", ppx_call_lend_keep(100, 5, 10) == 10);
 }
