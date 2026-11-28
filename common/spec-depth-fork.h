@@ -27,6 +27,15 @@ static inline int spec_depth_cap_fork(int n_max, bool unset, int bell_tok, int n
     return std::max(0, d);
 }
 
+// the recurrent-state snapshots a sequence of the target keeps for a rejected draft's rollback: the configured need, and at least the deepest draft any
+// active type may offer (n_cap: an MTP head's cap with the room it takes once the target exists). No speculative type (need 0): none.
+// Before, the need followed the configured cap alone (3): a draft of 4 or 5 tokens was longer than the snapshots and the server rewound through a
+// checkpoint of the whole state instead: 123 MiB saved every round (17 ms), restored on a rejected token (11 ms) and the accepted tokens decoded again
+// (Qwen3.8 Flash Next pinned at depth 4: 29 o/s where depth 3 gave 64, 2026-11-28)
+static inline uint32_t spec_rs_seq_fork(uint32_t need, int n_cap) {
+    return need > 0 ? std::max(need, (uint32_t) std::max(0, n_cap)) : 0u;
+}
+
 struct spec_depth_fork {
     static constexpr int    D_MAX = 8;       // drafts of a round at most (a verify call's tokens less one, GGML_BELL_MAX_TOK)
     static constexpr int    SKIP  = 3;       // rounds after a change of depth that are not measured: their calls build and capture graphs
