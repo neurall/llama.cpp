@@ -6,6 +6,7 @@
 #include "../ggml/src/ggml-rampool-tune-fork.h"   // rp_start_pick, rp_grow_cap, rp_need_now
 #include "llama-moecache-fork.h"
 #include "llama-cacheskip-fork.h"
+#include "llama-hotship-fork.h"
 #include "llama-backend-fork.h"
 #include "llama-hostroom-fork.h"
 #include "llama-fork-hooks.h"
@@ -2840,10 +2841,7 @@ static std::string shipped_hot_path(const std::string & section) {
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n > 0) { dir.assign(buf, (size_t) n); dir = dir.substr(0, dir.find_last_of('/') + 1); }
 #endif
-    if (dir.empty() || section.empty()) { return ""; }
-    std::string name = section;
-    for (char & c : name) { if (!isalnum((unsigned char) c) && c != '-' && c != '.' && c != '_') { c = '_'; } }
-    return dir + "hotmaps/" + name + ".ini";
+    return llama_hotship_path_fork(dir, moe_opt("hot-ship"), section);   // --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h)
 }
 
 // the counts of every cache layer from a shipped map, false when the file is missing or any layer's count differs from the model's experts
@@ -10054,7 +10052,7 @@ static size_t rp_start_want(moe_cache * mc, const std::string & section) {
     const size_t budget = pb ? (size_t) strtoull(pb, nullptr, 10) : 0, used = pu ? (size_t) strtoull(pu, nullptr, 10) : 0;
     const size_t eq = budget > used ? budget - used : 0;
     mc->rp_avail0 = ram_avail_bytes();
-    mc->rp_want0 = eq;
+    mc->rp_want0 = rp_start_pick({ eq, mc->rp_avail0, 0, 0, rp_grow_floor() });   // a fresh start too: never above RAM available less the floor
     std::string v, n;
     if (!section.empty() && moe_state_get(section, rp_need_key(), n)) { mc->rp_need = (size_t) strtoull(n.c_str(), nullptr, 10); }
     if (eq > 0 && !(g && atoi(g) == 0) && !section.empty() && moe_state_get(section, rp_kept_key(), v)) {
