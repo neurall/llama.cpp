@@ -65,3 +65,17 @@ static inline opoff_plan_fork opoff_plan_fork_calc(size_t lt, size_t lt2, uint32
     if (u_off < n_tokens) { p.ubatch = std::max<uint32_t>(512, u_off); }
     return p;
 }
+
+// A run without the expert cache has no pool to size its first micro-batch: the compute buffer of the configured micro-batch must fit the card's free VRAM itself.
+// lt / lt2: the graph's bytes on the card at n_tokens and at n_tokens / 2 (measure-only reserves): a fixed part and a part per token. Returns the largest micro-batch
+// (32-token steps, at least 128) whose graph fits free_b less the margin, n_tokens when the configured one fits, 0 when not even 128 tokens fit.
+// (Inkling 2 Mini, --moe-expert-cache 0 on a 7154 MiB simulated card: 13218152448 bytes at 8192 tokens against 3964 MiB free: "failed to create context", 2026-11-28)
+static inline uint32_t ub_fit_nocache_fork(size_t lt, size_t lt2, uint32_t n_tokens, size_t free_b, size_t margin) {
+    if (lt <= free_b - std::min(free_b, margin)) { return n_tokens; }
+    const double room = free_b > margin ? (double) (free_b - margin) : 0.0;
+    const double per_tok = lt2 < lt && n_tokens >= 2 ? (double) (lt - lt2) / (n_tokens - n_tokens / 2) : (double) lt / std::max<uint32_t>(1, n_tokens);
+    const double fixed = std::max(0.0, (double) lt - per_tok * n_tokens);
+    if (per_tok <= 0.0 || room <= fixed) { return 0; }
+    const uint32_t u = (uint32_t) std::min<double>(n_tokens, (room - fixed) / per_tok) / 32 * 32;
+    return u >= 128 ? u : 0;
+}

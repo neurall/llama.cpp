@@ -2169,6 +2169,35 @@ void llama_context::sched_reserve() {
             return;
         }
     }
+    // fork: a run without the expert cache has no pool to size its first micro-batch: the same cut from the graph (a fixed part and a part per token, measure-only reserves at
+    // n_tokens and half of it) against the card's free VRAM less the margin (the KV is allocated by now). Inkling 2 Mini, --moe-expert-cache 0 on a 7154 MiB card: a 13 GB
+    // compute buffer at 8192 tokens, "failed to create context" (an explicit -ub is a clamp: this only cuts it)
+    if (!cparams.moe_cache && !model.no_alloc() && model.n_gpu_layers() > 0 && ub_capped != this && n_tokens > 256) {
+        ub_capped = this;
+        std::vector<size_t> la(backend_ptrs.size(), 0), lb(backend_ptrs.size(), 0);
+        graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), true, la.data());
+        graph_reserve(n_tokens / 2, n_seqs, std::min(n_outputs_pp, n_tokens / 2), mctx.get(), true, lb.data());
+        uint32_t u = n_tokens;
+        std::string why;
+        for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+            ggml_backend_dev_t d = ggml_backend_get_device(backend_ptrs[i]);
+            if (!ggml_backend_dev_is_gpu(d) || la[i] == 0) { continue; }
+            size_t free_b = 0, total_b = 0;
+            ggml_backend_dev_memory(d, &free_b, &total_b);
+            const size_t margin = llama_moe_cache_vram_margin_fork(d);
+            const uint32_t cap = ub_fit_nocache_fork(la[i], lb[i], n_tokens, free_b, margin);
+            why += format("%s%s free %.0f MiB, margin %.0f, graph %.0f MiB at %u and %.0f at %u -> %u", why.empty() ? "" : "; ", ggml_backend_dev_name(d), free_b / 1048576.0, margin / 1048576.0,
+                          la[i] / 1048576.0, n_tokens, lb[i] / 1048576.0, n_tokens / 2, cap);
+            u = std::min(u, cap);
+        }
+        if (u < n_tokens && u >= 128) {
+            LLAMA_LOG_WARN("%s: micro-batch from free VRAM (no expert cache): %u tokens (configured %u; %s)\n", __func__, u, n_tokens, why.c_str());
+            cparams.n_ubatch = u;
+            sched_need_reserve = true;
+            sched_reserve();
+            return;
+        }
+    }
     auto fit_ub = [&](uint32_t hi) -> uint32_t {
         std::vector<std::pair<size_t, ggml_backend_dev_t>> gi;   // backends whose card has a pool
         for (size_t i = 0; i < backend_ptrs.size(); ++i) {
