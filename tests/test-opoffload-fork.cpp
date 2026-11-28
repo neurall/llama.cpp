@@ -64,10 +64,6 @@ int main() {
             CHECK(u >= 512 && kv_cells >= 8192);
         }
     }
-    // op offload with the cache placed: off (the planner streams); old rule = the user's flag alone (Inkling fused cache 8 GB exited, 2026-11-28)
-    if (opoff_wanted_fork(true, true))   { fprintf(stderr, "FAIL: cache placed must turn op offload off\n"); ++g_fail; }
-    if (!opoff_wanted_fork(true, false)) { fprintf(stderr, "FAIL: no cache keeps op offload\n"); ++g_fail; }
-    if (opoff_wanted_fork(false, false)) { fprintf(stderr, "FAIL: --no-op-offload stays off\n"); ++g_fail; }
     // the op offload exit: Inkling 2 fused cache on 8 GB stopped at start although the cache serves it (2026-11-28); old rule = n_gpu_layers > 0
     if (!opoff_oom_exits_fork(49, false)) { fprintf(stderr, "FAIL: GPU run without the cache must stop\n"); ++g_fail; }
     if (opoff_oom_exits_fork(49, true))   { fprintf(stderr, "FAIL: GPU run with the cache must go on with op offload off\n"); ++g_fail; }

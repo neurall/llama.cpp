@@ -588,10 +588,6 @@ llama_context::llama_context(
     cparams.op_offload = params.op_offload;
     cparams.prefetch_experts_slots = params.prefetch_experts_slots;
     cparams.moe_cache = params.n_moe_cache_slots != 0;
-    if (cparams.op_offload && !opoff_wanted_fork(cparams.op_offload, cparams.moe_cache)) {   // the cache's planner moves the prompt's experts (src/llama-opoffload-fork.h)
-        cparams.op_offload = false;
-        llama_moe_decision_fork("op offload", "off", "the expert cache is placed: its planner streams the prompt's experts into the cache's blocks");
-    }
     {   // GGML_NVTX=1: the CUDA backend's nsys range functions for the scheduler (declared here, see ggml_backend_nvtx_set_fork in ggml-backend.cpp)
         const char * nv = getenv("GGML_NVTX");
         if (nv && atoi(nv) >= 1) {
