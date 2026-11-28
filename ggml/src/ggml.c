@@ -6844,7 +6844,7 @@ struct ggml_tensor * ggml_moe_bell(
     GGML_ASSERT(bell != NULL);
     GGML_ASSERT(ids->type == GGML_TYPE_I32 && table->type == GGML_TYPE_I32 && x->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(ids) && ggml_is_contiguous(table) && ggml_is_contiguous(x));
-    GGML_ASSERT(ids->ne[1] == 1 && ids->ne[2] == 1 && ids->ne[3] == 1);   // one token: a decode call
+    GGML_ASSERT(ids->ne[1] == 1 && ids->ne[2] == 1 && ids->ne[3] == 1);   // the picks of the call, token by token (a decode token or a few verify tokens)
 
     struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, ids->ne[0], 1);
 

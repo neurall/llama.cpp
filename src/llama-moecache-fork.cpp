@@ -21466,6 +21466,7 @@ static bool bell_situ_match(ggml_tensor * h, bell_chain & c, ggml_tensor * & gat
 }
 // the host chain is up, gate, an activation of the two the pool knows (SwiGLU, clamped SwiGLU, SITU), down of the bell's input and nothing else: then the pool can run it
 static bool bell_pool_check(bell_chain & c) {
+    if (c.x->ne[2] != 1) { return false; }   // a job takes one token's input: a call of several tokens runs the host chain (its products read each expert once for all)
     ggml_tensor * mm[3] = { nullptr, nullptr, nullptr }; int n_mm = 0, n_other = 0;
     ggml_tensor * glu = nullptr;
     bell_unscale_map un;
@@ -21695,15 +21696,18 @@ static void bell_serve(bell_chain & c) {
         GGML_ABORT("moe-cache: bell: a layer never rang");
     }
     bl.seen = b->seq;
-    int32_t miss[GGML_BELL_MAX_USED];
+    // the picks of every token of the call (an MTP verify call rings once with all of them): the chain was built for that many tokens
+    const int32_t n_pick = ggml_bell_picks(b);
+    GGML_ASSERT(b->n_tok == c.x->ne[2] && n_pick <= GGML_BELL_MAX_PICKS && "moe-cache: bell: the card rang with another token count than the host chain's");
+    int32_t miss[GGML_BELL_MAX_PICKS];
     const int n = ggml_bell_host_misses(b, miss);
-    memcpy(c.ids_all->data, b->ids, sizeof(int32_t) * (size_t) b->n_used);
+    memcpy(c.ids_all->data, b->ids, sizeof(int32_t) * (size_t) n_pick);
     if (n > 0) {
-        memcpy(c.x->data, ggml_bell_x(b), sizeof(float) * (size_t) b->n_embd);
-        bell_need(c.pub, miss, b->n_used);   // every miss, the skipped ones too: the cache still learns what the token wanted
+        memcpy(c.x->data, ggml_bell_x(b), sizeof(float) * (size_t) b->n_tok * (size_t) b->n_embd);
+        bell_need(c.pub, miss, n_pick);   // every miss, the skipped ones too: the cache still learns what the token wanted
     }
     const int n_run = n - bell_tail_skip(b, miss);
-    memcpy(c.ids->data, miss, sizeof(int32_t) * (size_t) b->n_used);
+    memcpy(c.ids->data, miss, sizeof(int32_t) * (size_t) n_pick);
     // the host chain, as the scheduler ran it: its gate op shows the cache every pick, its products compute the missing ones (none: one thread zeroes the rows)
     static const bool bt_on = getenv("LLAMA_BELL_TIME") != nullptr;   // dev: where a layer's host time goes
     const int64_t bt0 = bt_on ? ggml_time_us() : 0;
@@ -21714,7 +21718,7 @@ static void bell_serve(bell_chain & c) {
     g_bell_n_layers++;
     if (n > 0) {
         const size_t row = sizeof(float) * (size_t) b->n_embd;
-        for (int i = 0; i < b->n_used && !pooled; ++i) {
+        for (int i = 0; i < n_pick && !pooled; ++i) {
             if (miss[i] >= 0) { memcpy((char *) ggml_bell_rows(b) + (size_t) i * row, (const char *) c.out->data + (size_t) i * row, row); }
         }
         ggml_bell_host_done(b, bl.seen);
@@ -21755,8 +21759,11 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
     g_bell_n_graphs++;
 }
 
-void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t n_used, int64_t n_embd) {
+void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t n_used, int64_t n_embd, int64_t n_tok) {
     if (!bell_opt() || !pub || !pub->dev_table || !pub->dev_table->buffer || !pub->host_table || pub->jit_n > 0 || n_used > GGML_BELL_MAX_USED) { return nullptr; }
+    // a call of n_tok tokens (an MTP verify call) rings once a layer with every token's picks; the bell has room for the most tokens n_used allows
+    const int32_t n_tok_max = ggml_bell_max_tok((int32_t) n_used);
+    if (n_tok < 1 || n_tok > n_tok_max) { return nullptr; }
     bell_layer & bl = g_bell_layers[pub];
     if (bl.tried) { return bl.mem; }
     bl.tried = true;
@@ -21764,12 +21771,12 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
     auto alloc = reg ? (void * (*)(ggml_backend_dev_t, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_alloc") : nullptr;
     bl.free_fn = reg ? (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_free") : nullptr;
-    void * mem = alloc && bl.free_fn ? alloc(dev, ggml_bell_size((int32_t) n_used, (int32_t) n_embd)) : nullptr;   // mapped for the layer's own card
+    void * mem = alloc && bl.free_fn ? alloc(dev, ggml_bell_size_t((int32_t) n_used, (int32_t) n_embd, n_tok_max)) : nullptr;   // mapped for the layer's own card
     if (!mem) {
         LLAMA_LOG_WARN("moe-cache: bell: %s has no memory a card and the host share by pointer: layer %d keeps the scheduler's host steps\n", dev ? ggml_backend_dev_name(dev) : "?", pub->il);
         return nullptr;
     }
-    ggml_bell_init(mem, (int32_t) n_used, (int32_t) n_embd);
+    ggml_bell_init_t(mem, (int32_t) n_used, (int32_t) n_embd, n_tok_max);
     const int64_t n_expert = ggml_nelements(pub->host_table);
     ggml_init_params ip = { ggml_tensor_overhead() + (size_t) n_expert * sizeof(int32_t) + 1024, nullptr, false };
     bl.tctx  = ggml_init(ip);
@@ -21780,8 +21787,8 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     if (!g_bell_on) {
         g_bell_on = true;
         ggml_backend_set_split_bell_callback(bell_split_cb, nullptr);
-        LLAMA_LOG_WARN("moe-cache: bell on (--moe bell=1): a decode layer meets the host through %zu bytes of mapped memory, a card's layers are one graph\n",
-                       ggml_bell_size((int32_t) n_used, (int32_t) n_embd));
+        LLAMA_LOG_WARN("moe-cache: bell on (--moe bell=1): a decode layer meets the host through %zu bytes of mapped memory (calls of up to %d tokens), a card's layers are one graph\n",
+                       ggml_bell_size_t((int32_t) n_used, (int32_t) n_embd, n_tok_max), (int) n_tok_max);
     }
     return bl.mem;
 }
