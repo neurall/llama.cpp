@@ -39,7 +39,7 @@
 #include <sstream>
 
 int  llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_t n_tokens, int64_t n_used, int il);   // src/llama-moecache-fork.cpp: the prompt chain
-const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_moe_cache_layer_fork * pub, ggml_backend_dev_t dev, int64_t n, int chunk);
+const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_moe_cache_layer_fork * pub, ggml_backend_dev_t dev, int64_t n, int chunk, int il);   // il: the graph's slot
 int llama_moe_cache_cs_chunks_fork();                                             // --moe cs-chunks: a layer's experts in that many parts per card
 int llama_moe_cache_cs_shadow_ix_fork(const llama_moe_cache_layer_fork * part);   // a part's shadow index, -1: the layer itself   // the same: --moe staging=0 expert split
 void llama_moe_cache_cs_range_fork(const llama_moe_cache_layer_fork * part, int32_t lo, int32_t hi);
@@ -3262,7 +3262,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if (!mcache && cparams.moe_cache && n_tokens >= 2 && sched && moe_ranges.empty() && !gate_up_exps && gate_exps && down_exps && !up_exps_b && !gate_exps_b && !down_exps_b &&
             !up_exps_s && !gate_exps_s && !down_exps_s && type_op == LLM_FFN_SILU && !weight_before_ffn && loras->empty()) {
         const llama_moe_cache_layer_fork * m = llama_moe_cache_lookup_fork(up_exps);
-        const ggml_backend_dev_t fd = m ? llama_moe_cache_pp_mix_fork(m) : nullptr;
+        // fork: a later run of a looped layer (il is not its cache layer's slot) left to the plain path stays there: the mix's home chain reads the layer's blocks
+        const ggml_backend_dev_t fd = m && m->il == il ? llama_moe_cache_pp_mix_fork(m) : nullptr;
         for (int i = 0; fd && i < ggml_backend_sched_get_n_backends(sched); ++i) {
             ggml_backend_t b = ggml_backend_sched_get_backend(sched, i);
             if (ggml_backend_get_device(b) == fd) { mc_mix_b = b; mcache = m; }
@@ -3993,11 +3994,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // the other card: 33 ms of hand-offs against 10 staged); in chunks the expert card computed every layer from shadows, and the home entries stayed in the
     // ring's order unused (GLM 3.5, 2 chunks: the ring ran out of blocks, abort).
     const bool cs_home = mc_cstream && sched;
+    // fork: a later run of a looped layer (llama-moe-loop-fork.h): every part a shadow entry of its own (llama_moe_cache_cs_shadow_fork with the slot), no mix
+    // (its home part computes from the layer's blocks), never the layer's own entry or chain (the stream gave its blocks to the layers after its first run)
+    const bool loop_run = mc_cstream && mcache && mcache->il != il;
     if (cs_home && parts.size() <= 1) { parts.clear(); }
     // --moe staging=0, the prompt mix (llama_moe_cache_cs_mix_dev_fork): a layer behind a slower link computes on its home card what its blocks hold (an entry that
     // copies nothing) and on the fastest link's card every other expert, from its shadow there, which the stream fills ahead like any entry; the two sums meet on the
     // home card (the owner). A layer on the fastest link runs whole on it in a mix call: an expert split would upload to the home cards, whose blocks the mix keeps.
-    const ggml_backend_dev_t mix_dev = cs_home && moe_ranges.empty() ? llama_moe_cache_cs_mix_dev_fork(mcache) : nullptr;
+    const ggml_backend_dev_t mix_dev = cs_home && moe_ranges.empty() && !loop_run ? llama_moe_cache_cs_mix_dev_fork(mcache) : nullptr;
     if (cs_home && moe_ranges.empty() && llama_moe_cache_cs_mix_call_fork()) {
         parts.clear();
         if (mix_dev) {
@@ -4038,12 +4042,17 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         }
         if (parts.empty()) { break; }
         bool ok = true;
-        for (auto & pt : parts) { pt.pc = ok ? llama_moe_cache_cs_shadow_fork(mcache, ggml_backend_get_device(pt.b), pt.hi - pt.lo, pt.chunk) : nullptr; ok = ok && pt.pc; }
+        for (auto & pt : parts) { pt.pc = ok ? llama_moe_cache_cs_shadow_fork(mcache, ggml_backend_get_device(pt.b), pt.hi - pt.lo, pt.chunk, il) : nullptr; ok = ok && pt.pc; }
         if (ok) { break; }
         parts.clear();   // a part without its blocks: once more with the layer on its home card alone, then the layer's own chain over every expert (mc_pp below)
     }
+    if (loop_run && parts.empty()) {   // a later run with no shadow entry: the plain path (the layer's own chain would read its first run's entry)
+        static int n_said = 0;
+        if (n_said++ < 4) { LLAMA_LOG_WARN("%s: moe-cache: loop: slot %d (layer %d) found no shadow entry for its stream: the plain path\n", __func__, il, mcache->il); }
+        mcache = nullptr; mc_pp = false; mc_cstream = false;
+    }
     for (const auto & pt : parts) { if (pt.pc) { llama_moe_cache_cs_range_fork(pt.pc, (int32_t) pt.lo, (int32_t) pt.hi); } }
-    if (exp_dev && !parts.empty() && std::none_of(parts.begin(), parts.end(), [&](const split_part & pt) { return pt.pc == mcache; })) { llama_moe_cache_cs_drop_fork(mcache); }
+    if (exp_dev && !loop_run && !parts.empty() && std::none_of(parts.begin(), parts.end(), [&](const split_part & pt) { return pt.pc == mcache; })) { llama_moe_cache_cs_drop_fork(mcache); }
     bool mix_on = false;   // the mix's two parts are in place: each one's table masks the other's experts (-1 ids over the full range)
     if (mix_dev) {   // the mix's roles, when both cards kept their parts (else the layer runs whole on its home card, the second try above)
         bool on_fast = false, on_home = false;
