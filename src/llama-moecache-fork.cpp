@@ -8115,7 +8115,7 @@ void llama_moe_cache_alias_refused_fork(uint32_t n_tokens) {
             const auto ex = need_exact(ap, (int32_t) n_tokens);
             LLAMA_LOG_WARN("moe-cache: refused graph on %s: %u tokens at %zu cells; estimated lend %.1f MiB (%s, %zu sizes measured, mask bytes per token per cell %.2f), buffer lent %.1f MiB\n",
                     ggml_backend_dev_name(ap.dev), n_tokens, cells,
-                    (ex != ap.need_tok.end() ? (double) need_at_cells(ap, ex->first, ex->second, cells) : line ? la + (double) n_tokens * lb : 0.0) / 1048576.0,
+                    (ex != ap.need_tok.end() ? (double) need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells) : line ? la + (double) n_tokens * lb : 0.0) / 1048576.0,
                     ex != ap.need_tok.end() ? "measured at this size" : "from the line", need_pts(ap, cells).size(), g_mask_bpc.load(),
                     (double) ap.tail_end / 1048576.0);
         }
@@ -19240,7 +19240,8 @@ static uint32_t pp_record(moe_cache * mc, uint32_t n, uint32_t ub) {
 // (a single size: b = need / tokens, a = 0, which is not below the real slope). The largest pass is the biggest u with that inequality, no margin; a graph that still
 // misses (the staging slots are variable) meets the same check in moe_alias.
 static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prompt, uint32_t ub, size_t end_cells = 0) {   // end_cells: the cells after the pass (0: in use + n_prompt)
-    if (ap.kvt.empty()) { return ub; }
+    // A pool without a KV zone (the KV lies outside it) is capped too: kvz_pass_cap's room is then the span (kvz_lend_potential). Until 2026-11-28 such a pool returned ub
+    // uncapped: Inkling 2 Mini llama-perplexity (-c 18432, 7154 MiB card) planned passes of 2731 with logits on every token, the graph needed 4226.5 MiB, the pool held 3717.9.
     size_t pad = 1;
     for (const auto & r : ap.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); } }
     // No prompt-sized graph of this run lent yet (a start that took the max-batch probe from the state file runs no calibration graphs before its first
