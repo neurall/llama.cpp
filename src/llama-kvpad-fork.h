@@ -52,10 +52,3 @@ static inline uint32_t llama_kv_decode_k0_fork(uint32_t k0_first, uint32_t n_kv,
 static inline bool llama_kq_mask_trim_ok_fork(bool rel_bias, bool fa_indexed_bias) {
     return !rel_bias || fa_indexed_bias;
 }
-
-// Bytes per pass token per cell of the per-head bias mask Inkling 2's graph builds on the card (ggml_rel_bias_mask: [n_kv, n_tokens, n_head], f16 under flash
-// attention, else f32): it grows with the cells whenever the mask is not trimmed (llama_kq_mask_trim_ok_fork) and the bias is not flash attention's indexed bias.
-// The lend estimate must count it (Inkling 2 Mini, 7 GB simulated, 2731 tokens: 2928 MiB at 8192 cells, 4226 MiB at 16384).
-static inline double llama_rel_mask_bpc_fork(bool rel_bias, bool fa_indexed_bias, bool flash_attn, uint32_t n_head) {
-    return rel_bias && !fa_indexed_bias ? (double) n_head * (flash_attn ? 2.0 : 4.0) : 0.0;
-}

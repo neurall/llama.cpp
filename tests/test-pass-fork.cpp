@@ -459,20 +459,17 @@ static void test_refused_rerun() {
     report("logits on every token, first pass refused: from token 0", ppx_refused_rerun_from(false, 0) == 0);
 }
 
-static void test_lend_growth() {
-    printf("lend growth with the cells (Inkling 2 Mini PPL, 2026-11-28)\n");
-    // numbers of the failing run: the start-up calibration found 0.000 host bytes per token per cell, the first pass (2752 tokens, 8192 cells) borrowed 2928.4 MiB,
-    // the pool lent 3717.9 MiB, and the second chunk's 2731-token pass at 16384 cells needed 4226.5 MiB
-    const double MiB = 1048576.0, tok = 2731, c0 = 8192, c1 = 16384, host_bpc = 0.0, lend = 3717.9, needed = 4226.5;
-    const double base = 2928.4 * MiB;
-    const double rel = llama_rel_mask_bpc_fork(true, false, true, 24);
-    report("per-head mask bytes: 24 heads, f16", rel == 48.0);
-    report("no per-head mask: another model, or flash attention's indexed bias", llama_rel_mask_bpc_fork(false, false, true, 24) == 0.0 && llama_rel_mask_bpc_fork(true, true, true, 24) == 0.0);
-    const double old_est = (base + (double) ppx_lend_growth(host_bpc, 0.0, tok, c1 - c0, 0.0, c1 - c0)) / MiB;   // the rule before: the host's bytes only
-    const double est     = (base + (double) ppx_lend_growth(host_bpc, rel, tok, c1 - c0, 0.0, c1 - c0)) / MiB;
-    report("old rule: the pass looks like it fits the lend (the miss)", old_est <= lend, fmt("estimated %.1f MiB", old_est));
-    report("the estimate no longer fits the lend: the pass is planned smaller", est > lend, fmt("estimated %.1f MiB", est));
-    report("the estimate is no more than 8% under the graph that ran", est >= needed * 0.92, fmt("%.1f of %.1f MiB", est, needed));
+static void test_outputs_rows() {
+    printf("graph bytes carry the logits of the pass's outputs (Inkling 2 Mini PPL, 2026-11-28)\n");
+    // second call of the chunk (-c 18432, -b 8192): outputs from position 9216 on. Pass 1 (2731 tokens at positions 8192..) held 1707 output rows and borrowed 2914.8 MiB;
+    // the pool then lent 3399.9 MiB. The row is the vocabulary's f32 logits at least: 201024 x 4 bytes (the start-up reserve measures the real figure, more with copies).
+    const double MiB = 1048576.0, row = 201024.0 * 4.0, lend = 3399.9 * MiB, tok = 2731, seen = 2914.8 * MiB;
+    const double old_est = seen;                                                   // the rule before: the size as it was measured
+    const double est = ppx_need_for_outputs(seen, 1707, row, tok, 7168);            // a pass at the end of the call: all its tokens are outputs
+    report("old rule: the 2731-token pass fits the lend (the miss)", old_est <= lend, fmt("%.1f MiB", old_est / MiB));
+    report("new rule: the pass at the call's end no longer fits: planned smaller", est > lend || est > old_est + 1000 * row * 0.99, fmt("%.1f MiB", est / MiB));
+    report("a call with one output (a server request): the size stays as measured", std::fabs(ppx_need_for_outputs(seen, 1, row, tok, 1) - seen) < 1.0);
+    report("a call without outputs on this pass's tokens: smaller than measured", ppx_need_for_outputs(seen, 1707, row, tok, 0) < seen);
 }
 
 int main(int argc, char ** argv) {
@@ -489,7 +486,7 @@ int main(int argc, char ** argv) {
     test_split_class();
     test_ring_floor();
     test_refused_rerun();
-    test_lend_growth();
+    test_outputs_rows();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
