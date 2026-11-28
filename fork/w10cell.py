@@ -32,6 +32,50 @@ def procs_now():
     except ValueError: return []
     return [{"pid": j.get("ProcessId"), "ppid": j.get("ParentProcessId"), "name": j.get("Name"), "exe": j.get("ExecutablePath"), "cmd": j.get("CommandLine")} for j in (js if isinstance(js, list) else [js])]
 
+def tasklist_procs(text, skip=()):
+    """`tasklist /fo csv /nh` text: [(name, rss bytes, None)] (no CPU share: that needs a slower query), pids in skip left out"""
+    import csv, io
+    out = []
+    for r in csv.reader(io.StringIO(text)):
+        if len(r) < 5 or not r[1].isdigit() or int(r[1]) in skip: continue
+        kb = "".join(c for c in r[4] if c.isdigit())
+        if kb: out.append((r[0], int(kb) * 1024, None))
+    return out
+
+def start_state():
+    """the machine now, before the server starts: {ram: available MiB, cpu: busy % of all cores over 0.5 s, nvsmi: nvidia-smi csv text, procs: the 3 biggest others}.
+    run.py turns it into the row's START_COLS (start_cols_json). Any failure leaves that part empty, it never stops the cell."""
+    import ctypes
+    st = {}
+    try:
+        class MS(ctypes.Structure): _fields_ = [("len", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(k, ctypes.c_ulonglong) for k in ("tot", "avail", "ptot", "pavail", "vtot", "vavail", "xavail")]
+        ms = MS(); ms.len = ctypes.sizeof(MS)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)): st["ram"] = ms.avail // 2**20
+    except Exception: pass
+    def times():
+        i, k, u = (ctypes.c_ulonglong() for _ in range(3))
+        return (i.value, k.value + u.value) if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(i), ctypes.byref(k), ctypes.byref(u)) else None   # kernel time includes idle
+    try: c0 = times()
+    except Exception: c0 = None
+    t0 = time.time()
+    try: st["nvsmi"] = subprocess.run(["nvidia-smi", "--query-gpu=index,memory.free,utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout
+    except Exception: pass
+    try: st["procs"] = sorted(tasklist_procs(subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=10).stdout, (os.getpid(), os.getppid())), key=lambda p: -p[1])[:3]
+    except Exception: pass
+    time.sleep(max(0.0, 0.5 - (time.time() - t0)))
+    try:
+        c1 = times()
+        if c0 and c1 and c1[1] > c0[1]: st["cpu"] = round(100 * (1 - (c1[0] - c0[0]) / (c1[1] - c0[1])), 1)
+    except Exception: pass
+    return st
+
+def save_start_state(run):
+    try: json.dump(start_state(), open(os.path.join(run, "start.json"), "w"))
+    except Exception: pass
+
+if sys.argv[1:2] == ["--start-state"]:   # run.py's CLI path asks for the machine's state before a llama-cli run
+    print(json.dumps(start_state())); sys.exit(0)
+
 run, n, path, engine, model, *sargs = sys.argv[1:]
 n = int(n)
 STRATA = r"N:\Strata\control\bin\strata.cmd"
@@ -55,12 +99,14 @@ if engine == "strata":
     cmd = [STRATA, "launch", "--yes", "--no-tui", "--model-path", model, "--gpu", "0", "--context", "32k", "--parallel", "1", "--vision", "off", "--tune", "skip", "--access", "local",
            "--port", str(port), "--no-api-key", "--data-dir", r"N:\strata-models"] + (["--kv", "fp16", "--drafting", "off", "--mtp", "off"] if plain else []) + sargs
     subprocess.run([STRATA, "launch", "--stop"], capture_output=True)   # a server a killed run left behind
+    save_start_state(run)
     srv = subprocess.Popen(cmd, stdout=sl, stderr=subprocess.STDOUT)   # `launch` starts the engine and returns once it serves
     stop = lambda: subprocess.run([STRATA, "launch", "--stop"], capture_output=True)
 else:
     root = os.path.dirname(os.path.dirname(engine))   # N:\\build: the builds' directory, every cell's server runs from a build under it
     for pid in stale_servers(procs_now(), root):   # a server a stopped cell left: it holds pinned and committed memory the new one needs
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True); log(f"stale server {pid} of an earlier cell stopped")
+    save_start_state(run)   # after the stale servers are gone: what this cell's server finds
     srv = subprocess.Popen([engine, "-m", model, "--port", str(port)] + sargs, stdout=sl, stderr=subprocess.STDOUT, cwd=os.path.dirname(engine))
     open(os.path.join(run, "pid"), "w").write(f"{srv.pid} {port}\n")   # run.py stops this server by its pid when the cell is stopped (cmd_remote)
     stop = lambda: subprocess.run(["taskkill", "/F", "/T", "/PID", str(srv.pid)], capture_output=True)
