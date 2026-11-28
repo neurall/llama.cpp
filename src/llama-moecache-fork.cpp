@@ -14015,7 +14015,7 @@ static int64_t chain_grid_blocks(moe_cache * mc, const layer_state & l, int64_t 
     return n;
 }
 static bool ring_hot(const moe_cache * mc, size_t lx, int32_t e);
-static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32_t & done_q, int32_t & fut_q, bool force, bool * hot = nullptr, double * heat = nullptr) {   // cache lock held; force: pins yield; done_q: the newest computed entry whose expert lies there (its copy waits for its compute), fut_q: the nearest layer to come's; -1 none
+static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32_t & done_q, int32_t & fut_q, bool force, bool * hot = nullptr, double * heat = nullptr, bool late = false) {   // cache lock held; late: a prediction in flight of an entry after p gives way (the k arm's late fix); force: pins yield; done_q: the newest computed entry whose expert lies there (its copy waits for its compute), fut_q: the nearest layer to come's; -1 none
     int32_t dq = -1;
     fut_q = -1;
     const bool ok = cls_over(mc, pc, b, [&](int32_t qc, int32_t x) {
@@ -14024,10 +14024,10 @@ static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32
         const int64_t lx = cs_li_of(mc, o);   // a layer's or a shadow's
         if (lx < 0) { return false; }
         layer_state & lo = csl(mc, (size_t) lx);
-        if (lo.slot_in_flight[x] || lo.is_stream[x]) { return false; }
+        const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
+        if (lo.is_stream[x] || (lo.slot_in_flight[x] && !(late && poolx_late_yields(false, q, p)))) { return false; }
         const int32_t e = lo.slot_expert[x];
         if (e < 0) { return true; }
-        const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
         if (q < 0 || (!force && pinned(mc, lo, e))) { return false; }
         if ((size_t) q < mc->cs_done[lo.link]) {
             dq = std::max(dq, q);
@@ -15085,17 +15085,26 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         std::vector<std::pair<int32_t, int32_t>> fl;   // (position, block); -1: this entry's own
         for (int32_t b = r0; b < nb; ++b) {
             const int32_t o = ps.owner[b];
-            if (o == -1 || o == -2 || o == -4) { continue; }
+            if (o == -4) {   // another class's bytes under a prediction of an entry after this one (claimed ahead): it gives way too, with every other holder takeable
+                int32_t dq = -1, fq = -1;
+                if (!cls_claimable(mc, ls.pcls, b, p, dq, fq, true) && cls_claimable(mc, ls.pcls, b, p, dq, fq, true, nullptr, nullptr, true) && fq >= 0) { fl.push_back({ fq, b }); }
+                continue;
+            }
+            if (o == -1 || o == -2) { continue; }
             const int64_t lx = cs_li_of(mc, o);
             if (lx < 0) { continue; }
             const layer_state & lo = csl(mc, (size_t) lx);
             const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1, x = lo.slot_expert[b];
             if (!lo.slot_in_flight[b] || lo.is_stream[b] || x < 0) { continue; }
-            if (q > (int32_t) p) { fl.push_back({ q, b }); }
+            if (poolx_late_yields(false, q, p)) { fl.push_back({ q, b }); }
             else if ((size_t) lx == li && sel && ((size_t) x >= sel->size() || !(*sel)[(size_t) x])) { fl.push_back({ -1, b }); }
         }
         std::stable_sort(fl.begin(), fl.end(), [](const std::pair<int32_t, int32_t> & x, const std::pair<int32_t, int32_t> & y) { return x.first > y.first; });
-        for (size_t i = 0; i < fl.size() && c.size() < want.size(); ++i) { c.push_back({ 7, fl[i].second, cs_li_of(mc, ps.owner[fl[i].second]), 0, -1 }); }
+        for (size_t i = 0; i < fl.size() && c.size() < want.size(); ++i) {
+            int32_t dq = -1, fq = -1;
+            if (ps.owner[fl[i].second] == -4) { cls_claimable(mc, ls.pcls, fl[i].second, p, dq, fq, true, nullptr, nullptr, true); }   // a done holder's copy waits for its compute
+            c.push_back({ 7, fl[i].second, ps.owner[fl[i].second] == -4 ? -1 : cs_li_of(mc, ps.owner[fl[i].second]), 0, dq });
+        }
     }
     if (c.size() < want.size()) { return false; }
     if (n_ring > 0) {
@@ -15116,13 +15125,24 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         const int32_t e = want[i], b = c[i].b;
         const poolx_take_kind kind = poolx_ring_take(c[i].tier);
         if (kind == POOLX_TAKE_YIELD) {   // a prediction gives way: out of its entry's blocks in flight; an entry after this one plans it again from its turn
-            layer_state & lo = csl(mc, (size_t) c[i].o);
-            lo.slot_in_flight[b] = false;
-            lo.ring_slots.erase(std::remove(lo.ring_slots.begin(), lo.ring_slots.end(), b), lo.ring_slots.end());
-            cs_evict(mc, (size_t) c[i].o, b);
-            const int32_t q = mc->cs_pos[(size_t) c[i].o];
-            if (q > (int32_t) p) { mc->cs_next[lo.link] = std::min(mc->cs_next[lo.link], (size_t) q); }
-            mc->cs_n_steal++;
+            auto yield = [&](int64_t lxy, int32_t by) {
+                layer_state & lo = csl(mc, (size_t) lxy);
+                lo.slot_in_flight[by] = false;
+                lo.ring_slots.erase(std::remove(lo.ring_slots.begin(), lo.ring_slots.end(), by), lo.ring_slots.end());
+                cs_evict(mc, (size_t) lxy, by);
+                const int32_t q = mc->cs_pos[(size_t) lxy];
+                if (q > (int32_t) p) { mc->cs_next[lo.link] = std::min(mc->cs_next[lo.link], (size_t) q); }
+                mc->cs_n_steal++;
+            };
+            if (c[i].o >= 0) { yield(c[i].o, b); }
+            else {   // the block's bytes are other classes' predictions in flight (the late fix's claim): each gives way, then the bytes are the class's
+                cls_over(mc, ls.pcls, b, [&](int32_t qc, int32_t x) {
+                    const int64_t lxy = cs_li_of(mc, mc->pool[qc].owner[x]);
+                    if (lxy >= 0 && csl(mc, (size_t) lxy).slot_in_flight[x]) { yield(lxy, x); }
+                    return true;
+                });
+                cls_claim(mc, ls.pcls, b); mc->cs_n_claim++;
+            }
         }
         else if (kind == POOLX_TAKE_CLAIM) { cls_claim(mc, ls.pcls, b); mc->cs_n_claim++; mc->cs_n_claim_fut += c[i].tier == 6; }
         else if (kind == POOLX_TAKE_EVICT) { cs_evict(mc, (size_t) c[i].o, b); }
