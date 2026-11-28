@@ -9,3 +9,5 @@ ink2m-s12-def,ink2m,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEV
 ink2m-s12-noop,ink2m,1,pf12k1k,1024,"--moe sim-vram=11250 --no-op-offload",--env CUDA_VISIBLE_DEVICES=0
 ink2m-s11-def,ink2m,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
 ink2m-s11-noop,ink2m,1,pf12k1k,1024,"--moe sim-vram=10226 --no-op-offload",--env CUDA_VISIBLE_DEVICES=0
+ink2m-s8-cs,ink2m,1,pf12k1k,1024,"--moe sim-vram=7154,pp-path=cstream --no-op-offload",--env CUDA_VISIBLE_DEVICES=0
+ink2m-s12-cs,ink2m,1,pf12k1k,1024,"--moe sim-vram=11250,pp-path=cstream --no-op-offload",--env CUDA_VISIBLE_DEVICES=0
