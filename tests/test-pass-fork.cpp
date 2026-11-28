@@ -450,6 +450,13 @@ static void test_ring_floor() {
     report("the last class's blocks in front of the tail are 377", ppx_ring_hi(rc[6], tail_end) == 377);
 }
 
+static void test_refused_rerun() {
+    printf("refused pass rerun\n");
+    report("outputs on the last token: the call goes on after the passes that ran", ppx_refused_rerun_from(true, 2731) == 2731);
+    report("logits on every token (llama-perplexity): the whole call runs again", ppx_refused_rerun_from(false, 2731) == 0);
+    report("logits on every token, first pass refused: from token 0", ppx_refused_rerun_from(false, 0) == 0);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -463,6 +470,7 @@ int main(int argc, char ** argv) {
     test_lend_line();
     test_split_class();
     test_ring_floor();
+    test_refused_rerun();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

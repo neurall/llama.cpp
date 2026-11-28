@@ -174,3 +174,11 @@ static inline bool ppx_ring_floor(const std::vector<R> & rcls, const std::vector
     return true;
 }
 
+
+// A pass the pool refused (its graph did not fit the lend): the call goes on in smaller passes from this token of the call,  whose outputs sit on
+// the last token only keeps what ran before the refused pass and goes on from there; a call with logits on earlier tokens (llama-perplexity: every token) has the outputs
+// of the passes before it in the output buffer, which a sub-call would overwrite, so the whole call is taken back and runs again from token 0 (Inkling 2 PPL, 2026-11-28:
+// "graph needs 4226 MiB, the external buffer holds 3717 MiB" at the second chunk; the run ended with no PPL).
+static inline int64_t ppx_refused_rerun_from(bool outputs_on_last_only, int64_t n_tokens_prev) {
+    return outputs_on_last_only ? n_tokens_prev : 0;
+}

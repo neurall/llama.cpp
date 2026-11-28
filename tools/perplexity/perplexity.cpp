@@ -2063,6 +2063,11 @@ int llama_perplexity(int argc, char ** argv) {
         kl_divergence(ctx, params);
     } else {
         results = perplexity(ctx, params, n_ctx);
+        if (results.ppl_value < 0) {   // fork: a failed decode is an error, not an empty exit 0
+            LOG_ERR("%s: no perplexity result (a decode failed)\n", __func__);
+            llama_backend_free();
+            return 1;
+        }
     }
 
     LOG("\n");
