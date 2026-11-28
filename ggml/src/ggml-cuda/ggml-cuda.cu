@@ -6684,9 +6684,21 @@ static int ggml_backend_cuda_last_oom_fork(int * device, size_t * bytes, double 
 // graph runs or loads, and libllama grows CUDA's room and runs the call again (fit = -1, CUDA's own memory). libllama keeps 64 MiB free after a give-back, so
 // this rarely trips. After 4 trips in a row without room (the room at its most) the graph runs as before.
 static constexpr size_t GGML_CUDA_LOAD_ROOM_FORK = (size_t) 16 << 20;
-static void ggml_cuda_kernel_load_guard_fork(int device) {
+static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgraph) {
     if (!g_cuda_room_on_fork[device].load(std::memory_order_relaxed)) {
         return;
+    }
+    // dev: GGML_CUDA_LOAD_GUARD_TEST=N trips the guard once, at the N-th graph with a decode bell it sees, whatever is free: the repro of a call that is
+    // taken back before any of it ran while the scheduler's bell thread already waits for its layers
+    static const int test_at = getenv("GGML_CUDA_LOAD_GUARD_TEST") ? atoi(getenv("GGML_CUDA_LOAD_GUARD_TEST")) : 0;
+    if (test_at > 0) {
+        static std::atomic<int> test_n{0};
+        bool bell = false;
+        for (int i = 0; i < cgraph->n_nodes && !bell; ++i) { bell = cgraph->nodes[i]->op == GGML_OP_MOE_BELL; }
+        if (bell && test_n.fetch_add(1) + 1 == test_at) {
+            GGML_LOG_WARN("%s: GGML_CUDA_LOAD_GUARD_TEST: CUDA%d: the guard trips at bell graph %d (%d nodes)\n", __func__, device, test_at, cgraph->n_nodes);
+            throw ggml_cuda_oom{device, 0, "room for a kernel loaded on its first use", -2.0};
+        }
     }
     size_t f = 0, t = 0;
     if (cudaMemGetInfo(&f, &t) != cudaSuccess) {
@@ -6770,7 +6782,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
     struct in_compute_t { in_compute_t() { g_cuda_in_compute++; } ~in_compute_t() { g_cuda_in_compute--; } } in_compute;
     try {
         if (!use_cuda_graph || cuda_graph_update_required) {
-            ggml_cuda_kernel_load_guard_fork(cuda_ctx->device);   // fork: a graph that may load kernels needs room for their code first
+            ggml_cuda_kernel_load_guard_fork(cuda_ctx->device, cgraph);   // fork: a graph that may load kernels needs room for their code first
         }
         ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
     } catch (const ggml_cuda_oom & e) {

@@ -1489,6 +1489,10 @@ struct ggml_sched_bell_thread {
     void wait() const { while (done.load() != posted) { GGML_BELL_PAUSE(); } }   // only the posting thread calls it: posted is its own
 };
 static ggml_sched_bell_thread * g_bell_thread = nullptr;
+// fork: the launch of the split the bell thread serves failed, and what it had launched has ended: no further bell of it rings (the host's wait reads it,
+// src/llama-bellwait-fork.h). Set and cleared by the thread that launches, around its wait for the bell thread.
+static std::atomic<int> g_bell_cancel_fork{0};
+extern "C" GGML_API int ggml_backend_sched_bell_cancelled_fork(void) { return g_bell_cancel_fork.load(std::memory_order_relaxed); }
 
 static bool ggml_sched_split_has_bell(const struct ggml_cgraph * g) {
     for (int i = 0; i < g->n_nodes; ++i) { if (g->nodes[i]->op == GGML_OP_MOE_BELL) { return true; } }
@@ -5178,7 +5182,15 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 NVTX_PUSH("LAUNCH graph_compute_async"); ec = ggml_backend_graph_compute_async(split_backend, &split->graph); NVTX_POP();
             }
             if (ec == GGML_STATUS_SUCCESS && ggml_backend_dev_type(ggml_backend_get_device(split_backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) { g_sched_gpu_ran_fork++; }
-            if (bells) { g_bell_thread->wait(); }   // every bell of the split is served: the next split may use the host again
+            if (bells && ec != GGML_STATUS_SUCCESS) {
+                // fork: the launch failed: the bells behind the point where it stopped never ring. What it had launched ends first (the bell thread serves
+                // those layers meanwhile), then the bell thread is told to stop waiting. It waited its 10 s for layer 0 and aborted the process ("bell: a
+                // layer never rang") where the caller was to grow CUDA's room and run the call again: the CUDA backend's guard for a kernel that loads on
+                // its first use had found 13 MiB free before a 4-token verify graph (Qwen3.8 Flash Next with its MTP draft at depth 3, 2026-11-28)
+                ggml_backend_synchronize(split_backend);
+                g_bell_cancel_fork.store(1);
+            }
+            if (bells) { g_bell_thread->wait(); g_bell_cancel_fork.store(0); }   // every bell of the split is served: the next split may use the host again
             if (cs_set >= 0 && cs_idx[split_id] >= 0) {
                 if (ec == GGML_STATUS_SUCCESS) {
                     g_stamp_fn(split_backend, &g_card_buf[cs_set][cs_idx[split_id]].t1);
