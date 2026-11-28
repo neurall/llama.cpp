@@ -59,14 +59,14 @@ static ggml_bell * bell_dev(const ggml_tensor * op) { return (ggml_bell *) bell_
 
 bool ggml_cuda_moe_bell_supported(const ggml_tensor * op) {
     const ggml_tensor * ids = op->op == GGML_OP_MOE_BELL ? op->src[0] : op->src[1];
-    return bell_dev(op) != nullptr && ids->ne[0] <= GGML_BELL_MAX_USED;
+    return bell_dev(op) != nullptr && ids->ne[0] <= GGML_BELL_MAX_PICKS;   // the picks of every token of the call, flat
 }
 
 // one block; as ggml_bell_publish: the picks and their blocks into the bell, the layer input when a pick has no block, then seq counts up.
 // One system fence per thread (its own writes: picks, blocks, input, count) and then seq: the old form fenced three times in a row and read seq back
 // over the link (10 us a layer, 2026-11-19 trace). seq is counted on the card's copy (dseq), the host's is only written.
 static __global__ void k_moe_bell(const int32_t * __restrict__ ids, const int32_t * __restrict__ table, const float * __restrict__ x,
-                                  int32_t * __restrict__ slots, ggml_bell * b, uint32_t * __restrict__ dseq, const int n_used, const int n_embd) {
+                                  int32_t * __restrict__ slots, ggml_bell * b, uint32_t * __restrict__ dseq, const int n_used, const int n_embd, const int n_tok) {
     const int i = threadIdx.x;
     int miss = 0;
     if (i < n_used) {
@@ -79,13 +79,14 @@ static __global__ void k_moe_bell(const int32_t * __restrict__ ids, const int32_
         miss = id >= 0 && s < 0;
     }
     const int n_miss = __syncthreads_count(miss);
-    if (i == 0) { b->n_miss = n_miss; }
-    if (n_miss > 0) {
+    if (i == 0) { b->n_miss = n_miss; b->n_tok = n_tok; }
+    if (n_miss > 0) {   // n_used: the picks of all n_tok tokens; x: the input of each token, one after the other
         float * bx = (float *) (b + 1);
-        if ((n_embd & 3) == 0 && ((uintptr_t) x & 15) == 0 && ((uintptr_t) bx & 15) == 0) {
-            for (int j = i; j < n_embd / 4; j += blockDim.x) { ((float4 *) bx)[j] = ((const float4 *) x)[j]; }
+        const int n_x = n_embd * n_tok;
+        if ((n_x & 3) == 0 && ((uintptr_t) x & 15) == 0 && ((uintptr_t) bx & 15) == 0) {
+            for (int j = i; j < n_x / 4; j += blockDim.x) { ((float4 *) bx)[j] = ((const float4 *) x)[j]; }
         } else {
-            for (int j = i; j < n_embd; j += blockDim.x) { bx[j] = x[j]; }
+            for (int j = i; j < n_x; j += blockDim.x) { bx[j] = x[j]; }
         }
     }
     __threadfence_system();   // every thread's writes are in host memory before seq moves
@@ -117,7 +118,7 @@ static __global__ void k_moe_rows(float * __restrict__ down, const int32_t * __r
         }
     }
     __syncthreads();
-    const float * rows = (const float *) (b + 1) + n_embd;
+    const float * rows = (const float *) (b + 1) + (size_t) b->n_xrows * n_embd;   // behind the x area of the most tokens an exchange takes
     for (int e = 0; e < n_used; ++e) {
         if (ids[e] >= 0 && slots[e] < 0) {
             for (int j = i; j < n_embd; j += blockDim.x) { down[(size_t) e * n_embd + j] = rows[(size_t) e * n_embd + j]; }
@@ -132,7 +133,7 @@ void ggml_cuda_op_moe_bell(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const bell_entry e = bell_find(dst);
     GGML_ASSERT(e.dev != nullptr && e.dseq != nullptr);
     k_moe_bell<<<1, 256, 0, ctx.stream()>>>((const int32_t *) ids->data, (const int32_t *) table->data, (const float *) x->data, (int32_t *) dst->data,
-                                             (ggml_bell *) e.dev, e.dseq, (int) ids->ne[0], (int) x->ne[0]);
+                                             (ggml_bell *) e.dev, e.dseq, (int) ids->ne[0], (int) x->ne[0], (int) (ggml_nelements(x) / x->ne[0]));
 }
 
 void ggml_cuda_op_moe_rows(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {

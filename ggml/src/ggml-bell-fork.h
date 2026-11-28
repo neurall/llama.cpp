@@ -24,7 +24,9 @@
 #define GGML_BELL_PAUSE() ((void) 0)
 #endif
 
-#define GGML_BELL_MAX_USED 32   // picks per token (Qwen3.8 Next 10, Kimi K3 16)
+#define GGML_BELL_MAX_USED  32   // picks per token (Qwen3.8 Next 10, Kimi K3 16)
+#define GGML_BELL_MAX_PICKS 64   // picks of one exchange: n_used x the tokens of a call (an MTP verify call of a few tokens rings once a layer)
+#define GGML_BELL_MAX_TOK    8   // tokens of one exchange
 
 struct ggml_bell {
     volatile uint32_t seq;      // the card: counted up once the picks of a token are written
@@ -35,53 +37,70 @@ struct ggml_bell {
     int32_t           n_embd;
     volatile int32_t  n_miss;   // the card: picks of this token without a block
     volatile int32_t  rows_seq; // the card: the seq whose rows step is over (debugging: which layer a card stopped in)
-    int32_t           ids[GGML_BELL_MAX_USED];     // the card: the picks
-    int32_t           slots[GGML_BELL_MAX_USED];   // the card: the block of each pick, < 0 when it has none
-    // float x[n_embd]            the card: the layer input, written when n_miss > 0
-    // float rows[n_used*n_embd]  the host: row i is pick i's output, written for the missing picks
+    volatile int32_t  n_tok;    // the card: tokens of this exchange (1 for a decode token); pick i is token i / n_used's
+    int32_t           n_xrows;  // set once: the most tokens an exchange takes (the x and rows areas are sized for it)
+    int32_t           ids[GGML_BELL_MAX_PICKS];     // the card: the picks, token by token
+    int32_t           slots[GGML_BELL_MAX_PICKS];   // the card: the block of each pick, < 0 when it has none
+    // float x[n_xrows*n_embd]           the card: the layer input of each token, written when n_miss > 0
+    // float rows[n_xrows*n_used*n_embd] the host: row i is pick i's output, written for the missing picks
 };
 
-static inline size_t ggml_bell_size(int32_t n_used, int32_t n_embd) {
-    return sizeof(struct ggml_bell) + sizeof(float) * ((size_t) n_embd + (size_t) n_used * (size_t) n_embd);
+// the most tokens one exchange of a layer with n_used picks a token can take
+static inline int32_t ggml_bell_max_tok(int32_t n_used) {
+    const int32_t t = n_used > 0 ? GGML_BELL_MAX_PICKS / n_used : 0;
+    return t < GGML_BELL_MAX_TOK ? t : GGML_BELL_MAX_TOK;
 }
+static inline size_t ggml_bell_size_t(int32_t n_used, int32_t n_embd, int32_t n_tok) {
+    return sizeof(struct ggml_bell) + sizeof(float) * (size_t) n_tok * ((size_t) n_embd + (size_t) n_used * (size_t) n_embd);
+}
+static inline size_t ggml_bell_size(int32_t n_used, int32_t n_embd) { return ggml_bell_size_t(n_used, n_embd, 1); }
 static inline float * ggml_bell_x(struct ggml_bell * b)    { return (float *) (b + 1); }
-static inline float * ggml_bell_rows(struct ggml_bell * b) { return (float *) (b + 1) + b->n_embd; }
+static inline float * ggml_bell_rows(struct ggml_bell * b) { return (float *) (b + 1) + (size_t) b->n_xrows * (size_t) b->n_embd; }
+static inline int32_t ggml_bell_picks(const struct ggml_bell * b) { return b->n_used * b->n_tok; }   // of the exchange the card published last
 
-static inline struct ggml_bell * ggml_bell_init(void * mem, int32_t n_used, int32_t n_embd) {
+static inline struct ggml_bell * ggml_bell_init_t(void * mem, int32_t n_used, int32_t n_embd, int32_t n_tok) {
     struct ggml_bell * b = (struct ggml_bell *) mem;
-    memset(mem, 0, ggml_bell_size(n_used, n_embd));
-    b->n_used = n_used;
-    b->n_embd = n_embd;
+    memset(mem, 0, ggml_bell_size_t(n_used, n_embd, n_tok));
+    b->n_used  = n_used;
+    b->n_embd  = n_embd;
+    b->n_tok   = 1;
+    b->n_xrows = n_tok;
     return b;
 }
+static inline struct ggml_bell * ggml_bell_init(void * mem, int32_t n_used, int32_t n_embd) { return ggml_bell_init_t(mem, n_used, n_embd, 1); }
 
 // --- the card's side (CPU reference; a backend's kernel does the same) ---
 
 // table[e]: expert e's block on this card, < 0 when it has none. A negative pick (deferred, skipped) is nobody's: no block, and not missing.
 // slots_out gets each pick's block. Returns the number of missing picks.
-static inline int ggml_bell_publish(struct ggml_bell * b, const int32_t * ids, const int32_t * table, const float * x, int32_t * slots_out) {
+// n_tok tokens (at most n_xrows): ids [n_tok][n_used], x [n_tok][n_embd]
+static inline int ggml_bell_publish_t(struct ggml_bell * b, const int32_t * ids, const int32_t * table, const float * x, int32_t * slots_out, int32_t n_tok) {
     int n_miss = 0;
-    for (int32_t i = 0; i < b->n_used; ++i) {
+    b->n_tok = n_tok;
+    for (int32_t i = 0; i < ggml_bell_picks(b); ++i) {
         const int32_t s = ids[i] >= 0 ? table[ids[i]] : -1;
         slots_out[i] = s < 0 ? -1 : s;
         b->ids[i]    = ids[i];
         b->slots[i]  = slots_out[i];
         n_miss += ids[i] >= 0 && s < 0;
     }
-    if (n_miss > 0) { memcpy(ggml_bell_x(b), x, sizeof(float) * (size_t) b->n_embd); }
+    if (n_miss > 0) { memcpy(ggml_bell_x(b), x, sizeof(float) * (size_t) n_tok * (size_t) b->n_embd); }
     b->n_miss = n_miss;
     b->seq    = b->seq + 1u;   // last: everything above is in place when the host sees it
     return n_miss;
 }
+static inline int ggml_bell_publish(struct ggml_bell * b, const int32_t * ids, const int32_t * table, const float * x, int32_t * slots_out) {
+    return ggml_bell_publish_t(b, ids, table, x, slots_out, 1);
+}
 
 static inline int ggml_bell_rows_ready(const struct ggml_bell * b) { return b->n_miss == 0 || b->flag == b->seq; }
 
-// down: [n_embd, n_used], the card's own output; the rows of the missing picks are taken from the host. Returns how many.
+// down: [n_embd, n_used * n_tok], the card's own output; the rows of the missing picks are taken from the host. Returns how many.
 static inline int ggml_bell_rows_take(struct ggml_bell * b, float * down) {
     if (b->n_miss == 0) { b->rows_seq = (int32_t) b->seq; return 0; }
     while (b->flag != b->seq) { GGML_BELL_PAUSE(); }
     int n = 0;
-    for (int32_t i = 0; i < b->n_used; ++i) {
+    for (int32_t i = 0; i < ggml_bell_picks(b); ++i) {
         if (b->ids[i] >= 0 && b->slots[i] < 0) {
             memcpy(down + (size_t) i * (size_t) b->n_embd, ggml_bell_rows(b) + (size_t) i * (size_t) b->n_embd, sizeof(float) * (size_t) b->n_embd);
             n++;
@@ -110,7 +129,7 @@ static inline int ggml_bell_host_wait(const struct ggml_bell * b, uint32_t seen,
 // miss_ids[i]: pick i when the host has to compute it, else -1. Returns how many.
 static inline int ggml_bell_host_misses(const struct ggml_bell * b, int32_t * miss_ids) {
     int n = 0;
-    for (int32_t i = 0; i < b->n_used; ++i) {
+    for (int32_t i = 0; i < ggml_bell_picks(b); ++i) {
         const int miss = b->ids[i] >= 0 && b->slots[i] < 0;
         miss_ids[i] = miss ? b->ids[i] : -1;
         n += miss;

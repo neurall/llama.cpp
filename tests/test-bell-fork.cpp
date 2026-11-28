@@ -111,6 +111,33 @@ int main() {
         printf("a token with every pick on the card, nobody serving: %.3f ms\n", ms);
         assert(ms < 50.0);
     }
+    {   // an MTP verify call of 2 tokens rings once (2026-11-28: the bell took one token, a 2-token call ran the scheduler's host steps every layer)
+        const int T = 2;
+        assert(ggml_bell_max_tok(N_USED) >= T && ggml_bell_max_tok(16) == 4 && ggml_bell_max_tok(64) == 1);
+        std::vector<char> m(ggml_bell_size_t(N_USED, N_EMBD, T));
+        ggml_bell * b = ggml_bell_init_t(m.data(), N_USED, N_EMBD, T);
+        std::vector<int32_t> table(N_EXPERT, -1); table[3] = 7;
+        // token 0 misses 5, token 1 misses 5 and 9 (pick i of token t is flat pick t * N_USED + i)
+        const int32_t ids[T * N_USED] = { 3, 5, 3, 3, 3, 3, 3, 3, 3, 3,   9, 3, 5, 3, 3, 3, 3, 3, 3, 3 };
+        std::vector<float> x(T * N_EMBD); for (int t = 0; t < T; ++t) { for (int j = 0; j < N_EMBD; ++j) { x[t * N_EMBD + j] = 0.25f + t; } }
+        int32_t slots[T * N_USED];
+        assert(ggml_bell_publish_t(b, ids, table.data(), x.data(), slots, T) == 3);
+        assert(b->n_tok == T && ggml_bell_picks(b) == T * N_USED);
+        assert(ggml_bell_x(b)[0] == 0.25f && ggml_bell_x(b)[N_EMBD] == 1.25f);   // each token's input
+        int32_t todo[GGML_BELL_MAX_PICKS];
+        assert(ggml_bell_host_misses(b, todo) == 3 && todo[1] == 5 && todo[N_USED] == 9 && todo[N_USED + 2] == 5);   // token 1's picks too
+        // the rows sit behind the x area of T tokens: writing them never touches token 1's input
+        float * rows = ggml_bell_rows(b);
+        assert(rows == ggml_bell_x(b) + T * N_EMBD);
+        rows[1 * N_EMBD] = 15.0f; rows[N_USED * N_EMBD] = 19.0f; rows[(N_USED + 2) * N_EMBD] = 25.0f;
+        ggml_bell_host_done(b, b->seq);
+        std::vector<float> down(T * N_USED * N_EMBD, -2.0f);
+        assert(ggml_bell_rows_take(b, down.data()) == 3);
+        assert(down[1 * N_EMBD] == 15.0f && down[N_USED * N_EMBD] == 19.0f && down[(N_USED + 2) * N_EMBD] == 25.0f && down[0] == -2.0f);
+        // the next decode token of the same bell is one token again
+        assert(ggml_bell_publish(b, ids, table.data(), x.data(), slots) == 1 && b->n_tok == 1 && ggml_bell_host_misses(b, todo) == 1);
+        printf("2-token exchange: ok\n");
+    }
     {   // a card that never rings: the host gives up after its time and says so
         uint32_t seen = bells[0]->seq;
         assert(!ggml_bell_host_wait(bells[0], seen, 20 * 1000));

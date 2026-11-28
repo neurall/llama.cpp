@@ -3330,7 +3330,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // them, takes the rows of the picks it does not hold when the host has them, and its layers stay one graph (ggml-bell-fork.h). Not for the layouts with a
         // host step of their own (deferred experts, the predictor's copy, a pool on another card, the prompt paths).
         static const int bell_defer = [] { const char * e = moe_opt("defer"); return e ? atoi(e) : 0; }();
-        if (n_tokens == 1 && cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !mc_cstream && bell_defer <= 0 && !selected_experts_in &&
+        // fork 2026-11-28: a call of a few tokens (an MTP verify call) rings too, once a layer with every token's picks; a 2-token call ran the scheduler's host
+        // steps every layer (5.3 stream waits a token). llama_moe_cache_bell_fork says how many tokens the bell takes (nullptr: more).
+        if (n_tokens >= 1 && cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !mc_cstream && bell_defer <= 0 && !selected_experts_in &&
                 !(mcache->pred_on && (mcache->pred_all || mcache->pred_w)) && ggml_is_contiguous(mc_inp)) {
             // only a layer whose router runs on the card that holds its cache: the bell is mapped for that card, and a bell op placed on the other card wrote
             // out of its range (OLMoE, 2 cards, 2026-11-18: Xid 13 at the one layer whose dense part and cache are on different cards)
@@ -3340,7 +3342,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
                     if (ggml_backend_get_device(ggml_backend_sched_get_backend(sched, i)) == cache_dev) { mc_bell_b = ggml_backend_sched_get_backend(sched, i); }
                 }
-                mc_bell = mc_bell_b ? llama_moe_cache_bell_fork(mcache, n_expert_used, n_embd) : nullptr;
+                mc_bell = mc_bell_b ? llama_moe_cache_bell_fork(mcache, n_expert_used, n_embd, n_tokens) : nullptr;
             }
         }
         ggml_tensor * pw = mcache->pred_all ? mcache->pred_all : mcache->pred_w;
@@ -3529,7 +3531,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // get_rows batches over ids->ne[1] only when the table has matching ne[2]: flatten
         // fork: decode read-ahead (Kimi K3.1, 2026-11-20): the next layer's router on this layer's router input, its top picks published on a bell of their
         // own ahead of this layer's; the host reads the ones the card has no block for into the RAM pool while this layer is served (llama_moe_cache_bell_pred_fork)
-        if (mc_bell && il + 1 < (int) model.layers.size()) {
+        if (mc_bell && n_tokens == 1 && il + 1 < (int) model.layers.size()) {   // one token's router: the read-ahead is for decode tokens
             void * llama_moe_cache_bell_pred_fork(const llama_moe_cache_layer_fork * next, int64_t k);   // llama-moecache-fork.cpp (no header edit)
             const llama_layer & nl = model.layers[il + 1];
             ggml_tensor * rin = probs_in && probs_in->op == GGML_OP_MUL_MAT ? probs_in->src[1] : mc_inp;
@@ -3556,10 +3558,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             }
         }
         if (mc_bell) {
-            mc_bell_ids = ggml_reshape_2d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used, 1);
-            mc_slot_ids = ggml_moe_bell(ctx0, mc_bell_ids, mcache->dev_table, mc_inp, mc_bell);   // [n_expert_used, 1]: each pick's block, published to the host
+            mc_bell_ids = ggml_reshape_2d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used * n_tokens, 1);   // every token's picks, token by token
+            mc_slot_ids = ggml_moe_bell(ctx0, mc_bell_ids, mcache->dev_table, mc_inp, mc_bell);   // [n_expert_used * n_tokens, 1]: each pick's block, published to the host
             ggml_backend_sched_set_tensor_backend(sched, mc_slot_ids, mc_bell_b);
             cb(mc_slot_ids, "ffn_moe_bell", il);
+            mc_slot_ids = ggml_reshape_2d(ctx0, mc_slot_ids, n_expert_used, n_tokens);   // the card's products take them per token
         } else {
             ggml_tensor * ids_flat = ggml_reshape_1d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used*n_tokens);
             mc_slot_ids = ggml_get_rows(ctx0, mcache->dev_table, ids_flat); // [1, n_expert_used*n_tokens]
@@ -3639,9 +3642,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // card's chain, a layer with misses holds the card for them. Gained: one launch and one gap with no kernel a layer (nsys, Qwen3.8 IQ3_S decode: about 96
         // gaps of 20-100 us a token, two a layer).
         if (mc_bell) {
-            down_g = ggml_moe_rows(ctx0, down_g, mc_bell_ids, mc_slot_ids, mc_bell);   // in place on the chain's rows
-            ggml_backend_sched_set_tensor_backend(sched, down_g, mc_bell_b);
-            cb(down_g, "ffn_moe_bell_rows", il);
+            // in place on the chain's rows, all tokens' picks as one list of rows
+            ggml_tensor * rows = ggml_moe_rows(ctx0, ggml_reshape_3d(ctx0, down_g, down_g->ne[0], down_g->ne[1] * down_g->ne[2], 1), mc_bell_ids, mc_slot_ids, mc_bell);
+            ggml_backend_sched_set_tensor_backend(sched, rows, mc_bell_b);
+            cb(rows, "ffn_moe_bell_rows", il);
+            down_g = ggml_reshape_3d(ctx0, rows, down_g->ne[0], down_g->ne[1], down_g->ne[2]);
         }
         static const bool chain_merge = [] { const char * e = moe_opt("chain-merge"); return e && atoi(e) != 0; }();
         const bool mc_late = chain_merge && n_tokens == 1 && mc_cpu_backend && !mc_pp && !mc_ppk && !mc_ids_all && !mc_miss_ids && !mc_mix_b && !mc_cstream;
@@ -4376,9 +4381,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // the host chain of the picks the card does not hold: the same chain, on inputs the bell fills (the layer input, the missing picks), computed when the
         // layer rings (llama_moe_cache_bell_chain_fork). Its table says no expert is on a card: it computes every pick it is given. The gate op is shown all picks.
         // The chain is not expanded into this graph: the cache gives it memory of its own (llama_moe_cache_bell_expand_fork).
-        ggml_tensor * x_h   = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, 1, 1);
-        ggml_tensor * ids_h = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_expert_used, 1);
-        ggml_tensor * all_h = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_expert_used, 1);
+        ggml_tensor * x_h   = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, 1, n_tokens);   // each token's input (a call of n_tokens rings once)
+        ggml_tensor * ids_h = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_expert_used, n_tokens);
+        ggml_tensor * all_h = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_expert_used, n_tokens);
         ggml_set_input(x_h); ggml_set_input(ids_h); ggml_set_input(all_h);
         ggml_format_name(x_h, "ffn_moe_bell_x-%d", il); ggml_format_name(ids_h, "ffn_moe_bell_miss-%d", il); ggml_format_name(all_h, "ffn_moe_bell_ids-%d", il);
         g_mm_id_neg_fork = true;   // ids_h holds -1 for the picks the card holds: a per-expert scale gathers by clamped ids

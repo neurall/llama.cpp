@@ -1982,8 +1982,10 @@ static void ggml_compute_forward_mul_mat_id(
 static void ggml_compute_forward_moe_bell(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
     if (params->ith != 0) { return; }
     struct ggml_bell * b; memcpy(&b, dst->op_params, sizeof(b));
-    GGML_ASSERT(b->n_used == dst->ne[0] && b->n_embd == dst->src[2]->ne[0]);
-    ggml_bell_publish(b, (const int32_t *) dst->src[0]->data, (const int32_t *) dst->src[1]->data, (const float *) dst->src[2]->data, (int32_t *) dst->data);
+    // the picks of every token of the call, flat: n_tok tokens of n_used picks
+    const int32_t n_tok = (int32_t) (dst->ne[0] / b->n_used);
+    GGML_ASSERT(b->n_used * n_tok == dst->ne[0] && n_tok <= b->n_xrows && b->n_embd == dst->src[2]->ne[0] && ggml_nelements(dst->src[2]) == (int64_t) n_tok * b->n_embd);
+    ggml_bell_publish_t(b, (const int32_t *) dst->src[0]->data, (const int32_t *) dst->src[1]->data, (const float *) dst->src[2]->data, (int32_t *) dst->data, n_tok);
 }
 
 static void ggml_compute_forward_moe_rows(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
