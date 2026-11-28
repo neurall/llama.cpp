@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+ink2m-s16-def,ink2m,1,pf12k1k,1024,"--moe sim-vram=15346","--env CUDA_VISIBLE_DEVICES=0"
+ink2m-s12-def,ink2m,1,pf12k1k,1024,"--moe sim-vram=11250","--env CUDA_VISIBLE_DEVICES=0"
+ink2m-s12-noop,ink2m,1,pf12k1k,1024,"--moe sim-vram=11250 --no-op-offload","--env CUDA_VISIBLE_DEVICES=0"
+ink2m-ppll-off,ink2m,2,ppll,0,"--moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload","--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_FILE=src_128k.cpp --env PERF_PPL_CTX=18432 --env PERF_PPL_CHUNKS=2"
+ink2m-ppll-op,ink2m,2,ppll,0,"--moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0","--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_FILE=src_128k.cpp --env PERF_PPL_CTX=18432 --env PERF_PPL_CHUNKS=2"
