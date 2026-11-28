@@ -6540,6 +6540,8 @@ static void kv_zone_check(const moe_cache::alias_pool & ap, size_t lend_end, con
 // on each card, which a size measured at 32k cells did not have).
 static std::atomic<double> g_mask_bpc { 0.0 };
 void llama_moe_cache_mask_bpc_fork(double bytes_per_token_cell) { g_mask_bpc.store(std::max(0.0, bytes_per_token_cell)); }
+static std::atomic<double> g_rel_mask_bpc { 0.0 };   // the per-head bias mask's bytes per token per cell (llama_rel_mask_bpc_fork), set at start-up
+void llama_moe_cache_rel_mask_bpc_fork(double bpc) { g_rel_mask_bpc.store(std::max(0.0, bpc)); }
 static std::atomic<bool> g_mask_tail { false };   // a graph's mask covers only its pass's own cells (llama_kv_cache::kq_mask_k0)
 void llama_moe_cache_mask_tail_fork() { g_mask_tail.store(true, std::memory_order_relaxed); }
 bool llama_dsplit_helpers_experts_fork(int64_t n_tokens);   // llama-dsplit-fork.cpp: a split pass of n_tokens gives the helpers experts (the graph's layout)
@@ -6554,7 +6556,7 @@ static size_t need_at_cells(const moe_cache::alias_pool & ap, int32_t n_tokens, 
             const double most = (double) GGML_PAD(n_tokens, 256) + 256.0;
             cols = std::max(0.0, std::min((double) cells, most) - std::min((double) c0, most));
         }
-        r = need + (size_t) (g_mask_bpc.load() * (double) n_tokens * cols + pc * (double) (cells - c0));
+        r = need + ppx_lend_growth(g_mask_bpc.load(), g_rel_mask_bpc.load(), (double) n_tokens, cols, pc, (double) (cells - c0));
     }
     // at least the line between the start-up probes at kv_step cells and at the context's end: a graph's size grows convexly with the cells (the k-pool indexer's
     // score [pools, tokens] f32 overtakes the rest only near the end: Qwen3.8 262k, 0.389 MiB per token to about 56k cells, 0.585 at 262k), the line is never below it
