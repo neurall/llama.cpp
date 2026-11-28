@@ -497,6 +497,22 @@ static void test_no_zone_cap() {
     report("the planned equal pass fits by the run's all-output graphs", real * MiB <= (double) ap.span, fmt("%u passes of %u: %.0f MiB", passes, pass, real));
 }
 
+static void test_call_lend_keep() {
+    printf("a call starts with the lend of its own pass, not the call before's (Inkling 2 Mini PPL, 2026-11-28)\n");
+    // pool 3717.9 MiB: classes 3, 2, 1 in [0, 812.5) MiB, class 0 in [812.5, 3717.9) MiB, 624 blocks (4.656 MiB): a layer of 128 experts takes 596 MiB of class 0.
+    // The chunk's last call ran 2048 tokens with 2048 logits rows: 1585.2 MiB at 1024 rows and 2532.7 at 1639 (the run's sizes) put it at 3163 MiB, kept lent. The next
+    // chunk's first pass (2752 tokens, no rows) measured 1159.4 + 61.7 MiB.
+    const double MiB = 1048576.0, pool = 3717.9, c0 = 812.5, blk = (pool - c0) / 624.0, layer = 128 * blk;
+    const double kept = 1585.2 + (2532.7 - 1585.2) / (1639 - 1024) * (2048 - 1024), pass = 1159.4 + 61.7;
+    auto c0_free = [&](double lend) { return pool - std::max(lend, c0); };
+    const double old_keep = kept;   // the rule before: alias_release keeps the last graph's need until the new call's pass ends
+    const double new_keep = (double) ppx_call_lend_keep((size_t) (kept * MiB), (size_t) (pass * MiB), (size_t) (100 * MiB)) / MiB;
+    report("old rule: the stream finds too few class 0 blocks for a layer", c0_free(old_keep) < layer, fmt("%.0f MiB free for %.0f", c0_free(old_keep), layer));
+    report("new rule: the lend comes down to the pass, a layer fits", c0_free(new_keep) >= layer && std::fabs(new_keep - pass) < 0.01, fmt("%.0f MiB free", c0_free(new_keep)));
+    report("a bigger pass keeps the lend; an unknown pass keeps it", ppx_call_lend_keep(100, 200, 10) == 100 && ppx_call_lend_keep(100, 0, 10) == 100);
+    report("never below a decode graph's lend", ppx_call_lend_keep(100, 5, 10) == 10);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -513,6 +529,7 @@ int main(int argc, char ** argv) {
     test_refused_rerun();
     test_outputs_rows();
     test_no_zone_cap();
+    test_call_lend_keep();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
