@@ -23,6 +23,7 @@
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
+#include "spec-depth-fork.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "base64.hpp"
@@ -334,137 +335,14 @@ struct server_batch {
     }
 };
 
-// Picks the draft depth by measured generation speed, not acceptance: when part of the model
-// runs on the CPU (e.g. MoE experts not in the VRAM expert cache), verifying k drafted tokens
-// costs up to k times the CPU work, so the best depth depends on the setup and can be 0.
-// Starts at `start` (a guess from model size vs VRAM), compares it with the doubled depth
-// (or the halved one, if doubling is slower), keeps doubling/halving while faster, then
-// refines by 1 between the known-slower bounds. Each comparison alternates the two depths in blocks
-// of 8 steps (text and cache warm-up affect both alike) for `probe` tokens each. Re-checks every
-// `recheck` tokens. LLAMA_SPEC_DEPTH=N pins the depth (0 = never draft).
 std::pair<std::string, std::string> common_spec_state_key(const common_params & params);   // common/common.cpp (no shared header)
 void common_cards_check(double p_ms, int n_p, double g_ms, int n_g);   // common/common.cpp: the cache path's one card / split estimate against this request
 
-struct spec_depth_tuner {
-    static inline std::pair<std::string, std::string> key;   // fork: where the settled depth is stored (common_spec_state_key), read back at the next start
-    static constexpr int probe   = 128;
-    static constexpr int recheck = 4096;
-    static inline int start = 1;  // set from common_params_speculative_draft::n_start
-
-    enum phase_t { UP, DOWN, REFINE, DONE };
-
-    phase_t phase   = UP;
-    int     cur     = -1;         // best so far
-    int     cand    = -1;         // depth compared against cur
-    int     lo      = -1;         // largest depth known slower below cur
-    int     hi      = 1 << 30;    // smallest depth known slower above cur
-    bool    moved   = false;
-    int     arm     = 0;          // 0 = cur, 1 = cand
-    int     steps   = 0;          // steps on the current arm (switch in blocks: changing depth has a cost)
-    int     since   = 0;
-    double  t[2]    = {0, 0};
-    int     n[2]    = {0, 0};
-    int     last_n  = 0;
-    int64_t last_t  = 0;
-
-    void reset() { *this = {}; }
-
-    // next depth to compare with cur, or -1 when done
-    int next(int d_max) {
-        if (phase == UP) {
-            const int c = std::min(cur == 0 ? 1 : 2 * cur, d_max);
-            if (c > cur && c < hi) {
-                return c;
-            }
-            phase = REFINE;
-        }
-        if (phase == DOWN) {
-            if (cur > 0 && cur / 2 > lo) {
-                return cur / 2;
-            }
-            phase = REFINE;
-        }
-        if (cur + 1 < hi && cur + 1 <= d_max) {
-            return cur + 1;
-        }
-        if (cur - 1 > lo && cur - 1 >= 0) {
-            return cur - 1;
-        }
-        return -1;
-    }
-
-    void begin(int d_max) {
-        t[0] = t[1] = 0;
-        n[0] = n[1] = 0;
-        cand = next(d_max);
-        if (cand < 0) {
-            phase = DONE;
-            since = 0;
-            LOG_INF("spec depth tuner: draft depth %d\n", cur);
-            if (!key.first.empty()) {
-                llama_state_set(key.first.c_str(), key.second.c_str(), std::to_string(cur).c_str());
-            }
-        }
-    }
-
-    int get(int n_gen, int d_max) {
-        static const int pinned = llama_moe_get_opt("spec-depth") ? atoi(llama_moe_get_opt("spec-depth")) : -1;
-        if (pinned >= 0 || d_max <= 0) {
-            return std::max(0, std::min(pinned, d_max));
-        }
-        const int64_t now = ggml_time_us();
-        if (last_t != 0) {  // credit the step that just finished to the depth it used
-            if (phase == DONE) {
-                since += n_gen - last_n;
-            } else {
-                t[arm] += now - last_t;
-                n[arm] += n_gen - last_n;
-            }
-        }
-        last_t = now;
-        last_n = n_gen;
-
-        if (cur < 0 || (phase == DONE && since >= recheck)) {  // (re)start from the guess / last best
-            cur   = cur < 0 ? std::min(start, d_max) : cur;
-            phase = UP;
-            lo    = -1;
-            hi    = 1 << 30;
-            moved = false;
-            begin(d_max);
-        }
-        if (phase == DONE) {
-            return cur;
-        }
-        if (n[0] >= probe && n[1] >= probe) {
-            // hysteresis: keep the current depth (the model-size guess at first) unless the other is
-            // clearly faster; early in a reply (reasoning) depths measure near-tied and noise decided
-            const bool better = n[1] / t[1] > 1.05 * (n[0] / t[0]);
-            LOG_INF("spec depth tuner: depth %d %.1f t/s vs depth %d %.1f t/s -> %d\n",
-                cur, n[0] * 1e6 / t[0], cand, n[1] * 1e6 / t[1], better ? cand : cur);
-            if (better) {
-                (cand > cur ? lo : hi) = cur;
-                cur   = cand;
-                moved = true;
-            } else {
-                (cand > cur ? hi : lo) = cand;
-                if (phase == UP) {
-                    phase = moved ? REFINE : DOWN;  // doubling was slower right away: try halving
-                } else if (phase == DOWN) {
-                    phase = REFINE;
-                }
-            }
-            begin(d_max);
-            if (phase == DONE) {
-                return cur;
-            }
-        }
-        if (++steps >= 8) {
-            steps = 0;
-            arm   = n[0] <= n[1] ? 0 : 1;
-        }
-        return arm ? cand : cur;
-    }
-};
+// fork: the draft depth of a slot's next round: estimated from the rounds themselves (common/spec-depth-fork.h), not compared in trial blocks: a change
+// of depth costs a graph rebuild of the target's verify call. --moe spec-depth=N pins the depth (0: never draft; dev, one depth for an A/B)
+static int                                 g_spec_depth_start  = 1;   // where a process starts: the stored pick of an earlier run, or the size guess (n_start)
+static int                                 g_spec_depth_stored = 1;
+static std::pair<std::string, std::string> g_spec_depth_key;          // where the settled depth is stored (common_spec_state_key), read back at the next start
 
 struct server_slot {
     int id;
@@ -511,7 +389,7 @@ struct server_slot {
     common_prompt_checkpoint spec_ckpt;
     bool spec_is_replay = false;
     std::mt19937 spec_synth_rng;
-    mutable spec_depth_tuner spec_tune;
+    mutable spec_depth_fork spec_tune;
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
     //       see https://github.com/ggml-org/llama.cpp/pull/18283#issuecomment-3710175837
@@ -641,7 +519,7 @@ struct server_slot {
         SLT_DBG(*this, "%s", "\n");
 
         spec_is_replay = false;
-        spec_tune.reset();
+        spec_tune.begin();   // fork: what the rounds before showed is kept, the pause is no round
 
         last_nl_pos    = 0;
         generated      = {};
@@ -795,6 +673,23 @@ struct server_slot {
         generated_token_probs.push_back(token);
     }
 
+    int spec_depth(int n_gen, int d_max) const {
+        static const int pinned = llama_moe_get_opt("spec-depth") ? atoi(llama_moe_get_opt("spec-depth")) : -1;
+        if (pinned >= 0 || d_max <= 0) {
+            return std::max(0, std::min(pinned, d_max));
+        }
+        const int d = spec_tune.next(ggml_time_us(), n_gen, d_max, g_spec_depth_start);
+        if (spec_tune.why[0]) {
+            LOG_INF("%s\n", spec_tune.why);
+            spec_tune.why[0] = 0;
+        }
+        if (spec_tune.settled() != g_spec_depth_stored && !g_spec_depth_key.first.empty()) {   // the next start begins where this run settled
+            g_spec_depth_stored = spec_tune.settled();
+            llama_state_set(g_spec_depth_key.first.c_str(), g_spec_depth_key.second.c_str(), std::to_string(g_spec_depth_stored).c_str());
+        }
+        return d;
+    }
+
     int get_n_draft_max() const {
         GGML_ASSERT(task);
 
@@ -812,7 +707,7 @@ struct server_slot {
         }
 
         if (spec) {
-            n_draft_max = std::min(n_draft_max, spec_tune.get(stats.n_gen, common_speculative_n_max(spec)));
+            n_draft_max = std::min(n_draft_max, spec_depth(stats.n_gen, common_speculative_n_max(spec)));
         }
 
         SLT_DBG(*this, "max possible draft: %d\n", n_draft_max);
@@ -1604,8 +1499,8 @@ private:
         }
 
         llama_init = common_init_from_params(params_base);
-        spec_depth_tuner::start = params_base.speculative.draft.n_start;
-        spec_depth_tuner::key   = common_spec_state_key(params_base);
+        g_spec_depth_start = g_spec_depth_stored = params_base.speculative.draft.n_start;
+        g_spec_depth_key   = common_spec_state_key(params_base);
 
         model_tgt = llama_init->model();
         ctx_tgt   = llama_init->context();

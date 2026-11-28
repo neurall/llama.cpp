@@ -1,0 +1,213 @@
+#pragma once
+// fork: the draft depth of a server slot (how many draft tokens a round offers the target), picked from estimates the rounds themselves give:
+//   tokens of a round at depth d = 1 + the sum over k <= d of the chance that drafts 1..k are all accepted (measured per draft position, at any depth
+//                                  that offers it);
+//   time of a round at depth d   = the measured round time at the depth in use, plus or minus what one more draft costs a round (the difference seen at
+//                                  each change of depth).
+// A depth is left only for a neighbour whose estimate is GAIN faster; the change is then measured, and taken back when it lost.
+//
+// Why estimates and not trials: a change of depth changes the size of the target's verify call and of the draft's catch-up call, and a call of another
+// size builds its graph again (the CUDA backend then runs it node by node once and captures it on the call after): 137 ms entering one-token calls, 175 ms
+// entering two-token calls (CUPTI trace, Qwen3.8 Flash Next IQ4_XS with its MTP draft, one RTX 3090, 2026-11-28). The tuner before this one compared two
+// depths in alternating blocks of 8 rounds, 128 tokens an arm: about 30 changes a comparison. Both arms measured rebuilds ("depth 0 36.0 t/s vs depth 1
+// 35.0 t/s" where depth 0 alone ran 56 and depth 1 alone 63), the pick was noise, and a 1024-token reply lost 15 o/s against a pinned depth
+// (48 o/s with the tuner, 63-68 pinned).
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+
+struct spec_depth_fork {
+    static constexpr int    D_MAX = 8;       // drafts of a round at most (a verify call's tokens less one, GGML_BELL_MAX_TOK)
+    static constexpr int    SKIP  = 3;       // rounds after a change of depth that are not measured: their calls build and capture graphs
+    static constexpr int    N_MIN = 24;      // measured rounds at a depth that decide a comparison
+    static constexpr int    N_FAST = 8;      // measured rounds before a clear case is decided (the margin it needs shrinks to GAIN at N_MIN)
+    static constexpr double GAIN  = 1.05;    // a neighbour's estimate must be this much faster
+    static constexpr double DECAY = 0.985;   // a measured round weighs this much less a round later: a reply's text changes, the last ~65 rounds decide
+    static constexpr int    BOUND = 256;     // measured rounds a depth that lost its comparison is left alone (doubled at each loss in a row, 16x at most),
+                                             // and the age at which a draft position's acceptance is no longer believed
+
+    int     cur    = -1;                       // depth in use; -1: no round yet
+    int     skip   = 0;                        // rounds left that are not measured
+    int     n_meas = 0;                        // measured rounds since the last change of depth
+    double  us = 0.0, w = 0.0;                 // round time at cur: decayed sum and weight
+    double  tested[D_MAX + 1] = {};            // [k] rounds that offered draft k with the drafts before it accepted (decayed)
+    double  taken [D_MAX + 1] = {};            // [k] ... and accepted draft k too
+    double  inc   [D_MAX + 1] = {};            // [d] us that draft d adds to a round (round time at d less at d - 1); 0: not measured
+    int     lost  [D_MAX + 1] = {};            // [d] measured rounds before d is tried again
+    int     n_lost[D_MAX + 1] = {};            // [d] comparisons d lost in a row
+    int     age   [D_MAX + 1] = {};            // [k] measured rounds since draft k was offered last
+    int     from    = -1;                      // the change being measured: the depth it left, -1: none
+    double  from_us = 0.0;                     // and that depth's round time
+    int     n_moves = 0;
+    int64_t last_t  = 0;
+    int     last_n  = 0;
+    char    why[320] = "";                     // the last change or comparison, in words (the caller logs it and clears it)
+
+    // the chance that draft k is accepted when the drafts before it were; < 0: no round offered it yet
+    double q(int k) const {
+        // a draft not offered yet, or not for BOUND rounds (the text moved on), counts as the last one before it that was: it is measured once it is offered
+        for (int j = k; j >= 1; --j) {
+            if (tested[j] >= 4.0 && age[j] <= BOUND) { return taken[j] / tested[j]; }
+        }
+        return -1.0;
+    }
+    // expected tokens of a round at depth d; < 0: unknown
+    double tokens(int d) const {
+        double t = 1.0, p = 1.0;
+        for (int k = 1; k <= d; ++k) {
+            const double qk = q(k);
+            if (qk < 0.0) { return -1.0; }
+            p *= qk;
+            t += p;
+        }
+        return t;
+    }
+    // us that draft d adds to a round: measured, or the nearest measured one (a draft more costs about the same at any depth); < 0: none measured
+    double inc_est(int d) const {
+        for (int o = 0; o <= D_MAX; ++o) {
+            if (d - o >= 1     && inc[d - o] > 0.0) { return inc[d - o]; }
+            if (d + o <= D_MAX && inc[d + o] > 0.0) { return inc[d + o]; }
+        }
+        return -1.0;
+    }
+    // estimated round time at cur, cur + 1 or cur - 1; < 0: unknown
+    double round_us(int d) const {
+        if (w <= 0.0) { return -1.0; }
+        const double u = us / w;
+        if (d == cur) { return u; }
+        const double i = inc_est(std::max(d, cur));
+        if (i < 0.0) { return -1.0; }
+        return d > cur ? u + i : std::max(0.25 * u, u - i);
+    }
+
+    // a request starts: the pause before it is no round, and its first rounds (the cache refills after the prompt) are not measured
+    void begin() {
+        last_t = 0;
+        skip   = std::max(skip, SKIP);
+    }
+
+    void move_to(int d) {
+        cur    = d;
+        skip   = SKIP;
+        n_meas = 0;
+        us = w = 0.0;
+        n_moves++;
+    }
+
+    // the depth of the next round. now_us: a clock; n_gen: tokens the request has made so far; d_max: the deepest the draft and the bell allow;
+    // start: the depth to begin at when nothing ran yet (the stored pick of an earlier run, or the size guess)
+    int next(int64_t now_us, int n_gen, int d_max, int start) {
+        d_max = std::max(0, std::min(d_max, D_MAX));
+        if (last_t != 0 && cur >= 0 && n_gen > last_n) {   // the round that just ended, at depth cur
+            const double dt = (double) (now_us - last_t);
+            if (skip > 0) {
+                skip--;
+            } else if (!(w >= 4.0 && dt > 5.0 * us / w)) {   // a stall (another slot, a context shift) is no round
+                us = us * DECAY + dt;
+                w  = w  * DECAY + 1.0;
+                const int acc = std::min(n_gen - last_n - 1, cur);
+                for (int k = 1; k <= cur && acc >= k - 1; ++k) {
+                    tested[k] = tested[k] * DECAY + 1.0;
+                    taken [k] = taken [k] * DECAY + (acc >= k ? 1.0 : 0.0);
+                }
+                for (int k = 1; k <= D_MAX; ++k) { age[k] = k <= cur ? 0 : std::min(age[k] + 1, BOUND + 1); }
+                for (int & l : lost) { l -= l > 0; }
+                n_meas++;
+            }
+        }
+        last_t = now_us;
+        last_n = n_gen;
+        if (cur < 0) {
+            cur  = std::max(0, std::min(start, d_max));
+            skip = SKIP;
+            return cur;
+        }
+        if (cur > d_max) {   // the room shrank (the reply's last tokens): no comparison
+            from = -1;
+            move_to(d_max);
+            return cur;
+        }
+        if (skip > 0 || n_meas < N_FAST) {
+            return cur;
+        }
+        // few rounds decide only a clear case: the margin a comparison needs falls to GAIN (and to none for the change being measured) at N_MIN rounds
+        const double margin = 1.0 + (GAIN - 1.0) * N_MIN / std::min(n_meas, N_MIN);
+        const double u_cur  = us / w;
+        if (from >= 0) {   // the change being measured: both depths are measured now
+            const double t_new = tokens(cur), t_old = tokens(from);
+            if (t_new < 0.0 || t_old < 0.0) {
+                if (n_meas < N_MIN) { return cur; }
+            }
+            const double r_new = t_new / u_cur, r_old = t_old / from_us;
+            const bool   known = t_new > 0.0 && t_old > 0.0;
+            // few rounds may keep a clear winner; they never drop a depth (8 rounds of an 0.76 draft show 2 accepted now and then: it was dropped for good)
+            const bool   keep  = known && (n_meas >= N_MIN ? r_new >= r_old : r_new >= margin * r_old);
+            if (!keep && n_meas < N_MIN) {
+                return cur;
+            }
+            const int    deep = std::max(cur, from);
+            const double d_us = cur > from ? u_cur - from_us : from_us - u_cur;
+            inc[deep] = std::max(1.0, inc[deep] > 0.0 ? 0.5 * inc[deep] + 0.5 * d_us : d_us);
+            snprintf(why, sizeof(why), "spec depth: %d %s: %.2f tokens in %.1f ms a round (%.1f t/s) against %.2f in %.1f ms at depth %d (%.1f t/s); draft %d costs a round %.1f ms",
+                    cur, keep ? "kept" : "lost", t_new, u_cur / 1e3, r_new * 1e6, t_old, from_us / 1e3, from, r_old * 1e6, deep, inc[deep] / 1e3);
+            const int was = from;
+            from = -1;
+            if (keep) {
+                n_lost[cur] = 0;
+            } else {
+                lost[cur] = BOUND << std::min(n_lost[cur], 4);
+                n_lost[cur]++;
+                move_to(was);
+                us     = from_us * N_FAST;   // its round time is known: the other neighbour is looked at without measuring this depth again
+                w      = N_FAST;
+                n_meas = N_FAST;
+                skip   = SKIP;
+                return cur;
+            }
+        }
+        // the neighbours, by estimate. One whose round time was never measured is tried when it could win at all: one draft more if its tokens alone
+        // are GAIN more (it wins only if the draft is nearly free), one draft less if it wins when the last draft costs its full share of the round
+        const double t_cur = tokens(cur);
+        if (t_cur < 0.0) {
+            return cur;
+        }
+        const double r_cur = t_cur / u_cur;
+        int    best   = cur;
+        double r_best = margin * r_cur;
+        bool   trial  = false;
+        for (int d : { cur + 1, cur - 1 }) {
+            if (d < 0 || d > d_max || lost[d] > 0) {
+                continue;
+            }
+            const double t = tokens(d), u = round_us(d);
+            if (t >= 0.0 && u >= 0.0) {
+                if (t / u > r_best) { best = d; r_best = t / u; trial = false; }
+                continue;
+            }
+            if (best != cur) {
+                continue;   // one draft more is looked at first
+            }
+            const bool could = t < 0.0 ? true                                        // no draft was ever offered
+                             : d > cur ? t > GAIN * t_cur
+                             :           t * (cur + 1) > GAIN * t_cur * cur;         // round time less the last draft's share: u * cur / (cur + 1)
+            if (could) { best = d; trial = true; }
+        }
+        if (best != cur) {
+            const double t = tokens(best), u = round_us(best);
+            if (trial) {
+                snprintf(why, sizeof(why), "spec depth: %d -> %d to measure it (%.2f tokens in %.1f ms a round at depth %d, %.1f t/s; %s at depth %d not known yet)",
+                        cur, best, t_cur, u_cur / 1e3, cur, r_cur * 1e6, t < 0.0 ? "the drafts' acceptance" : "the round time", best);
+            } else {
+                snprintf(why, sizeof(why), "spec depth: %d -> %d: estimate %.2f tokens in %.1f ms a round (%.1f t/s) against %.2f in %.1f ms (%.1f t/s)",
+                        cur, best, t, u / 1e3, t / u * 1e6, t_cur, u_cur / 1e3, r_cur * 1e6);
+            }
+            from    = cur;
+            from_us = u_cur;
+            move_to(best);
+        }
+        return cur;
+    }
+
+    // the depth to store for the next start: not one that is still being measured
+    int settled() const { return from >= 0 ? from : cur; }
+};
