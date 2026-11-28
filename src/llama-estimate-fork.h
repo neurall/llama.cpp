@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -24,6 +25,8 @@ struct pp_sums {
     std::vector<double> Uk, Mk;  // the same for a prediction of 2^i x the picks, per i: what the pass's tokens rank that high
     std::vector<double> Ul, Ml, Lb;   // layer parallel, per card: what its layers' card does not hold, over that card's link (us); of it the bytes only the SSD has; all its layers' expert bytes
     std::vector<pp_miss> miss;
+    int64_t n_off = 0;           // experts the fastest card does not hold, counted whether or not a link's rate is known
+    int64_t n_all = 0, n_off_home = 0;   // every expert counted; of them the ones their layer's card does not hold
     explicit pp_sums(size_t n_predictions = 0, size_t n_cards = 0) : Uk(n_predictions, 0.0), Mk(n_predictions, 0.0), Ul(n_cards, 0.0), Ml(n_cards, 0.0), Lb(n_cards, 0.0) {}
 };
 // One expert: S its bytes, Sm the part only the SSD has, on_card whether its layer's card holds it, fastest whether that card has the fastest link, p1 its share of one token's
@@ -35,6 +38,9 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
         s.Lb[card] += S;
         if (!on_card && rb > 0.0) { s.Ul[card] += S / rb; s.Ml[card] += Sm; }
     }
+    if (!(on_card && fastest)) { ++s.n_off; }
+    ++s.n_all;
+    if (!on_card) { ++s.n_off_home; }
     if (r0 > 0.0 && !(on_card && fastest)) {   // the fastest link's card holds it: copied there, else it streams
         s.U += S / r0; s.M += Sm;
         for (size_t i = 0; i < s.Uk.size(); ++i) {
@@ -45,6 +51,13 @@ static inline void pp_sums_add(pp_sums & s, double n, double S, double Sm, bool 
     if (r0 > 0.0 && !on_card) { s.Um += S / r0; s.Mm += Sm; }   // the mix: computed on its home card if a card holds it
     if (!on_card && rl > 0.0) { s.miss.push_back({ std::log1p(-std::min(1.0, p1)), S / rl, rc > 0.0 ? S / rc : 0.0, Sm }); }
 }
+// The predictions' k arms rank the experts a pass will ask for and upload those ahead of it. Where the fastest card holds every expert there is nothing to upload, and
+// the ranking and its ids read back are all they add (Qwen3.6 one card, every expert on it, 2026-11-25: k x1 and k x2 trials on the second request's calls).
+static inline bool pp_k_arms_apply(const pp_sums & s) { return s.n_off > 0; }
+// Layers on two or more cards (`layers_on_cards`), each card holding every expert of its own layers: the stream, the mix and the predictions copy the other cards'
+// layers to the fastest card for nothing, the dense split copies them to its helpers. Layer parallel computes each layer where it sits, as the plain layer split does
+// (Qwen3.6 -ts 1,1, every expert in VRAM, 2026-11-25: the stream and the mix copied CUDA1's layers to CUDA0, 3888 MiB a request, 4602 against 6132 prompt i/s off).
+static inline bool pp_home_holds_all(const pp_sums & s, bool layers_on_cards) { return layers_on_cards && s.n_all > 0 && s.n_off_home == 0; }
 // The misses of a pass of n tokens: uploaded (once per expert the pass touches, us), on the CPU (once per token routed to them, us), and their bytes only the SSD has
 static inline void pp_sums_misses(const pp_sums & s, double n, double & up, double & cpu, double & ssd_bytes) {
     up = 0.0; cpu = 0.0; ssd_bytes = 0.0;
@@ -545,6 +558,13 @@ static inline int fits_one_card_pick(size_t model, size_t reserve, const size_t 
     return model + reserve <= free[best] ? best : -1;
 }
 
+// The expert cache holds layers with separate gate, up and down expert tensors (llama_moe_cache_init_fork); a model file has them where a tensor name holds
+// ffn_gate_exps (not the merged ffn_gate_up_exps of Inkling 2, nor ffn_gate_chexps).
+static inline bool moe_cache_holds_tensor(const char * name) { return strstr(name, "ffn_gate_exps") != nullptr; }
+// --moe mode=cache is forced only on a model the cache can hold (cacheable_bytes: its ffn_gate_exps bytes). Without one the cache placement left every expert
+// in RAM with 0 cache slots: Inkling 2 Mini on one card, --moe on, decode 31.5 o/s against 79 without it (2026-11-25).
+static inline bool moe_mode_cache_forced(const char * mode, size_t cacheable_bytes) { return mode && std::string(mode) == "cache" && cacheable_bytes > 0; }
+
 // Arm A or arm B of a measured choice (p, g: ms per prompt / answer token of each arm's last long request): an arm without a record is tried
 // first (A before B); with both, the smaller total time for n_p prompt plus n_g answer tokens wins. True: A.
 static inline bool measured_ab_pick(bool have_a, double pa, double ga, bool have_b, double pb, double gb, double n_p, double n_g) {
@@ -557,11 +577,28 @@ static inline bool measured_ab_pick(bool have_a, double pa, double ga, bool have
 // A measured size replaces the base only when > 5% faster than it. An untried neighbour is tried only when this call can measure it: a call counts for a
 // size only at 2+ of its passes. Qwen3.6 split 2026-11-24: calls of 6912 tokens never measured 4096, so 4096 stayed "untried" and ran every call
 // (1458-1588 i/s against 2048's 1597-1617). Returns the size this call runs.
-static inline uint32_t ub_climb_step(const std::map<uint32_t, double> & tps, uint32_t & base, uint32_t n_tokens, uint32_t ceil, bool more) {
+// The micro-batch pipeline's share of one card's time: P passes of a call over n cards take (P + n - 1) / n pass times against P.
+static inline double pipe_fill(double P, int n) { return n > 1 ? (P + n - 1) / (n * std::max(1.0, P)) : 1.0; }
+// stages: the cards the micro-batch pipeline runs a call's passes over (1: none). An untried double is tried only when the estimate from the base's
+// measured call says it does not lose: a pass's tokens cost the same at both sizes, so the call's time follows pipe_fill of the equal passes each runs
+// (Qwen3.6 12k two 3090s 2026-11-28, rows 37338-41: 7 passes of 1963 at 8831 t/s, the tried 4 passes of 3435 ran 7653 t/s; estimated 8074). skip_ub,
+// skip_tps: the size left untried and its estimate (0 when none).
+// shortcut: no fixed cost per pass (a pass of 2048+ tokens is compute bound), so under the pipeline a bigger pass never wins on the estimate; add the
+// per-pass weight read when two measured sizes show a bigger pass winning there.
+static inline uint32_t ub_climb_step(const std::map<uint32_t, double> & tps, uint32_t & base, uint32_t n_tokens, uint32_t ceil, bool more, int stages = 1,
+                                     uint32_t * skip_ub = nullptr, double * skip_tps = nullptr) {
+    if (skip_ub) { *skip_ub = 0; }
+    if (skip_tps) { *skip_tps = 0.0; }
     double bt = tps.count(base) ? tps.at(base) : 0.0;
     if (bt <= 0.0) { return base; }   // the base is measured first
     for (const auto & kv : tps) { if (kv.first <= ceil && kv.second > bt * 1.05) { base = kv.first; bt = kv.second; } }
-    if (base * 2 <= ceil && n_tokens >= 4 * base && !tps.count(base * 2)) { return base * 2; }
+    if (base * 2 <= ceil && n_tokens >= 4 * base && !tps.count(base * 2)) {
+        const double pb = std::ceil((double) n_tokens / base), pn = std::ceil((double) n_tokens / (base * 2));
+        const double est = bt * pipe_fill(pb, stages) / pipe_fill(pn, stages);
+        if (est >= bt) { return base * 2; }
+        if (skip_ub) { *skip_ub = base * 2; }
+        if (skip_tps) { *skip_tps = est; }
+    }
     if (more && base / 2 >= 512 && !tps.count(base / 2)) { return base / 2; }
     return base;
 }
@@ -627,7 +664,7 @@ static inline place_est place_estimate(const place_est_in & in, double n_p) {
     place_est e;
     const bool pipe = in.host_bytes <= 0 && in.n_cards > 1;
     const double P = std::max(1.0, std::min(in.passes_per_call, std::ceil(std::max(1.0, n_p) / std::max(1.0, in.pass_tokens))));
-    e.f  = pipe ? (P + in.n_cards - 1) / (in.n_cards * P) : 1.0;
+    e.f  = pipe ? pipe_fill(P, in.n_cards) : 1.0;
     e.sp = in.host_bytes > 0 && in.link_gbs > 0 ? in.host_bytes / (in.link_gbs * 1e6) / std::max(1.0, in.pass_tokens) : 0.0;
     e.sg = in.host_bytes > 0 && in.ram_gbs > 0 ? in.host_bytes * in.used_share / (in.ram_gbs * 1e6) : 0.0;
     e.p1 = in.p1 > 0 ? in.p1 : in.p2 > 0 ? (in.p2 - e.sp) / e.f : -1;

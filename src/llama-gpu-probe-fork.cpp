@@ -34,6 +34,7 @@
 
 #include "llama-gpu-probe-fork.h"
 #include "llama-moestate-fork.h"
+#include "llama.h"
 
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -239,6 +240,9 @@ static std::string probe_section(ggml_backend_dev_t dev) {
     return std::string("gpu ") + (p.device_id ? p.device_id : "?") + " " + (p.name ? p.name : "?");
 }
 
+struct early_rate { double compute = 0.0, sust = 0.0, res_us = 0.0; };
+static std::map<ggml_backend_dev_t, early_rate> g_early_rate;   // llama_gpu_rate_fork's own measurements, taken over by llama_gpu_probe_fork
+
 std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<ggml_backend_dev_t> & gpus, std::vector<std::vector<double>> * conc) {
     std::vector<llama_gpu_probe_fork_result> out(gpus.size());
     // per card, alone: upload, latency, compute
@@ -267,7 +271,9 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
             out[i].compute = cp; out[i].compute_sust = cs; out[i].res_us = rs;
             continue;
         }
-        out[i].compute = graph_compute(gpus[i], &out[i].res_us, &out[i].compute_sust);
+        const auto early = g_early_rate.find(gpus[i]);   // measured by llama_gpu_rate_fork before the model loaded: not twice
+        if (early != g_early_rate.end()) { out[i].compute = early->second.compute; out[i].compute_sust = early->second.sust; out[i].res_us = early->second.res_us; }
+        else { out[i].compute = graph_compute(gpus[i], &out[i].res_us, &out[i].compute_sust); }
         if (moe_state_enabled() && out[i].compute > 0.0 && out[i].compute_sust > 0.0) {
             char b1[40], b2[40], b3[40];
             snprintf(b1, sizeof b1, "%.6g", out[i].compute); snprintf(b2, sizeof b2, "%.6g", out[i].compute_sust); snprintf(b3, sizeof b3, "%.1f", out[i].res_us);
@@ -629,4 +635,32 @@ double llama_prefill_plan_eval_fork(const std::vector<const llama_gpu_probe_fork
     double us = -1.0;
     if (split.size() == cards.size()) { prefill_plan_impl(cards, conc, m, nullptr, &split, &us); }
     return us;
+}
+
+// fork: a card's result latency (us) for the planner before the model loads (common.cpp, the cache path's one card / split estimate): this process's probe, else the
+// card's probe=2 section of the state file; 0 when not measured yet (a clean state: the probe runs at load, after the planner)
+LLAMA_API double llama_gpu_res_us_fork(ggml_backend_dev_t dev) {
+    if (const auto * r = llama_gpu_probe_find_fork(dev)) { return r->res_us; }
+    std::string v;
+    return moe_state_enabled() && moe_state_get(probe_section(dev), "res_us", v) ? atof(v.c_str()) : 0.0;
+}
+
+// fork: a card's compute rate (weight bytes x tokens per second, the sustained one where measured: llama_gpu_probe_rate_fork) for the planner before the model loads
+// (common.cpp, the cache path's one card / split estimate: one card's prompt time and the cards' ratio), read as llama_gpu_res_us_fork reads its latency; 0 = not measured yet
+LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev) {
+    if (const auto * r = llama_gpu_probe_find_fork(dev)) { return llama_gpu_probe_rate_fork(*r); }
+    std::string v;
+    const std::string sec = probe_section(dev);
+    if (moe_state_enabled()) {
+        if (moe_state_get(sec, "compute_sust", v) && atof(v.c_str()) > 0.0) { return atof(v.c_str()); }
+        if (moe_state_get(sec, "compute", v) && atof(v.c_str()) > 0.0) { return atof(v.c_str()); }
+    }
+    // a clean state (first start, --cold-state): the probe would run at load, after the planner chose one card or the split, which then had no card rate and kept one card
+    // (Qwen3.6 two 3090s, pool always, 6750 / 6951 i/s against the pipelined split's 8210). The graph probe takes the card's compute alone: measured once here, kept for the load's probe.
+    const auto it = g_early_rate.find(dev);
+    if (it != g_early_rate.end()) { return it->second.sust > 0.0 ? it->second.sust : it->second.compute; }
+    early_rate e;
+    e.compute = graph_compute(dev, &e.res_us, &e.sust);
+    g_early_rate[dev] = e;
+    return e.sust > 0.0 ? e.sust : e.compute;
 }

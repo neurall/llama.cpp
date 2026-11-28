@@ -923,7 +923,7 @@ void llama_moe_decision_fork(const char * name, const char * value, const char *
 // the next call tries the untried neighbour (double first, then half, never below 512); a size is left for a neighbour only when that is
 // > 5% faster, so noise does not move it. Every 16 calls the neighbours are forgotten and tried again (the prompt mix may have changed).
 // The half (more passes) only with --moe ubadapt-more=1 (user rule 2026-10-22: no call runs more passes than fit; see the cache path below).
-uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil) {
+uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil, int stages) {   // stages: the cards the micro-batch pipeline spans (1: none)
     static const bool on = [] { const char * e = moe_opt("ubadapt"); return !e || atoi(e) != 0; }();
     static const bool more = [] { const char * e = moe_opt("ubadapt-more"); return e && atoi(e) != 0; }();
     std::lock_guard<std::mutex> lk(g_tok_mu);
@@ -932,7 +932,18 @@ uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil) {
     if (g_ub_base == 0 || g_ub_base > ceil) { g_ub_base = std::min<uint32_t>(2048, ceil); }
     if (g_ub_cur == 0 || g_ub_cur > ceil) { g_ub_cur = g_ub_base; }
     if (++g_ub_calls_since >= 16) { g_ub_calls_since = 0; const double keep = g_ub_tps.count(g_ub_base) ? g_ub_tps[g_ub_base] : 0; g_ub_tps.clear(); if (keep > 0) { g_ub_tps[g_ub_base] = keep; } }
-    const uint32_t next = ub_climb_step(g_ub_tps, g_ub_base, n_tokens, ceil, more);
+    uint32_t skip_ub = 0; double skip_tps = 0.0;
+    const uint32_t next = ub_climb_step(g_ub_tps, g_ub_base, n_tokens, ceil, more, stages, &skip_ub, &skip_tps);
+    if (skip_ub && next == g_ub_cur) {   // the estimate's skip has its own line (logged once while its reason stays)
+        char v[16], w[200];
+        const uint32_t pb = (n_tokens + next - 1) / next, pn = (n_tokens + skip_ub - 1) / skip_ub;
+        snprintf(v, sizeof v, "%u", next);
+        snprintf(w, sizeof w, "%u not tried: estimate %.0f t/s against %u's %.0f t/s, %u passes over %d cards fill %.3f against %u passes %.3f", skip_ub, skip_tps, next,
+                 g_ub_tps.count(next) ? g_ub_tps[next] : 0.0, pn, stages, pipe_fill(pn, stages), pb, pipe_fill(pb, stages));
+        g_tok_mu.unlock();
+        llama_moe_decision_fork("ubatch", v, w);
+        g_tok_mu.lock();
+    }
     if (next != g_ub_cur) {
         char v[16], w[160];
         snprintf(v, sizeof v, "%u", next);
