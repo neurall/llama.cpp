@@ -220,6 +220,61 @@ int main() {
             }
         }
     }
-    printf("ok: bell pool, 1/3/8 workers, 50 layers each, float and quantized input, wake after sleep, up and gate in one pass, down rows in pairs, clamped SwiGLU, SITU, per-expert scales\n");
+    {   // an exchange of several tokens (an MTP verify call): each missing pick reads its own token's input; two tokens may miss the same expert. Until
+        // 2026-11-28 the pool took one token's input and such a call ran the CPU graph: the card waited 221 us a layer against 47 (Qwen3.8 Flash Next, 2 tokens)
+        const int n_embd = 80, n_ff = 56, n_tok = 3;
+        std::mt19937 rng(31);
+        std::uniform_real_distribution<float> U(-1.0f, 1.0f);
+        std::vector<float> x((size_t) n_tok * n_embd);
+        for (float & f : x) { f = U(rng); }
+        const int n_exp = 4;
+        std::vector<std::vector<float>> wu(n_exp), wg(n_exp), wd(n_exp);
+        for (int e = 0; e < n_exp; ++e) {
+            wu[e].resize((size_t) n_ff * n_embd); wg[e].resize((size_t) n_ff * n_embd); wd[e].resize((size_t) n_embd * n_ff);
+            for (auto * v : { &wu[e], &wg[e], &wd[e] }) { for (float & f : *v) { f = U(rng); } }
+        }
+        // the missing picks: (expert, token); expert 1 is missed by tokens 0 and 2, token 1 misses two experts
+        const int pick_e[] = { 1, 3, 0, 2, 1 }, pick_t[] = { 0, 0, 1, 1, 2 };
+        const int n = 5;
+        for (int workers : { 1, 3, 8 }) {
+            for (int quantized = 0; quantized < 2; ++quantized) {
+                for (int two = 0; two < 2; ++two) {
+                    std::vector<std::vector<float>> o(n, std::vector<float>(n_embd, -9.0f));
+                    bellpool pool(workers);
+                    bellpool_layer L;
+                    L.n_embd = n_embd; L.n_ff = n_ff; L.n = n; L.x = x.data(); L.n_x = n_tok;
+                    L.up = L.gate = { dot_f32, quantized ? quant_x2 : nullptr, (size_t) n_embd * 4, (size_t) n_embd * 4 };
+                    L.down = { dot_f32, nullptr, (size_t) n_ff * 4, (size_t) n_ff * 4 };
+                    if (two) { L.upgate2 = [](int n, float * s_a, float * s_b, const void * xa, const void * xb, const void * y) { dot_f32(n, s_a, 0, xa, 0, y, 0, 1); dot_f32(n, s_b, 0, xb, 0, y, 0, 1); }; }
+                    for (int i = 0; i < n; ++i) {
+                        L.w_up[i] = (const char *) wu[pick_e[i]].data(); L.w_gate[i] = (const char *) wg[pick_e[i]].data(); L.w_down[i] = (const char *) wd[pick_e[i]].data();
+                        L.out[i] = o[i].data(); L.xi[i] = (uint8_t) pick_t[i];
+                    }
+                    pool.run(L);
+                    const float k = quantized ? 2.0f : 1.0f;
+                    for (int i = 0; i < n; ++i) {
+                        const float * xt = x.data() + (size_t) pick_t[i] * n_embd;
+                        std::vector<float> h(n_ff);
+                        for (int r = 0; r < n_ff; ++r) {
+                            double u = 0, g = 0;
+                            for (int j = 0; j < n_embd; ++j) { u += (double) wu[pick_e[i]][(size_t) r * n_embd + j] * k * xt[j]; g += (double) wg[pick_e[i]][(size_t) r * n_embd + j] * k * xt[j]; }
+                            h[r] = (float) (g / (1.0 + std::exp(-g)) * u);
+                        }
+                        for (int r = 0; r < n_embd; ++r) {
+                            double d = 0;
+                            for (int j = 0; j < n_ff; ++j) { d += (double) wd[pick_e[i]][(size_t) r * n_ff + j] * h[j]; }
+                            assert(std::fabs(o[i][r] - (float) d) < 1e-3f * (1.0f + std::fabs((float) d)));
+                        }
+                    }
+                    // the same expert for two tokens gives two different rows (each its own input)
+                    assert(o[0] != o[4]);
+                }
+            }
+        }
+        // the layer holds every pick of the largest exchange
+        bellpool_layer L;
+        assert(sizeof(L.w_up) / sizeof(L.w_up[0]) >= 64 && sizeof(L.out) / sizeof(L.out[0]) >= 64 && sizeof(L.xi) / sizeof(L.xi[0]) >= 64);
+    }
+    printf("ok: bell pool, 1/3/8 workers, 50 layers each, float and quantized input, wake after sleep, up and gate in one pass, down rows in pairs, clamped SwiGLU, SITU, per-expert scales, several tokens an exchange\n");
     return 0;
 }
