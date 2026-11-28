@@ -2154,6 +2154,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     // The last h-row of one process() call needs the first token of the NEXT
     // call to pair with, so it's stashed here until that next call fires.
     std::vector<std::vector<float>> pending_h;   // [n_seq][n_embd]
+    // dev (--moe spec-log=1): the probability the draft gave each token of the round, logged with how many the target accepted ("mtp round: .."): the
+    // data a window rule is judged on before it is built (job script window.py)
+    std::vector<std::vector<float>> round_p;     // [n_seq][drafts of the round]
+    bool round_log = false;
 
     std::vector<int32_t> i_batch_beg;
     std::vector<int32_t> i_batch_end;
@@ -2269,6 +2273,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         this->n_max = this->params.n_max;
 
         pending_h.assign(n_seq, std::vector<float>(n_embd, 0.0f));
+        round_p.assign(n_seq, {});
+        if (const char * o = llama_moe_get_opt("spec-log")) { round_log = std::atoi(o) > 0; }
 
         i_last.assign(n_seq, -1);
         i_batch_beg.assign(n_seq, -1);
@@ -2609,6 +2615,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
             n_drafting++;
             drafting[seq_id] = true;
+            round_p[seq_id].clear();
             // greedy drafting leaves no candidates behind, so the verifier falls back to sample-and-match
             if (!params.probabilistic) {
                 dp.result_q = nullptr;
@@ -2699,6 +2706,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 auto & result = *dp.result;
 
                 result.push_back(id);
+                if (round_log) { round_p[seq_id].push_back(cur_p->data[0].p); }
 
                 if (dp.result_q) {
                     dp.result_q->emplace_back(cur_p->data, cur_p->data + cur_p->size);
@@ -2763,6 +2771,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     void accept(llama_seq_id seq_id, uint16_t n_accepted, bool /*is_other*/) override {
         if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
             return;
+        }
+        if (round_log && !round_p[seq_id].empty()) {
+            std::string ps;
+            for (float v : round_p[seq_id]) { ps += string_format(" %.3f", v); }
+            LOG_INF("mtp round: accepted %d of %zu:%s\n", (int) n_accepted, round_p[seq_id].size(), ps.c_str());
+            round_p[seq_id].clear();
         }
 
         const int32_t n_rows = verify_h_rows[seq_id];
