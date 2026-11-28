@@ -5497,7 +5497,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // nothing: the passes are the stock path's, its hill climb from 2048 in equal passes, never above the planner's pass (static Qwen3.6 12k: 4 x 1728 a call,
     // the pipeline fills (P + n - 1) / (n P) of the cards: 0.625 against 0.75 for the 2 halves the cache path ran).
     const bool pipe_cache = cparams.pipeline_parallel && cparams.moe_cache && n_tokens_all >= 1024;
-    const int pipe_stages = cparams.pipeline_parallel ? std::max<int>(1, (int) model.n_devices()) : 1;   // fork: the cards the micro-batch pipeline spans (ub_climb_step's estimate)
+    const int pipe_stages = [&] {   // fork: the cards the micro-batch pipeline runs a call's passes over (ub_climb_step's estimate): the distinct cards of the layers, 1 without it
+        if (!cparams.pipeline_parallel) { return 1; }
+        std::set<ggml_backend_dev_t> devs;
+        for (int il = 0; il < (int) model.hparams.n_layer_all; ++il) { devs.insert(model.dev_layer(il)); }
+        return std::max<int>(1, (int) devs.size());
+    }();
     const uint32_t pipe_cap = [&] { const auto it = g_pipe_pass_cap.find(this); return it == g_pipe_pass_cap.end() ? 0u : it->second; }();
     uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split
         : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pipe_stages), 0))
