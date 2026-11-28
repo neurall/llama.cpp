@@ -16893,6 +16893,10 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
     if (moe_state_get(sec, kb, b) && moe_state_get(sec, kg, g) && moe_state_get(sec, kq, q) && atoi(b.c_str()) > 0 && atoi(q.c_str()) > 0) {
         g_sr_blk = (size_t) atol(b.c_str()) << 10; g_sr_gap = (size_t) atol(g.c_str()) << 10; g_sr_qd = atoi(q.c_str()); ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
         LLAMA_LOG_WARN("moe-cache: machine: SSD reads %s KiB blocks, %s KiB gaps, %s in flight (stored)\n", b.c_str(), g.c_str(), q.c_str());
+        // the drive's stored maximum too: the stream prices its first pass from it until a pass measured its own rate (2026-11-28: on Windows this branch
+        // left it at 0, and the planner read "the SSD at 0.00 GB/s" for every W10 call)
+        std::string mx;
+        if (moe_state_get(sec, format("ssd_max_gbs.%llu", dev), mx) && atof(mx.c_str()) > 0.0 && llama_moe_ssd_max_get_fork() <= 0.0) { llama_moe_ssd_max_fork(atof(mx.c_str())); }
         return;
     }
     struct one_file { one_file() { g_sr_one_file = true; } ~one_file() { g_sr_one_file = false; } } solo;   // this drive alone, not its copies (--multissd): the values are per drive
@@ -19141,6 +19145,9 @@ static unsigned long long pp_self_read_bytes() {
         fclose(f);
     }
     return v;
+#elif defined(_WIN32)
+    IO_COUNTERS io;   // Windows has no /proc/self/io: the process's read bytes from the I/O counters (2026-11-28: the stream never learned its SSD rate on W10, every pass priced at the upload alone)
+    return GetProcessIoCounters(GetCurrentProcess(), &io) ? (unsigned long long) io.ReadTransferCount : 0;
 #else
     return 0;
 #endif
@@ -19982,7 +19989,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         if (g_pp_ssd_m > 0.0 && path != PP_DEC && path != PP_CHAIN && path != PP_DENSE && (double) n_tokens >= PP_MIN_BATCH) {
             const unsigned long long rb = pp_self_read_bytes();
             if (rb > g_pp_rb0 + (1ull << 30)) {
-                const double g = g_pp_ssd_m / ((double) us * 1e3);   // mapped bytes through the pass per second: the page cache holds a part of them (DeepSeek 2026-11-03: 30 GB read of 110 GB mapped), so the bytes read alone would over-count
+                const double g = ppx_ssd_rate_gbs(g_pp_ssd_m, P, (double) us);   // every pass read its mapped bytes (llama-passplan-fork.h); mapped bytes through the passes per second: the page cache holds a part of them (DeepSeek 2026-11-03: 30 GB read of 110 GB mapped), so the bytes read alone would over-count
                 g_pp_ssd_gbs = g_pp_ssd_gbs > 0.0 ? 0.7 * g_pp_ssd_gbs + 0.3 * g : g;
             }
         }
