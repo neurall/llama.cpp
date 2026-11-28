@@ -1,5 +1,6 @@
 #include "../ggml/src/ggml-evlog-fork.h"
 #include "llama-context.h"
+#include "llama-oomretry-fork.h"
 #include "llama-nextnrows-fork.h"
 #include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork (C linkage, exported)
 #include "llama-backend-fork.h"
@@ -5733,10 +5734,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const bool shrink = own && !room && ubatch.n_tokens > k_pass_granule;
             llama_pos cells = 0;
             for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { cells = std::max(cells, ubatch.pos[i] + 1); }
-            bool back = inst ? (!own || room || shrink) : ubatch.n_tokens > k_pass_granule;   // the smallest pass does not fit: an error (see g_oom_tc)
             // the kernel-load guard (fit -2) stopped the call before any card ran a part of it: its cells go back as never computed, as a refused pass's. A DeepSeek V4
             // cache refuses a partial removal otherwise (b16041 gainers 2026-11-20: DSpark's first 2-token step after a 38-token prompt failed with "Compute error")
-            const bool none_ran = oom_fit <= -2.0 && ggml_backend_sched_gpu_ran_fork() == 0;
+            const bool guard    = oom_fit <= -2.0;   // the guard's trip: run again also with the room at its most (llama-oomretry-fork.h)
+            const bool none_ran = guard && ggml_backend_sched_gpu_ran_fork() == 0;
+            bool back = oom_take_back_fork(inst, own, room, shrink, guard, ubatch.n_tokens > k_pass_granule);   // the smallest pass does not fit: an error (see g_oom_tc)
             if (none_ran) { llama_memory_recurrent_no_compute_fork(true); }
             for (size_t k = 0; back && k < call_pos_min.size(); ++k) { back = memory->seq_rm(call_pos_min[k].first, call_pos_min[k].second, -1); }
             if (none_ran) { llama_memory_recurrent_no_compute_fork(false); }
@@ -5755,6 +5757,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     LLAMA_LOG_WARN("%s: CUDA's own memory ran out on CUDA%d in a %u-token pass at %d cells with its room at the pool's tail at its most: the call is taken "
                             "back and runs again in smaller passes (at most %llu tokens x cells a pass)\n", __func__, oom_dev, ubatch.n_tokens, (int) cells,
                             (unsigned long long) g_oom_tc.load());
+                } else if (own && !room) {
+                    LLAMA_LOG_WARN("%s: the kernel-load guard stopped a %u-token pass on CUDA%d before it ran, with CUDA's room at the pool's tail at its most: the call "
+                            "runs again (the guard lets the graph through after its fourth trip in a row)\n", __func__, ubatch.n_tokens, oom_dev);
                 } else if (own) {
                     llama_moe_cache_room_apply_fork();   // every card synchronized above: the blocks leave the cache and their VRAM goes to CUDA now
                     LLAMA_LOG_WARN("%s: CUDA's own memory ran out on CUDA%d in a %u-token pass at %d cells: the call is taken back and runs again with a bigger room at the pool's tail\n",
