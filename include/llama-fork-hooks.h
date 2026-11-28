@@ -28,6 +28,10 @@ LLAMA_API int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int3
 // Turns the device rows on; returns the first row the caller owns (row base + s for seq s), -1 when the rows cannot be on the device.
 LLAMA_API int64_t llama_set_embeddings_nextn_tail_fork(struct llama_context * ctx, int32_t n_rows);
 
+// The most tokens one decode call can ring a MoE layer's bell with (one exchange a layer, ggml-bell-fork.h): a verify call longer than this takes the
+// scheduler's host steps in every layer. An MTP draft deeper than this - 1 verifies slowly.
+LLAMA_API int32_t llama_bell_max_tok_fork(const struct llama_context * ctx);
+
 #ifdef __cplusplus
 }
 #endif

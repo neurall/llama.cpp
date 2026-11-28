@@ -2250,6 +2250,13 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 c.reserve((size_t) (this->params.n_max + 1) * n_embd);
             }
         }
+        if (!chain_heads && this->params.n_max == common_params_speculative_draft{}.n_max) {
+            const int32_t room = llama_bell_max_tok_fork(ctx_tgt) - 1;
+            if (room > this->params.n_max) {
+                LOG_INF("%s: MTP draft: depth up to %d (the verify call's room in the target's bell; the depth tuner picks within it)\n", __func__, room);
+                this->params.n_max = room;
+            }
+        }
         this->n_max = this->params.n_max;
 
         pending_h.assign(n_seq, std::vector<float>(n_embd, 0.0f));
