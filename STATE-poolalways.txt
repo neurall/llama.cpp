@@ -59,3 +59,7 @@ FACTS FOR THE NEXT AGENT
   - Skipped: draft pick (ad71147d81 ad8e190c77 5e9c08d1bc d9b1561197 8db8d2a6af 653c67601d 60a6ef99cb), 075a242934 (= 4b91d48f3f in rel_up2), bug-log rows,
     fused set (9c0e08cd54 b29d69fbf5 e6beebc447 66d4760149 1adb4da37f), 5010dcd85b, pipeline set (69c5df5cab 7d96809e29 662161ef43 a6cf8e38fb 37f4705907
     2457e1fc60 3f6cbe52fc 62a8d234d2 309327a11b cb62b71fe9 550c304c6a 6aa712fb43).
+
+UPDATE 2026-11-28 (second agent): step 1 done: build clean (clang), test-pool/estimate/rls/crossover/room/cacheskip/gpu-fork all pass. Step 2 done: with rls_plan_ran = `return plan;`
+  test-rls-fork FAILS 4 checks (Qwen3.6 6912 x3, K3 2436), restored -> all passed. Step 3 done: tests/test-bugreplay-fork.cpp registered, 17 checks OK, planner case prints
+  KNOWN FAIL (picks PP_CHAIN, 80 syncs, flag). The WIP message of 88564f01a8 is not reworded (no rebase). Step 4 (harness build + check run): see below if present.
