@@ -27,6 +27,9 @@ GGML_API void ggml_rampool_fill_fork(void);    // reads as many elements as the 
 GGML_API void ggml_rampool_close_fork(void);   // the readers stop; the chunks belong to whoever allocated them
 // true: a block may change owner during the run (eviction by heat). false (the default): the fill's set stays; a slice out of it is read the old way (mapping, page cache)
 GGML_API void ggml_rampool_evict_fork(bool on);
+// the drive's read shape (block, gap, reads in flight) for this library's readers. On Windows every DLL has its own copy of ggml-read-fork.h's g_sr_* (no
+// symbol merging as on Linux): until 2026-11-28 llama.dll set the probed 4096 KiB x 8 and the pool fill in ggml-base.dll read 256 KiB x 32 (W10: 0.5 against 2.0 GB/s)
+GGML_API void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd);
 
 // ---- use ----
 // element -> pointer into the pool, NULL: not there. NULL table: this tensor is not in the pool. A pointer is good from a need until the graph after next (see need).

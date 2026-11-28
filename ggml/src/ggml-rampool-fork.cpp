@@ -1293,3 +1293,5 @@ GGML_API void ggml_rampool_rows_stats_fork(const void * key, uint64_t * v, doubl
 }
 
 } // extern "C"
+
+void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd) { g_sr_blk = blk; g_sr_gap = gap; g_sr_qd = qd; }
