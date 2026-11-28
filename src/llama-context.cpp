@@ -6181,6 +6181,12 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
         // unmasked: nextn row exists for every token in the batch, not just
         // those flagged via batch.logits[i] -> size by token count instead.
         embd_nextn.size = (size_t) n_embd_out * n_batch;
+        // fork: the rows go to the device buffer (llama_set_embeddings_nextn_dev) and the host reads the ones it needs from there: no host rows.
+        // They were 32768 x 10240 floats here (Qwen3.8 Flash Next with its MTP draft): 1.3 GiB pinned and cleared at the first prompt call (0.77 s),
+        // and again whenever a call had more outputs than any before it, as the first verify call of an answer has (0.84 s; 2026-11-28)
+        if (cparams.embeddings_nextn_dev && h_nextn_dev != nullptr) {
+            embd_nextn.size = 0;
+        }
     }
 
     for (bool enabled : cparams.embeddings_layer_inp) {
@@ -6260,7 +6266,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     embd = has_embd ? buffer_view<float>{(float *) (base + offset), embd.size} : buffer_view<float>{nullptr, 0};
     offset += embd.size * sizeof(float);
 
-    embd_nextn = has_embd_nextn ? buffer_view<float>{(float *) (base + offset), embd_nextn.size} : buffer_view<float>{nullptr, 0};
+    embd_nextn = has_embd_nextn && embd_nextn.size > 0 ? buffer_view<float>{(float *) (base + offset), embd_nextn.size} : buffer_view<float>{nullptr, 0};
     offset += embd_nextn.size * sizeof(float);
 
     size_t lazy_offset = 0;
