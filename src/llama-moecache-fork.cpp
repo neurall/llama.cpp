@@ -8114,7 +8114,8 @@ std::vector<llama_kv_tail_stat_fork> llama_moe_cache_kv_tail_stats_fork(bool res
 // The cache's inputs of the micro-batch pipeline's rule (src/llama-pipe-fork.h): the experts of the cached layers and of them the ones held on their layer's own card;
 // with n_pass > 0 also the cards whose pool cannot hold, beside the experts it holds (cached or uploading), the KV of n_ctx cells and the lend of a pass of n_pass
 // tokens at n_ctx cells (its measured graph scaled by need_at_cells; a pass size never measured counts as short). Declared in llama-context.cpp (no header edit).
-void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why) {
+void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why, uint32_t * max_pass) {
+    if (max_pass) { *max_pass = 0; }
     *experts = 0; *at_home = 0; *cards_short = n_pass > 0 ? 0 : -1;
     moe_cache * mc = g_cache;
     if (!mc) { return; }
@@ -8133,8 +8134,18 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
             for (int32_t b = 0; b < sg.n; ++b) { pool += sg.B; if (ps.owner[b] >= 0) { held += sg.B; } }
         }
         const auto it = need_exact(ap, (int32_t) n_pass);
-        const size_t lend = it != ap.need_tok.end() ? need_at_cells(ap, (int32_t) n_pass, it->second, (size_t) n_ctx) : SIZE_MAX;
+        size_t lend = it != ap.need_tok.end() ? need_at_cells(ap, (int32_t) n_pass, it->second, (size_t) n_ctx) : SIZE_MAX;
         const size_t kv   = ap.kv_fixed + ap.kv_row * (size_t) n_ctx;
+        // a pass size no graph measured: the line through the measured passes at n_ctx cells (the lend the pass planner reads, ppx_lend_line). The pipeline runs the stock
+        // tuner's passes (2048 up), not the cache path's largest, so the room it needs is the line at that size (Qwen3.6 262144 cells: 16384 tokens 46 GiB, 2048 about 6 GiB)
+        double la = 0.0, lb = 0.0;
+        const bool line = ppx_lend_line(need_pts(ap, (size_t) n_ctx), la, lb);
+        if (lend == SIZE_MAX && line) { lend = (size_t) (la + lb * (double) n_pass); }
+        if (max_pass && line) {   // the largest pass this card's pool lends beside its experts and the KV of the whole context, in steps of 256 tokens
+            const double room = (double) pool - (double) held - (double) kv - (double) ap.draft_c - la;
+            const uint32_t mp = room > 0.0 ? (uint32_t) std::min(4294967295.0, room / lb) / 256 * 256 : 0;
+            *max_pass = *max_pass == 0 ? mp : std::min(*max_pass, mp);
+        }
         const bool   shrt = lend == SIZE_MAX || held + kv + lend + ap.draft_c > pool;
         *cards_short += shrt;
         if (why) {
