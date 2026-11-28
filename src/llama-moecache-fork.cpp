@@ -16606,7 +16606,7 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
     const std::string kb = format("rd_blk_kb.%llu", dev), kg = format("rd_gap_kb.%llu", dev), kq = format("rd_qd.%llu", dev);
     std::string b, g, q;
     if (moe_state_get(sec, kb, b) && moe_state_get(sec, kg, g) && moe_state_get(sec, kq, q) && atoi(b.c_str()) > 0 && atoi(q.c_str()) > 0) {
-        g_sr_blk = (size_t) atol(b.c_str()) << 10; g_sr_gap = (size_t) atol(g.c_str()) << 10; g_sr_qd = atoi(q.c_str());
+        g_sr_blk = (size_t) atol(b.c_str()) << 10; g_sr_gap = (size_t) atol(g.c_str()) << 10; g_sr_qd = atoi(q.c_str()); ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
         LLAMA_LOG_WARN("moe-cache: machine: SSD reads %s KiB blocks, %s KiB gaps, %s in flight (stored)\n", b.c_str(), g.c_str(), q.c_str());
         return;
     }
@@ -16664,7 +16664,7 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
     std::sort(cs.begin(), cs.end(), [](const combo & x, const combo & y) { return x.blk != y.blk ? x.blk < y.blk : x.qd != y.qd ? x.qd < y.qd : x.gap > y.gap; });   // preference at a tie: small block, few in flight, gaps on
     const combo * pick = nullptr; std::string row;
     for (const combo & c : cs) { if (!pick && c.gbs >= 0.93 * best) { pick = &c; } row += format(" %zuK/%zuK/%d:%.2f", c.blk >> 10, c.gap >> 10, c.qd, c.gbs); }
-    g_sr_blk = pick->blk; g_sr_gap = pick->gap; g_sr_qd = pick->qd;
+    g_sr_blk = pick->blk; g_sr_gap = pick->gap; g_sr_qd = pick->qd; ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
     LLAMA_LOG_WARN("moe-cache: machine: SSD read shape GB/s by block/gap/in flight%s -> %zuK/%zuK/%d (the smallest within 7%% of the best %.2f GB/s)\n", row.c_str(), pick->blk >> 10, pick->gap >> 10, pick->qd, best);
     std::vector<std::pair<std::string, std::string>> kv = {{ kb, std::to_string(pick->blk >> 10) }, { kg, std::to_string(pick->gap >> 10) }, { kq, std::to_string(pick->qd) }};
     const std::string km = format("ssd_max_gbs.%llu", dev);
