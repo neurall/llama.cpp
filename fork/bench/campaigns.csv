@@ -13040,3 +13040,5 @@ rel_ernie_final3-ds-v8-pf12k1k,2026-11-28 07:20:18,bench /m/ds/DeepSeek-V4.1-Fla
 rel_ernie_final3-k31-v8-pf12k1k,2026-11-28 07:30:13,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds rel_ernie_final3 variants v test pf12k n=2,,
 rel_hy4_rd-qwen38-v8-pf12k1k,2026-11-28 07:52:50,bench /m/q/1/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf builds rel_hy4_rd variants v test pf12k n=2,,
 rel_ernie_final3-qwen38-v8-pf12k1k,2026-11-28 07:54:30,bench /m/q/1/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf builds rel_ernie_final3 variants v test pf12k n=2,,
+rel_ernie_final3-ink2m-s8-cs-pf12k1k,2026-11-28 08:04:56,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_ernie_final3 variants v test pf12k n=2,,
+rel_ernie_final3-ink2m-s12-cs-pf12k1k,2026-11-28 08:15:41,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_ernie_final3 variants v test pf12k n=2,,
