@@ -199,3 +199,11 @@ static inline size_t ppx_call_lend_keep(size_t kept, size_t est_pass, size_t dec
     if (est_pass == 0 || est_pass >= kept) { return kept; }
     return std::max(est_pass, dec_need);
 }
+
+// The SSD rate a stream call measured: every pass of the call reads its pass's mapped bytes again (each pass streams the experts no card holds), so the call's
+// bytes are pass_bytes x passes over the call's time. Until 2026-11-28 one pass's bytes went over the whole call's time: a 5-pass call read a fifth of the rate
+// (W10 Qwen3.8 14k: 50 GB a pass, 5 passes in 146.4 s measured 0.34 GB/s against the pool readers' 1.75).
+static inline double ppx_ssd_rate_gbs(double pass_bytes, double passes, double call_us) {
+    if (call_us <= 0.0 || pass_bytes <= 0.0) { return 0.0; }
+    return pass_bytes * std::max(1.0, passes) / (call_us * 1e3);
+}
