@@ -17655,6 +17655,12 @@ static void tables_check(moe_cache * mc) {
     }
 }
 
+// a table flush_tables would send: a layer's device table or its JIT pool table changed since the last flush
+static bool tables_pending(moe_cache * mc) {
+    { std::lock_guard<std::mutex> lk(g_tbl_mtx); if (!g_tbl_dirty.empty()) { return true; } }
+    for (const auto & l : mc->layers) { if (l.pool_dirty) { return true; } }
+    return false;
+}
 // the step waits for the graph before anything a kernel reads changes on the card
 static void step_graph_join(moe_cache * mc) {
     if (!mc->graph_wait.load()) { return; }
@@ -17744,7 +17750,9 @@ void llama_moe_cache_step_fork() {
             if (ap.want_b > 0) { led_line(led_card(ap), "graph-done", 0, ap.want_b, tr_fmt("graph %d tokens", (int) mc->graph_tokens_last)); }
         }
     }
-    struct flush_at_exit { moe_cache * mc; ~flush_at_exit() { step_graph_join(mc); flush_tables(); } } flush_guard { mc }; // table changes reach the GPU before the next graph (after the running one)
+    // table changes reach the GPU before the next graph, after the running one: the step waits for that graph only when a table changed (2026-11-28: a model whose
+    // experts all sit in the pool changed none, and the wait on both cards' graph events cost 2 cuEventSynchronize a decode token, Qwen3.6 two cards -3.5% decode)
+    struct flush_at_exit { moe_cache * mc; ~flush_at_exit() { if (tables_pending(mc)) { step_graph_join(mc); flush_tables(); } else { mc->graph_wait.store(false, std::memory_order_release); } } } flush_guard { mc };
     {   // stats.log: decode speed and hit rate per 256 steps. Prompt calls count no hits and take long, so a window with one in it says little: read it next to the call lines
         static const bool on = llama_moe_log_profile_fork("planner");
         static int64_t t0 = 0, n0 = 0;
