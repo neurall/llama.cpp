@@ -9,7 +9,7 @@
 enum llama_cache_skip_fork {
     CSKIP_NONE = 0,       // cacheable
     CSKIP_NO_MOE,         // no routed experts in this layer (dense, or no router)
-    CSKIP_FUSED_GATE_UP,  // gate and up in one tensor (ffn_gate_up_exps): the cache's blocks hold separate up / gate / down
+    CSKIP_FUSED_GATE_UP,  // gate and up in one tensor (ffn_gate_up_exps) that cannot be split in place: the cache holds a fused layer as its gate and up halves
     CSKIP_NOT_LOADED,     // dry run: no weights
     CSKIP_ON_DEVICE,      // experts already on a GPU: nothing to cache
     CSKIP_ROUTER_HOST,    // the router lives on the host: no device home for the cache
@@ -17,22 +17,25 @@ enum llama_cache_skip_fork {
     CSKIP_N,
 };
 
+// split: a fused gate_up tensor (gate_up without up and gate) can be split in place into gate and up halves (llama-moecache-fork.cpp gate_up_can_split);
+// read only for a fused layer. A fused layer is cacheable since the cache splits it at its start (Inkling 2, 2026-11-26).
 static inline llama_cache_skip_fork llama_cache_skip_of_fork(bool up, bool gate, bool down, bool gate_up, bool router, bool loaded, bool on_cpu,
-                                                             bool router_dev, bool quant) {
+                                                             bool router_dev, bool quant, bool split) {
     if (!router || !down || (!up && !gate && !gate_up)) { return CSKIP_NO_MOE; }
-    if (!up || !gate)  { return gate_up ? CSKIP_FUSED_GATE_UP : CSKIP_NO_MOE; }
+    if ((!up || !gate) && !gate_up) { return CSKIP_NO_MOE; }
     if (!loaded)       { return CSKIP_NOT_LOADED; }
     if (!on_cpu)       { return CSKIP_ON_DEVICE; }
     if (!router_dev)   { return CSKIP_ROUTER_HOST; }
     if (!quant)        { return CSKIP_NOT_QUANT; }
+    if ((!up || !gate) && !split) { return CSKIP_FUSED_GATE_UP; }
     return CSKIP_NONE;
 }
 
 // The WARN line when the cache was asked for and no layer can use it, or "" when that is expected (no layer has host experts: all on the GPU, or a
 // dense model). n[k] = layers per reason.
 static inline std::string llama_cache_off_line_fork(const int n[CSKIP_N]) {
-    static const char * const what[CSKIP_N] = { "", "", "fused gate_up experts (ffn_gate_up_exps), which the cache does not hold", "no weights loaded",
-                                                "experts already on a GPU", "the router on the host", "unquantized experts" };
+    static const char * const what[CSKIP_N] = { "", "", "fused gate_up experts (ffn_gate_up_exps) the cache cannot split in place (file-mapped or repacked for the CPU)",
+                                                "no weights loaded", "experts already on a GPU", "the router on the host", "unquantized experts" };
     const int bad = n[CSKIP_FUSED_GATE_UP] + n[CSKIP_ROUTER_HOST] + n[CSKIP_NOT_QUANT];
     if (n[CSKIP_NONE] > 0 || bad == 0) { return ""; }
     std::string s = "moe-cache: OFF, no expert layer can be cached:";
