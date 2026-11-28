@@ -275,6 +275,23 @@ static uint32_t g_host_ub   = 0;   // the micro-batch ceiling a pass can reach
 // 4 GiB (user 2026-10-25, later the same day: 8 GiB cut DeepSeek-V4.1 passes to ~4.2k tokens beside 101 GiB pinned). Earlier that day 4 GiB froze the box
 // at 164k cells with 3.2 GiB left (MiMo 200k, 108 GiB pinned): pin less (-nm) for such prompts, or raise it with ram-margin-mb
 // --moe ram-margin-mb=N overrides (e.g. 12288 for a 12 GiB margin)
+// fork: RAM a pin or a pass buffer can still take. Linux: MemAvailable less CmaFree (CmaFree is in MemAvailable but no pinned page can use it). Windows: free RAM,
+// the commit left and the job room (host_room_fork). Until 2026-11-28 only /proc/meminfo was read: on Windows that is 0, so every prompt pass was cut to the
+// floor (W10 4060 8 GB, Qwen3.8 14k: passes of 1440 tokens instead of 5824, each pass re-streamed the 57.7 GB of experts from the SSD, 12.6 i/s).
+static uint64_t host_avail_fork() {
+#if defined(_WIN32)
+    return (uint64_t) host_room_fork();
+#else
+    uint64_t avail = 0, cma_b = 0;
+    if (FILE * f = fopen("/proc/meminfo", "r")) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) { unsigned long long kb = 0; if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) { avail = kb << 10; } else if (sscanf(line, "CmaFree: %llu kB", &kb) == 1) { cma_b = kb << 10; } }
+        fclose(f);
+    }
+    return avail - std::min<uint64_t>(avail, cma_b);
+#endif
+}
+
 static uint64_t ram_margin_bytes() {
     const char * rm = llama_moe_get_opt("ram-margin-mb");
     return rm ? (uint64_t) atoll(rm) << 20 : (uint64_t) 4 << 30;
@@ -289,12 +306,8 @@ LLAMA_API bool llama_moe_ram_short_fork(uint64_t n_cells, uint64_t bytes) {
     }
     uint64_t avail = 0, pool_free = 0, cma_b = 0;
     if (FILE * f = fopen("/sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages", "r")) { unsigned long long v = 0; if (fscanf(f, "%llu", &v) == 1) { pool_free = v; } fclose(f); }
-    if (FILE * f = fopen("/proc/meminfo", "r")) {
-        char line[256];
-        while (fgets(line, sizeof line, f)) { unsigned long long kb = 0; if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) { avail = kb << 10; } else if (sscanf(line, "CmaFree: %llu kB", &kb) == 1) { cma_b = kb << 10; } }   // CmaFree is in MemAvailable but no pinned page can use it
-        avail -= std::min<uint64_t>(avail, cma_b);
-        fclose(f);
-    }
+    (void) cma_b;
+    avail = host_avail_fork();
     if (avail == 0) {
         return false;
     }
@@ -5276,12 +5289,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         uint64_t pool_free = 0, pool_total = 0, avail = 0, cma_b = 0;
         if (FILE * f = fopen("/sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages", "r")) { unsigned long long v = 0; if (fscanf(f, "%llu", &v) == 1) { pool_free = v; } fclose(f); }
         if (FILE * f = fopen("/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages", "r"))   { unsigned long long v = 0; if (fscanf(f, "%llu", &v) == 1) { pool_total = v; } fclose(f); }
-        if (FILE * f = fopen("/proc/meminfo", "r")) {
-            char line[256];
-            while (fgets(line, sizeof line, f)) { unsigned long long kb = 0; if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) { avail = kb << 10; } else if (sscanf(line, "CmaFree: %llu kB", &kb) == 1) { cma_b = kb << 10; } }   // CmaFree is in MemAvailable but no pinned page can use it
-        avail -= std::min<uint64_t>(avail, cma_b);
-            fclose(f);
-        }
+        (void) cma_b;
+        avail = host_avail_fork();
         if (mm) {
             budget = (uint64_t) atoll(mm) << 20;
         } else if (const char * sr = getenv("GGML_SIM_RAM_MB")) {   // --moe sim-ram=MB: this much can be pinned (test runs)
