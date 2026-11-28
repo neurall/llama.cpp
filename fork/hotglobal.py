@@ -135,6 +135,37 @@ def after_run(state_file, model, test):
     hist = " ".join(f"{100 * c:.2f}%" for c in meta["changes"][-4:])
     return f"hot map {test}: run {meta['runs']}, the map before it misses {100 * ch:.2f}% of the uses its update covers (last: {hist}){': settled, frozen from now' if meta['settled'] else ''}"
 
+def ship(dest):
+    """the release's hot maps (user 2026-11-28: they ship in the archives and the engine reads <exe dir>/hotmaps/<state section>.ini, src/llama-moecache-fork.cpp
+    shipped_hot_path): per model the settled maps of every test summed per layer (a general-use start, no single prompt's), in the engine's file name (the state
+    section, characters other than letters, digits, '-', '.', '_' as '_'). Maps of different layer counts or expert counts are not mixed. Returns the files written."""
+    out = []
+    if not os.path.isdir(DIR): return out
+    os.makedirs(dest, exist_ok=True)
+    for mdir in sorted(os.listdir(DIR)):
+        full = os.path.join(DIR, mdir)
+        if not os.path.isdir(full): continue
+        sec, tot = None, {}
+        for f in sorted(os.listdir(full)):
+            if not f.endswith(".ini"): continue
+            meta, hot = {}, {}
+            for l in open(os.path.join(full, f)):
+                if l.startswith("# meta "): meta = json.loads(l[7:])
+                mm = re.match(r"hot\.(\d+)\s*=\s*(.*)$", l)
+                if mm: hot[int(mm.group(1))] = [int(x) for x in mm.group(2).split()]
+            if not hot or not meta.get("settled") or not meta.get("section"): continue
+            if sec is None: sec = meta["section"]
+            if meta["section"] != sec: continue
+            if tot and (set(tot) != set(hot) or any(len(tot[k]) != len(hot[k]) for k in hot)): continue
+            for k, v in hot.items():
+                tot[k] = [a + b for a, b in zip(tot[k], v)] if k in tot else list(v)
+        if not tot: continue
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", sec) + ".ini"
+        with open(os.path.join(dest, name), "w") as fo:
+            fo.write(f"# shipped hot map of {mdir}: settled maps summed\n" + "\n".join(f"hot.{l} = " + " ".join(map(str, tot[l])) for l in sorted(tot)) + "\n")
+        out.append(name)
+    return out
+
 def _selftest():
     import tempfile, random
     global DIR

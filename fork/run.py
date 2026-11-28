@@ -5976,6 +5976,10 @@ def _package_linux(a, W, binp, log):
     dk("-v", f"{REL_OUT}/{C}:/o", "llama-rel-el8", "bash", "-c", "for l in cudart cublas cublasLt; do cp -L /usr/local/cuda/lib64/lib$l.so.13 /o/; done")
     for m in _linux_modules(W, log):
         shutil.copy2(m, os.path.join(REL_OUT, N))
+    import hotglobal   # the settled hot maps beside the binaries: <exe dir>/hotmaps/<state section>.ini, read at start (user 2026-11-28; b16907-b17220 shipped none)
+    hm = hotglobal.ship(os.path.join(REL_OUT, N, "hotmaps"))
+    if not hm: sys.exit("release: no settled hot map to ship (hotglobal.DIR)")
+    print(f"release: {len(hm)} hot maps in hotmaps/", flush=True)
     NV = N.replace("-x64", "-vulkan-hip-x64")   # the published name since b15065: CUDA, Vulkan and HIP in one tarball (its folder keeps the CUDA name)
     for d, arc in ((N, NV), (C, C)):
         subprocess.run(["tar", "czf", f"{arc}.tar.gz", d], cwd=REL_OUT, check=True)
@@ -6171,6 +6175,13 @@ def cmd_build(a):
                    f""
                    f" && copy /y N:\\llama.cpp\\LICENSE N:\\tmp\\pkg\\ >nul && (if exist N:\\llama.cpp\\release-out\\{z} del N:\\llama.cpp\\release-out\\{z})"
                    f" && tar -a -cf N:\\llama.cpp\\release-out\\{z} * && echo ZIP_OK")
+            import hotglobal   # the settled hot maps go into both build folders the zips are made from (rel-cuda134-clang and the named build): hotmaps\<state section>.ini beside llama-server.exe
+            hmd = tempfile.mkdtemp(); hm = hotglobal.ship(os.path.join(hmd, "hotmaps"))
+            if not hm: sys.exit("release zip: no settled hot map to ship (hotglobal.DIR)")
+            for bd in ("rel-cuda134-clang", name):
+                subprocess.run(ssh + [f"if exist N:\\build\\{bd}\\hotmaps rmdir /s /q N:\\build\\{bd}\\hotmaps"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if subprocess.run(["scp", "-q", "-r", os.path.join(hmd, "hotmaps"), f"{host}:N:/build/{bd}/"]).returncode != 0: sys.exit(f"release zip: hot maps not copied to N:\\build\\{bd}")
+            print(f"release zip: {len(hm)} hot maps in hotmaps\\", flush=True)
             with open(log, "a") as lf:
                 r = subprocess.run(ssh + [pkg], stdout=lf, stderr=subprocess.STDOUT)
                 ok = "ZIP_OK" in open(log).read() and subprocess.run(["scp", "-q", f"{host}:N:/llama.cpp/release-out/{z}", os.path.join(REL_OUT, z)], stdout=lf, stderr=subprocess.STDOUT).returncode == 0
