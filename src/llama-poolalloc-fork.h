@@ -151,6 +151,9 @@ static inline int poolx_k_ahead_max(int32_t class_blocks, int32_t held, int32_t 
     if (entry_max <= 0) { return 1; }
     return std::max<int32_t>(1, (class_blocks - held - 2 * entry_max) / entry_max);
 }
+// The k arm's late fix: does an upload in flight over a block give way to the entry at pass position p? Only a prediction of an entry after it (position q: its
+// kernels are not queued), never the stream's own slot; the upload may be another class's (the grids share bytes: a claim over it).
+static inline bool poolx_late_yields(bool is_stream, int32_t q, size_t p) { return !is_stream && q >= 0 && (size_t) q > p; }
 // the tier of a cached expert's block for the entry at pass position p, -1 when the entry may not take it. q: the position of the layer (or shadow) holding it;
 // done: the card's entries queued; up_now: streamed in this pass; mix_home: a mix home's (its shadow left those out); cheap: poolx_ring_cheap
 static inline int poolx_ring_tier(size_t q, size_t done, size_t p, bool up_now, bool mix_home, bool cheap) {

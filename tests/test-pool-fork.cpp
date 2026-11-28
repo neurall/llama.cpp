@@ -987,6 +987,19 @@ static void test_regress_k_ahead_room() {
     report("the engine: cs_ahead bounds the k arm by cs_k_ahead_max", y != std::string::npos && src.substr(x, y - x).find("cs_k_ahead_max(") != std::string::npos);
 }
 
+// Qwen3.8 at 8 GB simulated, 2026-11-28, "stream, k x1": layer 19's late fix found too few of its class's 378 blocks (31 KV, 245 under in-flight uploads of its class,
+// 102 under in-flight predictions of other classes ahead) and aborted: it took back only its own class's predictions. The entry of 256 holds 200 listed experts.
+static void test_regress_k_late_claim() {
+    const size_t p = 10;
+    const int kv = 31, mine = 200, ahead_own = 45, claimed = 102, entry = 256;
+    int room = 0;
+    for (int b = 0; b < ahead_own; ++b) { room += poolx_late_yields(false, 11, p); }
+    for (int b = 0; b < claimed;   ++b) { room += poolx_late_yields(false, 12, p); }
+    report("k arm layout: the blocks add up to the class's 378", kv + mine + ahead_own + claimed == 378);
+    report("k late fix: the rest of the entry finds blocks, other classes' predictions ahead give way", room >= entry - mine, fmt("%d blocks", room));
+    report("k late fix: nothing queued, the entry's own or the stream's slot gives way", !poolx_late_yields(false, 9, p) && !poolx_late_yields(false, 10, p) && !poolx_late_yields(true, 12, p) && !poolx_late_yields(false, -1, p));
+}
+
 // [bug 317] a cold start's zone sits ~10 MiB from the pool start: no whole block in front of it, the retype's staging must come from past the zone
 static void test_regress_stage_past_zone() {
     printf("Testing [bug 317] KV retype staging range past the zone:\n");
@@ -1417,6 +1430,7 @@ int main(int argc, char ** argv) {
     test_regress_least_over_cards();
     test_regress_chain_reuses_claimed_grid();
     test_regress_k_ahead_room();
+    test_regress_k_late_claim();
     test_regress_stage_past_zone();
     test_regress_cuda_room();
     test_regress_cuda_kernel_oom_trace();
