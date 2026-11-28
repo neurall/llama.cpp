@@ -167,6 +167,20 @@ int main() {
         t.from = 0;
         CHECK(t.settled() == 0);           // a depth still being measured is not stored
     }
+    // the cap of an MTP head
+    {
+#ifdef SPEC_DEPTH_TEST_OLD_CAP
+        auto cap = [](int n_max, bool unset, int bell_tok, int) { return unset && bell_tok - 1 > n_max ? bell_tok - 1 : n_max; };   // the rule before
+#else
+        auto cap = spec_depth_cap_fork;
+#endif
+        CHECK(cap(3, true,  6, 8) == 5);   // nobody set a cap: the bell's room (Qwen3.8: 6 tokens a call), the context has the outputs
+        CHECK(cap(3, true,  6, 4) == 3);   // a context created for 4 outputs: depth 3 at most (depth 4 and 5 aborted in output_reserve)
+        CHECK(cap(3, true,  2, 8) == 3);   // a bell of 2 tokens does not lower a cap (the call then runs without the bell)
+        CHECK(cap(2, false, 6, 8) == 2);   // a cap somebody set stays
+        CHECK(cap(7, false, 6, 4) == 3);   // also one deeper than the context's outputs
+        CHECK(cap(3, true,  6, 0) == 5);   // outputs not known: the bell's room
+    }
     if (g_fail) { fprintf(stderr, "test-spec-depth-fork: %d failed\n", g_fail); return 1; }
     printf("test-spec-depth-fork: ok\n");
     return 0;

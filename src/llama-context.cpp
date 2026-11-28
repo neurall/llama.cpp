@@ -1550,6 +1550,11 @@ void llama_context::apply_moe_alias() {
 // MTP the catch-up after a verify (n_max + 1 rows, a draft step is 1 row), a block draft its block, the DSV4 prompt ring its window and a block
 static std::mutex g_draft_shape_mtx;
 static std::map<const llama_model *, std::pair<uint32_t, uint32_t>> g_draft_shape;   // model -> (tokens, outputs)
+// fork: the outputs a sequence may ask of one call of this context (a draft's verify call of depth + 1 tokens has to stay within, common/speculative.cpp)
+LLAMA_API uint32_t llama_n_outputs_max_per_seq_fork(const llama_context * ctx) {
+    return ctx ? ctx->get_cparams().n_outputs_max_per_seq : 0;
+}
+
 LLAMA_API void llama_draft_decode_shape_fork(const llama_model * model, uint32_t n_tok, uint32_t n_out) {
     std::lock_guard<std::mutex> lk(g_draft_shape_mtx);
     g_draft_shape[model] = { n_tok, n_out };

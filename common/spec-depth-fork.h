@@ -17,6 +17,16 @@
 #include <cstdint>
 #include <cstdio>
 
+// the deepest draft an MTP head may offer: its verify call of depth + 1 tokens has to fit the target's bell (bell_tok tokens) and the outputs the target
+// context was created for (n_out a sequence; 0: not known). n_max: the configured cap; unset: nobody set it, the bell's room replaces it.
+// Before, the room replaced the cap whatever the context could output: depth 4 and 5 asked a context created for 4 outputs (the default cap + 1) for 5
+// and 6: GGML_ASSERT(n_outputs_max <= cparams.n_outputs_max) at the first verify call (Qwen3.8 Flash Next, bell room 6, 2026-11-28)
+static inline int spec_depth_cap_fork(int n_max, bool unset, int bell_tok, int n_out) {
+    int d = unset && bell_tok - 1 > n_max ? bell_tok - 1 : n_max;
+    if (n_out > 0) { d = std::min(d, n_out - 1); }
+    return std::max(0, d);
+}
+
 struct spec_depth_fork {
     static constexpr int    D_MAX = 8;       // drafts of a round at most (a verify call's tokens less one, GGML_BELL_MAX_TOK)
     static constexpr int    SKIP  = 3;       // rounds after a change of depth that are not measured: their calls build and capture graphs

@@ -1,4 +1,5 @@
 #include "speculative.h"
+#include "spec-depth-fork.h"
 
 #include "common.h"
 #include "ggml.h"
@@ -2126,6 +2127,7 @@ public:
     }
 };
 
+uint32_t llama_n_outputs_max_per_seq_fork(const llama_context * ctx);   // src/llama-context.cpp (no header edit): the outputs a sequence may ask of one call
 struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     common_params_speculative_draft params; // reuses the draft-model params slot (ctx_tgt/ctx_dft)
 
@@ -2253,11 +2255,15 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         // fork 2026-11-28: the default cap (3) became the bell's room: a verify call of depth + 1 tokens rings each layer once up to
         // llama_bell_max_tok_fork tokens (Qwen3.8 10 picks: 6, depth 5); the server's depth tuner measures which depth is fastest within it (Adamant
         // drafts up to 7 with the same MTP weights). shortcut: an explicit --spec-draft-n-max equal to the default counts as unset.
-        if (!chain_heads && this->params.n_max == common_params_speculative_draft{}.n_max) {
-            const int32_t room = llama_bell_max_tok_fork(ctx_tgt) - 1;
-            if (room > this->params.n_max) {
-                LOG_INF("%s: MTP draft: depth up to %d (the verify call's room in the target's bell; the depth tuner picks within it)\n", __func__, room);
-                this->params.n_max = room;
+        if (!chain_heads) {
+            // and within the outputs the target context was created for (spec_depth_cap_fork): the server sizes them for the deepest bell
+            // (common_speculative_n_max), another caller may not have
+            const int32_t cap = spec_depth_cap_fork(this->params.n_max, this->params.n_max == common_params_speculative_draft{}.n_max,
+                    llama_bell_max_tok_fork(ctx_tgt), (int32_t) llama_n_outputs_max_per_seq_fork(ctx_tgt));
+            if (cap != this->params.n_max) {
+                LOG_INF("%s: MTP draft: depth up to %d (was %d: the verify call's room in the target's bell and the outputs the target has; the server picks within it)\n",
+                        __func__, cap, this->params.n_max);
+                this->params.n_max = cap;
             }
         }
         this->n_max = this->params.n_max;
@@ -3367,14 +3373,23 @@ static uint32_t common_get_enabled_speculative_configs(const std::vector<common_
     return result;
 }
 
+// fork: the cap of an MTP head before the target exists: the configured one, or the most any bell takes when nobody set it
+static int32_t spec_mtp_n_max_sized(const common_params_speculative_draft & dft) {
+    return spec_depth_cap_fork(std::max(0, dft.n_max), dft.n_max == common_params_speculative_draft{}.n_max, llama_bell_max_tok_fork(nullptr), 0);
+}
+
 int32_t common_speculative_n_max(const common_params_speculative * spec) {
     int32_t n_max = 0;
 
     for (const auto type : spec->types) {
         switch (type) {
+            case COMMON_SPECULATIVE_TYPE_DRAFT_MTP:
+                // fork: an MTP head whose cap nobody set drafts as deep as the target's bell allows (common_speculative_impl_draft_mtp), which is known
+                // only once the target exists: what is sized from this cap before (the target's outputs, the draft's call shape) takes the deepest bell
+                n_max = std::max(n_max, spec_mtp_n_max_sized(spec->draft));
+                break;
             case COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE:
             case COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3:
-            case COMMON_SPECULATIVE_TYPE_DRAFT_MTP:
             case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:
             case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK:
             case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2:
@@ -3578,7 +3593,8 @@ common_params common_base_params_to_speculative(const common_params & params) {
 // fork: the largest call the draft makes while answering; the draft's area in the target's pool is sized for it (src/llama-context.cpp draft_area_fork)
 void llama_draft_decode_shape_fork(const llama_model * model, uint32_t n_tok, uint32_t n_out);   // src/llama-context.cpp (no header edit)
 static void common_speculative_decode_shape(const llama_model * model_dft, const common_params & params, const llama_context_params & cparams, bool block_draft) {
-    const uint32_t n_max = (uint32_t) std::max(1, params.speculative.draft.n_max);
+    const bool mtp = std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+    const uint32_t n_max = (uint32_t) std::max(1, mtp ? spec_mtp_n_max_sized(params.speculative.draft) : params.speculative.draft.n_max);
     uint32_t n_tok = n_max + 1;   // MTP: the catch-up after a verify (n_max + 1 rows); a draft step is 1 row
     char buf[32] = {};
     if (block_draft) {
