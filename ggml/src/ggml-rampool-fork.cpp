@@ -392,6 +392,9 @@ void rp_reader(rp_pool * p) {
     rp_thread_setup();
     const size_t bn = std::max<size_t>(p->rq, RP_SECTOR);
     char * bounce = rp_bounce_new(bn);
+    char * runbuf = nullptr;
+    size_t run_off = 0;
+    std::vector<rp_job> run;
     for (;;) {
         rp_job j;
         {
@@ -406,19 +409,48 @@ void rp_reader(rp_pool * p) {
             rp_rec & r = j.t->rec[j.e];
             if (r.state != RP_READING || r.claimed) { continue; }
             r.claimed = true;
+            // neighbours of this element queued within the next 64 jobs (the queue interleaves a layer's tensors: e of up, gate, down, then e + 1): ONE read of the run into the
+            // reader's buffer, then a copy to each block, instead of one 0.7 MiB read each (W10 4060: 0.6 GB/s; the drive does 2.0 at 4 MiB blocks, 8 in flight)
+            run.assign(1, j);
+            const size_t cap_run = sr_blk();
+            rp_tensor & t0 = *j.t;
+            if (t0.dfd >= 0 && (t0.esz + t0.pad) * 2 <= cap_run) {
+                int64_t nxt = j.e + 1;
+                size_t bytes = (size_t) (t0.esz + t0.pad);
+                for (size_t i = 0; i < q.size() && i < 64 && bytes + t0.esz <= cap_run; ) {
+                    const rp_job & x = q[i];
+                    if (x.t == &t0 && x.e == nxt && t0.rec[x.e].state == RP_READING && !t0.rec[x.e].claimed) {
+                        t0.rec[x.e].claimed = true;
+                        run.push_back(x); q.erase(q.begin() + (std::ptrdiff_t) i);
+                        ++nxt; bytes += t0.esz;
+                    } else { ++i; }
+                }
+            }
         }
         rp_tensor & t = *j.t;
-        rp_rec & r = t.rec[j.e];
         rp_class & c = p->cls[t.cls];
-        char * dst = c.at((uint32_t) r.slot);   // the block is ours: its owner changes only under RP_IN
         // O_DIRECT: a buffered read leaves a second copy in the page cache, which then pushes out the slices the pool does not hold (rampool3, GLM 3.5 warm decode 13.0 -> 6.5 t/s)
-        const size_t pad = j.e + 1 < t.n ? t.pad : 0;   // the next element's first bytes come along; behind the last element zeros
+        const auto pad_of = [&](int64_t e) { return e + 1 < t.n ? t.pad : (size_t) 0; };   // the next element's first bytes come along; behind the last element zeros
+        bool run_ok = false;
+        if (run.size() > 1) {
+            if (runbuf == nullptr) { runbuf = rp_bounce_new(sr_blk() + 3 * RP_SECTOR); }
+            const uint64_t o0 = t.off + (uint64_t) run.front().e * t.esz, o1 = t.off + (uint64_t) run.back().e * t.esz + t.esz + pad_of(run.back().e);
+            const uint64_t beg = o0 / RP_SECTOR * RP_SECTOR, end = (o1 + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;
+            run_ok = runbuf != nullptr && end - beg <= sr_blk() + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (o1 - beg));
+            if (run_ok) { run_off = o0 - beg; }
+        }
+        for (const rp_job & jj : run) {
+        rp_rec & r = t.rec[jj.e];
+        char * dst = c.at((uint32_t) r.slot);   // the block is ours: its owner changes only under RP_IN
+        const size_t pad = pad_of(jj.e);
         if (t.pad > pad) { memset(dst + t.esz, 0, t.pad); }
-        const bool ok = bounce != nullptr && rp_read(p, t.dfd, t.fd, dst, t.esz + pad, t.off + (uint64_t) j.e * t.esz, bounce, bn);
+        bool ok;
+        if (run_ok) { memcpy(dst, runbuf + run_off + (size_t) (jj.e - run.front().e) * t.esz, t.esz + pad); ok = true; }
+        else { ok = bounce != nullptr && rp_read(p, t.dfd, t.fd, dst, t.esz + pad, t.off + (uint64_t) jj.e * t.esz, bounce, bn); }
         {
             std::lock_guard<std::mutex> lk(p->mu);
             if (ok) {
-                t.ptr[j.e].store(dst, std::memory_order_release);
+                t.ptr[jj.e].store(dst, std::memory_order_release);
                 r.state = RP_IN;
                 p->st_cold_b += t.esz;
                 p->rd_cold_b += t.esz;
@@ -439,16 +471,18 @@ void rp_reader(rp_pool * p) {
                     }
                 }
             } else {
-                GGML_LOG_WARN("rampool: a read of %zu bytes at %llu failed: %s\n", t.esz, (unsigned long long) (t.off + (uint64_t) j.e * t.esz), strerror(errno));
+                GGML_LOG_WARN("rampool: a read of %zu bytes at %llu failed: %s\n", t.esz, (unsigned long long) (t.off + (uint64_t) jj.e * t.esz), strerror(errno));
                 c.owner[r.slot] = rp_owner();
                 c.free.push_back((uint32_t) r.slot);
                 r.slot  = -1;
                 r.state = RP_OUT;
             }
         }
+        }
         p->done_cv.notify_all();
     }
     rp_bounce_free(bounce);
+    if (runbuf) { rp_bounce_free(runbuf); }
 }
 
 } // namespace
