@@ -71,6 +71,7 @@ static llama_seq_id g_row_cand_seq = 0;
 void llama_moe_token_time_fork(double ms);   // src/llama-moestate-fork.cpp
 void llama_moe_prompt_done_fork(uint32_t n_tokens, double ms);
 void llama_moe_prompt_begin_fork(uint32_t n_tokens, uint32_t ubatch);
+void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call, uint32_t n_pass);   // llama-moecache-fork.cpp: the kept lend down to this call's pass (ppx_call_lend_keep)
 void llama_moe_cache_prompt_call_fork(bool on);   // llama-moecache-fork.cpp
 void     llama_dsplit_note_limit_fork(uint32_t cap);   // src/llama-dsplit-fork.cpp: the one-card pass limit of this call
 void     llama_dsplit_note_card_max_fork(uint32_t cap);   // src/llama-dsplit-fork.cpp: the context's card limit (what %limit is of)
@@ -268,6 +269,9 @@ void llama_moe_cache_note_graph_cells_fork(ggml_backend_dev_t dev, uint32_t n_to
 // host buffer of a pass: H(u, k) = u * (a * k + b) + c for u pass tokens and k cells, fitted from three small reserves at startup (host_calibrate), file level: one context per process
 static double g_host_a = 0.0, g_host_b = 0.0, g_host_c = 0.0, g_host_d = 0.0;
 void llama_moe_cache_pp_cells_fork(uint64_t cells_end);
+void llama_moe_cache_out_row_fork(double row_b);   // llama-moecache-fork.cpp: bytes a graph holds per output token (the logits)
+void llama_moe_cache_call_outputs_fork(uint32_t n_out);   // the outputs of the call being planned
+void llama_moe_cache_pass_outputs_fork(uint32_t n_out);   // the outputs of the pass whose graph is lent
 void llama_moe_cache_mask_bpc_fork(double bytes_per_token_cell);   // llama-moecache-fork.cpp: the graph lend's growth with the cells (the cards' copies of the masks)   // llama-moecache-fork.cpp: the cells the next planned call ends at (its compute grows with them); declared here, no header edit
 static bool   g_host_cal = false, g_host_ok = false;
 static uint64_t g_host_held = 0;   // the pinned host buffer the scheduler holds (decode keeps it current)
@@ -2167,6 +2171,35 @@ void llama_context::sched_reserve() {
             return;
         }
     }
+    // fork: a run without the expert cache has no pool to size its first micro-batch: the same cut from the graph (a fixed part and a part per token, measure-only reserves at
+    // n_tokens and half of it) against the card's free VRAM less the margin (the KV is allocated by now). Inkling 2 Mini, --moe-expert-cache 0 on a 7154 MiB card: a 13 GB
+    // compute buffer at 8192 tokens, "failed to create context" (an explicit -ub is a clamp: this only cuts it)
+    if (!cparams.moe_cache && !model.no_alloc() && model.n_gpu_layers() > 0 && ub_capped != this && n_tokens > 256) {
+        ub_capped = this;
+        std::vector<size_t> la(backend_ptrs.size(), 0), lb(backend_ptrs.size(), 0);
+        graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), true, la.data());
+        graph_reserve(n_tokens / 2, n_seqs, std::min(n_outputs_pp, n_tokens / 2), mctx.get(), true, lb.data());
+        uint32_t u = n_tokens;
+        std::string why;
+        for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+            ggml_backend_dev_t d = ggml_backend_get_device(backend_ptrs[i]);
+            if (!ggml_backend_dev_is_gpu(d) || la[i] == 0) { continue; }
+            size_t free_b = 0, total_b = 0;
+            ggml_backend_dev_memory(d, &free_b, &total_b);
+            const size_t margin = llama_moe_cache_vram_margin_fork(d);
+            const uint32_t cap = ub_fit_nocache_fork(la[i], lb[i], n_tokens, free_b, margin);
+            why += format("%s%s free %.0f MiB, margin %.0f, graph %.0f MiB at %u and %.0f at %u -> %u", why.empty() ? "" : "; ", ggml_backend_dev_name(d), free_b / 1048576.0, margin / 1048576.0,
+                          la[i] / 1048576.0, n_tokens, lb[i] / 1048576.0, n_tokens / 2, cap);
+            u = std::min(u, cap);
+        }
+        if (u < n_tokens && u >= 128) {
+            LLAMA_LOG_WARN("%s: micro-batch from free VRAM (no expert cache): %u tokens (configured %u; %s)\n", __func__, u, n_tokens, why.c_str());
+            cparams.n_ubatch = u;
+            sched_need_reserve = true;
+            sched_reserve();
+            return;
+        }
+    }
     auto fit_ub = [&](uint32_t hi) -> uint32_t {
         std::vector<std::pair<size_t, ggml_backend_dev_t>> gi;   // backends whose card has a pool
         for (size_t i = 0; i < backend_ptrs.size(); ++i) {
@@ -2413,7 +2446,24 @@ void llama_context::sched_reserve() {
             g_host_d = std::max(0.0, (r2 - r1) / (k2 - k1));
             g_host_c = std::max(0.0, r1 - g_host_d * k1);
             g_host_ok = h21 > 0 && s1 > 0;
-            if (g_host_ok) { llama_moe_cache_mask_bpc_fork(g_host_a); }   // the cards get copies of the same inputs: the pool's lend estimate grows with the cells by as much
+            if (g_host_ok) { llama_moe_cache_mask_bpc_fork(g_host_a); }
+            {   // the logits: bytes a graph holds per output token, from the graph (512 tokens, every one an output against one output; the first GPU's compute buffer)
+                size_t gi = SIZE_MAX;
+                for (size_t bi = 0; bi < backend_ptrs.size() && gi == SIZE_MAX; ++bi) { if (ggml_backend_dev_is_gpu(ggml_backend_get_device(backend_ptrs[bi]))) { gi = bi; } }
+                if (gi != SIZE_MAX) {
+                    auto gpu_bytes = [&](uint32_t nout) -> double {
+                        llama_kv_reserve_override_fork(4096);
+                        auto mc = memory->init_full();
+                        std::vector<size_t> sz(backend_ptrs.size(), 0);
+                        graph_reserve(512, 1, nout, mc.get(), true, sz.data());
+                        llama_kv_reserve_override_fork(0);
+                        return (double) sz[gi];
+                    };
+                    const double row_b = std::max(0.0, (gpu_bytes(512) - gpu_bytes(1)) / 511.0);
+                    llama_moe_cache_out_row_fork(row_b);
+                    LLAMA_LOG_WARN("%s: a graph holds %.0f KiB per output token (the logits)\n", __func__, row_b / 1024.0);
+                }
+            }
             LLAMA_LOG_WARN("%s: host buffer of a pass: %.0f MiB at (%.0f tokens, %.0f cells), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f) -> %.3f bytes per token per cell + %.0f bytes per token + %.3f bytes per cell + %.0f KiB\n", __func__,
                     h11 / 1048576.0, u1, k1, h21 / 1048576.0, u2, k1, h12 / 1048576.0, u1, k2, h22 / 1048576.0, u2, k2, g_host_a, g_host_b, g_host_d, g_host_c / 1024.0);
         }
@@ -4343,6 +4393,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         // target's graph went back to the free list, the after-prompt refill uploaded experts into them, and the draft's scratch writes (its own streams) raced
         // the target's verify step: illegal memory access at depth 2 and 3 (DeepSeek 4.1 + Lucebox draft, tetris prompt, reasoning off, 2026-10-27)
         // the pool's own context calls it with the lend dropped too (moe_alias_bufs cleared): the KV pad rows in the pool are zeroed there (poison NaN otherwise, 2026-11-11)
+        if (cparams.moe_cache_started && !cparams.ctx_other) { uint32_t no = 0; for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { no += ubatch.output[i] != 0; } llama_moe_cache_pass_outputs_fork(no); }
         { st_piece sp(5); if (cparams.moe_cache_started && !cparams.ctx_other && llama_moe_cache_alias_fork(sched.get(), (int32_t) ubatch.n_tokens)) { reuse = false; } }   // the KV zone moved behind this graph: build it again
         if (!moe_alias_bufs.empty() && llama_moe_cache_pp_short_fork()) { reuse = false; }   // the lend left a layer of the prompt chain too few blocks
         if (const char * why = moe_alias_bufs.empty() ? nullptr : llama_moe_cache_alias_err_fork()) {   // fork: the graph and the KV do not fit the pool: this pass is refused (the request fails, the server lives)
@@ -5193,6 +5244,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
 
     GGML_ASSERT(n_tokens_all <= cparams.n_batch);
+    if (cparams.moe_cache_started && !cparams.ctx_other) { llama_moe_cache_call_outputs_fork(n_outputs_all); }   // fork: the pool's passes carry the call's logits (ppx_need_for_outputs)
 
     GGML_ASSERT((cparams.causal_attn || cparams.n_ubatch >= n_tokens_all) && "non-causal attention requires n_ubatch >= n_tokens");
 
@@ -5381,6 +5433,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
+    if (cparams.moe_cache && memory && !cparams.ctx_other && n_tokens_all >= 64) { llama_moe_cache_call_lend_fork(sched.get(), (uint32_t) n_tokens_all, n_ubatch_call); }   // fork: the lend kept from the call before comes down to this call's pass
     if (n_tokens_all > 1) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
     if (cparams.moe_cache && memory && n_tokens_all >= 64) {   // the mask math, checkable against the host pins in the same log (--moe log=m not needed: one line per call)
         const uint64_t kv_end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
@@ -5634,15 +5687,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (!res && (status == GGML_STATUS_FAILED || status == GGML_STATUS_ALLOC_FAILED) && memory && ubatch.n_tokens > 64 && llama_moe_cache_alias_err_fork()) {   // a pool refusal, or a graph that outgrew the lent blocks (process_ubatch)
             // fork: the pool refused this pass (its graph and the KV do not fit): a smaller pass, the passes before it stay. Its graph never ran, so its cells go back, on a recurrent
             // hybrid too, and the rest of the call runs as a call of its own under the smaller limit. The server would halve the whole call instead, and could not take back
-            // what already ran (Qwen3.6, a pass refused at 22016 cells: "inconsistent sequence positions"). Prompt calls only: outputs on the last token at most.
+            // what already ran (Qwen3.6, a pass refused at 22016 cells: "inconsistent sequence positions"). A call with logits on earlier tokens (llama-perplexity) is taken back whole.
             const auto & tk = batch_inp.tokens;
             bool prompt_only = true;
             for (size_t i = 0; prompt_only && i + 1 < tk.size(); ++i) { prompt_only = !tk[i].output; }
-            if (prompt_only) {
+            {   // a call with logits on earlier tokens runs again whole (ppx_refused_rerun_from)
+                const int64_t rerun_from = ppx_refused_rerun_from(prompt_only, n_tokens_prev);
                 size_t need = 0, room = 0;
                 (void) llama_moe_cache_refusal_fork(&need, &room);
                 llama_memory_recurrent_no_compute_fork(true);
-                const bool back = memory->seq_rm(ubatch.seq_id[0][0], ubatch.pos[0], -1);
+                bool back = true;
+                if (rerun_from > 0) { back = memory->seq_rm(ubatch.seq_id[0][0], ubatch.pos[0], -1); }
+                else { for (size_t k = 0; back && k < call_pos_min.size(); ++k) { back = memory->seq_rm(call_pos_min[k].first, call_pos_min[k].second, -1); } }   // the whole call
                 llama_memory_recurrent_no_compute_fork(false);
                 if (!back) { LLAMA_LOG_WARN("%s: a refused pass of %u tokens could not give its cells back (seq_rm from pos %d): the call fails\n", __func__, ubatch.n_tokens, (int) ubatch.pos[0]); }
                 if (back) {
@@ -5651,7 +5707,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     // equal passes over the rest of the call: every pass pays the whole expert upload whatever its token count (DeepSeek 64k, 2026-11-08: a
                     // refused 16384 ran as 12288 + 4096, the 4096 tail took 21 s at 192 tokens/s where two passes of 8192 cost about 30% less)
                     {
-                        const uint32_t left = (uint32_t) (tk.size() - (size_t) n_tokens_prev), passes = (left + u2 - 1) / u2;
+                        const uint32_t left = (uint32_t) (tk.size() - (size_t) rerun_from), passes = (left + u2 - 1) / u2;
                         if (passes > 1) { u2 = std::max<uint32_t>(64, ((left + passes - 1) / passes + 31) / 32 * 32); }
                     }
                     {   // the ceiling in tokens x cells (g_oom_tc, as after a CUDA out-of-memory): later calls and requests never ask for the pass that did not fit
@@ -5665,19 +5721,19 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         const uint64_t prev = g_oom_tc.load();
                         if (tc > 0) { g_oom_tc = prev ? std::min(prev, tc) : tc; }
                     }
-                    LLAMA_LOG_WARN("%s: the pool refused a pass of %u tokens: the rest of this call, %zu tokens, in passes of at most %u\n", __func__, ubatch.n_tokens, tk.size() - (size_t) n_tokens_prev, u2);
+                    LLAMA_LOG_WARN("%s: the pool refused a pass of %u tokens: the %s of this call, %zu tokens, in passes of at most %u\n", __func__, ubatch.n_tokens, rerun_from > 0 ? "rest" : "whole call", tk.size() - (size_t) rerun_from, u2);
                     call_abandon();
                     const uint32_t cap_prev = g_pass_cap_fork;
                     g_pass_cap_fork = u2;
                     llama_batch_ext sub(batch_inp);
-                    sub.tokens.assign(tk.begin() + n_tokens_prev, tk.end());
+                    sub.tokens.assign(tk.begin() + rerun_from, tk.end());
                     const int r = decode(sub);
                     g_pass_cap_fork = cap_prev;
-                    if (r == 0 && n_tokens_prev > 0 && tk.back().output) {   // the output of the last pass: its index in the call, not in the sub-call
-                        const size_t cnt = tk.size() - (size_t) n_tokens_prev;
+                    if (r == 0 && rerun_from > 0 && tk.back().output) {   // the output of the last pass: its index in the call, not in the sub-call
+                        const size_t cnt = tk.size() - (size_t) rerun_from;
                         std::vector<int32_t> head(output_ids.begin(), output_ids.begin() + cnt);
                         std::fill(output_ids.begin(), output_ids.end(), -1);
-                        std::copy(head.begin(), head.end(), output_ids.begin() + n_tokens_prev);
+                        std::copy(head.begin(), head.end(), output_ids.begin() + rerun_from);
                     }
                     return r;
                 }

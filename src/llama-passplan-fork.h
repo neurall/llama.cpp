@@ -174,3 +174,28 @@ static inline bool ppx_ring_floor(const std::vector<R> & rcls, const std::vector
     return true;
 }
 
+
+// A pass the pool refused (its graph did not fit the lend): the call goes on in smaller passes from this token of the call,  whose outputs sit on
+// the last token only keeps what ran before the refused pass and goes on from there; a call with logits on earlier tokens (llama-perplexity: every token) has the outputs
+// of the passes before it in the output buffer, which a sub-call would overwrite, so the whole call is taken back and runs again from token 0 (Inkling 2 PPL, 2026-11-28:
+// "graph needs 4226 MiB, the external buffer holds 3717 MiB" at the second chunk; the run ended with no PPL).
+static inline int64_t ppx_refused_rerun_from(bool outputs_on_last_only, int64_t n_tokens_prev) {
+    return outputs_on_last_only ? n_tokens_prev : 0;
+}
+
+// A graph's bytes carry the logits of the pass's outputs (one row of the vocabulary per output token, row_b bytes as the graph measures them). The sizes a pool has
+// measured came from passes with other outputs than the call to plan: llama-perplexity asks logits for the second half of a chunk, so its first passes hold few rows and
+// the passes at the end of the call all of them (Inkling 2 Mini: 2915 MiB at 1707 outputs, 4226 MiB at 2731 outputs, the pool lent 3400). The measured size is taken
+// net of its own rows and the rows of the worst pass of the call (the call's outputs sit at its end: at most min(pass, outputs of the call)) are added.
+static inline double ppx_need_for_outputs(double measured, double measured_out, double row_b, double n_pass, double n_out_call) {
+    return std::max(0.0, measured - measured_out * row_b) + std::min(n_pass, n_out_call) * row_b;
+}
+
+// The lend a call starts with. alias_release keeps what the last graph needed, so a call starts with the lend of the call before it, and a stream pass of the new call
+// finds those blocks taken until its own release (a sync point after its pass): llama-perplexity's 2048-token pass with 2048 logits rows lent 3163 MiB of a 3717.9 MiB pool,
+// the next chunk's first pass needs 1221 MiB, and its stream ring found 555 MiB of class 0 for a layer of 596: "cstream: layer 20 finds too few blocks". The kept lend comes
+// down to this call's pass (est_pass, measured or from the line), never below what a decode graph borrows; est_pass 0 (not known) or a bigger pass keeps it.
+static inline size_t ppx_call_lend_keep(size_t kept, size_t est_pass, size_t dec_need) {
+    if (est_pass == 0 || est_pass >= kept) { return kept; }
+    return std::max(est_pass, dec_need);
+}

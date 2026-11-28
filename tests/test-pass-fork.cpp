@@ -11,9 +11,12 @@
 //
 // build: cmake --build <dir> --target test-pass-fork;  run: ctest -R test-pass-fork   or   test-pass-fork [iterations] [seed]
 #include "../src/llama-passplan-fork.h"
+#include "../src/llama-kvpad-fork.h"
 #include "../src/llama-poolalloc-fork.h"
+#include "../src/llama-kvzone-fork.h"
 #include "../ggml/src/ggml-sched-fork.h"
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -450,6 +453,64 @@ static void test_ring_floor() {
     report("the last class's blocks in front of the tail are 377", ppx_ring_hi(rc[6], tail_end) == 377);
 }
 
+static void test_refused_rerun() {
+    printf("refused pass rerun\n");
+    report("outputs on the last token: the call goes on after the passes that ran", ppx_refused_rerun_from(true, 2731) == 2731);
+    report("logits on every token (llama-perplexity): the whole call runs again", ppx_refused_rerun_from(false, 2731) == 0);
+    report("logits on every token, first pass refused: from token 0", ppx_refused_rerun_from(false, 0) == 0);
+}
+
+static void test_outputs_rows() {
+    printf("graph bytes carry the logits of the pass's outputs (Inkling 2 Mini PPL, 2026-11-28)\n");
+    // second call of the chunk (-c 18432, -b 8192): outputs from position 9216 on. Pass 1 (2731 tokens at positions 8192..) held 1707 output rows and borrowed 2914.8 MiB;
+    // the pool then lent 3399.9 MiB. The row is the vocabulary's f32 logits at least: 201024 x 4 bytes (the start-up reserve measures the real figure, more with copies).
+    const double MiB = 1048576.0, row = 201024.0 * 4.0, lend = 3399.9 * MiB, tok = 2731, seen = 2914.8 * MiB;
+    const double old_est = seen;                                                   // the rule before: the size as it was measured
+    const double est = ppx_need_for_outputs(seen, 1707, row, tok, 7168);            // a pass at the end of the call: all its tokens are outputs
+    report("old rule: the 2731-token pass fits the lend (the miss)", old_est <= lend, fmt("%.1f MiB", old_est / MiB));
+    report("new rule: the pass at the call's end no longer fits: planned smaller", est > lend || est > old_est + 1000 * row * 0.99, fmt("%.1f MiB", est / MiB));
+    report("a call with one output (a server request): the size stays as measured", std::fabs(ppx_need_for_outputs(seen, 1, row, tok, 1) - seen) < 1.0);
+    report("a call without outputs on this pass's tokens: smaller than measured", ppx_need_for_outputs(seen, 1707, row, tok, 0) < seen);
+}
+
+static void test_no_zone_cap() {
+    printf("a pool without a KV zone caps the pass too (Inkling 2 Mini PPL, 2026-11-28, --moe log=w)\n");
+    // call 1 of the chunk (no outputs) lent 2752 tokens: 1159.4 + 61.7 MiB, 2688 tokens: 1161.1 + 60.2 MiB; the graph holds 1151 KiB per output row (start-up reserve).
+    // Call 2 (8192 tokens, 7168 outputs) was planned as passes of 2731: its last pass (2730 outputs) needed 4226.5 MiB, the pool (no KV zone in it) spans 3717.9 MiB.
+    struct seg { size_t base = 0, B = 0; int n = 0, pcls = 0; };
+    struct pool { std::vector<int> kvt; std::vector<seg> segs; size_t span = 0, kv_h = 0, kv_fixed = 0, kv_row = 0, floor_end = 0, tail_end = 0, kv_start = 0; } ap;   // the kv-zone templates read these; kvt empty: no zone
+    const double MiB = 1048576.0, row = 1151.0 * 1024.0;
+    ap.span = 3898506368;
+    std::vector<std::pair<int32_t, size_t>> pts;
+    for (auto m : { std::pair<int32_t, double>{ 2688, 1161.1 + 60.2 }, { 2752, 1159.4 + 61.7 } }) {
+        pts.push_back({ m.first, (size_t) ppx_need_for_outputs(m.second * MiB, 0, row, m.first, 7168) });
+    }
+    double a = 0.0, b = 0.0;
+    const bool line = ppx_lend_line(pts, a, b);
+    const unsigned old_cap = 3680;                                   // the rule before: no zone, the pass was not capped (pp_cap_to_pool returned ub)
+    const unsigned cap = line ? kvz_pass_cap(ap, 16384, 3680, a, b, 1, 0) : 0;
+    const uint32_t passes = (8192 + cap - 1) / std::max(1u, cap), pass = (8192 + passes - 1) / passes;
+    report("old rule: the 2731-token pass is planned, its graph (4226.5 MiB measured) does not fit the 3717.9 MiB pool", old_cap >= 2731 && 4226.5 * MiB > (double) ap.span, fmt("cap %u", old_cap));
+    report("new rule: the cap is below 2731 and its estimate fits the pool", line && cap < 2731 && a + b * cap <= (double) ap.span, fmt("cap %u, a %.0f MiB, b %.3f MiB/token", cap, a / MiB, b / MiB));
+    // the run's own later sizes at all-output passes (independent of the inputs above): 1639 tokens 2532.7 MiB, 1024 tokens 1585.2 MiB: a line through them at the planned pass
+    const double real = 1585.2 + (2532.7 - 1585.2) / (1639 - 1024) * (pass - 1024.0);
+    report("the planned equal pass fits by the run's all-output graphs", real * MiB <= (double) ap.span, fmt("%u passes of %u: %.0f MiB", passes, pass, real));
+}
+
+static void test_call_lend_keep() {
+    printf("a call starts with the lend of its own pass, not the call before's (Inkling 2 Mini PPL, 2026-11-28)\n");
+    // The abort (ppl_lend_fix3, chunk 2's first call): class 0 has 624 blocks in [812.5, 3717.9) MiB, 519 of them lent (68 + 451 under another class's), 105 claimable,
+    // and a layer needs a run of 128 ("no run of 128 blocks in class 0"). That call's pass (2752 tokens, no logits rows) measured 1159.4 + 61.7 MiB.
+    const double MiB = 1048576.0, c0 = 812.5, blk = (3717.9 - c0) / 624.0;
+    const int lent0 = 68 + 451, claimable = 105, layer = 128;
+    const double kept = c0 + lent0 * blk, pass = 1159.4 + 61.7;
+    auto takeable = [&](double lend) { return claimable + lent0 - (int) std::ceil(std::max(0.0, lend - c0) / blk); };   // blocks back from the lend join the claimable ones
+    const double keep = (double) ppx_call_lend_keep((size_t) (kept * MiB), (size_t) (pass * MiB), 0) / MiB;
+    report("the lend this call starts with leaves a layer's blocks", takeable(keep) >= layer, fmt("lend %.0f MiB: %d blocks for a layer of %d (kept as before: %d)", keep, takeable(keep), layer, takeable(kept)));
+    report("a bigger pass keeps the lend; an unknown pass keeps it", ppx_call_lend_keep(100, 200, 10) == 100 && ppx_call_lend_keep(100, 0, 10) == 100);
+    report("never below a decode graph's lend", ppx_call_lend_keep(100, 5, 10) == 10);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -463,6 +524,10 @@ int main(int argc, char ** argv) {
     test_lend_line();
     test_split_class();
     test_ring_floor();
+    test_refused_rerun();
+    test_outputs_rows();
+    test_no_zone_cap();
+    test_call_lend_keep();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

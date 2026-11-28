@@ -468,6 +468,7 @@ struct moe_cache {
         size_t                kv_step  = 10240; // horizon step (from the layer pattern, llama_kv_cache)
         size_t                kv_zhi   = 0, kv_last_cells = 0;   // the zeroed pad window ends here; the cells at the last zeroing
         std::map<int32_t, size_t> need_tok;     // the most a graph of n tokens borrowed from the start of the buffer (graph + scratch + staging slots)
+        std::map<int32_t, uint32_t> need_out;   // the output rows (logits) that pass held when its size was measured (need_for_call)
         std::map<int32_t, size_t> need_cells;   // the cells in use when that most was measured (the graph's inputs grow with them: need_at_cells)
         std::set<int32_t>     need_est;         // the sizes of need_tok that are start-up estimates (measure-only reserves), not graphs that ran: a lend replaces them
         // split graphs that ran, by layout (0: the helpers compute no experts, 1: some): the most a graph of n tokens borrowed and the cells it ran at. The pass
@@ -6541,6 +6542,20 @@ static void kv_zone_check(const moe_cache::alias_pool & ap, size_t lend_end, con
 // on each card, which a size measured at 32k cells did not have).
 static std::atomic<double> g_mask_bpc { 0.0 };
 void llama_moe_cache_mask_bpc_fork(double bytes_per_token_cell) { g_mask_bpc.store(std::max(0.0, bytes_per_token_cell)); }
+static std::atomic<double>   g_out_row_b { 0.0 };           // bytes a graph holds per output token (the logits), measured at start-up (llama_context::sched_reserve)
+static std::atomic<uint32_t> g_call_out { UINT32_MAX };    // outputs of the call being planned (UINT32_MAX: not known, sizes stay as measured)
+static std::atomic<uint32_t> g_pass_out { 0 };             // outputs of the pass whose graph is lent now
+void llama_moe_cache_out_row_fork(double row_b) { g_out_row_b.store(std::max(0.0, row_b)); }
+void llama_moe_cache_call_outputs_fork(uint32_t n_out) { g_call_out.store(n_out); }
+void llama_moe_cache_pass_outputs_fork(uint32_t n_out) { g_pass_out.store(n_out); }
+// a measured size of n_tokens as the call to plan would have it (ppx_need_for_outputs)
+static size_t need_for_call(const moe_cache::alias_pool & ap, int32_t n_tokens, size_t bytes) {
+    const double row = g_out_row_b.load();
+    const uint32_t oc = g_call_out.load();
+    if (row <= 0.0 || oc == UINT32_MAX) { return bytes; }
+    const auto it = ap.need_out.find(n_tokens);
+    return (size_t) ppx_need_for_outputs((double) bytes, it != ap.need_out.end() ? (double) it->second : 0.0, row, (double) n_tokens, (double) oc);
+}
 static std::atomic<bool> g_mask_tail { false };   // a graph's mask covers only its pass's own cells (llama_kv_cache::kq_mask_k0)
 void llama_moe_cache_mask_tail_fork() { g_mask_tail.store(true, std::memory_order_relaxed); }
 bool llama_dsplit_helpers_experts_fork(int64_t n_tokens);   // llama-dsplit-fork.cpp: a split pass of n_tokens gives the helpers experts (the graph's layout)
@@ -7175,7 +7190,7 @@ static std::vector<std::pair<int32_t, size_t>> need_pts(const moe_cache::alias_p
     const bool real = need_real_only(ap);
     std::vector<std::pair<int32_t, size_t>> pts;
     for (const auto & kv : ap.need_tok) {
-        if (kv.first >= 64 && !(real && ap.need_est.count(kv.first))) { pts.push_back({ kv.first, need_at_cells(ap, kv.first, kv.second, cells) }); }
+        if (kv.first >= 64 && !(real && ap.need_est.count(kv.first))) { pts.push_back({ kv.first, need_at_cells(ap, kv.first, need_for_call(ap, kv.first, kv.second), cells) }); }
     }
     return pts;
 }
@@ -7874,6 +7889,31 @@ size_t llama_moe_cache_kv_tail_cap_fork(void * owner) {
 // 2026-10-17 a prompt could grow the KV to the decode limit, the pass planner then had no room for even a 64-token pass and the lend check aborted ("the compute
 // graph and the KV do not fit in the pool") instead of the cache refusing the cells. The lend of the smallest pass (64 tokens) is the line: from the two largest
 // sizes measured (need_tok, at the current cells), as pp_cap_to_pool fits them. A server that gets the refusal retries with smaller batches, which are decode-sized.
+// A call's start, its pass size known (llama_context::decode): the lend kept from the call before comes down to this call's pass (ppx_call_lend_keep), so its stream ring
+// has those blocks. --moe staging=0 only (the ring; staged passes lend their slots again at once). The graphs of the call before may still run: synchronized first.
+static size_t alias_release(moe_cache * mc);   // below
+void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call, uint32_t n_pass) {
+    moe_cache * mc = g_cache;
+    if (!mc || !pp_no_staging() || n_pass < 64) { return; }
+    bool any = false;
+    std::vector<size_t> keep(mc->alias.size(), 0);
+    for (size_t i = 0; i < mc->alias.size(); ++i) {
+        const auto & ap = mc->alias[i];
+        size_t cells = n_call;
+        for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n_call); } }
+        size_t est = 0;
+        if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) { est = need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells); }
+        else { double a = 0.0, b = 0.0; if (ppx_lend_line(need_pts(ap, cells), a, b)) { est = (size_t) (a + b * (double) n_pass); } }
+        keep[i] = ppx_call_lend_keep(ap.want_b, est, ap.dec_need);
+        any = any || kv_lend_round(ap, keep[i]) < kv_lend_round(ap, ap.want_b);
+    }
+    if (!any) { return; }
+    ggml_backend_sched_synchronize(sched);
+    std::lock_guard<std::mutex> lk(mc->mtx);
+    for (size_t i = 0; i < mc->alias.size(); ++i) { mc->alias[i].want_b = keep[i]; }
+    const size_t n_back = alias_release(mc);
+    LLAMA_LOG_WARN("moe-cache: call of %u tokens in passes of %u: the lend kept from the call before comes down to this call's pass, %zu blocks back to the experts\n", n_call, n_pass, n_back);
+}
 size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
     const size_t cap = llama_moe_cache_kv_tail_cap_fork(owner);
     moe_cache * mc = g_cache;
@@ -7895,7 +7935,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
                 // a size measured as this very pass size: the layout (kv_tail_plan) lends exactly that, so the fit must too (OLMoE 1900-token prompt retried with 512: the line
                 // through the two largest sizes gave less than the 121.6 MiB the 512 graph borrows, the zone was cut to 1481 under a read of 1536 cells)
                 const auto ex = need_exact(ap, (int32_t) n_tokens);
-                if (ex != ap.need_tok.end()) { return kv_lend_round(ap, need_at_cells(ap, ex->first, ex->second, c)); }
+                if (ex != ap.need_tok.end()) { return kv_lend_round(ap, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), c)); }
                 double a = 0.0, b = 0.0;
                 if (!ppx_lend_line(need_pts(ap, c), a, b)) { return kv_lend_round(ap, ap.dec_need); }
                 return kv_lend_round(ap, (size_t) (a + (double) n_tokens * b));   // on the block edge the zone starts on
@@ -8092,6 +8132,20 @@ const char * llama_moe_cache_alias_err_fork() { return g_alias_err.empty() ? nul
 // llama_context::process_ubatch: the graph of a pass did not fit the blocks the pool lent (ggml_gallocr_reserve: "graph needs X MiB, the external buffer holds Y"); decode then
 // takes the smaller-pass path as for a refusal (DeepSeek 64k, 2026-11-08: a 16384-token pass at 73k cells needed 25.4 GiB against a 20.2 GiB lend and the request died with HTTP 500)
 void llama_moe_cache_alias_refused_fork(uint32_t n_tokens) {
+    if (g_cache) {   // the estimate's inputs of the miss (the measured size is in the ggml_gallocr_reserve_n_impl line just before: "graph needs X MiB")
+        for (const auto & ap : g_cache->alias) {
+            size_t cells = 0;
+            for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); } }
+            double la = 0.0, lb = 0.0;
+            const bool line = ppx_lend_line(need_pts(ap, cells), la, lb);
+            const auto ex = need_exact(ap, (int32_t) n_tokens);
+            LLAMA_LOG_WARN("moe-cache: refused graph on %s: %u tokens at %zu cells; estimated lend %.1f MiB (%s, %zu sizes measured, mask bytes per token per cell %.2f), buffer lent %.1f MiB\n",
+                    ggml_backend_dev_name(ap.dev), n_tokens, cells,
+                    (ex != ap.need_tok.end() ? (double) need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells) : line ? la + (double) n_tokens * lb : 0.0) / 1048576.0,
+                    ex != ap.need_tok.end() ? "measured at this size" : "from the line", need_pts(ap, cells).size(), g_mask_bpc.load(),
+                    (double) ap.tail_end / 1048576.0);
+        }
+    }
     if (g_alias_err.empty()) { g_alias_err = "the compute graph of a " + std::to_string(n_tokens) + "-token pass did not fit the blocks the pool lent (its attention grows with the cells)"; }
 }
 
@@ -8326,7 +8380,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 LLAMA_LOG_WARN("moe-cache: lend %s: %d tokens at %zu cells: graph %.1f MiB + CUDA scratch %.1f MiB behind %.1f MiB, staging %.1f MiB (this size so far %.1f MiB at %zu cells)\n", ggml_backend_dev_name(ap.dev), n_tokens, cells_now,
                         peak / 1048576.0, scratch / 1048576.0, ap.base_off / 1048576.0, stage / 1048576.0, nt / 1048576.0, ap.need_cells.count(n_tokens) ? ap.need_cells[n_tokens] : (size_t) 0);
             }
-            if (stage_off >= nt) { ap.need_cells[n_tokens] = cells_now; }
+            if (stage_off >= nt) { ap.need_cells[n_tokens] = cells_now; ap.need_out[n_tokens] = g_pass_out.load(); }
             nt = std::max(nt, stage_off);
             if (n_tokens >= 64 && llama_dsplit_cur_fork() == 1) {   // a split graph: its size under its layout too (need_lay)
                 auto & e = ap.need_lay[llama_dsplit_helpers_experts_fork(n_tokens) ? 1 : 0][n_tokens];
@@ -19324,7 +19378,8 @@ static uint32_t pp_record(moe_cache * mc, uint32_t n, uint32_t ub) {
 // (a single size: b = need / tokens, a = 0, which is not below the real slope). The largest pass is the biggest u with that inequality, no margin; a graph that still
 // misses (the staging slots are variable) meets the same check in moe_alias.
 static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prompt, uint32_t ub, size_t end_cells = 0) {   // end_cells: the cells after the pass (0: in use + n_prompt)
-    if (ap.kvt.empty()) { return ub; }
+    // A pool without a KV zone (the KV lies outside it) is capped too: kvz_pass_cap's room is then the span (kvz_lend_potential). Until 2026-11-28 such a pool returned ub
+    // uncapped: Inkling 2 Mini llama-perplexity (-c 18432, 7154 MiB card) planned passes of 2731 with logits on every token, the graph needed 4226.5 MiB, the pool held 3717.9.
     size_t pad = 1;
     for (const auto & r : ap.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); } }
     // No prompt-sized graph of this run lent yet (a start that took the max-batch probe from the state file runs no calibration graphs before its first
@@ -19376,7 +19431,7 @@ static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prom
             if (m > a + b * (double) cap) { cap = kvz_pass_cap(ap, cells_end, ub, m - b * (double) cap, b, pad, ap.draft_c + ap.mirror_b); }
         }
     } else if (const auto ex = ap.need_tok.find((int32_t) cap); ex != ap.need_tok.end() && !(real_only && ap.need_est.count(ex->first))) {
-        const double m = (double) need_at_cells(ap, ex->first, ex->second, cells_end);
+        const double m = (double) need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells_end);
         if (m > a + b * (double) cap) { cap = kvz_pass_cap(ap, cells_end, ub, m - b * (double) cap, b, pad, ap.draft_c + ap.mirror_b); }
     }
     return cap;   // the zone for the padded prompt rows lies in a gap: the lend can reach only what kvz_lend_potential says (OLMoE 3440-token prompt, 1.0 GiB free: planned from the pool end, the zone then held 2962 cells behind a 451-token pass: no slot, 2026-10-18)
