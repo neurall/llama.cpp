@@ -1,0 +1,15 @@
+#pragma once
+// fork: which expert tensors the loader leaves to the RAM pool (--moe rampool, llama-model-loader.cpp) and which it pins. On this line the pool takes the
+// experts of a model past the pin budget (rampool && model > budget); fc42c5a96e's pin plan (the pool for every MoE model) is not here.
+// test: tests/test-pinplan-fork.cpp
+#include <cstring>
+
+// does the loader leave this tensor to the RAM pool (read by the pool from the file), or pin it? pool: the pool takes the experts (rampool on, the model
+// past the budget). Every expert tensor goes to the pool, except a fused gate_up expert tensor that fits the pin budget: the expert cache splits its rows
+// into gate and up halves in place (gate_up_split_layer), and a mapped tensor cannot be written, so with the pool it ran with no cache at all (Inkling 2
+// Mini on W10: 30 i/s, 13 o/s instead of 55 i/s, 20+ o/s, 2026-11-27).
+// shortcut: a fused tensor over the budget still goes to the pool and stays uncached; a pool read by row stride would cache it (backlog)
+static inline bool pin_plan_fork_pool_tensor(const char * name, bool pool, bool fits_pin) {
+    if (!pool || !strstr(name, "_exps")) { return false; }
+    return !(strstr(name, "_gate_up_exps") && fits_pin);
+}

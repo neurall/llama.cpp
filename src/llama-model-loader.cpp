@@ -1,5 +1,6 @@
 #include "../ggml/src/ggml-read-fork.h"
 #include "llama-model-loader.h"
+#include "llama-pinplan-fork.h"
 #include "llama-hcq8-fork.h"
 #include "llama-sidefile-fork.h"
 #include "llama-backend-fork.h"
@@ -1490,7 +1491,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             // a row, 48 rows a token), and it comes first in tensor order, so pinning it would eat the budget of the experts, which are read whole in every pass
             // --moe rampool=1 on a model over the budget: no expert tensor is pinned in tensor order, the RAM pool (llama-moecache-fork.cpp) pins expert slices by heat from what is left
             static const bool rampool = [] { const char * v = llama_moe_get_opt("rampool"); return v && atoi(v) != 0; }();
-            const bool pool_exps = rampool && n_bytes > pin_budget && strstr(ggml_get_name(t_meta), "_exps") != nullptr;
+            const bool pool_exps = pin_plan_fork_pool_tensor(ggml_get_name(t_meta), rampool && n_bytes > pin_budget, pin_used + ggml_nbytes(t_meta) <= pin_budget);   // a fused gate_up that fits is pinned (src/llama-pinplan-fork.h)
             if (!(flags & TENSOR_READ_LAZY) && !pool_exps && pin_used + ggml_nbytes(t_meta) <= pin_budget) {
                 pin_used += ggml_nbytes(t_meta);   // this tensor is read into pinned memory
                 if (rampool) { llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str()); }   // the pool's share is the budget minus this
