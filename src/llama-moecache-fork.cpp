@@ -16772,6 +16772,10 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
     if (moe_state_get(sec, kb, b) && moe_state_get(sec, kg, g) && moe_state_get(sec, kq, q) && atoi(b.c_str()) > 0 && atoi(q.c_str()) > 0) {
         g_sr_blk = (size_t) atol(b.c_str()) << 10; g_sr_gap = (size_t) atol(g.c_str()) << 10; g_sr_qd = atoi(q.c_str()); ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
         LLAMA_LOG_WARN("moe-cache: machine: SSD reads %s KiB blocks, %s KiB gaps, %s in flight (stored)\n", b.c_str(), g.c_str(), q.c_str());
+        // the drive's stored maximum too: the stream prices its first pass from it until a pass measured its own rate (2026-11-28: on Windows this branch
+        // left it at 0, and the planner read "the SSD at 0.00 GB/s" for every W10 call)
+        std::string mx;
+        if (moe_state_get(sec, format("ssd_max_gbs.%llu", dev), mx) && atof(mx.c_str()) > 0.0 && llama_moe_ssd_max_get_fork() <= 0.0) { llama_moe_ssd_max_fork(atof(mx.c_str())); }
         return;
     }
     struct one_file { one_file() { g_sr_one_file = true; } ~one_file() { g_sr_one_file = false; } } solo;   // this drive alone, not its copies (--multissd): the values are per drive
