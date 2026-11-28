@@ -4963,10 +4963,11 @@ def build_plan(m, b):
         tag = next((t for t in gh("release", "list", "-R", "neurall/llama.cpp", "--limit", "200", "--json", "tagName", "-q", ".[].tagName") if t.startswith("release-" + rel.split("-")[2] + "-" + rel.split("-")[3])), "")
         if tag:
             if present: return [], None
-            tars(f"https://github.com/neurall/llama.cpp/releases/download/{tag}", [rel + ".tar.gz", "cudart-" + rel + ".tar.gz"], b)
+            names = set(gh("release", "view", tag, "-R", "neurall/llama.cpp", "--json", "assets", "-q", ".assets[].name")); pn = lambda f: f if f in names else pub_name(f)   # releases since 2026-11-28 carry the rocketllama names
+            tars(f"https://github.com/neurall/llama.cpp/releases/download/{tag}", [pn(rel + ".tar.gz"), pn("cudart-" + rel + ".tar.gz")], b)
             return items, None
     tag = (gh("release", "list", "-R", "neurall/llama.cpp", "-L", "1", "--exclude-pre-releases", "--json", "tagName", "-q", ".[0].tagName") or [""])[0]
-    cud = next((a for a in gh("release", "view", tag, "-R", "neurall/llama.cpp", "--json", "assets", "-q", ".assets[].name") if a.startswith("cudart-llama-release") and "ubuntu" in a), "") if tag else ""
+    cud = next((a for a in gh("release", "view", tag, "-R", "neurall/llama.cpp", "--json", "assets", "-q", ".assets[].name") if a.startswith(("cudart-llama-release", "cudart-rocketllama-release")) and "ubuntu" in a), "") if tag else ""
     # a dev build published with `run.py devpub BUILD` (prerelease dev-BUILD on the fork, the build without the CUDA runtime): the machine downloads it from there, the uplink here is not used
     if tag and cud and dev_asset(b):
         if not present: tars(f"https://github.com/neurall/llama.cpp/releases/download/dev-{b}", [b + ".tar.gz"], b); tars(f"https://github.com/neurall/llama.cpp/releases/download/{tag}", [cud], b)
@@ -6162,11 +6163,27 @@ def cmd_publish(a):
         subprocess.run(gh + ["release", "delete", a.replace, "--cleanup-tag", "-y"], check=True)
     subprocess.run(["git", "-C", tree, "tag", "-a", tag, "-m", f"b{b} {a.name}", rev], check=True)
     subprocess.run(["git", "-C", tree, "push", "neurall", f"refs/tags/{tag}:refs/tags/{tag}"], check=True)
-    subprocess.run(gh + ["release", "create", tag, "--title", f"b{b} {a.name}", "--notes-file", a.notes, "--latest"] + [os.path.join(REL_OUT, f) for f in arch], check=True)
+    up = tempfile.mkdtemp(prefix="pub-", dir=REL_OUT)   # the archives under their public names (hard links: no copy of 1.4 GB)
+    for f in arch:
+        os.link(os.path.join(REL_OUT, f), os.path.join(up, pub_name(f)))
+    subprocess.run(gh + ["release", "create", tag, "--title", f"b{b} {a.name}", "--notes-file", a.notes, "--latest"] + [os.path.join(up, pub_name(f)) for f in arch], check=True)
+    shutil.rmtree(up, ignore_errors=True)
+    arch = [pub_name(f) for f in arch]
     # every published release is the default (user 2026-11-08: "make it default too. change publish code to do so always"): GitHub latest (above) and the
     # repository's default branch is `release` (pushed by the caller when the tree is another branch: it must hold the tagged commit)
     subprocess.run(["gh", "repo", "edit", "neurall/llama.cpp", "--default-branch", "release"], check=True)   # `repo edit` takes the repository as its argument, not -R (gh 2.45)
     print(f"published {tag}: {', '.join(arch)}; latest, default branch release", flush=True)
+
+
+def pub_name(f):
+    """the public name of a release archive: rocketllama, not llama, so a user's downloads folder does not mix it up with upstream's llama.cpp archives
+    (user 2026-11-28: "name files rocketllama not llama to not confuse pople on their disks", the archives only, not the binaries inside)"""
+    return re.sub(r"^(cudart-)?llama-", r"\1rocketllama-", f)
+
+
+assert pub_name("llama-release-b17220-d269cfbc5-bin-win-cuda-13.4-vulkan-hip-x64.zip") == "rocketllama-release-b17220-d269cfbc5-bin-win-cuda-13.4-vulkan-hip-x64.zip"
+assert pub_name("cudart-llama-bin-win-cuda-13.4-x64.zip") == "cudart-rocketllama-bin-win-cuda-13.4-x64.zip"
+assert pub_name("cudart-llama-release-b1-a-bin-ubuntu-cuda-13.4-x64.tar.gz") == "cudart-rocketllama-release-b1-a-bin-ubuntu-cuda-13.4-x64.tar.gz"
 
 
 def set_latest_link(tree, link="/p/bw/latest"):
