@@ -1366,34 +1366,11 @@ static const int cs_cand[] = { 1, 2, 3, 4, 6, 8 };
 static int cs_chunks_max() { return std::max(cs_cand[sizeof(cs_cand) / sizeof(cs_cand[0]) - 1], cs_forced()); }   // the most chunks a call cuts a layer into: a shadow per chunk
 static bool cs_ring_floor(const moe_cache::alias_pool & ap, int N, size_t & fe, const char ** why = nullptr) {
     if (ap.rcls.empty() || N <= 0) { return false; }
-    size_t Lmax = 0, Lcom = 0, Bmax = 0, ncom = 0;
-    for (const auto & rc : ap.rcls) {
-        const size_t L = (size_t) ((rc.E + N - 1) / N) * rc.B;   // a ring entry: a layer, or one of its chunks
-        Lmax = std::max(Lmax, L);
-        Bmax = std::max(Bmax, rc.B);
-        if (rc.members > ncom) { ncom = rc.members; Lcom = L; }
-    }
     // Nothing is set aside for the stream (user 2026-11-13: "you just introduced staging under different name"): the lend and the KV zone stop only one entry of the
     // largest class (plus two of the largest blocks: a grid block across the floor) short of the tail, the least the stream needs to place an entry at all; every further
     // block it takes from the cache itself (cs_layer: free, then its own computed writes, then cached experts by value). Was two entries of the most common class.
-    (void) Lcom;
-    const size_t ring_b = Lmax + 2 * Bmax;
     if (why) { *why = "one entry of the largest class, the least the stream needs; further blocks come from the cache"; }
-    fe = ap.tail_end - std::min(ring_b, ap.tail_end);
-    for (bool moved = true; moved; ) {   // on a block edge of the class whose blocks lie there: the lend and the KV rows mark whole blocks
-        moved = false;
-        for (const auto & sg : ap.segs) {
-            const size_t end = sg.base + (size_t) sg.n * sg.B;
-            if (sg.B == 0 || fe <= sg.base || fe >= end) { continue; }
-            const size_t edge = sg.base + (fe - sg.base) / sg.B * sg.B;
-            if (edge < fe) { fe = edge; moved = true; }
-        }
-    }
-    for (const auto & rc : ap.rcls) {
-        const int32_t lo = fe > rc.gbase ? (int32_t) ((fe - rc.gbase + rc.B - 1) / rc.B) : 0;
-        if (rc.gn - lo < (rc.E + N - 1) / N) { return false; }
-    }
-    return true;
+    return ppx_ring_floor(ap.rcls, ap.segs, ap.tail_end, N, fe);
 }
 static void cs_ring_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t fe) {
     ap.floor_end = fe;
@@ -12187,7 +12164,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         GGML_ASSERT(ring_n > 0 && cs_ring_floor(ap, ring_n, fe, &ring_why) && "moe-cache: the ring reserve holds less than one layer (or chunk) of a class");
                         cs_ring_apply(mc, ap, fe);
                         std::string fit;
-                        for (const auto & rc : ap.rcls) { fit += tr_fmt("%s%d of %d", fit.empty() ? "" : ", ", rc.gn - mc->pool[rc.pcls].ring_lo, (rc.E + ring_n - 1) / ring_n); }
+                        for (const auto & rc : ap.rcls) { fit += tr_fmt("%s%d of %d", fit.empty() ? "" : ", ", ppx_ring_hi(rc, ap.tail_end) - mc->pool[rc.pcls].ring_lo, (rc.E + ring_n - 1) / ring_n); }
                         LLAMA_LOG_WARN("moe-cache: block pool on %s: nothing set aside for the stream; the graph and the KV zone stop %.0f MiB short of the tail (%s%s; the stream's blocks per class, the whole cache, against a layer%s: %s), up to %.0f MiB\n",
                                 ggml_backend_buft_name(buft), (ap.tail_end - ap.floor_end) / 1048576.0, ring_why,
                                 ring_n > 1 ? tr_fmt(", a layer in %d chunks (%s)", ring_n, cs_forced() > 0 ? "--moe cs-chunks" : "between prompt calls; a call picks its own").c_str() : "",
@@ -14158,7 +14135,7 @@ static std::string cs_why(moe_cache * mc, size_t p) {
     for (int32_t b = ps.ring_lo; b < std::min<int32_t>((int32_t) ps.owner.size(), ps.ring_hi); ++b) {
         if (ps.owner[b] != -4) { const int k = kind(ls.pcls, b); n[k]++; if (k == 4) { outl.insert(csl(mc, (size_t) cs_li_of(mc, ps.owner[b])).pub.il); } continue; }
         int worst = 7;
-        cls_over(mc, ls.pcls, b, [&](int32_t qc, int32_t x) { const int k = kind(qc, x); if (k >= 1 && k <= 5) { worst = std::min(worst, k); } return true; });
+        cls_over(mc, ls.pcls, b, [&](int32_t qc, int32_t x) { const int k = kind(qc, x); if (k >= 1 && k <= 5) { worst = std::min(worst, k); } if (k == 4) { const int64_t lx = cs_li_of(mc, mc->pool[qc].owner[x]); if (lx >= 0) { outl.insert(csl(mc, (size_t) lx).pub.il); } } return true; });
         n[7] += worst == 7;
         claim_bl[worst]++;
     }
