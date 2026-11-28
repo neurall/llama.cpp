@@ -32,6 +32,16 @@ int main() {
     bad += po[0] != 0 || po[1] != -1 || po[2] != 2 || po[3] != 3;
     const std::vector<int> pn = expert_slot_runs_fork(po);
     bad += pn[0] != 1 || pn[1] != 0 || pn[2] != 1 || pn[3] != 1;
+    // the path of a run: decode and a layer's own slot read the cache; a later run in a prompt pass reads the layer's blocks (the old rule: the plain path),
+    // in a stream pass it stays plain; --moe loop-plain=1 gives the old rule back
+    //                                  later  prompt stream plain
+    bad += llama_moe_loop_path_of_fork(false, true,  true,  false) != LOOP_PATH_CACHE;   // the first run: the layer's own entry
+    bad += llama_moe_loop_path_of_fork(true,  false, false, false) != LOOP_PATH_CACHE;   // decode
+    bad += llama_moe_loop_path_of_fork(true,  false, false, true)  != LOOP_PATH_CACHE;   // decode with loop-plain: as before
+    bad += llama_moe_loop_path_of_fork(true,  true,  false, false) != LOOP_PATH_CACHE;   // a prompt chain pass (18 tokens): the blocks (old rule: plain)
+    bad += llama_moe_loop_path_of_fork(true,  true,  false, true)  != LOOP_PATH_PLAIN;   // the same with loop-plain=1
+    bad += llama_moe_loop_path_of_fork(true,  true,  true,  false) != LOOP_PATH_PLAIN;   // a stream pass (12k): plain
+    bad += llama_moe_loop_path_of_fork(true,  false, true,  false) != LOOP_PATH_PLAIN;   // the start-up measure of the stream
     printf("test-moe-loop-fork: %d bad\n", bad);
     return bad == 0 ? 0 : 1;
 }

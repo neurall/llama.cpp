@@ -1309,6 +1309,7 @@ std::atomic<bool> g_rel_dead{false};   // policy r without router probabilities:
 std::atomic<bool>     g_topic_on{false};
 std::atomic<bool>     g_topic_thinking{false};   // the request being served is thinking (between <think> and </think>): its answer's uses count in the thinking map
 static std::atomic<uint64_t> g_ppc_picked{0}, g_ppc_all{0}, g_ppc_miss{0};   // prompt chain, this call: experts its routers picked, experts of those layers, picks not in a block
+static std::atomic<uint64_t> g_ppl_runs{0}, g_ppl_picked{0}, g_ppl_miss{0};   // the same for the later runs of looped layers (a slot that is not its cache layer's own)
 static std::atomic<uint64_t> g_pjit_miss{0}, g_pjit_up{0}, g_pjit_layers{0};   // prompt calls: missed experts seen by the JIT, uploaded, layer-steps
 static std::atomic<uint64_t> g_pjit_left_l[256], g_pjit_pool_l[256];
 // the live pass row (user 2026-11-11: "report how many layers you managed to upload during pass and how many % of uploads overlap with compute"): the layers that got
@@ -11466,7 +11467,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             size_t n_loop = 0;
             for (int r : runs) { n_loop += r > 1; }
             LLAMA_LOG_WARN("moe-cache: %zu layer slots run the experts of an earlier slot (a looped model): one cache layer each, %zu layers run more than once a "
-                    "pass (a prompt pass computes their later runs on the plain path)\n", n_alias, n_loop);
+                    "pass (their later runs read its blocks on the prompt and decode chains, a stream pass computes them on the plain path; --moe loop-plain=1: every prompt pass does)\n", n_alias, n_loop);
         }
         if (n_split > 0) {
             LLAMA_LOG_WARN("moe-cache: %zu layers keep gate and up experts in one tensor: split into two halves the cache can hold (their rows moved in RAM)\n", n_split);
@@ -13864,15 +13865,22 @@ void llama_moe_cache_cs_mix_fork(const llama_moe_cache_layer_fork * part, int ro
 static int64_t chain_grid_blocks(moe_cache * mc, const layer_state & l, int64_t enough);   // below (grids)
 int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_t n_tokens, int64_t n_used, int il) {
     moe_cache * mc = g_cache;
-    // fork: a later run of a layer's experts in a prompt pass (a looped model: inkling2_loop runs layers 6..17 three times a pass, slot il is not the cache
-    // layer's own slot) takes the plain path. The layer's one stream entry is given back after its first run, and the chains lend a past layer's blocks to the
-    // layers after it: a later run read other experts there (Inkling 2 Mini, RTX 4060: NaN logits after a 12k prompt, an 18-token prompt read as garbage, 2026-11-26)
-    if (mc && il != pub->il && (g_prompt_call.load(std::memory_order_relaxed) || g_cs_measure.load(std::memory_order_relaxed))) {
-        static std::set<int> told;
-        if (told.insert(pub->il).second) {
-            LLAMA_LOG_WARN("moe-cache: layer %d runs again in a prompt pass as slot %d (a looped layer): its later runs take the plain path\n", pub->il, il);
+    // fork: a later run of a layer's experts (a looped model: inkling2_loop runs layers 6..17 three times a pass, slot il is not the cache layer's own slot).
+    // A stream pass gives the layer's one ring entry back after its first run, and lends its blocks to the layers after it: a later run on that entry read
+    // other experts there (Inkling 2 Mini, RTX 4060: NaN logits after a 12k prompt, 2026-11-26), so it takes the plain path. The prompt chain uploads each
+    // run's misses by its own picks and the decode chain computes them on the host: those read the layer's blocks at every run (llama-moe-loop-fork.h)
+    if (mc && il != pub->il) {
+        static const bool loop_plain = [] { const char * e = moe_opt("loop-plain"); return e && atoi(e) != 0; }();
+        const bool prompt = g_prompt_call.load(std::memory_order_relaxed);
+        const bool stream = (g_pp_cstream_call.load(std::memory_order_relaxed) && prompt) || g_cs_measure.load(std::memory_order_relaxed);
+        const llama_loop_path_fork path = llama_moe_loop_path_of_fork(true, prompt, stream, loop_plain);
+        static std::set<std::pair<int, int>> told;
+        if ((prompt || stream) && told.insert({ pub->il, (path == LOOP_PATH_PLAIN ? 2 : 0) + (stream ? 1 : 0) }).second) {
+            LLAMA_LOG_WARN("moe-cache: loop: layer %d runs again as slot %d in a %s pass: %s\n", pub->il, il, stream ? "stream" : "prompt",
+                    path == LOOP_PATH_CACHE ? "its later runs read the layer's blocks (the prompt chain uploads what they lost since the run before; --moe loop-plain=1: the plain path)" :
+                    loop_plain ? "its later runs take the plain path (--moe loop-plain=1)" : "its later runs take the plain path (the stream's ring entry is its first run's)");
         }
-        return -1;
+        if (path == LOOP_PATH_PLAIN) { return -1; }
     }
     if (mc && ((g_pp_cstream_call.load(std::memory_order_relaxed) && g_prompt_call.load(std::memory_order_relaxed)) || g_cs_measure.load(std::memory_order_relaxed))) {   // 2: the stream into the cache's blocks (cs_begin, cs_layer)
         static std::set<std::pair<int, int>> told;   // (layer, reason) logged once: the planner explains what stays off the ring
@@ -16047,7 +16055,7 @@ static void pp_pred_log(moe_cache * mc) {
     LLAMA_LOG_WARN("moe-cache: prompt fetch list: %s\n", line.c_str());
 }
 
-void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids) {
+void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids, int il) {   // il: the graph's slot (-1: not known)
     moe_cache * mc = g_cache;
     GGML_ASSERT(mc != nullptr);
     GGML_ASSERT(!mc->v2.on && "pool-v2: the prompt chain's uploads are not on the heap yet (pp_decide keeps the chain off)");
@@ -16125,6 +16133,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
         g_pjit_layers++;
         g_pjit_miss += miss.size();
         g_ppc_picked += n_visited; g_ppc_all += used.size(); g_ppc_miss += miss.size();
+        if (il >= 0 && il != pub->il) { g_ppl_runs++; g_ppl_picked += n_visited; g_ppl_miss += miss.size(); }   // a looped layer's later run: what the runs before left in its blocks
         if (!miss.empty()) {
             struct cand { double rank; int32_t slot, owner; };
             std::vector<cand> c;
@@ -19701,6 +19710,16 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
                 }
             }
             const uint64_t pk = g_ppc_picked.exchange(0), pa = g_ppc_all.exchange(0), pm = g_ppc_miss.exchange(0);
+            // a looped model (llama-moe-loop-fork.h): its later runs on the prompt chain against its first runs. Later runs near 0% uploaded: the experts went up
+            // once a pass and the runs after read them from the blocks; near the first runs' share: once a run
+            if (const uint64_t lr = g_ppl_runs.exchange(0), lk = g_ppl_picked.exchange(0), lm = g_ppl_miss.exchange(0); lr > 0) {
+                static int n_said = 0;
+                if (n_said++ < 8) {
+                    LLAMA_LOG_WARN("moe-cache: loop: prompt call of %u tokens on the prompt chain: first runs uploaded %.1f%% of their %llu picks, %llu later runs of looped layers %.1f%% of their %llu\n",
+                            n_tokens, pk > lk ? 100.0 * (double) (pm - lm) / (double) (pk - lk) : 0.0, (unsigned long long) (pk - lk), (unsigned long long) lr,
+                            lk ? 100.0 * (double) lm / (double) lk : 0.0, (unsigned long long) lk);
+                }
+            }
             const std::string picks = pa ? format(", routers picked %.1f%% of the experts, %.1f%% of those uploaded", 100.0 * (double) pk / (double) pa, pk ? 100.0 * (double) pm / (double) pk : 0.0) : std::string();
             // where the stream's weight uploads came from and what the scheduler thread waited for (ggml_backend_sched_upload_weight): a pass bound by its file reads shows here
             uint64_t ups[6] = { 0 };

@@ -48,7 +48,7 @@ ggml_backend_dev_t llama_moe_cache_cs_mix_dev_fork(const llama_moe_cache_layer_f
 void llama_moe_cache_cs_mix_fork(const llama_moe_cache_layer_fork * part, int role);        // 1: the mix's home part, 2: its shadow on the fastest link's card
 ggml_backend_dev_t llama_moe_cache_cs_expert_dev_fork(const llama_moe_cache_layer_fork * pub, ggml_backend_dev_t expert);   // staging=0: the card that computes a pass's experts as staged did, null = the layer's own
 void llama_moe_cache_cs_drop_fork(const llama_moe_cache_layer_fork * pub);                 // the layer's own ring entry leaves the order (its experts run on another card)
-void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids);
+void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids, int il);   // il: the graph's slot (a looped layer's later run is not pub->il)
 bool llama_moe_cache_pp_pred_want_fork(int64_t n_tokens);   // the prompt chain's fetch list: the next layers' router logits come to the host in this pass
 bool llama_moe_cache_cs_pred_fork();   // the stream into the blocks takes the k arm this call: the graph carries the rankings (cs_sel, cs_layer)
 void llama_moe_cache_pp_pred_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids, const ggml_tensor * pred);
@@ -3460,7 +3460,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             ggml_custom1_op_t pp_op = [](ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * ud) {
                 GGML_UNUSED(nth);
                 if (ith == 0) {
-                    llama_moe_cache_pp_upload_fork((const llama_moe_cache_layer_fork *) ud, a);
+                    const char * d = strrchr(dst->name, '-');   // "ffn_moe_cache_jit-<il>" (cb below): the slot of this run
+                    llama_moe_cache_pp_upload_fork((const llama_moe_cache_layer_fork *) ud, a, d ? atoi(d + 1) : -1);
                     memcpy(dst->data, a->data, ggml_nbytes(a));
                 }
             };
@@ -3469,7 +3470,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 GGML_UNUSED(nth);
                 if (ith == 0) {
                     llama_moe_cache_pp_pred_fork((const llama_moe_cache_layer_fork *) ud, a, b);
-                    llama_moe_cache_pp_upload_fork((const llama_moe_cache_layer_fork *) ud, a);
+                    const char * d = strrchr(dst->name, '-');
+                    llama_moe_cache_pp_upload_fork((const llama_moe_cache_layer_fork *) ud, a, d ? atoi(d + 1) : -1);
                     memcpy(dst->data, a->data, ggml_nbytes(a));
                 }
             };
