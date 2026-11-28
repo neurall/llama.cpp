@@ -461,15 +461,18 @@ static void test_refused_rerun() {
 
 static void test_lend_growth() {
     printf("lend growth with the cells (Inkling 2 Mini PPL, 2026-11-28)\n");
-    const double MiB = 1048576.0, tok = 2731, c0 = 8192, c1 = 16384;
-    const double base = 2928.4 * MiB;                                   // the graph measured at 8192 cells
-    const double host_bpc = (4226.5 - 2928.4) * MiB / (tok * (c1 - c0)) - 48.0;   // what the start-up calibration saw: the rest of the 60.8 bytes per token per cell
+    // numbers of the failing run: the start-up calibration found 0.000 host bytes per token per cell, the first pass (2752 tokens, 8192 cells) borrowed 2928.4 MiB,
+    // the pool lent 3717.9 MiB, and the second chunk's 2731-token pass at 16384 cells needed 4226.5 MiB
+    const double MiB = 1048576.0, tok = 2731, c0 = 8192, c1 = 16384, host_bpc = 0.0, lend = 3717.9, needed = 4226.5;
+    const double base = 2928.4 * MiB;
     const double rel = llama_rel_mask_bpc_fork(true, false, true, 24);
     report("per-head mask bytes: 24 heads, f16", rel == 48.0);
     report("no per-head mask: another model, or flash attention's indexed bias", llama_rel_mask_bpc_fork(false, false, true, 24) == 0.0 && llama_rel_mask_bpc_fork(true, true, true, 24) == 0.0);
-    const double est = (base + (double) ppx_lend_growth(host_bpc, rel, tok, c1 - c0, 0.0, c1 - c0)) / MiB;
-    report("the estimate at 16384 cells reaches the graph that ran (4226.5 MiB, 1%)", std::fabs(est - 4226.5) < 42.0, fmt("estimated %.1f MiB", est));
-    report("the estimate no longer fits the 3717.9 MiB lend: the pass is planned smaller", est > 3717.9);
+    const double old_est = (base + (double) ppx_lend_growth(host_bpc, 0.0, tok, c1 - c0, 0.0, c1 - c0)) / MiB;   // the rule before: the host's bytes only
+    const double est     = (base + (double) ppx_lend_growth(host_bpc, rel, tok, c1 - c0, 0.0, c1 - c0)) / MiB;
+    report("old rule: the pass looks like it fits the lend (the miss)", old_est <= lend, fmt("estimated %.1f MiB", old_est));
+    report("the estimate no longer fits the lend: the pass is planned smaller", est > lend, fmt("estimated %.1f MiB", est));
+    report("the estimate is no more than 8% under the graph that ran", est >= needed * 0.92, fmt("%.1f of %.1f MiB", est, needed));
 }
 
 int main(int argc, char ** argv) {
