@@ -357,6 +357,18 @@ static inline poolx_buf_plan poolx_buffer_plan(size_t total, size_t longest_run,
     p.class_cap = std::min(max_alloc, max_span);
     return p;
 }
+// The experts a layer's share of a card holds (slots_for): what fits, at most all of them. The per-layer layout (--moe pool=0) keeps a dummy slot per layer and
+// stops at n_expert - 1; the block pool has none (an uncached expert is -1 in its tables). Its blocks past the shares are only the first class's: a class short
+// of whole layers never got the rest (OLMoE on one card, 2026-11-25: 63 of 64, the 3.92 MiB class 504 blocks for 512 experts).
+static inline int32_t poolx_slots_cap(int64_t fit, int64_t n_expert, bool pool) {
+    return (int32_t) std::max<int64_t>(0, std::min<int64_t>(fit, pool ? n_expert : n_expert - 1));
+}
+// Blocks the tail class (the pool's last, under CUDA's room) gets on top of its share when the share is every expert: its tail area's, which the room takes
+// when it grows (a class without them loses that many experts at every grow). No more than `left`, the bytes past every class's share; the rest goes to the first class.
+static inline int32_t poolx_tail_topup(int32_t slots, int32_t n_expert, size_t area_bytes, size_t B, size_t left) {
+    if (slots < n_expert || B == 0) { return 0; }
+    return (int32_t) std::min((area_bytes + B - 1) / B, left / B);
+}
 // The room's first byte after a give-back: the blocks [room_lo, E) leave the room when every chunk they touch can be mapped again. The driver backs whole
 // chunks (the VMM granularity `gran`, 2 MiB) and a block need not end on a chunk edge (Qwen3.8 IQ4_XS: 2.24 MiB blocks): a give-back counted in bytes
 // handed back a block whose second chunk the driver could not back with 3 MiB free (build room_graphs_clear 2026-11-16: a refill copy into it, abort).
@@ -373,6 +385,10 @@ static inline size_t poolx_room_give_back_chunks(size_t room_lo, size_t first_un
     }
     return e;
 }
+// Whether CUDA's room gives its unused blocks back after a call: only while the card's cache has fewer free bytes than the whole tail area (room_max). A cache with
+// that much free gains nothing from them, and the next call of a shape still pending would take them again (Qwen3.6 on two cards, every expert in VRAM, 43644 of
+// 53884 blocks free: 84 -> 220 -> 84 MiB around every call, about 30 ms of a 460 ms prompt, 2026-11-25). A cache that fills (KV, a bigger model) gets them back.
+static inline bool poolx_room_give_back_wanted(size_t cache_free_b, size_t room_max) { return cache_free_b < room_max; }
 // After a call: a shape class lent the whole tail area (not seen yet) counts its own passes (`ran`: the class of every pass the call ran) and is seen after
 // its second, when its CUDA graphs exist too (ggml instantiates a graph's CUDA graph at the graph's second call). Until it is seen, each of its passes gets
 // the whole tail area again at its lend (room_lend), before anything of it runs, so the room may give back after any call. GLM 3.0 (build room_tag_fix
@@ -600,7 +616,7 @@ static poolx_pick poolx_pick_slot(const PS & ps, int32_t n_active, Busy busy, Ex
 // Moves that keep the experts of blocks [from, to) in VRAM when that range leaves the cache (a prompt's lend from the front, CUDA's room from the top).
 // owner[b]: >= 0 a layer, -1 free, < -1 not the cache's (lent, KV zone, CUDA's room, another class's bytes). score[b] for an owned block: >= 0 the expert's score
 // (movable), -1 empty, NaN busy (upload in flight, streamed). Sources: owned, movable blocks in the range, hottest first. Destinations: blocks of [0, n_active)
-// outside the range, free or empty first, then the coldest; a move is made only while the source scores above the block it overwrites, so the range keeps
+// outside the range, free or empty first (the highest first), then the coldest; a move is made only while the source scores above the block it overwrites, so the range keeps
 // only experts colder than everything else and none is lost while a free block exists. Returns (source, destination) pairs.
 // (Until 2026-11-25 the destinations were only the blocks behind the range: CUDA's room at the pool's top had none, and evicted the 241 hottest experts
 // of Qwen3.6 with 15214 of 25698 blocks free.)
@@ -618,10 +634,27 @@ static std::vector<std::pair<int32_t, int32_t>> poolx_move_plan(const std::vecto
         cold.push_back({ score[b] < 0 ? -1.0 : score[b], b });
     }
     std::stable_sort(hot.begin(),  hot.end(),  [](const ent & a, const ent & b) { return a.sc > b.sc; });
-    std::stable_sort(cold.begin(), cold.end(), [](const ent & a, const ent & b) { return a.sc < b.sc; });
+    // among equals the highest block first (pick_slot's order): free blocks taken from the front sat in what every prompt's lend borrows next
+    std::stable_sort(cold.begin(), cold.end(), [](const ent & a, const ent & b) { return a.sc < b.sc || (a.sc == b.sc && a.b > b.b); });
     std::vector<std::pair<int32_t, int32_t>> mv;
     for (size_t i = 0; i < hot.size() && i < cold.size() && hot[i].sc > cold[i].sc; ++i) { mv.push_back({ hot[i].b, cold[i].b }); }
     return mv;
+}
+// New blocks for uploads still queued (not one byte copied) into blocks [from, to) that leave the cache: the free blocks (owner -1) of [0, n_active) outside the
+// range, the highest first (pick_slot's order: the experts placed best sit at the back), each once. dst[i] is queued[i]'s new block, -1 for a job outside the
+// range or when no free block is left (the range drops that job, as before).
+// (Qwen3.6 on one card, 2026-11-25: CUDA's room grew 80 ms after the boot fill over 241 blocks whose uploads were still queued or not yet published, and
+// dropped them all with 15214 of 25698 blocks free: 281 misses on the first request.)
+static std::vector<int32_t> poolx_retarget(const std::vector<int32_t> & owner, const std::vector<int32_t> & queued, int32_t n_active, int32_t from, int32_t to) {
+    std::vector<int32_t> dst(queued.size(), -1);
+    int32_t d = std::min<int32_t>(n_active, (int32_t) owner.size());
+    for (size_t i = 0; i < queued.size(); ++i) {
+        if (queued[i] < from || queued[i] >= to) { continue; }
+        while (--d >= 0 && (owner[d] != -1 || (d >= from && d < to))) {}
+        if (d < 0) { break; }
+        dst[i] = d;
+    }
+    return dst;
 }
 
 // The picks of one step from one scan. poolx_pick_slot scans every block of the class for each pick: a decode step of Qwen3.8 made 9 to 21 picks of about 40 us
