@@ -577,11 +577,28 @@ static inline bool measured_ab_pick(bool have_a, double pa, double ga, bool have
 // A measured size replaces the base only when > 5% faster than it. An untried neighbour is tried only when this call can measure it: a call counts for a
 // size only at 2+ of its passes. Qwen3.6 split 2026-11-24: calls of 6912 tokens never measured 4096, so 4096 stayed "untried" and ran every call
 // (1458-1588 i/s against 2048's 1597-1617). Returns the size this call runs.
-static inline uint32_t ub_climb_step(const std::map<uint32_t, double> & tps, uint32_t & base, uint32_t n_tokens, uint32_t ceil, bool more) {
+// The micro-batch pipeline's share of one card's time: P passes of a call over n cards take (P + n - 1) / n pass times against P.
+static inline double pipe_fill(double P, int n) { return n > 1 ? (P + n - 1) / (n * std::max(1.0, P)) : 1.0; }
+// stages: the cards the micro-batch pipeline runs a call's passes over (1: none). An untried double is tried only when the estimate from the base's
+// measured call says it does not lose: a pass's tokens cost the same at both sizes, so the call's time follows pipe_fill of the equal passes each runs
+// (Qwen3.6 12k two 3090s 2026-11-28, rows 37338-41: 7 passes of 1963 at 8831 t/s, the tried 4 passes of 3435 ran 7653 t/s; estimated 8074). skip_ub,
+// skip_tps: the size left untried and its estimate (0 when none).
+// shortcut: no fixed cost per pass (a pass of 2048+ tokens is compute bound), so under the pipeline a bigger pass never wins on the estimate; add the
+// per-pass weight read when two measured sizes show a bigger pass winning there.
+static inline uint32_t ub_climb_step(const std::map<uint32_t, double> & tps, uint32_t & base, uint32_t n_tokens, uint32_t ceil, bool more, int stages = 1,
+                                     uint32_t * skip_ub = nullptr, double * skip_tps = nullptr) {
+    if (skip_ub) { *skip_ub = 0; }
+    if (skip_tps) { *skip_tps = 0.0; }
     double bt = tps.count(base) ? tps.at(base) : 0.0;
     if (bt <= 0.0) { return base; }   // the base is measured first
     for (const auto & kv : tps) { if (kv.first <= ceil && kv.second > bt * 1.05) { base = kv.first; bt = kv.second; } }
-    if (base * 2 <= ceil && n_tokens >= 4 * base && !tps.count(base * 2)) { return base * 2; }
+    if (base * 2 <= ceil && n_tokens >= 4 * base && !tps.count(base * 2)) {
+        const double pb = std::ceil((double) n_tokens / base), pn = std::ceil((double) n_tokens / (base * 2));
+        const double est = bt * pipe_fill(pb, stages) / pipe_fill(pn, stages);
+        if (est >= bt) { return base * 2; }
+        if (skip_ub) { *skip_ub = base * 2; }
+        if (skip_tps) { *skip_tps = est; }
+    }
     if (more && base / 2 >= 512 && !tps.count(base / 2)) { return base / 2; }
     return base;
 }
@@ -647,7 +664,7 @@ static inline place_est place_estimate(const place_est_in & in, double n_p) {
     place_est e;
     const bool pipe = in.host_bytes <= 0 && in.n_cards > 1;
     const double P = std::max(1.0, std::min(in.passes_per_call, std::ceil(std::max(1.0, n_p) / std::max(1.0, in.pass_tokens))));
-    e.f  = pipe ? (P + in.n_cards - 1) / (in.n_cards * P) : 1.0;
+    e.f  = pipe ? pipe_fill(P, in.n_cards) : 1.0;
     e.sp = in.host_bytes > 0 && in.link_gbs > 0 ? in.host_bytes / (in.link_gbs * 1e6) / std::max(1.0, in.pass_tokens) : 0.0;
     e.sg = in.host_bytes > 0 && in.ram_gbs > 0 ? in.host_bytes * in.used_share / (in.ram_gbs * 1e6) : 0.0;
     e.p1 = in.p1 > 0 ? in.p1 : in.p2 > 0 ? (in.p2 - e.sp) / e.f : -1;
