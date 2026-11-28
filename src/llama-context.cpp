@@ -131,7 +131,7 @@ void llama_moe_last_pass_fork(bool last);   // llama-moecache-fork.cpp: the ubat
 uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint32_t ceil);
 uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil);
 void llama_moe_decision_fork(const char * name, const char * value, const char * why);
-static uint32_t g_pipe_pass_cap = 0;   // fork: the largest prompt pass the pools lend beside the experts and the whole context's KV while the micro-batch pipeline runs (0: not set)
+static std::map<const void *, uint32_t> g_pipe_pass_cap;   // fork: per context, the largest prompt pass the pools lend beside the experts and the whole context's KV while its micro-batch pipeline runs (absent: none set; a destroyed context's entry stays, 4 bytes)
 static std::set<const void *> g_pipe_wait_ctx;   // fork: contexts on the expert cache path whose micro-batch pipeline is decided at the cache's start (llama-pipe-fork.h)
 void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why, uint32_t * max_pass = nullptr);   // llama-moecache-fork.cpp
 void llama_moe_cache_pipe_set_fork(bool on);   // llama-moecache-fork.cpp: the pipeline runs (no per-pass samples of the prompt paths)
@@ -5085,7 +5085,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             // the pipeline runs the stock tuner's passes (it starts at 2048 and doubles to the ceiling it is given: the largest pass every pool lends, below)
             uint32_t max_pass = 0;
             llama_moe_cache_pipe_inputs_fork(cparams.n_ctx, std::min<uint32_t>(2048, cparams.n_ubatch), &pi.experts, &pi.at_home, &pi.cards_short, &why, &max_pass);
-            g_pipe_pass_cap = max_pass;
+            g_pipe_pass_cap[this] = max_pass;
             const std::string off = llama_pipe_why_off(pi);
             if (!off.empty()) {   // no room for the whole context beside the experts: the cache would evict and stream under passes in flight
                 cparams.pipeline_parallel = false;
@@ -5434,8 +5434,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // nothing: the passes are the stock path's, its hill climb from 2048 in equal passes, never above the planner's pass (static Qwen3.6 12k: 4 x 1728 a call,
     // the pipeline fills (P + n - 1) / (n P) of the cards: 0.625 against 0.75 for the 2 halves the cache path ran).
     const bool pipe_cache = cparams.pipeline_parallel && cparams.moe_cache && n_tokens_all >= 1024;
+    const uint32_t pipe_cap = [&] { const auto it = g_pipe_pass_cap.find(this); return it == g_pipe_pass_cap.end() ? 0u : it->second; }();
     uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split
-        : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, g_pipe_pass_cap > 0 ? std::min(g_pipe_pass_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)), 0))
+        : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)), 0))
         : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs

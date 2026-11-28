@@ -8142,8 +8142,7 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
         const bool line = ppx_lend_line(need_pts(ap, (size_t) n_ctx), la, lb);
         if (lend == SIZE_MAX && line) { lend = (size_t) (la + lb * (double) n_pass); }
         if (max_pass && line) {   // the largest pass this card's pool lends beside its experts and the KV of the whole context, in steps of 256 tokens
-            const double room = (double) pool - (double) held - (double) kv - (double) ap.draft_c - la;
-            const uint32_t mp = room > 0.0 ? (uint32_t) std::min(4294967295.0, room / lb) / 256 * 256 : 0;
+            const uint32_t mp = llama_pipe_max_pass((double) pool, (double) held, (double) kv, (double) ap.draft_c, la, lb);
             *max_pass = *max_pass == 0 ? mp : std::min(*max_pass, mp);
         }
         const bool   shrt = lend == SIZE_MAX || held + kv + lend + ap.draft_c > pool;
