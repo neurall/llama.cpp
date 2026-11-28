@@ -899,7 +899,7 @@ consistent best = the highest value that at least two runs agree on within 5% (a
         return con
     NUMERIC = {"p_met", "p_unmet", "p_pending", "p_admit_free", "p_admit_evict", "p_d_admit", "p_d_margin", "p_d_budget", "p_d_victim", "p_d_big", "p_d_dup", "p_regret", "p_ev_unpaid", "p_ev_zero", "n_cell", "tps_min", "tps_med", "tps_max", "pp_min", "pp_med", "pp_max", "tps", "pp", "hit", "ppl", "spp", "n_gen", "bno", "rep", "seed", "ready_s", "load_s", "wall_s", "prompt_s", "gen_s", "ev_mean_hits_fast", "ev_mean_hits_slow", "ev_zero_pct_fast", "ev_zero_pct_slow", "ev_ge4_pct_fast", "ev_ge4_pct_slow", "life_fast", "life_slow", "ddr_util", "up_overlap_pct", "cpu_slow_pct", "lead_end0", "lead_end1", "up_ms_fast", "up_ms_slow", "up_gbs_fast", "up_gbs_slow", "link_gbs_cuda0", "link_gbs_cuda1", "up_fast", "up_slow", "mib_fast", "mib_slow", "busy_fast_ms", "busy_slow_ms", "up_ms_expert", "up_gbs_eff", "pcie_h2d_gb", "pcie_h2d_peak_gbs", "pcie_h2d_avg_gbs", "pcie_d2h_gb", "vram_mib", "pm_queue", "pm_copy", "pm_d1", "pm_d2", "pm_d3", "pm_d4p", "pred_n", "pred_mib", "swap_mib", "pred_busy_ms", "swap_busy_ms", "admit_end", "rss_kb", "major_faults", "uploads", "evictions", "up_mib", "ddr_gbs", "pcie_gbs",
                "ddr_util", "pcie_util", "cpu_util", "gpu_util", "held_gib", "mem_limit", "pred_hit", "pred_hit_without", "pred_boost_pts", "pred_up", "pred_pub", "pred_used", "pred_late",
-               "pred_stale", "pred_cov1", "pred_cov2", "pred_cov3", "mem_gb", "mem_peak_gbs", "pcie_peak_gbs"}
+               "pred_stale", "pred_cov1", "pred_cov2", "pred_cov3", "mem_gb", "mem_peak_gbs", "pcie_peak_gbs", "start_ram_free_mib", "start_cpu_busy_pct"}
     def num(x):
         try: return float(x)
         except (TypeError, ValueError): return None
@@ -1423,6 +1423,8 @@ RUN_COLS += ["link_probe", "mem_probe_gbs", "cpu_mhz", "cpu_c", "gpu_mhz", "gpu_
 RUN_COLS += ["thr_dec_from", "thr_walk", "tune_start", "tune_end"]   # the decode thread walk (start source; comparisons: <count>/<half><+ won, - lost, = undecided><pairs>) and the self-tuner (knobs that started at stored verdicts; this run's verdicts, ? = not sure), from the server log
 RUN_COLS += ["driver"]   # the NVIDIA kernel module loaded when the row was written (/proc/driver/nvidia/version: "580.173.02", "595.104.02 (P2P build)"): the boot swap to the P2P module can fail silently (2026-11-07, 11-08: nvidia_fs held the module), and numbers move with the driver
 RUN_COLS += ["gpu_pp", "gpu_tg"]   # the same GPU samples split at the end of the prompt (server timings prompt_ms): prefill phase and generation phase separately, per GPU "util / clock / power / share of samples at the software power cap"; the whole-run gpu_log below blends both and hides that a prefill is compute bound while the decode idles
+START_COLS = ["start_ram_free_mib", "start_vram_free_mib", "start_cpu_busy_pct", "start_gpu_busy_pct", "start_top_procs"]   # the machine just before the server (llama-cli, perplexity) started: free RAM (MemAvailable less CmaFree; Windows: available physical), free VRAM and GPU busy % per GPU "0:7650;1:23900", system CPU busy % over 0.5 s, the 3 biggest other processes (busy ones first) "firefox 3.1GB 12%": what else on the box moved a regression
+RUN_COLS += START_COLS
 RUN_COLS += ["gpu_log"]   # per-GPU summary of the 5 Hz nvidia-smi samples of the run (share of busy samples, mean and 5th percentile SM clock and mean power over the busy samples (GPU utilization >= 20%), max temp, throttle reason bits, min PCIe width) and the sample file
 CAMP_COLS = ["name", "start", "note", "conclusion", "why"]
 MACH_COLS = ["id", "ssh", "root", "kind", "cpu", "ram_gb", "ram_type", "gpus", "links", "os", "hostname", "board", "storage",
@@ -2878,6 +2880,102 @@ def timed_answer_request(path, body, tg_s, port):
     PROCSTAT["boxed"] = f"pp {pp_done} tok whole; t {n_dec} tok, {tg_s:.1f} s from the first token"
     return {"timings": {"prompt_n": pp_done, "prompt_per_second": pp_rate, "prompt_ms": pp_ms, "predicted_n": n_dec, "predicted_per_second": t_rate, "predicted_ms": (n_dec / t_rate * 1000) if t_rate else 0}, "content": "", "choices": [{"message": {"content": ""}}]}
 
+def ram_free_mib(meminfo):
+    """/proc/meminfo text: MemAvailable less CmaFree (the CMA pool is not ordinary RAM), MiB; None without MemAvailable"""
+    kv = {l.split(":")[0]: int(l.split()[1]) for l in meminfo.splitlines() if ":" in l and len(l.split()) > 1 and l.split()[1].isdigit()}
+    return (kv["MemAvailable"] - kv.get("CmaFree", 0)) // 1024 if "MemAvailable" in kv else None
+
+
+def cpu_busy_pct(stat0, stat1):
+    """two "cpu ..." lines of /proc/stat: the busy share of all cores between them, %; idle = idle + iowait (guest time is inside user already)"""
+    a, b = ([int(x) for x in l.split()[1:9]] for l in (stat0, stat1))
+    tot = sum(b) - sum(a); idle = b[3] + b[4] - a[3] - a[4]
+    return round(100 * (1 - idle / tot), 1) if tot > 0 else None
+
+
+def gpu_free_busy(nvsmi):
+    """nvidia-smi --query-gpu=index,memory.free,utilization.gpu csv lines: ("0:7650;1:23900", "0:3;1:0"), empty text without GPUs"""
+    rows = [[x.strip() for x in l.split(",")] for l in nvsmi.splitlines() if l.count(",") == 2 and l.split(",")[0].strip().isdigit()]
+    return ";".join(f"{r[0]}:{r[1]}" for r in rows), ";".join(f"{r[0]}:{r[2]}" for r in rows)
+
+
+def top_procs_text(procs, n=3):
+    """procs: [(name, rss bytes, cpu % or None)]: those busy over 3% first (most CPU), then the biggest in RAM, n of them as "firefox 3.1GB 12%, ..." """
+    busy = sorted([p for p in procs if (p[2] or 0) >= 3], key=lambda p: -p[2])[:n]
+    pick = busy + sorted([p for p in procs if p not in busy], key=lambda p: -p[1])[:n - len(busy)]
+    return ", ".join(f"{p[0]} {p[1] / 2**30:.1f}GB" + (f" {p[2]:.0f}%" if p[2] is not None else "") for p in pick)
+
+
+def start_cols(ram, cpu, nvsmi, procs):
+    """the START_COLS of a row from what was measured on the machine (local, remote Linux run.sh, W10 w10cell.py)"""
+    vf, vb = gpu_free_busy(nvsmi or "")
+    return dict(start_ram_free_mib=ram, start_cpu_busy_pct=cpu, start_vram_free_mib=vf, start_gpu_busy_pct=vb, start_top_procs=top_procs_text(procs or []))
+
+
+START_SH = ("cat /proc/meminfo; echo @@; head -1 /proc/stat; sleep 0.5; head -1 /proc/stat; echo @@; nvidia-smi --query-gpu=index,memory.free,utilization.gpu --format=csv,noheader,nounits 2>/dev/null;"
+            " echo @@; ps -eo rss=,comm= --sort=-rss 2>/dev/null | head -3")   # a Linux machine's START_COLS in one shell call (run.sh writes it to start.txt before the server starts); CPU % of the processes is not sampled here, RSS only
+
+
+def start_cols_sh(text):
+    """START_COLS from START_SH output; empty values for whatever is missing"""
+    try:
+        mi, st, nv, ps = (text.split("@@\n") + ["", "", "", ""])[:4]
+        sl = [l for l in st.splitlines() if l.startswith("cpu ")]
+        procs = [(l.split(None, 1)[1].strip(), int(l.split()[0]) * 1024, None) for l in ps.splitlines() if len(l.split()) > 1 and l.split()[0].isdigit()]
+        return start_cols(ram_free_mib(mi), cpu_busy_pct(*sl[:2]) if len(sl) > 1 else None, nv, procs)
+    except Exception:
+        return {}
+
+
+def _proc_ticks():
+    """{pid: (name, utime + stime ticks, rss bytes, ppid)} of every process (/proc/PID/stat)"""
+    out, pg = {}, os.sysconf("SC_PAGE_SIZE")
+    for d in os.listdir("/proc"):
+        if not d.isdigit(): continue
+        try: t = open(f"/proc/{d}/stat").read()
+        except OSError: continue
+        f = t[t.rindex(")") + 2:].split()
+        out[int(d)] = (t[t.index("(") + 1:t.rindex(")")], int(f[11]) + int(f[12]), int(f[21]) * pg, int(f[1]))
+    return out
+
+
+def start_state():
+    """this machine's START_COLS now (about 0.5 s: the CPU busy share is sampled); a failure gives empty values, it never stops a cell"""
+    try:
+        s0, p0, t0 = open("/proc/stat").readline(), _proc_ticks(), time.time()
+        try: nv = subprocess.run(["nvidia-smi", "--query-gpu=index,memory.free,utilization.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError): nv = ""
+        time.sleep(max(0.0, 0.5 - (time.time() - t0)))
+        s1, p1, dt = open("/proc/stat").readline(), _proc_ticks(), time.time() - t0
+        ours, me = {os.getpid()}, os.getpid()   # run.py, its parents and its children are not "other" processes
+        while me in p1 and p1[me][3] > 1: me = p1[me][3]; ours.add(me)
+        for _ in range(4): ours |= {k for k, v in p1.items() if v[3] in ours and v[3] != 1}
+        hz = os.sysconf("SC_CLK_TCK")
+        procs = [(v[0], v[2], 100 * (v[1] - p0[k][1]) / hz / dt if k in p0 else None) for k, v in p1.items() if k not in ours and v[2] > 0]
+        return start_cols(ram_free_mib(open("/proc/meminfo").read()), cpu_busy_pct(s0, s1), nv, procs)
+    except Exception as e:
+        runlog(f"start state: {e}")
+        return {}
+
+
+def remote_start_state(m, win):
+    """START_COLS of a remote machine now (the CLI path): W10 runs w10cell.py --start-state (copied there first), Linux START_SH"""
+    try:
+        if not win: return start_cols_sh(remote_sh(m, START_SH, 60))
+        subprocess.run(["scp", "-q", os.path.join(os.path.dirname(os.path.abspath(__file__)), "w10cell.py"), f'{m["ssh"]}:{m["root"].replace(chr(92), "/")}/w10cell.py'], check=True, timeout=60)
+        return start_cols_json(remote_sh(m, f'python "{m["root"]}\\w10cell.py" --start-state', 60))
+    except Exception:
+        return {}
+
+
+def start_cols_json(text):
+    """START_COLS from w10cell.py's start.json ({ram, cpu, nvsmi, procs}); empty values when it is missing (an older w10cell.py) or broken"""
+    try:
+        j = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        return start_cols(j.get("ram"), j.get("cpu"), j.get("nvsmi"), [tuple(p) for p in j.get("procs") or []])
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
 
 def server_run(build, env, args, path, body, render=None):
     PROCSTAT.clear()
@@ -2891,11 +2989,13 @@ def server_run(build, env, args, path, body, render=None):
     if d and d["key"] == key:
         p, logf = PidProc(d["pid"]), d["logf"]   # kept from an earlier run or cell: no start, no load wait
         PROCSTAT["kept"] = 1
+        PROCSTAT.update(start_state()); _t0 = time.time()   # the kept server is in the numbers; its load time stays about 0
         global WATCH_LOG; WATCH_LOG = logf
     else:
         had = kept_get()
         kept_kill()   # another model, build or args (or no keeping): the old server goes first, it holds the VRAM
         if had: wait_vram_free()
+        PROCSTAT.update(start_state())   # after the old server is gone: what the new one finds
         DETACH[0] = KEEP_SERVER
         try: p, logf = server_start(build, env, args)
         finally: DETACH[0] = False
@@ -3121,6 +3221,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                     a2[a2.index("-fitt") + 1] = str(v)
                 else:
                     a2 += ["-fitt", str(v)]
+            _ss = start_state()
             _t0 = time.time()
             r = subprocess.run([os.path.join(HERE, build, "llama-perplexity"), "-m", MODEL] + a2,
                                capture_output=True, text=True, env=env, preexec_fn=_die_with_parent)
@@ -3140,7 +3241,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
         if _modes:
             _cnt = collections.Counter(_modes)
             row.update({k: v for k, v in decisions(log).items() if k.startswith("pf_")}, pf_mode=_cnt.most_common(1)[0][0], pf_all=";".join(f"{m}x{n}" for m, n in _cnt.most_common()))
-        row.update(start_ts=_start, end_ts=time.strftime("%F %T", time.localtime(_t0 + _wall)), wall_s=_wall, **({"load_s": round(float(_ld[-1]) / 1000, 1)} if _ld else {}))
+        row.update(_ss, start_ts=_start, end_ts=time.strftime("%F %T", time.localtime(_t0 + _wall)), wall_s=_wall, **({"load_s": round(float(_ld[-1]) / 1000, 1)} if _ld else {}))
         if not ppl:
             row["note"] = "ppl failed, exit %s: %s" % (r.returncode, " | ".join(l.strip() for l in log.strip().splitlines()[-3:])[:300])
         else:
@@ -4235,7 +4336,7 @@ def store(row, build, test, rec, note, hw, vstr):
         ok=row.get("ok", 1), model=row["model"], build=build, args=rec.get("args", ""), md5=row.get("md5"), campaign=CAMPAIGN,
         note=row["note"], ppl=row.get("ppl"), spp=row.get("s_per_pass"), n_gen=row.get("n_gen"), bno=row["build_no"], origin=row["origin"],
         env=json.dumps(extra, sort_keys=True, separators=(",", ":")) if extra else "", cmd=row.get("args"),
-        pl=row.get("pl") or power_limits(hw), **{k: row.get(k) for k in ("thr_dec", "thr_batch", "batch", "ubatch", "ctx", "hwline", "driver", "link_probe", "mem_probe_gbs", "cpu_mhz", "cpu_c", "gpu_mhz", "gpu_c", "pcie_rx_gbs")}, proto="v2" if test.startswith("fix") else "v1", rep=REP, seed=SEED if test.startswith("fix") else None,
+        pl=row.get("pl") or power_limits(hw), **{k: row.get(k) for k in ("thr_dec", "thr_batch", "batch", "ubatch", "ctx", "hwline", "driver", "link_probe", "mem_probe_gbs", "cpu_mhz", "cpu_c", "gpu_mhz", "gpu_c", "pcie_rx_gbs") + tuple(START_COLS)}, proto="v2" if test.startswith("fix") else "v1", rep=REP, seed=SEED if test.startswith("fix") else None,
         branch=bi.get("branch", ""), patch=bi.get("patch", ""), repro=os.environ.get("RUNPY_REPRO"),
         hot_map=__import__("hotglobal").note(MODEL, test) if hot_global() and not build.startswith("stock") else None,
         state_snap=snap_if_best(row["model"], test, rec.get("args", ""), hw, row.get("tps")) if row.get("ok", 1) else None, **{k: row.get(k) for k in tuple(PRESSURE_COLS) + tuple(DECISION_COLS) + ("pm_queue", "pm_copy", "pm_d1", "pm_d2", "pm_d3", "pm_d4p", "pred_n", "pred_mib", "swap_mib", "pred_busy_ms", "swap_busy_ms", "admit_end", "up_ms_fast", "up_ms_slow", "up_gbs_fast", "up_gbs_slow", "link_gbs_cuda0", "link_gbs_cuda1", "up_fast", "up_slow", "mib_fast", "mib_slow", "busy_fast_ms", "busy_slow_ms", "up_ms_expert", "up_gbs_eff", "pcie_h2d_gb", "pcie_h2d_peak_gbs", "pcie_h2d_avg_gbs", "pcie_d2h_gb", "ddr_util", "up_overlap_pct", "cpu_slow_pct", "lead_end0", "lead_end1", "ev_mean_hits_fast", "ev_mean_hits_slow", "ev_zero_pct_fast", "ev_zero_pct_slow", "ev_ge4_pct_fast", "ev_ge4_pct_slow", "life_fast", "life_slow", "vram_mib", "endpoint", "judge", "start_ts", "end_ts", "load_s", "wall_s", "uniq4", "out_chars", "code", "loop", "major_faults", "rss_kb", "cache_state", "gpu_log", "pw_avg", "pw_max", "pw_inst_max", "energy_wh", "cap_pct", "temp_med", "temp_max", "knobs_end", "load_mode", "uploads", "evictions", "up_mib", "pred_hit", "pred_hit_without", "pred_boost_pts", "pred_up", "pred_pub", "pred_used", "pred_late", "pred_stale", "pred_cov1", "pred_cov2", "pred_cov3")}, **platform(hw)))
@@ -4281,6 +4382,8 @@ def show_row(row, build, test):
           + (f" in {_pn[1]}" if (_pn := re.search(r"prompt_n=(\d+)", str(row.get("note") or ""))) else "") + (f" out {int(row['n_gen'])}" if row.get("n_gen") else "")   # the real tokens (user 2026-11-21)
           + (f" md5={row['md5']}" if row.get("md5") else "") + (f" [{row['note']}]" if row.get("note") and (test == "agent" or "draft" in row["note"] or "pageable" in row["note"]) else "")
           + (f" PPL {row['ppl']}" if row.get("ppl") else ""), flush=True)
+    if row.get("start_ram_free_mib") is not None or row.get("start_vram_free_mib"):   # what else used the machine when the server started (START_COLS)
+        print(f"  at start: RAM free {row.get('start_ram_free_mib')} MiB | VRAM free {row.get('start_vram_free_mib') or '-'} MiB | CPU {row.get('start_cpu_busy_pct')}% | GPU {row.get('start_gpu_busy_pct') or '-'}% | {row.get('start_top_procs') or ''}", flush=True)
 
 
 def load_mode_from_log(logf):
@@ -5208,6 +5311,7 @@ NS={1 if NOSTATS[0] else 0}
 [ $NS = 1 ] || nvidia-smi dmon -s t -d 1 > dmon.log 2>/dev/null & DMON=$!; echo "dmon $(date +%s.%N)" >> run.log   # PCIe rx/tx MB/s per GPU, one line a second: the link use of the whole run
 P=$(( 20000 + RANDOM % 20000 )); while curl -sf localhost:$P/health >/dev/null 2>&1; do P=$(( 20000 + RANDOM % 20000 )); done; echo $P > port   # a free port: an old server (a stopped run) must not answer for this one
 trap 'kill $SRV $DMON $SYSM 2>/dev/null' EXIT
+({START_SH}) > start.txt 2>/dev/null   # the machine before the server starts (START_COLS)
 nohup {exe} -m {a.model} --port $P {ng_args} > server.log 2>&1 &
 SRV=$!; echo $SRV > pid
 touch alive; ( while sleep 10 && kill -0 $$ 2>/dev/null; do [ $(( $(date +%s) - $(stat -c %Y alive) )) -gt 45 ] && {{ kill -9 $SRV; kill -9 $$; exit; }}; done ) &   # run.py touches `alive` every poll: if it was killed (no cleanup ran), the machine does not keep a server running
@@ -5258,6 +5362,7 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
             for _f in ("dmon", "sys"): subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/{_f}.log', os.path.join(QDIR, f"{a.campaign}.remote.{_f}.log")])
             subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/final-stats.json', os.path.join(QDIR, "final-stats.json")])
     rows = []
+    _ss = start_cols_json(remote_sh(m, f'type "{run}{S}start.json"', 30)) if W else start_cols_sh(remote_sh(m, f"cat {run}/start.txt", 30))   # START_COLS as the machine measured them before its server started
     for r in range(1, a.n + 1):
         try:
             d = json.loads(remote_sh(m, f'type "{run}{S}resp-{r}.json"' if W else f"cat {run}/resp-{r}.json", 60))
@@ -5272,7 +5377,7 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
         g4 = {tuple(w[i:i + 4]) for i in range(len(w) - 3)}
         loop = len(w) > 100 and len(g4) / max(1, len(w) - 3) < 0.5   # distinct word 4-grams: a looping answer repeats itself, its speed is fake
         _el = (t.get("prompt_ms") or 0) / 1000 + (t.get("predicted_ms") or 0) / 1000; _now = time.time()   # remote rows carry start/end like local ones: -nrt and the stock lookups read start_ts
-        rows.append(dict(start_ts=time.strftime("%F %T", time.localtime(_now - _el)), end_ts=time.strftime("%F %T", time.localtime(_now)), wall_s=_el,
+        rows.append(dict(_ss, start_ts=time.strftime("%F %T", time.localtime(_now - _el)), end_ts=time.strftime("%F %T", time.localtime(_now)), wall_s=_el,
                          tps=t.get("predicted_per_second"), pp_tps=t.get("prompt_per_second"), n_gen=t.get("predicted_n"), output=txt, ok=0 if loop or not t else 1, args=a.args,
                          note=f"remote {m['ssh']}:{run}" + (" LOOP" if loop else "") + (f" {err}" if err else "")))
         if err: print(f"request {r}: server error: {err}")
@@ -5364,6 +5469,7 @@ def remote_run(m, build, test, args, env=None):
           + ("< nul 2>&1" if win else ("< /dev/null 2>/tmp/perf-cli.err" if _raw else "< /dev/null 2>&1"))
     if not win:
         cmd = f'LD_LIBRARY_PATH={os.path.dirname(exe)} ' + cmd
+    _ss = remote_start_state(m, win)
     _t0 = time.time()
     out = remote_sh(m, cmd)
     _wall = round(time.time() - _t0, 1)
@@ -5385,6 +5491,7 @@ def remote_run(m, build, test, args, env=None):
         row["wall_s"] = _wall
         row["endpoint"] = "cli"
         row["start_ts"] = time.strftime("%F %T", time.localtime(_t0))
+        row.update(_ss)
         row["end_ts"] = time.strftime("%F %T", time.localtime(_t0 + _wall))
         if _load:
             row["load_s"] = round(float(_load[-1]) / 1000, 1)
@@ -12406,6 +12513,18 @@ def _tool_selftest():
            _srv(31000, 999, "llama-server.exe -m x.gguf --port 31000", r"C:\other\llama-server.exe"),   # not under the builds' directory
            _srv(30002, 30001, r'"N:\build\a\llama-server.exe" -m x.gguf --port 30001')]   # the running cell's server restarted itself (out of memory at start): its child
     check(_wns["stale_servers"](_pr, "N:\\build") == [27724], "w10cell stale_servers: only the orphan of a stopped cell, not a running cell's (nor its restarted child), the judge's or one outside N:\\build")
+
+    # 0c. START_COLS: the machine before the server starts (parsers of /proc, nvidia-smi, ps, tasklist and w10cell.py's start.json)
+    check(_ns["ram_free_mib"]("MemTotal: 100 kB\nMemAvailable:   8388608 kB\nCmaFree:  1048576 kB\n") == 7168 and _ns["ram_free_mib"]("x") is None, "ram_free_mib: MemAvailable less CmaFree, MiB")
+    check(_ns["cpu_busy_pct"]("cpu  100 0 100 700 100 0 0 0 0 0", "cpu  250 0 200 1300 250 0 0 0 0 0") == 25.0, "cpu_busy_pct: 750 of 1000 ticks idle (idle + iowait): 25% busy")
+    check(_ns["gpu_free_busy"]("0, 7650, 3\n1, 23900, 0\n") == ("0:7650;1:23900", "0:3;1:0") and _ns["gpu_free_busy"]("") == ("", ""), "gpu_free_busy: per GPU index:value")
+    check(_ns["top_procs_text"]([("a", 2**30, 1.0), ("firefox", 3 * 2**30, 12.0), ("b", 5 * 2**30, 0.0), ("c", 2**20, 0.0)]) == "firefox 3.0GB 12%, b 5.0GB 0%, a 1.0GB 1%", "top_procs_text: busy first, then by RSS")
+    _sh = _ns["start_cols_sh"]("MemAvailable: 2097152 kB\n@@\ncpu  0 0 0 0 0 0 0 0\ncpu  50 0 0 50 0 0 0 0\n@@\n0, 100, 7\n@@\n2097152 firefox\n")
+    check(_sh == dict(start_ram_free_mib=2048, start_cpu_busy_pct=50.0, start_vram_free_mib="0:100", start_gpu_busy_pct="0:7", start_top_procs="firefox 2.0GB") and _ns["start_cols_sh"]("") .get("start_ram_free_mib") is None, "start_cols_sh: run.sh's start.txt")
+    check(_ns["start_cols_json"]('{"ram": 9000, "cpu": 4.5, "nvsmi": "0, 22000, 1\\r\\n", "procs": [["chrome.exe", 1073741824, null]]}')["start_top_procs"] == "chrome.exe 1.0GB" and _ns["start_cols_json"]("The system cannot find the file specified.") == {}, "start_cols_json: w10cell.py's start.json, an old w10cell.py leaves none")
+    _wns2 = {}
+    exec(compile(_ast.Module([n_ for n_ in _wt.body if isinstance(n_, _ast.FunctionDef) and n_.name == "tasklist_procs"], []), "w10cell.py", "exec"), _wns2)
+    check(_wns2["tasklist_procs"]('"System Idle Process","0","Services","0","8 K"\r\n"firefox.exe","4242","Console","1","3\xa0145\xa0728 K"\r\n"python.exe","77","Console","1","20,000 K"\r\n', (77,)) == [("System Idle Process", 8192, None), ("firefox.exe", 3145728 * 1024, None)], "w10cell tasklist_procs: RSS of every process but ours, any digit grouping")
 
     # 1. compile, help
     py_compile.compile(RUN, doraise=True)
