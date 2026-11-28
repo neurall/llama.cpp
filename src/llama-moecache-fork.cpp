@@ -21926,3 +21926,10 @@ bool pinned(const moe_cache * mc, const layer_state & ls, int32_t e) {
 
 // C-linkage, exported entry for the server (llama.h): the planner above is a C++ function other engine files declare locally
 uint32_t llama_moe_prefill_pass_fork(uint32_t n_tokens, uint32_t ub_max) { return llama_moe_cache_prefill_ubatch_fork(n_tokens, ub_max); }
+
+// fork: the most tokens one call of ctx's model can ring a layer's bell with (an MTP verify call is the draft depth + 1 tokens); a model with no experts
+// rings no bell: the bell's own token limit
+int32_t llama_bell_max_tok_fork(const struct llama_context * ctx) {
+    const uint32_t n_used = ctx ? llama_get_model(ctx)->hparams.n_expert_used() : 0;
+    return n_used > 0 ? ggml_bell_max_tok((int32_t) n_used) : GGML_BELL_MAX_TOK;
+}
