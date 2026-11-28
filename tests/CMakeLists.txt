@@ -191,6 +191,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-classpick-fork.cpp) # class set and block size picks by padding (src/llama-classpick-fork.h)
     llama_build_and_test(test-poolmap-cuda-fork.cpp)   # pool v2: the card's pool-map alloc kernel against pv2_alloc_do (skips without CUDA)
     llama_build_and_test(test-rowread-fork.cpp)   # lazy row tables: a pass's rows from the read-ahead (src/llama-rowread-fork.h), no GPU
+    llama_build_and_test(test-readruns-fork.cpp)   # cstream: the slices of one expert tensor that form one SSD read (src/llama-readruns-fork.h), no GPU
     llama_build_and_test(test-hist-fork.cpp)      # three last-10 histories + admission, thrash sim (ggml/src/ggml-hist-fork.h), no GPU
     llama_build_and_test(test-rampool-fork.cpp)   # the RAM pool's resize between requests (ggml/src/ggml-rampool-fork.cpp), no GPU
     llama_build_and_test(test-fit-retry-fork.cpp)   # fit's retry of a draft's memory measure against a dry target (common/fit-retry-fork.h), no GPU
