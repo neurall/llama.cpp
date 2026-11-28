@@ -21284,6 +21284,7 @@ static void bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * mi
 }
 
 #include "llama-bellpool-fork.h"
+#include "llama-bellwait-fork.h"
 extern "C" bool llama_bell_dots_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx2-fork.cpp: *dot / *dot2 nullptr where a type has none
 
 #include "llama-bellsize-fork.h"
@@ -21673,23 +21674,27 @@ static void pred_poll() {
     }
 }
 
-// ggml_bell_host_wait, reading the prediction bells while it spins
+// ggml_bell_host_wait, reading the prediction bells while it spins, and with the way out of a launch that failed (llama-bellwait-fork.h): -1
+extern "C" int ggml_backend_sched_bell_cancelled_fork(void);   // ggml-backend.cpp: the split's launch failed and what it had launched has ended
 static int bell_wait_polling(const ggml_bell * b, uint32_t seen, int64_t timeout_us) {
-    if (g_pred_armed.empty()) { return ggml_bell_host_wait(b, seen, timeout_us); }
-    const int64_t t0 = ggml_time_us();
-    for (uint32_t spins = 0; b->seq == seen; ++spins) {
-        pred_poll();
-        GGML_BELL_PAUSE();
-        if ((spins & 0xffffu) == 0xffffu && ggml_time_us() - t0 > timeout_us) { return 0; }
-    }
-    pred_poll();   // the one the card wrote right before this bell
-    return 1;
+    const bool pred = !g_pred_armed.empty();
+    const int r = bell_wait_fork(&b->seq, seen, timeout_us, [&] { if (pred) { pred_poll(); } }, [] { return ggml_time_us(); },
+                                 [] { return ggml_backend_sched_bell_cancelled_fork() != 0; }, [] { GGML_BELL_PAUSE(); });
+    if (pred && r == 1) { pred_poll(); }   // the one the card wrote right before this bell
+    return r;
 }
 
-static void bell_serve(bell_chain & c) {
+// false: the launch of this bell's graph failed before its layer ran (the call is taken back and runs again): nothing was served, the split's other bells
+// are not waited for either
+static bool bell_serve(bell_chain & c) {
     bell_layer & bl = g_bell_layers[c.pub];
     ggml_bell * b = c.b;
-    if (!bell_wait_polling(b, bl.seen, 10 * 1000 * 1000)) {
+    const int rang = bell_wait_polling(b, bl.seen, 10 * 1000 * 1000);
+    if (rang < 0) {
+        LLAMA_LOG_WARN("moe-cache: bell: the launch failed before layer %d rang (seq %u): its bells are not waited for, the call runs again\n", c.pub->il, (unsigned) bl.seen);
+        return false;
+    }
+    if (!rang) {
         LLAMA_LOG_ERROR("moe-cache: bell: layer %d did not publish its picks within 10 s (seq %u)\n", c.pub->il, (unsigned) bl.seen);
         for (const auto & o : g_bell_chains) {   // every bell of this graph build: which layers rang, and which card waits for rows
             const bell_layer & ol = g_bell_layers[o.pub];
@@ -21741,6 +21746,7 @@ static void bell_serve(bell_chain & c) {
         g_bell_n_miss += (uint64_t) n_run;
     }
     if (pooled && !bell_obs_first()) { bell_pool_obs(c); }
+    return true;
 }
 
 // the scheduler's bell callback: on its bell thread, from before the split's graph is launched (ggml_backend_set_split_bell_callback). No call into a card here
@@ -21752,11 +21758,12 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
         if (t->op != GGML_OP_MOE_BELL) { continue; }
         void * b; memcpy(&b, t->op_params, sizeof(b));
         if (pred_arm(b)) { continue; }   // a prediction bell: read when the card writes it, from the waits for the real ones (pred_poll)
-        bool found = false;
+        bool found = false, served = true;
         for (auto & c : g_bell_chains) {
-            if ((void *) c.b == b) { bell_serve(c); found = true; break; }
+            if ((void *) c.b == b) { served = bell_serve(c); found = true; break; }
         }
         if (!found) { GGML_ABORT("moe-cache: bell: a bell in the graph has no host chain"); }
+        if (!served) { break; }   // the launch failed: no later layer of this graph rings
     }
     pred_poll();   // written, not read yet: its reads still help the next card or token
     g_pred_armed.clear();
