@@ -190,3 +190,12 @@ static inline int64_t ppx_refused_rerun_from(bool outputs_on_last_only, int64_t 
 static inline double ppx_need_for_outputs(double measured, double measured_out, double row_b, double n_pass, double n_out_call) {
     return std::max(0.0, measured - measured_out * row_b) + std::min(n_pass, n_out_call) * row_b;
 }
+
+// The lend a call starts with. alias_release keeps what the last graph needed, so a call starts with the lend of the call before it, and a stream pass of the new call
+// finds those blocks taken until its own release (a sync point after its pass): llama-perplexity's 2048-token pass with 2048 logits rows lent 3163 MiB of a 3717.9 MiB pool,
+// the next chunk's first pass needs 1221 MiB, and its stream ring found 555 MiB of class 0 for a layer of 596: "cstream: layer 20 finds too few blocks". The kept lend comes
+// down to this call's pass (est_pass, measured or from the line), never below what a decode graph borrows; est_pass 0 (not known) or a bigger pass keeps it.
+static inline size_t ppx_call_lend_keep(size_t kept, size_t est_pass, size_t dec_need) {
+    if (est_pass == 0 || est_pass >= kept) { return kept; }
+    return std::max(est_pass, dec_need);
+}

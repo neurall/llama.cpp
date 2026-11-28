@@ -7888,6 +7888,31 @@ size_t llama_moe_cache_kv_tail_cap_fork(void * owner) {
 // 2026-10-17 a prompt could grow the KV to the decode limit, the pass planner then had no room for even a 64-token pass and the lend check aborted ("the compute
 // graph and the KV do not fit in the pool") instead of the cache refusing the cells. The lend of the smallest pass (64 tokens) is the line: from the two largest
 // sizes measured (need_tok, at the current cells), as pp_cap_to_pool fits them. A server that gets the refusal retries with smaller batches, which are decode-sized.
+// A call's start, its pass size known (llama_context::decode): the lend kept from the call before comes down to this call's pass (ppx_call_lend_keep), so its stream ring
+// has those blocks. --moe staging=0 only (the ring; staged passes lend their slots again at once). The graphs of the call before may still run: synchronized first.
+static size_t alias_release(moe_cache * mc);   // below
+void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call, uint32_t n_pass) {
+    moe_cache * mc = g_cache;
+    if (!mc || !pp_no_staging() || n_pass < 64) { return; }
+    bool any = false;
+    std::vector<size_t> keep(mc->alias.size(), 0);
+    for (size_t i = 0; i < mc->alias.size(); ++i) {
+        const auto & ap = mc->alias[i];
+        size_t cells = n_call;
+        for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n_call); } }
+        size_t est = 0;
+        if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) { est = need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells); }
+        else { double a = 0.0, b = 0.0; if (ppx_lend_line(need_pts(ap, cells), a, b)) { est = (size_t) (a + b * (double) n_pass); } }
+        keep[i] = ppx_call_lend_keep(ap.want_b, est, ap.dec_need);
+        any = any || kv_lend_round(ap, keep[i]) < kv_lend_round(ap, ap.want_b);
+    }
+    if (!any) { return; }
+    ggml_backend_sched_synchronize(sched);
+    std::lock_guard<std::mutex> lk(mc->mtx);
+    for (size_t i = 0; i < mc->alias.size(); ++i) { mc->alias[i].want_b = keep[i]; }
+    const size_t n_back = alias_release(mc);
+    LLAMA_LOG_WARN("moe-cache: call of %u tokens in passes of %u: the lend kept from the call before comes down to this call's pass, %zu blocks back to the experts\n", n_call, n_pass, n_back);
+}
 size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
     const size_t cap = llama_moe_cache_kv_tail_cap_fork(owner);
     moe_cache * mc = g_cache;
