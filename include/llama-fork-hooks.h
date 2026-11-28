@@ -23,6 +23,11 @@ LLAMA_API void llama_moe_prompt_tail_fork(int32_t n);
 // request's last cells (cells_end), at most ub. The server cuts its checkpoint one such pass before the tail. 0: no expert pool, or --moe request-pass=0
 LLAMA_API int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub);
 
+
+// The target's h_nextn device rows keep the last n_rows of each decode call (an MTP draft that keeps that many prompt rows); 0: every row (n_batch).
+// Turns the device rows on; returns the first row the caller owns (row base + s for seq s), -1 when the rows cannot be on the device.
+LLAMA_API int64_t llama_set_embeddings_nextn_tail_fork(struct llama_context * ctx, int32_t n_rows);
+
 #ifdef __cplusplus
 }
 #endif
