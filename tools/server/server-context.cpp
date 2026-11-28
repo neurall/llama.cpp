@@ -347,7 +347,7 @@ static std::pair<std::string, std::string> g_spec_depth_key;          // where t
 // dev (--moe spec-log=1): where the time of a draft round goes on the server's thread, a line every 64 rounds ("spec round time: .."). A mark ends a stage:
 // the time since the mark before it is that stage's. Off: one branch a mark.
 struct spec_round_time_fork {
-    enum { DRAFT, BATCH, VERIFY, CATCHUP, SAMPLE, ACCEPT, EMIT, REST, N };
+    enum { DRAFT, BATCH, VERIFY, SYNC, YIELD, CATCHUP, SAMPLE, ACCEPT, EMIT, REST, N };   // VERIFY + SYNC + YIELD: the target's call, its sync, the queue worker's handback
     int64_t us[N] = {0}, t = 0;
     int     rounds = 0, tokens = 0;
     static bool on() { static const bool v = llama_moe_get_opt("spec-log") && atoi(llama_moe_get_opt("spec-log")) > 0; return v; }
@@ -364,9 +364,9 @@ struct spec_round_time_fork {
         int64_t sum = 0;
         for (int64_t v : us) { sum += v; }
         const double r = 1e-3 / rounds;
-        SRV_INF("spec round time: %.2f ms a round, %.2f tokens (%.1f t/s) = draft steps %.2f + batch %.2f + verify %.2f + draft catch-up %.2f + sample %.2f + accept %.2f + emit %.2f + rest %.2f\n",
-                sum * r, (double) tokens / rounds, tokens * 1e6 / (double) std::max<int64_t>(sum, 1), us[DRAFT] * r, us[BATCH] * r, us[VERIFY] * r, us[CATCHUP] * r, us[SAMPLE] * r,
-                us[ACCEPT] * r, us[EMIT] * r, us[REST] * r);
+        SRV_INF("spec round time: %.2f ms a round, %.2f tokens (%.1f t/s) = draft steps %.2f + batch %.2f + verify %.2f (call %.2f + sync %.2f + queue handback %.2f) + draft catch-up %.2f + sample %.2f + accept %.2f + emit %.2f + rest %.2f\n",
+                sum * r, (double) tokens / rounds, tokens * 1e6 / (double) std::max<int64_t>(sum, 1), us[DRAFT] * r, us[BATCH] * r, (us[VERIFY] + us[SYNC] + us[YIELD]) * r,
+                us[VERIFY] * r, us[SYNC] * r, us[YIELD] * r, us[CATCHUP] * r, us[SAMPLE] * r, us[ACCEPT] * r, us[EMIT] * r, us[REST] * r);
         for (int64_t & v : us) { v = 0; }
         rounds = tokens = 0;
     }
@@ -5048,11 +5048,13 @@ private:
         g_spec_rt.mark(spec_round_time_fork::BATCH);
         queue_tasks.yield_to_queue([&]() {
             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+            g_spec_rt.mark(spec_round_time_fork::VERIFY);
             if (ret == 0 && has_output) {
                 llama_synchronize(ctx_tgt);
             }
+            g_spec_rt.mark(spec_round_time_fork::SYNC);
         });
-        g_spec_rt.mark(spec_round_time_fork::VERIFY);
+        g_spec_rt.mark(spec_round_time_fork::YIELD);
 
         if (ret != 0) {
             {
