@@ -1,0 +1,51 @@
+run 37377 | stock-b12833-official | pf12k | Inkling-2-Mini-UD-IQ4_XS.gguf | decode 3.78 o/s | prompt 196.7 i/s | 1024 tokens | args: -np 1 -c 20480 | power ? W | 2026-11-28 17:23:59
+
+The user asks for a code review of the following source file. The file appears to be truncated (it ends mid-function `spec_types_is_default`). I should review what's shown, note the truncation, and provide a thorough code review.
+
+Let me analyze the code carefully.
+
+File 1: common/json-schema-to-grammar.cpp
+
+Let me go through it carefully:
+
+1. `build_repetition`:
+```cpp
+static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+    auto has_max = max_items != std::numeric_limits<int>::max();
+
+    if (max_items == 0) {
+        return "";
+    }
+    if (min_items == 0 && max_items == 1) {
+        return item_rule + "?";
+    }
+
+    if (separator_rule.empty()) {
+        if (min_items == 1 && !has_max) {
+            return item_rule + "+";
+        }
+        if (min_items == 0 && !has_max) {
+            return item_rule + "*";
+        }
+        return item_rule + "{" + std::to_string(min_items) + "," + (has_max ? std::to_string(max_items) : "") + "}";
+    }
+
+    auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+    if (min_items == 0) {
+        result = "(" + result + ")?";
+    }
+    return result;
+}
+```
+
+Issues:
+- When `min_items == 0 && max_items == 1`, returns `item_rule + "?"` — but this ignores separator_rule. Actually for arrays with min 0 max 1, the separator doesn't matter since only one item. OK.
+- When `max_items == 0`, returns "" — but if min_items > 0, this is invalid (min > max). Should probably throw or handle. Actually if max_items == 0 and min_items == 0, returning "" is correct (empty array). If min_items > 0 and max_items == 0, that's an invalid schema; silently returning "" would produce a grammar that matches empty string, which is wrong. Should throw.
+- When `min_items == 0 && max_items == 1` with separator: returns `item_rule + "?"` — fine.
+- When min_items == 0 and has_max and separator: `result = item_rule + " " + build_repetition(...)` then wraps in `(...)?`. But wait — if min_items == 0, the inner repetition is `build_repetition("(sep item)", 0, max_items - 1)`. If max_items == 1, then inner is `(sep item)?`... wait no: min_items == 0 && max_items == 1 is handled earlier. So max_items >= 2 here. Inner: min 0, max max_items-1 >= 1. If max_items - 1 == 1, inner returns `(sep item)?`. Then result = `item (sep item)?` wrapped in `(...)?`. That's correct: 0 or 1 items.
+- Hmm, but there's a subtle bug: when min_items == 0 and max_items == 1, the early return ignores separator_rule — fine.
+- When min_items == 0 and max_items == 0: returns "" — fine.
+- When min_items == 0 and max_items == 1 with separator: returns `item_rule + "?"` — fine.
+- When min_items == 0 and max_items == 2 with separator: result = `item (sep item){0,1}` wrapped in `(...)?`. Correct.
+- When
+---
