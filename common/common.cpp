@@ -19,6 +19,7 @@
 #include "llama.h"
 #include "sampling.h"
 #include "speculative.h"
+#include "spec-depth-fork.h"
 #include "draft-ubatch-fork.h"
 #include "unicode.h"
 
@@ -3606,7 +3607,8 @@ struct llama_context_params common_context_params_to_llama(const common_params &
 
     cparams.n_ctx             = params.n_ctx;
     cparams.n_seq_max         = params.n_parallel;
-    cparams.n_rs_seq          = params.speculative.need_n_rs_seq();
+    // fork: at least the deepest draft an active type may offer: an MTP head's cap grows to the target's bell once the target exists (spec_rs_seq_fork)
+    cparams.n_rs_seq          = spec_rs_seq_fork(params.speculative.need_n_rs_seq(), common_speculative_n_max(&params.speculative));
     cparams.n_outputs_max     = std::max(params.n_outputs_max, 0);
     cparams.n_outputs_max_per_seq = std::max(params.n_outputs_max_per_seq, 0);
     cparams.n_batch           = params.n_batch;

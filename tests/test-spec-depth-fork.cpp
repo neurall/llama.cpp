@@ -181,6 +181,20 @@ int main() {
         CHECK(cap(7, false, 6, 4) == 3);   // also one deeper than the context's outputs
         CHECK(cap(3, true,  6, 0) == 5);   // outputs not known: the bell's room
     }
+    // the snapshots of the recurrent state for a draft's rollback
+    {
+#ifdef SPEC_DEPTH_TEST_OLD_RS
+        auto rs = [](uint32_t need, int) { return need; };   // the rule before: the configured cap alone
+#else
+        auto rs = spec_rs_seq_fork;
+#endif
+        const int sized = spec_depth_cap_fork(3, true, 8, 0);   // an MTP head whose cap nobody set, before the target exists: the most any bell takes
+        CHECK(sized == 7);
+        CHECK(rs(3, sized) >= 5);    // Qwen3.8's bell takes 6 tokens: drafts of up to 5 rewind through the snapshots (depth 4 and 5 took a checkpoint)
+        CHECK(rs(3, 3) == 3);        // a draft model with the configured cap: as configured
+        CHECK(rs(16, 7) == 16);      // an n-gram type's longer drafts keep their need
+        CHECK(rs(0, 7) == 0);        // no speculative type: no snapshots
+    }
     if (g_fail) { fprintf(stderr, "test-spec-depth-fork: %d failed\n", g_fail); return 1; }
     printf("test-spec-depth-fork: ok\n");
     return 0;
