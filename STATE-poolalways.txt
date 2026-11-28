@@ -1,0 +1,61 @@
+pool_always_port  worktree /p/bw/build-tmp/poolalways, branch pool_always_port (from rel_up2 1e7bc54737). Not pushed. Agent stopped 2026-11-28 (coordinator: restart on a cheaper model).
+Task (coordinator 2026-11-28): port force_pool_fits placement (pool always) + the fixes it needs; fix the INV pass mismatch (pure fn + test, fails on old rule);
+pure host-sync check for the per-layer topk waits (test FLAGS the real 78-wait case; a planner case marked KNOWN FAILURE until the perf fix; runtime WARN);
+table-driven replay test of known bad splits/passes/paths from fork/docs/bug-log.md + the server logs it cites. No servers/benchmarks by the agent; runs only via
+python3 run.py run LIST -b BUILD from /p/bw/wt-mb/fork. Commits plain, no attribution trailers, no push, no md in git, no upstream header edits.
+
+COMMITS on pool_always_port (oldest first)
+  13 room_keeps_hot_experts fixes (cherry-picks of 3244c4f85c cd169e04fa 437d60fb4b 0db36b5fbb f4859ad67f 61334559dc 6089c00488 67d4440b7a 15f952270b ec3680c5e1
+    ef4f4d4ca7 7df3b30ef4 0b58c59b22). Conflicts: 3244c4f85c test-pool-fork (both tests kept, HEAD's draft-area test closed before the new one);
+    61334559dc room line (rel_up2's "free f0 -> f1 MiB" kept beside the new counts); ef4f4d4ca7 without its fork/bench/run-history.csv change.
+  cbcceea082 placement: the pool always (6b6cbe50d2, clean): common/moe-place-fork.h moe_place_pick, common.cpp common_moe_cache_auto_impl
+  9dd2a4810c cards estimate on the cache path (618d757f79 without 5010dcd85b): conflicts in common.cpp, moe-place-fork.h, test-estimate-fork.cpp,
+    tools/server/server-context.cpp resolved to 618d757f79's side; no moe_place_holds_tensor (that is fused 1adb4da37f); server keeps only the common_cards_check decl
+  240abd51a1 fix: a prompt report divides the call by the passes that ran (INV fix): rls_plan + rls_plan_ran in src/llama-rls-fork.h; moecache: static rls_plan
+    g_pp_ran counted at the top of llama_moe_cache_pp_pass_learn_fork (every pass), true-up of g_pp_P/g_pp_ub/g_pp_Usum at the top of
+    llama_moe_cache_prefill_report_fork (then g_pp_ran = {}), read-only in llama_moe_cache_pass_plan_fork; tests in tests/test-rls-fork.cpp (Qwen3.6 6912 = 2 x 3456,
+    K3 2436 = 1824 + 612, another report's passes, nothing ran, GLM 9472 in 6)
+  88564f01a8 WIP host syncs: src/llama-hostsync-fork.h pp_path_host_step / pp_host_syncs (+ why text); WARN after the plan line in llama_moe_cache_pp_decide_fork
+    ("moe-cache: prompt call of N tokens on <path>: host syncs: ..."); NOT an INV line (ENGINE_CHECK would fail every cell)
+
+VERIFIED: nothing compiled on the final tree yet. Build dir ./build is configured (clang, CUDA sm_86, BACKEND_DL, tests on). First build crashed only because
+  llama-moecache-fork.cpp was rewritten during its compile (clang SIGBUS, exit 135): just rebuild. gcc cannot build this tree (extern "C" GGML_API in
+  ggml-rampool-fork.cpp): use clang as configured.
+
+HALF-DONE / EXACT NEXT STEPS
+  1. nice -n 19 cmake --build build -j 16 --target llama llama-common llama-server ggml-cpu test-pool-fork test-estimate-fork test-rls-fork test-crossover-fork
+     test-room-fork test-cacheskip-fork test-gpu-fork ; fix compile errors (amend the right commit); run the tests from build/bin (source-grep tests read ../../tests).
+  2. Old-rule check for the INV test: compile test-rls-fork with rls_plan_ran's body = `return plan;` -> the Qwen3.6 and K3 checks must FAIL; restore.
+  3. Write tests/test-bugreplay-fork.cpp (register in tests/CMakeLists.txt next to test-rls-fork), table-driven, one comment per case naming its bug-log entry/date:
+     - placement (moe_place_pick): Qwen3.6 11.4 GiB, 2 x 3090 46.6 GiB free, cache_need 4.0 GiB -> cache (release b16903 placed "fits VRAM (stock)", bug-log
+       row "MoE model that fits the VRAM placed stock", force_pool_fits); Inkling 2 Mini merged gate_up -> stock also with --moe on (0db36b5fbb, 2026-11-25);
+       GLM 3.0-bit one 3090 10.9 GiB free -> stock (cache cannot fit); shared-RAM 780M -> stock.
+     - cards (moe_cards_estimate): Qwen3.6 2 x 3090, pipe off, p1 unknown, link ~26.6 GB/s, act 8192 B, res unknown, n_p 6000 n_g 600 -> one card
+       (pool_always_fits-fd-12k-default.server.log line 18; fpdiag day: one card 6833/7053 i/s vs -ts 1,1 6658/6885).
+     - pass count/report (rls_plan_ran + rls_report_phi_off): the same 3 real cases as test-rls-fork, asserting passes/pass_tokens of the decision line too.
+     - host syncs (pp_host_syncs): call 2 of pipe_first_wait-fpw-12k-pipe.server.log: PP_CHAIN, 40 layers, 2 passes of 3414, 0 off card -> flag, syncs 80 >= 78
+       logged waits (MUST FLAG); guards: 13740-token stream pass 0 off -> no flag; 4-token chain tail -> no flag; 2-token warmup decode chain 10240 off -> no flag.
+     - KNOWN FAILURE (print "KNOWN FAIL", do not count): pp_path_rules + pp_pick fed call 2's plan line (n 6828, xo 256, chain_sw true since the compute was
+       measured, busy false; mu/sd: stream 3470/3313, mix 3306/3309 (trial only, n > 4096), chain 3306/3309, dec 6611/4684, k x1..x16 ~3515-3519/3316, LP 6624/382
+       n=1; all unknown: rls_known needs n > 1) -> picks the prompt chain -> pp_host_syncs flags; desired: no per-layer host step. Starts passing when the
+       planner strikes the chains (or the stream's phantom 164 ms upload) for a pass with nothing off its card.
+  4. Commit (amend the WIP message once compiled + tested), update this note, report to the coordinator.
+
+FACTS FOR THE NEXT AGENT
+  - INV cause: g_pp_P/g_pp_ub/g_pp_Usum (pp_add) are the planner's; llama-context.cpp ~5371-5373 cuts the call after the planner (ubadapt_cache, g_pass_cap_fork,
+    KV retry 3/4 at ~5428, pipeline halves on force_pool_fits) and only calls llama_moe_cache_pp_repass_fork (features). The report's P line
+    (`P = n_tokens == g_pp_n && g_pp_P > 0 ? g_pp_P : ...`) divided by the planner's count. In this port (no pipeline) the INV line itself is rare (passes teach
+    in band, learned > 0) but the numbers were wrong (decision line, took buckets, compute fit, regret).
+  - The topk waits: prompt chain / decode chain layers keep a CPU split (llama-graph.cpp build_moe_ffn: mc_cpu_backend unless cstream or mix). In normal
+    pool-always runs (pool_always_fits, pipe_lp_stock_pass logs) 12k calls pick "stream" (one card) or "stream, layer parallel" (2 cards): no flag; only the
+    4-token tails take the chains (< 32 tokens, not flagged).
+  - Proof lines of a pool-always run on a model that fits (Qwen3.6, pool_always_fits-fd-12k-default.server.log): "decision placement = cache (the pool always:
+    4.0 GiB for non-expert weights, KV and compute buffers, the experts in the rest of the free VRAM 46.6 GiB)", "decision cards = one card (estimated): CUDA0",
+    "kv-tail: no -c: context 262144 tokens", "kv_tail_bind: ... fixed part 0.0 MiB, growing part 20480 B per cell", "boot fill: 10240 experts ... 10240 picked",
+    "kv-tail CUDA0: zone 256 -> 256 cells at 0.0 -> 39.7 MiB" (KV grows from ~0). Must NOT show "moe-cache: INV" / "split planner: INV" / "moe-cache: OFF".
+  - Speed evidence: day fpdiag (pool_always_fits, 2026-11-26): --moe off 8232/8836 i/s, cache one card 6833/7053, cache -ts 1,1 6658/6885 -> without the skipped
+    cache-path pipeline the 12k prompt loss on 2 cards vs static's pipelined split is ~17-20%, not the 4-6% night pipeline pair. Tell the coordinator.
+  - Inkling stays stock in this line (no cacheable layer until the fused port); after merging fused_gate_up_cache apply 1adb4da37f (moe_place_holds_tensor).
+  - Skipped: draft pick (ad71147d81 ad8e190c77 5e9c08d1bc d9b1561197 8db8d2a6af 653c67601d 60a6ef99cb), 075a242934 (= 4b91d48f3f in rel_up2), bug-log rows,
+    fused set (9c0e08cd54 b29d69fbf5 e6beebc447 66d4760149 1adb4da37f), 5010dcd85b, pipeline set (69c5df5cab 7d96809e29 662161ef43 a6cf8e38fb 37f4705907
+    2457e1fc60 3f6cbe52fc 62a8d234d2 309327a11b cb62b71fe9 550c304c6a 6aa712fb43).
