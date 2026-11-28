@@ -5955,21 +5955,55 @@ static int ggml_cuda_graph_chunk_size() {
     return chunk_size;
 }
 
+// fork: the executables of this context's other cached CUDA graphs are dropped (each warms up and is captured again at its next use): the device
+// memory a chunk's instantiation needs once part of its graph ran. An out-of-memory then can no longer give the call back: the layers that ran moved
+// their recurrent states on, and the caller cannot take those tokens back ("Compute error": Qwen3.8 Flash Next with its MTP draft, a verify graph's
+// chunk at layer 8 with 7 MiB free outside the pool and the room at its most, 2026-11-29). Returns how many executables were dropped.
+static size_t ggml_cuda_graph_drop_others_fork(ggml_backend_cuda_context * cuda_ctx, const ggml_cuda_graph * keep) {
+    size_t n = 0;
+    for (auto & kv : cuda_ctx->cuda_graphs) {
+        if (kv.second.get() == keep) { continue; }
+        for (cudaGraphExec_t inst : kv.second->instances) {
+            if (inst != nullptr) { (void) cudaGraphExecDestroy(inst); ++n; }
+        }
+        kv.second->instances.clear();
+        kv.second->warmup_complete = false;
+    }
+    (void) cudaGetLastError();
+    return n;
+}
+
+// dev: GGML_CUDA_INST_OOM_TEST=N makes the N-th chunk instantiation that comes after a part of its graph ran fail once with out of memory (the repro
+// of ggml_cuda_graph_drop_others_fork's case)
+static cudaError_t ggml_cuda_graph_instantiate_chunk_fork(cudaGraphExec_t * x, cudaGraph_t g) {
+    static const int test_at = getenv("GGML_CUDA_INST_OOM_TEST") ? atoi(getenv("GGML_CUDA_INST_OOM_TEST")) : 0;
+    if (test_at > 0 && g_cuda_chunks_run > 0) {
+        static std::atomic<int> test_n{0};
+        if (test_n.fetch_add(1) + 1 == test_at) {
+            GGML_LOG_WARN("%s: GGML_CUDA_INST_OOM_TEST: chunk instantiation %d after %d chunks of its graph ran fails with out of memory\n", __func__, test_at, (int) g_cuda_chunks_run);
+            return cudaErrorMemoryAllocation;
+        }
+    }
+    return ggml_cuda_graph_instantiate_fork(x, g);
+}
+
 // end the capture of chunk `idx`, update or create its executable and launch it
 static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, ggml_cuda_graph * graph, size_t idx) {
     cudaGraph_t cuda_graph = nullptr;
     CUDA_CHECK(cudaStreamEndCapture(cuda_ctx->stream(), &cuda_graph));
 
-    try {
-        if (idx < graph->instances.size()) {
+    auto make = [&]() {
+        if (idx < graph->instances.size() && graph->instances[idx].handle != nullptr) {
             ggml_cuda_graph_update_executable(graph->instances[idx], cuda_graph, cuda_ctx->device);
         } else {
-            GGML_ASSERT(idx == graph->instances.size());
-            graph->instances.emplace_back();
-            const cudaError_t ie = ggml_cuda_graph_instantiate_fork(&graph->instances[idx].handle, cuda_graph);
+            GGML_ASSERT(idx <= graph->instances.size());
+            const bool fresh = idx == graph->instances.size();
+            if (fresh) { graph->instances.emplace_back(); }
+            const cudaError_t ie = ggml_cuda_graph_instantiate_chunk_fork(&graph->instances[idx].handle, cuda_graph);
             if (ie == cudaErrorMemoryAllocation) {   // fork: see ggml_cuda_oom
                 (void) cudaGetLastError();
-                graph->instances.pop_back();
+                graph->instances[idx].handle = nullptr;
+                if (fresh) { graph->instances.pop_back(); }
                 throw ggml_cuda_oom{cuda_ctx->device, 0, "CUDA graph instantiation"};
             }
             if (ie != cudaSuccess) { ggml_cuda_graph_report_bad_kernels(cuda_graph, ie); }
@@ -5977,6 +6011,19 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
 #ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
             graph->instances[idx].clusters = ggml_cuda_graph_get_clusters(cuda_graph, cuda_ctx->device);
 #endif // USE_CUDA_GRAPH_CLUSTER_CHECK
+        }
+    };
+    try {
+        try {
+            make();
+        } catch (const ggml_cuda_oom &) {
+            // fork: a part of this graph ran: the others' executables make room, once (ggml_cuda_graph_drop_others_fork); before any part ran the caller
+            // takes the call back as before
+            const size_t dropped = g_cuda_chunks_run > 0 ? ggml_cuda_graph_drop_others_fork(cuda_ctx, graph) : 0;
+            if (dropped == 0) { throw; }
+            GGML_LOG_WARN("%s: CUDA%d: chunk %zu of a graph could not be instantiated after %d of its chunks ran: %zu executables of other graphs dropped, "
+                    "it is instantiated again\n", __func__, cuda_ctx->device, idx, (int) g_cuda_chunks_run, dropped);
+            make();
         }
     } catch (const ggml_cuda_oom &) {
         (void) cudaGraphDestroy(cuda_graph);   // the captured graph is not run: dropped, then the error goes on to ggml_backend_cuda_graph_compute
