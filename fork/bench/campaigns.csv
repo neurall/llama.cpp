@@ -13588,3 +13588,5 @@ stock-b12845-official-og-q40-tetrisc,2026-11-29 21:18:03,bench /m/o/q/olmoe-Q4_0
 cuda_chunk_fallback-kt-full-ub5248-pf14k,2026-11-29 21:19:31,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds cuda_chunk_fallback variants v test pf14k n=2,,
 cuda_chunk_fallback-kt-full-ub2624-pf14k,2026-11-29 21:20:57,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds cuda_chunk_fallback variants v test pf14k n=2,,
 cuda_chunk_fallback-ig-12k-pf12k1k,2026-11-29 21:23:15,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds cuda_chunk_fallback variants v test pf12k n=2,,
+stock-b12845-official-ig-12k-pf12k1k,2026-11-29 21:26:18,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds stock-b12845-official variants v test pf12k n=2,,
+cuda_chunk_fallback-dr-ub5248-pf14k,2026-11-29 21:28:53,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds cuda_chunk_fallback variants v test pf14k n=2,,
