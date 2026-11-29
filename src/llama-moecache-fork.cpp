@@ -11455,8 +11455,8 @@ void llama_moe_cache_vram_oom_fork(int cuda_device, size_t bytes) {
 // disabled": on an 8 GB RTX 4060 Inkling 2 Mini's experts ran on the CPU, 12k prompt 32 t/s where Strata reached 230, 2026-11-26). Its host copy is de-interleaved
 // in place once, before the cache takes the layer (gate_up_deinterleave_fork): both halves are then contiguous tensors with the usual stride, given to the cache
 // and to the graph (llama_gate_up_split_fork, build_moe_ffn) as views; the expert's scale serves both. The fused tensor is not read again by anything (its rows
-// moved). Only weights in host memory this process wrote: not file-mapped (CPU_Mapped: a write would fault or copy the page), not repacked for the CPU (the
-// views carry no repack layout). They have no file location, so the cache copies them from RAM, never from the file (whose layout stays fused).
+// moved). Weights in host memory this process wrote are split in place; file-mapped ones (CPU_Mapped: a write would fault or copy the page) into a pinned copy
+// of their own; not repacked ones (the views carry no repack layout). They have no file location, so the cache copies them from RAM, never from the file (whose layout stays fused).
 #include "llama-gate-up-split-fork.h"
 #include "llama-moe-loop-fork.h"
 static std::mutex g_split_mtx;
@@ -11477,10 +11477,14 @@ bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_ten
 
 // can a fused gate_up tensor be split in place (the rule above): host memory this process wrote, whole even rows, quantized. The scan asks it before it classifies
 // the layer (llama_cache_skip_of_fork's split), so a layer it cannot split is counted and named, not left out without a word
+// fork: a file-mapped tensor (CPU_Mapped, -lm mmap or a model past the pin budget with --moe rampool=0) is split too, into a pinned host copy of its own
+// (gate_up_split_layer): before, its layers were left out and their experts ran on the CPU ("moe-cache: OFF ... file-mapped", user 2026-11-29: fix that)
+static bool gate_up_is_mapped(const ggml_tensor * gu) { return gu && gu->buffer && strcmp(ggml_backend_buffer_name(gu->buffer), "CPU_Mapped") == 0; }
 static bool gate_up_can_split(const ggml_tensor * gu) {
-    return gu && gu->data && gu->buffer && ggml_backend_buffer_is_host(gu->buffer) && strcmp(ggml_backend_buffer_name(gu->buffer), "CPU_Mapped") != 0 &&
+    return gu && gu->data && gu->buffer && ggml_backend_buffer_is_host(gu->buffer) &&
            ggml_is_contiguous(gu) && gu->ne[1] % 2 == 0 && gu->ne[3] == 1 && ggml_is_quantized(gu->type);
 }
+static std::vector<ggml_backend_buffer_t> g_split_bufs;   // the pinned copies of file-mapped fused tensors; shortcut: kept for the process like g_split_ctx
 
 // the layer with its fused gate_up tensor split (a copy of it with ffn_gate_exps / ffn_up_exps set), or nullptr when it has none or it cannot be split here
 static const llama_layer * gate_up_split_layer(const llama_model & model, size_t il, std::vector<uint8_t> & tmp) {
@@ -11496,16 +11500,33 @@ static const llama_layer * gate_up_split_layer(const llama_model & model, size_t
     const int64_t n_ff  = gu->ne[1] / 2;
     const size_t  half  = (size_t) n_ff * gu->nb[1];
     const int64_t t0    = ggml_time_us();
-    tmp.resize(ggml_nbytes(gu));
-    memcpy(tmp.data(), gu->data, ggml_nbytes(gu));
-    gate_up_deinterleave_fork((uint8_t *) gu->data, tmp.data(), n_exp, half);
+    const bool mapped = gate_up_is_mapped(gu);
+    ggml_backend_buffer_t cbuf = nullptr;   // mapped: the file's pages are never written, the halves go to a pinned copy
+    if (mapped) {
+        ggml_backend_buffer_type_t bt = ggml_backend_cpu_buffer_type();
+        if (ggml_backend_dev_t gd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) { if (auto hb = ggml_backend_dev_host_buffer_type(gd)) { bt = hb; } }
+        cbuf = ggml_backend_buft_alloc_buffer(bt, ggml_nbytes(gu));
+        if (!cbuf) { return nullptr; }
+        gate_up_deinterleave_fork((uint8_t *) ggml_backend_buffer_get_base(cbuf), (const uint8_t *) gu->data, n_exp, half);
+    } else {
+        tmp.resize(ggml_nbytes(gu));
+        memcpy(tmp.data(), gu->data, ggml_nbytes(gu));
+        gate_up_deinterleave_fork((uint8_t *) gu->data, tmp.data(), n_exp, half);
+    }
     std::lock_guard<std::mutex> lk(g_split_mtx);
     if (!g_split_ctx) {
-        const ggml_init_params ip = { ggml_tensor_overhead() * (2 * model.layers.size() + 2), nullptr, true };
+        const ggml_init_params ip = { ggml_tensor_overhead() * (3 * model.layers.size() + 2), nullptr, true };
         g_split_ctx = ggml_init(ip);
     }
-    ggml_tensor * g = ggml_view_3d(g_split_ctx, gu, gu->ne[0], n_ff, n_exp, gu->nb[1], half, 0);
-    ggml_tensor * u = ggml_view_3d(g_split_ctx, gu, gu->ne[0], n_ff, n_exp, gu->nb[1], half, (size_t) n_exp * half);
+    ggml_tensor * src = gu;
+    if (cbuf) {
+        g_split_bufs.push_back(cbuf);
+        src = ggml_dup_tensor(g_split_ctx, gu);
+        ggml_format_name(src, "blk.%zu.ffn_gate_up_exps.split", il);
+        ggml_backend_tensor_alloc(cbuf, src, ggml_backend_buffer_get_base(cbuf));
+    }
+    ggml_tensor * g = ggml_view_3d(g_split_ctx, src, gu->ne[0], n_ff, n_exp, gu->nb[1], half, 0);
+    ggml_tensor * u = ggml_view_3d(g_split_ctx, src, gu->ne[0], n_ff, n_exp, gu->nb[1], half, (size_t) n_exp * half);
     ggml_backend_view_init(g);
     ggml_backend_view_init(u);
     ggml_format_name(g, "blk.%zu.ffn_gate_exps.weight", il);
