@@ -2873,6 +2873,12 @@ static bool moe_uses_swiglu_clamp(llm_arch arch, const llama_hparams & hparams) 
            (arch == LLM_ARCH_DFLASH && hparams.dsv4_hc_mult > 0) || arch == LLM_ARCH_HY_V4 || arch == LLM_ARCH_HY_V4_FLASH;
 }
 
+// fork: one tensor a model's layer builds beside its routed experts (the shared expert) and wants run inside the bell's window (build_moe_ffn below).
+// Set before build_moe_ffn, taken there; one graph is built at a time per thread
+static thread_local ggml_tensor * g_moe_side_fork = nullptr;
+void llama_moe_side_set_fork(ggml_tensor * t) { g_moe_side_fork = t; }
+ggml_tensor * llama_moe_side_take_fork() { ggml_tensor * t = g_moe_side_fork; g_moe_side_fork = nullptr; return t; }
+
 ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * cur,
          ggml_tensor * gate_inp,
@@ -3562,6 +3568,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             mc_slot_ids = ggml_moe_bell(ctx0, mc_bell_ids, mcache->dev_table, mc_inp, mc_bell);   // [n_expert_used * n_tokens, 1]: each pick's block, published to the host
             ggml_backend_sched_set_tensor_backend(sched, mc_slot_ids, mc_bell_b);
             cb(mc_slot_ids, "ffn_moe_bell", il);
+            // fork: work the model hands in (llama_moe_side_set_fork, e.g. the shared expert) runs on the card right after the bell published this
+            // layer's picks, while the host computes the missing experts: the card's window before it waits for their rows grows by it
+            if (ggml_tensor * side = llama_moe_side_take_fork()) {
+                ggml_build_forward_expand(gf, mc_slot_ids);
+                ggml_build_forward_expand(gf, side);
+            }
             mc_slot_ids = ggml_reshape_2d(ctx0, mc_slot_ids, n_expert_used, n_tokens);   // the card's products take them per token
         } else {
             ggml_tensor * ids_flat = ggml_reshape_1d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used*n_tokens);
