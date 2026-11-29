@@ -16,6 +16,21 @@ int main() {
     assert(!llama_hcq8_wanted_fork(true, "blk.7.hc_attn_norm.weight", true, 2560, false));
     assert(!llama_hcq8_wanted_fork(true, "blk.7.xhc_attn_up.weight", true, 320, false));   // a longer name ending the same
     assert(!llama_hcq8_wanted_fork(true, "blk.7.ffn_gate_inp.weight", true, 2560, false));
+    // --moe dense-q8 (2026-11-29): ERNIE 5.5's dense BF16 matrices; the hc rule alone took none of them
+    assert(!llama_hcq8_wanted_fork(true, "blk.3.attn_q_b.weight", true, 1024, false));
+    assert(llama_denseq8_wanted_fork(true, "blk.3.attn_q_b.weight", true, 1024, false));
+    assert(llama_denseq8_wanted_fork(true, "blk.3.attn_output_a.weight", true, 4096, false));
+    assert(llama_denseq8_wanted_fork(true, "blk.5.ffn_down_shexp.weight", true, 2048, false));
+    assert(llama_denseq8_wanted_fork(true, "blk.0.ffn_up.weight", true, 4096, false));
+    assert(llama_denseq8_wanted_fork(true, "output.weight", true, 4096, false));
+    assert(!llama_denseq8_wanted_fork(true, "blk.3.ffn_gate_inp.weight", true, 4096, false));       // the router
+    assert(!llama_denseq8_wanted_fork(true, "blk.3.ffn_up_exps.weight", true, 4096, false));        // experts
+    assert(!llama_denseq8_wanted_fork(true, "blk.3.indexer.attn_q_b.weight", true, 1024, false));   // the indexer
+    assert(!llama_denseq8_wanted_fork(true, "token_embd.weight", true, 4096, false));
+    assert(!llama_denseq8_wanted_fork(true, "blk.3.attn_k_b.weight", true, 192, false));
+    assert(!llama_denseq8_wanted_fork(true, "blk.3.attn_q_b.weight", true, 1024, true));            // host buffer
+    assert(!llama_denseq8_wanted_fork(false, "blk.3.attn_q_b.weight", true, 1024, false));          // switch off
+    assert(!llama_denseq8_wanted_fork(true, "blk.3.attn_q_b.weight", false, 1024, false));          // not BF16
     printf("ok: hc-q8 decision\n");
     return 0;
 }
