@@ -521,8 +521,10 @@ void launch_mul_mat_vec_f_cuda(
     // fork: short rows of a tall matrix (Qwen3.8's 10240 x 320 bf16 hyper-connection weights, two products a layer in decode): a warp a row and up to 8 rows a
     // block. The rule above gave every row its own block of 160 threads with one product each and a reduction through shared memory: 17.1 us a call on a 3090
     // (nsys), 1.6 ms of a decode token's 13.2 ms of kernels.
+    // GGML_CUDA_MMV_ROW_WARP_MAX: the longest row it takes (A/B for ERNIE 5.5's 1024-column q_b and attn_gate, 113 and 41 us at 370-590 GB/s)
+    static const int64_t row_warp_max = [] { const char * e = getenv("GGML_CUDA_MMV_ROW_WARP_MAX"); return e ? (int64_t) atoll(e) : (int64_t) 512; }();
     int64_t rows_per_block = 1;
-    if (ncols_dst == 1 && ids == nullptr && ncols <= 512 && nrows >= 1024) {
+    if (ncols_dst == 1 && ids == nullptr && ncols <= row_warp_max && nrows >= 1024) {
         for (int64_t r = 8; r > 1 && rows_per_block == 1; r /= 2) {
             if (nrows % r == 0) { rows_per_block = r; }
         }
