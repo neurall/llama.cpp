@@ -1,4 +1,5 @@
 #include "llama-graph.h"
+#include "llama-router-fork.h"   // llm_router_weights_fork: the router behind a selection the model computed itself
 #include "llama-nextnrows-fork.h"
 #include "llama-passplan-fork.h"
 #include "llama-splitplan-fork.h"
@@ -3338,12 +3339,18 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         static const int bell_defer = [] { const char * e = moe_opt("defer"); return e ? atoi(e) : 0; }();
         // fork 2026-11-28: a call of a few tokens (an MTP verify call) rings too, once a layer with every token's picks; a 2-token call ran the scheduler's host
         // steps every layer (5.3 stream waits a token). llama_moe_cache_bell_fork says how many tokens the bell takes (nullptr: more).
-        if (n_tokens >= 1 && cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !mc_cstream && bell_defer <= 0 && !selected_experts_in &&
+        // fork 2026-11-29: a layer whose model picks the experts itself rings too (ERNIE 5.5: a top-k over the sum of two sigmoids, handed in as the selection).
+        // It was left to the scheduler's host steps: 172 splits a decode token on two cards (86 graph launches, 113 stream waits, 87 read-backs; -ev kern,
+        // list ernie55 cell ernie-tetris), where a model with the bell runs one graph a card. Its router's weights are the ones behind the selection.
+        // A selection beside a router handed in as gate_inp (DeepSeek 4's hash layers: ids looked up by token) keeps the host steps, as before.
+        ggml_tensor * bell_router_w = router_w ? router_w : llm_router_weights_fork(selected_experts_in);
+        const bool    bell_sel_ok   = !selected_experts_in || (!router_w && bell_router_w);
+        if (n_tokens >= 1 && cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !mc_cstream && bell_defer <= 0 && bell_sel_ok &&
                 !(mcache->pred_on && (mcache->pred_all || mcache->pred_w)) && ggml_is_contiguous(mc_inp)) {
             // only a layer whose router runs on the card that holds its cache: the bell is mapped for that card, and a bell op placed on the other card wrote
             // out of its range (OLMoE, 2 cards, 2026-11-18: Xid 13 at the one layer whose dense part and cache are on different cards)
             const ggml_backend_dev_t cache_dev  = mcache->dev_table && mcache->dev_table->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mcache->dev_table->buffer)) : nullptr;
-            const ggml_backend_dev_t router_dev = router_w && router_w->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(router_w->buffer)) : nullptr;
+            const ggml_backend_dev_t router_dev = bell_router_w && bell_router_w->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(bell_router_w->buffer)) : nullptr;
             if (cache_dev && cache_dev == router_dev) {
                 for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
                     if (ggml_backend_get_device(ggml_backend_sched_get_backend(sched, i)) == cache_dev) { mc_bell_b = ggml_backend_sched_get_backend(sched, i); }
@@ -3537,7 +3544,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // get_rows batches over ids->ne[1] only when the table has matching ne[2]: flatten
         // fork: decode read-ahead (Kimi K3.1, 2026-11-20): the next layer's router on this layer's router input, its top picks published on a bell of their
         // own ahead of this layer's; the host reads the ones the card has no block for into the RAM pool while this layer is served (llama_moe_cache_bell_pred_fork)
-        if (mc_bell && n_tokens == 1 && il + 1 < (int) model.layers.size()) {   // one token's router: the read-ahead is for decode tokens
+        if (mc_bell && n_tokens == 1 && !selected_experts_in && il + 1 < (int) model.layers.size()) {   // one token's router: the read-ahead is for decode tokens; a model's own selection is no plain router on this input
             void * llama_moe_cache_bell_pred_fork(const llama_moe_cache_layer_fork * next, int64_t k);   // llama-moecache-fork.cpp (no header edit)
             const llama_layer & nl = model.layers[il + 1];
             ggml_tensor * rin = probs_in && probs_in->op == GGML_OP_MUL_MAT ? probs_in->src[1] : mc_inp;
