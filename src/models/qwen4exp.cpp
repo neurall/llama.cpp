@@ -479,6 +479,9 @@ llama_model_qwen4exp::graph::build_hc_mix(
     if (!w_down_inject && w_inject) {
         inject = ggml_scale(ctx0, build_lora_mm(w_inject, xn), 1.0f / (float) hc);
         cb(inject, "hc_inject", il);
+        // fork: into the graph here, so the normalized streams xn die before the block (attention or the experts): its only other reader comes after the
+        // block (build_hc_combine), and xn ([n_embd, hc] a token) stayed alive across it, 0.039 MiB a token at a Qwen3.8 stream pass's peak (8 GB 4060)
+        ggml_build_forward_expand(gf, inject);
     }
 
     return { mixed, inject };

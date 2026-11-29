@@ -4291,20 +4291,31 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         }
         // cstream part: the card's chain over its blocks. Its table holds only its range (-1 elsewhere: those rows are zeroed and skipped), so it reads every token's ids;
         // the table read starts the part's split, where cs_split_cb waits for the card's uploads ("-s": a shadow of the layer on that card)
-        auto cs_chain = [&](const split_part & pt, ggml_tensor * x) {
+        auto cs_slots = [&](const split_part & pt) {   // the part's table read over every token's ids: it starts the part's split (cs_split_cb)
+            ggml_tensor * sl = ggml_get_rows(ctx0, pt.pc->dev_table, cs_ids);
+            ggml_backend_sched_set_tensor_backend(sched, sl, pt.b);
+            if (const int six = llama_moe_cache_cs_shadow_ix_fork(pt.pc); six < 0) { ggml_format_name(sl, "ffn_moe_cs_slots-%d", il); }
+            else { ggml_format_name(sl, "ffn_moe_cs_slots-%d-s%d", il, six); }   // cs_split_cb finds the ring entry by the shadow's index
+            return ggml_reshape_2d(ctx0, sl, n_expert_used, n_tokens);
+        };
+        // sl_all, nt > 0: the chain of the tokens [t0, t0 + nt) only, over the part's table read sl_all (a token piece, below); no per-expert scales there
+        auto cs_chain = [&](const split_part & pt, ggml_tensor * x, ggml_tensor * sl_all = nullptr, int64_t t0 = 0, int64_t nt = 0) {
             // every op on the part's card (the expert chain pins through mm_id_backend): left free, a shadow's matmul ran beside its input and the scheduler
             // copied the whole class view there as an input (Qwen3.8 staging=0: an 8657 MiB graph at 3168 tokens against 3904 lent, passes cut to 384)
             auto pin = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, pt.b); return t; };
-            ggml_tensor * sl = pin(ggml_get_rows(ctx0, pt.pc->dev_table, cs_ids));
-            if (const int six = llama_moe_cache_cs_shadow_ix_fork(pt.pc); six < 0) { ggml_format_name(sl, "ffn_moe_cs_slots-%d", il); }
-            else { ggml_format_name(sl, "ffn_moe_cs_slots-%d-s%d", il, six); }   // cs_split_cb finds the ring entry by the shadow's index
-            sl = ggml_reshape_2d(ctx0, sl, n_expert_used, n_tokens);
+            ggml_tensor * sl = sl_all ? sl_all : cs_slots(pt);
+            ggml_tensor * sel = selected_experts;
+            if (nt > 0) {
+                x   = ggml_view_3d(ctx0, x, x->ne[0], x->ne[1], nt, x->nb[1], x->nb[2], t0 * x->nb[2]);
+                sl  = ggml_view_2d(ctx0, sl, sl->ne[0], nt, sl->nb[1], t0 * sl->nb[1]);
+                sel = ggml_view_2d(ctx0, sel, sel->ne[0], nt, sel->nb[1], t0 * sel->nb[1]);
+            }
             auto mm = [&](ggml_tensor * w, ggml_tensor * in) {
                 ggml_tensor * m = ggml_mul_mat_id(ctx0, w, in, sl);
                 // zero first: the ids of the other parts' ranges are -1 (a part with every expert has none, unless the mix's table masks the other card's: NaN on
                 // Qwen3.6, mix_on_stream: the home part's down matmul left 148 output values unwritten, the weighted sum made NaN logits of them)
                 if (pt.lo > 0 || pt.hi < n_expert || mix_on) { ggml_fork_mmid_set_neg_ids(m); }
-                m->src[3] = selected_experts;
+                m->src[3] = sel;
                 m->src[4] = pt.pc->dev_table;
                 return pin(m);
             };
@@ -4320,36 +4331,40 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             return sc(mm(pt.pc->down_c, pin(mc_act(gate_t, up_t))), down_exps_s);
         };
         std::vector<ggml_tensor *> partial(parts.size());
+        // fork: token pieces (--moe cs-pieces=0: off, the A/B). A one-card stream part's whole chain (up, gate, activation, down, weighting, sum) runs in token
+        // pieces, each piece's [n_ff | n_embd, n_expert_used, t] outputs freed before the next, and with every part on one card the parts' sums add up as each
+        // part ends, not at the layer's end. A pass then lends its hidden state and one piece's chain, not every part's chain over every token: Qwen3.8 on an
+        // 8 GB 4060 lent 0.32 MiB a token (one part's chain over all tokens ~0.12, the 8 parts' kept sums ~0.08, the hyper-connection state ~0.09), passes of
+        // 3520 tokens, 4 expert streams for a 13.8k prompt, where Strata's layer-major prompt streams twice (2026-11-29). The pieces' down outputs are no larger
+        // than twice the layer's output (n_expert_used / 2 pieces); each piece reads the part's blocks again (VRAM reads, no uploads). The part's blocks are
+        // freed behind the last piece's matmuls (its cs_rel). Replaces --moe down-chunk=1 (the down matmul alone, a one-part layer only, 2026-11-23).
+        static const bool cs_pieces = [] { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; }();
+        const bool cs_prog = cs_pieces && moe_ranges.empty() && !mc_mix_b && !mix_on && parts.size() > 1 &&
+                std::all_of(parts.begin(), parts.end(), [&](const split_part & p) { return p.pc && p.b == parts[0].b; }) &&
+                std::none_of(cur_part.begin(), cur_part.end(), [](const ggml_tensor * t) { return t != nullptr; }) &&
+                std::none_of(w_part.begin(), w_part.end(), [](const ggml_tensor * t) { return t != nullptr; });
+        ggml_tensor * prog_sum = nullptr;   // cs_prog: the sum of the parts so far
         for (size_t i = 0; i < parts.size(); ++i) {
             mm_id_backend = parts[i].b;
             mm_id_lo = (int32_t) parts[i].lo;
             mm_id_hi = (int32_t) parts[i].hi;
             ggml_tensor * chain_in = !moe_ranges.empty() ? range_in(parts[i].b) : (cur_part[i] ? cur_part[i] : cur);
-            // --moe down-chunk=1 (A/B): a one-card stream part's down matmul, weighting and sum in token chunks, each chunk's [n_embd, n_expert_used, t] output
-            // freed before the next: the pass's graph lends that much less of the expert cache (Qwen3.8 15.5k: the down output, 1518 MiB, is the graph's peak).
-            // The part's blocks are released behind the last chunk's matmul.
-            static const bool down_chunk = [] { const char * e = moe_opt("down-chunk"); return e && atoi(e) != 0; }();
             const int64_t n_used_c = (int64_t) hparams.n_expert_used(il);
-            const int64_t n_chunk  = std::min<int64_t>((n_used_c + 1) / 2, n_tokens / 512);
-            // (not with a down scale: cs_chain then ends in the scale's multiply, and the chunks below take its result for the down matmul)
-            if (down_chunk && parts[i].pc && parts.size() == 1 && moe_ranges.empty() && n_chunk > 1 && n_used_c == n_expert_used && !post_exp_norm &&
-                    !weight_before_ffn && !w_part[i] && !cur_part[i] && !down_exps_s) {
-                ggml_tensor * d = cs_chain(parts[i], chain_in);
-                ggml_tensor * act = d->src[1], * sl = d->src[2], * sel = d->src[3];
+            const int64_t n_piece  = std::min<int64_t>((n_used_c + 1) / 2, n_tokens / 512);
+            if (cs_pieces && parts[i].pc && moe_ranges.empty() && n_piece > 1 && n_used_c == n_expert_used && !post_exp_norm && !weight_before_ffn &&
+                    !w_part[i] && !cur_part[i] && !mc_mix_b && !up_exps_s && !gate_exps_s && !down_exps_s &&
+                    chain_in->ne[1] == 1 && chain_in->ne[2] == n_tokens) {
                 auto pin = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, parts[i].b); return t; };
+                ggml_tensor * sl  = cs_slots(parts[i]);
                 ggml_tensor * out = nullptr;
-                for (int64_t c = 0; c < n_chunk; ++c) {
-                    const int64_t t0 = n_tokens * c / n_chunk, nt = n_tokens * (c + 1) / n_chunk - t0;
-                    ggml_tensor * act_c = ggml_view_3d(ctx0, act, act->ne[0], act->ne[1], nt, act->nb[1], act->nb[2], t0 * act->nb[2]);
-                    ggml_tensor * sl_c  = ggml_view_2d(ctx0, sl, sl->ne[0], nt, sl->nb[1], t0 * sl->nb[1]);
-                    ggml_tensor * m = ggml_mul_mat_id(ctx0, d->src[0], act_c, sl_c);
-                    memcpy(m->op_params, d->op_params, sizeof(m->op_params));
-                    m->src[3] = ggml_view_2d(ctx0, sel, sel->ne[0], nt, sel->nb[1], t0 * sel->nb[1]);
-                    m->src[4] = d->src[4];
-                    pin(m);
+                { static int said = 0; if (said++ < 2) { LLAMA_LOG_WARN("%s: cs-pieces: layer %d, %lld tokens in %lld pieces a part, %zu part(s)%s\n", __func__, il,
+                        (long long) n_tokens, (long long) n_piece, parts.size(), cs_prog ? ", the parts' sums added as each ends" : ""); } }
+                for (int64_t c = 0; c < n_piece; ++c) {
+                    const int64_t t0 = n_tokens * c / n_piece, nt = n_tokens * (c + 1) / n_piece - t0;
+                    ggml_tensor * d   = cs_chain(parts[i], chain_in, sl, t0, nt);
                     ggml_tensor * w_c = ggml_view_3d(ctx0, weights, 1, n_used_c, nt, weights->nb[1], weights->nb[2], t0 * weights->nb[2]);
-                    ggml_tensor * e = pin(ggml_mul_inplace(ctx0, m, w_c));
-                    if (c + 1 == n_chunk) { ggml_format_name(e, "ffn_moe_cs_rel-%d", il); }
+                    ggml_tensor * e   = pin(ggml_mul(ctx0, d, w_c));   // not in place: see reduce (the allocator still reuses d's buffer)
+                    if (c + 1 == n_piece) { ggml_format_name(e, "ffn_moe_cs_rel-%d", il); }   // the part's blocks are freed behind its last matmuls
                     ggml_tensor * sum = ggml_view_2d(ctx0, e, n_embd, nt, e->nb[2], 0);
                     for (int64_t k = 1; k < n_used_c; ++k) { sum = pin(ggml_add(ctx0, sum, ggml_view_2d(ctx0, e, n_embd, nt, e->nb[2], k * e->nb[1]))); }
                     out = out ? pin(ggml_concat(ctx0, out, sum, 1)) : sum;
@@ -4366,6 +4381,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 ggml_build_forward_expand(gf, p16);
                 partial[i] = ggml_cast(ctx0, p16, GGML_TYPE_F32);
                 ggml_backend_sched_set_tensor_backend(sched, partial[i], owner_b);
+                continue;
+            }
+            if (cs_prog) {   // one card: the part's sum joins the sum so far, so no part's sum waits for the layer's end
+                prog_sum = prog_sum ? ggml_add(ctx0, prog_sum, partial[i]) : partial[i];
+                ggml_backend_sched_set_tensor_backend(sched, prog_sum, parts[i].b);
+                ggml_build_forward_expand(gf, prog_sum);
+                partial[i] = i + 1 == parts.size() ? prog_sum : nullptr;
                 continue;
             }
             ggml_build_forward_expand(gf, partial[i]); // in this order: the helpers' chains issued first (slowest link first), the owner's last
@@ -4410,6 +4432,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // helpers was computed on the second helper: one card's result crossed to another helper and only then to the owner.)
         ggml_tensor * moe_out = mc_mix_b ? reduce(down_g, owner_b, nullptr) : nullptr;
         auto add_part = [&](size_t i) {
+            if (!partial[i]) { return; }   // cs_prog: added into the last part's sum already
             if (!moe_out) { moe_out = partial[i]; return; }
             moe_out = ggml_add(ctx0, moe_out, partial[i]);
             if (owner_b) { ggml_backend_sched_set_tensor_backend(sched, moe_out, owner_b); }
