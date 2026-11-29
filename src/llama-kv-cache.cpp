@@ -26,6 +26,9 @@
 #include <unordered_map>
 
 size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens);   // fork: the KV limit for a prompt ubatch (llama-moecache-fork.cpp; declared here, no header edit)
+// fork: a state restore (state_read_meta) asks find_slot for all its cells at once: it runs no prompt pass, so the pass cap above is not its limit. With it, the server's
+// prompt cache refused a 15486-token state on an 8 GB card ("a 15486-token pass ... is refused: its graph is sized 4388.6 MiB") and processed the prompt again (2026-11-29)
+static thread_local bool g_kv_restoring = false;
 
 #include "llama-kvpad-fork.h"
 uint64_t llama_moe_cache_kv_backed_fork(void);   // fork: llama-moecache-fork.cpp: the cells every growing KV record backs with finite rows now (declared here, no header edit)
@@ -1412,7 +1415,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
         const auto & cells = v_cells[seq_to_stream[seq_id]];
         uint32_t csize = kv_tail_cap(cells.size());   // kv-tail: the cells the expert pool can hold (with a floor of experts kept), else all
-        if (kv_tail_on && n_tokens >= 64) {   // a prompt ubatch: its pass also needs a prompt graph's lend in front of the KV (llama_moe_cache_kv_tail_cap_n_fork)
+        if (kv_tail_on && n_tokens >= 64 && !g_kv_restoring) {   // a prompt ubatch: its pass also needs a prompt graph's lend in front of the KV (llama_moe_cache_kv_tail_cap_n_fork)
             csize = (uint32_t) std::min<size_t>(csize, llama_moe_cache_kv_tail_cap_n_fork((void *) this, n_tokens));
         }
 
@@ -3340,7 +3343,9 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
                 }
             }
         } else {
+            g_kv_restoring = true;
             sinfo = find_slot(ubatch, false);
+            g_kv_restoring = false;
             if (sinfo.empty()) {
                 LLAMA_LOG_ERROR("%s: failed to find %d available cells in kv cache\n", __func__,  cell_count);
                 return false;
