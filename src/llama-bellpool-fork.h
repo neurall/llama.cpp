@@ -28,6 +28,20 @@
 #include <pthread.h>
 #include <sched.h>
 #endif
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
+
+// one check of a spin wait: the core's pipeline goes to its SMT sibling meanwhile (x86 pause, Arm yield). A bare spin that read the clock on every
+// check took 57% of a worker's samples in clock_gettime (perf, Qwen3.8 MTP depth 2, 2026-11-29) and the issue slots of the sibling, where the
+// decode thread may run
+static inline void bellpool_pause() {
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    _mm_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield");
+#endif
+}
 
 typedef void (*bellpool_dot_t)(int n, float * s, size_t bs, const void * x, size_t bx, const void * y, size_t by, int nrc);
 typedef void (*bellpool_quant_t)(const float * x, void * y, int64_t n);
@@ -164,17 +178,22 @@ struct bellpool {
     }
 
     void wait_phase(int k, int target) {
-        while (phase_done[k].load(std::memory_order_acquire) < target) { /* spin: a layer's phases are microseconds */ }
+        while (phase_done[k].load(std::memory_order_acquire) < target) { bellpool_pause(); }   // a layer's phases are microseconds
     }
 
     void loop(int w) {
         uint64_t seen = 0;
         auto idle_from = std::chrono::steady_clock::now();
+        uint32_t checks = 0;
         for (;;) {
             uint64_t g = gen.load(std::memory_order_acquire);
             if (g == seen) {
                 if (stop) { return; }
-                if (std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - idle_from).count() > spin_us) {
+                bellpool_pause();
+                if ((++checks & 63u) != 0) { continue; }   // the clock once every 64 checks
+                const int64_t idle = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - idle_from).count();
+                // no yield before the sleep: rows are split ahead over the workers, a worker the scheduler parks holds the whole layer at the phase wait
+                if (idle > spin_us) {
                     std::unique_lock<std::mutex> lk(mtx);
                     sleeping++;
                     cv.wait(lk, [&] { return gen.load() != seen || stop; });
@@ -182,6 +201,7 @@ struct bellpool {
                 }
                 continue;
             }
+            checks = 0;
             seen = g;
             if (stop) { return; }
             up_gate(w);
