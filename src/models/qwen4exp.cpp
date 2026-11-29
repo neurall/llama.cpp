@@ -481,7 +481,10 @@ llama_model_qwen4exp::graph::build_hc_mix(
         cb(inject, "hc_inject", il);
         // fork: into the graph here, so the normalized streams xn die before the block (attention or the experts): its only other reader comes after the
         // block (build_hc_combine), and xn ([n_embd, hc] a token) stayed alive across it, 0.039 MiB a token at a Qwen3.8 stream pass's peak (8 GB 4060)
-        ggml_build_forward_expand(gf, inject);
+        // --moe hc-inject-early: 1 (default) prompt passes only (the peak that needed it), 2 every graph, 0 never. Decode keeps the old order: with it on every
+        // graph Qwen3.8 decoded 3% slower (gate 2026-11-29: 78.0-78.9 against 80.4-81.6 o/s, two cards)
+        static const int early = [] { const char * e = llama_moe_get_opt("hc-inject-early"); return e ? atoi(e) : 1; }();
+        if (early == 2 || (early == 1 && n_tokens > 1)) { ggml_build_forward_expand(gf, inject); }
     }
 
     return { mixed, inject };
