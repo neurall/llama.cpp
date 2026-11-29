@@ -19,6 +19,17 @@ inline bool dsplit_hw_due(int64_t n_tokens, int64_t t_now_us, int64_t t_last_us)
     return n_tokens >= 64 || t_last_us == 0 || t_now_us - t_last_us > 1000000;
 }
 
+// A call that runs prompt passes (sized, planned, reported, learned from) against a decode call of a few tokens (the verify call of a draft window, a draft
+// context's catch-up). A prompt is the prompt call of llama_context::decode: several tokens, at most one with logits, on the context that owns the cache.
+// Every other call of several tokens is a pass only above the smallest pass a prompt is cut into (granule). The rule was n_tokens > 1: every verify call of
+// 2 tokens was booked as a prompt pass: a planner sample and the state file written, the cards' prompt counters read, the VRAM looked at, the pass limits
+// read from /proc and two log lines (Qwen3.8 with its MTP draft, depth 1: about 1.2 ms of a 24 ms round with the card idle, perf + spans 2026-11-29)
+inline bool call_is_pass(int64_t n_tokens, int64_t n_out, bool ctx_other, int64_t granule) {
+    if (n_tokens <= 1) { return false; }
+    if (!ctx_other && n_out <= 1) { return true; }
+    return n_tokens > granule;
+}
+
 // ---- strategy estimators (user 2026-11-10: "all our strategy deciders implemented as properly named functions taking all key metrics and returning new estimated time per token,
 // so planner can combine more strategies working in parallel") ----
 // One function per strategy. In: the measured rates and the byte counts of the call being planned (pp_metrics, filled once in llama_moe_cache_pp_decide_fork). Out: us per prompt
