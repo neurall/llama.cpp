@@ -3305,10 +3305,13 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
               else:
                   res, logf = server_run(build, env, args, "/completion",
                                    {"prompt": ovr_prompt(_pf_text), "n_predict": _np,
-                                    "cache_prompt": False, **GREEDY, **(FIXED if test == "fix12k" else {}), **({"n_probs": 1} if os.environ.get("RUN_DBG_TOKENS") else {})})
+                                    "cache_prompt": False, **GREEDY, **(FIXED if test == "fix12k" else {}), **({"n_probs": max(1, int(os.environ.get("RUN_DBG_TOKENS") or 1))} if os.environ.get("RUN_DBG_TOKENS") else {})})
             t = res["timings"]
             if os.environ.get("RUN_DBG_TOKENS") and res.get("completion_probabilities"):   # debug: the answer's first tokens and their log probabilities: two paths of a prompt pass must give the same first one
                 print("DBG PROBS: " + str([(x.get("id"), round(x.get("logprob", 0.0), 5)) for x in res["completion_probabilities"][:8]]), flush=True)
+                _t0 = res["completion_probabilities"][0].get("top_logprobs") or res["completion_probabilities"][0].get("top_probs") or []
+                if len(_t0) > 1:   # RUN_DBG_TOKENS=N: the first position's top N, to tell a near tie from a broken pass (kvsplit, 2026-11-29)
+                    print("DBG TOP0: " + str([(x.get("id"), round(x.get("logprob", 0.0), 5)) for x in _t0]), flush=True)
             if os.environ.get("RUN_TRUE_PPL"):   # K:L: K prompts of L tokens through the server's prompt path, the log probability of the real next token of each. Perplexity of a path of the prompt pass:
                 # llama-perplexity's batches ask logits for many tokens and are no prompt calls, so it never reaches the prompt chain, the mix or the prediction. Per slice, so arms compare pair by pair.
                 _k, _l = map(int, os.environ["RUN_TRUE_PPL"].split(":"))
