@@ -2133,6 +2133,8 @@ bool llama_model_loader::load_all_data(
     // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
     // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
     ggml_backend_buffer_ptr read_buf;
+    std::unique_ptr<ggml_bf16_t[]> conv_read;   // fork: the load-time conversion's read buffer, reused (fresh pages per tensor fault in on the reading thread)
+    size_t conv_cap = 0;
     for (struct ggml_tensor * cur : tensors) {
         const auto * weight = get_weight(ggml_get_name(cur));
         if (weight == nullptr) {
@@ -2151,10 +2153,10 @@ bool llama_model_loader::load_all_data(
         // fork: --moe hc-q8: a matrix the file holds as BF16 and the model as Q8_0 (create_tensor): read, converted, set; none of the paths below
         if (cur->type != GGML_TYPE_BF16 && weight->tensor->type == GGML_TYPE_BF16 && ggml_is_quantized(cur->type) && cur->data) {   // --moe hc-q8 / dense-type
             const int64_t n_el = ggml_nelements(cur);
-            std::unique_ptr<ggml_bf16_t[]> b(new ggml_bf16_t[(size_t) n_el]);   // not zero-filled: one thread spent ~15 s on that for ERNIE 5.5
+            if (conv_cap < (size_t) n_el) { conv_cap = (size_t) n_el; conv_read.reset(new ggml_bf16_t[conv_cap]); }   // not zero-filled: one thread spent ~15 s on that for ERNIE 5.5
             const auto & file = files.at(weight->idx);
             file->seek(weight->offs, SEEK_SET);
-            file->read_raw(b.get(), (size_t) n_el*sizeof(ggml_bf16_t));
+            file->read_raw(conv_read.get(), (size_t) n_el*sizeof(ggml_bf16_t));
             std::unique_ptr<uint8_t[]> q(new uint8_t[n_size]);
             {   // on every CPU thread, each through its own small F32 buffer: one thread took 37 s for ERNIE 5.5's 16.5 GiB (load 45 -> 82 s, 2026-11-29)
                 const int64_t ne0 = cur->ne[0], n_rows = n_el / ne0, step = 32;
@@ -2167,7 +2169,7 @@ bool llama_model_loader::load_all_data(
                         std::unique_ptr<float[]> f(new float[(size_t) (step*ne0)]);
                         for (int64_t r = r0; r < r1; r += step) {
                             const int64_t n = std::min<int64_t>(step, r1 - r);
-                            ggml_bf16_to_fp32_row(b.get() + r*ne0, f.get(), n*ne0);
+                            ggml_bf16_to_fp32_row(conv_read.get() + r*ne0, f.get(), n*ne0);
                             ggml_quantize_chunk(cur->type, f.get(), q.get() + (size_t) r*row_size, 0, n, ne0, nullptr);
                         }
                     });
