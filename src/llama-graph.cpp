@@ -1,4 +1,10 @@
 #include "llama-graph.h"
+
+#include <atomic>
+// fork: token pieces (build_moe_ffn) only when they cut the pass count: llama_context::sched_reserve's micro-batch probe turns them off when the largest pass
+// fits without them (Qwen3.6, 24 GB: the 13.7k prompt is one pass either way, and its pieces cost 13% of the prompt, 7313/7715 against 8972 i/s, 2026-11-29)
+std::atomic<bool> g_cs_pieces_rt_fork{true};
+void llama_graph_cs_pieces_set_fork(bool on) { g_cs_pieces_rt_fork.store(on); }
 #include "llama-router-fork.h"   // llm_router_weights_fork: the router behind a selection the model computed itself
 #include "llama-nextnrows-fork.h"
 #include "llama-passplan-fork.h"
@@ -4340,7 +4346,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // 3520 tokens, 4 expert streams for a 13.8k prompt, where Strata's layer-major prompt streams twice (2026-11-29). The pieces' down outputs are no larger
         // than twice the layer's output (n_expert_used / 2 pieces); each piece reads the part's blocks again (VRAM reads, no uploads). The part's blocks are
         // freed behind the last piece's matmuls (its cs_rel). Replaces --moe down-chunk=1 (the down matmul alone, a one-part layer only, 2026-11-23).
-        static const bool cs_pieces = [] { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; }();
+        static const bool cs_pieces_opt = [] { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; }();
+        const bool cs_pieces = cs_pieces_opt && g_cs_pieces_rt_fork.load(std::memory_order_relaxed);   // off when the largest pass fits without them (fit_ub)
         const bool cs_prog = cs_pieces && moe_ranges.empty() && !mc_mix_b && !mix_on && parts.size() > 1 &&
                 std::all_of(parts.begin(), parts.end(), [&](const split_part & p) { return p.pc && p.b == parts[0].b; }) &&
                 std::none_of(cur_part.begin(), cur_part.end(), [](const ggml_tensor * t) { return t != nullptr; }) &&
