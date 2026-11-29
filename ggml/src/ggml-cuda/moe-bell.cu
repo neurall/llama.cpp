@@ -66,8 +66,14 @@ bool ggml_cuda_moe_bell_supported(const ggml_tensor * op) {
 // One system fence per thread (its own writes: picks, blocks, input, count) and then seq: the old form fenced three times in a row and read seq back
 // over the link (10 us a layer, 2026-11-19 trace). seq is counted on the card's copy (dseq), the host's is only written.
 static __global__ void k_moe_bell(const int32_t * __restrict__ ids, const int32_t * __restrict__ table, const float * __restrict__ x,
-                                  int32_t * __restrict__ slots, ggml_bell * b, uint32_t * __restrict__ dseq, const int n_used, const int n_embd, const int n_tok) {
+                                  int32_t * __restrict__ slots, ggml_bell * b, uint32_t * __restrict__ dseq, const int n_used, const int n_embd, const int n_tok,
+                                  const int count_only) {
     const int i = threadIdx.x;
+    if (count_only) {   // a layer with every expert in its slots: the slots, and the picks for the host's counts (read after the token, no fence, no seq, no rows step)
+        if (i < n_used) { const int32_t id = ids[i]; const int32_t s = id >= 0 ? table[id] : -1; slots[i] = s; b->ids[i] = id; }
+        if (i == 0) { b->n_tok = n_tok; }
+        return;
+    }
     int miss = 0;
     if (i < n_used) {
         const int32_t id = ids[i];
@@ -137,7 +143,8 @@ void ggml_cuda_op_moe_bell(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const bell_entry e = bell_find(dst);
     GGML_ASSERT(e.dev != nullptr && e.dseq != nullptr);
     k_moe_bell<<<1, 256, 0, ctx.stream()>>>((const int32_t *) ids->data, (const int32_t *) table->data, (const float *) x->data, (int32_t *) dst->data,
-                                             (ggml_bell *) e.dev, e.dseq, (int) ids->ne[0], (int) x->ne[0], (int) (ggml_nelements(x) / x->ne[0]));
+                                             (ggml_bell *) e.dev, e.dseq, (int) ids->ne[0], (int) x->ne[0], (int) (ggml_nelements(x) / x->ne[0]),
+                                             dst->op_params[2]);
 }
 
 void ggml_cuda_op_moe_rows(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {

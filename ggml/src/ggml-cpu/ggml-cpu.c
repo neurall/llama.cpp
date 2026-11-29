@@ -1985,6 +1985,12 @@ static void ggml_compute_forward_moe_bell(const struct ggml_compute_params * par
     // the picks of every token of the call, flat: n_tok tokens of n_used picks
     const int32_t n_tok = (int32_t) (dst->ne[0] / b->n_used);
     GGML_ASSERT(b->n_used * n_tok == dst->ne[0] && n_tok <= b->n_xrows && b->n_embd == dst->src[2]->ne[0] && ggml_nelements(dst->src[2]) == (int64_t) n_tok * b->n_embd);
+    if (dst->op_params[2]) {   // fork: count only (every expert of the layer in its slots): slots and picks, no seq (moe-bell.cu)
+        const int32_t * ids = (const int32_t *) dst->src[0]->data, * tbl = (const int32_t *) dst->src[1]->data;
+        for (int64_t i = 0; i < dst->ne[0]; ++i) { const int32_t id = ids[i]; ((int32_t *) dst->data)[i] = id >= 0 ? tbl[id] : -1; b->ids[i] = id; }
+        b->n_tok = n_tok;
+        return;
+    }
     ggml_bell_publish_t(b, (const int32_t *) dst->src[0]->data, (const int32_t *) dst->src[1]->data, (const float *) dst->src[2]->data, (int32_t *) dst->data, n_tok);
 }
 

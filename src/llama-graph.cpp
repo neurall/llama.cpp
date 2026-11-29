@@ -3334,10 +3334,19 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         if (mc_cstream) { cpu_backend = nullptr; }   // the experts are in their blocks before the pass: no CPU split, no host sync per layer
         // fork: every expert of the layer has a slot (decode): the card's chain alone, no bell, no host chain. The graph is rebuilt when that changes
         // (llama_moe_cache_resident_fork). Qwen3.6 all in the pool, 2 cards: the bell's 3 kernels a layer and the host's per-layer wait cost ~3% decode against static.
+        // Its picks still reach the cache's counts (the pool evicts the coldest experts when the KV grows): a count-only bell looks the slots up in place of the
+        // get_rows and leaves the picks in the bell's mapped memory, the host counts them after the token (bell_split_cb).
+        void *        mc_res_bell = nullptr;
+        ggml_backend_t mc_res_b   = nullptr;
         {
             bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub);   // llama-moecache-fork.cpp (no header edit)
-            if (cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !(mcache->pred_on && (mcache->pred_all || mcache->pred_w)) && llama_moe_cache_resident_fork(mcache)) {
+            if (cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !mc_cstream && !(mcache->pred_on && (mcache->pred_all || mcache->pred_w)) && llama_moe_cache_resident_fork(mcache)) {
                 cpu_backend = nullptr;
+                const ggml_backend_dev_t cache_dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mcache->dev_table->buffer));
+                for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+                    if (ggml_backend_get_device(ggml_backend_sched_get_backend(sched, i)) == cache_dev) { mc_res_b = ggml_backend_sched_get_backend(sched, i); }
+                }
+                mc_res_bell = mc_res_b && ggml_is_contiguous(mc_inp) ? llama_moe_cache_bell_fork(mcache, n_expert_used, n_embd, n_tokens) : nullptr;
             }
         }
         mc_cpu_backend = mc_mix_b ? nullptr : cpu_backend;   // the mix runs on the GPUs alone
@@ -3592,7 +3601,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             mc_slot_ids = ggml_reshape_2d(ctx0, mc_slot_ids, n_expert_used, n_tokens);   // the card's products take them per token
         } else {
             ggml_tensor * ids_flat = ggml_reshape_1d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used*n_tokens);
+            if (mc_res_bell) {   // count-only bell: the slots, and the picks left for the host's counts
+                mc_slot_ids = ggml_moe_bell(ctx0, ggml_reshape_2d(ctx0, ids_flat, n_expert_used*n_tokens, 1), mcache->dev_table, mc_inp, mc_res_bell);
+                mc_slot_ids->op_params[2] = 1;
+                ggml_backend_sched_set_tensor_backend(sched, mc_slot_ids, mc_res_b);
+            } else {
             mc_slot_ids = ggml_get_rows(ctx0, mcache->dev_table, ids_flat); // [1, n_expert_used*n_tokens]
+            }
             // cstream: this read of the table starts the layer's split (cs_split_cb waits there for its uploads). The name is on the get_rows itself: the scheduler's split loop skips views
             if (mc_cstream) { ggml_format_name(mc_slot_ids, "ffn_moe_cs_slots-%d", il); }
             mc_slot_ids = ggml_reshape_2d(ctx0, mc_slot_ids, n_expert_used, n_tokens);
