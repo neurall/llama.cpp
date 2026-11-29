@@ -3,6 +3,9 @@
 #include "llama-pinplan-fork.h"
 #include "llama-hcq8-fork.h"
 #include "llama-sidefile-fork.h"
+#include "llama-densecache-fork.h"
+#include <filesystem>
+static std::string g_dense_cache_out;   // fork: the dense cache this load writes (empty: none), set by the constructor, read by load_all_data
 #include "llama-backend-fork.h"
 #include "llama-moestate-fork.h"
 #include <map>
@@ -825,9 +828,23 @@ llama_model_loader::llama_model_loader(
         // fork: --moe tensor-file=PATH[,PATH]: a side GGUF's tensors replace the model's of the same name and shape, its type and bytes are read
         // (llama-sidefile-fork.h). The side file is one more source file, so every reader that follows a weight's file index (mmap, O_DIRECT, the
         // expert cache's file offsets, the memory-fit probe) takes the side bytes without knowing about it.
-        if (const char * tf = llama_moe_get_opt("tensor-file")) {
+        // fork (--moe dense-cache, set by common): the main model's tensors a start converted at load are a side file of their own from the next start on
+        // (llama-densecache-fork.h); no cache yet: load_all_data writes it. Only for the model the path was made for (a draft loaded after it is another file).
+        std::vector<std::string> side_paths;
+        if (const char * tf = llama_moe_get_opt("tensor-file")) { side_paths = llama_side_paths_fork(tf); }
+        g_dense_cache_out.clear();
+        if (const char * dc = llama_moe_get_opt("dense-cache-path"), * dm = llama_moe_get_opt("dense-cache-model"); dc && *dc && dm && fname == dm && side_paths.empty()) {
+            std::error_code ec;
+            if (std::filesystem::exists(dc, ec)) {
+                side_paths.push_back(dc);
+                LLAMA_LOG_INFO("%s: dense cache %s: the converted tensors of an earlier start (--moe dense-cache=0: convert again)\n", __func__, dc);
+            } else if (!no_alloc) {
+                g_dense_cache_out = dc;
+            }
+        }
+        if (!side_paths.empty()) {
             std::set<std::string> taken;
-            for (const std::string & path : llama_side_paths_fork(tf)) {
+            for (const std::string & path : side_paths) {
                 struct gguf_init_params side_params = {
                     /*.no_alloc = */ true,
                     /*.ctx      = */ &ctx,
@@ -2141,6 +2158,20 @@ bool llama_model_loader::load_all_data(
     };
     std::vector<ggml_tensor *> conv_list;
     for (struct ggml_tensor * t : tensors) { if (conv_wanted(t)) { conv_list.push_back(t); } }
+    llama_dense_cache_writer_fork dcw;   // fork (--moe dense-cache): the converted tensors also go to the cache file, in this order
+    if (!g_dense_cache_out.empty() && !conv_list.empty()) {
+        size_t need = 0;
+        for (const ggml_tensor * t : conv_list) { need += ggml_nbytes(t) + GGUF_DEFAULT_ALIGNMENT; }
+        std::error_code ec;
+        const std::filesystem::path dir = std::filesystem::path(g_dense_cache_out).parent_path();
+        std::filesystem::create_directories(dir, ec);
+        const auto sp = std::filesystem::space(dir, ec);
+        if (ec || sp.available < need + ((size_t) 4 << 30)) {   // never fill the disk: 4 GiB stay free beside it
+            LLAMA_LOG_WARN("%s: dense cache: not written (%.2f GiB needed, %.2f GiB free in %s)\n", __func__, need / 1073741824.0, ec ? 0.0 : sp.available / 1073741824.0, dir.string().c_str());
+        } else if (!dcw.begin(g_dense_cache_out, std::vector<const ggml_tensor *>(conv_list.begin(), conv_list.end()), llama_moe_get_opt("dense-cache-model"))) {
+            LLAMA_LOG_WARN("%s: dense cache: cannot write %s\n", __func__, g_dense_cache_out.c_str());
+        }
+    }
     std::unique_ptr<ggml_bf16_t[]> conv_buf[2];
     size_t conv_cap[2] = { 0, 0 }, conv_next = 0;
     int    conv_slot = 0;
@@ -2195,6 +2226,11 @@ bool llama_model_loader::load_all_data(
                 if (conv_next + 1 < conv_list.size()) { conv_load(conv_list[conv_next + 1], conv_slot ^ 1); conv_ahead = conv_list[conv_next + 1]; }
             }
             ggml_backend_tensor_set(cur, q.get(), 0, n_size);
+            if (dcw.ok && dcw.put(q.get(), n_size) && dcw.n_done == conv_list.size()) {
+                const size_t nb = dcw.bytes;
+                LLAMA_LOG_INFO("%s: dense cache %s: %zu converted tensors, %.2f GiB, %s\n", __func__, g_dense_cache_out.c_str(), conv_list.size(), nb / 1073741824.0,
+                        dcw.finish() ? "written (the next start reads them, no conversion)" : "NOT written");
+            }
             size_done += ggml_nbytes(weight->tensor);
             continue;
         }
