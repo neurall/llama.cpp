@@ -5,3 +5,4 @@ mimo,mimo,2,pf12k1k,1024,,--env PERF_LEDGER=0
 ds,ds,2,pf12k1k,1024,,--env PERF_LEDGER=0
 q35,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0
 qni4,qn_iq4xs,2,pf12k1k,1024,,--env PERF_LEDGER=0
+ernie,ernie55,2,pf12k1k,1024,,--env PERF_LEDGER=0
