@@ -1324,6 +1324,22 @@ def kept_kill_rows(rows):
     KEPT = own; kept_kill()
 
 
+def kept_kill_port():
+    """Stops the kept servers of the other card sets that listen on this run's port; True when one was stopped."""
+    global KEPT
+    own, hit = KEPT, False
+    for f in glob.glob(QDIR + "/kept-server*.json"):
+        if f == own: continue
+        try: d = json.load(open(f))
+        except (OSError, ValueError): continue
+        if d.get("port", 8099) != PORT: continue
+        KEPT = f
+        if kept_get(): hit = True
+        kept_kill()
+    KEPT = own
+    return hit
+
+
 def kept_kill():
     """Stops the kept server (it holds the VRAM and the pool) and forgets it."""
     d = kept_get()
@@ -2993,14 +3009,14 @@ def server_run(build, env, args, path, body, render=None):
         PROCSTAT.update(start_state()); _t0 = time.time()   # the kept server is in the numbers; its load time stays about 0
         global WATCH_LOG; WATCH_LOG = logf
     else:
-        had = kept_get()
+        had = kept_get() or kept_kill_port()   # a kept server of another card set on this port: the new server could not bind and the cell's request went to the old one (shipcheck sc-ink8-paris hung 45 min, 2026-11-29)
         kept_kill()   # another model, build or args (or no keeping): the old server goes first, it holds the VRAM
         if had: wait_vram_free()
         PROCSTAT.update(start_state())   # after the old server is gone: what the new one finds
         DETACH[0] = KEEP_SERVER
         try: p, logf = server_start(build, env, args)
         finally: DETACH[0] = False
-        if KEEP_SERVER: json.dump(dict(key=key, pid=p.pid, logf=logf), open(KEPT, "w"))
+        if KEEP_SERVER: json.dump(dict(key=key, pid=p.pid, logf=logf, port=PORT), open(KEPT, "w"))
     PROCSTAT["load_s"] = round(time.time() - _t0, 1)   # server_start returns when the server answers (about 0 for a kept server)
     if not PROCSTAT.get("kept"):   # the server says when it is done: "srv llama_server: model loaded" with its own clock (min.sec.ms.us since it started), stock and ours alike
         try:
