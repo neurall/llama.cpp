@@ -3003,18 +3003,8 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
 }
 
 moe_cache * g_cache = nullptr;
+static const llama_model * g_boot_model = nullptr;   // llama_moe_boot_wait_fork: the model whose load the server's ready waits for
 
-// fork: the server is ready only when the boot fill's copies have landed (user 2026-11-29: no request until all is loaded; Qwen3.6's boot fill still copied
-// through request 1's prompt, -5% prompt). Called by tools/server before it reports ready.
-LLAMA_API void llama_moe_boot_wait_fork() {
-    moe_cache * mc = g_cache;
-    if (!mc) { return; }
-    const int64_t t0 = ggml_time_us();
-    std::unique_lock<std::mutex> wlk(mc->wmtx);
-    const size_t n = (size_t) std::count_if(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; });
-    mc->dcv.wait(wlk, [mc]() { return mc->stop || (mc->in_flight == 0 && std::none_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; })); });
-    LLAMA_LOG_WARN("moe-cache: boot fill landed before ready: waited %.1f ms for %zu queued experts\n", (ggml_time_us() - t0) / 1e3, n);
-}
 // the CPU/GPU split's A/B multiplier (ab_tune, llama-estimate-fork.h): the settled value, the one this decode token runs, the one it is compared against; set a layer that
 // would split differently under the other one
 static std::atomic<double> g_split_base{1.0}, g_split_now{1.0}, g_split_other{1.0};
@@ -13266,6 +13256,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         } else {
             LLAMA_LOG_WARN("moe-cache: nothing preloaded: the cache has no blocks to fill\n");
         }
+        g_boot_model = &model;
         rp_setup(mc, model);
         {
             size_t n_slow = 0, n_hot = 0, n_stk = 0;
@@ -22100,4 +22091,22 @@ uint32_t llama_moe_prefill_pass_fork(uint32_t n_tokens, uint32_t ub_max) { retur
 int32_t llama_bell_max_tok_fork(const struct llama_context * ctx) {
     const uint32_t n_used = ctx ? llama_get_model(ctx)->hparams.n_expert_used() : 0;
     return n_used > 0 ? ggml_bell_max_tok((int32_t) n_used) : GGML_BELL_MAX_TOK;
+}
+
+// fork: the server is ready only when everything a request reads is in place (user 2026-11-29: no request until all is loaded, a miss is served from RAM too; Qwen3.6's
+// boot fill still copied through request 1's prompt, -5% prompt): the weights' async read (LLAMA_ASYNC_LOAD), a RAM pool grow on its pinning thread, and the boot
+// fill's copies into VRAM. Load time does not count on a server, the first request's speed does. Called by tools/server before it reports ready.
+LLAMA_API void llama_moe_boot_wait_fork() {
+    moe_cache * mc = g_cache;
+    if (!mc) { return; }
+    const int64_t t0 = ggml_time_us();
+    if (g_boot_model) { llama_model_wait_loaded_fork(g_boot_model); }
+    const int64_t t1 = ggml_time_us();
+    while (g_rp_growing.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    const int64_t t2 = ggml_time_us();
+    std::unique_lock<std::mutex> wlk(mc->wmtx);
+    const size_t n = (size_t) std::count_if(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; });
+    mc->dcv.wait(wlk, [mc]() { return mc->stop || (mc->in_flight == 0 && std::none_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; })); });
+    LLAMA_LOG_WARN("moe-cache: ready after all is loaded: weights read %.1f ms, RAM pool grow %.1f ms, boot fill %.1f ms (%zu experts were still queued)\n",
+        (t1 - t0) / 1e3, (t2 - t1) / 1e3, (ggml_time_us() - t2) / 1e3, n);
 }
