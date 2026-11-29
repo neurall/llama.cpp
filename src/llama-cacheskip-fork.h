@@ -34,7 +34,7 @@ static inline llama_cache_skip_fork llama_cache_skip_of_fork(bool up, bool gate,
 // The WARN line when the cache was asked for and no layer can use it, or "" when that is expected (no layer has host experts: all on the GPU, or a
 // dense model). n[k] = layers per reason.
 static inline std::string llama_cache_off_line_fork(const int n[CSKIP_N]) {
-    static const char * const what[CSKIP_N] = { "", "", "fused gate_up experts (ffn_gate_up_exps) the cache cannot split in place (file-mapped or repacked for the CPU)",
+    static const char * const what[CSKIP_N] = { "", "", "fused gate_up experts (ffn_gate_up_exps) the cache cannot split (repacked for the CPU)",
                                                 "no weights loaded", "experts already on a GPU", "the router on the host", "unquantized experts" };
     const int bad = n[CSKIP_FUSED_GATE_UP] + n[CSKIP_ROUTER_HOST] + n[CSKIP_NOT_QUANT];
     if (n[CSKIP_NONE] > 0 || bad == 0) { return ""; }
