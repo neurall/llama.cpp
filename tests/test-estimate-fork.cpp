@@ -19,6 +19,11 @@ static void near(const char * what, double got, double want) {
 }
 
 int main() {
+    {   // the dense split's look at the cards: a draft's verify call (2, 3 tokens) is decode, at most once a second; a prompt pass every time
+        const bool cases_ok = !dsplit_hw_due(2, 5000, 1000) && !dsplit_hw_due(3, 900000, 1000) && !dsplit_hw_due(1, 5000, 1000) &&
+                              dsplit_hw_due(2, 1002000, 1000) && dsplit_hw_due(1, 5000, 0) && dsplit_hw_due(64, 5000, 1000) && dsplit_hw_due(512, 5000, 4000);
+        if (!cases_ok) { printf("FAIL dsplit_hw_due: a verify call of 2 or 3 tokens looks at the cards on every call\n"); g_fail++; }
+    }
     // 100 tokens, 10 us compute per token; all times in us, SSD 2 GB/s = 2000 bytes per us
     pp_metrics m;
     m.n = 100.0; m.comp_us_tok = 10.0; m.ssd_gbs = 2.0;
