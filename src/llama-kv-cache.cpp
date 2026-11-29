@@ -138,12 +138,22 @@ std::string llama_moe_cache_kv_tail_why_fork(void * owner, size_t max_cell);   /
 // The owner also gives the tokens one row covers (ratio, 1 for a cache with a row per token). A compressed cache covers the whole context with fewer rows; a
 // sliding-window ring has fewer rows because it forgets. Only the ratio tells them apart: the pool lays a ring out at full size and grows a compressed cache with
 // the zone (llama_kv_cache_tail_ratio_fork, read by llama-moecache-fork.cpp).
-struct tail_rows_ent { std::function<size_t()> fn; size_t ratio = 1; };
+struct tail_rows_ent { std::function<size_t()> fn; size_t ratio = 1, tokens = 0; };   // tokens: the context the record covers (its cells x ratio pass it by the 256-cell pad)
 static std::mutex g_tail_rows_mu;
 static std::unordered_map<const void *, tail_rows_ent> g_tail_rows;
-void llama_kv_cache_tail_rows_fork(const void * kv, std::function<size_t()> fn, size_t ratio) {   // declared where it is used (llama-kv-cache-dsv4.cpp), no header edit
+void llama_kv_cache_tail_rows_fork(const void * kv, std::function<size_t()> fn, size_t ratio, size_t tokens) {   // declared where it is used (llama-kv-cache-dsv4.cpp), no header edit
     std::lock_guard<std::mutex> lk(g_tail_rows_mu);
-    if (fn) { g_tail_rows[kv] = { std::move(fn), std::max<size_t>(1, ratio) }; } else { g_tail_rows.erase(kv); }
+    if (fn) { g_tail_rows[kv] = { std::move(fn), std::max<size_t>(1, ratio), tokens }; } else { g_tail_rows.erase(kv); }
+}
+// fork: the tokens a record covers: its cells x ratio, at most the context it was made for. The compressed caches are padded to 256 cells, so cells x ratio
+// overshoots: ERNIE 5.5's ratio-128 cache at -c 4096 has 256 cells, "32768 tokens", and every plain record shorter than that was laid out as a fixed
+// sliding-window ring: no cell could grow, every request "Context size has been exceeded" (2026-11-29).
+size_t llama_kv_cache_tail_tokens_fork(const void * kv, size_t cells) {   // declared where it is used (llama-moecache-fork.cpp), no header edit
+    std::lock_guard<std::mutex> lk(g_tail_rows_mu);
+    const auto it = g_tail_rows.find(kv);
+    if (it == g_tail_rows.end()) { return cells; }
+    const size_t t = cells * it->second.ratio;
+    return it->second.tokens > 0 ? std::min(t, it->second.tokens) : t;
 }
 static std::function<size_t()> tail_rows_get(const void * kv) {
     std::lock_guard<std::mutex> lk(g_tail_rows_mu);
@@ -3935,7 +3945,7 @@ void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32
 }
 
 void llama_moe_cache_kv_tail_remove_fork(void * owner);
-llama_kv_cache::tail_guard::~tail_guard() { llama_moe_cache_kv_tail_remove_fork(o); llama_kv_cache_tail_rows_fork(o, nullptr, 1); }
+llama_kv_cache::tail_guard::~tail_guard() { llama_moe_cache_kv_tail_remove_fork(o); llama_kv_cache_tail_rows_fork(o, nullptr, 1, 0); }
 
 size_t llama_moe_cache_kv_tail_cap_fork(void * owner);
 // the context calibrates the host buffer of a pass with three small reserves at different cell counts (llama_context, host_calibrate): while one runs, the reserve graph sees this many cells

@@ -16,7 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 
-void llama_kv_cache_tail_rows_fork(const void * kv, std::function<size_t()> fn, size_t ratio);   // llama-kv-cache.cpp (fork; declared here, no header edit)
+void llama_kv_cache_tail_rows_fork(const void * kv, std::function<size_t()> fn, size_t ratio, size_t tokens);   // llama-kv-cache.cpp (fork; declared here, no header edit)
 
 static constexpr uint32_t DSV4_CSA_RATIO = 4;
 static constexpr uint32_t DSV4_HCA_RATIO = 128;
@@ -1472,7 +1472,7 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
             llama_pos p = -1;
             for (uint32_t s = 0; s < this->n_seq_max; ++s) { p = std::max(p, kv_raw->seq_pos_max((llama_seq_id) s)); }
             return p < 0 ? 0 : (size_t) (p + 1) / ratio;
-        }, ratio);
+        }, ratio, kv_size);
     }
 }
 
