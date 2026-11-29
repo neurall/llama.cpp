@@ -10227,6 +10227,7 @@ def cmd_cell(a):
     # that server and waited for its VRAM forever (2026-11-28: Inkling sim-vram rows, 20 min stuck, the server orphaned)
     global KEPT
     KEPT = kept_path(next((kv.split("=", 1)[1] for kv in (a.env or []) if kv.startswith("CUDA_VISIBLE_DEVICES=")), os.environ.get("CUDA_VISIBLE_DEVICES")))
+    if not kept_get(): kept_kill_port()   # a kept server of another card set on this port is no server for this cell and holds VRAM it waits for (fd-q38 after the guard cell on CUDA_VISIBLE_DEVICES=0, 2026-11-29)
     while not kept_get():   # nothing may still hold GPU memory (a killed script leaves its children running); the kept server is meant to
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True)
         used = [int(x) for i, x in enumerate(r.stdout.split()) if card_is_mine(i)]
