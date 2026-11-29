@@ -2133,8 +2133,26 @@ bool llama_model_loader::load_all_data(
     // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
     // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
     ggml_backend_buffer_ptr read_buf;
-    std::unique_ptr<ggml_bf16_t[]> conv_read;   // fork: the load-time conversion's read buffer, reused (fresh pages per tensor fault in on the reading thread)
-    size_t conv_cap = 0;
+    // fork: --moe hc-q8 / dense-type: a matrix the file holds as BF16 and the model quantized is converted at load. Two read buffers, reused
+    // (fresh pages per tensor fault in on the reading thread): the next such tensor is read while the current one converts.
+    const auto conv_wanted = [&](ggml_tensor * t) {
+        const auto * w = get_weight(ggml_get_name(t));
+        return w && t->type != GGML_TYPE_BF16 && w->tensor->type == GGML_TYPE_BF16 && ggml_is_quantized(t->type) && t->data;
+    };
+    std::vector<ggml_tensor *> conv_list;
+    for (struct ggml_tensor * t : tensors) { if (conv_wanted(t)) { conv_list.push_back(t); } }
+    std::unique_ptr<ggml_bf16_t[]> conv_buf[2];
+    size_t conv_cap[2] = { 0, 0 }, conv_next = 0;
+    int    conv_slot = 0;
+    ggml_tensor * conv_ahead = nullptr;   // already read into the other buffer
+    const auto conv_load = [&](ggml_tensor * t, int slot) {   // only on this thread: the file handles are not shared
+        const auto * w = get_weight(ggml_get_name(t));
+        const size_t n = (size_t) ggml_nelements(t);
+        if (conv_cap[slot] < n) { conv_cap[slot] = n; conv_buf[slot].reset(new ggml_bf16_t[n]); }   // not zero-filled: one thread spent ~15 s on that for ERNIE 5.5
+        const auto & f = files.at(w->idx);
+        f->seek(w->offs, SEEK_SET);
+        f->read_raw(conv_buf[slot].get(), n*sizeof(ggml_bf16_t));
+    };
     for (struct ggml_tensor * cur : tensors) {
         const auto * weight = get_weight(ggml_get_name(cur));
         if (weight == nullptr) {
@@ -2150,31 +2168,31 @@ bool llama_model_loader::load_all_data(
 
         size_t n_size = ggml_nbytes(cur);
 
-        // fork: --moe hc-q8: a matrix the file holds as BF16 and the model as Q8_0 (create_tensor): read, converted, set; none of the paths below
-        if (cur->type != GGML_TYPE_BF16 && weight->tensor->type == GGML_TYPE_BF16 && ggml_is_quantized(cur->type) && cur->data) {   // --moe hc-q8 / dense-type
+        if (conv_wanted(cur)) {   // read, converted, set; none of the paths below
             const int64_t n_el = ggml_nelements(cur);
-            if (conv_cap < (size_t) n_el) { conv_cap = (size_t) n_el; conv_read.reset(new ggml_bf16_t[conv_cap]); }   // not zero-filled: one thread spent ~15 s on that for ERNIE 5.5
-            const auto & file = files.at(weight->idx);
-            file->seek(weight->offs, SEEK_SET);
-            file->read_raw(conv_read.get(), (size_t) n_el*sizeof(ggml_bf16_t));
+            while (conv_next < conv_list.size() && conv_list[conv_next] != cur) { ++conv_next; }
+            if (conv_ahead == cur) { conv_slot ^= 1; } else { conv_load(cur, conv_slot); }
+            const ggml_bf16_t * src = conv_buf[conv_slot].get();
             std::unique_ptr<uint8_t[]> q(new uint8_t[n_size]);
             {   // on every CPU thread, each through its own small F32 buffer: one thread took 37 s for ERNIE 5.5's 16.5 GiB (load 45 -> 82 s, 2026-11-29)
                 const int64_t ne0 = cur->ne[0], n_rows = n_el / ne0, step = 32;
                 const size_t  row_size = ggml_row_size(cur->type, ne0);
                 const int64_t n_thr = llama_dense_threads_fork(std::thread::hardware_concurrency(), n_rows);
                 std::vector<std::thread> th;
+                struct join_all { std::vector<std::thread> & v; ~join_all() { for (auto & t : v) { if (t.joinable()) { t.join(); } } } } joined { th };   // a failed read-ahead throws
                 for (int64_t k = 0; k < n_thr; ++k) {
                     th.emplace_back([&, k] {
                         const int64_t r0 = n_rows * k / n_thr, r1 = n_rows * (k + 1) / n_thr;
                         std::unique_ptr<float[]> f(new float[(size_t) (step*ne0)]);
                         for (int64_t r = r0; r < r1; r += step) {
                             const int64_t n = std::min<int64_t>(step, r1 - r);
-                            ggml_bf16_to_fp32_row(conv_read.get() + r*ne0, f.get(), n*ne0);
+                            ggml_bf16_to_fp32_row(src + r*ne0, f.get(), n*ne0);
                             ggml_quantize_chunk(cur->type, f.get(), q.get() + (size_t) r*row_size, 0, n, ne0, nullptr);
                         }
                     });
                 }
-                for (auto & t : th) { t.join(); }
+                conv_ahead = nullptr;   // the next one is read on this thread while the workers convert this one
+                if (conv_next + 1 < conv_list.size()) { conv_load(conv_list[conv_next + 1], conv_slot ^ 1); conv_ahead = conv_list[conv_next + 1]; }
             }
             ggml_backend_tensor_set(cur, q.get(), 0, n_size);
             size_done += ggml_nbytes(weight->tensor);
