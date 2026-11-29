@@ -12,6 +12,13 @@
 
 #include "llama-rls-fork.h"   // rls_voi_pick: the pick among the prompt paths (pp_pick)
 
+// the dense split's look at the cards (sysfs reads, a device query: 67 to 80 us): a prompt pass takes it every time, a decode-sized call (a token, or a
+// draft's verify call of a few tokens) at most once a second. The rule was n_tokens > 1: a verify call of 2 or 3 tokens took it on every call (Qwen3.8 MTP
+// depth 1: "split decide" 104 us a call, LLAMA_STEP_TIME 2026-11-29). 64 tokens is where the split decision itself starts to look at a pass (dsplit_decide)
+inline bool dsplit_hw_due(int64_t n_tokens, int64_t t_now_us, int64_t t_last_us) {
+    return n_tokens >= 64 || t_last_us == 0 || t_now_us - t_last_us > 1000000;
+}
+
 // ---- strategy estimators (user 2026-11-10: "all our strategy deciders implemented as properly named functions taking all key metrics and returning new estimated time per token,
 // so planner can combine more strategies working in parallel") ----
 // One function per strategy. In: the measured rates and the byte counts of the call being planned (pp_metrics, filled once in llama_moe_cache_pp_decide_fork). Out: us per prompt

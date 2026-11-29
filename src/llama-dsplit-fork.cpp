@@ -21,6 +21,7 @@
 #include "llama-moecache-fork.h"
 #include "llama-moestate-fork.h"
 #include "llama-lockrank-fork.h"
+#include "llama-estimate-fork.h"   // dsplit_hw_due
 
 #include "llama-arch.h"
 #include "llama-impl.h"
@@ -3242,7 +3243,7 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         // (LLAMA_STEP_TIME "split decide", Qwen3.8, 2026-11-19). A link that retrains during an answer is seen within that second.
         static int64_t t_hw = 0;
         const int64_t t_now = ggml_time_us();
-        if (n_tokens > 1 || t_hw == 0 || t_now - t_hw > 1000000) { t_hw = t_now; dsplit_hw_check(model); }
+        if (dsplit_hw_due(n_tokens, t_now, t_hw)) { t_hw = t_now; dsplit_hw_check(model); }
     }
     auto it = g_sets.find(&model);
     {
