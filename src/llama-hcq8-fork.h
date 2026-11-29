@@ -67,3 +67,9 @@ static inline ggml_type llama_dense_type_fork(const char * opt, int64_t ne0) {
     }
     return ne0 % ggml_blck_size(t) == 0 ? t : GGML_TYPE_Q8_0;
 }
+
+// fork: threads for one tensor's load-time conversion: one per CPU thread while there are rows for each. The rule before (rows / 64) gave a
+// 1024-row matrix 16 of 64 threads.
+static inline int64_t llama_dense_threads_fork(int64_t hw, int64_t n_rows) {
+    return n_rows < 1 || hw < 1 ? 1 : (n_rows < hw ? n_rows : hw);
+}

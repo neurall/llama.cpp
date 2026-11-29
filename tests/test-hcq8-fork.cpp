@@ -38,6 +38,9 @@ int main() {
     assert(llama_dense_type_fork("iq4_xs", 4096) == GGML_TYPE_Q6_K);   // needs an imatrix: not at load
     assert(llama_dense_type_fork("off", 4096) == GGML_TYPE_COUNT);
     assert(llama_dense_type_fork(nullptr, 4160) == GGML_TYPE_Q8_0);    // 4160 = 130 x 32, not whole 256-blocks
+    assert(llama_dense_threads_fork(64, 1024) == 64);   // rows / 64 gave 16
+    assert(llama_dense_threads_fork(64, 7) == 7);
+    assert(llama_dense_threads_fork(0, 1024) == 1);
     printf("ok: hc-q8 decision\n");
     return 0;
 }
