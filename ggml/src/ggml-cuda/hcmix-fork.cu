@@ -1,4 +1,4 @@
-// fork: one token's hyper-connection mix in two kernels instead of seven (Qwen3.8 / qwen4exp, build_hc_mix).
+// fork: the hyper-connection mix of 1 to 8 tokens in two kernels instead of seven (Qwen3.8 / qwen4exp, build_hc_mix).
 //
 // The graph: lo = silu(scale * (W_down . xn)); gate = W_up . lo; mixed[d] = pre_scale * sum_c xn[c, d] * sigmoid(gate[c, d]).
 // Unfused (trace 2026-11-19, RTX 3090): quantize, mmvq down, scale, silu, quantize, mmvq up, hc_pre = 7 launches, ~19.7 us a mix, 97 mixes a token.
@@ -19,9 +19,10 @@
 // Lanes 8b..8b+7 read one Q8_0 block, 4 values each: a warp step covers 4 consecutive blocks (136 contiguous bytes) of a row.
 static __device__ __forceinline__ uint32_t hcf_ld16(const uint8_t * p) { return *(const uint16_t *) p; }
 
-// grid (R / (NW*RPW), K / (128*S)), block (32, NW); x: K floats; part[kc][R]
+// grid (R / (NW*RPW), K / (128*S)), block (32, NW); x: T rows of K floats; part[t][kc][R]. The weights stay in registers over the T tokens
+// (a draft's verify call: 2 to 8 tokens read them once)
 template <int RPW, int S>
-static __global__ void hcf_down(const uint8_t * __restrict__ w, int64_t row_bytes, const float * __restrict__ x, int R, float * __restrict__ part) {
+static __global__ void hcf_down(const uint8_t * __restrict__ w, int64_t row_bytes, const float * __restrict__ x, int R, float * __restrict__ part, int T, int K) {
     constexpr int KC = 128 * S;
     __shared__ __align__(16) float xs[KC];
     const int lane = threadIdx.x, warp = threadIdx.y, sub = lane & 7, bl = lane >> 3;
@@ -40,8 +41,10 @@ static __global__ void hcf_down(const uint8_t * __restrict__ w, int64_t row_byte
         }
     }
     const int tid = warp * 32 + lane, nthr = 32 * blockDim.y;
+    for (int t = 0; t < T; ++t) {
+    if (t > 0) { __syncthreads(); }   // every warp is done with the token before
     for (int i = tid; i < KC / 4; i += nthr) {
-        *(float4 *) &xs[4 * i] = *(const float4 *) &x[(int64_t) kc * KC + 4 * i];
+        *(float4 *) &xs[4 * i] = *(const float4 *) &x[(int64_t) t * K + (int64_t) kc * KC + 4 * i];
     }
     __syncthreads();
 #pragma unroll
@@ -56,14 +59,15 @@ static __global__ void hcf_down(const uint8_t * __restrict__ w, int64_t row_byte
         }
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) { acc += ggml_cuda_shfl_xor(acc, o, 32); }
-        if (lane == 0 && row0 + r < R) { part[(int64_t) kc * R + row0 + r] = acc; }
+        if (lane == 0 && row0 + r < R) { part[((int64_t) t * gridDim.y + kc) * R + row0 + r] = acc; }
+    }
     }
 }
 
 // grid n_embd / D with D*hc = NW*RPW rows a block (row j: stream j / D, column d0 + j % D), block (32, NW); K_up = R = 32*NB
 template <int RPW, int NB>
 static __global__ void hcf_up(const uint8_t * __restrict__ w, int64_t row_bytes, const float * __restrict__ part, int KS, int R,
-                              float sc, float bi, const float * __restrict__ xn, float * __restrict__ dst, int n_embd, int hc, int D, float pre_scale) {
+                              float sc, float bi, const float * __restrict__ xn, float * __restrict__ dst, int n_embd, int hc, int D, float pre_scale, int T) {
     constexpr int S = (NB + 3) / 4;
     extern __shared__ __align__(16) float sh[];
     float * lo   = sh;               // 128*S (zero past R)
@@ -85,10 +89,13 @@ static __global__ void hcf_up(const uint8_t * __restrict__ w, int64_t row_bytes,
         }
     }
     const int tid = warp * 32 + lane, nthr = 32 * blockDim.y;
+    for (int t = 0; t < T; ++t) {
+    if (t > 0) { __syncthreads(); }   // the token before is written out
+    const float * pt = part + (int64_t) t * KS * R;
     for (int r = tid; r < 128 * S; r += nthr) {
         float v = 0.0f;
         if (r < R) {
-            for (int k = 0; k < KS; ++k) { v += part[k * R + r]; }
+            for (int k = 0; k < KS; ++k) { v += pt[k * R + r]; }
             v = v * sc + bi;
             v = v / (1.0f + expf(-v));
         }
@@ -115,9 +122,10 @@ static __global__ void hcf_up(const uint8_t * __restrict__ w, int64_t row_bytes,
         if (d >= n_embd) { continue; }
         float s = 0.0f;
         for (int c = 0; c < hc; ++c) {
-            s += xn[c * n_embd + d] / (1.0f + expf(-gate[c * D + dd]));
+            s += xn[((int64_t) t * hc + c) * n_embd + d] / (1.0f + expf(-gate[c * D + dd]));
         }
-        dst[d] = pre_scale * s;
+        dst[(int64_t) t * n_embd + d] = pre_scale * s;
+    }
     }
 }
 
@@ -140,7 +148,7 @@ int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_c
         return 0;
     }
     const ggml_tensor * down = cgraph->nodes[i];
-    if (down->op != GGML_OP_MUL_MAT || down->src[0]->type != GGML_TYPE_Q8_0 || down->src[1]->type != GGML_TYPE_F32 || down->ne[1] != 1 || ggml_nrows(down->src[1]) != 1) {
+    if (down->op != GGML_OP_MUL_MAT || down->src[0]->type != GGML_TYPE_Q8_0 || down->src[1]->type != GGML_TYPE_F32 || down->ne[1] < 1 || down->ne[1] > 8 || ggml_nrows(down->src[1]) != down->ne[1] || down->ne[2] != 1) {
         return 0;
     }
     int idx[4];
@@ -161,7 +169,8 @@ int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_c
     }
     const ggml_tensor * xs = pre->src[0];
     const int n_embd = (int) xs->ne[0], hc = (int) xs->ne[1];
-    if (xs->ne[2] != 1 || ggml_get_op_params_i32(pre, 1) == 0 || !ggml_is_contiguous(xs) || !ggml_is_contiguous(down->src[1]) || !ggml_is_contiguous(pre) ||
+    const int T = (int) down->ne[1];
+    if (xs->ne[2] != T || pre->ne[1] != T || ggml_get_op_params_i32(pre, 1) == 0 || !ggml_is_contiguous(xs) || !ggml_is_contiguous(down->src[1]) || !ggml_is_contiguous(pre) ||
         (int64_t) n_embd * hc != up->ne[0] || down->ne[0] != up->src[0]->ne[0] || up->src[0]->ne[0] % 32 != 0 || down->src[0]->ne[0] % 32 != 0) {
         return 0;
     }
@@ -185,16 +194,16 @@ int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_c
                       down->name, K, R, n_embd, hc, R / (NW * RPW), KS, n_embd / D, D);
     }
     cudaStream_t st = ctx.stream();
-    ggml_cuda_pool_alloc<float> part(ctx.pool(), (size_t) KS * R);
+    ggml_cuda_pool_alloc<float> part(ctx.pool(), (size_t) T * KS * R);
     float sc, bi;
     memcpy(&sc, (const float *) scale->op_params + 0, sizeof(float));
     memcpy(&bi, (const float *) scale->op_params + 1, sizeof(float));
     const float pre_scale = ggml_get_op_params_f32(pre, 0);
     hcf_down<RPW, S><<<dim3(R / (NW * RPW), KS), dim3(32, NW), 0, st>>>(
-        (const uint8_t *) down->src[0]->data, down->src[0]->nb[1], (const float *) down->src[1]->data, R, part.get());
+        (const uint8_t *) down->src[0]->data, down->src[0]->nb[1], (const float *) down->src[1]->data, R, part.get(), T, K);
     const size_t sh_up = (128 * ((NB + 3) / 4) + (size_t) D * hc) * sizeof(float);
     hcf_up<RPW, NB><<<n_embd / D, dim3(32, NW), sh_up, st>>>(
-        (const uint8_t *) up->src[0]->data, up->src[0]->nb[1], part.get(), KS, R, sc, bi, (const float *) xs->data, (float *) pre->data, n_embd, hc, D, pre_scale);
+        (const uint8_t *) up->src[0]->data, up->src[0]->nb[1], part.get(), KS, R, sc, bi, (const float *) xs->data, (float *) pre->data, n_embd, hc, D, pre_scale, T);
     CUDA_CHECK(cudaGetLastError());
     return idx[3] - i;
 }
