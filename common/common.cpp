@@ -6,6 +6,7 @@
 #include "common.h"
 #include "../src/llama-backend-fork.h"
 #include "../src/llama-sidefile-fork.h"
+#include "../src/llama-densecache-fork.h"
 #include "../src/llama-estimate-fork.h"
 #include "../src/llama-place-fork.h"
 #include "../src/llama-hostroom-fork.h"
@@ -2249,7 +2250,21 @@ static void common_auto_pin(common_params & params) {
     }
 }
 
+// fork (--moe dense-cache, on unless =0): where the tensors the loader converts (dense-q8, hc-q8) are kept for the next start: the cache directory, named after the
+// model file, its size and the conversion settings (llama-densecache-fork.h). Not with a side file of the user's own (--moe tensor-file).
+static void common_dense_cache_fork(const common_params & params) {
+    const auto off = [](const char * k) { const char * v = llama_moe_get_opt(k); return v && atoi(v) == 0; };
+    const char * dt = llama_moe_get_opt("dense-type");
+    const bool dense = !off("dense-q8") && !(dt && strcmp(dt, "off") == 0), hc = !off("hc-q8");
+    if (off("dense-cache") || llama_moe_get_opt("tensor-file") || params.model.path.empty() || !(dense || hc)) { return; }
+    const std::string types = std::string(dense ? (dt ? dt : "q6_k") : "nodense") + (hc ? ".hc-q8" : "");
+    const std::string path = llama_dense_cache_name_fork((fs_get_cache_directory() / "dense").string(), params.model.path, common_model_file_size(params.model.path), types);
+    llama_moe_set_opt("dense-cache-path", path.c_str());
+    llama_moe_set_opt("dense-cache-model", params.model.path.c_str());
+}
+
 static void common_moe_cache_auto(common_params & params) {
+    common_dense_cache_fork(params);
     common_hog();
     common_moe_cache_auto_impl(params);
     common_auto_pin(params);
