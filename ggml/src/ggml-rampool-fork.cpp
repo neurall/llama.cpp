@@ -342,6 +342,12 @@ static void rp_tin(rp_class & c, int32_t s) {
     c.t_in[s] = rp_now_us();
 }
 // a hit on element r of tensor t: its bytes, and whether its block still holds what came in first (the hot set that never left). The caller holds the lock.
+// GGML_RAMPOOL_CHUNK_MB: the pool's chunk size (default 1024). A give-back frees whole chunks: on W10 (31 GiB) 1 GiB chunks gave 5.05 GiB for 2.30 asked over
+// one request; smaller chunks give back closer to the ask at more register calls (the A/B switch)
+static size_t rp_chunk_bytes() {
+    static const size_t b = [] { const char * e = getenv("GGML_RAMPOOL_CHUNK_MB"); const long long m = e ? atoll(e) : 1024; return (size_t) std::max(16LL, m) << 20; }();
+    return b;
+}
 static void rp_hit_bytes(rp_pool * p, const rp_tensor & t, const rp_rec & r) {
     p->rd_hit_b += t.esz;
     const rp_class & c = p->cls[t.cls];
@@ -523,7 +529,7 @@ bool ggml_rampool_open_fork(size_t bytes, ggml_rampool_alloc_t alloc, ggml_rampo
         uint64_t want = std::min<uint64_t>(c.elems, (uint64_t) ((double) c.elems * share));
         // chunks of at most 1 GiB: an allocation unit, not a limit (a big register stalled at 25.9 GiB, project_ssd_reader_pinned_slots); a full chunk with its extra block
         // fits the caller's 1 GiB prepinned piece, which the CUDA host allocator pins through its fast path (>= 1 GiB: populate + register, not cudaMallocHost)
-        c.per_chunk = (uint32_t) std::max<uint64_t>(1, std::min<uint64_t>(std::max<uint64_t>(want, 1), (((size_t) 1 << 30) - c.size) / c.size));
+        c.per_chunk = (uint32_t) std::max<uint64_t>(1, std::min<uint64_t>(std::max<uint64_t>(want, 1), (rp_chunk_bytes() - std::min(rp_chunk_bytes() - 1, (size_t) c.size)) / c.size));
         if (share < 1.0) { want -= std::min(want, (want + c.per_chunk - 1) / c.per_chunk); }   // the extra block of every chunk counts against the share: the pool never pins more than `bytes`
         c.chunks.reserve((size_t) ((c.elems + c.per_chunk - 1) / c.per_chunk) + 2);
         uint64_t got = 0;
@@ -961,7 +967,7 @@ GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc)
         done[best] = 1;
         rp_class & c = p->cls[best];
         if (c.chunks.empty()) {   // the open gave it nothing: chunks of up to 1 GiB, as there (no block exists, no reader can look at the vector)
-            c.per_chunk = (uint32_t) std::max<size_t>(1, (((size_t) 1 << 30) - c.size) / c.size);
+            c.per_chunk = (uint32_t) std::max<size_t>(1, (rp_chunk_bytes() - std::min(rp_chunk_bytes() - 1, (size_t) c.size)) / c.size);
             c.chunks.reserve((size_t) ((c.elems + c.per_chunk - 1) / c.per_chunk) + 2);
         }
         const uint64_t k = std::min<uint64_t>({ (uint64_t) c.per_chunk, c.elems - c.n_slots, (uint64_t) ((bytes - added) / c.size) });
