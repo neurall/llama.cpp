@@ -1,5 +1,7 @@
 #include "models.h"
 
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+
 void llama_model_olmoe::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
 
@@ -66,9 +68,13 @@ llama_model_olmoe::graph::graph(const llm_graph_params & params) : llm_graph_con
 
     auto * inp_attn = build_attn_inp_kv();
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    // fork (layer-major prompt): the layers [lm_lo, lm_hi) of a group; a later group's input is the residual stream through the embd rows (no embedding scale here)
+    int lm_lo = 0, lm_hi = n_layer;
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
 
-    for (int il = 0; il < n_layer; ++il) {
+    ggml_tensor * inp_out_ids = lm_hi == n_layer ? build_inp_out_ids() : nullptr;
+
+    for (int il = lm_lo; il < lm_hi; ++il) {
         ggml_tensor * inpSA = inpL;
 
         // norm
@@ -145,6 +151,13 @@ llama_model_olmoe::graph::graph(const llm_graph_params & params) : llm_graph_con
         // input for next layer
         inpL = cur;
     }
+    if (lm_hi < n_layer) {   // a group before the last: the residual stream after layer lm_hi - 1 is its output, no norm and head
+        ggml_set_output(inpL);
+        cb(inpL, "lm_state_out", -1);
+        res->t_embd = inpL;
+        return;
+    }
+
     cur = inpL;
 
     cur = build_norm(cur,
