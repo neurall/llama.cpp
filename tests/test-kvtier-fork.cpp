@@ -213,6 +213,38 @@ static void test_fewest_passes() {
             fmt("got %d %d %d %d", a, b, c, d));
 }
 
+// the bug of 2026-11-29 (b17360, Qwen3.8 IQ4_XS 15.5k prompt at 8 GB simulated): the real caps of that run's log lines. Request 1 asked beside a 15494-token pass
+// (compute not measured yet): no tier there, kvx_select_pass took q4_0; request 2 (pass 4097 measured) kept f16; same pass count, different first tokens.
+static void test_kv_type_request1() {
+    printf("Testing the KV type of request 1 at 8 GB (b17360 bug):\n");
+    const auto all = kvx_allowed("f16,k8v8,k4v4");
+    caps_t cp; cp.f16 = 100096; cp.k8v8 = 129280; cp.k4v4 = 194048; cp.ram = 0;   // "f16 holds 100096, q8_0 129280, q4_0 194048"
+    caps_t cw; cw.f16 = 0; cw.k8v8 = 0; cw.k4v4 = 0; cw.ram = 0;                 // beside a pass of 15494: "f16 0, q8_0 0, q4_0 0"
+    // beside a pass of 4097: "f16 44032, q8_0 51968, q4_0 65536"; in between the line through the logged points, 0 at 15494 and past it
+    auto caps_at = [&](size_t p) {
+        caps_t c; c.ram = 0;
+        auto at = [&](double c0, double c1) { const double v = p <= 4097 ? c0 + (c1 - c0) * (double) p / 4097.0 : c1 * (15494.0 - (double) p) / (15494.0 - 4097.0); return (size_t) std::max(0.0, v); };
+        c.f16 = at(100096, 44032); c.k8v8 = at(129280, 51968); c.k4v4 = at(194048, 65536);
+        return c;
+    };
+    const size_t n = 15494, ub = 9120;
+    const int old_rule = kvx_select_pass(cw, cp, all, 0, 0, n);   // min tier 0: the server's call at a request's start
+    const int new_rule = kvx_select_pass_fewest(cw, cp, all, 0, 0, n, ub, caps_at);
+    report("old rule took q4_0 (the bug)", old_rule == 2, fmt("got %d", old_rule));
+    report("new rule: f16, as request 2 (no fewer passes at q4_0)", new_rule == 0, fmt("got %d", new_rule));
+    // 64k on the same card: f16 runs it in 25 passes (2638 tokens), q8_0 in 19, q4_0 in 15 (4364): the quant tier stays where it cuts passes
+    const size_t n64 = 64000;
+    int t64 = kvx_select_pass_fewest(caps_at(std::min<size_t>(n64, ub)), cp, all, 0, 0, n64, ub, caps_at);
+    report("64k at 8 GB: a quant tier (fewer passes), not f16", t64 == 2, fmt("got %d", t64));
+    const auto q8only = kvx_allowed("f16,k8v8");
+    t64 = kvx_select_pass_fewest(caps_at(std::min<size_t>(n64, ub)), cp, q8only, 0, 0, n64, ub, caps_at);
+    report("64k at 8 GB, list f16,k8v8: q8_0", t64 == 1, fmt("got %d", t64));
+    // a request the KV holds only quantized keeps its quant tier (Qwen3.6 128k case still q4_0 or q8_0, never f16 there)
+    caps_t c2 { 275200, 376576, 572160, 1000000 }, w2 { 40000, 90000, 160000, 1000000 };
+    const int big = kvx_select_pass_fewest(w2, c2, all, 0, 0, 137000, 9120, [&](size_t) { return w2; });
+    report("137k (Qwen3.6 4.5 GiB): q4_0 beside the pass, unchanged", big == 2, fmt("got %d", big));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -220,6 +252,7 @@ int main(int argc, char ** argv) {
     test_select_properties();
     test_select_pass();
     test_fewest_passes();
+    test_kv_type_request1();
     test_ladder();
     test_capacity_and_host();
     if (n_failed > 0) {
