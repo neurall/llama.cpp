@@ -5396,7 +5396,7 @@ static bool res_table_full(const llama_moe_cache_layer_fork & pub) {
     for (int64_t e = 0; e < ggml_nelements(pub.host_table); ++e) { if (t[e] < 0 || t[e] >= pub.n_slots) { return false; } }
     return true;
 }
-bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) {
+static bool res_query(const llama_moe_cache_layer_fork * pub) {
     static const bool on = [] { const char * e = moe_opt("res-skip"); return !e || atoi(e) != 0; }();
     if (!on || !pub || !pub->host_table || !pub->dev_table || pub->jit_n > 0 || pub->n_slots <= 0) { return false; }
     std::lock_guard<std::mutex> lk(g_res_mtx);
@@ -11585,6 +11585,8 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
     const auto it = g_dev_scale.find(host_scale);
     return it == g_dev_scale.end() ? nullptr : it->second;
 }
+
+bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { return res_query(pub); }   // res_query: in the anonymous namespace
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
                           int32_t predict, int32_t predict_train) {
