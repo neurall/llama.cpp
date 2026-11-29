@@ -6798,7 +6798,7 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
     g_kvs.claim_n += n_take; g_kvs.release_n += n_give; g_kvs.evicted += n_evict;
     if (n_give > 0) { mc->kv_gave_back = true; }
     if (lo != lo_old) { g_kv_epoch++; }
-    if (moe_log_has("k") || lo != lo_old) {   // --moe log=k (run.py -dbg): every change, growth in place too (a zone that grew silently hid its size from the 8 GB KV diagnosis, 2026-11-29)
+    if (moe_log_has("k") || lo != lo_old || h != h_old) {   // every change of place or size: growth in place was silent and hid the zone's size from the 8 GB KV diagnosis (2026-11-29)
         const size_t d_mv = lo > lo_old ? lo - lo_old : lo_old - lo;
         const std::string mv = lo == lo_old ? std::string(", in place") : n_used > d_mv
                 ? tr_fmt(", %.1f MiB of rows moved %s by %.1f MiB, ranges overlap: copied %s in chunks of %.1f MiB", n_used / 1048576.0, lo > lo_old ? "up" : "down", d_mv / 1048576.0,
