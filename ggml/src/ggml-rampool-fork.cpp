@@ -996,12 +996,13 @@ GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void *
         std::lock_guard<std::mutex> lk(p->mu);
         std::vector<uint8_t> skip(p->cls.size(), 0);
         while (freed < bytes) {
-            int best = -1;
+            std::vector<std::pair<size_t, double>> cand(p->cls.size(), { (size_t) 0, 0.0 });   // the smallest last chunk that covers the rest, else the lowest pressure
             for (size_t i = 0; i < p->cls.size(); ++i) {
                 const rp_class & c = p->cls[i];
                 if (skip[i] || c.chunks.empty()) { continue; }
-                if (best < 0 || rp_pressure(c) < rp_pressure(p->cls[best])) { best = (int) i; }
+                cand[i] = { (size_t) c.chunk_n.back() * c.size, rp_pressure(c) };
             }
+            const int best = rp_pick_shrink(cand, bytes - freed);
             if (best < 0) { break; }
             rp_class & c = p->cls[best];
             const uint32_t base = (uint32_t) (c.chunks.size() - 1) * c.per_chunk, k = c.chunk_n.back();

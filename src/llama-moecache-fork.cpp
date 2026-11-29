@@ -11179,6 +11179,7 @@ static std::mutex g_vram_mtx;
 // begins where this one ended (rp_start_want); a first session starts at the equation (common_auto_pin). Every GiB pinned takes each card's page tables (rp_vram_per, 2 MiB on
 // PC1): a growth never takes a card's lowest free VRAM of this session below the safety the margin keeps over its need. Swap-out since the last resize (more than a
 // thousandth of the pool) is pressure too: what this session grew goes back first, as much as was swapped out, and nothing is added.
+static std::atomic<size_t> g_rp_lent{0};   // bytes prompt passes took from the pool (rp_give) the grow has not taken back yet
 static std::atomic<bool> g_rp_growing{false};   // a grow pins on its own thread: until it ends no resize starts and the teardown waits
 // the page tables of a RAM pool grow of `bytes` on every card: what the card's free VRAM lacks is asked from CUDA's room at the pool's tail (applied at the next
 // graph's lend). Returns the room generation to wait for (rp_room_wait), 0: nothing asked
@@ -11252,6 +11253,8 @@ static void rp_resize(moe_cache * mc) {
     want = std::min(want, vram_cap);
     const size_t want_ram = want;
     want = rp_grow_cap(want, mc->rp_avail0, st0.bytes, mc->rp_need, gfloor);
+    // the loan of the prompt passes comes back while RAM is free now (the next pass gives it again): without it the pool only shrank (W10 Qwen3.8 10.3 -> 6.0 GiB)
+    want = rp_grow_with_loan(want, vram_cap, g_rp_lent.load(), ram_avail_bytes(), gfloor);
     if (want == 0) { return; }
     const uint64_t room_gen = rp_room_ask(mc, want);
     // pinning takes ~0.3 s per GiB (PC1, rp_prepin): on a thread of its own, the next request does not wait for it. Its chunks join under the pool's lock (readers
@@ -11263,6 +11266,7 @@ static void rp_resize(moe_cache * mc) {
         const int64_t t0 = ggml_time_us();
         const size_t added = ggml_rampool_grow_fork(want, rp_grow_alloc);
         *gp += added;   // read by the next resize only once g_rp_growing is false again
+        { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
         if (added > 0) {
             rp_learn(mc, pool0 + added);
             std::lock_guard<std::mutex> lk(g_vram_mtx);
@@ -11600,7 +11604,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes) {
     ggml_rampool_graph_fork();   // between calls no graph runs: the last two graphs' elements may go too (as rp_resize)
     ggml_rampool_graph_fork();
     const size_t freed = ggml_rampool_shrink_fork(bytes, rp_chunk_free);
-    if (freed > 0) { rp_learn(mc, st0.bytes - std::min<uint64_t>(st0.bytes, freed)); }
+    if (freed > 0) { g_rp_lent.fetch_add(freed); }   // a loan: the grow between requests takes it back (rp_grow_with_loan), so nothing is learned from it
     const double G = 1073741824.0;
     LLAMA_LOG_WARN("moe-cache: rampool: %.2f GiB given back of %.2f GiB asked for a prompt pass's host buffer; pool %.1f GiB\n", freed / G, bytes / G,
                    (st0.bytes - std::min<uint64_t>(st0.bytes, freed)) / G);
