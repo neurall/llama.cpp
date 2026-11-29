@@ -6109,30 +6109,47 @@ def _package_linux(a, W, binp, log):
     return NV, dst
 
 
+RUNS_DB_PART = 95 << 20   # GitHub refuses a file over 100 MB: the packed runs.db goes up as numbered parts below that
+
+def db_parts(data, limit=RUNS_DB_PART):
+    """the packed runs.db cut into numbered parts of at most `limit` bytes: [(runs.db.gz.001, bytes), ...]; joined in name order they are the archive again"""
+    return [(f"runs.db.gz.{k + 1:03d}", data[i:i + limit]) for k, i in enumerate(range(0, len(data), limit))]
+
+assert [(n, len(d)) for n, d in db_parts(b"x" * 25, 10)] == [("runs.db.gz.001", 10), ("runs.db.gz.002", 10), ("runs.db.gz.003", 5)]
+assert b"".join(d for _, d in db_parts(bytes(range(256)), 7)) == bytes(range(256))
+assert RUNS_DB_PART <= 100 * 1000 * 1000
+
+
 def _publish_db(here, push=True):
     """fork/runs.db and fork/hotmaps/*.hotmap (the hot maps per topic of each model, --moe dynhot) as the ONLY commit of branch runs-db (no parent: the history
     of the binaries never accumulates), force-with-lease to the fork, that branch only. push=False builds the local branch only.
-    Get them: git fetch neurall runs-db && git show FETCH_HEAD:runs.db > fork/runs.db && git archive FETCH_HEAD hotmaps | tar -x -C fork"""
-    import sqlite3, tempfile
+    runs.db is gzipped and split into numbered parts below GitHub's 100 MB file limit (db_parts).
+    Get them: git fetch neurall runs-db && git archive FETCH_HEAD | tar -x -C fork && cat fork/runs.db.gz.* | gunzip > fork/runs.db"""
+    import sqlite3, tempfile, gzip
     R = _git(here, "rev-parse", "--show-toplevel"); out = os.path.join(tempfile.mkdtemp(), "runs.db")
     c = sqlite3.connect(os.path.join(here, "runs.db"), timeout=60)
     sys.modules["runstats"].refresh(c)   # the statistics of records added since the last query are current in the published file
     c.execute("VACUUM INTO ?", (out,)); c.close()
     o = sqlite3.connect(out); [o.execute(f"DROP TABLE IF EXISTS {t}") for t in ("stats", "sources", "ppev")]; o.commit(); o.execute("VACUUM"); o.close()   # the kept stats logs (47 MB on 2026-11-08 alone) stay local: with them the file passed GitHub's 100 MB limit
     n = sqlite3.connect(out).execute("select count(*) from runs").fetchone()[0]
-    blob = _git(R, "hash-object", "-w", out)
+    parts = db_parts(gzip.compress(open(out, "rb").read(), 6, mtime=0))
+    blobs = []
+    for name, data in parts:
+        pf = os.path.join(os.path.dirname(out), name)
+        with open(pf, "wb") as f: f.write(data)
+        blobs.append((name, _git(R, "hash-object", "-w", pf)))
     mktree = lambda text: subprocess.run(["git", "-C", R, "mktree"], input=text, capture_output=True, text=True, check=True).stdout.strip()
-    entries = f"100644 blob {blob}\truns.db\n"
+    entries = "".join(f"100644 blob {blob}\t{name}\n" for name, blob in blobs)
     hm = sorted(f for f in os.listdir(HOTMAPS) if f.endswith(".hotmap")) if os.path.isdir(HOTMAPS) else []
     if hm:   # the hot maps beside it: hotmaps/<model>.hotmap
         entries += f"040000 tree {mktree(''.join(f'100644 blob {_git(R, chr(104) + 'ash-object', '-w', os.path.join(HOTMAPS, f))}\t{f}\n' for f in hm))}\thotmaps\n"
     tree = mktree(entries)
-    com = _git(R, "commit-tree", tree, "-m", f"runs.db: {n} runs, hotmaps: {len(hm)} models, {time.strftime('%F %H:%M')} (only commit of this branch, replaced on every publish)")
+    com = _git(R, "commit-tree", tree, "-m", f"runs.db: {n} runs, hotmaps: {len(hm)} models, {time.strftime('%F %H:%M')} (only commit of this branch, replaced on every publish); runs.db = cat runs.db.gz.* | gunzip")
     _git(R, "update-ref", "refs/heads/runs-db", com)
     subprocess.run(["git", "-C", R, "reflog", "expire", "--expire=now", "refs/heads/runs-db"], capture_output=True)
     if push:
         subprocess.run(["git", "-C", R, "push", "--force-with-lease=refs/heads/runs-db", "neurall", "refs/heads/runs-db:refs/heads/runs-db"], check=True)
-    print(f"runs-db = {com[:9]} ({n} runs, hot maps of {len(hm)} models){'' if push else ' (local only, not pushed)'}", flush=True)
+    print(f"runs-db = {com[:9]} ({n} runs in {len(parts)} part(s) of {', '.join(f'{len(d) / 1e6:.0f}' for _, d in parts)} MB, hot maps of {len(hm)} models){'' if push else ' (local only, not pushed)'}", flush=True)
 
 def cmd_publish(a):
     """run.py publish [--tree DIR] [--name NAME --notes FILE [--replace OLDTAG]]: pushes the tree's branch to the fork (remote neurall, explicit refspec, no force), replaces runs.db there (branch runs-db), and with --name tags the head
@@ -6145,8 +6162,8 @@ def cmd_publish(a):
         subprocess.run(["git", "-C", tree, "push", "neurall", ref], check=True)
     try:
         _publish_db(here)
-    except subprocess.CalledProcessError:   # runs.db passed GitHub's 100 MB file limit (101 MB, 2026-11-08): the release itself does not wait for the history
-        print("publish: the runs-db push FAILED (runs.db too big for GitHub); continuing with the release", flush=True)
+    except subprocess.CalledProcessError:   # the release itself does not wait for the history
+        print("publish: the runs-db push FAILED; continuing with the release", flush=True)
     if not a.name:
         return
     rev = _git(tree, "rev-parse", "HEAD"); h = rev[:9]
