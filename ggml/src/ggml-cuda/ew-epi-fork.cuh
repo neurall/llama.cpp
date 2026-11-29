@@ -59,7 +59,7 @@ static __device__ __forceinline__ void ewc_epi_write(const ggml_cuda_ew_epi & E,
 // the full program (ew-chain's own kernel, and producers that run the chain after them: conv step). Element e of the last node is walked in its
 // shape; operand k reads at i_d mod ne_d through its strides; an operand with p == nullptr is the producer's value for element e (acc).
 constexpr int EWC_MAX_OPD  = 8;
-constexpr int EWC_MAX_STEP = 16;
+constexpr int EWC_MAX_STEP = 24;   // ERNIE 5.5's router multimax is 18 nodes: at 16 the run was cut and fell apart into pairs (GGML_CUDA_EW_CHAIN_MAX caps it lower)
 
 struct ewc_opd  { const char * p; int ne[4]; int64_t nb[4]; };
 struct ewc_step { uint8_t op; int8_t a, b; float p0, p1; };   // a, b: >= 0 the value of step a, < 0 operand -1 - a
