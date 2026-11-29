@@ -10111,6 +10111,7 @@ static void rp_raw_free(moe_cache * mc) {   // after ggml_rampool_close_fork: no
 extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud));   // ggml-rampool-fork.cpp, declared here: no header edit
 extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
 extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
 extern "C" GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
 extern "C" GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
 // a chunk rp_resize adds between requests: pinned at once (no fill read lands in it, misses fill it)
@@ -11626,7 +11627,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes) {
     ggml_rampool_stats_fork(&st0, false);
     ggml_rampool_graph_fork();   // between calls no graph runs: the last two graphs' elements may go too (as rp_resize)
     ggml_rampool_graph_fork();
-    const size_t freed = ggml_rampool_shrink_fork(bytes, rp_chunk_free);
+    const size_t freed = ggml_rampool_lend_fork(bytes, rp_chunk_free);
     if (freed > 0) {   // a loan: decode's first call takes it back (llama_moe_cache_rp_repay_fork), so nothing is learned from it
         g_rp_lent.fetch_add(freed);
         size_t none = 0;
