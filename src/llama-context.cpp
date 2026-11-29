@@ -1836,8 +1836,20 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     const uint32_t n_pass = llama_moe_cache_pp_even_pass_fork(n_tokens);
     const llama_kv_fit_caps cw = n_pass > 64 ? llama_moe_cache_kv_fit_caps_fork((int32_t) n_pass) : cp;
     const auto caps_at = [](size_t p) { return llama_moe_cache_kv_fit_caps_fork((int32_t) p); };
-    const int tier = n_pass > 64 && cw.valid ? kvx_select_pass_fewest(cw, cp, allowed, kv_tier, min_tier, n_tokens, std::min<size_t>(n_tokens, cparams.n_ubatch), caps_at)
+    int tier = n_pass > 64 && cw.valid ? kvx_select_pass_fewest(cw, cp, allowed, kv_tier, min_tier, n_tokens, std::min<size_t>(n_tokens, cparams.n_ubatch), caps_at)
                                              : kvx_select(cp, allowed, kv_tier, min_tier, n_tokens);
+    if (tier == 0 && std::find(allowed.begin(), allowed.end(), 1) != allowed.end()) {
+        // --moe kv-keep-experts=1 (opt-in, A/B): f16 only while it takes no more expert blocks than q8_0 (kvx_keep_experts, llama-kvtier-fork.h)
+        static const bool keep = [] { const char * e = llama_moe_get_opt("kv-keep-experts"); return e && atoi(e) != 0; }();
+        if (keep) {
+            size_t llama_moe_cache_kv_evict_bytes_fork(int32_t tier, size_t n_cells);   // llama-moecache-fork.cpp (no header edit)
+            const size_t e0 = llama_moe_cache_kv_evict_bytes_fork(0, n_tokens), e1 = llama_moe_cache_kv_evict_bytes_fork(1, n_tokens);
+            const int t2 = kvx_keep_experts(tier, e0, e1, n_tokens <= cp.k8v8);
+            LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB: %s\n", __func__, n_tokens, e0 / 1048576.0, e1 / 1048576.0,
+                           t2 == 1 ? "q8_0, the experts stay" : "f16");
+            tier = t2;
+        }
+    }
     if (tier < 0) {
         say("kv-fit: %u tokens fit no enabled tier: f16 %zu, q8_0 %zu, q4_0 %zu, RAM %zu tokens (list %s; --moe kv-fallback=f16,k8v8,k4v4)", n_tokens, cp.f16, cp.k8v8, cp.k4v4, cp.ram, list.c_str());
         return -1;
