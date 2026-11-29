@@ -2,3 +2,16 @@ name,model,n,test,tokens,args,extra
 ernie-smoke,ernie55,1,tetrisc,1024,,
 ernie-12k,ernie55,2,pf12k1k,1024,,
 ernie-tetris,ernie55,2,tetrisc,1024,,
+ernie-ppl-base,ernie55,1,pplb,,,--env PERF_PPL_CHUNKS=12
+ernie-ppl-q8,ernie55,1,pplb,,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,--env PERF_PPL_CHUNKS=12
+ernie-tetris-q8,ernie55,2,tetrisc,1024,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,
+ernie-tetris-dq0,ernie55,2,tetrisc,1024,--moe dense-q8=0,
+ernie-ppl-q8noout,ernie55,1,pplb,,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,--env PERF_PPL_CHUNKS=12
+ernie-tetris-q8noout,ernie55,2,tetrisc,1024,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,
+ernie-ppl-q6-k,ernie55,1,pplb,,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,--env PERF_PPL_CHUNKS=12
+ernie-tetris-q6-k,ernie55,2,tetrisc,1024,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,
+ernie-ppl-iq4-xs,ernie55,1,pplb,,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,--env PERF_PPL_CHUNKS=12
+ernie-tetris-iq4-xs,ernie55,2,tetrisc,1024,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,
+ernie-ppl-iq3-xxs,ernie55,1,pplb,,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,--env PERF_PPL_CHUNKS=12
+ernie-tetris-iq3-xxs,ernie55,2,tetrisc,1024,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,
+ernie-ppl-q6-k-noimx,ernie55,1,pplb,,--moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,--env PERF_PPL_CHUNKS=12
