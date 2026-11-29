@@ -5557,6 +5557,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 const double room = ram > ram_margin ? (double) (ram - ram_margin) : 0.0;
                 auto need = [&](uint32_t u) { return (double) u * per_tok + g_host_d * (double) n_kv_end + g_host_c; };
                 uint32_t lim = n_ubatch_lim;
+                if (need(lim) > room && cparams.moe_cache) {
+                    size_t llama_moe_cache_rp_give_fork(size_t bytes);   // llama-moecache-fork.cpp (no header edit): the RAM pool gives way before the pass is cut
+                    room += (double) llama_moe_cache_rp_give_fork((size_t) (need(lim) - room));
+                }
                 if (need(lim) > room) {
                     // the largest pass that fits, not the next power of two down (user 2026-10-25): the buffer is linear in the pass tokens (the startup fit above), so the pass
                     // that leaves exactly the margin is room less the fixed parts over the bytes per token. The caller cuts a call into equal passes of at most this many tokens
