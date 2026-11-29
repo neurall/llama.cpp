@@ -5860,6 +5860,27 @@ struct test_dsv4_hc_post : public test_dsv4_hc {
     }
 };
 
+// fork: the hyper-connection mix of Qwen3.8 (qwen4exp build_hc_mix): down Q8_0, scale + bias, silu, up Q8_0, gated hc_pre. The CUDA backend runs it in
+// two kernels (hcmix-fork.cu) at the shape it was tuned for (K a multiple of 640, 320 rows down); a verify call of a draft has 2 to 8 tokens
+struct test_hc_mix_fork : public test_case {
+    const int64_t n_embd, n_hc, n_tokens;
+    test_hc_mix_fork(int64_t n_embd = 640, int64_t n_hc = 4, int64_t n_tokens = 1) : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens) {}
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "HC_MIX_FORK"; }
+    std::string vars() override { return VARS_TO_STR3(n_embd, n_hc, n_tokens); }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int64_t K = n_embd * n_hc, R = 320;
+        ggml_tensor * xs   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, n_hc, n_tokens);
+        ggml_tensor * w_dn = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, K, R);
+        ggml_tensor * w_up = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, R, K);
+        ggml_tensor * dn   = ggml_mul_mat(ctx, w_dn, ggml_reshape_2d(ctx, xs, K, n_tokens));
+        ggml_tensor * lo   = ggml_silu(ctx, ggml_scale_bias(ctx, dn, 0.5f, 0.1f));
+        ggml_tensor * gate = ggml_mul_mat(ctx, w_up, lo);
+        return ggml_dsv4_hc_pre_gated(ctx, xs, ggml_reshape_3d(ctx, gate, n_embd, n_hc, n_tokens), 1.0f / (float) n_hc);
+    }
+};
+
 struct test_dsv4_hc_chain : public test_case {
     const ggml_type wtype;
     const int64_t   n_embd;
@@ -12804,6 +12825,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_dsv4_hc_comb(n_tokens, 20));
     }
 
+    for (int64_t nt : { 1, 2, 3, 8 }) { test_cases.emplace_back(new test_hc_mix_fork(640, 4, nt)); }
     test_cases.emplace_back(new test_dsv4_hc_pre(1, 4, 1));
     test_cases.emplace_back(new test_dsv4_hc_pre(31, 4, 17));
     test_cases.emplace_back(new test_dsv4_hc_pre(128, 4, 257));
