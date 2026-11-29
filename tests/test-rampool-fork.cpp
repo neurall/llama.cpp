@@ -151,6 +151,8 @@ static void test_start() {
     CHECK(rp_grow_with_loan(0, gib(8.0), gib(4.1), gib(20.0), gib(4.0)) == gib(4.1));
     CHECK(rp_grow_with_loan(0, gib(8.0), gib(4.1), gib(5.0), gib(4.0)) == gib(0.5));   // half of what is free above the floor
     CHECK(rp_grow_with_loan(gib(1.0), gib(8.0), 0, gib(20.0), gib(4.0)) == gib(1.0));   // no loan: the cap's own
+    // the need beside the pool counts the loan as pool (W10: pool 11.0 GiB lent 4.1 to a pass, RAM at its lowest 0.5 of 16.2 available at the start)
+    CHECK(near(rp_need_now(gib(16.2), gib(11.0 - 4.1) + gib(4.1), gib(0.5)), 4.7));
 }
 
 static void test_rows() {
