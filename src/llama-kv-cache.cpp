@@ -29,6 +29,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens);   //
 // fork: a state restore (state_read_meta) asks find_slot for all its cells at once: it runs no prompt pass, so the pass cap above is not its limit. With it, the server's
 // prompt cache refused a 15486-token state on an 8 GB card ("a 15486-token pass ... is refused: its graph is sized 4388.6 MiB") and processed the prompt again (2026-11-29)
 static thread_local bool g_kv_restoring = false;
+bool llama_moe_cache_kv_tail_grow_fork(ggml_backend_sched_t sched, uint32_t n);   // llama-moecache-fork.cpp: the zone holds n more cells (declared here, no header edit)
 
 #include "llama-kvpad-fork.h"
 uint64_t llama_moe_cache_kv_backed_fork(void);   // fork: llama-moecache-fork.cpp: the cells every growing KV record backs with finite rows now (declared here, no header edit)
@@ -3344,6 +3345,9 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
             }
         } else {
             g_kv_restoring = true;
+            // fork: the zone holds the restored cells before find_slot asks for them, as decode grows it before a call (a 15493-cell prompt cache met a zone of
+            // 4096 cells: "the zone does not cover cell 15492", the restore failed and the prompt ran again, 2026-11-29)
+            if (kv_tail_on) { llama_moe_cache_kv_tail_grow_fork(nullptr, cell_count); }
             sinfo = find_slot(ubatch, false);
             g_kv_restoring = false;
             if (sinfo.empty()) {
