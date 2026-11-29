@@ -8,7 +8,7 @@ mimo-v8,mimo,1,pf12k1k,1024,"--moe sim-vram=7154",--env CUDA_VISIBLE_DEVICES=0
 glm35-v8,glm35,1,pf12k1k,1024,"--moe sim-vram=7154",--env CUDA_VISIBLE_DEVICES=0
 glm-v8,glm,1,pf12k1k,1024,"--moe sim-vram=7154",--env CUDA_VISIBLE_DEVICES=0
 ds-v8,ds,1,pf12k1k,1024,"--moe sim-vram=7154",--env CUDA_VISIBLE_DEVICES=0
-k31-v8,k31,1,pf12k1k,1024,"--moe sim-vram=7154",--env CUDA_VISIBLE_DEVICES=0
+k31-v8,k31,1,pf2k1k,1024,"--moe sim-vram=7154",--env CUDA_VISIBLE_DEVICES=0
 ink2m-v9,ink2m,1,pf12k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
 hy4-v9,hy4,1,pf12k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
 q27mtp-v9,q27_mtp,1,pf12k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
@@ -18,7 +18,7 @@ mimo-v9,mimo,1,pf12k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
 glm35-v9,glm35,1,pf12k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
 glm-v9,glm,1,pf12k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
 ds-v9,ds,1,pf12k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
-k31-v9,k31,1,pf12k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
+k31-v9,k31,1,pf2k1k,1024,"--moe sim-vram=8178",--env CUDA_VISIBLE_DEVICES=0
 ink2m-v10,ink2m,1,pf12k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
 hy4-v10,hy4,1,pf12k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
 q27mtp-v10,q27_mtp,1,pf12k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
@@ -28,7 +28,7 @@ mimo-v10,mimo,1,pf12k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
 glm35-v10,glm35,1,pf12k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
 glm-v10,glm,1,pf12k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
 ds-v10,ds,1,pf12k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
-k31-v10,k31,1,pf12k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
+k31-v10,k31,1,pf2k1k,1024,"--moe sim-vram=9202",--env CUDA_VISIBLE_DEVICES=0
 ink2m-v11,ink2m,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
 hy4-v11,hy4,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
 q27mtp-v11,q27_mtp,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
@@ -38,7 +38,7 @@ mimo-v11,mimo,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
 glm35-v11,glm35,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
 glm-v11,glm,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
 ds-v11,ds,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
-k31-v11,k31,1,pf12k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
+k31-v11,k31,1,pf2k1k,1024,"--moe sim-vram=10226",--env CUDA_VISIBLE_DEVICES=0
 ink2m-v12,ink2m,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
 hy4-v12,hy4,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
 q27mtp-v12,q27_mtp,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
@@ -48,7 +48,7 @@ mimo-v12,mimo,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
 glm35-v12,glm35,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
 glm-v12,glm,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
 ds-v12,ds,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
-k31-v12,k31,1,pf12k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
+k31-v12,k31,1,pf2k1k,1024,"--moe sim-vram=11250",--env CUDA_VISIBLE_DEVICES=0
 ink2m-v13,ink2m,1,pf12k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
 hy4-v13,hy4,1,pf12k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
 q27mtp-v13,q27_mtp,1,pf12k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
@@ -58,7 +58,7 @@ mimo-v13,mimo,1,pf12k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
 glm35-v13,glm35,1,pf12k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
 glm-v13,glm,1,pf12k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
 ds-v13,ds,1,pf12k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
-k31-v13,k31,1,pf12k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
+k31-v13,k31,1,pf2k1k,1024,"--moe sim-vram=12274",--env CUDA_VISIBLE_DEVICES=0
 ink2m-v14,ink2m,1,pf12k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
 hy4-v14,hy4,1,pf12k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
 q27mtp-v14,q27_mtp,1,pf12k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
@@ -68,7 +68,7 @@ mimo-v14,mimo,1,pf12k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
 glm35-v14,glm35,1,pf12k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
 glm-v14,glm,1,pf12k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
 ds-v14,ds,1,pf12k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
-k31-v14,k31,1,pf12k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
+k31-v14,k31,1,pf2k1k,1024,"--moe sim-vram=13298",--env CUDA_VISIBLE_DEVICES=0
 ink2m-v15,ink2m,1,pf12k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
 hy4-v15,hy4,1,pf12k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
 q27mtp-v15,q27_mtp,1,pf12k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
@@ -78,7 +78,7 @@ mimo-v15,mimo,1,pf12k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
 glm35-v15,glm35,1,pf12k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
 glm-v15,glm,1,pf12k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
 ds-v15,ds,1,pf12k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
-k31-v15,k31,1,pf12k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
+k31-v15,k31,1,pf2k1k,1024,"--moe sim-vram=14322",--env CUDA_VISIBLE_DEVICES=0
 ink2m-v16,ink2m,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
 hy4-v16,hy4,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
 q27mtp-v16,q27_mtp,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
@@ -88,4 +88,4 @@ mimo-v16,mimo,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
 glm35-v16,glm35,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
 glm-v16,glm,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
 ds-v16,ds,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
-k31-v16,k31,1,pf12k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
+k31-v16,k31,1,pf2k1k,1024,"--moe sim-vram=15346",--env CUDA_VISIBLE_DEVICES=0
