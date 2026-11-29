@@ -98,33 +98,37 @@ static __global__ void k_moe_bell(const int32_t * __restrict__ ids, const int32_
     }
 }
 
-// one block; as ggml_bell_rows_take. The picks and their blocks are read from the card's own tensors: a layer with every pick on the card touches no host memory
+// as ggml_bell_rows_take, one block per pick and K_ROWS_CHUNK values of its row: the rows come over the link, and one block of 4-byte loads took
+// ~55 us after the host's flag for 4 missing picks (40 KB, a link round trip per 1 KB; CUPTI + host timeline, Qwen3.8 MTP depth 2, 2026-11-29). The
+// picks and their blocks are read from the card's own tensors: a pick on the card touches no host memory
+#define K_ROWS_THREADS 256
+#define K_ROWS_UNROLL  4
+#define K_ROWS_CHUNK   (K_ROWS_THREADS * K_ROWS_UNROLL)
 static __global__ void k_moe_rows(float * __restrict__ down, const int32_t * __restrict__ ids, const int32_t * __restrict__ slots, ggml_bell * b,
-                                  const uint32_t * __restrict__ dseq, const int n_used, const int n_embd) {
-    const int i = threadIdx.x;
-    const int miss = i < n_used && ids[i] >= 0 && slots[i] < 0;
+                                  const uint32_t * __restrict__ dseq, const int n_embd) {
+    const int i = threadIdx.x, e = blockIdx.x;
     const uint32_t seq = *dseq;   // this token's seq, from the card's copy: the spin reads only the host's flag over the link
-    if (__syncthreads_count(miss) == 0) {
-        if (i == 0) { b->rows_seq = (int32_t) seq; }
-        return;
-    }
-    if (i == 0) {
-        while (b->flag != seq) {
+    if (ids[e] >= 0 && slots[e] < 0) {
+        if (i == 0) {
+            while (b->flag != seq) {
 #if defined(GGML_USE_HIP)
-            for (volatile int w = 0; w < 64; ++w) { }
+                for (volatile int w = 0; w < 64; ++w) { }
 #else
-            __nanosleep(100);
+                __nanosleep(100);
 #endif
+            }
         }
+        __syncthreads();
+        const float * rows = (const float *) (b + 1) + (size_t) b->n_xrows * n_embd + (size_t) e * n_embd;   // behind the x area of the most tokens an exchange takes
+        float * out = down + (size_t) e * n_embd;
+        const int j0 = blockIdx.y * K_ROWS_CHUNK + i;
+        float v[K_ROWS_UNROLL];
+#pragma unroll
+        for (int k = 0; k < K_ROWS_UNROLL; ++k) { const int j = j0 + k * K_ROWS_THREADS; v[k] = j < n_embd ? rows[j] : 0.0f; }   // all loads in flight first
+#pragma unroll
+        for (int k = 0; k < K_ROWS_UNROLL; ++k) { const int j = j0 + k * K_ROWS_THREADS; if (j < n_embd) { out[j] = v[k]; } }
     }
-    __syncthreads();
-    const float * rows = (const float *) (b + 1) + (size_t) b->n_xrows * n_embd;   // behind the x area of the most tokens an exchange takes
-    for (int e = 0; e < n_used; ++e) {
-        if (ids[e] >= 0 && slots[e] < 0) {
-            for (int j = i; j < n_embd; j += blockDim.x) { down[(size_t) e * n_embd + j] = rows[(size_t) e * n_embd + j]; }
-        }
-    }
-    __syncthreads();
+    // shortcut: every block marks the step over when its own part is done (rows_seq is a debugging mark), not the last block
     if (i == 0) { b->rows_seq = (int32_t) seq; }
 }
 
@@ -140,6 +144,9 @@ void ggml_cuda_op_moe_rows(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * down = dst->src[0], * ids = dst->src[1], * slots = dst->src[2];
     const bell_entry e = bell_find(dst);
     GGML_ASSERT(e.dev != nullptr && e.dseq != nullptr && dst->data == down->data);
-    k_moe_rows<<<1, 256, 0, ctx.stream()>>>((float *) dst->data, (const int32_t *) ids->data, (const int32_t *) slots->data, (ggml_bell *) e.dev, e.dseq,
-                                             (int) ids->ne[0], (int) down->ne[0]);
+    GGML_ASSERT(ggml_is_contiguous(ids) && ggml_is_contiguous(slots) && ggml_nelements(slots) == ggml_nelements(ids));
+    const int n_embd = (int) down->ne[0];
+    const dim3 grid((unsigned) ggml_nelements(ids), (unsigned) ((n_embd + K_ROWS_CHUNK - 1) / K_ROWS_CHUNK));
+    k_moe_rows<<<grid, K_ROWS_THREADS, 0, ctx.stream()>>>((float *) dst->data, (const int32_t *) ids->data, (const int32_t *) slots->data, (ggml_bell *) e.dev, e.dseq,
+                                                          n_embd);
 }
