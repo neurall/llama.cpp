@@ -11586,7 +11586,25 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
     return it == g_dev_scale.end() ? nullptr : it->second;
 }
 
-bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { return res_query(pub); }   // res_query: in the anonymous namespace
+bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { return res_query(pub); }
+
+// fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
+// is cut only by what is still missing. Before, the pool kept what it grew in request 1, and request 2's pass was cut from 5568 to 2112 and 1344 tokens:
+// each pass streams the experts once more (57.7 GB a pass), its prompt fell to 54 from 88 i/s (Qwen3.8 14k, W10 8 GB, 16 GB RAM, 2026-11-29).
+size_t llama_moe_cache_rp_give_fork(size_t bytes) {
+    moe_cache * mc = g_cache;
+    if (bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return 0; }
+    ggml_rampool_stats st0;
+    ggml_rampool_stats_fork(&st0, false);
+    ggml_rampool_graph_fork();   // between calls no graph runs: the last two graphs' elements may go too (as rp_resize)
+    ggml_rampool_graph_fork();
+    const size_t freed = ggml_rampool_shrink_fork(bytes, rp_chunk_free);
+    if (freed > 0) { rp_learn(mc, st0.bytes - std::min<uint64_t>(st0.bytes, freed)); }
+    const double G = 1073741824.0;
+    LLAMA_LOG_WARN("moe-cache: rampool: %.2f GiB given back of %.2f GiB asked for a prompt pass's host buffer; pool %.1f GiB\n", freed / G, bytes / G,
+                   (st0.bytes - std::min<uint64_t>(st0.bytes, freed)) / G);
+    return freed;
+}   // res_query: in the anonymous namespace
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
                           int32_t predict, int32_t predict_train) {
