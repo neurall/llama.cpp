@@ -6766,6 +6766,7 @@ static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgr
 
 static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    const uint64_t ev_c0 = GGML_EV_ON(GGML_EV_SCHED) ? ggml_evlog_now() : 0;   // dev (-ev sched): the host time of the check, then of the run/capture/launch
 
     ggml_cuda_set_device(cuda_ctx->device);
 
@@ -6824,6 +6825,8 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
         CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
     }
 
+    const uint64_t ev_c1 = ev_c0 ? ggml_evlog_now() : 0;
+    if (ev_c0) { ggml_evlog_rec(GGML_EV_SCHED, "cuda check", ev_c0, ev_c1, (int64_t) use_cuda_graph * 2 + cuda_graph_update_required, ggml_graph_n_nodes(cgraph)); }
     g_cuda_chunks_run = 0;
     g_cuda_oom_node   = nullptr;
     struct in_compute_t { in_compute_t() { g_cuda_in_compute++; } ~in_compute_t() { g_cuda_in_compute--; } } in_compute;
@@ -6832,6 +6835,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
             ggml_cuda_kernel_load_guard_fork(cuda_ctx->device, cgraph);   // fork: a graph that may load kernels needs room for their code first
         }
         ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
+        if (ev_c0) { ggml_evlog_rec(GGML_EV_SCHED, !use_cuda_graph ? "cuda run (no graph)" : cuda_graph_update_required ? "cuda capture" : "cuda replay", ev_c1, ggml_evlog_now(), (int64_t) use_cuda_graph * 2 + cuda_graph_update_required, ggml_graph_n_nodes(cgraph)); }
     } catch (const ggml_cuda_oom & e) {
         ggml_cuda_oom_reset(cuda_ctx, e, use_cuda_graph && cuda_graph_update_required, graph_key);
         // CUDA's own memory (fit < 0): ops before it may have run (a recurrent state updated in place), so the caller takes the call back
