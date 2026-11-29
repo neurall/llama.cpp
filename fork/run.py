@@ -7777,7 +7777,7 @@ def kv_line():
     # (user 2026-10-25: 34 GB was the pool's limit, not the model's). Shown against what can really happen, and the space the zones hold now (grown on demand).
     mm = re.search(rb"\(model cap (\d+)\)", t); mcap = int(mm[1]) if mm else 0
     zone = {}
-    for d, z, r in re.findall(rb"kv-tail (CUDA\d+): zone \d+ -> (\d+) cells at [\d.]+ -> [\d.]+ MiB \((\d+) B per cell", t): zone[d] = int(z) * int(r)
+    for d, z, r in re.findall(rb"kv-tail (CUDA\d+): zone \d+ -> (\d+) cells at [\d.]+ -> [\d.]+ MiB(?:, ends [\d.]+ -> [\d.]+ MiB)? \((\d+) B per cell", t): zone[d] = int(z) * int(r)
     res = f" reserved {sum(zone.values()) / 2**30:.1f}G" if zone else ""
     if mcap and cap >= mcap: cap, nxt = mcap, ""
     left = max(0, cap - n)
