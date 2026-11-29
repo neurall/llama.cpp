@@ -5,6 +5,16 @@
 // fits without them (Qwen3.6, 24 GB: the 13.7k prompt is one pass either way, and its pieces cost 13% of the prompt, 7313/7715 against 8972 i/s, 2026-11-29)
 std::atomic<bool> g_cs_pieces_rt_fork{true};
 void llama_graph_cs_pieces_set_fork(bool on) { g_cs_pieces_rt_fork.store(on); }
+// layer-major prompt (fork/docs/layer-major-prompt.md): the layers [lo, hi) the next graph builds (hi < 0: to the last); a model builder that supports a window
+// reads it (OLMoE), the decode loop sets it per group. The key tells process_ubatch a graph of another window is no reuse.
+static std::atomic<int> g_lm_win_lo_fork{0}, g_lm_win_hi_fork{-1};
+void llama_lm_window_set_fork(int lo, int hi) { g_lm_win_lo_fork.store(lo); g_lm_win_hi_fork.store(hi); }
+void llama_lm_window_fork(int n_layer, int & lo, int & hi) {
+    lo = std::max(0, std::min(g_lm_win_lo_fork.load(), n_layer));
+    const int h = g_lm_win_hi_fork.load();
+    hi = h < 0 ? n_layer : std::max(lo, std::min(h, n_layer));
+}
+int llama_lm_window_key_fork() { return g_lm_win_lo_fork.load() * 65536 + (g_lm_win_hi_fork.load() & 0xffff); }
 #include "llama-router-fork.h"   // llm_router_weights_fork: the router behind a selection the model computed itself
 #include "llama-nextnrows-fork.h"
 #include "llama-passplan-fork.h"
