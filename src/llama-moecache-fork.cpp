@@ -11635,6 +11635,14 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
     return it == g_dev_scale.end() ? nullptr : it->second;
 }
 
+// layer-major prompt (fork/docs/layer-major-prompt.md): the layers [g_lm_lo, g_lm_hi) of the group this call runs now; the layers below g_lm_lo belong to groups it
+// finished (cs_plan takes their blocks first, POOLX_TIER_LM_DONE). -1: no layer-major call (every layer outside the graph keeps its blocks, as before)
+static std::atomic<int> g_lm_lo{-1}, g_lm_hi{-1};
+static bool lm_done_layer(int il) { const int lo = g_lm_lo.load(std::memory_order_relaxed); return lo > 0 && il >= 0 && il < lo; }
+
+// layer-major: the group the call runs from now on, layers [il_lo, il_hi); (-1, -1) at the call's end. The caller synchronizes the card at a group's start, so the
+// done groups' kernels have run when the stream takes their blocks
+void llama_moe_cache_lm_group_fork(int il_lo, int il_hi) { g_lm_lo.store(il_lo); g_lm_hi.store(il_hi); }
 bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { return res_query(pub); }
 
 // fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
@@ -15391,7 +15399,10 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         const int32_t x = lo.slot_expert[b];
         if (x < 0) { c.push_back({ 1, b, lx, i, -1 }); continue; }   // the layer's, empty
         const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
-        if (q < 0) { n_sk[3]++; continue; }   // a layer outside the cstream graph (its path may read the block)
+        if (q < 0) {   // a layer outside the cstream graph (its path may read the block); layer-major: a group the call finished is not read again in it
+            if (lm_done_layer(lo.pub.il)) { c.push_back({ POOLX_TIER_LM_DONE, b, lx, i, -1, 0.0, 0.0 }); continue; }
+            n_sk[3]++; continue;
+        }
         if (!force && pinned(mc, lo, x)) { n_sk[4]++; continue; }   // a pinned expert
         // computed (queued) in this pass: its done event is on its card's compute stream, the card's last queued one may still compute; to come: its expert comes back
         // at its turn (the last pass's or decode's), never a mix home's (its shadow left those out); by next use (poolx_ring_victim), the decode score within a layer

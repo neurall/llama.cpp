@@ -1618,6 +1618,17 @@ static void test_regress_guard_owner() {
     report("random grids: a byte has at most one holder", two == 0, fmt("%ld of %ld bytes held twice", two, n_bytes));
     report("random grids: poolg_block_at names the holder of every byte", bad_new == 0 && n_bytes > 0, first);
     report("random grids: the homes-only rule misses claimed grid bytes (not vacuous)", miss_old > 0, fmt("%ld of %ld bytes", miss_old, n_bytes));
+// layer-major: a done group's cached expert goes after free and empty blocks, before every computed block of the pass; it is evicted, never claimed
+static void test_ring_lm_done() {
+    printf("Testing the done group's tier (layer-major):\n");
+    const int t = POOLX_TIER_LM_DONE;
+    bool before = true;
+    for (int u : { 2, 3, 4, 5, 6, 7, 8, 9, 10 }) { before = before && poolx_ring_rank(t) < poolx_ring_rank(u); }
+    report("after free (0) and empty (1), before every other tier", poolx_ring_rank(t) > poolx_ring_rank(1) && poolx_ring_rank(0) < poolx_ring_rank(1) && before);
+    report("evicted (its table entry cleared), cheap", poolx_ring_take(t) == POOLX_TAKE_EVICT && !poolx_ring_costly(t));
+    bool kept = true;   // the old order among tiers 0..10 is unchanged
+    for (int a = 0; a < 11; ++a) { for (int b = 0; b < 11; ++b) { static const int r0[11] = { 0, 1, 2, 4, 8, 3, 9, 10, 5, 6, 7 }; kept = kept && ((r0[a] < r0[b]) == (poolx_ring_rank(a) < poolx_ring_rank(b))); } }
+    report("tiers 0..10 keep their order", kept);
 }
 
 int main(int argc, char ** argv) {
@@ -1627,6 +1638,7 @@ int main(int argc, char ** argv) {
     test_regress_coalesced_ring();
     test_regress_ring_depth();
     test_regress_ring_costly();
+    test_ring_lm_done();
     test_block_sizing();
     test_lend_granularity();
     test_ledger_random();
