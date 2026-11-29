@@ -3532,13 +3532,14 @@ static size_t guard_block(const moe_cache::alias_pool & ap, size_t lo, int32_t &
 }
 static const char * guard_owner_name(int32_t own) { return own == -1 ? "free" : own == -2 ? "lent to a graph" : own == -3 ? "under the KV zone" : "of no layer"; }
 // the device tables as last flushed: every expert they send to a block must be that block's expert of that layer, or the kernels read another expert's weights (or bytes
-// an upload is overwriting)
-static void guard_tables(moe_cache * mc) {
+// an upload is overwriting). Only the tables a node of this split reads (used): a later layer's table may still point at blocks given back, a prompt pass writes it
+// again before that layer's kernels (kg-f16-sim, 2026-11-29: 64 such lines for L11-L16 at a split of earlier layers)
+static void guard_tables(moe_cache * mc, const std::unordered_set<const void *> & used) {
     std::lock_guard<std::mutex> lk(g_gtbl_mu);
     for (size_t li = 0; li < mc->layers.size() + mc->shadows.size(); ++li) {   // the cstream shadows' tables too (cs_copy)
         const auto & L = csl(mc, li);
         const auto it = g_gtbl.find(&L.pub);
-        if (it == g_gtbl.end() || L.pcls < 0 || L.pcls >= (int32_t) mc->pool.size()) { continue; }
+        if (it == g_gtbl.end() || L.pcls < 0 || L.pcls >= (int32_t) mc->pool.size() || !L.pub.dev_table || !used.count(L.pub.dev_table->data)) { continue; }
         const auto & own = mc->pool[L.pcls].owner;
         for (int32_t e = 0; e < (int32_t) it->second.size(); ++e) {
             const int32_t sl = it->second[e];
@@ -3559,7 +3560,12 @@ static void guard_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_
     if (led_on()) { led_split_cb(be, g, split_id, n_splits, uid); }
     moe_cache * mc = g_cache;
     if (!mc) { return; }
-    guard_tables(mc);
+    std::unordered_set<const void *> used;   // the data of every tensor a node of this split reads: the tables among them are the ones its kernels follow
+    for (int j = 0; j < ggml_graph_n_nodes(g); ++j) {
+        const ggml_tensor * t = ggml_graph_node(g, j);
+        for (int k = 0; k < GGML_MAX_SRC; ++k) { if (t->src[k] && t->src[k]->data) { used.insert(t->src[k]->data); } }
+    }
+    guard_tables(mc, used);
     const ggml_backend_dev_t dev = ggml_backend_get_device(be);
     for (const auto & ap : mc->alias) {
         if (ap.dev != dev || !ap.buf) { continue; }
