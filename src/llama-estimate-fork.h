@@ -576,11 +576,11 @@ static inline int fits_one_card_pick(size_t model, size_t reserve, const size_t 
     return model + reserve <= free[best] ? best : -1;
 }
 
-// The expert cache holds layers with separate gate, up and down expert tensors (llama_moe_cache_init_fork); a model file has them where a tensor name holds
-// ffn_gate_exps (not the merged ffn_gate_up_exps of Inkling 2, nor ffn_gate_chexps).
-static inline bool moe_cache_holds_tensor(const char * name) { return strstr(name, "ffn_gate_exps") != nullptr; }
-// --moe mode=cache is forced only on a model the cache can hold (cacheable_bytes: its ffn_gate_exps bytes). Without one the cache placement left every expert
-// in RAM with 0 cache slots: Inkling 2 Mini on one card, --moe on, decode 31.5 o/s against 79 without it (2026-11-25).
+// The expert cache holds layers with gate, up and down expert tensors (llama_moe_cache_init_fork); a model file has them where a tensor name holds
+// ffn_gate_exps, or the merged ffn_gate_up_exps of Inkling 2 (the cache splits it in place into gate and up halves at its start), not ffn_gate_chexps.
+static inline bool moe_cache_holds_tensor(const char * name) { return strstr(name, "ffn_gate_exps") != nullptr || strstr(name, "ffn_gate_up_exps") != nullptr; }
+// --moe mode=cache is forced only on a model the cache can hold (cacheable_bytes: its gate expert bytes). Without one the cache placement left every expert
+// in RAM with 0 cache slots: Inkling 2 Mini on one card before the split, --moe on, decode 31.5 o/s against 79 without it (2026-11-25).
 static inline bool moe_mode_cache_forced(const char * mode, size_t cacheable_bytes) { return mode && std::string(mode) == "cache" && cacheable_bytes > 0; }
 
 // Arm A or arm B of a measured choice (p, g: ms per prompt / answer token of each arm's last long request): an arm without a record is tried

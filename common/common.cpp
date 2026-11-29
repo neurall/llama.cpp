@@ -2342,12 +2342,13 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const size_t reserve = (size_t) n_gpu << 30;
     const char * forced_mode = llama_moe_get_opt("mode");
     const std::string f = forced_mode ? forced_mode : "";
-    // the cache holds layers with separate gate, up and down expert tensors (llama_moe_cache_init_fork). With none (Inkling 2: merged ffn_gate_up_exps) the cache
-    // placement left every expert in RAM with no cache in front: Inkling 2 Mini on one card, --moe on, decode 31.8 t/s against 78.8 without it (2026-11-25)
+    // the cache holds layers with gate, up and down expert tensors (llama_moe_cache_init_fork), a merged ffn_gate_up_exps too (Inkling 2: split in place at the
+    // cache's start). With none the cache placement left every expert in RAM with no cache in front: Inkling 2 Mini on one card before the split, --moe on,
+    // decode 31.8 t/s against 78.8 without it (2026-11-25)
     const bool cacheable = common_model_tensor_bytes(params.model.path, moe_cache_holds_tensor) > 0;
     const bool forced_cache = moe_mode_cache_forced(forced_mode, cacheable ? 1 : 0);
     if (f == "cache" && !forced_cache) {
-        LOG_WRN("%s: --moe mode=cache ignored: no layer of this model has the separate gate, up and down expert tensors the expert cache holds (merged gate_up?): "
+        LOG_WRN("%s: --moe mode=cache ignored: no layer of this model has the gate, up and down expert tensors the expert cache holds: "
                 "the model runs the stock placement\n", __func__);
     }
     // GPUs that share system RAM (integrated: Radeon 780M, Strix Halo): the expert cache would copy experts from RAM to the same RAM every miss. Stock

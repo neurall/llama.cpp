@@ -530,19 +530,20 @@ int main() {
         if (fits_one_card_pick(23 * G, G, two, 2) != -1)   { printf("FAIL one card: 23 GiB + 1 reserve on 2x23 does not fit one card\n"); g_fail++; }
         if (fits_one_card_pick(5 * G, G, two, 1) != -1)    { printf("FAIL one card: a single card needs no pick\n"); g_fail++; }
     }
-    {   // --moe mode=cache only where the cache can hold a layer (Inkling 2 Mini, merged ffn_gate_up_exps, one card 2026-11-25: the forced cache left every
-        // expert in RAM with 0 cache slots, decode 31.5 o/s against 79 without it)
-        if (!moe_cache_holds_tensor("blk.0.ffn_gate_exps.weight"))   { printf("FAIL cacheable: a separate gate tensor is held\n"); g_fail++; }
-        if (moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight")) { printf("FAIL cacheable: a merged gate_up tensor is not held\n"); g_fail++; }
-        if (moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.scale"))  { printf("FAIL cacheable: a merged gate_up scale is not held\n"); g_fail++; }
-        if (moe_cache_holds_tensor("blk.0.ffn_gate_chexps.weight"))  { printf("FAIL cacheable: chunk experts are not held\n"); g_fail++; }
-        if (moe_mode_cache_forced("cache", 0))                     { printf("FAIL forced cache: no cacheable layer (Inkling 2) runs without the cache\n"); g_fail++; }
+    {   // --moe mode=cache only where the cache can hold a layer (Inkling 2 Mini, merged ffn_gate_up_exps, one card 2026-11-25, before the cache split it in
+        // place: the forced cache left every expert in RAM with 0 cache slots, decode 31.5 o/s against 79 without it)
+        if (!moe_cache_holds_tensor("blk.0.ffn_gate_exps.weight"))    { printf("FAIL cacheable: a separate gate tensor is held\n"); g_fail++; }
+        if (!moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight")) { printf("FAIL cacheable: a merged gate_up tensor is held (split in place)\n"); g_fail++; }
+        if (moe_cache_holds_tensor("blk.0.ffn_up_exps.weight"))       { printf("FAIL cacheable: an up tensor alone (no gate) is not held\n"); g_fail++; }
+        if (moe_cache_holds_tensor("blk.0.ffn_gate_chexps.weight"))   { printf("FAIL cacheable: chunk experts are not held\n"); g_fail++; }
+        if (moe_mode_cache_forced("cache", 0))                     { printf("FAIL forced cache: no cacheable layer runs without the cache\n"); g_fail++; }
         if (!moe_mode_cache_forced("cache", 1 << 30))                 { printf("FAIL forced cache: a cacheable model keeps --moe mode=cache\n"); g_fail++; }
         if (moe_mode_cache_forced(nullptr, 1 << 30) || moe_mode_cache_forced("stock", 1 << 30)) { printf("FAIL forced cache: no mode=cache, nothing forced\n"); g_fail++; }
     }
     {   // moe place: the pool always (owner 2026-11-26, "static ctx is nonsense"). Release b16903 ran Qwen3.6 35B-A3B (11.4 GiB, 46.6 GiB free on two 3090s)
         // and Inkling 2 Mini as "fits VRAM (stock)", and a model within 1.25x of the free VRAM ran stock too. Stock now only: no GPU, shared RAM, --moe off, no
-        // layer the cache holds (Inkling 2: merged ffn_gate_up_exps), no room for the cache (GLM 3.0-bit on one 3090 with 10.9 GiB free: out of memory)
+        // layer the cache holds (no gate expert tensor; Inkling 2's merged ffn_gate_up_exps is held), no room for the cache (GLM 3.0-bit on one 3090 with 10.9
+        // GiB free: out of memory)
         const double G = 1073741824.0, free2 = 46.6 * G;
         auto need = [&](double model, double experts, int n_gpu) { return model - experts + 1.5 * G + 0.25 * G * n_gpu; };   // cache_need as common.cpp counts it
         auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL moe place: %s\n", what); g_fail++; } };
@@ -558,8 +559,10 @@ int main() {
         check("--moe off runs stock, by hand", !off.cache && off.why.find("--moe off") != std::string::npos);
         const moe_place nofit = moe_place_pick(1, false, "", true, 12.0 * G, 10.9 * G);
         check("no room for the cache runs stock", !nofit.cache && nofit.why.find("the cache cannot fit") == 0);
-        check("a model with no layer the cache holds runs stock (Inkling 2), also with --moe on", !moe_place_pick(2, false, "", false, need(14.6 * G, 13.1 * G, 2), free2).cache &&
+        check("a model with no layer the cache holds runs stock, also with --moe on", !moe_place_pick(2, false, "", false, need(14.6 * G, 13.1 * G, 2), free2).cache &&
               !moe_place_pick(2, false, "cache", false, need(14.6 * G, 13.1 * G, 2), free2).cache);
+        const bool ink = moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight");   // Inkling 2 Mini, merged gate_up: held, the pool always
+        check("Inkling 2 Mini (merged gate_up) fits the VRAM: the cache, the pool always", moe_place_pick(2, false, "", ink, need(14.6 * G, 13.1 * G, 2), free2).cache);
         check("--moe on runs the cache past the room check", moe_place_pick(1, false, "cache", true, 12.0 * G, 10.9 * G).cache);
         // one card or the layer split on the cache path (moe_cards_estimate), from real rows: Inkling 2 Mini 12k/1k (18642/1024) on two 3090s, one card 1353 i/s
         // 69 o/s, the stock split 1134 i/s 41 o/s (runs.db 35977-78, 35922-23); Qwen3.6 13744/1024, the stock split with its pipeline ~8.6k i/s, one card ~6k.
