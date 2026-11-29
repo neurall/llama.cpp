@@ -6205,7 +6205,8 @@ static void ggml_cuda_q8_revive_fork() {
 
 
 
-static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
+static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph_arg, const bool cuda_graph_update_required, const void * graph_key) {
+    bool use_cuda_graph = use_cuda_graph_arg;   // fork: false from a chunk whose instantiation ran out of VRAM after earlier chunks ran (below)
     static ggml_cuda_op_prof op_prof;
     bool graph_evaluated_or_captured = false;
 
@@ -6221,6 +6222,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
     ggml_cuda_graph * graph      = use_cuda_graph ? cuda_ctx->cuda_graph(graph_key) : nullptr;
     const int         chunk_size = ggml_cuda_graph_chunk_size();
     int               chunk_end  = chunk_size;
+    int               chunk_lo   = 0;   // fork: the first node of the chunk being captured
     size_t            n_chunks   = 0;
 #endif // USE_CUDA_GRAPH
 
@@ -6489,10 +6491,36 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 // a concurrent region must join before its capture can end
                 if (use_cuda_graph && chunk_size > 0 && i >= chunk_end && !is_concurrent_event_active) {
                     sp_join();
-                    ggml_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
-                    CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
-                    chunk_end = i + chunk_size;
-                    if (sp.active) { sp_chunk(i, chunk_end); }
+                    bool launched = true;
+                    try {
+                        ggml_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
+                    } catch (const ggml_cuda_oom & e) {
+                        // fork: earlier chunks of this graph ran, this chunk's kernels were captured and never launched: they and the rest run now without a
+                        // CUDA graph (nothing runs twice), instead of failing the request (Qwen3.8 + MTP, 70 chunks: "Compute error", 2026-11-29). Before any chunk
+                        // ran the caller handles it as before (ggml_backend_cuda_graph_compute runs the whole graph without one)
+                        if (g_cuda_chunks_run == 0 || e.bytes != 0) { throw; }
+                        launched = false;
+                    }
+                    if (launched) {
+                        CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
+                        chunk_end = i + chunk_size;
+                        chunk_lo  = i;
+                        if (sp.active) { sp_chunk(i, chunk_end); }
+                    } else {
+                        GGML_LOG_WARN("%s: CUDA%d: chunk %zu (nodes %d..%d) could not be instantiated after %d chunks of its graph ran: it and the rest of the graph "
+                                "run without a CUDA graph; the graph is captured again at its next call\n", __func__, cuda_ctx->device, n_chunks - 1, chunk_lo, i - 1,
+                                (int) g_cuda_chunks_run);
+                        for (cudaGraphExec_t inst : graph->instances) { if (inst != nullptr) { (void) cudaGraphExecDestroy(inst); } }
+                        graph->instances.clear();   // the next call captures it whole (an empty list means update required)
+                        (void) cudaGetLastError();
+                        use_cuda_graph = false;
+                        sp.active = false;
+                        g_q8r[cuda_ctx->device].reset();   // the captured chunk's quantized copies were never written
+                        std::fill(nodes_fused.begin() + chunk_lo, nodes_fused.end(), false);
+                        prev_i = chunk_lo - 1;
+                        i = chunk_lo - 1;   // the loop's ++i: the chunk's first node
+                        continue;
+                    }
                 }
 #endif // USE_CUDA_GRAPH
                 if (is_concurrent_event_active) {
