@@ -5556,7 +5556,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 uint64_t ram = avail + (pool_free << 30) + (backend_cpu ? (uint64_t) ggml_backend_sched_get_buffer_size(sched.get(), backend_cpu) : 0);
                 if (const char * sr = getenv("GGML_SIM_RAM_MB")) { ram = (uint64_t) atoll(sr) << 20; }
                 const uint64_t ram_margin = ram_margin_bytes();
-                const double room = ram > ram_margin ? (double) (ram - ram_margin) : 0.0;
+                double room = ram > ram_margin ? (double) (ram - ram_margin) : 0.0;   // grows by what the RAM pool gives back below
                 auto need = [&](uint32_t u) { return (double) u * per_tok + g_host_d * (double) n_kv_end + g_host_c; };
                 uint32_t lim = n_ubatch_lim;
                 if (need(lim) > room && cparams.moe_cache) {
