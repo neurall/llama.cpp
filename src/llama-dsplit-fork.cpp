@@ -1355,8 +1355,8 @@ static void dsplit_att_bench(const llama_model & model, ggml_backend_dev_t d, gg
     for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i) && !hp.is_swa(i)) { il = (int) i; break; } }
     if (il < 0) { for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { il = (int) i; break; } } }
     if (il < 0) { return; }   // no attention layer (all recurrent): nothing grows with the context
-    // MLA by its cache rows too: [kv latent | rope], V the latent (ERNIE 5.5 is no is_mla() model but its full layers read V from K that way)
-    const bool mla = hp.is_mla() || (hp.n_lora_kv > 0 && hp.n_embd_head_k(il) == hp.n_lora_kv + hp.n_rot());
+    // MLA by its cache rows too: [kv latent | rope], V the latent (ERNIE 5.5 is no is_mla() model but its full layers read V from K that way); its rows carry the indexer key behind them (704), the attention reads the first 576
+    const bool mla = hp.is_mla() || (hp.n_lora_kv > 0 && hp.n_embd_head_k(il) >= hp.n_lora_kv + hp.n_rot());
     const int64_t hsk = mla ? (int64_t) (hp.n_lora_kv + hp.n_rot()) : (int64_t) hp.n_embd_head_k(il);
     const int64_t hsv = mla ? (int64_t) hp.n_lora_kv : (int64_t) hp.n_embd_head_v(il);
     const int64_t nh = hp.n_head(il), nkv = mla ? 1 : std::max<int64_t>(1, hp.n_head_kv(il));
