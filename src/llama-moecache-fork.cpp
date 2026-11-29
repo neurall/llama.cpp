@@ -6798,10 +6798,15 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
     g_kvs.claim_n += n_take; g_kvs.release_n += n_give; g_kvs.evicted += n_evict;
     if (n_give > 0) { mc->kv_gave_back = true; }
     if (lo != lo_old) { g_kv_epoch++; }
-    if (moe_log_has("k") || lo != lo_old) {
-        const std::string zone = format("kv-tail %s: zone %zu -> %zu cells at %.1f -> %.1f MiB (%zu B per cell, %zu cells in use%s), %zu blocks taken (%zu experts evicted), %zu given back",
-                ggml_backend_dev_name(ap.dev), h_old, h, lo_old / 1048576.0, lo / 1048576.0, ap.kv_row, cells,
-                lo != lo_old ? tr_fmt(", %.1f MiB of rows moved", n_used / 1048576.0).c_str() : "", n_take, n_evict, n_give);
+    if (moe_log_has("k") || lo != lo_old) {   // --moe log=k (run.py -dbg): every change, growth in place too (a zone that grew silently hid its size from the 8 GB KV diagnosis, 2026-11-29)
+        const size_t d_mv = lo > lo_old ? lo - lo_old : lo_old - lo;
+        const std::string mv = lo == lo_old ? std::string(", in place") : n_used > d_mv
+                ? tr_fmt(", %.1f MiB of rows moved %s by %.1f MiB, ranges overlap: copied %s in chunks of %.1f MiB", n_used / 1048576.0, lo > lo_old ? "up" : "down", d_mv / 1048576.0,
+                         lo > lo_old ? "from the end" : "from the start", std::min<size_t>(d_mv, (size_t) 256 << 20) / 1048576.0)
+                : tr_fmt(", %.1f MiB of rows moved %s by %.1f MiB", n_used / 1048576.0, lo > lo_old ? "up" : "down", d_mv / 1048576.0);
+        const std::string zone = format("kv-tail %s: zone %zu -> %zu cells at %.1f -> %.1f MiB, ends %.1f -> %.1f MiB (%zu B per cell, %zu cells in use%s), %zu blocks taken (%zu experts evicted), %zu given back",
+                ggml_backend_dev_name(ap.dev), h_old, h, lo_old / 1048576.0, lo / 1048576.0, (lo_old + kvz_bytes(ap, h_old)) / 1048576.0, hi / 1048576.0, ap.kv_row, cells,
+                mv.c_str(), n_take, n_evict, n_give);
         LLAMA_LOG_WARN("moe-cache: %s\n", zone.c_str());
         llama_moe_stats_log_fork("KVZ", zone.c_str());
     }
