@@ -4,6 +4,9 @@
 #include "llama-memory-recurrent.h"
 #include "../llama-dsplit-fork.h"
 
+void          llama_moe_side_set_fork(ggml_tensor * t);   // llama-graph.cpp (no header edit): run t inside the bell's window
+ggml_tensor * llama_moe_side_take_fork();
+
 // fork (llama-graph.cpp): a decode state read in place when its cell already holds it; nullptr = the gather as before
 llm_graph_get_rows_fn llama_rs_inplace_getter_fork(llm_graph_input_rs * inp, const llama_ubatch & ub, uint32_t n_rs_seq);
 
@@ -937,17 +940,28 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     ds_pin(ds_r[llama_ds_xr_fork(ds_r)].b);
                     moe_ranges.clear();
                     for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, cr[r], nullptr }); }
+                    // the shared expert inside the bell's window (NR == 1: the one card serves the layer): built here, run after the picks are published
+                    ggml_tensor * sh_side = nullptr;
+                    if (NR == 1 && L[0].ffn_up_shexp != nullptr) {
+                        sh_side = build_ffn(cr[0], L[0].ffn_up_shexp, NULL, L[0].ffn_up_shexp_s, L[0].ffn_gate_shexp, NULL, L[0].ffn_gate_shexp_s,
+                                L[0].ffn_down_shexp, NULL, L[0].ffn_down_shexp_s, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                        sh_side = ggml_mul(ctx0, sh_side, ggml_sigmoid(ctx0, build_lora_mm(L[0].ffn_gate_inp_shexp, cr[0])));
+                        llama_moe_side_set_fork(sh_side);
+                    }
                     build_moe_ffn(call, llama_dsplit_mirror_fork(model, model.layers[il].ffn_gate_inp, ds_r[llama_ds_xr_fork(ds_r)].dev),
                             model.layers[il].ffn_up_exps, model.layers[il].ffn_gate_exps, model.layers[il].ffn_down_exps, nullptr,
                             n_expert, n_expert_used, LLM_FFN_SILU, true, hparams.expert_weights_scale, LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
                             logits, model.layers[il].ffn_gate_up_exps);
                     for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
                     moe_ranges.clear();
+                    llama_moe_side_take_fork();   // not taken (no bell this pass): it joins the graph through its use below
                     ds_skip();   // the router's selection follows its input (the logits, on the expert card's range); the expert chains are pinned inside
                     for (size_t r = 0; r < NR; ++r) {
                         ds_skip();
                         ggml_tensor * f = mo[r];
-                        if (L[r].ffn_up_shexp != nullptr) {
+                        if (sh_side != nullptr) {
+                            f = ggml_add(ctx0, f, sh_side);
+                        } else if (L[r].ffn_up_shexp != nullptr) {
                             ggml_tensor * sh = build_ffn(cr[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
                                     L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                             sh = ggml_mul(ctx0, sh, ggml_sigmoid(ctx0, build_lora_mm(L[r].ffn_gate_inp_shexp, cr[r])));
