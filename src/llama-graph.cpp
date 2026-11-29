@@ -2108,15 +2108,15 @@ void llm_graph_result::set_inputs(const llama_ubatch * ubatch) {
     for (auto & input : inputs) {
         const int64_t t0 = (dbg || st) ? ggml_time_us() : 0;
         input->set_input(ubatch);
-        if (st && ubatch->n_tokens == 1) { st_us[typeid(*input).name()] += ggml_time_us() - t0; }
+        if (st && ubatch->n_tokens <= 8) { st_us[std::to_string(ubatch->n_tokens) + "t " + typeid(*input).name()] += ggml_time_us() - t0; }
         if (dbg && ubatch->n_tokens >= 1024 && ggml_time_us() - t0 >= 2000) {
             LLAMA_LOG_WARN("prefill split: input %s of %u tokens took %.1f ms\n", typeid(*input).name(), ubatch->n_tokens, (ggml_time_us() - t0) / 1e3);
         }
     }
-    if (st && ubatch->n_tokens == 1 && ++st_n == 256) {
+    if (st && ubatch->n_tokens <= 8 && ++st_n == 256) {   // the calls of 1 to 8 tokens (draft steps, catch-ups, verify calls), per token count
         std::string line;
         for (auto & [k, v] : st_us) { if (v >= 256) { line += " " + k + " " + std::to_string(v / 256) + ","; } }
-        LLAMA_LOG_WARN("set_inputs (us a call):%s\n", line.c_str());
+        LLAMA_LOG_WARN("set_inputs (us over 256 calls of 1 to 8 tokens, by token count):%s\n", line.c_str());
         st_us.clear(); st_n = 0;
     }
 }
