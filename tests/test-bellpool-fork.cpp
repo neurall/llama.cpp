@@ -6,7 +6,10 @@
 #include <cassert>
 #include <cstdio>
 #include <random>
+#include <atomic>
+#include <thread>
 
+static std::thread::id g_main_id;
 static void dot_f32(int n, float * s, size_t, const void * x, size_t, const void * y, size_t, int) {
     const float * a = (const float *) x, * b = (const float *) y;
     double acc = 0;
@@ -15,6 +18,15 @@ static void dot_f32(int n, float * s, size_t, const void * x, size_t, const void
 }
 
 // a "quantized" input that is a scaled float copy: proves the pool quantizes once and the dot reads the quantized form
+// a worker on a shared core: the dots of one pool thread take 200 us more each
+static std::atomic<std::thread::id> g_slow_id{};
+static void dot_f32_one_slow(int n, float * s, size_t a, const void * x, size_t b, const void * y, size_t c, int d) {
+    std::thread::id none{}, me = std::this_thread::get_id();
+    if (me != g_main_id) { g_slow_id.compare_exchange_strong(none, me); }
+    if (me == g_slow_id.load()) { std::this_thread::sleep_for(std::chrono::microseconds(200)); }
+    dot_f32(n, s, a, x, b, y, c, d);
+}
+
 static void quant_x2(const float * x, void * y, int64_t n) { float * o = (float *) y; for (int64_t i = 0; i < n; ++i) { o[i] = 2.0f * x[i]; } }
 
 int main() {
@@ -274,6 +286,24 @@ int main() {
         // the layer holds every pick of the largest exchange
         bellpool_layer L;
         assert(sizeof(L.w_up) / sizeof(L.w_up[0]) >= 64 && sizeof(L.out) / sizeof(L.out[0]) >= 64 && sizeof(L.xi) / sizeof(L.xi[0]) >= 64);
+    }
+    {   // one slow worker holds only its last claim, not a share fixed ahead: 160 up/gate rows and 384 down rows over 8 workers; split ahead,
+        // the slow worker's 20 + 48 rows took >= 13.6 ms
+        g_main_id = std::this_thread::get_id();
+        const int n_embd = 96, n_ff = 40, n = 4;
+        bellpool pool(8);
+        std::vector<float> x(n_embd, 0.1f), w((size_t) n_ff * n_embd, 0.01f), wd((size_t) n_embd * n_ff, 0.01f);
+        std::vector<std::vector<float>> o(n, std::vector<float>(n_embd, -1.0f));
+        bellpool_layer L; L.n_embd = n_embd; L.n_ff = n_ff; L.n = n; L.x = x.data();
+        L.up = L.gate = { dot_f32_one_slow, nullptr, (size_t) n_embd * 4, (size_t) n_embd * 4 }; L.down = { dot_f32_one_slow, nullptr, (size_t) n_ff * 4, (size_t) n_ff * 4 };
+        for (int e = 0; e < n; ++e) { L.w_up[e] = L.w_gate[e] = (const char *) w.data(); L.w_down[e] = (const char *) wd.data(); L.out[e] = o[e].data(); }
+        pool.run(L);   // the first layer names the slow worker
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < 5; ++k) { pool.run(L); }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 5;
+        printf("one slow worker of 8: %.2f ms a layer\n", ms);
+        assert(ms < 4.0);
+        for (int e = 0; e < n; ++e) { for (float v : o[e]) { assert(std::fabs(v - (float) (n_ff * 0.01 * (0.01 * n_embd * 0.1) / (1.0 + std::exp(-(0.01 * n_embd * 0.1))) * (0.01 * n_embd * 0.1))) < 1e-4f); } }
     }
     printf("ok: bell pool, 1/3/8 workers, 50 layers each, float and quantized input, wake after sleep, up and gate in one pass, down rows in pairs, clamped SwiGLU, SITU, per-expert scales, several tokens an exchange\n");
     return 0;

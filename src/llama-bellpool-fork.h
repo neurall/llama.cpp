@@ -77,6 +77,15 @@ struct bellpool_layer {
     float s_up[BELLPOOL_MAX_PICKS], s_gate[BELLPOOL_MAX_PICKS], s_down[BELLPOOL_MAX_PICKS];   // read only when scaled, one per missing pick
 };
 
+// the rows a worker claims at once in a phase of `total` rows over n workers: about 8 claims a worker, even (down's row pairs stay in one claim).
+// Rows were split ahead (bellpool_split): one worker on a shared core (the decode thread's sync spin, an SMT sibling) held the layer at the phase
+// wait: pinned with a free core, the caller's own up/gate share fell 128 -> 72 us a layer and the wait for the slowest rose 1 -> 26 us (Qwen3.8 MTP
+// depth 2, 2026-11-29). Claimed in chunks, a slow worker holds only its last chunk
+static inline int64_t bellpool_chunk(int64_t total, int n) {
+    const int64_t c = total / ((int64_t) std::max(1, n) * 8);
+    return std::max<int64_t>(2, (c + 1) & ~(int64_t) 1);
+}
+
 // the rows [lo, hi) of a phase of `total` rows split over n workers, worker w: contiguous, sizes differ by at most one
 static inline void bellpool_split(int64_t total, int n, int w, int64_t & lo, int64_t & hi) {
     const int64_t base = total / n, extra = total % n;
@@ -91,6 +100,9 @@ struct bellpool {
     std::atomic<uint64_t> gen{0};
     std::atomic<int> arrived{0};
     std::atomic<int> phase_done[3];   // [1] unused
+    std::atomic<int64_t> next_row[3];  // the next unclaimed row of a phase ([1] unused)
+    int64_t chunk[3] = { 2, 2, 2 };
+    std::vector<std::vector<uint64_t>> qh_gen;   // per worker: the layer (gen) whose hidden vector of pick e is in qh
     std::atomic<bool> stop{false};
     std::mutex mtx;
     std::condition_variable cv;
@@ -104,6 +116,7 @@ struct bellpool {
     // pin_base >= 0: worker w runs on CPU pin_base + w - 1 only (one physical core each; Linux numbers the SMT siblings after all cores)
     explicit bellpool(int n, int pin_base = -1) : n_workers(std::max(1, n)) {
         for (auto & p : phase_done) { p = 0; }
+        for (auto & p : next_row) { p = 0; }
         for (int w = 1; w < n_workers; ++w) {
             th.emplace_back([this, w] { loop(w); });
 #if defined(__linux__)
@@ -124,8 +137,12 @@ struct bellpool {
     // two phases; worker w does its share. Up and gate of a row by the same worker, swiglu inline: no single-thread step between the phases
     void up_gate(int w) {
         const bellpool_layer & L = *job;
-        int64_t lo, hi;
-        bellpool_split((int64_t) L.n * L.n_ff, n_workers, w, lo, hi);
+        const int64_t total = (int64_t) L.n * L.n_ff;
+        (void) w;
+        for (;;) {
+        const int64_t lo = next_row[0].fetch_add(chunk[0], std::memory_order_relaxed);
+        if (lo >= total) { break; }
+        const int64_t hi = std::min(total, lo + chunk[0]);
         for (int64_t t = lo; t < hi; ++t) {
             const int e = (int) (t / L.n_ff), r = (int) (t % L.n_ff);
             const size_t xo = L.xi[e];   // the pick's token
@@ -150,15 +167,23 @@ struct bellpool {
             if (L.limit > 0.0f) { g = std::min(g, L.limit); u = std::clamp(u, -L.limit, L.limit); }   // as ggml_compute_forward_swiglu_clamp_f32
             hu[(size_t) t] = g / (1.0f + std::exp(-g)) * u;
         }
+        }
     }
     void down(int w) {   // each worker quantizes the hidden vectors of the experts its rows touch, into its own buffer (n_ff values each: cheap)
         const bellpool_layer & L = *job;
-        int64_t lo, hi;
-        bellpool_split((int64_t) L.n * L.n_embd, n_workers, w, lo, hi);
-        if (lo >= hi) { return; }
+        const int64_t total = (int64_t) L.n * L.n_embd;
         uint8_t * qb = L.down.quant ? qh[w].data() : nullptr;
-        if (L.down.quant) {
-            for (int e = (int) (lo / L.n_embd); e <= (int) ((hi - 1) / L.n_embd); ++e) { L.down.quant(hu.data() + (size_t) e * L.n_ff, qb + (size_t) e * L.down.q_row, L.n_ff); }
+        const uint64_t g_now = gen.load(std::memory_order_relaxed);
+        for (;;) {
+        const int64_t lo = next_row[2].fetch_add(chunk[2], std::memory_order_relaxed);
+        if (lo >= total) { break; }
+        const int64_t hi = std::min(total, lo + chunk[2]);
+        if (L.down.quant) {   // the hidden vectors of the picks this claim touches, once a layer per worker
+            for (int e = (int) (lo / L.n_embd); e <= (int) ((hi - 1) / L.n_embd); ++e) {
+                if (qh_gen[w][e] == g_now) { continue; }
+                L.down.quant(hu.data() + (size_t) e * L.n_ff, qb + (size_t) e * L.down.q_row, L.n_ff);
+                qh_gen[w][e] = g_now;
+            }
         }
         for (int64_t t = lo; t < hi; ) {
             const int e = (int) (t / L.n_embd), r = (int) (t % L.n_embd);
@@ -174,6 +199,7 @@ struct bellpool {
                 L.out[e][r] = L.scaled ? s * L.s_down[e] : s;
                 t += 1;
             }
+        }
         }
     }
 
@@ -235,7 +261,12 @@ struct bellpool {
         }
         hu.resize((size_t) L.n * L.n_ff);
         if (L.down.quant) { qh.resize(n_workers); for (auto & b : qh) { if (b.size() < (size_t) L.n * L.down.q_row) { b.resize((size_t) L.n * L.down.q_row); } } }
+        qh_gen.resize(n_workers);
+        for (auto & q : qh_gen) { if (q.empty()) { q.assign(BELLPOOL_MAX_PICKS, 0); } }   // stamps are layer gens: never stale
         for (auto & p : phase_done) { p.store(0, std::memory_order_relaxed); }
+        chunk[0] = bellpool_chunk((int64_t) L.n * L.n_ff, n_workers);
+        chunk[2] = bellpool_chunk((int64_t) L.n * L.n_embd, n_workers);
+        for (auto & p : next_row) { p.store(0, std::memory_order_relaxed); }
         {
             std::lock_guard<std::mutex> lk(mtx);
             gen.fetch_add(1, std::memory_order_acq_rel);
