@@ -139,6 +139,18 @@ static void test_start() {
     CHECK(near(rp_grow_cap(gib(2.0), gib(241.7), gib(217.0), gib(13.27), gib(5.16)), 2.0));
     CHECK(near(rp_grow_cap(gib(9.0), gib(241.7), gib(217.0), gib(13.27), gib(5.16)), 241.7 - 13.27 - 5.16 - 217.0));
     CHECK(rp_grow_cap(gib(2.0), gib(241.7), gib(230.0), 0, gib(5.16)) == gib(2.0));
+
+    // W10 Qwen3.8 2026-11-29: a 0.08 GiB ask took a 1.00 GiB chunk (lowest pressure); the smallest last chunk that covers the ask goes instead
+    std::vector<std::pair<size_t, double>> c { { gib(1.00), 0.1 }, { gib(0.17), 0.5 }, { gib(0.83), 0.3 }, { 0, 0.0 } };
+    CHECK(rp_pick_shrink(c, gib(0.08)) == 1);
+    CHECK(rp_pick_shrink(c, gib(0.36)) == 2);
+    CHECK(rp_pick_shrink(c, gib(1.50)) == 0);   // none covers: the lowest pressure, as before
+    CHECK(rp_pick_shrink({ { 0, 0.0 } }, gib(1.0)) == -1);
+    // the grow takes back the loan of the prompt passes while RAM is free now, past the cap that kept the prompt's peak free (W10: 10.3 -> 6.0 GiB, never back)
+    CHECK(rp_grow_with_loan(0, gib(2.0), gib(4.1), gib(9.0), gib(4.0)) == gib(2.0));
+    CHECK(rp_grow_with_loan(0, gib(8.0), gib(4.1), gib(20.0), gib(4.0)) == gib(4.1));
+    CHECK(rp_grow_with_loan(0, gib(8.0), gib(4.1), gib(5.0), gib(4.0)) == gib(0.5));   // half of what is free above the floor
+    CHECK(rp_grow_with_loan(gib(1.0), gib(8.0), 0, gib(20.0), gib(4.0)) == gib(1.0));   // no loan: the cap's own
 }
 
 static void test_rows() {

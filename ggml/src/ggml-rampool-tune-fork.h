@@ -7,6 +7,8 @@
 #pragma once
 
 #include <algorithm>
+#include <vector>
+#include <utility>
 
 struct rp_thread_tune {
     int    n        = 1;       // threads now
@@ -57,3 +59,24 @@ static inline size_t rp_grow_cap(size_t want, size_t avail0, size_t pool, size_t
     const size_t top = avail0 > need + gfloor ? avail0 - need - gfloor : 0;
     return pool >= top ? 0 : std::min(want, top - pool);
 }
+
+// The chunk a shrink gives back next (ggml_rampool_shrink_fork): of the candidates (bytes of each class's last chunk, its pressure; skipped or empty: bytes 0),
+// the smallest that covers what is still asked (equal size: the lower pressure), else the lowest pressure as before. -1: none. W10 Qwen3.8 2026-11-29: the
+// lowest-pressure rule gave 1.00 GiB for a 0.08 GiB ask, 4.1 GiB for 2.3 asked over a request.
+static inline int rp_pick_shrink(const std::vector<std::pair<size_t, double>> & cand, size_t left) {
+    int cover = -1, low = -1;
+    for (size_t i = 0; i < cand.size(); ++i) {
+        const auto & [b, pr] = cand[i];
+        if (b == 0) { continue; }
+        if (low < 0 || pr < cand[(size_t) low].second) { low = (int) i; }
+        if (b >= left && (cover < 0 || b < cand[(size_t) cover].first || (b == cand[(size_t) cover].first && pr < cand[(size_t) cover].second))) { cover = (int) i; }
+    }
+    return cover >= 0 ? cover : low;
+}
+// The grow between requests may take back the bytes a prompt pass borrowed (rp_give) beyond the cap that keeps the prompt's peak free: the next pass gives
+// them back again, decode meanwhile reads them from RAM. lent: borrowed and not grown back; free_now: RAM available now; gfloor: the grow floor.
+static inline size_t rp_grow_with_loan(size_t capped, size_t want, size_t lent, size_t free_now, size_t gfloor) {
+    const size_t loan = std::min({ want, lent, free_now > gfloor ? (free_now - gfloor) / 2 : (size_t) 0 });
+    return std::max(capped, loan);
+}
+
