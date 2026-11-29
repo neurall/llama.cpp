@@ -35,6 +35,7 @@
 #include <functional>
 #include <future>
 #include <mutex>
+#include <memory>
 #include <thread>
 
 LLAMA_API void llama_moe_host_pending_fork(const void * base, bool pending);   // fork: llama-moecache-fork.cpp (no shared header)
@@ -2150,26 +2151,30 @@ bool llama_model_loader::load_all_data(
         // fork: --moe hc-q8: a matrix the file holds as BF16 and the model as Q8_0 (create_tensor): read, converted, set; none of the paths below
         if (cur->type != GGML_TYPE_BF16 && weight->tensor->type == GGML_TYPE_BF16 && ggml_is_quantized(cur->type) && cur->data) {   // --moe hc-q8 / dense-type
             const int64_t n_el = ggml_nelements(cur);
-            std::vector<ggml_bf16_t> b((size_t) n_el);
-            std::vector<float>       f((size_t) n_el);
+            std::unique_ptr<ggml_bf16_t[]> b(new ggml_bf16_t[(size_t) n_el]);   // not zero-filled: one thread spent ~15 s on that for ERNIE 5.5
             const auto & file = files.at(weight->idx);
             file->seek(weight->offs, SEEK_SET);
-            file->read_raw(b.data(), b.size()*sizeof(ggml_bf16_t));
-            std::vector<uint8_t> q(n_size);
-            {   // on every CPU thread: one thread took 37 s for ERNIE 5.5's 16.5 GiB (load 45 -> 82 s, 2026-11-29)
-                const int64_t ne0 = cur->ne[0], n_rows = n_el / ne0;
-                const int64_t n_thr = std::max<int64_t>(1, std::min<int64_t>((int64_t) std::thread::hardware_concurrency(), n_rows / 64));
+            file->read_raw(b.get(), (size_t) n_el*sizeof(ggml_bf16_t));
+            std::unique_ptr<uint8_t[]> q(new uint8_t[n_size]);
+            {   // on every CPU thread, each through its own small F32 buffer: one thread took 37 s for ERNIE 5.5's 16.5 GiB (load 45 -> 82 s, 2026-11-29)
+                const int64_t ne0 = cur->ne[0], n_rows = n_el / ne0, step = 32;
+                const size_t  row_size = ggml_row_size(cur->type, ne0);
+                const int64_t n_thr = llama_dense_threads_fork(std::thread::hardware_concurrency(), n_rows);
                 std::vector<std::thread> th;
                 for (int64_t k = 0; k < n_thr; ++k) {
                     th.emplace_back([&, k] {
                         const int64_t r0 = n_rows * k / n_thr, r1 = n_rows * (k + 1) / n_thr;
-                        ggml_bf16_to_fp32_row(b.data() + r0*ne0, f.data() + r0*ne0, (r1 - r0)*ne0);
-                        ggml_quantize_chunk(cur->type, f.data(), q.data(), r0*ne0, r1 - r0, ne0, nullptr);
+                        std::unique_ptr<float[]> f(new float[(size_t) (step*ne0)]);
+                        for (int64_t r = r0; r < r1; r += step) {
+                            const int64_t n = std::min<int64_t>(step, r1 - r);
+                            ggml_bf16_to_fp32_row(b.get() + r*ne0, f.get(), n*ne0);
+                            ggml_quantize_chunk(cur->type, f.get(), q.get() + (size_t) r*row_size, 0, n, ne0, nullptr);
+                        }
                     });
                 }
                 for (auto & t : th) { t.join(); }
             }
-            ggml_backend_tensor_set(cur, q.data(), 0, n_size);
+            ggml_backend_tensor_set(cur, q.get(), 0, n_size);
             size_done += ggml_nbytes(weight->tensor);
             continue;
         }
