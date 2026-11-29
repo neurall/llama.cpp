@@ -146,7 +146,7 @@ def cmd_quant(a):
             gpu_backend = f.startswith('libggml-') and not f.startswith(('libggml-base', 'libggml-cpu'))   # cuda, vulkan, hip, ...
             if f.startswith('lib') and '.so' in f and not gpu_backend:
                 os.symlink(os.path.join(src, f), os.path.join(d, f))
-        cmd = [os.path.join(d, os.path.basename(exe)), '--allow-requantize', '--pure', os.path.abspath(a.inp), os.path.abspath(a.out), a.ftype]
+        cmd = [os.path.join(d, os.path.basename(exe)), '--allow-requantize', '--pure'] + (['--imatrix', os.path.abspath(a.imatrix)] if a.imatrix else []) + [os.path.abspath(a.inp), os.path.abspath(a.out), a.ftype]
         cmd += [str(a.threads)] if a.threads else []
         print(' '.join(cmd), flush=True)
         subprocess.run(cmd, check=True, cwd=d, env=dict(os.environ, CUDA_VISIBLE_DEVICES=''))
@@ -361,6 +361,7 @@ def main():
     q.add_argument('ftype', help="llama-quantize's type name, e.g. Q3_K_M (every tensor Q3_K with --pure)")
     q.add_argument('--bin', required=True, help='llama-quantize of a build that knows the model arch')
     q.add_argument('--threads', type=int, default=0, help="llama-quantize's thread count (default: all)")
+    q.add_argument('--imatrix', help='importance matrix for llama-quantize (needed below 4 bits; better at every size)')
     h = sub.add_parser('hf', help='the same tensors at full resolution from the source repo on Hugging Face')
     h.add_argument('model', help='the model (first shard of a split set)')
     h.add_argument('out')
