@@ -6389,7 +6389,13 @@ def cmd_build(a):
             elif os.path.exists(sp): os.remove(sp)
         print(f"build: {B} was configured with another image, configuring afresh (ccache serves the objects)", flush=True)
     open(idf, "w").write(str(iid))
-    docker = ([] if a.release else ["nice", "-n", "19"]) + ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache",
+    # a build of the same name still running in its container (its run.py stopped: stop leaves docker alone) writes into the same tree: it goes first
+    # (a df0470d7ae release build ran on beside the cb3788c9cb one in /p/bw/build-ram/fused_cache_port, 2026-11-29)
+    old = subprocess.run(["docker", "ps", "-q", "--filter", f"label=fork-build={name}"], capture_output=True, text=True).stdout.split()
+    if old:
+        print(f"build: stopping {len(old)} earlier build container(s) of {name}", flush=True)
+        subprocess.run(["docker", "rm", "-f"] + old, capture_output=True)
+    docker = ([] if a.release else ["nice", "-n", "19"]) + ["docker", "run", "--rm", "--label", f"fork-build={name}", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache",
               "-e", "CCACHE_MAXSIZE=100G", "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}",
               "-v", f"{gitc}:{gitc}:ro"]
     hc = "/p/bw/tools/ccache-host"   # the image's ccache 3.7.7 passes every .cu file through uncached ("unsupported source language"); the host's 4.9.1 with its own loader and libs caches nvcc
