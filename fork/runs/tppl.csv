@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+tp-auto,qn_iq4xs,1,pf14k,8,,--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=16:2048 --env PERF_BOX=off
+tp-ub512,qn_iq4xs,1,pf14k,8,-ub 512 -b 512,--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=16:2048 --env PERF_BOX=off
