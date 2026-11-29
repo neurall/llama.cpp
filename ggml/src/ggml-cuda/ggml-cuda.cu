@@ -5770,10 +5770,12 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
 
     // Check if the graph size has changed
     if ((int)graph->node_props.size() != cgraph->n_nodes) {
+        if (getenv("GGML_CUDA_GRAPH_WHY")) { GGML_LOG_WARN("%s: CUDA%d graph %p: node count %d -> %d\n", __func__, cuda_ctx->device, (const void *) graph, (int) graph->node_props.size(), cgraph->n_nodes); }   // dev
         res = true;
         graph->node_props.resize(cgraph->n_nodes);
     }
     if (scratch_moved) {
+        if (getenv("GGML_CUDA_GRAPH_WHY")) { GGML_LOG_WARN("%s: CUDA%d graph %p (%d nodes): scratch region moved\n", __func__, cuda_ctx->device, (const void *) graph, cgraph->n_nodes); }   // dev
         res = true;   // fork: see ggml_cuda_graph_scratch_fork
     }
 
@@ -5790,6 +5792,22 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
         }
 
         if (res || memcmp(&graph->node_props[i], &prop, sizeof(prop)) != 0) {
+            // dev (GGML_CUDA_GRAPH_WHY=1): the first node whose properties changed and which of them, per call that is captured again
+            static const bool why = getenv("GGML_CUDA_GRAPH_WHY") != nullptr;
+            if (why && !res) {
+                const ggml_tensor & a = graph->node_props[i].node;
+                const ggml_tensor & b = prop.node;
+                int sj = -1;
+                for (int j = 0; j < GGML_MAX_SRC && sj < 0; ++j) {
+                    if (graph->node_props[i].node_src_data_ptrs[j] != prop.node_src_data_ptrs[j] || memcmp(graph->node_props[i].node_src_ne[j], prop.node_src_ne[j], sizeof(prop.node_src_ne[j])) != 0) { sj = j; }
+                }
+                GGML_LOG_WARN("%s: CUDA%d graph %p (%d nodes): node %d %s '%s' changed:%s%s%s%s%s%s src %d (%s '%s' data %p -> %p)\n", __func__, cuda_ctx->device, (const void *) graph,
+                        cgraph->n_nodes, i, ggml_op_name(b.op), b.name, a.op != b.op ? " op" : "", a.data != b.data ? " data" : "", memcmp(a.ne, b.ne, sizeof(a.ne)) ? " ne" : "",
+                        memcmp(a.nb, b.nb, sizeof(a.nb)) ? " nb" : "", memcmp(a.op_params, b.op_params, sizeof(a.op_params)) ? " op_params" : "",
+                        a.view_offs != b.view_offs || a.view_src != b.view_src ? " view" : a.buffer != b.buffer ? " buffer" : memcmp(a.src, b.src, sizeof(a.src)) ? " src-tensors" : a.flags != b.flags ? " flags" : "", sj,
+                        sj >= 0 && cgraph->nodes[i]->src[sj] ? ggml_op_name(cgraph->nodes[i]->src[sj]->op) : "-", sj >= 0 && cgraph->nodes[i]->src[sj] ? cgraph->nodes[i]->src[sj]->name : "-",
+                        sj >= 0 ? graph->node_props[i].node_src_data_ptrs[sj] : nullptr, sj >= 0 ? prop.node_src_data_ptrs[sj] : nullptr);
+            }
             graph->node_props[i] = prop;
             res = true;
         }
