@@ -2280,7 +2280,7 @@ def _server_start_once(build, env, args):
     if not build.startswith("stock") and build_has_moe_flag(build, env):   # the fork's research logs and a cold tuner, as --moe settings (older fork builds that do not know a key ignore it; the first releases have no --moe at all)
         # user 2026-11-15: "to have stats and logging cli switches must enable it", "but not gainers which is benchmark and max perf run": the research logs, stats.log (planner events,
         # TOK lines every 10 tokens, NVML samples every 100 ms) and the split pass stamps only on a dev run (-dbg); a plain run measures what users get
-        args = list(args) + ["--moe", f"logdir={DATA}" + ("" if ENGLOG[0] else f",log={LOG_LETTERS}") + (f",tag={TAGBOX['v']}" if TAGBOX["v"] else "") + (f",state={cur_state()}" if cur_state() else "")
+        args = list(args) + ["--moe", f"logdir={DATA}" + ("" if ENGLOG[0] else f",log={LOG_LETTERS}k") + (f",tag={TAGBOX['v']}" if TAGBOX["v"] else "") + (f",state={cur_state()}" if cur_state() else "")
                              + ("" if ENGLOG[0] else f",stats=/tmp/perf-{build}{LOGTAG}.stats.log")   # -dbg: every event and status sample of the run, one a line, with timestamps: tail -f it during a run; the cell keeps it as TAG.stats.log
                              + f",hotmaps={HOTMAPS}"   # the hot maps per topic of every model (--moe dynhot) in the repo's fork/hotmaps, published with runs.db (branch runs-db); a cell's own hotmaps= comes after and wins
                              + (",ledger=1" if os.environ.get("PERF_LEDGER") == "1" else "")   # the pool write ledger (who writes which bytes of a card's pool): `run LIST --ledger` turns it on, see cmd_cell
