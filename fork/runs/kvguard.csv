@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+kg-f16-full-ub5248,qn_iq4xs,1,pf14k,64,"-ub 5248 --moe guard=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=1
+kg-f16-full-ub2624,qn_iq4xs,1,pf14k,64,"-ub 2624 --moe guard=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=1
