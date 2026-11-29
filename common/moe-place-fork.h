@@ -5,8 +5,9 @@
 // the prompt and decode share the VRAM, a draft's weights sit in the pool. Until then a model that fit the free VRAM (plus 1 GiB a card) or stayed within
 // 1.25x of it ran stock with a static context (release b16903: Inkling 2 Mini and Qwen3.6 "fits VRAM (stock)", the draft's weights outside the pool).
 // Stock stays only where the cache cannot run: no GPU, GPU memory shared with RAM (the cache would copy RAM to RAM), --moe off, a model with no layer the
-// cache holds (merged ffn_gate_up_exps: Inkling 2, every expert would run from RAM on the CPU), and no room for the cache after the non-expert weights,
-// the KV and the compute buffers. --moe on forces the cache past the last two VRAM checks, never onto a model it cannot hold.
+// cache holds (no gate expert tensor: every expert would run from RAM on the CPU; a merged ffn_gate_up_exps is held, split in place, Inkling 2), and no room
+// for the cache after the non-expert weights, the KV and the compute buffers. --moe on forces the cache past the last two VRAM checks, never onto a model it
+// cannot hold.
 
 #include <algorithm>
 #include <cmath>
@@ -16,7 +17,7 @@
 
 struct moe_place { bool cache; std::string why; };
 
-// mode: --moe mode= ("stock" = --moe off, "cache" = --moe on, else automatic); cacheable: some layer has the separate gate, up and down expert tensors;
+// mode: --moe mode= ("stock" = --moe off, "cache" = --moe on, else automatic); cacheable: some layer has expert tensors the cache holds (moe_cache_holds_tensor);
 // cache_need: bytes the cache needs before its first slot (non-expert weights, KV, compute buffers); vram_free: free VRAM over the GPUs in use
 // fits: the model plus 1 GiB a card fits the free VRAM. A model with no layer the cache holds runs stock only then: past the VRAM the stock placement had no layer
 // on the GPU and refused to start (Inkling 2 Mini on an 8 GB 4060, release rel_dense_q6, 2026-11-29), where the cache path ran 448 i/s 24.7 o/s (rel_fix_8gb2_w10)
@@ -25,7 +26,7 @@ static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::st
     char b[200];
     if (n_gpu == 0)         { return { false, "no GPU" }; }
     if (mode == "stock")    { return { false, "set by hand: --moe off" }; }
-    if (!cacheable && fits) { return { false, "no layer has the separate gate, up and down expert tensors the expert cache holds (merged gate_up)" }; }
+    if (!cacheable && fits) { return { false, "no layer has the gate, up and down expert tensors the expert cache holds" }; }
     if (mode == "cache")    { return { true,  "set by hand: --moe on" }; }
     if (shared_ram)         { return { false, "GPU memory not faster than RAM: the cache would copy RAM to RAM" }; }
     if (cache_need > vram_free) {
