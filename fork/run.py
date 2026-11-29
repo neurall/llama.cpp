@@ -6156,8 +6156,7 @@ def _publish_db(here, push=True):
         blobs.append((name, _git(R, "hash-object", "-w", pf)))
     mktree = lambda text: subprocess.run(["git", "-C", R, "mktree"], input=text, capture_output=True, text=True, check=True).stdout.strip()
     entries = "".join(f"100644 blob {blob}\t{name}\n" for name, blob in blobs)
-    # every file of fork/hotmaps (<model>.gguf_<size> and its .js / .global.js): the old ".hotmap" filter matched none and published "hot maps of 0 models" (2026-11-29)
-    hm = sorted(f for f in os.listdir(HOTMAPS) if os.path.isfile(os.path.join(HOTMAPS, f))) if os.path.isdir(HOTMAPS) else []
+    hm = sorted(f for f in os.listdir(HOTMAPS) if f.endswith(".hotmap")) if os.path.isdir(HOTMAPS) else []
     if hm:   # the hot maps beside it: hotmaps/<model>.hotmap
         entries += f"040000 tree {mktree(''.join(f'100644 blob {_git(R, chr(104) + 'ash-object', '-w', os.path.join(HOTMAPS, f))}\t{f}\n' for f in hm))}\thotmaps\n"
     tree = mktree(entries)
