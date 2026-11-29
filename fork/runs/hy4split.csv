@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+hy4-o,hy4,2,tetrisc,1024,-b 2048,--env PERF_BOX=off
