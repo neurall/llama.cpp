@@ -2218,7 +2218,9 @@ void llama_context::sched_reserve() {
         if (u >= 512 && u < n_tokens) {
             LLAMA_LOG_WARN("%s: micro-batch from free VRAM: %u tokens (configured %u; %s)\n", __func__, u, n_tokens, why.c_str());
             llama_moe_decision_fork("ubatch", std::to_string(u).c_str(), ("free VRAM at the first reserve: " + why).c_str());
-            static const bool ub_up = [] { const char * e = llama_moe_get_opt("ub-up"); return e && atoi(e) != 0; }();   // A/B 2026-11-10 (user): off = the cut stays
+            // on by default (2026-11-29, ubup1c: Qwen3.8 15k on one 8 GB card, the cut priced op offload's weight copies the cache stream never makes: passes
+            // 5248+5248+4992 -> 7936+7552, PPL 1.01633 -> 1.01522); --moe ub-up=0 keeps the free-VRAM cut
+            static const bool ub_up = [] { const char * e = llama_moe_get_opt("ub-up"); return !e || atoi(e) != 0; }();
             if (ub_up) { ub_asked_ctx = this; ub_asked = n_tokens; }
             cparams.n_ubatch = u;
             sched_need_reserve = true;
