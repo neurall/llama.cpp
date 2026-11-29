@@ -63,6 +63,22 @@ template <class C> static int kvx_select_pass(const C & cw, const C & cp, const 
     return -1;
 }
 
+// When no in-place tier holds the request beside the wanted pass, kvx_select_pass takes the smallest KV; that pays quality for nothing when a better tier runs the
+// call in as few passes (b17360, Qwen3.8 15.5k at 8 GB: q4_0 on request 1 from an unmeasured pass estimate, f16 on request 2, same 2 passes; their first tokens
+// differed). holds(t, pass): tier t holds n_tokens beside a pass of that many tokens. The cheapest in-place tier, at or above lo, whose largest pass (binary search
+// in [64, pass_max]) gives the fewest passes of the call; -1: no in-place tier holds it even beside a 64-token pass.
+template <class H> static int kvx_fewest_passes(const std::vector<int> & allowed, int lo, size_t n_tokens, size_t pass_max, H holds) {
+    int best = -1; size_t best_n = SIZE_MAX;
+    for (int t : allowed) {
+        if (t < lo || t >= 3 || pass_max < 64 || !holds(t, (size_t) 64)) { continue; }
+        size_t a = 64, b = pass_max;   // holds(t, a) is true
+        while (a < b) { const size_t m = a + (b - a + 1) / 2; if (holds(t, m)) { a = m; } else { b = m - 1; } }
+        const size_t np = (n_tokens + a - 1) / a;
+        if (np < best_n) { best_n = np; best = t; }   // allowed is cheapest first: a later tier wins only with fewer passes
+    }
+    return best;
+}
+
 // no tier in the pool (the list is "ram" alone): the RAM tier moves every layer's KV, not only as many as the request needs
 static inline bool kvx_ram_only(const std::vector<int> & allowed) { return !allowed.empty() && allowed.front() == 3; }
 
