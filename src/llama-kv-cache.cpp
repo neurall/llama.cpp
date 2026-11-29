@@ -3497,6 +3497,29 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
     }
 
     // For each layer, read the keys for each cell, one row is one cell, read as one contiguous block
+    // fork: rows saved in another type than the record has now (the KV changed its tier between the save and the restore: a 15k-token prompt saved with
+    // Q4_0 keys, restored when the record was F16 again, "mismatched key type", the prompt ran again, 2026-11-29): read, through f32, into the record's type
+    auto read_conv = [&](ggml_tensor * t, ggml_type src, int64_t n_per_row, uint64_t size_row_ref) -> bool {
+        const size_t srow = ggml_row_size(src, n_per_row), drow = ggml_row_size(t->type, n_per_row);
+        const auto * tt = ggml_get_type_traits(src);
+        if (srow != size_row_ref || !tt->to_float || n_per_row % ggml_blck_size(t->type) != 0) { return false; }
+        std::vector<uint8_t> sb, db; std::vector<float> f((size_t) n_per_row);
+        for (const auto & r : runs) {
+            const size_t n = r.to - r.from;
+            sb.resize(n * srow); db.resize(n * drow);
+            io.read(sb.data(), sb.size());
+            for (size_t c = 0; c < n; ++c) {
+                tt->to_float(sb.data() + c * srow, f.data(), n_per_row);
+                if (t->type == GGML_TYPE_F32) { memcpy(db.data() + c * drow, f.data(), drow); }
+                else { ggml_quantize_chunk(t->type, f.data(), db.data() + c * drow, 0, 1, n_per_row, nullptr); }
+            }
+            if (t->nb[1] == drow && !kv_rev) { ggml_backend_tensor_set(t, db.data(), (size_t) r.from * drow, db.size()); }
+            else { for (size_t c = 0; c < n; ++c) { ggml_backend_tensor_set(t, db.data() + c * drow, kv_row(r.from + c) * t->nb[1], drow); } }
+        }
+        LLAMA_LOG_WARN("%s: kv restore: %s rows converted from %s (the KV changed its type since the save)\n", __func__, ggml_type_name(t->type), ggml_type_name(src));
+        return true;
+    };
+
     for (const auto & layer : layers) {
         if (!layer_active(layer)) { continue; }
         const uint32_t il = layer.il;
@@ -3509,14 +3532,14 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
         int32_t k_type_i_ref;
         io.read(&k_type_i_ref, sizeof(k_type_i_ref));
         const int32_t k_type_i = (int32_t) k->type;
-        if (k_type_i != k_type_i_ref) {
-            LLAMA_LOG_ERROR("%s: mismatched key type (%d != %d, layer %d)\n", __func__, k_type_i, k_type_i_ref, il);
-            return false;
-        }
-
         // Read row size of key
         uint64_t k_size_row_ref;
         io.read(&k_size_row_ref, sizeof(k_size_row_ref));
+        if (k_type_i != k_type_i_ref) {
+            if (k_type_i_ref >= 0 && k_type_i_ref < GGML_TYPE_COUNT && read_conv(k, (ggml_type) k_type_i_ref, n_embd_k_gqa, k_size_row_ref)) { continue; }
+            LLAMA_LOG_ERROR("%s: mismatched key type (%d != %d, layer %d)\n", __func__, k_type_i, k_type_i_ref, il);
+            return false;
+        }
         const size_t k_size_row = ggml_row_size(k->type, n_embd_k_gqa);
         if (k_size_row != k_size_row_ref) {
             LLAMA_LOG_ERROR("%s: mismatched key row size (%zu != %zu, layer %d)\n", __func__, k_size_row, (size_t) k_size_row_ref, il);
@@ -3548,14 +3571,14 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
             int32_t v_type_i_ref;
             io.read(&v_type_i_ref, sizeof(v_type_i_ref));
             const int32_t v_type_i = (int32_t) v->type;
-            if (v_type_i != v_type_i_ref) {
-                LLAMA_LOG_ERROR("%s: mismatched value type (%d != %d, layer %d)\n", __func__, v_type_i, v_type_i_ref, il);
-                return false;
-            }
-
             // Read row size of value
             uint64_t v_size_row_ref;
             io.read(&v_size_row_ref, sizeof(v_size_row_ref));
+            if (v_type_i != v_type_i_ref) {
+                if (v_type_i_ref >= 0 && v_type_i_ref < GGML_TYPE_COUNT && read_conv(v, (ggml_type) v_type_i_ref, n_embd_v_gqa, v_size_row_ref)) { continue; }
+                LLAMA_LOG_ERROR("%s: mismatched value type (%d != %d, layer %d)\n", __func__, v_type_i, v_type_i_ref, il);
+                return false;
+            }
             const size_t v_size_row = ggml_row_size(v->type, n_embd_v_gqa);
             if (v_size_row != v_size_row_ref) {
                 LLAMA_LOG_ERROR("%s: mismatched value row size (%zu != %zu, layer %d)\n", __func__, v_size_row, (size_t) v_size_row_ref, il);
