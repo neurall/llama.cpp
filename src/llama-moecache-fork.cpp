@@ -336,6 +336,8 @@ struct upload_job {
     bool    bg      = false; // refill of a free block after a prompt (reheat_free_blocks): the step does not wait for it, a worker takes it only when no other
                              // job waits on its link, and it does not count against the swap budget
     bool    refill  = false; // any refill after a prompt (both parts of reheat_free_blocks): no DDR gate (upload_gate_for)
+    bool    boot    = false; // the boot fill's job: no DDR gate and one sync per refill-batch MiB, as a refill (one sync a 288 KiB job left the link idle 73% of
+                             // Qwen3.6's boot fill: 52779 copies in 2.59 s, 0.69 s busy, still running in request 1's prompt, 2026-11-29)
     ggml_backend_event_t wait_ev = nullptr;   // pool-v2 early refill: its victim's layer computes in the running prompt pass; the copy waits for that compute
 };
 
@@ -2989,6 +2991,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
         ls.queued[pk.e]      = 1;
         upload_job pj { pk.il, pk.e, s };
         pj.t_queued = ggml_time_us();
+        pj.boot     = true;
         mc->todo.push_back(pj);
         queued++;
     }
@@ -12997,7 +13000,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 const bool busy_start = mc->cpu_busy;
                 const int64_t gw_start = mc->gate_wait_us; int n_rp = 0, n_pin = 0;   // dev: refill line
                 static const bool refill_gated = [] { const char * v = moe_opt("refill-gate"); return v && atoi(v) != 0; }();
-                const int  gate       = upload_gate_for((int) knobs().gate, j.refill, refill_gated);
+                const int  gate       = upload_gate_for((int) knobs().gate, j.refill || j.boot, refill_gated);
                 ggml_tensor *       dsts[3] = { ls.pub.up_c,   ls.pub.gate_c,   ls.pub.down_c   };
                 const ggml_tensor * srcs[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
                 int64_t t_read = 0;
@@ -13193,7 +13196,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // idle ~30 us a 2 MB expert: refill at 14.5 GB/s on a 24 GB/s link, nsys 2026-11-23)
                 static const size_t refill_batch = [] { const char * v = moe_opt("refill-batch"); const size_t mb = v ? (size_t) std::max(0, atoi(v)) : 32;   // MiB a batch; 0: per job
                     LLAMA_LOG_WARN("moe-cache: refill uploads sync once per %zu MiB (--moe refill-batch=%s; 0: per job)\n", mb, v ? v : "unset"); return mb << 20; }();
-                if (refill_batch && nosync_used && j.refill && j.bg && !up_failed) {
+                if (refill_batch && nosync_used && ((j.refill && j.bg) || j.boot) && !up_failed) {
                     pend.push_back(finish);
                     pend_bytes += (size_t) (srcs[0]->nb[2] + srcs[1]->nb[2] + srcs[2]->nb[2]);
                     if (pend_bytes >= refill_batch) { flush_pend(); }
