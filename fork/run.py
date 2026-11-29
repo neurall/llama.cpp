@@ -3208,7 +3208,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
     COMMON = (COMMON_ALL if not (plain or build.startswith("stock")) else \
         [x for i, x in enumerate(COMMON_ALL) if x not in ("--cpu-moe", "--moe-expert-cache")
          and not (x == "-1" and COMMON_ALL[i - 1] == "--moe-expert-cache")]) + list(extra_args)  # stock/plain: autofit, no cache
-    if not kept_get(): wait_vram_free()   # a kept server holds the VRAM itself
+    if not kept_get(): kept_kill_port(); wait_vram_free()   # a kept server holds the VRAM itself; one of another card set on this port is stopped first (qp1-off on CUDA_VISIBLE_DEVICES=0 kept its server, the next cell without a card env waited 55 min for that VRAM, 2026-11-29)
     env = {**os.environ, **extra_env, "LD_LIBRARY_PATH": ldpath(build), "LLAMA_MOE_CACHE_STATS": "1",
            "LLAMA_MOE_CACHE_STATSLOG": "32", "LLAMA_MOE_STATSLOG": f"/tmp/perf-{build}{LOGTAG}-stats.txt",  # builds with statslog write a text line per 32 steps (moe-stats.csv)
            "LLAMA_MOE_CACHE_TUNED": os.environ.get("LLAMA_MOE_CACHE_TUNED", "0")}  # no saved tuner decisions: every run starts cold
