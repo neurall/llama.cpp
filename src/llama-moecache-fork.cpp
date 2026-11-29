@@ -11593,7 +11593,8 @@ bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { ret
 // each pass streams the experts once more (57.7 GB a pass), its prompt fell to 54 from 88 i/s (Qwen3.8 14k, W10 8 GB, 16 GB RAM, 2026-11-29).
 size_t llama_moe_cache_rp_give_fork(size_t bytes) {
     moe_cache * mc = g_cache;
-    if (bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return 0; }
+    static const bool on = [] { const char * e = moe_opt("rp-give"); return !e || atoi(e) != 0; }();   // --moe rp-give=0: the pass is cut instead (A/B)
+    if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return 0; }
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
     ggml_rampool_graph_fork();   // between calls no graph runs: the last two graphs' elements may go too (as rp_resize)
