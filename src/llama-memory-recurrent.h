@@ -217,6 +217,11 @@ public:
     bool     get_rs_snapshots() const; // rollback keeps per-seq snapshots: the states are never in place
     uint32_t get_rs_rep(int i) const; // pending tokens replayed by ubatch seq i
 
+    // fork (layer-major prompt): back to ubatch i, applied before; its next apply() gives the view its find_slot gave (head, n, rs_z, the cells' src0 and
+    // rs_rep) and leaves the cells alone. A layer's state is only written by its own layers' graphs, so a later group's first pass reads the state the call
+    // started from. false: not applied yet, or rollback slots (s_copy consumes their index)
+    bool replay_fork(uint32_t i) override;
+
 private:
     const llama_memory_status status;
 
@@ -225,6 +230,9 @@ private:
     size_t i_next = 0;
 
     std::vector<llama_ubatch> ubatches;
+
+    struct rs_view_fork { bool set = false; uint32_t head = 0, n = 0; int32_t rs_z = -1; std::vector<int32_t> src0; std::vector<uint32_t> rs_rep; };
+    std::vector<rs_view_fork> views_fork;   // per ubatch, from its first apply (layer-major replay)
 
     //
     // data needed for building the compute graph for the current ubatch:

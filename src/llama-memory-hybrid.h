@@ -122,6 +122,7 @@ public:
 
     bool next()  override;
     bool apply() override;
+    bool replay_fork(uint32_t i) override;   // fork (layer-major): both memories back to ubatch i
 
     llama_memory_status  get_status() const override;
     const llama_ubatch & get_ubatch() const override;
