@@ -5383,6 +5383,28 @@ static void pv2_shadow_check(moe_cache * mc, const char * when) {
     if (pv2_strict()) { GGML_ABORT("moe-cache: pool-v2 shadow: the heap is not what the size classes hold (%s)", when); }
 }
 
+// fork: a layer whose experts all have a slot runs its decode chain on the card alone: no bell, no host chain (llama_moe_cache_resident_fork, build_moe_ffn).
+// A graph built so reads every pick from the slots; once the pool takes one of its experts (KV growth), a pick of it would read the zero slot and the answer
+// would go wrong with no error. So the epoch moves when a layer built as resident loses an expert, or a layer gains its last one: no graph built before is
+// reused (llama_moe_cache_graph_reusable_fork). Off: --moe res-skip=0.
+static std::atomic<uint64_t> g_res_epoch{0};
+static uint64_t g_res_epoch_built = 0;
+static std::mutex g_res_mtx;
+static std::unordered_map<const llama_moe_cache_layer_fork *, bool> g_res_full;   // the residency a graph build saw, per layer
+static bool res_table_full(const llama_moe_cache_layer_fork & pub) {
+    const int32_t * t = (const int32_t *) pub.host_table->data;
+    for (int64_t e = 0; e < ggml_nelements(pub.host_table); ++e) { if (t[e] < 0 || t[e] >= pub.n_slots) { return false; } }
+    return true;
+}
+bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) {
+    static const bool on = [] { const char * e = moe_opt("res-skip"); return !e || atoi(e) != 0; }();
+    if (!on || !pub || !pub->host_table || !pub->dev_table || pub->jit_n > 0 || pub->n_slots <= 0) { return false; }
+    std::lock_guard<std::mutex> lk(g_res_mtx);
+    const bool full = res_table_full(*pub);
+    g_res_full[pub] = full;
+    return full;
+}
+
 void set_table_entry(llama_moe_cache_layer_fork & pub, int32_t expert, int32_t slot_or_dummy) {
     if (g_cache && g_cache->v2.shadow) { pv2_shadow_entry(g_cache, pub, expert, slot_or_dummy); }
     if (pub.jit_n > 0 && slot_or_dummy != pub.n_slots + 1 && g_cache) {
@@ -5400,6 +5422,14 @@ void set_table_entry(llama_moe_cache_layer_fork & pub, int32_t expert, int32_t s
         }
     }
     ((int32_t *) pub.host_table->data)[expert] = slot_or_dummy;
+    {
+        std::lock_guard<std::mutex> rl(g_res_mtx);
+        const auto it = g_res_full.find(&pub);
+        if (it != g_res_full.end()) {
+            const bool full = it->second ? slot_or_dummy >= 0 && slot_or_dummy < pub.n_slots : slot_or_dummy >= 0 && slot_or_dummy < pub.n_slots && res_table_full(pub);
+            if (full != it->second) { it->second = full; g_res_epoch.fetch_add(1); }
+        }
+    }
     std::lock_guard<std::mutex> lk(g_tbl_mtx);
     if (std::find(g_tbl_dirty.begin(), g_tbl_dirty.end(), &pub) == g_tbl_dirty.end()) {
         g_tbl_dirty.push_back(&pub);
@@ -21259,6 +21289,7 @@ bool llama_moe_cache_graph_reusable_fork(const void * ctx, bool other) {
     g_cs_mix_graph.clear();
     const bool starved = g_cache && g_cache->starved.load();
     return g_pred_train_now == g_pred_train_built && g_pred_epoch == g_pred_epoch_built && g_split_epoch == g_split_epoch_built && starved == g_starved_built &&
+           g_res_epoch.load() == g_res_epoch_built &&   // a layer built as resident lost an expert (or one became resident)
            g_kv_epoch.load() == g_kv_epoch_built &&   // a moved KV zone: the old graph's views point at the old place
            g_lend_epoch.load() == g_lend_epoch_built &&   // a graph placed elsewhere in the pool since: the old graph's tensors sit at the old place
            (!g_pp_built || pp_chain_allowed()) && g_pp_dec_built == g_pp_dec.load(std::memory_order_relaxed) && (!g_pp_mix_built || pp_mix_allowed()) && g_pp_k_built == (ggml_backend_pred_get_fork() > 0.0) && g_pp_mix_call_built == g_pp_mix_call.load(std::memory_order_relaxed) &&
@@ -21957,6 +21988,7 @@ void llama_moe_cache_graph_built_fork(const void * ctx, bool other) {
     g_pred_epoch_built = g_pred_epoch;
     g_split_epoch_built = g_split_epoch;
     g_kv_epoch_built = g_kv_epoch.load();
+    g_res_epoch_built = g_res_epoch.load();
     g_lend_epoch_built = g_lend_epoch.load();
     g_pp_built = g_pp_graph;
     g_pp_dec_built = g_pp_dec.load(std::memory_order_relaxed);

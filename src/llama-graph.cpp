@@ -3332,6 +3332,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             }
         }
         if (mc_cstream) { cpu_backend = nullptr; }   // the experts are in their blocks before the pass: no CPU split, no host sync per layer
+        // fork: every expert of the layer has a slot (decode): the card's chain alone, no bell, no host chain. The graph is rebuilt when that changes
+        // (llama_moe_cache_resident_fork). Qwen3.6 all in the pool, 2 cards: the bell's 3 kernels a layer and the host's per-layer wait cost ~3% decode against static.
+        {
+            bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub);   // llama-moecache-fork.cpp (no header edit)
+            if (cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !(mcache->pred_on && (mcache->pred_all || mcache->pred_w)) && llama_moe_cache_resident_fork(mcache)) {
+                cpu_backend = nullptr;
+            }
+        }
         mc_cpu_backend = mc_mix_b ? nullptr : cpu_backend;   // the mix runs on the GPUs alone
         // --moe bell=1 (decode): the layer meets the host through its bell, not through two host steps of the scheduler: the card looks its picks up and publishes
         // them, takes the rows of the picks it does not hold when the host has them, and its layers stay one graph (ggml-bell-fork.h). Not for the layouts with a
