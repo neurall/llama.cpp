@@ -3616,6 +3616,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_tensor * mc_sc_ids = nullptr;
         auto mc_sc = [&](ggml_tensor * m, ggml_tensor * w_s) {
             if (!w_s) { return m; }
+            ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale);   // llama-moecache-fork.cpp (no header edit)
+            if (ggml_tensor * d = llama_moe_cache_dev_scale_fork(w_s)) { w_s = d; }   // the card's copy: no host weight in the card's chain
             if (!mc_sc_ids) { mc_sc_ids = ggml_reshape_2d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used, n_tokens); }
             return moe_expert_scale_fork(ctx0, m, w_s, mc_sc_ids, [](ggml_tensor * t) { return t; });
         };
