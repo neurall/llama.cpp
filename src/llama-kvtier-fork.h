@@ -79,6 +79,18 @@ template <class H> static int kvx_fewest_passes(const std::vector<int> & allowed
     return best;
 }
 
+// The engine's rule (llama_context::kv_fit_select): kvx_select_pass, and when its pick does not hold the request beside the wanted pass, the fewest-passes tier.
+// caps_at(p): the caps beside a pass of p tokens (p <= 64: cp).
+template <class C, class F> static int kvx_select_pass_fewest(const C & cw, const C & cp, const std::vector<int> & allowed, int kv_tier, int min_tier, size_t n_tokens,
+                                                              size_t pass_max, F caps_at) {
+    const auto cap = [](const C & c, int t) { return t == 0 ? c.f16 : t == 1 ? c.k8v8 : c.k4v4; };
+    const int tier = kvx_select_pass(cw, cp, allowed, kv_tier, min_tier, n_tokens);
+    if (tier < 0 || tier >= 3 || n_tokens <= cap(cw, tier)) { return tier; }
+    const int lo = min_tier < 0 ? std::min(kv_tier + 1, 3) : min_tier;
+    const int fp = kvx_fewest_passes(allowed, lo, n_tokens, pass_max, [&](int t, size_t p) { return n_tokens <= cap(p > 64 ? caps_at(p) : cp, t); });
+    return fp >= 0 ? fp : tier;
+}
+
 // no tier in the pool (the list is "ram" alone): the RAM tier moves every layer's KV, not only as many as the request needs
 static inline bool kvx_ram_only(const std::vector<int> & allowed) { return !allowed.empty() && allowed.front() == 3; }
 

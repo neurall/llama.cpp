@@ -812,3 +812,16 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | the class count stops at the tail area start (`ppx_ring_hi`); 1 chunk is refused, 2 chunks run. The init log uses the same count. cs_why now also lists the layers under claim positions (cls_over branch). |
 | verified | tests/test-pass-fork.cpp test_ring_floor (real layout, FAILED with the old formula, OK with the new one); run simvram on the fixed build |
 | class | stale-number (a count taken over blocks the stream cannot use) |
+
+## 2026-11-29: 8 GB (simulated) Qwen3.8 15.5k: request 2 answers nothing (end-of-text first), request 1 ran its KV at q4_0, FIXED
+
+| | |
+|---|---|
+| found | 2026-11-29 (list pieces1c, cells qp1-on / qp1-off, PC1 3090 with --moe sim-vram=8192); the same on release b17360 (row 37897) |
+| repro (CLI) | `python3 run.py run pieces1c -b <build> -ns -cs -gh` |
+| symptom | run 2 `out 1`, `NO ANSWER TEXT`, first token 248046 (end-of-text) at p 0.51; run 1 token 333 at p 0.50. Log: request 1 `decision kv = q4_0/q4_0 (15494 tokens ... beside a prompt pass of 15494 tokens: f16 0, q8_0 0, q4_0 0 (small quality loss))`, request 2 `kv restore: f16 rows converted from q4_0` and f16 |
+| where | `src/llama-context.cpp` kv_fit_select; rule `kvx_select_pass` in `src/llama-kvtier-fork.h` |
+| cause | request 1 has no measured prompt compute yet, so `llama_moe_cache_pp_even_pass_fork` asks for a pass of the whole prompt (15494). No tier holds the request beside it and `kvx_select_pass` falls to the smallest KV, q4_0. Request 2 (measured, pass 4097) keeps f16. Both ran 2 passes of 5248: q4_0 bought nothing and cost quality; the two requests' KV types differ, so their answers differ |
+| solved | `kvx_select_pass_fewest`: when the pick does not hold the request beside the wanted pass, the cheapest in-place tier whose largest pass (binary search, micro-batch cap) runs the call in the fewest passes (`kvx_fewest_passes`) |
+| verified | tests/test-kvtier-fork.cpp test_kv_type_request1 (that run's logged caps: old rule q4_0, new rule f16; 64k on the same card keeps a quant tier; Qwen3.6 137k case unchanged); pieces1c rerun on the fixed build: both requests f16, answers agree |
+| class | estimate-before-measure (a fallback that pays quality on an unmeasured guess) |
