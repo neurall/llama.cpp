@@ -196,12 +196,30 @@ static void test_select_pass() {
             kvx_select_pass(w, c, all, 0, 0, 80000) == 1 && kvx_select_pass(w, c, all, 0, 0, 300000) == 2);
 }
 
+// the fallback beside the pass: the cheapest tier whose largest pass runs the call in the fewest passes
+static void test_fewest_passes() {
+    printf("Testing the fewest-passes fallback:\n");
+    const auto all = kvx_allowed("f16,k8v8,k4v4");
+    // a tier holds n beside a pass p while n * row(t) + p * 300 <= 6e6 (row: 120 f16, 64 q8_0, 36 q4_0 bytes a token, made up)
+    auto mk = [](size_t n) { return [n](int t, size_t p) { const double row = t == 0 ? 120 : t == 1 ? 64 : 36; return (double) n * row + (double) p * 300 <= 6e6; }; };
+    // 15.5k tokens, passes at most 9120 (the micro-batch): f16 pass 13800 -> 9120, 2 passes; q4_0 also 2: f16 (b17360 took q4_0)
+    const int a = kvx_fewest_passes(all, 0, 15500, 9120, mk(15500));
+    // 40k tokens: f16 pass 4000 (10 passes), q8_0 11466 (4 passes of 9120 cap -> 5), q4_0 15200 -> 9120 (5): q8_0
+    const int b = kvx_fewest_passes(all, 0, 40000, 9120, mk(40000));
+    // 49k: f16 cannot hold it beside 64 tokens (49000*120 + 64*300 > 6e6): q8_0 or later
+    const int c = kvx_fewest_passes(all, 0, 49900, 9120, mk(49900));
+    const int d = kvx_fewest_passes(all, 1, 15500, 9120, mk(15500));   // min tier 1: f16 not allowed
+    report("15.5k: f16 (same 2 passes as q4_0); 40k: q8_0; 49.9k: not f16; min tier 1: q8_0", a == 0 && b == 1 && c >= 1 && d == 1,
+            fmt("got %d %d %d %d", a, b, c, d));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
     test_list();
     test_select_properties();
     test_select_pass();
+    test_fewest_passes();
     test_ladder();
     test_capacity_and_host();
     if (n_failed > 0) {

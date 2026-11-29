@@ -1835,7 +1835,14 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     // ... beside a prompt pass that costs no time, where its size is known (llama_moe_cache_pp_even_pass_fork): the quant tiers come before the passes shrink
     const uint32_t n_pass = llama_moe_cache_pp_even_pass_fork(n_tokens);
     const llama_kv_fit_caps cw = n_pass > 64 ? llama_moe_cache_kv_fit_caps_fork((int32_t) n_pass) : cp;
-    const int tier = n_pass > 64 && cw.valid ? kvx_select_pass(cw, cp, allowed, kv_tier, min_tier, n_tokens) : kvx_select(cp, allowed, kv_tier, min_tier, n_tokens);
+    int tier = n_pass > 64 && cw.valid ? kvx_select_pass(cw, cp, allowed, kv_tier, min_tier, n_tokens) : kvx_select(cp, allowed, kv_tier, min_tier, n_tokens);
+    const auto cap_of = [](const llama_kv_fit_caps & c, int t) { return t == 0 ? c.f16 : t == 1 ? c.k8v8 : c.k4v4; };
+    if (n_pass > 64 && cw.valid && tier >= 0 && tier < 3 && n_tokens > cap_of(cw, tier)) {   // no tier beside the wanted pass: the cheapest with the fewest passes
+        const auto holds = [&](int t, size_t p) { const llama_kv_fit_caps c = p > 64 ? llama_moe_cache_kv_fit_caps_fork((int32_t) p) : cp; return c.valid && n_tokens <= cap_of(c, t); };
+        const int lo = min_tier < 0 ? std::min(kv_tier + 1, 3) : min_tier;
+        const int fp = kvx_fewest_passes(allowed, lo, n_tokens, std::min<size_t>(n_tokens, cparams.n_ubatch), holds);
+        if (fp >= 0) { tier = fp; }
+    }
     if (tier < 0) {
         say("kv-fit: %u tokens fit no enabled tier: f16 %zu, q8_0 %zu, q4_0 %zu, RAM %zu tokens (list %s; --moe kv-fallback=f16,k8v8,k4v4)", n_tokens, cp.f16, cp.k8v8, cp.k4v4, cp.ram, list.c_str());
         return -1;
