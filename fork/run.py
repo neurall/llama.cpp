@@ -3273,7 +3273,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
         _pfn = re.fullmatch(r"pf(\d+)k", test)   # pf4k, pf6k, pf8k ...: the first N thousand tokens of the frozen 12k source (one pass when -ub >= N thousand)
         if test in ("pf12k", "pf12k-stock", "pf128k", "fix12k") or (_pfn and int(_pfn.group(1)) not in (12, 128)):
             pf_ctx = str(OVR.get("ctx") or (131072 if test == "pf128k" else (int(_pfn.group(1)) + 2) * 1024 if _pfn and int(_pfn.group(1)) > 14 else 20480 if test == "pf12k" and int(OVR.get("tokens") or 0) >= 1024 else 16384))   # 20480: Inkling 2 tokenizes the 12k text to 18642 tokens, + a 1k answer (stock refused at 16384, inkgap 2026-11-29)
-            dev = (["-t", THREADS] if THREADS else []) + ["-dev", os.environ.get("PERF_PF_DEV") or ("CUDA1,CUDA0" if DEVS == "CUDA0,CUDA1" else DEVS), "-c", pf_ctx, "-ub", "2048", "-b", "2048"]
+            dev = (["-t", THREADS] if THREADS else []) + ["-dev", os.environ.get("PERF_PF_DEV") or ("CUDA1,CUDA0" if DEVS == "CUDA0,CUDA1" else DEVS)] + _ctx_args(pf_ctx, ours=not (plain or build.startswith("stock"))) + ["-ub", "2048", "-b", "2048"]   # -c for stock only (user 2026-11-29: our context is automatic)
             args = list(extra_args) if BARE else dev + ((["--moe-expert-cache", "0"] if test == "pf12k-stock" and not build.startswith("stock") else []) if test == "pf12k-stock" or plain or build.startswith("stock") else ["--cpu-moe", "-nr", "--moe-expert-cache", "-1"]) + list(extra_args)
             if BARE and OVR.get("ctx") and int(OVR["ctx"]) > 0 and "-c" not in args:
                 args += ["-c", str(OVR["ctx"])]   # --ctx N in bare mode (see above)
@@ -3407,7 +3407,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                     print(col("1;92", f"    canary: {_got} of {len(_canary_want)} record codes right"), flush=True)
             return row
         if test == "agent":
-            args = COMMON + ["-c", "16384", "-ub", "2048", "-b", "2048"]
+            args = COMMON + _ctx_args("16384", ours=not (plain or build.startswith("stock"))) + ["-ub", "2048", "-b", "2048"]   # -c for stock only
             r, logf = agent_run(build, env, args)
             text = json.dumps(r["turns"])
             log = open(logf).read()
