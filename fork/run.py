@@ -11209,6 +11209,17 @@ def cmd_stop(a):
     for p in sorted(viewers):
         print(f"  viewer   {p:>8}  left running  {' '.join(procs[p][0])[:80]}")
     protected |= viewers
+    def remote_pc(argv):   # the machine a harness runs its cells on: -pc/--pc X (a stop on PC1 ended the W10 list's ssh child, 2026-11-29)
+        for k, x in enumerate(argv):
+            if x in ("-pc", "--pc", "--machine") and k + 1 < len(argv): return argv[k + 1]
+            if x.startswith(("--pc=", "--machine=")): return x.split("=", 1)[1]
+        return ""
+    want_pc = getattr(a, "stop_pc", "") or ""
+    for p, (argv, _) in procs.items():
+        rp = remote_pc(argv) if is_harness(argv) else ""
+        if p not in protected and rp and rp != "pc1" and want_pc not in ("all", rp):
+            print(f"  remote   {p:>8}  left running ({rp}; stop -pc {rp} stops it)  {' '.join(argv)[:80]}")
+            protected.add(p)
     roots = {p for p, (argv, _) in procs.items() if p not in protected and (is_driver(p, argv) or is_harness(argv) or is_tool(argv) or (os.path.basename(argv[0]) in ("flock", "timeout") and any(x.endswith("run.py") for x in argv)))}
     scripts = set()
     for r in roots:   # the scripts above the harness: they would start the next cell
@@ -13159,6 +13170,7 @@ if __name__ == "__main__":
     st.add_argument("--grace", type=float, default=10.0, help="seconds between SIGTERM and SIGKILL")
     st.add_argument("--wait-gpu", type=float, default=60.0, help="seconds to wait until the GPUs have no memory in use")
     st.add_argument("--no-power", action="store_true", help="leave the power limits alone")
+    st.add_argument("-pc", "--pc", dest="stop_pc", default="", help="also stop the runs on this remote machine (pc3 ...) or 'all'; by default a run started with -pc for another machine is left running")
     qq = sp.add_parser("queue", help="the bench queue (queued.service): add TASK_ID --cli '...' [--order N] [--note ..]  |  add-json (a JSON list on stdin)  |  backups  |  pause (no new task starts; the running one finishes) / resume / status; edits take the queue's own file lock and keep the last 3 versions of tasks.csv")
     qq.add_argument("action", choices=["add", "add-json", "del", "backups", "pause", "resume", "status"])
     qq.add_argument("task_id", nargs="?")
