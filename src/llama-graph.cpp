@@ -1,4 +1,10 @@
 #include "llama-graph.h"
+
+#include <atomic>
+// fork: token pieces (build_moe_ffn) only when they cut the pass count: llama_context::sched_reserve's micro-batch probe turns them off when the largest pass
+// fits without them (Qwen3.6, 24 GB: the 13.7k prompt is one pass either way, and its pieces cost 13% of the prompt, 7313/7715 against 8972 i/s, 2026-11-29)
+std::atomic<bool> g_cs_pieces_rt_fork{true};
+void llama_graph_cs_pieces_set_fork(bool on) { g_cs_pieces_rt_fork.store(on); }
 #include "llama-router-fork.h"   // llm_router_weights_fork: the router behind a selection the model computed itself
 #include "llama-nextnrows-fork.h"
 #include "llama-passplan-fork.h"
@@ -4333,7 +4339,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             return sc(mm(pt.pc->down_c, pin(mc_act(gate_t, up_t))), down_exps_s);
         };
         std::vector<ggml_tensor *> partial(parts.size());
-        static const bool cs_pieces = [] { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; }();
+        static const bool cs_pieces_opt = [] { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; }();
+        const bool cs_pieces = cs_pieces_opt && g_cs_pieces_rt_fork.load(std::memory_order_relaxed);   // off when the largest pass fits without them (fit_ub)
         const bool cs_prog = cs_pieces && moe_ranges.empty() && !mc_mix_b && !mix_on && parts.size() > 1 &&
                 std::all_of(parts.begin(), parts.end(), [&](const split_part & p) { return p.pc && p.b == parts[0].b; }) &&
                 std::none_of(cur_part.begin(), cur_part.end(), [](const ggml_tensor * t) { return t != nullptr; }) &&

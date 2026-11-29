@@ -2330,7 +2330,13 @@ void llama_context::sched_reserve() {
                 s = s0;
             }
         };
-        if (fits(hi)) {
+        // the largest pass without token pieces first: when it fits, pieces cannot cut the pass count (they only cost); else they go on and raise the cap
+        void llama_graph_cs_pieces_set_fork(bool on);   // llama-graph.cpp (no header edit)
+        llama_graph_cs_pieces_set_fork(false);
+        const bool hi_plain = fits(hi);
+        if (!hi_plain) { llama_graph_cs_pieces_set_fork(true); }
+        LLAMA_LOG_WARN("%s: token pieces %s (a %u-token pass %s without them)\n", __func__, hi_plain ? "off" : "on", hi, hi_plain ? "fits" : "does not fit");
+        if (hi_plain || fits(hi)) {
             // The free-VRAM cut of the first reserve is made before the pools lend anything and can sit well below what they hold (two cards, GLM 3.0: 10144 tokens where 13024 fit, so a
             // 12k prompt took two passes, each with the whole fixed cost of a pass). Back up along the line through the origin per card, at most to the size asked; a probe that does not fit steps down 1/32.
             const uint32_t asked = ub_asked_ctx == this ? ub_asked : 0;
