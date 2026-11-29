@@ -2372,7 +2372,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const size_t expert_bytes = common_model_expert_bytes(params.model.path);
     const size_t cache_need   = expert_bytes && model_size > expert_bytes ? model_size - expert_bytes + ((size_t) 3 << 29) + ((size_t) n_gpu << 28) : 0; // + 1.5 GiB + 0.25 GiB per GPU
     // the pool always, also for a model that fits the VRAM (common/moe-place-fork.h); the stock branch below runs a model that fits with --moe off or that the cache cannot hold
-    const moe_place place = moe_place_pick(n_gpu, shared_ram, f, cacheable, (double) cache_need, (double) vram_free);
+    const moe_place place = moe_place_pick(n_gpu, shared_ram, f, cacheable, (double) cache_need, (double) vram_free, model_size + reserve <= vram_free);
     if (n_gpu == 0 || shared_ram || (!place.cache && model_size + reserve <= vram_free)) {
         COM_DBG("MoE model (%.1f GiB) fits free VRAM (%.1f GiB on %d GPUs), no expert cache\n",
             model_size / 1073741824.0, vram_free / 1073741824.0, n_gpu);

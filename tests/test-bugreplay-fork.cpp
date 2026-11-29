@@ -21,6 +21,7 @@ int main() {
     // Inkling 2 Mini (merged gate_up, 0db36b5fbb, 2026-11-25): no layer the cache holds, stock even with --moe on
     check("Inkling 2 Mini merged gate_up, automatic: stock", !moe_place_pick(2, false, "", false, 4.0 * GiB, 46.6 * GiB).cache);
     check("Inkling 2 Mini merged gate_up, --moe on: stock", !moe_place_pick(2, false, "cache", false, 4.0 * GiB, 46.6 * GiB).cache);
+    check("Inkling 2 Mini merged gate_up past the VRAM (14.7 GiB, one 8 GB 4060, 6.9 free): the cache", moe_place_pick(1, false, "", false, 2.0 * GiB, 6.9 * GiB, false).cache);
     check("GLM 3.0-bit one 3090 10.9 GiB free: the cache cannot fit, stock", !moe_place_pick(1, false, "", true, 14.0 * GiB, 10.9 * GiB).cache);
     check("shared-RAM iGPU (780M): stock", !moe_place_pick(1, true, "", true, 4.0 * GiB, 20.0 * GiB).cache);
     check("--moe off: stock", !moe_place_pick(2, false, "stock", true, 4.0 * GiB, 46.6 * GiB).cache);

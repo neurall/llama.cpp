@@ -18,12 +18,14 @@ struct moe_place { bool cache; std::string why; };
 
 // mode: --moe mode= ("stock" = --moe off, "cache" = --moe on, else automatic); cacheable: some layer has the separate gate, up and down expert tensors;
 // cache_need: bytes the cache needs before its first slot (non-expert weights, KV, compute buffers); vram_free: free VRAM over the GPUs in use
-static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::string & mode, bool cacheable, double cache_need, double vram_free) {
+// fits: the model plus 1 GiB a card fits the free VRAM. A model with no layer the cache holds runs stock only then: past the VRAM the stock placement had no layer
+// on the GPU and refused to start (Inkling 2 Mini on an 8 GB 4060, release rel_dense_q6, 2026-11-29), where the cache path ran 448 i/s 24.7 o/s (rel_fix_8gb2_w10)
+static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::string & mode, bool cacheable, double cache_need, double vram_free, bool fits = true) {
     const double GiB = 1073741824.0;
     char b[200];
     if (n_gpu == 0)         { return { false, "no GPU" }; }
     if (mode == "stock")    { return { false, "set by hand: --moe off" }; }
-    if (!cacheable)         { return { false, "no layer has the separate gate, up and down expert tensors the expert cache holds (merged gate_up)" }; }
+    if (!cacheable && fits) { return { false, "no layer has the separate gate, up and down expert tensors the expert cache holds (merged gate_up)" }; }
     if (mode == "cache")    { return { true,  "set by hand: --moe on" }; }
     if (shared_ram)         { return { false, "GPU memory not faster than RAM: the cache would copy RAM to RAM" }; }
     if (cache_need > vram_free) {
