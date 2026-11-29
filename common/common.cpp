@@ -2304,9 +2304,18 @@ static void common_moe_cache_auto(common_params & params) {
         params.fit_params ? "on" : "off");
 }
 
+// KV growth (fork/docs/kv-grow.md): the KV lives in the expert pool behind the compute lend whenever the expert cache is on; --moe kv-tail=0 turns it off
+static void common_kv_tail_default(const common_params & params) {
+    if (params.moe_opts.find("kv-tail") == std::string::npos) {
+        llama_moe_set_opt("kv-tail", "1");
+        if (params.moe_opts.find("kv-token-major") == std::string::npos) { llama_moe_set_opt("kv-token-major", "1"); }
+    }
+}
+
 static void common_moe_cache_auto_impl(common_params & params) {
     if (params.n_moe_cache_slots != -2) {
         COM_DBG("expert cache set by user (%d), no auto setup\n", params.n_moe_cache_slots);
+        if (params.n_moe_cache_slots != 0) { common_kv_tail_default(params); }   // a cache set by hand (llama-perplexity in run.py: --moe-expert-cache -1) keeps its KV in the pool too (task 5, 2026-11-29)
         return;
     }
     params.n_moe_cache_slots = 0;
@@ -2551,10 +2560,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         // KV growth (fork/docs/kv-grow.md) is the default whenever the experts stream from RAM: the KV lives in the expert pool behind the compute lend, grows by the
         // model's step, and takes no VRAM that a context nobody asked for would hold. A run that fits in VRAM keeps the calculated static context (growth only adds a fixed
         // ~0.5 s there). --moe kv-tail=0 turns it off.
-        if (params.moe_opts.find("kv-tail") == std::string::npos) {
-            llama_moe_set_opt("kv-tail", "1");
-            if (params.moe_opts.find("kv-token-major") == std::string::npos) { llama_moe_set_opt("kv-token-major", "1"); }
-        }
+        common_kv_tail_default(params);
     }
     // the default context is set before the micro-batch below, which takes the context as its maximum. Set after it (as until 2026-10-14), a run without -c
     // got the batch size instead: passes of 2048 tokens, Qwen3.8-Flash-Next 8k prompt in 4 passes at 798 prompt t/s where one pass gives 1201
