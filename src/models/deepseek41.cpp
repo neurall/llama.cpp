@@ -17,6 +17,15 @@ static constexpr int64_t DSV41_ENGRAM_DEAD = -1;
 
 bool llama_rowread_has_fork(const ggml_tensor * t);   // llama-rowread-fork.cpp: the table is read straight from the file (not through the mapping)
 bool llama_rowread_fill_rows_fork(const ggml_tensor * t, int part, const int32_t * u, size_t nu, uint8_t * dst);   // rows u (ascending) of gather `part` into dst
+const char * llama_moe_get_opt(const char * key);   // llama-moestate-fork.cpp
+
+// fork (--moe engram-input=1): a call of at most DSV41_ENGRAM_INPUT_MAX tokens gets each Engram layer's compact table as a graph input, filled in set_input
+// from the row reader, not by a CPU op inside the graph: the op cut a decode graph at every Engram layer (14 scheduler splits a token where MiMo has 3)
+static constexpr uint32_t DSV41_ENGRAM_INPUT_MAX = 16;
+static bool dsv41_engram_input_on() {
+    static const bool on = [] { const char * o = llama_moe_get_opt("engram-input"); return o && atoi(o) != 0; }();
+    return on;
+}
 
 static bool dsv41_env_on(const char * name) {
     const char * v = getenv(name);
@@ -298,6 +307,7 @@ public:
         const ggml_tensor * t = nullptr;
         int part = 0;
         std::vector<int32_t> u;
+        ggml_tensor * tab = nullptr;   // --moe engram-input: the compact table as a graph input (set_input fills it), nullptr: the CPU op fills it
     };
     std::vector<engram_late> engram_lates;
     ggml_tensor * engram_keep = nullptr;    // 0 for embedding (image) tokens; only in mixed ubatches
@@ -334,6 +344,14 @@ void llm_graph_input_dsv41::set_input(const llama_ubatch * ubatch) {
                 std::sort(u.begin(), u.end());
                 u.erase(std::unique(u.begin(), u.end()), u.end());
                 for (auto & x : ids[e]) { x = (int32_t) (std::lower_bound(u.begin(), u.end(), x) - u.begin()); }
+                if (ggml_tensor * tab = engram_lates[e].tab; tab && tab->buffer) {   // the table as an input: its rows now (the read-ahead of this pass started at the memory apply)
+                    GGML_ASSERT((int64_t) u.size() <= tab->ne[1]);
+                    const size_t rs = ggml_row_size(tab->type, tab->ne[0]);
+                    static thread_local std::vector<uint8_t> tmp;   // kept per thread: no fresh pages every token
+                    if (tmp.size() < u.size()*rs) { tmp.resize(u.size()*rs); }
+                    llama_rowread_fill_rows_fork(engram_lates[e].t, engram_lates[e].part, u.data(), u.size(), tmp.data());
+                    ggml_backend_tensor_set(tab, tmp.data(), 0, u.size()*rs);
+                }
             }
         } else if (model.can_prefetch.count(model.per_layer_tok_embd)) {
             llama_prefetch_rows(model.per_layer_tok_embd, all.data(), all.size());
@@ -915,7 +933,14 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
                 // fork: the layer's rows land in its compact table on the CPU here, so their reads run beside the layers before (one CPU split, no GPU input)
                 ggml_tensor * ids = engram_rows[e];
                 const ggml_tensor * t = model.per_layer_tok_embd;
-                ggml_tensor * tab = ggml_custom_4d(ctx0, t->type, t->ne[0], ids->ne[0], 1, 1, &ids, 1, dsv41_engram_fill, 1, &engram_lates[e]);
+                ggml_tensor * tab = nullptr;
+                if (dsv41_engram_input_on() && n_tokens <= DSV41_ENGRAM_INPUT_MAX) {
+                    tab = ggml_new_tensor_2d(ctx0, t->type, t->ne[0], ids->ne[0]);
+                    ggml_set_input(tab);
+                    engram_lates[e].tab = tab;
+                } else {
+                    tab = ggml_custom_4d(ctx0, t->type, t->ne[0], ids->ne[0], 1, 1, &ids, 1, dsv41_engram_fill, 1, &engram_lates[e]);
+                }
                 ggml_set_name(tab, ("engram_tab-" + std::to_string(il)).c_str());
                 ggml_tensor * rows = ggml_get_rows(ctx0, tab, ids);
                 rows = ggml_reshape_2d(ctx0, rows, hparams.ple_head_dim*hparams.ple_n_heads, n_tokens);
