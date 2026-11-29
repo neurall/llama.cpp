@@ -10208,8 +10208,9 @@ static unsigned ram_total_gib() {
     if (const char * h = moe_opt("sim-ram-held")) { t -= std::min(t, (size_t) strtoull(h, nullptr, 10)); }
     return (unsigned) ((t + ((size_t) 1 << 29)) >> 30);
 }
-static std::string rp_kept_key() { return "rampool.kept.ram" + std::to_string(ram_total_gib()); }
-static std::string rp_need_key() { return "rampool.need.ram" + std::to_string(ram_total_gib()); }
+// "rampool2": values stored before 2026-11-29 counted the prompt passes' loans as need and as kept room (rp_give, rp_learn), so they are not read
+static std::string rp_kept_key() { return "rampool2.kept.ram" + std::to_string(ram_total_gib()); }
+static std::string rp_need_key() { return "rampool2.need.ram" + std::to_string(ram_total_gib()); }
 // The RAM a grow leaves: the floor, and never what a long prompt needs: the pass cap pins a pass's host buffer from RAM available less 4 GiB (llama-context.cpp, mask
 // budget), and the largest pass's buffer was kept free at the start (common_auto_pin, --moe pass-buf). shortcut: below ~40 GiB of RAM this leaves nothing to grow into
 // (the start keeps max(4 GiB, RAM/10) + that buffer); upgrade when the pool gives chunks back before a long prompt's pin, then the floor alone.
@@ -11212,7 +11213,9 @@ static void rp_resize(moe_cache * mc) {
     const double G = 1073741824.0;
     // the RAM the requests since the last resize needed beside the pool at their lowest point: the largest is kept for this model and RAM size (rp_need_key), the start
     // and every grow leave it free (rp_start_pick, rp_grow_cap)
-    if (const size_t nd = rp_need_now(mc->rp_avail0, st0.bytes, low); nd > mc->rp_need) {
+    // the bytes prompt passes borrowed (rp_give) count as pool, not as need: they come back (W10 Qwen3.8 2026-11-29: a need of 8.9 GiB with the loan in it
+    // started the next session's pool at 2.9 GiB instead of 11)
+    if (const size_t nd = rp_need_now(mc->rp_avail0, st0.bytes + g_rp_lent.load(), low); nd > mc->rp_need) {
         mc->rp_need = nd;
         if (!mc->profile.empty()) { moe_state_set(mc->profile, {{ rp_need_key(), std::to_string(nd) }}); }
     }
