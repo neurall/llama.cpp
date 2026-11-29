@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+d3-ub512,qn_iq4xs,1,pf14k,64,-ub 512 -b 512,--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=5 --env PERF_BOX=off
