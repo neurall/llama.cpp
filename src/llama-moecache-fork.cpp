@@ -11626,7 +11626,9 @@ bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { ret
 // each pass streams the experts once more (57.7 GB a pass), its prompt fell to 54 from 88 i/s (Qwen3.8 14k, W10 8 GB, 16 GB RAM, 2026-11-29).
 size_t llama_moe_cache_rp_give_fork(size_t bytes) {
     moe_cache * mc = g_cache;
-    static const bool on = [] { const char * e = moe_opt("rp-give"); return !e || atoi(e) != 0; }();   // --moe rp-give=0: the pass is cut instead (A/B)
+    // --moe rp-give=1: a pass takes RAM from the pool instead of being cut. Off by default: the loan stays with the pass's host buffer into decode (W10 8 GB Inkling
+    // 12k: pool 4.4 -> 1.0 GiB, 27% of decode misses from SSD, 25.6 -> 12.9 o/s; prompt 371 -> 446 i/s; request 73 -> 109 s, 2026-11-29)
+    static const bool on = [] { const char * e = moe_opt("rp-give"); return e && atoi(e) != 0; }();
     if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return 0; }
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
