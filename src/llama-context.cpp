@@ -1174,6 +1174,29 @@ void llama_context::set_eval_cb() {
 
 void llama_tokheat_dump_fork(void);
 
+// fork: a draft context (MTP, no expert cache of its own) alternates call shapes: the catch-up after a verify (its accepted rows, no outputs) and the draft
+// steps (one row, an output). One scheduler holds one graph's allocation, so every call built and placed its graph again (Qwen3.8 MTP d1: 512 builds in 512
+// calls, ~0.33 ms a call). Each small shape keeps its own scheduler and graph here (both in the draft's area, the calls run one after the other) and is reused
+// when it comes back. Bigger calls (a prompt's catch-up) share one slot. LLAMA_DRAFT_PARK=0 turns it off (A/B only).
+struct draft_park_slot {
+    llm_graph_result_ptr res;              // while the slot is the current one: a spare, the context's gf_res_prev holds its graph
+    ggml_backend_sched_ptr sched;
+    bool active = false;                   // its graph is allocated in its scheduler and may be reused
+    std::vector<std::tuple<ggml_backend_buffer_t, size_t, size_t>> place;   // the draft area it was placed in, per backend (buffer, start, size)
+};
+struct draft_park { int cur = -1, cur_o = 0; std::map<int, draft_park_slot> slots; };
+static std::map<const void *, draft_park> g_draft_park;   // per context; the draft's calls come from one thread
+void llama_moe_cache_graph_forget_fork(const void * ctx);
+static bool draft_park_on() { static const bool on = [] { const char * e = getenv("LLAMA_DRAFT_PARK"); return !e || atoi(e) != 0; }(); return on; }
+// every graph and scheduler parked beside the current one is dropped (a reset scheduler, a new one, a memory change: what they hold is no longer valid)
+static void draft_park_drop(const void * ctx, bool all) {
+    auto it = g_draft_park.find(ctx);
+    if (it == g_draft_park.end()) { return; }
+    for (auto & [k, s] : it->second.slots) { llama_moe_cache_graph_forget_fork(&s); }
+    if (all) { g_draft_park.erase(it); return; }
+    for (auto & [k, s] : it->second.slots) { if (k != it->second.cur) { s.active = false; s.sched.reset(); } }
+}
+
 llama_context::~llama_context() {
     llama_tokheat_dump_fork();   // --moe tokheat=DIR: whatever the last request left
     if (g_lt.ctx == this) { g_lt.ctx = nullptr; }   // research trace (log=l, log=x): the callback state must not point at a freed context
@@ -1195,6 +1218,7 @@ llama_context::~llama_context() {
     if (moe_decoded) { moe_snap_save(moe_state_section(model)); }   // research (--moe log=s): the model's state section after the run's last write
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+    draft_park_drop(this, true);   // the schedulers parked for the draft's call shapes go before the backends
 
     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
     if (!model.no_alloc() && !opt_ctx) {
@@ -1394,6 +1418,7 @@ bool llama_context::swap_layers_fork(int a, int b) {
         bytes += 2*n;
     }
     const_cast<llama_model &>(model).swap_layer_dev_fork(a, b);   // the context holds the model const; the placement is the one thing a swap changes
+    draft_park_drop(this, false);
     for (auto & res : gf_res_prev) {
         if (res) {
             res->reset();
@@ -1671,6 +1696,7 @@ void llama_context::draft_area_shrink_fork() {
 // fork: the target sizes its pool: this draft's compute buffers go back to the card first (the pool takes that memory; draft_area_fork lends it back)
 void llama_context::pool_release_fork() {
     synchronize();
+    draft_park_drop(this, false);
     for (auto & be : backends) {
         if (ggml_backend_dev_is_gpu(ggml_backend_get_device(be.get()))) {
             ggml_backend_sched_set_external_buffer(sched.get(), be.get(), nullptr, 0, 0);
@@ -1773,6 +1799,7 @@ void llama_context::moe_mirror_fill() {
 }
 
 void llama_context::sched_new(const sched_params & params) {
+    draft_park_drop(this, false);   // the graphs parked beside it were placed for the old one
     sched.reset(ggml_backend_sched_new(
             backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), params.max_nodes, params.parallel, params.op_offload));
 
@@ -2724,6 +2751,7 @@ bool llama_context::memory_update(bool optimize) {
 
         // reset the previous graph results to make sure that they won't be reused
         // TODO: make mctx->apply() report if a graph reserve is needed, then reset graph results only if the memory module reset the scheduler
+        draft_park_drop(this, false);
         for (auto & res : gf_res_prev) {
             res->reset();
         }
@@ -4380,6 +4408,60 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         }
     }
 
+    // fork: a draft context takes the scheduler and graph of this call's shape (draft_park above)
+    draft_park_slot * dslot = nullptr;
+    if (cparams.ctx_other && !cparams.moe_cache && draft_park_on()) {
+        uint32_t small = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_draft_shape_mtx);
+            if (auto it = g_draft_shape.find(&model); it != g_draft_shape.end()) { small = it->second.first; }
+        }
+        const int o   = n_outputs > 0;
+        const int key = (ubatch.n_tokens <= small ? (int) ubatch.n_tokens : 0) * 2 + o;
+        auto & p = g_draft_park[this];
+        if (p.cur < 0) {   // the first call: the context's own scheduler and graph become this shape's
+            auto & s = p.slots[key];
+            s.res = std::make_unique<llm_graph_result>(gf_res_prev[o]->get_max_nodes());   // the slot's spare while it is the current one
+            p.cur = key; p.cur_o = o;
+        }
+        if (p.cur != key) {
+            // the draft area moved or changed size since this scheduler last ran (grown for a long catch-up, shrunk when the answer started): a new one
+            std::vector<std::tuple<ggml_backend_buffer_t, size_t, size_t>> place(backends.size(), { nullptr, 0, 0 });
+            for (size_t bi = 0; bi < backends.size(); ++bi) {
+                ggml_backend_dev_t dev = ggml_backend_get_device(backends[bi].get());
+                ggml_backend_buffer_t buf = nullptr;
+                const size_t c = ggml_backend_dev_is_gpu(dev) ? llama_moe_cache_draft_area_fork(dev, 0, &buf) : 0;
+                const size_t f = pool_front_fork(dev);
+                place[bi] = { buf, f, c > f && buf ? c - f : 0 };
+            }
+            if (p.cur >= 0) {   // park the current one: its graph and scheduler go to its slot, the slot's spare comes back
+                auto & s = p.slots[p.cur];
+                std::swap(gf_res_prev[p.cur_o], s.res);
+                std::swap(sched, s.sched);
+                s.active = gf_res_prev_active != nullptr && gf_res_prev_active == s.res.get();
+                s.place  = place;   // the current scheduler sits where the area is now (a grow or a shrink placed it there)
+            }
+            auto & s = p.slots[key];
+            if (!s.res) { s.res = std::make_unique<llm_graph_result>(gf_res_prev[o]->get_max_nodes()); }
+            bool active = s.active;
+            std::swap(gf_res_prev[o], s.res);
+            std::swap(sched, s.sched);
+            if (gf_res_prev[o]->get_max_nodes() != (int64_t) sched_params_cur.max_nodes) { gf_res_prev[o]->set_max_nodes(sched_params_cur.max_nodes); active = false; }
+            if (sched && s.place != place) { sched.reset(); }
+            if (!sched) {   // a shape seen first: a scheduler of its own, placed in the draft's area as a new one is (apply_moe_alias)
+                sched.reset(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), sched_params_cur.max_nodes,
+                                                   sched_params_cur.parallel, sched_params_cur.op_offload));
+                ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
+                ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
+                apply_moe_alias();
+                active = false;
+            }
+            s.place = place;
+            gf_res_prev_active = active ? gf_res_prev[o].get() : nullptr;
+            p.cur = key; p.cur_o = o;
+        }
+        dslot = &p.slots[key];
+    }
 g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     auto * gf  = res->get_gf();
 
@@ -4411,7 +4493,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const bool ctl_changed = ubatch.n_tokens >= 32 && llama_split_ctl_poll_fork((int64_t) model.hparams.n_expert, (int64_t) model.hparams.n_embd);
     const int64_t t_graph0 = ggml_time_us(); g_st_m[2] = ggml_time_us();
     bool graph_rebuilt = false;
-    bool reuse = [&] { st_piece sp(4); return !graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams) && llama_moe_cache_graph_reusable_fork(this, cparams.ctx_other && !cparams.moe_cache) && !ds_changed && !ctl_changed; }();
+    bool reuse = [&] { st_piece sp(4); return !graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams) && llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : this, cparams.ctx_other && !cparams.moe_cache) && !ds_changed && !ctl_changed; }();
     // fork (--moe dynhot): the pass that ends a prompt (its last token has the output) copies the key rows out; a reused graph without the copies is built again
     const bool want_key = cparams.moe_cache_started && !cparams.ctx_other && ubatch.output != nullptr && ubatch.output[ubatch.n_tokens - 1] &&
                           llama_moe_topic_key_wanted_fork();
@@ -4461,7 +4543,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             if (cparams.moe_cache) { llama_moe_cache_bell_begin_fork(); }
             { GGML_EV_SCOPE(GGML_EV_DECODE, "build_graph", (int64_t) ubatch.n_tokens); gf = model.build_graph(gparams); }
             if (cparams.moe_cache) { llama_moe_cache_bell_expand_fork(gf); }   // --moe bell=1: the bells' host chains go behind everything else
-            llama_moe_cache_graph_built_fork(this, cparams.ctx_other && !cparams.moe_cache);
+            llama_moe_cache_graph_built_fork(dslot ? (const void *) dslot : this, cparams.ctx_other && !cparams.moe_cache);
 
             //LLAMA_LOG_INFO("graph build time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
 
@@ -6573,6 +6655,7 @@ ggml_cgraph * llama_context::graph_reserve(
     ggml_backend_sched_reset(sched.get());
 
     // when the scheduler is reset, we cannot reuse old graphs, so we reset the previous graph results
+    draft_park_drop(this, false);
     for (auto & res : gf_res_prev) {
         res->reset();
     }
@@ -8109,6 +8192,7 @@ void llama_context::opt_epoch_iter(
             const auto gparams = graph_params(res, ubatch, mctx.get(), ctx_type_to_graph_type(cparams.ctx_type));
 
             // the optimizer graph is allocated outside sched, so the next decode must rebuild
+            draft_park_drop(this, false);
             gf_res_prev_active = nullptr;
             res->reset();
 
