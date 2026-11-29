@@ -5861,7 +5861,8 @@ struct test_dsv4_hc_post : public test_dsv4_hc {
 };
 
 // fork: the hyper-connection mix of Qwen3.8 (qwen4exp build_hc_mix): down Q8_0, scale + bias, silu, up Q8_0, gated hc_pre. The CUDA backend runs it in
-// two kernels (hcmix-fork.cu) at the shape it was tuned for (K a multiple of 640, 320 rows down); a verify call of a draft has 2 to 8 tokens
+// two kernels (hcmix-fork.cu) for one token at the shape it was tuned for (K a multiple of 640, 320 rows down); 2 to 8 tokens run unfused (a token loop in the
+// fused kernels was slower: verify call +0.8 ms at 2 and 3 tokens, Qwen3.8 MTP, 2026-11-29)
 struct test_hc_mix_fork : public test_case {
     const int64_t n_embd, n_hc, n_tokens;
     test_hc_mix_fork(int64_t n_embd = 640, int64_t n_hc = 4, int64_t n_tokens = 1) : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens) {}
