@@ -3003,6 +3003,18 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
 }
 
 moe_cache * g_cache = nullptr;
+
+// fork: the server is ready only when the boot fill's copies have landed (user 2026-11-29: no request until all is loaded; Qwen3.6's boot fill still copied
+// through request 1's prompt, -5% prompt). Called by tools/server before it reports ready.
+LLAMA_API void llama_moe_boot_wait_fork() {
+    moe_cache * mc = g_cache;
+    if (!mc) { return; }
+    const int64_t t0 = ggml_time_us();
+    std::unique_lock<std::mutex> wlk(mc->wmtx);
+    const size_t n = (size_t) std::count_if(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; });
+    mc->dcv.wait(wlk, [mc]() { return mc->stop || (mc->in_flight == 0 && std::none_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; })); });
+    LLAMA_LOG_WARN("moe-cache: boot fill landed before ready: waited %.1f ms for %zu queued experts\n", (ggml_time_us() - t0) / 1e3, n);
+}
 // the CPU/GPU split's A/B multiplier (ab_tune, llama-estimate-fork.h): the settled value, the one this decode token runs, the one it is compared against; set a layer that
 // would split differently under the other one
 static std::atomic<double> g_split_base{1.0}, g_split_now{1.0}, g_split_other{1.0};
