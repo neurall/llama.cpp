@@ -2151,9 +2151,20 @@ bool llama_model_loader::load_all_data(
             const auto & file = files.at(weight->idx);
             file->seek(weight->offs, SEEK_SET);
             file->read_raw(b.data(), b.size()*sizeof(ggml_bf16_t));
-            ggml_bf16_to_fp32_row(b.data(), f.data(), n_el);
             std::vector<uint8_t> q(n_size);
-            ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), q.data(), 0, n_el / cur->ne[0], cur->ne[0], nullptr);
+            {   // on every CPU thread: one thread took 37 s for ERNIE 5.5's 16.5 GiB (load 45 -> 82 s, 2026-11-29)
+                const int64_t ne0 = cur->ne[0], n_rows = n_el / ne0;
+                const int64_t n_thr = std::max<int64_t>(1, std::min<int64_t>((int64_t) std::thread::hardware_concurrency(), n_rows / 64));
+                std::vector<std::thread> th;
+                for (int64_t k = 0; k < n_thr; ++k) {
+                    th.emplace_back([&, k] {
+                        const int64_t r0 = n_rows * k / n_thr, r1 = n_rows * (k + 1) / n_thr;
+                        ggml_bf16_to_fp32_row(b.data() + r0*ne0, f.data() + r0*ne0, (r1 - r0)*ne0);
+                        ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), q.data(), r0*ne0, r1 - r0, ne0, nullptr);
+                    });
+                }
+                for (auto & t : th) { t.join(); }
+            }
             ggml_backend_tensor_set(cur, q.data(), 0, n_size);
             size_done += ggml_nbytes(weight->tensor);
             continue;
