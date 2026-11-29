@@ -21832,6 +21832,20 @@ static bool bell_serve(bell_chain & c) {
 }
 
 // the scheduler's bell callback: on its bell thread, from before the split's graph is launched (ggml_backend_set_split_bell_callback). No call into a card here
+// count-only bell (llama_moe_cache_resident_fork): the picks it holds go to the cache's counts, one sample a layer a token. When the callback runs, the card
+// may have written this token's picks or not yet: either is a recent token's, and nothing waits for the card
+static void bell_count(const ggml_bell * b, int il) {
+    void * ud = nullptr;
+    ggml_moe_obs_cb_t cb = ggml_get_moe_obs_callback(&ud);
+    if (!cb || b->n_tok < 1 || b->n_tok > b->n_xrows) { return; }
+    ggml_tensor t = {};
+    t.type = GGML_TYPE_I32; t.ne[0] = b->n_used; t.ne[1] = b->n_tok; t.ne[2] = t.ne[3] = 1;
+    t.nb[0] = sizeof(int32_t); t.nb[1] = t.nb[0] * b->n_used; t.nb[2] = t.nb[3] = t.nb[1] * b->n_tok;
+    t.data = (void *) b->ids;
+    char name[64]; snprintf(name, sizeof(name), "blk.%d.ffn_gate_exps.weight", il);
+    cb(name, &t, nullptr, ud);
+}
+
 static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud) {
     GGML_UNUSED(backend); GGML_UNUSED(ud);
     g_pred_armed.clear();
@@ -21839,6 +21853,10 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
         const ggml_tensor * t = ggml_graph_node(graph, i);
         if (t->op != GGML_OP_MOE_BELL) { continue; }
         void * b; memcpy(&b, t->op_params, sizeof(b));
+        if (t->op_params[2]) {   // count only: nothing to serve
+            for (const auto & [pub, bl] : g_bell_layers) { if (bl.mem == b) { bell_count((const ggml_bell *) b, pub->il); break; } }
+            continue;
+        }
         if (pred_arm(b)) { continue; }   // a prediction bell: read when the card writes it, from the waits for the real ones (pred_poll)
         bool found = false, served = true;
         for (auto & c : g_bell_chains) {
