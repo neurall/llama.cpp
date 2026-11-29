@@ -14,6 +14,8 @@
 #include "log.h"
 
 #include <algorithm>
+
+LLAMA_API void llama_moe_boot_wait_fork();   // fork, src/llama-moecache-fork.cpp: ready only after the boot fill landed
 #include <atomic>
 #include <clocale>
 #include <exception>
@@ -757,6 +759,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
     }
 
     routes.update_meta(ctx_server);
+    llama_moe_boot_wait_fork();
     ctx_http.is_ready.store(true);
 
     SRV_INF("%s", "model loaded\n");
