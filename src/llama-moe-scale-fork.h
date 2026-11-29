@@ -9,7 +9,9 @@
 template <typename Pin>
 static inline ggml_tensor * moe_expert_scale_fork(ggml_context * ctx, ggml_tensor * m, ggml_tensor * w_s, ggml_tensor * ids, Pin pin) {
     if (!w_s) { return m; }
-    ggml_tensor * s = pin(ggml_repeat_4d(ctx, ggml_reshape_3d(ctx, w_s, 1, w_s->ne[0], 1), 1, w_s->ne[0], ids->ne[1], 1));
+    ggml_tensor * r = ggml_reshape_3d(ctx, w_s, 1, w_s->ne[0], 1);
+    // one token (decode): the reshape is already the gather's shape, a repeat would be a copy kernel per product (Inkling 2 one card: 44 a token, 81 us)
+    ggml_tensor * s = ids->ne[1] == 1 ? r : pin(ggml_repeat_4d(ctx, r, 1, w_s->ne[0], ids->ne[1], 1));
     return pin(ggml_mul(ctx, m, pin(ggml_get_rows(ctx, s, ids))));
 }
 
