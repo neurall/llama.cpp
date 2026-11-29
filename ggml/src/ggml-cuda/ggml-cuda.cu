@@ -4890,6 +4890,7 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
 }
 
 #include "rows-copy-fork.h"   // fork: ggml_cuda_rows_pitch / ggml_cuda_rows_copy_ok (tests/test-rows-copy-fork.cpp)
+#include "chunk-ramp-fork.h"   // the first CUDA-graph chunks of a graph are short (ggml_cuda_ramp_first)
 
 static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const ggml_tensor * src, ggml_tensor * dst) {
     ggml_backend_buffer_t buf_src = src->view_src ? src->view_src->buffer : src->buffer;
@@ -5619,6 +5620,13 @@ static int ggml_cuda_graph_chunk_size() {
     return chunk_size;
 }
 
+// fork: nodes of a graph's first chunk: the chunks double from there up to the chunk size, so the card starts after one short launch call and each next
+// launch call runs while the card works on the chunk before (chunk-ramp-fork.h). GGML_CUDA_GRAPH_RAMP=0: every chunk the full size (A/B).
+static int ggml_cuda_graph_ramp_first(int chunk_size, int n_nodes) {
+    static const bool on = [] { const char * e = getenv("GGML_CUDA_GRAPH_RAMP"); return e == nullptr || atoi(e) != 0; }();
+    return on ? ggml_cuda_ramp_first(chunk_size, n_nodes, ggml_cuda_ramp_cost_default()) : chunk_size;
+}
+
 // fork: the executables of this context's other cached CUDA graphs are dropped (each warms up and is captured again at its next use): the device
 // memory a chunk's instantiation needs once part of its graph ran. An out-of-memory then can no longer give the call back: the layers that ran moved
 // their recurrent states on, and the caller cannot take those tokens back ("Compute error": Qwen3.8 Flash Next with its MTP draft, a verify graph's
@@ -5890,7 +5898,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 #ifdef USE_CUDA_GRAPH
     ggml_cuda_graph * graph      = use_cuda_graph ? cuda_ctx->cuda_graph(graph_key) : nullptr;
     const int         chunk_size = ggml_cuda_graph_chunk_size();
-    int               chunk_end  = chunk_size;
+    const int         ramp_first = ggml_cuda_graph_ramp_first(chunk_size, cgraph->n_nodes);   // fork: short first chunks
+    int               chunk_end  = ggml_cuda_ramp_len(0, ramp_first, chunk_size);
     int               chunk_lo   = 0;   // fork: the first node of the chunk being captured
     size_t            n_chunks   = 0;
 #endif // USE_CUDA_GRAPH
@@ -6134,7 +6143,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                             if (m != sp.rec->leader[u] && m >= 0 && m < cgraph->n_nodes) { sp.skipped[m] = 1; }
                         }
                     }
-                    sp_chunk(0, chunk_size);
+                    sp_chunk(0, chunk_end);
                 }
             }
 #endif // USE_CUDA_GRAPH
@@ -6175,7 +6184,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     }
                     if (launched) {
                         CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
-                        chunk_end = i + chunk_size;
+                        chunk_end = i + ggml_cuda_ramp_len((int) n_chunks, ramp_first, chunk_size);   // fork: the ramp doubles up to chunk_size
                         chunk_lo  = i;
                         if (sp.active) { sp_chunk(i, chunk_end); }
                     } else {
