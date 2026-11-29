@@ -6378,6 +6378,7 @@ static std::vector<llama_kv_tail_fork> g_kvt;
 static struct { std::atomic<size_t> claim_n{0}, release_n{0}, evicted{0}; } g_kvs;
 
 size_t llama_kv_cache_tail_ratio_fork(const void * kv);   // llama-kv-cache.cpp: the tokens one row of a record covers (declared here, no header edit)
+size_t llama_kv_cache_tail_tokens_fork(const void * kv, size_t cells);   // llama-kv-cache.cpp: the tokens a record of `cells` cells covers (declared here, no header edit)
 // Which records of a card are laid out at full size in front of the growing rows (fixed) and which grow with the zone, one combined row per cell. A record whose rows
 // cover fewer tokens than the largest is a sliding-window ring (its cells are reused): fixed. A compressed cache (DSV4: one row per `ratio` tokens, written at row
 // pos / ratio) covers the whole context with fewer rows; until 2026-10-26 the rule "fewer cells than the largest" took it for a ring and laid it out at full size:
@@ -6972,12 +6973,8 @@ static void kv_tail_bind(moe_cache::alias_pool & ap) {
     if (ap.kvt.empty()) { return; }
     // records covering the most tokens (the model's context) grow together in one combined row; a sliding-window cache (its cells are a ring of the window plus
     // a batch) is fixed: laid out at full size in front of the growing part. A compressed cache covers the whole context with fewer rows: kv_rec_fixed
-    // fork: the plain records (ratio 1) set the context's tokens; a compressed record's cells x ratio can lie past them (ERNIE 5.5's sparse top-k index at -c 4096:
-    // the 4096-cell attention records counted as rings, every record fixed, "growing part 0 B per cell ... room for 0 tokens", every request "Context size has been
-    // exceeded", 2026-11-29). Only a model with compressed records alone takes them.
-    size_t cmax = 0, cmax_plain = 0;   // tokens
-    for (auto & kr : ap.kvt) { cmax = std::max(cmax, kr.cells_max * kr.ratio); if (kr.ratio <= 1) { cmax_plain = std::max(cmax_plain, kr.cells_max); } }
-    if (cmax_plain > 0) { cmax = cmax_plain; }
+    size_t cmax = 0;   // tokens
+    for (auto & kr : ap.kvt) { cmax = std::max(cmax, llama_kv_cache_tail_tokens_fork(kr.owner, kr.cells_max)); }
     for (auto & kr : ap.kvt) { kr.fixed = kv_rec_fixed(kr.cells_max, kr.ratio, cmax, ap.kv_step); kr.tk0 = kr.tk; kr.tv0 = kr.tv; }
     kv_zone_offsets(ap.kvt, ap.kv_fixed, ap.kv_row);
     kv_lend_pc_of(ap.kvt, ap.kv_lend_pc, ap.kv_lend_pc_dec);
@@ -7078,11 +7075,8 @@ struct kv_arena_shape { size_t row = 0, fixed = 0, cmax = 0, tmax = 0, pad = 256
 template <class Take> static kv_arena_shape kv_arena_shape_of(ggml_backend_dev_t dev, const Take & take) {
     kv_arena_shape s;
     for (auto & r : g_kvt) {
-        if (take(r) && r.dev == dev && r.row) { s.tmax = std::max(s.tmax, r.bytes / r.row * llama_kv_cache_tail_ratio_fork(r.owner)); s.pad = std::max<size_t>(s.pad, r.pad); }
+        if (take(r) && r.dev == dev && r.row) { s.tmax = std::max(s.tmax, llama_kv_cache_tail_tokens_fork(r.owner, r.bytes / r.row)); s.pad = std::max<size_t>(s.pad, r.pad); }
     }
-    size_t tplain = 0;   // the plain records set the context's tokens, as in the pool (kv_tail_bind: ERNIE 5.5 at -c 4096, 2026-11-29)
-    for (auto & r : g_kvt) { if (take(r) && r.dev == dev && r.row && llama_kv_cache_tail_ratio_fork(r.owner) <= 1) { tplain = std::max(tplain, r.bytes / r.row); } }
-    if (tplain > 0) { s.tmax = tplain; }
     for (auto & r : g_kvt) {
         if (!take(r) || r.dev != dev || !r.row) { continue; }
         if (kv_rec_fixed(r.bytes / r.row, llama_kv_cache_tail_ratio_fork(r.owner), s.tmax, r.step > 0 ? r.step : 10240)) { s.fixed += (r.bytes + 255) / 256 * 256; }
