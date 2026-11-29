@@ -3236,6 +3236,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     ggml_tensor * mc_slot_ids = nullptr;
     ggml_backend_t mc_cpu_backend = nullptr;
     void *        mc_bell     = nullptr;   // --moe bell=1: this layer's bell (decode)
+    bool          mc_resident = false;     // every expert of the layer in its slots (decode): the card's chain is the whole layer, no host chain
     ggml_backend_t mc_bell_b  = nullptr;   // the card that holds the layer's cache: the bell's two ops run there
     ggml_tensor * mc_bell_ids = nullptr;   // the picks as the bell op read them
     ggml_tensor *  mc_cpu_ids     = nullptr;   // --moe pp-off: the CPU's misses (the device's are -1)
@@ -3342,6 +3343,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub);   // llama-moecache-fork.cpp (no header edit)
             if (cpu_backend && !mc_pp && !mc_ppk && !mc_mix_b && !mc_cstream && !(mcache->pred_on && (mcache->pred_all || mcache->pred_w)) && llama_moe_cache_resident_fork(mcache)) {
                 cpu_backend = nullptr;
+                mc_resident = true;
                 const ggml_backend_dev_t cache_dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mcache->dev_table->buffer));
                 for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
                     if (ggml_backend_get_device(ggml_backend_sched_get_backend(sched, i)) == cache_dev) { mc_res_b = ggml_backend_sched_get_backend(sched, i); }
@@ -4444,6 +4446,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     } else if (mc_pp) {
         experts = down_g;   // the prompt chain computed every expert of the pass
         cb(experts, "ffn_moe_cache_merged", il);
+    } else if (mc_resident) {
+        experts = down_g;   // every pick has a slot: no host chain (built, it ran on the card from the host weights: 32 splits a token, Inkling 87 -> 54 o/s)
+        cb(experts, "ffn_moe_cache_merged", il);
     } else if (mc_bell) {
         // the host chain of the picks the card does not hold: the same chain, on inputs the bell fills (the layer input, the missing picks), computed when the
         // layer rings (llama_moe_cache_bell_chain_fork). Its table says no expert is on a card: it computes every pick it is given. The gate op is shown all picks.
@@ -4504,7 +4509,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         experts = expert_chain(cur, ids_c0);
     }
 
-    if (mcache && !mc_pp && !mc_bell) {
+    if (mcache && !mc_pp && !mc_bell && !mc_resident) {
         ggml_tensor * down_p = moe_scaled_product_fork(experts);   // the product, under a per-expert scale
         down_p->src[3] = mcache->host_table;
         ggml_fork_mmid_set_cache_absent(down_p, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);
