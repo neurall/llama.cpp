@@ -6570,3 +6570,735 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-28 06:33:23,stock-b12823-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
 2026-11-28 06:34:56,stock-b12823-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
 2026-11-28 06:34:56,stock-b12823-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 10:20:31,rel_fused_small -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3689
+2026-11-28 10:20:31,rel_fused_small -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4189
+2026-11-28 10:22:12,rel_fused_small -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3639
+2026-11-28 10:22:12,rel_fused_small -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4196
+2026-11-28 10:24:17,rel_fused_small -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4558
+2026-11-28 10:24:17,rel_fused_small -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5763
+2026-11-28 10:25:35,rel_fused_small -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4604
+2026-11-28 10:25:35,rel_fused_small -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5736
+2026-11-28 10:27:13,rel_fused_small -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1384
+2026-11-28 10:27:13,rel_fused_small -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1274
+2026-11-28 10:28:09,rel_fused_small -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1403
+2026-11-28 10:28:09,rel_fused_small -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1333
+2026-11-28 10:29:35,rel_fused_small -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.13
+2026-11-28 10:29:35,rel_fused_small -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1155
+2026-11-28 10:30:29,rel_fused_small -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1284
+2026-11-28 10:30:29,rel_fused_small -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1121
+2026-11-28 10:31:37,rel_fused_small -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 10:31:37,rel_fused_small -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 10:33:40,rel_fused_small -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 10:33:40,rel_fused_small -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 10:34:51,rel_fused_small -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 10:34:51,rel_fused_small -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5846
+2026-11-28 10:35:36,rel_fused_small -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 10:35:36,rel_fused_small -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 10:36:31,rel_fused_small -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 10:36:31,rel_fused_small -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 10:37:15,rel_fused_small -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 10:37:15,rel_fused_small -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 10:38:14,rel_fused_small -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6638
+2026-11-28 10:38:14,rel_fused_small -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5205
+2026-11-28 10:38:40,rel_fused_small -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6666
+2026-11-28 10:38:40,rel_fused_small -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5265
+2026-11-28 10:39:19,"rel_fused_small -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9401
+2026-11-28 10:39:19,"rel_fused_small -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9403
+2026-11-28 10:39:36,"rel_fused_small -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9401
+2026-11-28 10:39:36,"rel_fused_small -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9402
+2026-11-28 11:34:52,rel_fix_8gb -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3737
+2026-11-28 11:34:52,rel_fix_8gb -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4236
+2026-11-28 11:36:34,rel_fix_8gb -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3686
+2026-11-28 11:36:34,rel_fix_8gb -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4231
+2026-11-28 11:38:45,rel_fix_8gb -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4555
+2026-11-28 11:38:45,rel_fix_8gb -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5697
+2026-11-28 11:40:04,rel_fix_8gb -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4501
+2026-11-28 11:40:04,rel_fix_8gb -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5689
+2026-11-28 11:41:45,rel_fix_8gb -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1384
+2026-11-28 11:41:45,rel_fix_8gb -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1314
+2026-11-28 11:42:44,rel_fix_8gb -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1397
+2026-11-28 11:42:44,rel_fix_8gb -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1311
+2026-11-28 11:44:12,rel_fix_8gb -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1334
+2026-11-28 11:44:12,rel_fix_8gb -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1172
+2026-11-28 11:45:07,rel_fix_8gb -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1284
+2026-11-28 11:45:07,rel_fix_8gb -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1121
+2026-11-28 11:46:15,rel_fix_8gb -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 11:46:15,rel_fix_8gb -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 11:47:14,rel_fix_8gb -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 11:47:14,rel_fix_8gb -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 11:48:25,rel_fix_8gb -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 11:48:25,rel_fix_8gb -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 11:49:09,rel_fix_8gb -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 11:49:09,rel_fix_8gb -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 11:50:05,rel_fix_8gb -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 11:50:05,rel_fix_8gb -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 11:50:49,rel_fix_8gb -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 11:50:49,rel_fix_8gb -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 11:51:47,rel_fix_8gb -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6655
+2026-11-28 11:51:47,rel_fix_8gb -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5236
+2026-11-28 11:52:13,rel_fix_8gb -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6658
+2026-11-28 11:52:13,rel_fix_8gb -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.525
+2026-11-28 11:52:52,"rel_fix_8gb -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9378
+2026-11-28 11:52:52,"rel_fix_8gb -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9392
+2026-11-28 11:53:08,"rel_fix_8gb -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9379
+2026-11-28 11:53:08,"rel_fix_8gb -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9391
+2026-11-28 12:39:54,"ppl_lend_fix -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4356
+2026-11-28 12:39:54,"ppl_lend_fix -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4584
+2026-11-28 12:43:40,"ppl_lend_fix -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4356
+2026-11-28 12:43:40,"ppl_lend_fix -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4584
+2026-11-28 12:55:05,"ppl_lend_fix -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe log=w",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4356
+2026-11-28 12:55:05,"ppl_lend_fix -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe log=w",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4584
+2026-11-28 13:03:21,ppl_lend_fix2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.362
+2026-11-28 13:03:21,ppl_lend_fix2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4232
+2026-11-28 13:05:02,ppl_lend_fix2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3695
+2026-11-28 13:05:02,ppl_lend_fix2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4182
+2026-11-28 13:07:12,ppl_lend_fix2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4513
+2026-11-28 13:07:12,ppl_lend_fix2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5735
+2026-11-28 13:08:31,ppl_lend_fix2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4495
+2026-11-28 13:08:31,ppl_lend_fix2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5702
+2026-11-28 13:10:10,ppl_lend_fix2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1389
+2026-11-28 13:10:10,ppl_lend_fix2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1314
+2026-11-28 13:11:08,ppl_lend_fix2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1442
+2026-11-28 13:11:08,ppl_lend_fix2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1343
+2026-11-28 13:12:27,ppl_lend_fix2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1334
+2026-11-28 13:12:27,ppl_lend_fix2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1169
+2026-11-28 13:13:21,ppl_lend_fix2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1285
+2026-11-28 13:13:21,ppl_lend_fix2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1121
+2026-11-28 13:14:29,ppl_lend_fix2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 13:14:29,ppl_lend_fix2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 13:15:28,ppl_lend_fix2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 13:15:28,ppl_lend_fix2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 13:16:41,ppl_lend_fix2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 13:16:41,ppl_lend_fix2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 13:17:25,ppl_lend_fix2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 13:17:25,ppl_lend_fix2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 13:18:20,ppl_lend_fix2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 13:18:20,ppl_lend_fix2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 13:19:03,ppl_lend_fix2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 13:19:03,ppl_lend_fix2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 13:20:05,ppl_lend_fix2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6657
+2026-11-28 13:20:05,ppl_lend_fix2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5237
+2026-11-28 13:20:30,ppl_lend_fix2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6681
+2026-11-28 13:20:30,ppl_lend_fix2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5241
+2026-11-28 13:21:08,"ppl_lend_fix2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9388
+2026-11-28 13:21:08,"ppl_lend_fix2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9408
+2026-11-28 13:21:24,"ppl_lend_fix2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9424
+2026-11-28 13:21:24,"ppl_lend_fix2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9418
+2026-11-28 13:21:51,stock-b12827-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-28 13:21:51,stock-b12827-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-28 13:22:55,stock-b12827-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-28 13:22:55,stock-b12827-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-28 13:24:03,stock-b12827-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-28 13:24:03,stock-b12827-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 13:25:29,stock-b12827-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-28 13:25:29,stock-b12827-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 13:27:17,"ppl_lend_fix2 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4356
+2026-11-28 13:27:17,"ppl_lend_fix2 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4584
+2026-11-28 13:37:07,"ppl_lend_fix2 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe log=w",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4356
+2026-11-28 13:37:07,"ppl_lend_fix2 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe log=w",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4584
+2026-11-28 13:45:22,ppl_lend_fix3 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3725
+2026-11-28 13:45:22,ppl_lend_fix3 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4208
+2026-11-28 13:47:02,ppl_lend_fix3 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3719
+2026-11-28 13:47:02,ppl_lend_fix3 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4267
+2026-11-28 13:49:03,ppl_lend_fix3 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4493
+2026-11-28 13:49:03,ppl_lend_fix3 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5703
+2026-11-28 13:50:21,ppl_lend_fix3 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.455
+2026-11-28 13:50:21,ppl_lend_fix3 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5741
+2026-11-28 13:52:04,ppl_lend_fix3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1361
+2026-11-28 13:52:04,ppl_lend_fix3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1296
+2026-11-28 13:53:01,ppl_lend_fix3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1479
+2026-11-28 13:53:01,ppl_lend_fix3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1341
+2026-11-28 13:54:24,ppl_lend_fix3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1332
+2026-11-28 13:54:24,ppl_lend_fix3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1167
+2026-11-28 13:55:19,ppl_lend_fix3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1285
+2026-11-28 13:55:19,ppl_lend_fix3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1121
+2026-11-28 13:56:30,ppl_lend_fix3 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 13:56:30,ppl_lend_fix3 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 13:57:29,ppl_lend_fix3 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 13:57:29,ppl_lend_fix3 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 13:58:43,ppl_lend_fix3 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 13:58:43,ppl_lend_fix3 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 13:59:26,ppl_lend_fix3 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 13:59:26,ppl_lend_fix3 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 14:00:21,ppl_lend_fix3 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 14:00:21,ppl_lend_fix3 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 14:01:04,ppl_lend_fix3 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 14:01:04,ppl_lend_fix3 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 14:02:06,ppl_lend_fix3 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.663
+2026-11-28 14:02:06,ppl_lend_fix3 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5238
+2026-11-28 14:02:31,ppl_lend_fix3 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6686
+2026-11-28 14:02:31,ppl_lend_fix3 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5269
+2026-11-28 14:03:09,"ppl_lend_fix3 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9383
+2026-11-28 14:03:09,"ppl_lend_fix3 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9403
+2026-11-28 14:03:25,"ppl_lend_fix3 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9392
+2026-11-28 14:03:25,"ppl_lend_fix3 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9405
+2026-11-28 14:03:52,stock-b12828-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-28 14:03:52,stock-b12828-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-28 14:04:56,stock-b12828-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-28 14:04:56,stock-b12828-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-28 14:06:04,stock-b12828-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-28 14:06:04,stock-b12828-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 14:07:28,stock-b12828-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-28 14:07:28,stock-b12828-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 14:18:16,"ppl_lend_fix3 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4354
+2026-11-28 14:18:16,"ppl_lend_fix3 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4588
+2026-11-28 14:23:33,"ppl_lend_fix3 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4354
+2026-11-28 14:23:33,"ppl_lend_fix3 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4588
+2026-11-28 14:34:27,"ppl_lend_fix4 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4361
+2026-11-28 14:34:27,"ppl_lend_fix4 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4588
+2026-11-28 14:37:48,"ppl_lend_fix4 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4361
+2026-11-28 14:37:48,"ppl_lend_fix4 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4588
+2026-11-28 14:41:20,"ppl_lend_fix4 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4354
+2026-11-28 14:41:20,"ppl_lend_fix4 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4588
+2026-11-28 14:46:37,"ppl_lend_fix4 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.4354
+2026-11-28 14:46:37,"ppl_lend_fix4 -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2 --moe-expert-cache 0 --no-op-offload",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4588
+2026-11-28 14:54:08,"stock-b12828-official -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,1,1.435
+2026-11-28 14:54:08,"stock-b12828-official -np 1 --moe sim-vram=7154,upload-wait=0,bell-pool=2",Inkling-2-Mini-UD-IQ4_XS.gguf,ppll,2,1.4605
+2026-11-28 15:09:13,ppl_lend_fix4 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3617
+2026-11-28 15:09:13,ppl_lend_fix4 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4181
+2026-11-28 15:10:55,ppl_lend_fix4 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3649
+2026-11-28 15:10:55,ppl_lend_fix4 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4239
+2026-11-28 15:12:55,ppl_lend_fix4 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4549
+2026-11-28 15:12:55,ppl_lend_fix4 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5682
+2026-11-28 15:14:13,ppl_lend_fix4 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.448
+2026-11-28 15:14:13,ppl_lend_fix4 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5647
+2026-11-28 15:15:54,ppl_lend_fix4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1375
+2026-11-28 15:15:54,ppl_lend_fix4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1307
+2026-11-28 15:16:51,ppl_lend_fix4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.148
+2026-11-28 15:16:51,ppl_lend_fix4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1351
+2026-11-28 15:18:09,ppl_lend_fix4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1341
+2026-11-28 15:18:09,ppl_lend_fix4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1171
+2026-11-28 15:19:03,ppl_lend_fix4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1285
+2026-11-28 15:19:03,ppl_lend_fix4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1123
+2026-11-28 15:20:18,ppl_lend_fix4 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 15:20:18,ppl_lend_fix4 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 15:21:17,ppl_lend_fix4 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 15:21:17,ppl_lend_fix4 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 15:22:37,ppl_lend_fix4 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 15:22:37,ppl_lend_fix4 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 15:23:21,ppl_lend_fix4 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 15:23:21,ppl_lend_fix4 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 15:24:16,ppl_lend_fix4 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 15:24:16,ppl_lend_fix4 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 15:24:59,ppl_lend_fix4 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 15:24:59,ppl_lend_fix4 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 15:25:55,ppl_lend_fix4 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6631
+2026-11-28 15:25:55,ppl_lend_fix4 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5234
+2026-11-28 15:26:21,ppl_lend_fix4 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6673
+2026-11-28 15:26:21,ppl_lend_fix4 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5253
+2026-11-28 15:26:58,"ppl_lend_fix4 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.94
+2026-11-28 15:26:58,"ppl_lend_fix4 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9405
+2026-11-28 15:27:14,"ppl_lend_fix4 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9375
+2026-11-28 15:27:14,"ppl_lend_fix4 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9392
+2026-11-28 15:27:41,stock-b12833-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-28 15:27:41,stock-b12833-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-28 15:28:44,stock-b12833-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-28 15:28:44,stock-b12833-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-28 15:29:53,stock-b12833-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-28 15:29:53,stock-b12833-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 15:31:14,stock-b12833-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-28 15:31:14,stock-b12833-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 17:00:08,readpast_end_room -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3704
+2026-11-28 17:00:08,readpast_end_room -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4276
+2026-11-28 17:01:49,readpast_end_room -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3723
+2026-11-28 17:01:49,readpast_end_room -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4313
+2026-11-28 17:03:50,readpast_end_room -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4439
+2026-11-28 17:03:50,readpast_end_room -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5774
+2026-11-28 17:05:08,readpast_end_room -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4545
+2026-11-28 17:05:08,readpast_end_room -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5771
+2026-11-28 17:06:58,readpast_end_room -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1388
+2026-11-28 17:06:58,readpast_end_room -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1337
+2026-11-28 17:07:57,readpast_end_room -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1455
+2026-11-28 17:07:57,readpast_end_room -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1345
+2026-11-28 17:09:15,readpast_end_room -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1341
+2026-11-28 17:09:15,readpast_end_room -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1175
+2026-11-28 17:10:10,readpast_end_room -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.128
+2026-11-28 17:10:10,readpast_end_room -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1123
+2026-11-28 17:11:29,readpast_end_room -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 17:11:29,readpast_end_room -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 17:12:27,readpast_end_room -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 17:12:27,readpast_end_room -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 17:13:47,readpast_end_room -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 17:13:47,readpast_end_room -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 17:14:30,readpast_end_room -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 17:14:30,readpast_end_room -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 17:15:25,readpast_end_room -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 17:15:25,readpast_end_room -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 17:16:08,readpast_end_room -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3842
+2026-11-28 17:16:08,readpast_end_room -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5845
+2026-11-28 17:17:21,readpast_end_room -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6622
+2026-11-28 17:17:21,readpast_end_room -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5209
+2026-11-28 17:17:46,readpast_end_room -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6642
+2026-11-28 17:17:46,readpast_end_room -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5208
+2026-11-28 17:18:23,"readpast_end_room -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9398
+2026-11-28 17:18:23,"readpast_end_room -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9401
+2026-11-28 17:18:39,"readpast_end_room -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.94
+2026-11-28 17:18:39,"readpast_end_room -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9411
+2026-11-28 18:09:13,ub_est_pipe_fill2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3624
+2026-11-28 18:09:13,ub_est_pipe_fill2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4209
+2026-11-28 18:10:54,ub_est_pipe_fill2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.365
+2026-11-28 18:10:54,ub_est_pipe_fill2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4273
+2026-11-28 18:29:44,ub_join_if_tables -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.369
+2026-11-28 18:29:44,ub_join_if_tables -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4252
+2026-11-28 18:31:24,ub_join_if_tables -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3714
+2026-11-28 18:31:24,ub_join_if_tables -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4251
+2026-11-28 18:33:25,ub_join_if_tables -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4566
+2026-11-28 18:33:25,ub_join_if_tables -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5726
+2026-11-28 18:34:42,ub_join_if_tables -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.448
+2026-11-28 18:34:42,ub_join_if_tables -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5701
+2026-11-28 18:36:22,ub_join_if_tables -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1386
+2026-11-28 18:36:22,ub_join_if_tables -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1345
+2026-11-28 18:37:20,ub_join_if_tables -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1409
+2026-11-28 18:37:20,ub_join_if_tables -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1384
+2026-11-28 18:38:39,ub_join_if_tables -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1341
+2026-11-28 18:38:39,ub_join_if_tables -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1175
+2026-11-28 18:39:32,ub_join_if_tables -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.128
+2026-11-28 18:39:32,ub_join_if_tables -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1123
+2026-11-28 18:40:45,ub_join_if_tables -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 18:40:45,ub_join_if_tables -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 18:41:44,ub_join_if_tables -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 18:41:44,ub_join_if_tables -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 18:43:02,ub_join_if_tables -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 18:43:02,ub_join_if_tables -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 18:43:45,ub_join_if_tables -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 18:43:45,ub_join_if_tables -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 18:44:39,ub_join_if_tables -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 18:44:39,ub_join_if_tables -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 18:45:22,ub_join_if_tables -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 18:45:22,ub_join_if_tables -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 18:46:25,ub_join_if_tables -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6653
+2026-11-28 18:46:25,ub_join_if_tables -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.522
+2026-11-28 18:46:50,ub_join_if_tables -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6727
+2026-11-28 18:46:50,ub_join_if_tables -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5276
+2026-11-28 18:47:38,"ub_join_if_tables -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9402
+2026-11-28 18:47:38,"ub_join_if_tables -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9403
+2026-11-28 18:47:54,"ub_join_if_tables -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9405
+2026-11-28 18:47:54,"ub_join_if_tables -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9419
+2026-11-28 18:48:21,stock-b12835-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-28 18:48:21,stock-b12835-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-28 18:49:24,stock-b12835-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-28 18:49:24,stock-b12835-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-28 18:50:33,stock-b12835-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-28 18:50:33,stock-b12835-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 18:51:56,stock-b12835-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-28 18:51:56,stock-b12835-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-28 19:05:28,rel_ernie2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3597
+2026-11-28 19:05:28,rel_ernie2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4272
+2026-11-28 19:07:10,rel_ernie2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3688
+2026-11-28 19:07:10,rel_ernie2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4199
+2026-11-28 19:09:12,rel_ernie2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.45
+2026-11-28 19:09:12,rel_ernie2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5774
+2026-11-28 19:10:31,rel_ernie2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4439
+2026-11-28 19:10:31,rel_ernie2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.57
+2026-11-28 19:12:12,rel_ernie2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1439
+2026-11-28 19:12:12,rel_ernie2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1369
+2026-11-28 19:13:11,rel_ernie2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1383
+2026-11-28 19:13:11,rel_ernie2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1349
+2026-11-28 19:14:30,rel_ernie2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1341
+2026-11-28 19:14:30,rel_ernie2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1177
+2026-11-28 19:15:25,rel_ernie2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.128
+2026-11-28 19:15:25,rel_ernie2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1122
+2026-11-28 19:16:38,rel_ernie2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 19:16:38,rel_ernie2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 19:17:37,rel_ernie2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 19:17:37,rel_ernie2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 19:18:58,rel_ernie2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 19:18:58,rel_ernie2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 19:19:42,rel_ernie2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 19:19:42,rel_ernie2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 19:20:38,rel_ernie2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 19:20:38,rel_ernie2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 19:21:21,rel_ernie2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 19:21:21,rel_ernie2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 19:22:24,rel_ernie2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6646
+2026-11-28 19:22:24,rel_ernie2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5244
+2026-11-28 19:22:50,rel_ernie2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6614
+2026-11-28 19:22:50,rel_ernie2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5239
+2026-11-28 19:23:36,"rel_ernie2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9366
+2026-11-28 19:23:36,"rel_ernie2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9387
+2026-11-28 19:23:52,"rel_ernie2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9395
+2026-11-28 19:23:52,"rel_ernie2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9393
+2026-11-28 20:09:12,mtp_tail_rows -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3734
+2026-11-28 20:09:12,mtp_tail_rows -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.426
+2026-11-28 20:10:53,mtp_tail_rows -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3766
+2026-11-28 20:10:53,mtp_tail_rows -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4343
+2026-11-28 20:12:53,mtp_tail_rows -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4488
+2026-11-28 20:12:53,mtp_tail_rows -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.575
+2026-11-28 20:14:12,mtp_tail_rows -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4474
+2026-11-28 20:14:12,mtp_tail_rows -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.57
+2026-11-28 20:15:53,mtp_tail_rows -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1399
+2026-11-28 20:15:53,mtp_tail_rows -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1351
+2026-11-28 20:16:51,mtp_tail_rows -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1376
+2026-11-28 20:16:51,mtp_tail_rows -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1348
+2026-11-28 20:18:11,mtp_tail_rows -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1316
+2026-11-28 20:18:11,mtp_tail_rows -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1164
+2026-11-28 20:19:05,mtp_tail_rows -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1282
+2026-11-28 20:19:05,mtp_tail_rows -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1123
+2026-11-28 20:20:18,mtp_tail_rows -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 20:20:18,mtp_tail_rows -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 20:21:17,mtp_tail_rows -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 20:21:17,mtp_tail_rows -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-28 20:22:37,mtp_tail_rows -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 20:22:37,mtp_tail_rows -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 20:23:20,mtp_tail_rows -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 20:23:20,mtp_tail_rows -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 20:24:17,mtp_tail_rows -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 20:24:17,mtp_tail_rows -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 20:25:00,mtp_tail_rows -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-28 20:25:00,mtp_tail_rows -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-28 20:26:05,mtp_tail_rows -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6667
+2026-11-28 20:26:05,mtp_tail_rows -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5233
+2026-11-28 20:26:31,mtp_tail_rows -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6696
+2026-11-28 20:26:31,mtp_tail_rows -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5252
+2026-11-28 20:27:42,"mtp_tail_rows -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9379
+2026-11-28 20:27:42,"mtp_tail_rows -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9389
+2026-11-28 20:28:21,"mtp_tail_rows -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9362
+2026-11-28 20:28:21,"mtp_tail_rows -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9399
+2026-11-28 20:29:26,bell_ntok -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3704
+2026-11-28 20:29:26,bell_ntok -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4289
+2026-11-28 20:31:08,bell_ntok -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3635
+2026-11-28 20:31:08,bell_ntok -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4207
+2026-11-28 20:33:12,bell_ntok -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4569
+2026-11-28 20:33:12,bell_ntok -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.576
+2026-11-28 20:34:31,bell_ntok -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4542
+2026-11-28 20:34:31,bell_ntok -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5713
+2026-11-28 20:36:10,bell_ntok -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1385
+2026-11-28 20:36:10,bell_ntok -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1271
+2026-11-28 20:38:04,bell_ntok -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1305
+2026-11-28 20:38:04,bell_ntok -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1248
+2026-11-28 20:40:25,bell_ntok -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1292
+2026-11-28 20:40:25,bell_ntok -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1148
+2026-11-28 20:42:15,bell_ntok -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1309
+2026-11-28 20:42:15,bell_ntok -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1137
+2026-11-28 20:44:33,bell_ntok -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-28 20:44:33,bell_ntok -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0928
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2197
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3446
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4316
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4657
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.5992
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5861
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6134
+2026-11-29 09:04:17,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6024
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0928
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2197
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3446
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4316
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4657
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.5992
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5861
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6134
+2026-11-29 09:05:36,bell_model_selection -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6024
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0947
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2301
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3515
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4368
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4712
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6051
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5896
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6182
+2026-11-29 09:07:06,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6078
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0947
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2301
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3515
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4368
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4712
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6051
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5896
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6182
+2026-11-29 09:08:20,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6078
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0947
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2301
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3515
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4368
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4712
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6051
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5896
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6182
+2026-11-29 09:29:04,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6078
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0947
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2301
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3515
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4368
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4712
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6051
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5896
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6182
+2026-11-29 09:30:57,dense_q8 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6078
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0943
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2299
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3516
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.437
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4712
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6049
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5896
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6182
+2026-11-29 09:35:35,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6078
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0943
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2299
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3516
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.437
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4712
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6049
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5896
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6182
+2026-11-29 09:36:50,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-q8_0-noout.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6078
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0837
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.221
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3389
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4264
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4612
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6002
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5867
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6177
+2026-11-29 09:47:26,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6058
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.0837
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.221
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.3389
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4264
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4612
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6002
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5867
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6177
+2026-11-29 09:48:40,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6058
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.1454
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.293
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.4068
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4784
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.5044
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6416
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.6307
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6382
+2026-11-29 09:51:57,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6267
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.1454
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.293
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.4068
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4784
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.5044
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.6416
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.6307
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6382
+2026-11-29 09:53:10,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ4_XS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.6267
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.2853
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.4528
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.6293
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.6811
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.6879
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.8593
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.856
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.8542
+2026-11-29 09:56:24,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.8182
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.2853
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.4528
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.6293
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.6811
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.6879
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.8593
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.856
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.8542
+2026-11-29 09:57:36,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-IQ3_XXS.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.8182
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.088
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2236
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.338
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4267
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4628
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.5987
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5848
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6127
+2026-11-29 10:01:44,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.5987
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.088
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2236
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.338
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4267
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4628
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.5987
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5848
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6127
+2026-11-29 10:02:58,bell_model_selection -np 1 --moe tensor-file=/m2/m/e/4/side/ernie55-dense-Q6_K-noimx.gguf,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.5987
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.088
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2236
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.338
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4267
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4628
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.5987
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5848
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6127
+2026-11-29 10:58:20,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.5987
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,1,1.088
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,2,1.2236
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,3,1.338
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,4,1.4267
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,5,1.4628
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,6,1.5987
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,7,1.5848
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,8,1.6127
+2026-11-29 11:00:01,rel_dense_q6 -np 1,ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf,pplb,9,1.5987
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,1,1.6635
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,2,1.7308
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,3,1.9116
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,4,2.1328
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,5,2.0715
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,6,2.0407
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,7,2.0942
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,8,2.0737
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,9,2.014
+2026-11-29 11:04:20,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,10,1.9917
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,1,1.6635
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,2,1.7308
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,3,1.9116
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,4,2.1328
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,5,2.0715
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,6,2.0407
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,7,2.0942
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,8,2.0737
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,9,2.014
+2026-11-29 11:05:13,rel_dense_q6 -np 1 --moe dense-type=off,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,10,1.9917
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,1,1.6729
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,2,1.7424
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,3,1.9286
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,4,2.1524
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,5,2.0845
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,6,2.0493
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,7,2.1038
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,8,2.0838
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,9,2.0191
+2026-11-29 11:06:16,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,10,1.9983
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,1,1.6729
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,2,1.7424
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,3,1.9286
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,4,2.1524
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,5,2.0845
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,6,2.0493
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,7,2.1038
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,8,2.0838
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,9,2.0191
+2026-11-29 11:07:15,rel_dense_q6 -np 1,Hy4-flash-IQ2_AH-00001-of-00002.gguf,pplb,10,1.9983
+2026-11-29 14:39:26,fused_cache_port -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 14:39:26,fused_cache_port -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 14:40:06,fused_cache_port -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 14:40:06,fused_cache_port -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 17:30:51,kv_fewest_passes -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.372
+2026-11-29 17:30:51,kv_fewest_passes -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4232
+2026-11-29 17:32:29,kv_fewest_passes -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3705
+2026-11-29 17:32:29,kv_fewest_passes -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4221
+2026-11-29 17:34:32,kv_fewest_passes -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.453
+2026-11-29 17:34:32,kv_fewest_passes -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5696
+2026-11-29 17:35:53,kv_fewest_passes -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4505
+2026-11-29 17:35:53,kv_fewest_passes -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.573
+2026-11-29 17:37:33,kv_fewest_passes -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1376
+2026-11-29 17:37:33,kv_fewest_passes -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1267
+2026-11-29 17:38:32,kv_fewest_passes -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1305
+2026-11-29 17:38:32,kv_fewest_passes -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1247
+2026-11-29 17:39:51,kv_fewest_passes -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1292
+2026-11-29 17:39:51,kv_fewest_passes -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1148
+2026-11-29 17:40:44,kv_fewest_passes -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1309
+2026-11-29 17:40:44,kv_fewest_passes -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1137
+2026-11-29 17:41:58,kv_fewest_passes -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-29 17:41:58,kv_fewest_passes -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-29 17:42:56,kv_fewest_passes -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-29 17:42:56,kv_fewest_passes -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-29 17:44:16,kv_fewest_passes -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 17:44:16,kv_fewest_passes -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 17:44:56,kv_fewest_passes -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 17:44:56,kv_fewest_passes -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 17:45:48,kv_fewest_passes -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 17:45:48,kv_fewest_passes -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 17:46:28,kv_fewest_passes -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 17:46:28,kv_fewest_passes -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 17:47:29,kv_fewest_passes -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6708
+2026-11-29 17:47:29,kv_fewest_passes -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5269
+2026-11-29 17:47:55,kv_fewest_passes -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6646
+2026-11-29 17:47:55,kv_fewest_passes -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5239
+2026-11-29 17:48:40,"kv_fewest_passes -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9418
+2026-11-29 17:48:40,"kv_fewest_passes -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9433
+2026-11-29 17:48:56,"kv_fewest_passes -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9391
+2026-11-29 17:48:56,"kv_fewest_passes -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9405
+2026-11-29 17:49:23,stock-b12845-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-29 17:49:23,stock-b12845-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-29 17:50:26,stock-b12845-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-29 17:50:26,stock-b12845-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-29 17:51:33,stock-b12845-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-29 17:51:33,stock-b12845-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-29 17:52:57,stock-b12845-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-29 17:52:57,stock-b12845-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-29 18:02:39,layer_major_v0 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3709
+2026-11-29 18:02:39,layer_major_v0 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4229
+2026-11-29 18:04:17,layer_major_v0 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3698
+2026-11-29 18:04:17,layer_major_v0 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4235
+2026-11-29 18:06:15,layer_major_v0 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4536
+2026-11-29 18:06:15,layer_major_v0 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5765
+2026-11-29 18:07:38,layer_major_v0 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4486
+2026-11-29 18:07:38,layer_major_v0 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5736
+2026-11-29 18:09:20,layer_major_v0 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1427
+2026-11-29 18:09:20,layer_major_v0 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1297
+2026-11-29 18:10:20,layer_major_v0 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.139
+2026-11-29 18:10:20,layer_major_v0 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1331
+2026-11-29 18:11:39,layer_major_v0 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1291
+2026-11-29 18:11:39,layer_major_v0 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1148
+2026-11-29 18:12:34,layer_major_v0 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1309
+2026-11-29 18:12:34,layer_major_v0 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1137
+2026-11-29 18:13:48,layer_major_v0 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-29 18:13:48,layer_major_v0 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-29 18:14:47,layer_major_v0 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-29 18:14:47,layer_major_v0 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-29 18:16:11,layer_major_v0 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 18:16:11,layer_major_v0 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 18:16:51,layer_major_v0 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 18:16:51,layer_major_v0 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 18:17:43,layer_major_v0 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 18:17:43,layer_major_v0 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 18:18:23,layer_major_v0 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 18:18:23,layer_major_v0 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 18:19:28,layer_major_v0 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6653
+2026-11-29 18:19:28,layer_major_v0 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5261
+2026-11-29 18:19:54,layer_major_v0 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6657
+2026-11-29 18:19:54,layer_major_v0 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5233
+2026-11-29 18:20:45,"layer_major_v0 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9376
+2026-11-29 18:20:45,"layer_major_v0 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9392
+2026-11-29 18:21:00,"layer_major_v0 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9376
+2026-11-29 18:21:00,"layer_major_v0 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.941
+2026-11-29 18:32:59,cuda_chunk_fallback -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3661
+2026-11-29 18:32:59,cuda_chunk_fallback -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4231
+2026-11-29 18:34:37,cuda_chunk_fallback -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3685
+2026-11-29 18:34:37,cuda_chunk_fallback -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4178
+2026-11-29 18:36:35,cuda_chunk_fallback -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4622
+2026-11-29 18:36:35,cuda_chunk_fallback -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5784
+2026-11-29 18:37:53,cuda_chunk_fallback -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4614
+2026-11-29 18:37:53,cuda_chunk_fallback -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5694
+2026-11-29 18:39:34,cuda_chunk_fallback -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1383
+2026-11-29 18:39:34,cuda_chunk_fallback -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1269
+2026-11-29 18:40:33,cuda_chunk_fallback -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1396
+2026-11-29 18:40:33,cuda_chunk_fallback -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1293
+2026-11-29 18:41:53,cuda_chunk_fallback -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1291
+2026-11-29 18:41:53,cuda_chunk_fallback -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.115
+2026-11-29 18:42:47,cuda_chunk_fallback -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1289
+2026-11-29 18:42:47,cuda_chunk_fallback -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1125
+2026-11-29 18:43:59,cuda_chunk_fallback -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-29 18:43:59,cuda_chunk_fallback -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-29 18:44:58,cuda_chunk_fallback -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-29 18:44:58,cuda_chunk_fallback -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-29 18:46:16,cuda_chunk_fallback -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 18:46:16,cuda_chunk_fallback -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 18:46:57,cuda_chunk_fallback -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 18:46:57,cuda_chunk_fallback -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 18:47:49,cuda_chunk_fallback -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 18:47:49,cuda_chunk_fallback -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 18:48:30,cuda_chunk_fallback -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-29 18:48:30,cuda_chunk_fallback -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-29 18:49:35,cuda_chunk_fallback -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6643
+2026-11-29 18:49:35,cuda_chunk_fallback -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5237
+2026-11-29 18:50:01,cuda_chunk_fallback -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6668
+2026-11-29 18:50:01,cuda_chunk_fallback -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5229
+2026-11-29 18:50:47,"cuda_chunk_fallback -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9393
+2026-11-29 18:50:47,"cuda_chunk_fallback -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9402
+2026-11-29 18:51:02,"cuda_chunk_fallback -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9406
+2026-11-29 18:51:02,"cuda_chunk_fallback -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9412
+2026-11-29 18:51:30,stock-b12846-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-29 18:51:30,stock-b12846-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-29 18:52:32,stock-b12846-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-29 18:52:32,stock-b12846-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-29 18:53:41,stock-b12846-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-29 18:53:41,stock-b12846-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-29 18:55:03,stock-b12846-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-29 18:55:03,stock-b12846-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
