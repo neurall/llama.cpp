@@ -11546,6 +11546,16 @@ static const llama_layer * gate_up_split_layer(const llama_model & model, size_t
     return &sl;
 }
 
+// a host per-expert scale -> its copy on the card of the layer's cache (alloc_group); nullptr: none (the chain reads the host one)
+static std::mutex g_dev_scale_mu;
+static std::unordered_map<const ggml_tensor *, ggml_tensor *> g_dev_scale;
+ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
+    if (!host_scale) { return nullptr; }
+    std::lock_guard<std::mutex> lk(g_dev_scale_mu);
+    const auto it = g_dev_scale.find(host_scale);
+    return it == g_dev_scale.end() ? nullptr : it->second;
+}
+
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
                           int32_t predict, int32_t predict_train) {
     std::lock_guard<std::mutex> init_lock(g_init_mtx);
@@ -11802,9 +11812,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             // pool, a cold start with the room's tail area (margin 0) left them 0 MiB: 36 KiB refused, "cache disabled" with the pool and the KV tail already
             // bound, and the first graph faulted (illegal memory access, then the same at every restart: OLMoE at 3 GiB on a new build, 2026-11-17)
             std::vector<ggml_tensor *> dtbl(cands.size(), nullptr);
+            std::vector<std::pair<ggml_tensor *, ggml_tensor *>> scl;   // host scale, its card copy
             ggml_tensor * stbl = nullptr;
             if (!tables_only) {
-                ggml_context * tctx = ggml_init({ ggml_tensor_overhead() * (cands.size() + 2), nullptr, true });
+                ggml_context * tctx = ggml_init({ ggml_tensor_overhead() * (cands.size() * 4 + 2), nullptr, true });
                 if (!tctx) {
                     return false;
                 }
@@ -11812,6 +11823,16 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 for (size_t i = 0; i < cands.size(); ++i) {
                     dtbl[i] = ggml_new_tensor_2d(tctx, GGML_TYPE_I32, 1, cands[i].l->ffn_up_exps->ne[2]);
                     ggml_format_name(dtbl[i], "moe_cache_tbl.%d", cands[i].il);
+                    // the layer's per-expert scales (NVFP4's second scale, Inkling 2) on its card: in host memory the scheduler copied each of them to the card
+                    // every token, one synchronous copy each (Inkling 2 Mini, one 24 GB card: 132 a token, 802 us of 12.3 ms, 2026-11-29). The host copy stays
+                    // for the bell pool's CPU misses (bell_pool_check reads it there).
+                    for (const ggml_tensor * w : { (const ggml_tensor *) cands[i].l->ffn_up_exps, (const ggml_tensor *) cands[i].l->ffn_gate_exps, (const ggml_tensor *) cands[i].l->ffn_down_exps }) {
+                        ggml_tensor * hs = w ? model.get_w_scale(w) : nullptr;
+                        if (!hs || hs->type != GGML_TYPE_F32 || std::any_of(scl.begin(), scl.end(), [&](const auto & q) { return q.first == hs; })) { continue; }
+                        ggml_tensor * ds = ggml_new_tensor_1d(tctx, GGML_TYPE_F32, ggml_nelements(hs));
+                        ggml_format_name(ds, "moe_cache_scale.%d.%zu", cands[i].il, scl.size());
+                        scl.push_back({ hs, ds });
+                    }
                 }
                 // the stream shadows' device tables (llama_moe_cache_cs_shadow_fork): any layer x every chunk a call may cut it into, carved here before the
                 // VRAM guard arms, not one device buffer per shadow after it (K3 16k prompt: 736 buffers, 2.5 MiB outside the pool, 2026-11-14)
@@ -11828,6 +11849,13 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     return false;
                 }
                 ggml_backend_buffer_clear(tbuf, 0);
+                for (const auto & q : scl) {
+                    std::vector<float> v(ggml_nelements(q.first));
+                    ggml_backend_tensor_get(q.first, v.data(), 0, ggml_nbytes(q.first));
+                    ggml_backend_tensor_set(q.second, v.data(), 0, ggml_nbytes(q.second));
+                    std::lock_guard<std::mutex> lk(g_dev_scale_mu);
+                    g_dev_scale[q.first] = q.second;
+                }
                 // the scheduler places ops by the residency of weight buffers only; without this the cache chain follows its neighbours onto the CPU
                 ggml_backend_buffer_set_usage(tbuf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
                 mc->bufs.push_back(tbuf);
@@ -21052,6 +21080,7 @@ std::string llama_moe_bw_json_fork() {
 static void bell_free_all();   // --moe bell=1, below
 
 void llama_moe_cache_free_fork() {
+    { std::lock_guard<std::mutex> lk(g_dev_scale_mu); g_dev_scale.clear(); }   // their buffers go with the cache
     std::lock_guard<std::mutex> init_lock(g_init_mtx);
     moe_cache * mc = g_cache;
     if (!mc) {
