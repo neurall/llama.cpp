@@ -67,6 +67,8 @@ extern "C" {
 // check that each folded weight in the graph gets its Hadamard transform, and each latent lookup gets the inverse
 // without this check, an arch that skips the transform helpers loads and computes wrong results
 static uint32_t g_decode_n_tokens = 0;   // tokens of the decode call in progress, for the stats of llama_process
+static bool     g_decode_pass = false;   // that call runs prompt passes (call_is_pass, src/llama-estimate-fork.h); false: a token, or a decode call of a few tokens
+static constexpr uint32_t k_pass_granule = 32;    // prompt passes are sized in steps of this many tokens: the smallest pass, the one that cannot shrink any more
 // fork: where the decode token of the pass that just ran sits (the main context's one-token passes): the token after it gets its lazy-table rows read
 // ahead when its candidates arrive (llama_context::synchronize)
 static bool         g_row_cand_ok  = false;
@@ -2658,6 +2660,13 @@ void llama_context::synchronize() {
                 llama_rowread_next_fork((int) model.arch, model, memory.get(), nxt);
             }
         }
+    } else if (n_queued_tokens > 1 && !call_is_pass((int64_t) n_queued_tokens, (int64_t) n_outputs, cparams.ctx_other != nullptr, k_pass_granule)) {
+        // fork: a decode call of a few tokens (the verify call of a draft window, a draft context's catch-up): tokens evaluated, no prompt pass to report
+        // or to learn from (the split's and the pass planner's reports below read the cards' prompt counters and wrote the state file on every such call)
+        if (!cparams.no_perf) {
+            t_eval_us += ggml_time_us() - t_compute_start_us;
+        }
+        n_eval += n_queued_tokens;
     } else if (n_queued_tokens > 1) {
         g_thr_cpu_bytes = -1;   // a prompt call's bytes are no decode token's work: the next token starts the thread search's byte counts afresh
         if (!cparams.no_perf) {
@@ -4470,14 +4479,14 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const auto gparams = [&] { st_piece sp(2); return graph_params(res, ubatch, mctx, gtype); }();
 
     // fork: the pass before this one was a split pass: its card times are complete now (waited for), one balance step for it (llama-dsplit-fork.cpp)
-    if (!fork_resident && ubatch.n_tokens > 1 && llama_dsplit_prev_split_fork()) {
+    if (!fork_resident && g_decode_pass && ubatch.n_tokens > 1 && llama_dsplit_prev_split_fork()) {
         ggml_backend_sched_synchronize(sched.get());
         llama_dsplit_pass_done_fork();
     }
     // fork: every prompt pass is timed for the split factors (llama-dsplit-fork.cpp, dsf): the pass decided last ends at this synchronize, one card or split.
     // Under the micro-batch pipeline a pass is no sample and gets no synchronize: it waited for the pass before on every card, so the cards never overlapped
     // (Qwen3.6 12k, two cards, --moe pipe-stock=1, 2026-11-26: passes of 2304 tokens at one card's 6.9k t/s against the stock split's 11.8k)
-    if (!fork_resident && ubatch.n_tokens > 1 && llama_dsplit_pass_open_fork()) {
+    if (!fork_resident && g_decode_pass && ubatch.n_tokens > 1 && llama_dsplit_pass_open_fork()) {
         if (cparams.pipeline_parallel) {
             llama_dsplit_pass_abandon_fork();
         } else {
@@ -4485,7 +4494,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             llama_dsplit_pass_end_fork();
         }
     }
-    if (!fork_resident) { llama_dsplit_note_pass_fork(ubatch.n_tokens > 1 && ubatch.pos ? (int64_t) ubatch.pos[0] : -1); }
+    if (!fork_resident) { llama_dsplit_note_pass_fork(g_decode_pass && ubatch.n_tokens > 1 && ubatch.pos ? (int64_t) ubatch.pos[0] : -1); }   // a decode call of a few tokens (a draft window's verify) is no pass of the split
     // fork: --moe dense-split: the configuration of this pass (one card or split over the cards), chosen before the graph is built; a changed choice rebuilds
     const bool ds_changed = [&] { st_piece sp(3); return !fork_resident && llama_dsplit_decide_fork(model, ubatch.n_tokens); }();   // the per-pass split decision (and its log line) is part of what the exit skips
     // fork: the share controller of the expert split (llama-graph.cpp) moves the cards' expert counts from the measurement of an earlier pass; a changed count
@@ -4828,6 +4837,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     cparams.causal_attn = false;
 
     ggml_status status;
+    g_decode_pass = true;   // fork: an encoder call's passes, as before (process_ubatch's split hooks ask)
     const auto * res = process_ubatch(ubatch, LLM_GRAPH_TYPE_ENCODER, nullptr, status);
 
     cparams.causal_attn = causal_attn_org;
@@ -5008,7 +5018,6 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 // T x C x s, s the share that fits (the pool's bytes and the card's free ones, ggml_cuda_oom_fit; 0.9 of it at most, 0.25 at least, 0.5 where it is not known): fewer
 // tokens at that context and more at a shorter one (a later short prompt keeps its full passes). It stays for the life of the process and is lowered again
 // at every failure; a pass that cannot shrink any more (k_pass_granule) and still does not fit is an error, not a loop.
-static constexpr uint32_t k_pass_granule = 32;    // prompt passes are sized in steps of this many tokens: the smallest pass, the one that cannot shrink any more
 static std::atomic<uint64_t> g_oom_tc    { 0 };   // the ceiling, tokens x cells, 0 = none
 static std::atomic<int>      g_oom_retry { 0 };   // set by decode: the call was taken back, run it again
 bool llama_moe_cache_room_oom_fork(int cuda_device);   // llama-moecache-fork.cpp: CUDA's own memory ran out, its room at the pool's tail is to grow (false: at its most)
@@ -5463,6 +5472,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // not this buffer, so the pass size is capped here: mask budget / (2 x cells at the end of this call). --moe mask-mb=N overrides the calculated budget (0 = no cap).
     { static bool said = false; if (!said && n_tokens_all >= 64) { said = true; LLAMA_LOG_WARN("%s: pass cap inputs: moe_cache %d, memory %d, n_tokens_all %u, n_ubatch %u\n", __func__, (int) cparams.moe_cache, (int) (memory != nullptr), n_tokens_all, cparams.n_ubatch); } }
     uint32_t n_ubatch_lim = cparams.n_ubatch;
+    // fork: a call that runs prompt passes, or a decode call of a few tokens (call_is_pass): the verify call of a draft window and a draft context's catch-up
+    // take none of the prompt's pass sizing, progress lines, reports and planner samples (each was taken by every call above one token)
+    size_t n_out_call = 0;
+    for (const auto & t : batch_inp.tokens) { n_out_call += t.output ? 1 : 0; }
+    const bool pass_call = call_is_pass((int64_t) n_tokens_all, (int64_t) n_out_call, cparams.ctx_other != nullptr, k_pass_granule);
+    g_decode_pass = pass_call;
     if (const uint64_t tc = g_oom_tc.load(); tc > 0 && memory && n_tokens_all > 1) {   // after a CUDA out-of-memory (g_oom_tc): at most tc / cells tokens a pass
         const uint64_t n_kv_end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
         const uint32_t lim = (uint32_t) std::min<uint64_t>(n_ubatch_lim, std::max<uint64_t>(k_pass_granule, tc / std::max<uint64_t>(1, n_kv_end) / k_pass_granule * k_pass_granule));
@@ -5482,11 +5497,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     double   mask_budget_mib = 0.0;
     // only for a call with a pass to size: a decode token opened and parsed /proc/meminfo and two hugepage files here, 35 to 40 us of every token with the
     // card idle (perf of the decode thread, Qwen3.8, 2026-11-19), for a limit that one token never reaches
-    if (cparams.moe_cache && memory && n_tokens_all == 1) {   // what the block below keeps current for the RAM checks, without its file reads
+    if (cparams.moe_cache && memory && !pass_call) {   // what the block below keeps current for the RAM checks, without its file reads
         g_host_held = backend_cpu ? (uint64_t) ggml_backend_sched_get_buffer_size(sched.get(), backend_cpu) : 0;
         g_host_ub   = cparams.n_ubatch;
     }
-    if (cparams.moe_cache && memory && n_tokens_all > 1) {
+    if (cparams.moe_cache && memory && pass_call) {
         const char * mm = llama_moe_get_opt("mask-mb");
         // Calculated, not guessed: the mask is pinned host memory. A pin served by free 1 GiB pool pages is immediate and certain (a 5.0 GiB mask took 0.3 s from 5 free pages),
         // every page beyond that depends on the kernel finding pinnable memory (the 6.5 GiB request stalled for 180 s). So the budget is the free pool pages right now (at least 1 GiB),
@@ -5602,7 +5617,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
     if (cparams.moe_cache && memory && !cparams.ctx_other && n_tokens_all >= 64) { llama_moe_cache_call_lend_fork(sched.get(), (uint32_t) n_tokens_all, n_ubatch_call); }   // fork: the lend kept from the call before comes down to this call's pass
-    if (n_tokens_all > 1) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
+    if (pass_call) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
     if (cparams.moe_cache && memory && n_tokens_all >= 64) {   // the mask math, checkable against the host pins in the same log (--moe log=m not needed: one line per call)
         const uint64_t kv_end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
         const uint64_t mask_b = (uint64_t) GGML_PAD(n_ubatch_call, 64) * GGML_PAD(kv_end, 256) * 2;
@@ -6111,7 +6126,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
-        if (n_tokens_all > 1) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }
+        if (pass_call) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }
     } while (mctx->next());
 
     if (layer_inp_dev && ev_layer_inp_written) {
@@ -9183,8 +9198,8 @@ int32_t llama_process(llama_context * ctx, llama_process_type type, llama_batch_
             if (ret == 0) {
                 const int32_t n = (int32_t) g_decode_n_tokens;
                 const double ms = (ggml_time_us() - t_us) / 1000.0;
-                if (n == 1) { llama_moe_token_time_fork(ms); } else { llama_moe_prompt_done_fork((uint32_t) n, ms); }
-                llama_moe_cache_vram_watch_fork(n > 1);
+                if (g_decode_pass) { llama_moe_prompt_done_fork((uint32_t) n, ms); } else if (n == 1) { llama_moe_token_time_fork(ms); }   // a decode call of a few tokens is neither
+                llama_moe_cache_vram_watch_fork(g_decode_pass);
             }
             return ret;
         }

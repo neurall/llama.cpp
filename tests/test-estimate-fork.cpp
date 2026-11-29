@@ -23,6 +23,12 @@ int main() {
         const bool cases_ok = !dsplit_hw_due(2, 5000, 1000) && !dsplit_hw_due(3, 900000, 1000) && !dsplit_hw_due(1, 5000, 1000) &&
                               dsplit_hw_due(2, 1002000, 1000) && dsplit_hw_due(1, 5000, 0) && dsplit_hw_due(64, 5000, 1000) && dsplit_hw_due(512, 5000, 4000);
         if (!cases_ok) { printf("FAIL dsplit_hw_due: a verify call of 2 or 3 tokens looks at the cards on every call\n"); g_fail++; }
+        // call_is_pass: a verify call (every token read) and a draft context's catch-up of a few tokens are decode calls; a prompt of any size is a pass,
+        // and so is every call above the smallest pass (granule 32)
+        const bool pass_ok = !call_is_pass(1, 1, false, 32) && !call_is_pass(2, 2, false, 32) && !call_is_pass(9, 9, false, 32) && !call_is_pass(2, 0, true, 32) &&
+                             !call_is_pass(32, 0, true, 32) && call_is_pass(2, 1, false, 32) && call_is_pass(20, 1, false, 32) && call_is_pass(20, 0, false, 32) &&
+                             call_is_pass(12000, 1, false, 32) && call_is_pass(12000, 0, true, 32) && call_is_pass(64, 64, false, 32) && call_is_pass(33, 33, false, 32);
+        if (!pass_ok) { printf("FAIL call_is_pass: a verify call of a few tokens or a draft's catch-up is booked as a prompt pass\n"); g_fail++; }
     }
     // 100 tokens, 10 us compute per token; all times in us, SSD 2 GB/s = 2000 bytes per us
     pp_metrics m;
