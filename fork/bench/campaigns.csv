@@ -13590,3 +13590,8 @@ cuda_chunk_fallback-kt-full-ub2624-pf14k,2026-11-29 21:20:57,bench /m/q/4/Qwen3.
 cuda_chunk_fallback-ig-12k-pf12k1k,2026-11-29 21:23:15,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds cuda_chunk_fallback variants v test pf12k n=2,,
 stock-b12845-official-ig-12k-pf12k1k,2026-11-29 21:26:18,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds stock-b12845-official variants v test pf12k n=2,,
 cuda_chunk_fallback-dr-ub5248-pf14k,2026-11-29 21:28:53,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds cuda_chunk_fallback variants v test pf14k n=2,,
+cuda_chunk_fallback-dr-ub2624-pf14k,2026-11-29 21:30:18,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds cuda_chunk_fallback variants v test pf14k n=2,,
+stock-b12845-official-dr-ub5248-pf14k,2026-11-29 21:32:07,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds stock-b12845-official variants v test pf14k n=2,,
+stock-b12845-official-dr-ub2624-pf14k,2026-11-29 21:36:20,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds stock-b12845-official variants v test pf14k n=2,,
+cuda_chunk_fallback-r1-glm35-pf12k1k,2026-11-29 21:40:24,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds cuda_chunk_fallback variants v test pf12k n=2,,
+cuda_chunk_fallback-d2-ub512-pf14k,2026-11-29 21:41:02,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds cuda_chunk_fallback variants v test pf14k n=2,,
