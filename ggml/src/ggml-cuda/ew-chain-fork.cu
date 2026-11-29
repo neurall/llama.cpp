@@ -92,7 +92,9 @@ static bool ewc_build(const ggml_cgraph * cgraph, int i, ewc_prog & P, int * ix,
     // the longest run of fusable nodes from i; view nodes of tensors outside the run (operand views) compute nothing and are passed over
     int n_ix = 0;
     ix[n_ix++] = i;
-    for (int j = i + 1; j < cgraph->n_nodes && n_ix < EWC_MAX_STEP; ++j) {
+    // GGML_CUDA_EW_CHAIN_MAX: the longest run (default and most EWC_MAX_STEP; 16 = the rule before ERNIE's 18-node multimax, the A/B arm)
+    static const int max_step = [] { const char * e = getenv("GGML_CUDA_EW_CHAIN_MAX"); return e ? std::max(2, std::min(EWC_MAX_STEP, atoi(e))) : EWC_MAX_STEP; }();
+    for (int j = i + 1; j < cgraph->n_nodes && n_ix < max_step; ++j) {
         const ggml_tensor * t = cgraph->nodes[j];
         if (ewc_is_view(t)) {
             bool of_run = false;
