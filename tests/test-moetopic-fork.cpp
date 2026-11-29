@@ -278,24 +278,25 @@ int main() {
         CHECK(o2.open(path, E, L, X) && o2.size() == 4);
     }
 
-    // the stores of the layouts before (the binary file, the one-file JS store, a directory with keys.js): deleted at open (old maps are junk)
+    // the stores of the layouts before (the binary file, the one-file JS store, a directory with keys.js) are left alone at open: state is never deleted
+    // (the store's rule since b0368a06ae; this check had kept the older delete-at-open rule and failed since b16903). The store keeps its own records
     {
         FILE * kf = fopen((path + "/keys.js").c_str(), "wb");
         fputs("key0=null;\n", kf);
         fclose(kf);
-        moe_topic_store k;
-        CHECK(k.open(path, E, L, X) && k.size() == 0 && lines_of(path + "/requests.js") == 0 && lines_of(path + "/0/rows.js") == 0);
         for (const char * ext : { ".hotmap", ".js", ".global.js" }) {
             FILE * f = fopen((path + ext).c_str(), "wb");
             fwrite("MOETOPC8", 1, 8, f);
             fclose(f);
         }
-        moe_topic_store o;
-        CHECK(o.open(path, E, L, X));
+        moe_topic_store k;
+        CHECK(k.open(path, E, L, X) && k.size() == 4);
+        CHECK(lines_of(path + "/keys.js") == 1);
         for (const char * ext : { ".hotmap", ".js", ".global.js" }) {
-            FILE * gone = fopen((path + ext).c_str(), "rb");
-            CHECK(gone == nullptr);
-            if (gone) { fclose(gone); }
+            FILE * kept = fopen((path + ext).c_str(), "rb");
+            CHECK(kept != nullptr);
+            if (kept) { fclose(kept); }
+            std::filesystem::remove(path + ext, ec);
         }
     }
 

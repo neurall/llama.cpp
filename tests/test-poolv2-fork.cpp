@@ -1393,7 +1393,8 @@ static void test_alloc_window() {
     pv2_heap h2 = h;
     pv2_drop(h2, 60);
     check("alloc_window free gap first", pv2_alloc_window(h2, 10, 1) == 60);
-    check("alloc_window aligned", pv2_alloc_window(h, 10, 20) == 60);             // 50 rounds to 60 (heat 7)
+    check("alloc_window aligned exact swap", pv2_alloc_window(h, 10, 20) == 20);  // the coldest 10-byte resident at a multiple of 20 (heat 2) is swapped in place
+    check("alloc_window aligned", pv2_alloc_window(h, 15, 20) == 60);             // no 15-byte resident: the window anchored at 50 rounds to 60 (heat 7)
     check("alloc_window none", pv2_alloc_window(h, 200, 1) == PV2_NONE);
 }
 
@@ -1597,7 +1598,7 @@ static void test_alloc_report() {
     for (int it = 0; it < 3000; ++it) {
         pv2_heap h = pv2t_random(rng, 40, 15, 20, 15, 10);
         pv2_heap mirror = h;
-        const size_t n = (1 + rng() % 3) * 10;
+        const size_t n = (1 + rng() % 3) * 10 + 5;   // sizes no resident has: an exact swap (pv2_alloc_window) would leave the move path unexercised
         const int32_t id = 100000 + it;
         const pv2_alloc_result r = pv2_alloc_do(h, n, 10, id, 5, true);
         if (r.s == PV2_NONE) { if (!pv2t_same(h, mirror)) { bad++; } continue; }
