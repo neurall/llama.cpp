@@ -22110,3 +22110,20 @@ LLAMA_API void llama_moe_boot_wait_fork() {
     LLAMA_LOG_WARN("moe-cache: ready after all is loaded: weights read %.1f ms, RAM pool grow %.1f ms, boot fill %.1f ms (%zu experts were still queued)\n",
         (t1 - t0) / 1e3, (t2 - t1) / 1e3, (ggml_time_us() - t2) / 1e3, n);
 }
+
+// fork (--moe kv-keep-experts, llama_context::kv_fit_select): the expert bytes a KV of tier t (0 f16, 1 q8_0, 2 q4_0) at n_cells takes beyond the zone it has
+// now and the cards' free blocks, summed over the cards (kvx_keep_experts compares f16 with q8_0).
+LLAMA_API size_t llama_moe_cache_kv_evict_bytes_fork(int32_t tier, size_t n_cells) {
+    moe_cache * mc = g_cache;
+    if (!mc) { return 0; }
+    size_t ev = 0;
+    for (auto & ap : mc->alias) {
+        if (ap.kvt.empty() || ap.kv_row == 0) { continue; }
+        kvt_runs v; size_t F = 0, R = 0;
+        if (!kv_records_as(ap.kvt, tier, v, F, R)) { continue; }
+        const size_t need = F + R * n_cells;
+        const size_t have = ap.kv_fixed + ap.kv_row * ap.kv_h + cache_free_bytes(mc, ap);
+        ev += need > have ? need - have : 0;
+    }
+    return ev;
+}
