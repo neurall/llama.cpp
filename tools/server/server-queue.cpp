@@ -1,3 +1,4 @@
+#include "../../ggml/src/ggml-evlog-fork.h"
 #include "server-task.h"
 #include "server-queue.h"
 
@@ -236,6 +237,7 @@ void server_queue::yield_to_queue(std::function<void()> && work) {
         worker.yielding = true;
     }
     worker.cv.notify_one();
+    GGML_EV_SCOPE(GGML_EV_SERVER, "yield");   // dev: the whole yield, work and the wait for the worker after it
 
     // run the work on the current thread, so that all ggml compute stays on the same thread
     std::exception_ptr exception;
@@ -245,6 +247,7 @@ void server_queue::yield_to_queue(std::function<void()> && work) {
         exception = std::current_exception();
     }
 
+    GGML_EV_SCOPE(GGML_EV_SERVER, "yield end");   // dev: from the work's end to the worker idle and the tasks back
     {
         std::unique_lock<std::mutex> lock(mutex_tasks);
 

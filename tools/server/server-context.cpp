@@ -3777,6 +3777,7 @@ private:
     }
 
     void update_slots() {
+        GGML_EV_SCOPE(GGML_EV_SERVER, "update_slots");   // dev
 #ifdef DEBUG_TIMINGS
         static int64_t t_prev = 0;
         int64_t t_start = ggml_time_us();
@@ -4152,6 +4153,7 @@ private:
         if (!drafting.empty()) {
             g_spec_rt.mark(spec_round_time_fork::REST);
             queue_tasks.yield_to_queue([&]() {
+                GGML_EV_SCOPE(GGML_EV_SERVER, "spec draft");   // dev
                 common_speculative_draft(spec.get());
             });
             g_spec_rt.mark(spec_round_time_fork::DRAFT);
@@ -5106,6 +5108,7 @@ private:
             return false; // retry with the updated n_batch
         } else {
             // success, apply batch metrics
+            GGML_EV_SCOPE(GGML_EV_SERVER, "metrics_post_decode");   // dev
             metrics_post_decode(off, batch.view.size(), has_output);
         }
 
@@ -5115,6 +5118,7 @@ private:
         if (spec) {
             bool ok = true;
             queue_tasks.yield_to_queue([&]() {
+                GGML_EV_SCOPE(GGML_EV_SERVER, "spec process");   // dev
                 ok = common_speculative_process(spec.get(), batch.view);
             });
             g_spec_rt.mark(spec_round_time_fork::CATCHUP);
@@ -5337,6 +5341,7 @@ private:
                 } else if (use_rejection) {
                     accepted = common_sampler_sample_and_accept_n_rejection(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft, slot.spec_draft_q);
                 } else {
+                    GGML_EV_SCOPE(GGML_EV_SERVER, "sample accept");   // dev
                     accepted = common_sampler_sample_and_accept_n(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft);
                 }
 
@@ -5379,7 +5384,7 @@ private:
                     SLT_INF(slot, "accepted %2zu/%2zu draft tokens\n", accepted.size() - 1, n_draft);
                 }
 
-                common_speculative_accept(spec.get(), slot.id, accepted.size() - 1);
+                { GGML_EV_SCOPE(GGML_EV_SERVER, "spec accept"); common_speculative_accept(spec.get(), slot.id, accepted.size() - 1); }   // dev
 
                 slot.spec_draft = std::move(accepted);
             }
