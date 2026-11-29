@@ -1595,11 +1595,15 @@ struct ggml_tensor * llama_model_loader::create_tensor(
     {   // fork: --moe hc-q8=1 (llama-hcq8-fork.h): this BF16 matrix becomes Q8_0 in its device buffer; load_all_data converts the file's bytes
         static const bool hc_on = [] { const char * e = llama_moe_get_opt("hc-q8"); return !e || atoi(e) != 0; }();   // on unless --moe hc-q8=0 (2026-11-19)
         static const bool dense_on = [] { const char * e = llama_moe_get_opt("dense-q8"); return !e || atoi(e) != 0; }();   // on unless --moe dense-q8=0 (2026-11-29)
+        static const char * dense_opt = llama_moe_get_opt("dense-type");   // --moe dense-type=q6_k (default), q8_0, q5_k, q4_k, off
         const bool bf16 = t_meta.type == GGML_TYPE_BF16, host = ggml_backend_buft_is_host(buft);
-        if (llama_hcq8_wanted_fork(hc_on, tn.str().c_str(), bf16, t_meta.ne[0], host) || llama_denseq8_wanted_fork(dense_on, tn.str().c_str(), bf16, t_meta.ne[0], host)) {
-            t_meta.type  = GGML_TYPE_Q8_0;
-            t_meta.nb[0] = ggml_type_size(GGML_TYPE_Q8_0);
-            t_meta.nb[1] = ggml_row_size(GGML_TYPE_Q8_0, t_meta.ne[0]);
+        ggml_type to = GGML_TYPE_COUNT;
+        if (llama_hcq8_wanted_fork(hc_on, tn.str().c_str(), bf16, t_meta.ne[0], host)) { to = GGML_TYPE_Q8_0; }
+        else if (llama_denseq8_wanted_fork(dense_on, tn.str().c_str(), bf16, t_meta.ne[0], host)) { to = llama_dense_type_fork(dense_opt, t_meta.ne[0]); }
+        if (to != GGML_TYPE_COUNT) {
+            t_meta.type  = to;
+            t_meta.nb[0] = ggml_type_size(to);
+            t_meta.nb[1] = ggml_row_size(to, t_meta.ne[0]);
             for (int d = 2; d < GGML_MAX_DIMS; ++d) { t_meta.nb[d] = t_meta.nb[d-1]*t_meta.ne[d-1]; }
             buft = buft_for_tensor(&t_meta);
             if (buft == nullptr) { return nullptr; }
@@ -2144,7 +2148,7 @@ bool llama_model_loader::load_all_data(
         size_t n_size = ggml_nbytes(cur);
 
         // fork: --moe hc-q8: a matrix the file holds as BF16 and the model as Q8_0 (create_tensor): read, converted, set; none of the paths below
-        if (cur->type == GGML_TYPE_Q8_0 && weight->tensor->type == GGML_TYPE_BF16 && cur->data) {
+        if (cur->type != GGML_TYPE_BF16 && weight->tensor->type == GGML_TYPE_BF16 && ggml_is_quantized(cur->type) && cur->data) {   // --moe hc-q8 / dense-type
             const int64_t n_el = ggml_nelements(cur);
             std::vector<ggml_bf16_t> b((size_t) n_el);
             std::vector<float>       f((size_t) n_el);
@@ -2160,7 +2164,7 @@ bool llama_model_loader::load_all_data(
                     th.emplace_back([&, k] {
                         const int64_t r0 = n_rows * k / n_thr, r1 = n_rows * (k + 1) / n_thr;
                         ggml_bf16_to_fp32_row(b.data() + r0*ne0, f.data() + r0*ne0, (r1 - r0)*ne0);
-                        ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), q.data(), r0*ne0, r1 - r0, ne0, nullptr);
+                        ggml_quantize_chunk(cur->type, f.data(), q.data(), r0*ne0, r1 - r0, ne0, nullptr);
                     });
                 }
                 for (auto & t : th) { t.join(); }

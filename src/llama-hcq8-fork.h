@@ -5,8 +5,11 @@
 // Only tensors in device buffers: a host buffer may map the file's bytes in place, which then no longer match the tensor. Pure: tests/test-hcq8-fork.cpp.
 #pragma once
 
+#include "ggml.h"
+
 #include <cstdint>
 #include <cstring>
+#include <strings.h>
 
 static inline bool llama_hcq8_name_fork(const char * name) {
     const char * hc[] = { "hc_attn_up.weight", "hc_attn_down.weight", "hc_ffn_up.weight", "hc_ffn_down.weight", "output_hc_up.weight", "output_hc_down.weight" };
@@ -45,4 +48,18 @@ static inline bool llama_denseq8_name_fork(const char * name) {
 
 static inline bool llama_denseq8_wanted_fork(bool on, const char * name, bool bf16, int64_t ne0, bool host) {
     return on && bf16 && !host && ne0 % 32 == 0 && llama_denseq8_name_fork(name);
+}
+
+// fork: --moe dense-type=TYPE: the type those dense matrices get (q6_k by default, q8_0, q5_k, q4_k; off = BF16 as in the file). ERNIE 5.5 Flash
+// (2 x 3090, 280 W, side files, same session, 2026-11-29): Q6_K 46.3 o/s at perplexity 1.5987 (BF16 30.1 o/s, 1.6024; Q8_0 41.7-42.5 o/s, 1.6078).
+// A type that needs an importance matrix (IQ*) is not made at load: it falls back to the default. A row that is not whole blocks of the type: Q8_0.
+static inline ggml_type llama_dense_type_fork(const char * opt, int64_t ne0) {
+    ggml_type t = GGML_TYPE_Q6_K;
+    if (opt) {
+        if      (strcasecmp(opt, "off") == 0 || strcmp(opt, "0") == 0) { return GGML_TYPE_COUNT; }
+        else if (strcasecmp(opt, "q8_0") == 0) { t = GGML_TYPE_Q8_0; }
+        else if (strcasecmp(opt, "q5_k") == 0) { t = GGML_TYPE_Q5_K; }
+        else if (strcasecmp(opt, "q4_k") == 0) { t = GGML_TYPE_Q4_K; }
+    }
+    return ne0 % ggml_blck_size(t) == 0 ? t : GGML_TYPE_Q8_0;
 }

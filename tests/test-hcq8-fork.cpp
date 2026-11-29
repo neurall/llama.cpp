@@ -31,6 +31,13 @@ int main() {
     assert(!llama_denseq8_wanted_fork(true, "blk.3.attn_q_b.weight", true, 1024, true));            // host buffer
     assert(!llama_denseq8_wanted_fork(false, "blk.3.attn_q_b.weight", true, 1024, false));          // switch off
     assert(!llama_denseq8_wanted_fork(true, "blk.3.attn_q_b.weight", false, 1024, false));          // not BF16
+    // --moe dense-type (2026-11-29): Q6_K by default (ERNIE: PPL 1.5987 vs BF16 1.6024, Q8_0 1.6078); the rule before gave Q8_0 always
+    assert(llama_dense_type_fork(nullptr, 1024) == GGML_TYPE_Q6_K);
+    assert(llama_dense_type_fork("q8_0", 1024) == GGML_TYPE_Q8_0);
+    assert(llama_dense_type_fork("Q4_K", 4096) == GGML_TYPE_Q4_K);
+    assert(llama_dense_type_fork("iq4_xs", 4096) == GGML_TYPE_Q6_K);   // needs an imatrix: not at load
+    assert(llama_dense_type_fork("off", 4096) == GGML_TYPE_COUNT);
+    assert(llama_dense_type_fork(nullptr, 4160) == GGML_TYPE_Q8_0);    // 4160 = 130 x 32, not whole 256-blocks
     printf("ok: hc-q8 decision\n");
     return 0;
 }
