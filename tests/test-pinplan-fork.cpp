@@ -30,6 +30,8 @@ int main() {
     check(pin_plan_fork_pool_tensor("blk.3.ffn_gate_up_exps.weight", true, false), "a fused gate_up tensor over the budget goes to the pool");
     check(!pin_plan_fork_pool_tensor("blk.3.attn_q.weight", true, true) && !pin_plan_fork_pool_tensor("blk.3.ffn_down_exps.weight", false, false),
           "no pool for a non-expert tensor, nor with the pool off (or a model within the budget)");
+    check(!pin_plan_fork_pool_tensor("blk.3.ffn_down_exps.scale", true, true) && !pin_plan_fork_pool_tensor("blk.3.ffn_gate_up_exps.scale", true, false),
+          "an expert tensor's per-expert scale stays a host tensor (its bytes are read whole at the cache's start)");
     inkling(8.4);
     inkling(12.7);
     printf("test-pinplan-fork: %s\n", bad ? "FAILED" : "ok");
