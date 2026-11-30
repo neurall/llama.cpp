@@ -874,7 +874,7 @@ static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     thread_local std::vector<uint8_t> ring[8];
     thread_local unsigned at = 0;
     std::vector<uint8_t> & b = ring[at++ % 8];
-    b.resize(t->nb[2]);
+    b.assign(t->nb[2] + (1u << 16), 0);   // expert_past caps the past bytes at 64 KiB; callers copy the bytes a matmul reads past the slice too (sz + pb): zeros behind it, never past the vector
     if (!pread_full(o.fd, b.data(), t->nb[2], o.off + (size_t) e*o.stride)) {
         GGML_ABORT("moe-cache: %s expert %d: a split view has no host bytes, the RAM pool did not take it and the file read failed", t->name, (int) e);
     }
@@ -5841,8 +5841,9 @@ static const void * moe_read_fn(const ggml_tensor * weight, size_t off, size_t n
         const size_t room = cap - (size_t) (out - (uint8_t *) dst);
         if (off / esz == (off + n - 1) / esz) {
             const size_t e = off / esz, fo = sl.off + e*sl.stride + off % esz;
+            if (n > room) { return nullptr; }   // before any read: the fallback wrote n bytes into a smaller place
             if (const char * got = read_direct(it->second.first, out, room, fo, n)) { return got; }
-            return pread_full(sl.fd, out, n, fo) && n <= room ? out : nullptr;
+            return pread_full(sl.fd, out, n, fo) ? out : nullptr;
         }
         if (n > room) { return nullptr; }
         thread_local std::vector<uint8_t> scratch;
