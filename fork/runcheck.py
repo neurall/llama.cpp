@@ -27,6 +27,8 @@ def flags(r):
     if u is not None and u < LOOP_UNIQ4: f.append(f"repeats itself (uniq4 {u:.2f})")
     n, c = num(r.get("n_gen")), num(r.get("out_chars"))
     if n is not None and n > 1 and c == 0: f.append("no answer text stored")
+    if str(r.get("judge") or "").startswith("nonsense"):
+        f.append("judge: " + str(r["judge"])[:60])
     return f
 
 
