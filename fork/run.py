@@ -9319,6 +9319,7 @@ def run_list(name, argv):
         simjoe_sweep()      # and any it left with no mark (a crash, a lost mark)
     if o.n_gpus is not None: os.environ["RUN_NG"] = str(o.n_gpus)
     if o.global_hot or o.hot_settle: os.environ["RUN_GLOBAL_HOT"] = "1"   # the cells inherit it (hot_global)
+    if o.clean_state: os.environ["RUN_CLEAN_STATE"] = "1"   # the W10 cells read it (remote run: an empty state file of their own); nothing set it before 2026-11-30, so -cs never reached W10 (an Inkling pool ratcheted 4.4 -> 1.2 GiB over a list)
     if o.hot_settle: os.environ["RUN_HOT_SETTLE"] = "1"
     if o.n_gpus is not None and o.machine == "pc1":   # this host: the children (cells, servers) see the chosen cards only, numbered in the listed order
         _vis = pick_gpus(o.n_gpus, subprocess.run(GPU_Q_NG, shell=True, capture_output=True, text=True).stdout) if o.n_gpus > 0 else ""
