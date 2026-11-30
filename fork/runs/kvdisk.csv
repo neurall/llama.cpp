@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+kd-off-a,ink2m,1,pf12k,64,"--moe kv-disk=0",--env CUDA_VISIBLE_DEVICES=0
+kd-off-b,ink2m,1,pf12k,64,"--moe kv-disk=0",--env CUDA_VISIBLE_DEVICES=0
+kd-on-a,ink2m,1,pf12k,64,"--moe kv-disk-dir=/p/bw/data/kvdtest",--env CUDA_VISIBLE_DEVICES=0
+kd-on-b,ink2m,1,pf12k,64,"--moe kv-disk-dir=/p/bw/data/kvdtest",--env CUDA_VISIBLE_DEVICES=0
