@@ -13114,7 +13114,9 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             if (llama_moe_log_profile_fork("planner")) { mc->fast_thr = std::thread(fast_window_run, mc); }
             if (const char * ph = moe_opt("preheat"); ph && ph[0] == '1' && gpu && !mc->rd_staging.empty()) { mc->preheat_thr = std::thread(preheat_run, mc); }   // default off; =1 on; rd_staging: some experts stayed mapped
             if (!mc->rd_staging.empty()) {
-                LLAMA_LOG_WARN("moe-cache: read-direct: %.1f GiB of expert weights stayed mapped, read with O_DIRECT: prompt uploads on %d threads, %d cache workers\n", rd_mapped / 1073741824.0, mc->rd_threads, n_workers);
+                // pool-nomap: the loader made no mapping (the experts are file locations only); "mapped" there was wrong and flagged the row as an mmap run
+                LLAMA_LOG_WARN("moe-cache: read-direct: %.1f GiB of expert weights %s, read with O_DIRECT: prompt uploads on %d threads, %d cache workers\n", rd_mapped / 1073741824.0,
+                        moe_opt("pool-nomap") ? "only in the file (no mapping)" : "stayed mapped", mc->rd_threads, n_workers);
                 // the CPU's rate on a mapped expert starts at the drive's measured maximum, not at the RAM rate: a cold mapped slice is read by page faults from the SSD, so the
                 // first tokens' misses on mapped layers go to uploads instead of the CPU (stats.log 2026-11-08: "all on the CPU (42.5 GB/s, mapped 42.5)" until a phase was measured)
                 if (rd_mapped > 0 && mc->cpu_gbs_mapped <= 0.0 && llama_moe_ssd_max_get_fork() > 0.0) {
