@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ek-lazy-t,ink2m,2,tetrisc,512,,--env CUDA_VISIBLE_DEVICES=0
+ek-eager-t,ink2m,2,tetrisc,512,,--env CUDA_VISIBLE_DEVICES=0 --env CUDA_MODULE_LOADING=EAGER
+ek-lazy-12k,ink2m,2,pf12k1k,1024,,--env CUDA_VISIBLE_DEVICES=0
+ek-eager-12k,ink2m,2,pf12k1k,1024,,--env CUDA_VISIBLE_DEVICES=0 --env CUDA_MODULE_LOADING=EAGER
