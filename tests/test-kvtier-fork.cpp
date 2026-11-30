@@ -318,9 +318,10 @@ static void test_keep_cases() {
         report(c->name, e.pick == c->want, fmt("got %s (byte rule %s): f16 misses %.0f + %.0f ms, q8_0 attention %.0f + %.0f ms (prompt + answer)", e.pick == 0 ? "f16" : "q8_0",
                 old == 0 ? "f16" : "q8_0", e.miss_pp, e.miss_dec, e.att_pp, e.att_dec));
     }
-    // 256k on PC1 (unmeasured): KV 30 KB per token, q8_0 about half: ~3.7 GiB more taken from the experts, 16 passes; the pick is printed, not asserted
+    // 256k on PC1: f16 takes 4608 B per token more than q8_0 over both cards (15360 against 13056 B per cell per card, log; 65 MiB at 14810 and 304 MiB at 69300 tokens
+    // agree): 1152 MiB at 262144. Not asserted: at 248042 tokens the capacity rule already picks q4_0 (pf225k log), kv-keep-experts is not asked there
     keep_case big = PC1_QWEN_60K;
-    big.name = "PC1 Qwen3.8 256k"; big.n_prompt = 255000; big.n_pass = 16; big.pass_tok = 15938; big.evict_f16 = 3.7 * 1024 * MiB; big.evict_q8 = 0;
+    big.name = "PC1 Qwen3.8 256k"; big.n_prompt = 261120; big.n_pass = 16; big.pass_tok = 16320; big.evict_f16 = 1152 * MiB; big.evict_q8 = 0;
     const keep_est e = estimate(big);
     printf("  %s (no A/B yet): %s: f16 misses %.0f + %.0f ms, q8_0 attention %.0f + %.0f ms\n", big.name, e.pick == 0 ? "f16" : "q8_0", e.miss_pp, e.miss_dec, e.att_pp, e.att_dec);
     // properties: the miss time grows with the bytes taken; the attention never falls with the cells (past the last probe point too); no bytes, f16
