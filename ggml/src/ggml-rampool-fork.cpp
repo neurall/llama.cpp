@@ -96,6 +96,7 @@ struct rp_class {
     std::vector<uint32_t> free;         // blocks without an owner (a stack)
     uint32_t sample = 0;                // where the next eviction sample starts
     uint64_t cold   = 0;                // bytes this class read from the file since the last resize: where a new chunk pays most
+    uint64_t lent   = 0;                // bytes prompt passes borrowed from this class (ggml_rampool_lend_fork) a repay has not given back: where a repay goes first
     std::deque<uint32_t> prob;          // probation blocks, oldest first: a declined newcomer takes the oldest one nobody reads
     std::vector<uint8_t> left;          // block -> 1 once an element left it (evicted): the blocks still 0 and owned hold what came in first and never left (ggml_rampool_map_fork)
     std::vector<int64_t> t_in;          // block -> when its element came (rp_now_us): the live map's churn split (ggml_rampool_live_fork); grown on first use
@@ -948,7 +949,11 @@ void ggml_rampool_drop_fork(const void * key, int64_t e) {
 // shows). A class's pressure: bytes it read from the file since the last resize per byte it holds.
 static double rp_pressure(const rp_class & c) { return (double) c.cold / (double) std::max<uint64_t>(c.size, (uint64_t) c.n_slots * c.size); }
 
-GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc) {   // declared where it is used (llama-moecache-fork.cpp), no header edit
+// repay: the bytes a prompt pass borrowed come back at decode start (ggml_rampool_repay_fork). The give's shrink zeroed every class's cold count and a grow adds one
+// chunk per class, so the grow's own rule gave back nothing or one chunk; a repay takes as many chunks as the loan needs, to the classes it came from first
+// (rp_class::lent: with several size classes the pressure alone could put it in a class that lent nothing, the lender's experts stayed out), then by pressure,
+// from classes without file reads too (the most elements outside the pool first when no class read any). Its cold counts stay for the resize after the request.
+static size_t rp_grow(size_t bytes, ggml_rampool_alloc_t alloc, bool repay) {
     rp_pool * p = g_rp;
     if (p == nullptr || alloc == nullptr) { return 0; }
     size_t added = 0;
@@ -959,19 +964,22 @@ GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc)
             std::lock_guard<std::mutex> lk(p->mu);
             for (size_t i = 0; i < p->cls.size(); ++i) {
                 const rp_class & c = p->cls[i];
-                if (done[i] || c.cold == 0 || c.n_slots >= c.elems) { continue; }
-                if (best < 0 || rp_pressure(c) > rp_pressure(p->cls[best])) { best = (int) i; }
+                if (done[i] || (c.cold == 0 && !repay) || c.n_slots >= c.elems) { continue; }
+                const rp_class & b = p->cls[best < 0 ? 0 : best];
+                const bool lc = repay && c.lent >= c.size, lb = repay && b.lent >= b.size;
+                if (best < 0 || lc > lb || (lc == lb && (rp_pressure(c) > rp_pressure(b) || (rp_pressure(c) == rp_pressure(b) && c.elems - c.n_slots > b.elems - b.n_slots)))) { best = (int) i; }
             }
         }
         if (best < 0) { break; }
-        done[best] = 1;
         rp_class & c = p->cls[best];
+        done[best] = !repay || (bytes - added) / c.size == 0;
         if (c.chunks.empty()) {   // the open gave it nothing: chunks of up to 1 GiB, as there (no block exists, no reader can look at the vector)
             c.per_chunk = (uint32_t) std::max<size_t>(1, (rp_chunk_bytes() - std::min(rp_chunk_bytes() - 1, (size_t) c.size)) / c.size);
             c.chunks.reserve((size_t) ((c.elems + c.per_chunk - 1) / c.per_chunk) + 2);
         }
-        const uint64_t k = std::min<uint64_t>({ (uint64_t) c.per_chunk, c.elems - c.n_slots, (uint64_t) ((bytes - added) / c.size) });
-        if (k == 0 || c.chunks.size() >= c.chunks.capacity()) { continue; }
+        const uint64_t k = std::min<uint64_t>({ (uint64_t) c.per_chunk, c.elems - c.n_slots, (uint64_t) ((bytes - added) / c.size),
+                                                repay && c.lent >= c.size ? c.lent / c.size : UINT64_MAX });
+        if (k == 0 || c.chunks.size() >= c.chunks.capacity()) { done[best] = 1; continue; }
         char * m = (char *) alloc((size_t) k * c.size + c.size, p->ud);   // one block more, as at open: what is read past the last block stays inside the range
         if (m == nullptr) { break; }
         memset(m + (size_t) k * c.size, 0, c.size);
@@ -985,15 +993,49 @@ GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc)
             for (uint32_t s = (uint32_t) k; s > 0; --s) { c.free.push_back(base + s - 1); }   // empty: the next misses of the class land here before anything is evicted
             c.n_slots += (uint32_t) k;
             p->pool_bytes += k * c.size;
+            if (repay) { c.lent -= std::min<uint64_t>(c.lent, k * c.size); }
         }
         added += (size_t) k * c.size;
     }
     std::lock_guard<std::mutex> lk(p->mu);
-    for (auto & c : p->cls) { c.cold = 0; }
+    for (auto & c : p->cls) { c.cold = repay ? c.cold : 0; }
+    return added;
+}
+GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc) { return rp_grow(bytes, alloc, false); }   // declared where it is used (llama-moecache-fork.cpp), no header edit
+
+// The loan of a prompt pass back before decode (llama-moecache-fork.cpp rp_repay): the chunks as rp_grow(repay), then their empty blocks queued as reads ahead of the
+// elements expected back soonest (the heat, as the first fill picks them; none a card holds). Readers take them behind every demand, and a demand for one still
+// queued moves it to the front (ggml_rampool_need_fork): decode never waits for the refill, its misses find the given-away experts in RAM again instead of on the
+// SSD (W10 Inkling 12k with the loan kept: 27% of decode misses from the SSD). *queued: elements queued.
+GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued) {   // declared where it is used, no header edit
+    *queued = 0;
+    const size_t added = rp_grow(bytes, alloc, true);
+    rp_pool * p = g_rp;
+    if (p == nullptr || added == 0 || !p->evict) { return added; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    for (size_t ci = 0; ci < p->cls.size(); ++ci) {
+        rp_class & c = p->cls[ci];
+        if (c.free.empty()) { continue; }
+        struct el { double h; rp_tensor * t; int64_t e; };
+        std::vector<el> v;
+        for (auto & tp : p->tensors) {
+            if ((size_t) tp->cls != ci) { continue; }
+            for (int64_t e = 0; e < tp->n; ++e) {
+                if (tp->rec[e].state != RP_OUT) { continue; }
+                const double h = p->heat(tp->key, e, p->ud);
+                if (h != HUGE_VAL) { v.push_back({ h, tp.get(), e }); }
+            }
+        }
+        const size_t n = std::min(v.size(), c.free.size());
+        std::partial_sort(v.begin(), v.begin() + (ptrdiff_t) n, v.end(), [](const el & a, const el & b) { return a.h < b.h; });
+        for (size_t i = 0; i < n; ++i) { *queued += rp_start(p, *v[i].t, v[i].e, false, false, true) ? 1 : 0; }
+    }
+    p->st_ahead += *queued;   // reads ahead: a demand that finds one counts it used
+    if (*queued > 0) { p->work_cv.notify_all(); }
     return added;
 }
 
-GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) {
+static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud), bool lend) {
     rp_pool * p = g_rp;
     if (p == nullptr || free_chunk == nullptr || bytes == 0) { return 0; }
     size_t freed = 0;
@@ -1036,12 +1078,16 @@ GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void *
             c.chunks.pop_back();
             c.chunk_n.pop_back();
             freed += (size_t) k * c.size;
+            if (lend) { c.lent += (uint64_t) k * c.size; }
         }
         for (auto & c : p->cls) { c.cold = 0; }
     }
     for (char * m : gone) { free_chunk(m, p->ud); }   // outside the lock: an unpin syncs the driver
     return freed;
 }
+GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, false); }   // declared where used
+// a shrink for a prompt pass's host buffer (llama-moecache-fork.cpp rp_give): each class keeps what it lent, the repay at decode start gives it back there
+GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, true); }
 
 uint64_t ggml_rampool_wait_us_fork(void) {
     return g_rp ? g_rp->wait_total_us.load(std::memory_order_relaxed) : 0;

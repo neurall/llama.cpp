@@ -110,6 +110,8 @@ uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, doub
 int  llama_moe_cache_counters_fork(int64_t * v, int cap);   // src/llama-moecache-fork.cpp: cpu, upload, stream bytes, then every link's bytes
 bool llama_moe_cache_refilling_fork();
 std::string llama_moe_cache_refill_stats_fork();   // dev: the refill's upload counters   // src/llama-moecache-fork.cpp: the refill a prompt left behind is still uploading
+bool llama_moe_cache_rp_owed_fork();                                     // a prompt pass's RAM pool loan waits for decode (rp_give)
+void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf);   // the loan back at decode start
 bool llama_moe_cache_tuning_fork();      // a self-tune cycle is open (the decode tuners take turns: src/llama-estimate-fork.h)
 void llama_moe_cache_threads_searching_fork(bool on);
 void llama_moe_cache_decode_team_fork(int n_threads);   // src/llama-moecache-fork.cpp: a decode team that spins beside the bell pool (src/llama-bellsize-fork.h)
@@ -5521,6 +5523,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // only for a call with a pass to size: a decode token opened and parsed /proc/meminfo and two hugepage files here, 35 to 40 us of every token with the
     // card idle (perf of the decode thread, Qwen3.8, 2026-11-19), for a limit that one token never reaches
     if (cparams.moe_cache && memory && !pass_call) {   // what the block below keeps current for the RAM checks, without its file reads
+        if (backend_cpu && llama_moe_cache_rp_owed_fork()) {
+            // the prompt passes borrowed RAM from the RAM pool for their host buffer (rp_give): the scheduler kept that buffer at its prompt size into decode, and
+            // the loan came back only between requests, by what RAM was left beside it (W10 8 GB Inkling 12k, 2026-11-29: pool 4.4 -> 1.0 GiB over five passes,
+            // 27% of decode misses from the SSD, decode 25.6 -> 12.9 o/s, the grow after the request added 0.41 GiB). The buffer goes back now, as the expert
+            // cache's start gives the cards' buffers back (set_external_buffer with none): the allocator reserves the decode graph's own size when it is placed,
+            // and the pool takes its loan back before this token runs. The next prompt pins its buffer again (a pass that borrows, only).
+            synchronize();
+            const size_t released = ggml_backend_sched_get_buffer_size(sched.get(), backend_cpu);
+            ggml_backend_sched_set_external_buffer(sched.get(), backend_cpu, nullptr, 0, 0);
+            gf_res_prev_active = nullptr;   // no graph placed in the released buffer is reused
+            const uint64_t k = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
+            const double dec = g_host_ok ? (double) n_tokens_all * std::max(1.0, g_host_a * (double) k + g_host_b) + g_host_d * (double) k + g_host_c : 0.0;   // the startup fit
+            llama_moe_cache_rp_repay_fork(released - std::min(released, ggml_backend_sched_get_buffer_size(sched.get(), backend_cpu)), (size_t) std::max(0.0, dec));
+        }
         g_host_held = backend_cpu ? (uint64_t) ggml_backend_sched_get_buffer_size(sched.get(), backend_cpu) : 0;
         g_host_ub   = cparams.n_ubatch;
     }
