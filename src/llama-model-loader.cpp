@@ -2159,6 +2159,14 @@ bool llama_model_loader::load_all_data(
     std::vector<ggml_tensor *> conv_list;
     for (struct ggml_tensor * t : tensors) { if (conv_wanted(t)) { conv_list.push_back(t); } }
     llama_dense_cache_writer_fork dcw;   // fork (--moe dense-cache): the converted tensors also go to the cache file, in this order
+    // the cache file holds each tensor in the model FILE's shape (the side-file check compares with it): a tensor the model reshapes on load (TENSOR_ALLOW_RESHAPE,
+    // ERNIE 5.5 attn_output_a: file [4096, 8192], model [4096, 1024, 8]) was written in the model's shape and the next start refused the cache, 2026-11-30
+    std::vector<ggml_tensor> dc_shape_copy(conv_list.size());
+    std::vector<const ggml_tensor *> dc_file_shapes;
+    for (size_t i = 0; i < conv_list.size(); ++i) {
+        dc_shape_copy[i] = llama_dense_cache_file_shape_fork(*conv_list[i], get_tensor_meta(conv_list[i]->name));
+        dc_file_shapes.push_back(&dc_shape_copy[i]);
+    }
     if (!g_dense_cache_out.empty() && !conv_list.empty()) {
         size_t need = 0;
         for (const ggml_tensor * t : conv_list) { need += ggml_nbytes(t) + GGUF_DEFAULT_ALIGNMENT; }
@@ -2168,7 +2176,7 @@ bool llama_model_loader::load_all_data(
         const auto sp = std::filesystem::space(dir, ec);
         if (ec || sp.available < need + ((size_t) 4 << 30)) {   // never fill the disk: 4 GiB stay free beside it
             LLAMA_LOG_WARN("%s: dense cache: not written (%.2f GiB needed, %.2f GiB free in %s)\n", __func__, need / 1073741824.0, ec ? 0.0 : sp.available / 1073741824.0, dir.string().c_str());
-        } else if (!dcw.begin(g_dense_cache_out, std::vector<const ggml_tensor *>(conv_list.begin(), conv_list.end()), llama_moe_get_opt("dense-cache-model"))) {
+        } else if (!dcw.begin(g_dense_cache_out, dc_file_shapes, llama_moe_get_opt("dense-cache-model"))) {
             LLAMA_LOG_WARN("%s: dense cache: cannot write %s\n", __func__, g_dense_cache_out.c_str());
         }
     }

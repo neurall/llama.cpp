@@ -11,7 +11,7 @@ int main() {
     check("name", llama_dense_cache_name_fork("/c", "/m/x/ERNIE.gguf", 123, "q6_k.hc1") == "/c/ERNIE.gguf.123.q6_k.hc1.gguf");
     check("name, windows path", llama_dense_cache_name_fork("C:/c", "N:\\m\\a.gguf", 5, "t") == "C:/c/a.gguf.5.t.gguf");
 
-    ggml_init_params ip = { 8 * ggml_tensor_overhead(), nullptr, true };
+    ggml_init_params ip = { 16 * ggml_tensor_overhead(), nullptr, true };
     ggml_context * ctx = ggml_init(ip);
     ggml_tensor * a = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 64, 3);   // 3 rows of 68 bytes: 204, padded to 224
     ggml_tensor * b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 5);
@@ -53,6 +53,17 @@ int main() {
         FILE * f = fopen(p2.c_str(), "rb"), * f2 = fopen(w.tmp.c_str(), "rb");
         check("incomplete: no file, no part", !f && !f2);
         if (f) { fclose(f); } if (f2) { fclose(f2); }
+    }
+    {   // a tensor the model reshaped on load is stored in the file's shape, same bytes
+        ggml_tensor * m3 = ggml_new_tensor_3d(ctx, GGML_TYPE_Q8_0, 64, 2, 4);   // the model's [64, 2, 4]
+        ggml_tensor * f2 = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 64, 8);      // the file's [64, 8]
+        const ggml_tensor s = llama_dense_cache_file_shape_fork(*m3, f2);
+        check("file shape: ne", s.ne[0] == 64 && s.ne[1] == 8 && s.ne[2] == 1 && s.ne[3] == 1);
+        check("file shape: same bytes", ggml_nbytes(&s) == ggml_nbytes(m3));
+        check("file shape: contiguous strides", s.nb[1] == 68 && s.nb[2] == 68 * 8);
+        const ggml_tensor k = llama_dense_cache_file_shape_fork(*m3, nullptr);
+        check("no file tensor: model shape kept", k.ne[1] == 2 && k.ne[2] == 4);
+        check("other element count: model shape kept", llama_dense_cache_file_shape_fork(*m3, a).ne[2] == 4);
     }
     std::remove(path.c_str());
     ggml_free(ctx);
