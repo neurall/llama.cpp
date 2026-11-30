@@ -9,7 +9,7 @@
 //   [#8]      the lend potential walks the same gaps (block-aligned starts) as the placement              -> test_regress_potential_matches_place
 //   [#9]      capacity is the largest gap, not pool bytes / row                                           -> test_regress_capacity_is_gap
 //   [#10]     capacity and claim check are the LEAST over every card                                      -> test_regress_least_over_cards
-//   [2026-11-30] the pool guard names the block that holds a write's bytes (a claimed grid block, a stream shadow's) -> test_regress_guard_owner
+//   [2026-11-30] the pool guard names the block that holds a write's bytes (a claimed grid block, a stream shadow's), a done ring entry's copy is cs_copy's -> test_regress_guard_owner
 //   plus the allocator itself: block sizing, lend granularity (never more blocks than a class has), the owner ledger under random operations with a byte-exact
 //   check that no two owners claim the same byte, the gate, the range map's collision rule, and the range map and free list from many threads.
 //
@@ -1497,12 +1497,13 @@ static void test_regress_guard_owner() {
         return poolg_block_at(segs, [&](int32_t q) { return (int32_t) ps[(size_t) q].owner.size(); }, [&](int32_t q, int32_t b) { return ps[(size_t) q].owner[(size_t) b]; }, at);
     };
     // guard_dma's verdict on a named copy [lo, hi) outside the lend and the zone: "" or what is wrong (the old rule: its end first, then any owner below 0)
-    auto judge = [&](const std::vector<tseg> & segs, const std::vector<tps> & ps, size_t lo, size_t hi, bool old_rule) -> std::string {
+    auto judge = [&](const std::vector<tseg> & segs, const std::vector<tps> & ps, size_t lo, size_t hi, bool old_rule, bool handed_on = false) -> std::string {
         const poolg_hit h = old_rule ? old_at(segs, ps, lo) : new_at(segs, ps, lo);
         const std::string owner = fmt("class %d block %d +%zu owner %d", h.pcls, h.b, lo - h.lo, h.own), end = fmt("across the end of class %d block %d", h.pcls, h.b);
         if (h.pcls < 0) { return "in no region"; }
         if (old_rule)   { return hi > h.hi ? end : h.own < 0 ? owner : ""; }
-        return !poolg_expert_owner(h.own) ? owner : hi > h.hi ? end : "";
+        const poolg_why w = poolg_copy_why(h, hi, handed_on);   // the engine's verdict (guard_dma)
+        return w == POOLG_NOT_EXPERT ? owner : w == POOLG_PAST_END ? end : w == POOLG_NO_BLOCK ? "in no region" : "";
     };
     auto layout = [](const std::vector<tseg> & segs, const std::vector<int32_t> & grid) {   // grid[class]: the blocks of its grid (its home first)
         std::vector<tps> ps(segs.size());
@@ -1549,6 +1550,27 @@ static void test_regress_guard_owner() {
         std::string bad;
         for (int32_t own : { -1, -2, -3, POOLX_ROOM }) { ps[0].owner[801] = own; bad += judge(segs, ps, s0, s0 + 704000, false).empty() ? fmt(" %d passed", own) : ""; }
         report("sim card, new rule: still flags a free, lent, zone or CUDA's-room block", bad.empty(), bad);
+    }
+    {   // W10 4060, Qwen3.8 14k ("903 x 2.24 MiB (43 layers), 58 x 3.32 MiB (1 layers, grid of 687), 84 x 3.08 MiB (4 layers, grid of 678)", a layer in 3 chunks): a
+        // class 0 shadow's entry (pass position 4) holds class 0 block 200; the host marks it done, then layer 2's entry claims class 1 grid blocks 270 and 271 over it.
+        // The shadow's down slice began 9 ms after its queueing: "across the end of expert block 270 of class 1 ... class 1 block 270 +3145728: L2 e24 ... L2 e25"
+        const std::vector<tseg> segs = { { 1, 0, 3483776, 58 }, { 2, 202059008, 3231360, 84 }, { 0, 473493248, 2344320, 903 } };
+        std::vector<tps> ps = layout(segs, { 903, 687, 678 });
+        ps[0].free.erase(std::find(ps[0].free.begin(), ps[0].free.end(), 200));
+        ps[0].owner[200] = POOLX_SHADOW0 - 1;
+        for (int32_t b : { 270, 271 }) { poolx_take_bytes(segs, ps, 1, b, [](int32_t, int32_t) {}); ps[1].owner[(size_t) b] = 2; }
+        const size_t d0 = 473493248 + (size_t) 200 * 2344320 + 1408000;   // 921600 bytes at class 1 block 270 +3145728
+        const poolg_hit h = new_at(segs, ps, d0);
+        const std::string at = fmt("class %d block %d +%zu", h.pcls, h.b, d0 - h.lo), first = judge(segs, ps, d0, d0 + 921600, false);
+        const std::string done = judge(segs, ps, d0, d0 + 921600, false, poolg_ring_handed_on(1, 4, 1, 5));
+        report("W10 card, owners alone: the done shadow's down slice is across the end of class 1 block 270 +3145728 (the log)",
+               at == "class 1 block 270 +3145728" && first == "across the end of class 1 block 270", at + ": " + first);
+        report("W10 card, a ring copy of a done entry: no line", done.empty(), done);
+        report("W10 card, an entry not done yet (or a worker's copy): still checked, a pass that is over: handed on",
+               !poolg_ring_handed_on(1, 4, 1, 4) && !poolg_ring_handed_on(1, 4, 1, 0) && poolg_ring_handed_on(1, 4, 2, 0));
+        std::string bad;
+        for (int32_t own : { -2, -3, POOLX_ROOM }) { ps[1].owner[270] = own; bad += judge(segs, ps, d0, d0 + 921600, false, true).empty() ? fmt(" %d passed", own) : ""; }
+        report("W10 card, a handed-on ring copy over a lend, the zone or CUDA's room: still a line", bad.empty(), bad);
     }
     std::mt19937_64 rng(g_seed + 31);
     long n_bytes = 0, bad_new = 0, miss_old = 0, two = 0; std::string first;

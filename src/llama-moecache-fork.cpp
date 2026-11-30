@@ -3593,9 +3593,12 @@ static void guard_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_
                     if (hi > zhi) { why = "reads past the end of the KV zone"; }
                 } else {
                     const poolg_hit h = guard_block(mc, ap, lo);   // the block that holds these bytes now, whichever class's grid it is
-                    if (h.pcls < 0)                      { why = "reads pool bytes in no region"; }
-                    else if (!poolg_expert_owner(h.own)) { why = tr_fmt("reads expert block %d of class %d, which is %s", h.b, h.pcls, guard_owner_name(h.own)); }
-                    else if (hi > h.hi)                  { why = tr_fmt("reads past the end of its expert block (class %d block %d)", h.pcls, h.b); }
+                    switch (poolg_copy_why(h, hi, false)) {
+                        case POOLG_NO_BLOCK:   why = "reads pool bytes in no region"; break;
+                        case POOLG_NOT_EXPERT: why = tr_fmt("reads expert block %d of class %d, which is %s", h.b, h.pcls, guard_owner_name(h.own)); break;
+                        case POOLG_PAST_END:   why = tr_fmt("reads past the end of its expert block (class %d block %d)", h.pcls, h.b); break;
+                        case POOLG_OK:         break;
+                    }
                 }
                 if (!why.empty()) {
                     guard_violation(mc, ap, lo, hi, tr_fmt("split %d of %d node %d %s '%s' src %d '%s' (%s): %s", split_id, n_splits, j, ggml_op_name(t->op), t->name, k,
@@ -3615,11 +3618,41 @@ static void guard_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_
 // copy still runs into the same bytes (two writers at once). The record's name pointer is the same at begin and end: the key. Until 2026-11-30 the block was looked up in the
 // class homes only and a stream shadow's owner counted as no layer's: 64 false lines in every stream run (bootbatch-s8 cells, W10 Inkling 2 Mini and Qwen3.8).
 struct guard_dma_ent { const char * key; const moe_cache::alias_pool * ap; size_t lo, hi; int64_t t0; std::string who; };
+// the ring's copies as cs_copy queues them, oldest first per destination (the ring stream runs them in order; a run of experts is one 2D copy, which the hook never sees):
+// their entry's pass and position, so guard_dma knows a copy the host has handed on (poolg_ring_handed_on). cs_end clears what a backend without the hook left.
+struct guard_ring_ent { uint32_t pass; size_t q; int link; };
+static std::mutex g_gring_mu;
+static std::unordered_map<const void *, std::deque<guard_ring_ent>> g_gring;
+static void guard_ring_note(const moe_cache * mc, const void * dst, size_t q, int link) {
+    std::lock_guard<std::mutex> lk(g_gring_mu);
+    g_gring[dst].push_back({ mc->cs_pass, q, link });
+}
+static bool guard_ring_done(const moe_cache * mc, const void * dst, bool pop) {   // at the copy's begin: a ring copy of a done entry; pop: at its end
+    std::lock_guard<std::mutex> lk(g_gring_mu);
+    const auto it = g_gring.find(dst);
+    if (it == g_gring.end()) { return false; }
+    const guard_ring_ent r = it->second.front();
+    if (pop) { it->second.pop_front(); if (it->second.empty()) { g_gring.erase(it); } return false; }
+    return poolg_ring_handed_on(r.pass, r.q, mc->cs_pass, mc->cs_done[r.link]);
+}
+// a ring copy as it is queued (its entry is not done yet: its blocks are in flight, nothing may have taken them): the block is the entry's and holds its bytes
+static void guard_ring_queued(moe_cache * mc, size_t li, int32_t e, int32_t b) {
+    const layer_state & ls = csl(mc, li);
+    size_t lo = 0, hi = 0;
+    const moe_cache::alias_pool * ap = led_block(mc, ls.pcls, b, lo, hi);
+    if (!ap) { return; }
+    const poolg_hit h = guard_block(mc, *ap, lo);
+    if (h.pcls == ls.pcls && h.b == b && h.own == cs_owner(mc, li)) { return; }
+    guard_violation(mc, *ap, lo, hi, h.pcls == ls.pcls && h.b == b
+            ? tr_fmt("a ring copy of entry %zu queues expert %d into block %d of class %d, which is %s", li, e, b, ls.pcls, h.own >= 0 ? tr_fmt("L%d's", h.own).c_str() : guard_owner_name(h.own))
+            : tr_fmt("a ring copy of entry %zu queues expert %d into block %d of class %d, whose bytes class %d block %d holds", li, e, b, ls.pcls, h.pcls, h.b));
+}
 static std::mutex g_gdma_mu;
 static std::vector<guard_dma_ent> g_gdma;
 static void guard_dma(int device, const void * dst, size_t bytes, const char * who, int done) {
     if (led_on()) { led_dma(device, dst, bytes, who, done); }
     if (done) {
+        if (g_cache && who && who[0] != '\0' && who[0] != ' ') { guard_ring_done(g_cache, dst, true); }   // a named copy (the ring's are): unnamed ones (keep-hot, fills) start at blocks too
         std::lock_guard<std::mutex> lk(g_gdma_mu);
         for (size_t i = 0; i < g_gdma.size(); ++i) {
             if (g_gdma[i].key == who) { g_gdma[i] = std::move(g_gdma.back()); g_gdma.pop_back(); break; }
@@ -3642,9 +3675,12 @@ static void guard_dma(int device, const void * dst, size_t bytes, const char * w
             why = "across the edge of the lend or the KV zone";
         } else {   // the block that holds these bytes now: a grid block the ring claimed over another class's home too, a stream shadow's is an expert's
             const poolg_hit h = guard_block(mc, ap, lo);
-            if (h.pcls < 0)                      { why = "into pool bytes in no region"; }
-            else if (!poolg_expert_owner(h.own)) { why = tr_fmt("into expert block %d of class %d, which is %s", h.b, h.pcls, guard_owner_name(h.own)); }
-            else if (hi > h.hi)                  { why = tr_fmt("across the end of expert block %d of class %d", h.b, h.pcls); }
+            switch (poolg_copy_why(h, hi, guard_ring_done(mc, dst, false))) {   // a ring copy of a done entry: cs_copy checked its block as it queued it
+                case POOLG_NO_BLOCK:   why = "into pool bytes in no region"; break;
+                case POOLG_NOT_EXPERT: why = tr_fmt("into expert block %d of class %d, which is %s", h.b, h.pcls, guard_owner_name(h.own)); break;
+                case POOLG_PAST_END:   why = tr_fmt("across the end of expert block %d of class %d", h.b, h.pcls); break;
+                case POOLG_OK:         break;
+            }
         }
         const int64_t now = poolx_ranges<const void *>::now_us();
         {
@@ -15654,6 +15690,10 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
             const bool past_next = pb0 > 0 && nx == (const char *) srcs[k]->data + (size_t) (cps[i].e + 1)*sz;
             const char * dr = sdr ? sdr : rp && !rpp ? jit_direct_src(mc, rb, srcs[k], (size_t) cps[i].e*sz, sz + (past_next ? pb0 : 0), (int) mc->n_expert_used) : nullptr;
             if (rp && !rpp) { (dr ? mc->cs_n_direct : mc->cs_n_map)++; }
+            if (guard_level() > 0 && !ls.v2u && li < mc->cs_pos.size() && mc->cs_pos[li] >= 0) {   // --moe guard: these blocks now, and each copy the DMA hook sees (one expert's slice)
+                for (size_t m = 0; m < n && k == 0; ++m) { guard_ring_queued(mc, li, cps[i + m].e, cps[i + m].b); }
+                if (n == 1) { guard_ring_note(mc, (const char *) dsts[k]->data + off_of(cps[i].b, B), (size_t) mc->cs_pos[li], link); }
+            }
             ggml_backend_tensor_set_2d_async(rb, dsts[k], rpp ? rpp : dr ? dr : (const char *) srcs[k]->data + (size_t) cps[i].e*sz, off_of(cps[i].b, B), sz, n, B, sz);
             // a run from the tensor itself: each slice's past bytes are the next expert's first bytes, one strided copy for the run (one copy per expert was 12461 copies
             // before a Qwen3.8 12k split pass's first kernel: 650 ms of the scheduler thread). The tensor's last expert, when in the run, takes its zeros below.
@@ -16152,6 +16192,7 @@ static void cs_end(moe_cache * mc) {
         if (mc->link_be[k]) { ggml_backend_synchronize(mc->link_be[k]); }
         if (mc->ring_be[k]) { ggml_backend_synchronize(mc->ring_be[k]); }
     }
+    if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gring_mu); g_gring.clear(); }   // the ring's copies landed: notes a backend without the DMA hook left
     {
         std::lock_guard<std::mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
