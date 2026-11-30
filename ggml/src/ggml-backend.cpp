@@ -586,6 +586,8 @@ static bool ggml_backend_tensor_spans_fork(bool set, struct ggml_tensor * const 
         return false;
     }
     static thread_local std::vector<uint8_t> landing;
+    const int64_t t0 = ggml_time_us();
+    size_t span_bytes = 0, n_in = 0;
     std::vector<char> in_span(n, 0);
     for (const ggml_span_fork & s : spans) {
         ggml_tensor * r = (ggml_tensor *) s.key;
@@ -605,7 +607,11 @@ static bool ggml_backend_tensor_spans_fork(bool set, struct ggml_tensor * const 
             }
         }
         for (size_t i : s.parts) { in_span[i] = 1; }
+        span_bytes += s.end - s.begin;
+        n_in       += s.parts.size();
     }
+    GGML_LOG_WARN("%s: %s %zu of %zu parts as %zu spans, %.1f MiB, %.1f ms (the other parts follow on the old path)\n", __func__, set ? "set" : "get",
+                  n_in, n, spans.size(), span_bytes / 1048576.0, (ggml_time_us() - t0) / 1e3);
     std::vector<ggml_tensor *> r_tensors;
     std::vector<size_t> r_offsets, r_sizes, r_data_offsets;
     for (size_t i = 0; i < n; i++) {
