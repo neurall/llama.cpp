@@ -11674,7 +11674,8 @@ static void rp_leave_mapping(moe_cache * mc) {
         for (int k = 0; k < 3; ++k) {
             ggml_tensor * t = ts[k];
             if (!t || !ls.rp_tab[k] || ls.src_fd[k] < 0 || src_no_host(t) || !t->buffer || strcmp(ggml_backend_buffer_name(t->buffer), "CPU_Mapped") != 0) { continue; }
-            void * na = noaccess_reserve(ggml_nbytes(t));
+            bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp: the loader gave it no-access space already (no mapping at all)
+            void * na = llama_loader_noaccess_fork(t->data) ? t->data : noaccess_reserve(ggml_nbytes(t));
             GGML_ASSERT(na && "moe-cache: no address space for an expert tensor's no-access data");
             { std::lock_guard<std::mutex> lk(g_split_loc_mu); g_split_loc[t] = { ls.src_fd[k], ls.src_offs[k], (size_t) t->nb[2] }; }
             t->data = na;

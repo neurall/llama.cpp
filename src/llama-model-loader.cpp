@@ -21,6 +21,59 @@ static std::string g_dense_cache_out;   // fork: the dense cache this load write
 
 #include "ggml-alloc.h"
 #include "ggml.h"
+#include "../ggml/src/ggml-backend-impl.h"   // fork: the no-access buffer type below
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
+
+// fork: the experts the RAM pool owns (--moe rampool, the model past the pin budget) get no file mapping at all (user 2026-11-30 "ram is precious and remove stupid
+// mmap"): their tensors live in reserved address space nothing may read (no RAM, no page cache), the loader reads nothing into it, and the RAM pool and the expert
+// cache read them from the file (exps_file_locs). A reader left on such a tensor's data faults at once instead of paging the SSD in. --moe pool-nomap=0: the mapping
+static std::mutex g_noaccess_mu;
+static std::vector<std::pair<uintptr_t, uintptr_t>> g_noaccess;   // [lo, hi) of every no-access buffer
+bool llama_loader_noaccess_fork(const void * p) {   // declared where used (no header edit)
+    std::lock_guard<std::mutex> lk(g_noaccess_mu);
+    for (const auto & r : g_noaccess) { if ((uintptr_t) p >= r.first && (uintptr_t) p < r.second) { return true; } }
+    return false;
+}
+static const char * noaccess_name(ggml_backend_buffer_type_t) { return "CPU_NoAccess"; }
+static size_t noaccess_align(ggml_backend_buffer_type_t) { return ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type()); }
+static bool noaccess_is_host(ggml_backend_buffer_type_t) { return true; }
+static ggml_backend_buffer_t noaccess_alloc(ggml_backend_buffer_type_t, size_t size) {
+    size = std::max<size_t>(size, 1);
+#ifdef _WIN32
+    void * p = VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
+#else
+    void * p = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) { p = nullptr; }
+#endif
+    if (!p) { return nullptr; }
+    { std::lock_guard<std::mutex> lk(g_noaccess_mu); g_noaccess.push_back({ (uintptr_t) p, (uintptr_t) p + size }); }
+    return ggml_backend_cpu_buffer_from_ptr(p, size);   // kept for the process (address space only)
+}
+static ggml_backend_buffer_type_t noaccess_buft() {
+    static ggml_backend_buffer_type t = {
+        /* .iface   = */ {
+            /* .get_name         = */ noaccess_name,
+            /* .alloc_buffer     = */ noaccess_alloc,
+            /* .alloc_buffer_n   = */ nullptr,
+            /* .get_alignment    = */ noaccess_align,
+            /* .get_max_size     = */ nullptr,
+            /* .get_alloc_size   = */ nullptr,
+            /* .get_alloc_size_n = */ nullptr,
+            /* .is_host          = */ noaccess_is_host,
+        },
+        /* .device  = */ ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU),
+        /* .context = */ nullptr,
+    };
+    return &t;
+}
+static bool g_pool_nomap = false;
 #include "gguf.h"
 #include "llama-hparams.h"
 #include "llama.h"
@@ -1067,6 +1120,15 @@ llama_model_loader::llama_model_loader(
         LLAMA_LOG_WARN("%s: mmap is not supported on this platform\n", __func__);
         this->use_mmap = false;
     }
+    {   // fork: the RAM pool owns the experts (the model past the pin budget): no mapping (g_pool_nomap above)
+        const char * rp = llama_moe_get_opt("rampool"), * nm = llama_moe_get_opt("pool-nomap");
+        g_pool_nomap = this->use_mmap && rp && atoi(rp) != 0 && pin_budget > 0 && n_bytes > pin_budget && !(nm && atoi(nm) == 0);
+        if (g_pool_nomap) {
+            this->use_mmap = false;
+            llama_moe_set_opt("pool-nomap", "1");
+            LLAMA_LOG_INFO("%s: no file mapping: the RAM pool reads the experts from the file, the other weights are read into host buffers\n", __func__);
+        }
+    }
 
     this->check_tensors = check_tensors;
     this->no_alloc = no_alloc;
@@ -1523,13 +1585,15 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // avoid using a host buffer when using mmap, except for as much as the pin budget allows (fork): a model that does not fit pinned RAM is pinned as far as
         // the RAM and the huge-page pool reach, in tensor order, and the rest is mapped (--moe pin-budget=BYTES, set by common_init_from_params)
         auto * buft_dev = ggml_backend_buft_get_device(buft);
-        if (use_mmap && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
+        if ((use_mmap || g_pool_nomap) && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
             // a table read by rows on demand is never pinned, whatever the budget: a token touches a few hundred of its bytes (DeepSeek's Engram table: 103 GiB, 144 bytes
             // a row, 48 rows a token), and it comes first in tensor order, so pinning it would eat the budget of the experts, which are read whole in every pass
             // --moe rampool=1 on a model over the budget: no expert tensor is pinned in tensor order, the RAM pool (llama-moecache-fork.cpp) pins expert slices by heat from what is left
             static const bool rampool = [] { const char * v = llama_moe_get_opt("rampool"); return v && atoi(v) != 0; }();
             const bool pool_exps = pin_plan_fork_pool_tensor(ggml_get_name(t_meta), rampool && n_bytes > pin_budget, pin_used + ggml_nbytes(t_meta) <= pin_budget);   // a fused gate_up that fits is pinned (src/llama-pinplan-fork.h)
-            if (!(flags & TENSOR_READ_LAZY) && !pool_exps && pin_used + ggml_nbytes(t_meta) <= pin_budget) {
+            if (pool_exps && g_pool_nomap && !(flags & TENSOR_READ_LAZY)) {
+                buft = noaccess_buft();   // the pool's: address space only
+            } else if (!(flags & TENSOR_READ_LAZY) && !pool_exps && pin_used + ggml_nbytes(t_meta) <= pin_budget) {
                 pin_used += ggml_nbytes(t_meta);   // this tensor is read into pinned memory
                 if (rampool) { llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str()); }   // the pool's share is the budget minus this
             } else {
@@ -2003,7 +2067,7 @@ bool llama_model_loader::load_all_data(
     std::map<ggml_backend_buffer_t, std::unique_ptr<std::atomic<size_t>>> pr_left;
     if (pin_one) {
         for (ggml_tensor * t : tensors) {
-            if (!t->buffer || !t->data || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
+            if (!t->buffer || !t->data || !ggml_backend_buffer_is_host(t->buffer) || llama_loader_noaccess_fork(t->data)) { continue; }
             auto & a = pr_left[t->buffer];
             if (!a) { a = std::make_unique<std::atomic<size_t>>(0); }
             *a += ggml_nbytes(t);
@@ -2212,6 +2276,7 @@ bool llama_model_loader::load_all_data(
         f->read_raw(conv_buf[slot].get(), n*sizeof(ggml_bf16_t));
     };
     for (struct ggml_tensor * cur : tensors) {
+        if (cur->data && llama_loader_noaccess_fork(cur->data)) { size_done += ggml_nbytes(cur); continue; }   // the RAM pool's: read from the file when asked (g_pool_nomap)
         const auto * weight = get_weight(ggml_get_name(cur));
         if (weight == nullptr) {
             // this can happen with split experts models
