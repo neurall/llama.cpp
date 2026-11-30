@@ -21,4 +21,6 @@ assert len(rc.pending(db, "2026-01-02 00:00:00")) == 2
 rc.ack(db, [2, 3], "known")
 assert rc.pending(db, "2026-01-02 00:00:00") == [] and rc.report(db, d, "2026-01-02", ["cell"])[1] == 0
 assert rc.unread(db, "2026-01-02") == [1]
+assert any(f.startswith("judge:") for f in rc.flags({"ok": "1", "judge": "nonsense 1: loop", "n_gen": 2, "out_chars": "20", "uniq4": 1}))
+assert not any(f.startswith("judge:") for f in rc.flags({"ok": "1", "judge": "good 4: fine", "n_gen": 2, "out_chars": "20", "uniq4": 1}))
 print("runcheck: all passed")
