@@ -257,6 +257,29 @@ static void test_keep_experts() {
     report("a quant tier is never moved", kvx_keep_experts(1, 9 * blk, 0, true) == 1 && kvx_keep_experts(2, 9 * blk, 0, true) == 2);
 }
 
+// kv-keep-experts by time: the two measured cases. Inputs: (log) read from a server log, (A/B) back-derived from a measured on/off pair, (assumed) no source yet.
+struct keep_case {
+    const char * name;
+    double evict_f16, evict_q8;   // expert bytes each tier's KV takes (log)
+    int    want;                  // the faster tier by the A/B
+};
+static const double MiB = 1048576.0;
+// PC1 Qwen3.8 IQ4_XS 12k (rel_ernie6-qni4.server.log): kv-keep-experts: 14810 tokens: f16 takes 136 MiB of experts, q8_0 71 MiB. A/B: f16 2491/2788 i/s 80.4/81.0 o/s,
+// q8_0 2123/2299 i/s 78.6/79.6 o/s: f16 is faster in both
+static const keep_case PC1_QWEN_12K { "PC1 Qwen3.8 12k: f16 (136 vs 71 MiB of 36 GiB)", 136 * MiB, 71 * MiB, 0 };
+// the same at pf60k (68276 prompt tokens): kv-keep-experts: 69300 tokens: f16 takes 1732 MiB of experts, q8_0 1428 MiB. A/B: f16 2523/2871 i/s 66.3 o/s, q8_0 2247/2416 i/s 50.0/67.1 o/s
+static const keep_case PC1_QWEN_60K { "PC1 Qwen3.8 60k: f16 (1732 vs 1428 MiB)", 1732 * MiB, 1428 * MiB, 0 };
+// W10 RTX 4060 8 GB Inkling 2 Mini 12k request 2: f16 takes 290 blocks (3 MiB) more than q8_0. A/B: q8_0 380.8 i/s 28.68 o/s, f16 332.5 i/s 26.59 o/s
+static const keep_case W10_INK_12K { "W10 Inkling 12k: q8_0 (290 blocks)", 290 * 3 * MiB, 0, 1 };
+
+static void test_keep_cases() {
+    printf("kv-keep-experts, measured cases:\n");
+    for (const keep_case * c : { &PC1_QWEN_12K, &PC1_QWEN_60K, &W10_INK_12K }) {
+        const int got = kvx_keep_experts(0, (size_t) c->evict_f16, (size_t) c->evict_q8, true);
+        report(c->name, got == c->want, fmt("got %s", got == 0 ? "f16" : "q8_0"));
+    }
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -268,6 +291,7 @@ int main(int argc, char ** argv) {
     test_ladder();
     test_capacity_and_host();
     test_keep_experts();
+    test_keep_cases();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
