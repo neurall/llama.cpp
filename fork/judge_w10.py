@@ -12,7 +12,7 @@ import hashlib, json, os, sqlite3, subprocess, sys, time, urllib.request, re
 PARTS = (300, 1000)   # tokens of an answer's end, read from the end backward, each piece on its own. The next piece only if this one seems fine: the first piece called nonsense ends the reading
 PARTS_DEEP = (1000, 4000, 8000)   # the second opinion reads further; the server's context is 16384
 SECOND_PORT = 8191   # Qwen3.8-27B, started by the first flagged row. On the CPU: Qwen3.6 keeps the card
-SECOND_CMD = [r"N:\build\stock-de7fa0a3c\llama-server.exe", "-m", r"N:\m\Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf", "--host", "0.0.0.0", "--port", str(SECOND_PORT), "-np", "1", "-c", "16384", "-ngl", "0", "--no-webui"]
+SECOND_CMD = [r"N:\dev\fork\build\stock-de7fa0a3c\llama-server.exe", "-m", r"N:\m\Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf", "--host", "0.0.0.0", "--port", str(SECOND_PORT), "-np", "1", "-c", "16384", "-ngl", "0", "--no-webui"]
 SECOND_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "second.log")
 BAD = 2   # quality at or below this is nonsense. Measured 2026-11-01: damaged texts, loops and `!!!!` 1-2, real answers 3-5. A separate true/false field came back false for every text, so the scale alone decides
 MIN_CHARS = 16   # a shorter answer is too little to tell (prompt rows ask for one token)

@@ -137,7 +137,7 @@ if engine == "strata":
     srv = subprocess.Popen(cmd, stdout=sl, stderr=subprocess.STDOUT)   # `launch` starts the engine and returns once it serves
     stop = lambda: subprocess.run([STRATA, "launch", "--stop"], capture_output=True)
 else:
-    root = os.path.dirname(os.path.dirname(engine))   # N:\\build: the builds' directory, every cell's server runs from a build under it
+    root = os.path.dirname(os.path.dirname(engine))   # N:\\dev\\fork\\build: the builds' directory, every cell's server runs from a build under it
     for pid in stale_servers(procs_now(), root):   # a server a stopped cell left: it holds pinned and committed memory the new one needs
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True); log(f"stale server {pid} of an earlier cell stopped")
     save_start_state(run)   # after the stale servers are gone: what this cell's server finds
