@@ -1369,6 +1369,9 @@ private:
                 // note: for sleeping == false, event is emitted by load_model()
             }
             SRV_INF("%s", "server is entering sleeping state\n");
+            if (prompt_cache) {
+                prompt_cache->spare_drop();   // fork: a sleeping server keeps no spare buffer
+            }
             destroy();
         } else {
             SRV_INF("%s", "server is exiting sleeping state\n");
@@ -1778,6 +1781,11 @@ private:
 
             slot.callback_on_release = [this](int id_slot) {
                 queue_tasks.pop_deferred_task(id_slot);
+                // fork: the next save of this slot's state lands in a buffer touched now (server-spare-fork.h)
+                const server_slot * s = get_slot_by_id(id_slot);
+                if (prompt_cache && ctx_tgt && s && s->prompt.tokens.size() > 0) {
+                    prompt_cache->spare_prepare(s->prompt.tokens.size(), llama_state_seq_get_size_ext(ctx_tgt, id_slot, LLAMA_STATE_SEQ_FLAGS_NONE));
+                }
             };
 
             slot.callback_on_reset = [this](const server_slot & slot) {

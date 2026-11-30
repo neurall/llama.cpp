@@ -16,6 +16,7 @@
 #include "ggml-sched-fork.h"
 #include "ggml-sched-reset-fork.h"
 #include "ggml-bell-fork.h"
+#include "ggml-span-fork.h"
 #include "ggml-impl.h"
 
 #include <assert.h>
@@ -558,6 +559,73 @@ static size_t ggml_backend_tensor_run_2d(const struct ggml_tensor * const * tens
     return j - i;
 }
 
+// fork: the parts of a get_n batch that lie close together in one allocation, copied as one span each through a host landing buffer and spread to their places
+// with memcpy (ggml-span-fork.h: the rule and the case, Inkling's 51264-part prompt save). Parts of host buffers, large parts and parts far apart are left out.
+// set (set_n): the parts gathered into the landing buffer and written as one span, only where they tile it exactly (no byte outside them is written).
+// true: every part copied (the parts outside the spans through ggml_backend_tensor_get_n / set_n); false: nothing copied, no span pays off.
+static bool ggml_backend_tensor_spans_fork(bool set, struct ggml_tensor * const * tensors, void * data, const size_t * offsets, const size_t * sizes,
+        const size_t * data_offsets, size_t n) {
+    if (n < 2) {
+        return false;
+    }
+    size_t n_runs = 0, payload = 0;
+    for (size_t i = 0, k, st, sd; i < n; i += k) { k = ggml_backend_tensor_run_2d(tensors, offsets, sizes, data_offsets, i, n, &st, &sd); n_runs++; }
+    for (size_t i = 0; i < n; i++) { payload += sizes[i]; }
+    if (!ggml_span_worth_fork(n_runs, payload, GGML_SPAN_CALL_BYTES_FORK)) {
+        return false;
+    }
+    std::vector<ggml_span_part_fork> parts(n);
+    for (size_t i = 0; i < n; i++) {
+        const ggml_tensor * r = tensors[i]->view_src ? tensors[i]->view_src : tensors[i];
+        const char * p = (const char *) tensors[i]->data + offsets[i];
+        const bool ok = !ggml_backend_buffer_is_host(r->buffer) && p >= (const char *) r->data && p + sizes[i] <= (const char *) r->data + ggml_nbytes(r);
+        parts[i] = { (uintptr_t) r, ok ? (size_t) (p - (const char *) r->data) : 0, ok ? sizes[i] : 0 };   // size 0: in no span
+    }
+    const std::vector<ggml_span_fork> spans = ggml_span_plan_fork(parts, GGML_SPAN_CALL_BYTES_FORK, set);
+    if (spans.empty()) {
+        return false;
+    }
+    static thread_local std::vector<uint8_t> landing;
+    const int64_t t0 = ggml_time_us();
+    size_t span_bytes = 0, n_in = 0;
+    std::vector<char> in_span(n, 0);
+    for (const ggml_span_fork & s : spans) {
+        ggml_tensor * r = (ggml_tensor *) s.key;
+        for (size_t off = s.begin; off < s.end; off += GGML_SPAN_LANDING_FORK) {
+            const size_t len = std::min(GGML_SPAN_LANDING_FORK, s.end - off);
+            if (landing.size() < len) { landing.resize(len); }
+            if (!set) {
+                ggml_backend_tensor_get(r, landing.data(), off, len);
+            }
+            for (size_t i : s.parts) {
+                const size_t lo = std::max(off, parts[i].dev), hi = std::min(off + len, parts[i].dev + parts[i].size);
+                if (lo < hi && set)  { memcpy(landing.data() + (lo - off), (const char *) data + data_offsets[i] + (lo - parts[i].dev), hi - lo); }
+                if (lo < hi && !set) { memcpy((char *) data + data_offsets[i] + (lo - parts[i].dev), landing.data() + (lo - off), hi - lo); }
+            }
+            if (set) {
+                ggml_backend_tensor_set(r, landing.data(), off, len);   // the pool guard sees the span there, the parts' bytes exactly
+            }
+        }
+        for (size_t i : s.parts) { in_span[i] = 1; }
+        span_bytes += s.end - s.begin;
+        n_in       += s.parts.size();
+    }
+    GGML_LOG_WARN("%s: %s %zu of %zu parts as %zu spans, %.1f MiB, %.1f ms (the other parts follow on the old path)\n", __func__, set ? "set" : "get",
+                  n_in, n, spans.size(), span_bytes / 1048576.0, (ggml_time_us() - t0) / 1e3);
+    std::vector<ggml_tensor *> r_tensors;
+    std::vector<size_t> r_offsets, r_sizes, r_data_offsets;
+    for (size_t i = 0; i < n; i++) {
+        if (!in_span[i]) { r_tensors.push_back(tensors[i]); r_offsets.push_back(offsets[i]); r_sizes.push_back(sizes[i]); r_data_offsets.push_back(data_offsets[i]); }
+    }
+    if (set) {
+        ggml_backend_tensor_set_n(r_tensors.data(), data, r_offsets.data(), r_sizes.data(), r_data_offsets.data(), r_tensors.size());
+    } else {
+        std::vector<const ggml_tensor *> c_tensors(r_tensors.begin(), r_tensors.end());
+        ggml_backend_tensor_get_n(c_tensors.data(), data, r_offsets.data(), r_sizes.data(), r_data_offsets.data(), c_tensors.size());
+    }
+    return true;
+}
+
 // fork: the pool guard (--moe guard, registered by llama-moecache-fork.cpp). Writes into device memory that ggml makes on its own (tensor set, memset and copy,
 // CUDA's init_tensor padding clear, the matmuls' padding clear) pass through here first, so a write into bytes another owner holds right now is named where it
 // happens (2026-11-10: init_tensor zeroed row padding inside cached experts, which no check of ours could see). NULL: off, one pointer test per call.
@@ -796,6 +864,10 @@ void ggml_backend_tensor_set_n(struct ggml_tensor * const * tensors, const void 
         }
     }
 
+    if (ggml_backend_tensor_spans_fork(true, tensors, const_cast<void *>(data), offsets, sizes, data_offsets, n_tensors)) {
+        return;
+    }
+
     if (same_buft && buf->iface.set_tensor_n != NULL) {
         for (size_t i = 0; i < n_tensors; i++) {   // fork: the pool guard sees these writes as it sees tensor_set's (the state file's load came through tensor_set)
             ggml_backend_fork_pool_access(tensors[i], (const char *) tensors[i]->data + offsets[i], sizes[i], "tensor_set_n");
@@ -865,6 +937,10 @@ void ggml_backend_tensor_get_n(const struct ggml_tensor * const * tensors, void 
         } else if (buf->buft != tensor_buf->buft) {
             same_buft = false;
         }
+    }
+
+    if (ggml_backend_tensor_spans_fork(false, const_cast<ggml_tensor * const *>(tensors), data, offsets, sizes, data_offsets, n_tensors)) {
+        return;
     }
 
     if (same_buft && buf->iface.get_tensor_n != NULL) {

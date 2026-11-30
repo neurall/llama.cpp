@@ -3,6 +3,7 @@
 #include "server-common.h"
 #include "server-task.h"
 
+#include <future>
 #include <list>
 #include <memory>
 #include <vector>
@@ -67,7 +68,7 @@ struct server_prompt_cache_state {
     server_prompt_data data;
 
     size_t size() const {
-        size_t res = data.size();
+        size_t res = data.main.capacity() + data.drft.capacity();   // fork: a state saved into the prompt cache's spare may hold more than it uses (server-spare-fork.h)
 
         for (const auto & ckpt : prompt.checkpoints) {
             res += ckpt->size();
@@ -108,6 +109,16 @@ struct server_prompt_cache {
     bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot);
 
     void update();
+
+    // fork: the spare buffer (server-spare-fork.h): allocated and touched on a background thread after a request ends, taken by the next save of that size
+    std::future<common_state_data> spare;
+    size_t spare_bytes = 0;   // counted in size()
+
+    // a spare for a slot's state of `need` bytes at `n_tokens` tokens, where the rules let one be made
+    void spare_prepare(size_t n_tokens, size_t need);
+
+    // the spare freed (a preparation still running is waited for)
+    void spare_drop();
 };
 
 // what the scheduler needs to know about a slot
