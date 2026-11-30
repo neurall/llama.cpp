@@ -480,7 +480,7 @@ static void test_no_zone_cap() {
     struct seg { size_t base = 0, B = 0; int n = 0, pcls = 0; };
     struct pool { std::vector<int> kvt; std::vector<seg> segs; size_t span = 0, kv_h = 0, kv_fixed = 0, kv_row = 0, floor_end = 0, tail_end = 0, kv_start = 0; } ap;   // the kv-zone templates read these; kvt empty: no zone
     const double MiB = 1048576.0, row = 1151.0 * 1024.0;
-    ap.span = 3898506368;
+    ap.span = ap.tail_end = ap.floor_end = 3898506368;   // no ring reserve: the floor at the tail, as the layout sets it
     std::vector<std::pair<int32_t, size_t>> pts;
     for (auto m : { std::pair<int32_t, double>{ 2688, 1161.1 + 60.2 }, { 2752, 1159.4 + 61.7 } }) {
         pts.push_back({ m.first, (size_t) ppx_need_for_outputs(m.second * MiB, 0, row, m.first, 7168) });
@@ -495,6 +495,56 @@ static void test_no_zone_cap() {
     // the run's own later sizes at all-output passes (independent of the inputs above): 1639 tokens 2532.7 MiB, 1024 tokens 1585.2 MiB: a line through them at the planned pass
     const double real = 1585.2 + (2532.7 - 1585.2) / (1639 - 1024) * (pass - 1024.0);
     report("the planned equal pass fits by the run's all-output graphs", real * MiB <= (double) ap.span, fmt("%u passes of %u: %.0f MiB", passes, pass, real));
+}
+
+static void test_no_zone_floor() {
+    printf("a pool without a KV zone keeps the stream's ring floor too (kd2-tail0, kd2-tm0: Qwen3.8 IQ4_XS, simulated 8 GiB card, 2026-11-30)\n");
+    // CUDA0 with kv-tail=0 or kv-token-major=0: the KV in its own buffer, no zone in the pool. The classes in memory order, the fewest layers first: 1 layer of
+    // IQ4_XS up and gate with Q8_0 down (a grid over the pool), 4 layers of IQ3_S with Q8_0 down (a grid), 43 layers of IQ3_S with IQ4_NL down (its last blocks
+    // the tail area); 512 experts a layer, the block bytes are poolx_block_class of the GGUF's slices. A request of 15482 tokens to 15486 cells was planned as
+    // 2 passes of at most 8544 (8416 in kd2-tm0) with a layer in 1 chunk, the ring floor 1708 MiB short of the tail: the 7936-token pass's graph took 808 (801)
+    // class-0 blocks in front of the tail area and left 130 for a layer of 512, "cstream: layer 0 finds too few blocks for its experts". The graph line is the
+    // start-up probes': 5856 tokens 1637.1 + 162.3 MiB, 8608 tokens 2406.2 + 238.1 MiB; the micro-batch 8608.
+    struct R { int32_t E, gn; size_t B, gbase; };
+    struct seg { size_t base = 0, B = 0; int n = 0, pcls = 0; };
+    struct pool { std::vector<int> kvt; std::vector<seg> segs; size_t span = 0, kv_h = 0, kv_fixed = 0, kv_row = 0, floor_end = 0, tail_end = 0, kv_start = 0; };   // kvt empty: no zone
+    struct shape { const char * name; int n[3], gn[3], tail; double pool_mib; int lent0; };
+    const shape runs[2] = { { "kd2-tail0", { 78, 96, 1032 }, { 798, 776, 1032 },  94, 2862.3, 808 },
+                            { "kd2-tm0",   { 79, 100, 1075 }, { 798, 775, 1075 }, 144, 2974.0, 801 } };
+    const double MiB = 1048576.0;
+    const size_t B[3] = { 3483776, 3231360, 2344320 };
+    const int    E = 512;
+    double a = 0.0, b = 0.0;
+    const bool line = ppx_lend_line({ { 5856, (size_t) ((1637.1 + 162.3) * MiB) }, { 8608, (size_t) ((2406.2 + 238.1) * MiB) } }, a, b);
+    for (const auto & r : runs) {
+        pool ap; std::vector<R> rc; size_t at = 0;
+        for (int i = 0; i < 3; ++i) { seg s; s.base = at; s.B = B[i]; s.n = r.n[i]; s.pcls = i; ap.segs.push_back(s); rc.push_back({ E, r.gn[i], B[i], at }); at += (size_t) r.n[i] * B[i]; }
+        ap.tail_end = ap.span = at - (size_t) r.tail * B[2];   // the tail area's start: the lend, the ring and a zone stop there
+        size_t fe1 = 0;
+        const bool ring1 = ppx_ring_floor(rc, ap.segs, ap.tail_end, 1, fe1);
+        const int  hi0   = ppx_ring_hi(rc[2], ap.tail_end);   // class 0's blocks in front of the tail area (the logged pool adds the 4096-byte read-past tail)
+        report(fmt("%s: the run's layout (pool, 1-chunk ring, class 0's blocks left by the lend)", r.name).c_str(),
+               line && ring1 && std::lround((at + 4096) / MiB * 10) == std::lround(r.pool_mib * 10) && std::lround((ap.tail_end - fe1) / MiB) == 1708 && hi0 - r.lent0 == 130,
+               fmt("pool %.1f MiB, ring %.0f MiB, %d - %d lent = %d", (at + 4096) / MiB, (ap.tail_end - fe1) / MiB, hi0, r.lent0, hi0 - r.lent0));
+        ap.floor_end = fe1;   // the call's pick in force (cs_ring_apply)
+        const unsigned cap1 = kvz_pass_cap(ap, 15486, 8608, a, b, 1, 0);
+        const size_t   lend = (size_t) (a + b * cap1);
+        const int      left = hi0 - poolx_lend_blocks(ap.segs[2], lend);
+        report(fmt("%s: a layer in 1 chunk: the run's 7936-token pass is above the cap", r.name).c_str(), cap1 < 7936, fmt("cap %u", cap1));
+        report(fmt("%s: a layer in 1 chunk: the capped pass leaves class 0 a layer's blocks", r.name).c_str(), left >= E,
+               fmt("lend %.0f MiB, %d blocks left for %d", lend / MiB, left, E));
+        // every chunk count a call may pick (cs_cand): the capped pass ends in front of that count's floor, behind which every class holds an entry (ppx_ring_floor)
+        bool all = true; std::string why;
+        for (int N : { 1, 2, 3, 4, 6, 8 }) {
+            size_t fe = 0;
+            if (!ppx_ring_floor(rc, ap.segs, ap.tail_end, N, fe)) { all = false; why += fmt(" %d: no floor;", N); continue; }
+            ap.floor_end = fe;
+            const unsigned cap = kvz_pass_cap(ap, 15486, 8608, a, b, 1, 0);
+            all = all && a + b * cap <= (double) fe;
+            why += fmt(" %d: %u, %.0f of %.0f MiB;", N, cap, (a + b * cap) / MiB, fe / MiB);
+        }
+        report(fmt("%s: every chunk count: the capped pass stays in front of its floor", r.name).c_str(), all, why);
+    }
 }
 
 static void test_call_lend_keep() {
@@ -536,6 +586,7 @@ int main(int argc, char ** argv) {
     test_refused_rerun();
     test_outputs_rows();
     test_no_zone_cap();
+    test_no_zone_floor();
     test_call_lend_keep();
     test_ssd_rate();
     if (n_failed > 0) {
