@@ -23,4 +23,6 @@ assert rc.pending(db, "2026-01-02 00:00:00") == [] and rc.report(db, d, "2026-01
 assert rc.unread(db, "2026-01-02") == [1]
 assert any(f.startswith("judge:") for f in rc.flags({"ok": "1", "judge": "nonsense 1: loop", "n_gen": 2, "out_chars": "20", "uniq4": 1}))
 assert not any(f.startswith("judge:") for f in rc.flags({"ok": "1", "judge": "good 4: fine", "n_gen": 2, "out_chars": "20", "uniq4": 1}))
+assert rc.flags({"ok": "1", "note": "boxed: pp 19 tok whole | short: 972 of 1024 tokens", "n_gen": 972, "out_chars": "0"}) == []
+assert rc.flags({"ok": "0", "note": "boxed: pp 19 tok", "n_gen": 0, "out_chars": "0"})
 print("runcheck: all passed")
