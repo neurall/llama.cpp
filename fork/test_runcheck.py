@@ -1,0 +1,24 @@
+import os, sqlite3, tempfile
+import runcheck as rc
+
+assert rc.flags({"ok": "1", "uniq4": "0.9", "n_gen": 1024, "out_chars": 4000}) == []
+assert rc.flags({"ok": "0", "note": "boom"})[0].startswith("FAILED boom")
+assert rc.flags({"ok": 1, "uniq4": "0.58"}) == ["repeats itself (uniq4 0.58)"]
+assert rc.flags({"ok": 1, "note": "short: 51 of 1024 tokens | x"}) == ["short: 51 of 1024 tokens"]
+assert rc.flags({"ok": 1, "n_gen": 64.0, "out_chars": "0"}) == ["no answer text stored"]
+assert rc.flags({"ok": 1, "n_gen": None, "out_chars": "0"}) == []   # perplexity rows have no answer
+assert rc.short_note(51, 1024) == "short: 51 of 1024 tokens" and rc.short_note(1024, 1024) == "" and rc.short_note(1, 1024) == "" and rc.short_note(None, 5) == ""
+d = tempfile.mkdtemp(); db = os.path.join(d, "r.db"); c = sqlite3.connect(db)
+c.execute("create table runs(ts text, build text, campaign text, ok text, note text, uniq4 text, n_gen real, out_chars text, tps real, pp real, judge text)")
+c.execute("insert into runs values ('2026-01-02 10:00:00','b','b-cell-pf1k','1','',  '0.9', 64, '200', 1, 1, null)")
+c.execute("insert into runs values ('2026-01-02 10:01:00','b','b-cell-pf1k','0','died',null, null,'0', null, null, null)")
+c.execute("insert into runs values ('2026-01-02 10:02:00','b','b-other-pf1k','0','x',  null, null,'0', null, null, null)")
+c.commit(); c.close()
+open(os.path.join(d, "1.txt"), "w").write("the answer ends here")
+lines, n = rc.report(db, d, "2026-01-02 00:00:00", ["cell"])
+assert n == 1 and any("ends here" in l for l in lines) and not any("other" in l for l in lines), lines
+assert len(rc.pending(db, "2026-01-02 00:00:00")) == 2
+rc.ack(db, [2, 3], "known")
+assert rc.pending(db, "2026-01-02 00:00:00") == [] and rc.report(db, d, "2026-01-02", ["cell"])[1] == 0
+assert rc.unread(db, "2026-01-02") == [1]
+print("runcheck: all passed")
