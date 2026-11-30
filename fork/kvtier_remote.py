@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """KV tier ladder (--moe kv-fallback) on a remote GPU host: one server per list, requests of growing length, what each did.
 usage: kvtier_remote.py w10 BUILD [sizes ...]
-  w10: Windows laptop (RTX 4060), build N:\\build\\BUILD, OLMoE Q4_K_M with the context-length override so the model's cap does not hide the ladder.
+  w10: Windows laptop (RTX 4060), build N:\\dev\\fork\\build\\BUILD, OLMoE Q4_K_M with the context-length override so the model's cap does not hide the ladder.
 Per list (default, k8v8, k4v4, ram, none, and the typo RAM,q8): a fresh server, requests of the given token counts in ascending order, then a short one (back down).
 Checks per request: a refusal must be a "fit no enabled tier" refusal naming the list; an accepted one must have been served by an allowed tier (the server's kv-fit line);
 the answer must be text (no '!!!!', no single repeated character, mostly printable). Output: /p/bw/data/q5h/kvtier-<host>.txt (one block per list, a summary table at the end)."""
 import json, os, re, subprocess, sys, time, urllib.request, urllib.error
 
 HOSTS = {"pc2": dict(ssh="o@192.168.1.12", ip="192.168.1.12", root="/home/o", model="/home/o/m/OLMoE-1B-7B-0924-Q4_K_M.gguf", tmp="/home/o/kvt", exe="llama-server", linux=True),
-         "w10": dict(ssh="o@192.168.1.2", ip="192.168.1.2", root="N:\\build", model="N:\\m\\OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf", tmp="N:\\tmp", exe="llama-server.exe")}
+         "w10": dict(ssh="o@192.168.1.2", ip="192.168.1.2", root="N:\\dev\\fork\\build", model="N:\\m\\OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf", tmp="N:\\dev\\fork\\tmp", exe="llama-server.exe")}
 Q = "/p/bw/data/q5h"
 PROMPT = open(f"{Q}/prompt_real_262k.txt", errors="replace").read()
 LISTS = [("default", None), ("k8v8", "k8v8"), ("k4v4", "k4v4"), ("ram", "ram"), ("none", "none"), ("typo", "RAM,q8")]

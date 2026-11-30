@@ -6491,7 +6491,7 @@ def cmd_build(a):
     --stock: upstream at --ref from --src with upstream's release recipe (was hcf/lrel/stock-build.sh) into <gh_rel>/stock-b<build>-<hash> (no NAME).
     After a pc1 build the regress cell runs (restricted OLMoE, pinned knobs, against the best binary) unless --no-regress.
     --machine pc3: the same commit built on the W10 laptop (git bundle over ssh, its release-out\winbuild.bat) into N:\NAME (no regress there);
-      with --release also the zip (binaries, VC runtime DLLs, LICENSE) in N:\llama.cpp\release-out and a copy in REL_OUT."""
+      with --release also the zip (binaries, VC runtime DLLs, LICENSE) in N:\dev\fork\llama.cpp\release-out and a copy in REL_OUT."""
     if a.stock:
         return _build_stock(a)
     if not a.name:
@@ -6519,16 +6519,16 @@ def cmd_build(a):
         ssh = ["ssh", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=120", host]
         with open(log, "w") as lf:
             subprocess.run(["scp", "-q", bundle, f"{host}:C:/Users/o/{ref}.bundle"], stdout=lf, stderr=subprocess.STDOUT, check=True)
-            cmd = (f"cd /d N:\\llama.cpp && git fetch -q C:\\Users\\o\\{ref}.bundle {ref} && git checkout -q FETCH_HEAD && call N:\\llama.cpp\\release-out\\winbuild-rel.bat"
-                   f" && (if not exist N:\\build mkdir N:\\build) && (if not exist N:\\build\\{name} mkdir N:\\build\\{name}) && xcopy /q /y /e N:\\build\\rel-cuda134-clang\\* N:\\build\\{name}\\"
-                   f" & (copy /y N:\\build\\admit-pin-b12353-10d6c1e5c\\*140*.dll N:\\build\\{name}\\ >nul 2>&1) & echo PKG_OK {short}")   # the VC runtime DLLs of an old build, when it is still there: the release zip takes them from the b11214 zip anyway
+            cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q C:\\Users\\o\\{ref}.bundle {ref} && git checkout -q FETCH_HEAD && call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
+                   f" && (if not exist N:\\dev\\fork\\build mkdir N:\\dev\\fork\\build) && (if not exist N:\\dev\\fork\\build\\{name} mkdir N:\\dev\\fork\\build\\{name}) && xcopy /q /y /e N:\\dev\\fork\\build\\rel-cuda134-clang\\* N:\\dev\\fork\\build\\{name}\\"
+                   f" & (copy /y N:\\dev\\fork\\build\\admit-pin-b12353-10d6c1e5c\\*140*.dll N:\\dev\\fork\\build\\{name}\\ >nul 2>&1) & echo PKG_OK {short}")   # the VC runtime DLLs of an old build, when it is still there: the release zip takes them from the b11214 zip anyway
             _bp = threading.Event(); build_progress(log, _bp, name + " (pc3)")
             subprocess.run(ssh + [cmd], stdout=lf, stderr=subprocess.STDOUT)
             _bp.set()
         os.remove(bundle)
         ok = f"PKG_OK {short}" in open(log).read() and "BUILD_OK" in open(log).read()   # PKG_OK is echoed even when the bat failed
         if ok and a.release:   # the zip the way every published Windows release was made (build-cuda-dl\bin + the VC runtime DLLs + LICENSE)
-            vout = subprocess.run(ssh + [f"N:\\build\\{name}\\llama-server.exe --version"], capture_output=True, text=True)
+            vout = subprocess.run(ssh + [f"N:\\dev\\fork\\build\\{name}\\llama-server.exe --version"], capture_output=True, text=True)
             v = re.search(r"build (\d+)", vout.stdout + vout.stderr); c = re.search(r"commit ([0-9a-f]+)", vout.stdout + vout.stderr)
             if not v or not c:
                 sys.exit(f"release zip: no version from llama-server.exe: {(vout.stdout + vout.stderr)[-300:]}")
@@ -6537,32 +6537,32 @@ def cmd_build(a):
             if not cv:
                 sys.exit(f"release zip: no CUDA version from nvcc on the laptop: {(nv.stdout + nv.stderr)[-200:]}")
             z = f"llama-release-b{v.group(1)}-{c.group(1)}-bin-win-cuda-{cv.group(1)}-x64.zip"
-            pkg = (f"set P=N:\\tmp\\pkg& (if exist N:\\tmp\\pkg rmdir /s /q N:\\tmp\\pkg) & mkdir N:\\tmp\\pkg && xcopy /q /y /e N:\\build\\rel-cuda134-clang\\* N:\\tmp\\pkg\\ >nul & (del /s /q N:\\tmp\\pkg\\*.pdb >nul 2>nul)"
-                   f" && cd /d N:\\tmp\\pkg && (for %F in (msvcp140.dll vcruntime140.dll vcruntime140_1.dll) do copy /y C:\\Windows\\System32\\%F . >nul || exit /b 1)"   # the VC runtime from the laptop (the old b11214 zip they were taken from got deleted, 2026-11-26)
+            pkg = (f"set P=N:\\dev\\fork\\tmp\\pkg& (if exist N:\\dev\\fork\\tmp\\pkg rmdir /s /q N:\\dev\\fork\\tmp\\pkg) & mkdir N:\\dev\\fork\\tmp\\pkg && xcopy /q /y /e N:\\dev\\fork\\build\\rel-cuda134-clang\\* N:\\dev\\fork\\tmp\\pkg\\ >nul & (del /s /q N:\\dev\\fork\\tmp\\pkg\\*.pdb >nul 2>nul)"
+                   f" && cd /d N:\\dev\\fork\\tmp\\pkg && (for %F in (msvcp140.dll vcruntime140.dll vcruntime140_1.dll) do copy /y C:\\Windows\\System32\\%F . >nul || exit /b 1)"   # the VC runtime from the laptop (the old b11214 zip they were taken from got deleted, 2026-11-26)
                    f""
-                   f" && copy /y N:\\llama.cpp\\LICENSE N:\\tmp\\pkg\\ >nul && (if exist N:\\llama.cpp\\release-out\\{z} del N:\\llama.cpp\\release-out\\{z})"
-                   f" && tar -a -cf N:\\llama.cpp\\release-out\\{z} * && echo ZIP_OK")
+                   f" && copy /y N:\\dev\\fork\\llama.cpp\\LICENSE N:\\dev\\fork\\tmp\\pkg\\ >nul && (if exist N:\\dev\\fork\\llama.cpp\\release-out\\{z} del N:\\dev\\fork\\llama.cpp\\release-out\\{z})"
+                   f" && tar -a -cf N:\\dev\\fork\\llama.cpp\\release-out\\{z} * && echo ZIP_OK")
             import hotglobal   # the settled hot maps go into both build folders the zips are made from (rel-cuda134-clang and the named build): hotmaps\<state section>.ini beside llama-server.exe
             hmd = tempfile.mkdtemp(); hm = hotglobal.ship(os.path.join(hmd, "hotmaps"))
             if not hm: sys.exit("release zip: no settled hot map to ship (hotglobal.DIR)")
             for bd in ("rel-cuda134-clang", name):
-                subprocess.run(ssh + [f"if exist N:\\build\\{bd}\\hotmaps rmdir /s /q N:\\build\\{bd}\\hotmaps"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if subprocess.run(["scp", "-q", "-r", os.path.join(hmd, "hotmaps"), f"{host}:N:/build/{bd}/"]).returncode != 0: sys.exit(f"release zip: hot maps not copied to N:\\build\\{bd}")
+                subprocess.run(ssh + [f"if exist N:\\dev\\fork\\build\\{bd}\\hotmaps rmdir /s /q N:\\dev\\fork\\build\\{bd}\\hotmaps"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if subprocess.run(["scp", "-q", "-r", os.path.join(hmd, "hotmaps"), f"{host}:N:/dev/fork/build/{bd}/"]).returncode != 0: sys.exit(f"release zip: hot maps not copied to N:\\dev\\fork\\build\\{bd}")
             print(f"release zip: {len(hm)} hot maps in hotmaps\\", flush=True)
             with open(log, "a") as lf:
                 r = subprocess.run(ssh + [pkg], stdout=lf, stderr=subprocess.STDOUT)
-                ok = "ZIP_OK" in open(log).read() and subprocess.run(["scp", "-q", f"{host}:N:/llama.cpp/release-out/{z}", os.path.join(REL_OUT, z)], stdout=lf, stderr=subprocess.STDOUT).returncode == 0
-            print(f"release zip {z}: " + (f"OK, N:\\llama.cpp\\release-out and {REL_OUT}" if ok else f"FAILED, see {log}"), flush=True)
+                ok = "ZIP_OK" in open(log).read() and subprocess.run(["scp", "-q", f"{host}:N:/dev/fork/llama.cpp/release-out/{z}", os.path.join(REL_OUT, z)], stdout=lf, stderr=subprocess.STDOUT).returncode == 0
+            print(f"release zip {z}: " + (f"OK, N:\\dev\\fork\\llama.cpp\\release-out and {REL_OUT}" if ok else f"FAILED, see {log}"), flush=True)
             if ok and not a.cuda_only:   # the published zip: + ggml-vulkan.dll, ggml-hip.dll and the ROCm runtime (fork/docker/winpkg-vh.bat on the laptop, same checkout); the CPU+CUDA zip is not published
                 zv = z.replace("-x64.zip", "-vulkan-hip-x64.zip")
-                r = subprocess.run(ssh + [f"N:\\llama.cpp\\release-out\\wpkgvh.bat {name} {zv}"], capture_output=True, text=True)   # ROCm 7.13 (winbuild-hip7r.bat); winpkg-vh.bat (ROCm 6.4) no longer compiles upstream #31617
+                r = subprocess.run(ssh + [f"N:\\dev\\fork\\llama.cpp\\release-out\\wpkgvh.bat {name} {zv}"], capture_output=True, text=True)   # ROCm 7.13 (winbuild-hip7r.bat); winpkg-vh.bat (ROCm 6.4) no longer compiles upstream #31617
                 with open(log, "a") as lf: lf.write(r.stdout + r.stderr)
-                ok = "ZIP_OK" in r.stdout and subprocess.run(["scp", "-q", f"{host}:N:/llama.cpp/release-out/{zv}", os.path.join(REL_OUT, zv)]).returncode == 0
+                ok = "ZIP_OK" in r.stdout and subprocess.run(["scp", "-q", f"{host}:N:/dev/fork/llama.cpp/release-out/{zv}", os.path.join(REL_OUT, zv)]).returncode == 0
                 if ok: os.remove(os.path.join(REL_OUT, z))
                 print(f"release zip {zv}: " + ("OK" if ok else f"FAILED ({', '.join(x for x in ('BUILD_VK_FAILED', 'BUILD_HIP_FAILED') if x in r.stdout) or 'packaging'}), see {log}"), flush=True)
-        if ok and a.release:   # N:\rel\latest always points at the newest release build (a junction, no admin rights needed)
-            subprocess.run(ssh + [f"if exist N:\\rel\\latest rmdir N:\\rel\\latest & mklink /J N:\\rel\\latest N:\\build\\{name}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print(f"build {name} on pc3 ({short}): {'OK, N:\\build\\' + name if ok else 'FAILED, see ' + log}", flush=True)
+        if ok and a.release:   # N:\dev\fork\rel\latest always points at the newest release build (a junction, no admin rights needed)
+            subprocess.run(ssh + [f"if exist N:\\dev\\fork\\rel\\latest rmdir N:\\dev\\fork\\rel\\latest & mklink /J N:\\dev\\fork\\rel\\latest N:\\dev\\fork\\build\\{name}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"build {name} on pc3 ({short}): {'OK, N:\\dev\\fork\\build\\' + name if ok else 'FAILED, see ' + log}", flush=True)
         sys.exit(0 if ok else 1)
     tmp = None
     if a.commit:
@@ -10285,7 +10285,7 @@ def _run_list_remote(o, rows, name, m, here, bad):
                 sys.exit(f"{o.machine} does not answer over ssh ({ad}): the box is down or restarting, or its address changed. New line from the provider: add  -ssh \"-p PORT root@HOST\"  to this command (or `run.py machine add`).")
         if not o.dry and not m["win"]:   # first action on a machine: anything holding the GPU goes (vast.ai's own `llama` service restarts itself, so supervisor first)
             remote_sh(m, 'command -v supervisorctl >/dev/null && supervisorctl stop llama 2>&1; pkill -x llama-server; sleep 2; echo "gpu used: $(nvidia-smi --query-gpu=memory.used --format=csv,noheader 2>/dev/null | tr "\\n" " ")"', 60)
-        if not o.dry and not m["win"]:   # (a Windows machine: builds and models are put there by hand, N:\\build N:\\m) every build and model of the list at once, before the first cell: downloads run on the machine in parallel, the push from here beside them
+        if not o.dry and not m["win"]:   # (a Windows machine: builds and models are put there by hand, N:\\dev\\fork\\build N:\\m) every build and model of the list at once, before the first cell: downloads run on the machine in parallel, the push from here beside them
             items, pushes, keep = [], [], set()
             for b in dict.fromkeys(os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, r["_b"]))) for r in rows):
                 it, pu = build_plan(m, b); items += it; pushes += [pu] if pu else []
@@ -12818,13 +12818,13 @@ def _tool_selftest():
     _wt = _ast.parse(open(os.path.join(os.path.dirname(RUN), "w10cell.py")).read())
     _wns = {}
     exec(compile(_ast.Module([n_ for n_ in _wt.body if isinstance(n_, _ast.FunctionDef) and n_.name == "stale_servers"], []), "w10cell.py", "exec"), _wns)
-    _srv = lambda pid, ppid, cmd, exe=r"N:\build\cs_chain_scales_w10\llama-server.exe": {"pid": pid, "ppid": ppid, "name": "llama-server.exe", "exe": exe, "cmd": cmd}
-    _pr = [_srv(27724, 999, r'"N:\build\cs_chain_scales_w10\llama-server.exe" -m N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf --port 21183'),   # its w10cell.py is gone: stale
-           _srv(30001, 500, r'"N:\build\a\llama-server.exe" -m x.gguf --port 30001'), {"pid": 500, "ppid": 1, "name": "python.exe", "exe": "", "cmd": r'python "N:\build\w10cell.py" "N:\build\remote-runs\r" 2'},   # a running cell
-           _srv(8190, 1, r'N:\build\stock-de7fa0a3c\llama-server.exe -m q.gguf --host 0.0.0.0 --port 8190', r"N:\build\stock-de7fa0a3c\llama-server.exe"),   # the judge
+    _srv = lambda pid, ppid, cmd, exe=r"N:\dev\fork\build\cs_chain_scales_w10\llama-server.exe": {"pid": pid, "ppid": ppid, "name": "llama-server.exe", "exe": exe, "cmd": cmd}
+    _pr = [_srv(27724, 999, r'"N:\dev\fork\build\cs_chain_scales_w10\llama-server.exe" -m N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf --port 21183'),   # its w10cell.py is gone: stale
+           _srv(30001, 500, r'"N:\dev\fork\build\a\llama-server.exe" -m x.gguf --port 30001'), {"pid": 500, "ppid": 1, "name": "python.exe", "exe": "", "cmd": r'python "N:\dev\fork\build\w10cell.py" "N:\dev\fork\build\remote-runs\r" 2'},   # a running cell
+           _srv(8190, 1, r'N:\dev\fork\build\stock-de7fa0a3c\llama-server.exe -m q.gguf --host 0.0.0.0 --port 8190', r"N:\dev\fork\build\stock-de7fa0a3c\llama-server.exe"),   # the judge
            _srv(31000, 999, "llama-server.exe -m x.gguf --port 31000", r"C:\other\llama-server.exe"),   # not under the builds' directory
-           _srv(30002, 30001, r'"N:\build\a\llama-server.exe" -m x.gguf --port 30001')]   # the running cell's server restarted itself (out of memory at start): its child
-    check(_wns["stale_servers"](_pr, "N:\\build") == [27724], "w10cell stale_servers: only the orphan of a stopped cell, not a running cell's (nor its restarted child), the judge's or one outside N:\\build")
+           _srv(30002, 30001, r'"N:\dev\fork\build\a\llama-server.exe" -m x.gguf --port 30001')]   # the running cell's server restarted itself (out of memory at start): its child
+    check(_wns["stale_servers"](_pr, "N:\\dev\\fork\\build") == [27724], "w10cell stale_servers: only the orphan of a stopped cell, not a running cell's (nor its restarted child), the judge's or one outside N:\\dev\\fork\\build")
 
     # 0c. START_COLS: the machine before the server starts (parsers of /proc, nvidia-smi, ps, tasklist and w10cell.py's start.json)
     check(_ns["ram_free_mib"]("MemTotal: 100 kB\nMemAvailable:   8388608 kB\nCmaFree:  1048576 kB\n") == 7168 and _ns["ram_free_mib"]("x") is None, "ram_free_mib: MemAvailable less CmaFree, MiB")
