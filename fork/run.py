@@ -3278,9 +3278,14 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                     a2 += ["-fitt", str(v)]
             _ss = start_state()
             _t0 = time.time()
-            r = subprocess.run([os.path.join(HERE, build, "llama-perplexity"), "-m", MODEL] + a2,
-                               capture_output=True, text=True, env=env, preexec_fn=_die_with_parent)
+            try:
+                r = subprocess.run([os.path.join(HERE, build, "llama-perplexity"), "-m", MODEL] + a2,
+                                   capture_output=True, text=True, env=env, preexec_fn=_die_with_parent)
+            except RunStopped:   # run.py stop: subprocess.run killed the child; the row is stored below (ok=0, note), then the process exits
+                r = subprocess.CompletedProcess([], 143, "", "stopped by run.py stop")
             log = r.stdout + r.stderr
+            if STOPPED[0]:
+                break
             _wall = round(time.time() - _t0, 1); _start = time.strftime("%F %T", time.localtime(_t0))
             open(f"/tmp/perf-{build}{LOGTAG}-ppl.log", "w").write(log)   # a failed perplexity run is diagnosable
             if re.findall(r"PPL = ([\d.]+)", log):
@@ -3298,7 +3303,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             row.update({k: v for k, v in decisions(log).items() if k.startswith("pf_")}, pf_mode=_cnt.most_common(1)[0][0], pf_all=";".join(f"{m}x{n}" for m, n in _cnt.most_common()))
         row.update(_ss, start_ts=_start, end_ts=time.strftime("%F %T", time.localtime(_t0 + _wall)), wall_s=_wall, **({"load_s": round(float(_ld[-1]) / 1000, 1)} if _ld else {}))
         if not ppl:
-            row["note"] = "ppl failed, exit %s: %s" % (r.returncode, " | ".join(l.strip() for l in log.strip().splitlines()[-3:])[:300])
+            row["note"] = "stopped by run.py stop" if STOPPED[0] else "ppl failed, exit %s: %s" % (r.returncode, " | ".join(l.strip() for l in log.strip().splitlines()[-3:])[:300])
         else:
             _ubk = f" ub={nub}" if os.environ.get("PERF_PPL_UB") else ""
             if _ubk: row["note"] = _ubk.strip()
