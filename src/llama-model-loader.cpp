@@ -21,7 +21,12 @@ static std::string g_dense_cache_out;   // fork: the dense cache this load write
 
 #include "ggml-alloc.h"
 #include "ggml.h"
-#include "../ggml/src/ggml-backend-impl.h"   // fork: the no-access buffer type below
+#include "../ggml/src/ggml-backend-impl.h"
+#ifndef _WIN32
+#include <execinfo.h>
+#include <signal.h>
+#include <unistd.h>
+#endif   // fork: the no-access buffer type below
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -74,6 +79,16 @@ static ggml_backend_buffer_type_t noaccess_buft() {
     return &t;
 }
 static bool g_pool_nomap = false;
+#ifndef _WIN32
+// a segfault of a no-mmap load names its reader (any reader of the no-access expert space left), then crashes as before
+static void nomap_on_segv(int, siginfo_t * si, void *) {
+    char buf[128];
+    const int n = snprintf(buf, sizeof buf, "pool-nomap: segfault reading %p, stack:\n", si->si_addr);
+    if (n > 0) { (void) !write(2, buf, (size_t) n); }
+    void * st[48];
+    backtrace_symbols_fd(st, backtrace(st, 48), 2);
+}
+#endif
 #include "gguf.h"
 #include "llama-hparams.h"
 #include "llama.h"
@@ -1124,6 +1139,12 @@ llama_model_loader::llama_model_loader(
         const char * rp = llama_moe_get_opt("rampool"), * nm = llama_moe_get_opt("pool-nomap");
         g_pool_nomap = this->use_mmap && rp && atoi(rp) != 0 && pin_budget > 0 && n_bytes > pin_budget && !(nm && atoi(nm) == 0);
         if (g_pool_nomap) {
+#ifndef _WIN32
+            { void * st[1]; (void) backtrace(st, 1); }   // loads libgcc now: its first call allocates, which a signal handler must not
+            struct sigaction sa = {};
+            sa.sa_sigaction = nomap_on_segv; sa.sa_flags = SA_SIGINFO | SA_RESETHAND; sigemptyset(&sa.sa_mask);
+            sigaction(SIGSEGV, &sa, nullptr);
+#endif
             this->use_mmap = false;
             llama_moe_set_opt("pool-nomap", "1");
             LLAMA_LOG_INFO("%s: no file mapping: the RAM pool reads the experts from the file, the other weights are read into host buffers\n", __func__);
