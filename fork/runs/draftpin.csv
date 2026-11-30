@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+dr-pin1,qn_iq4xs,3,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe spec-depth=1,
+dr-pin2,qn_iq4xs,3,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe spec-depth=2,
