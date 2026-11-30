@@ -9418,7 +9418,8 @@ def run_list_detached(name, argv, cmd=None, hw=None):
     if name is not None:   # another list runs: queue behind it, never attach to it (2026-11-30: lmv, scan, nomap, pinall attached to vs-engines and ran nothing)
         t0 = time.time(); said = False
         while True:
-            if rec and rec.get("name") == name: break   # the same list: attach
+            # the same list with the same arguments: attach (2026-11-30: `nomap -s` on stock attached to `nomap -b rel_hot_order4` and ran nothing)
+            if rec and rec.get("name") == name and rec.get("argv") == list(argv): break
             if not rec:   # free: take the start lock, look again under it (two waiters must not both start)
                 start_lock = open(LIVE + ".lock", "w"); fcntl.flock(start_lock, fcntl.LOCK_EX)
                 rec = alive()
@@ -9435,7 +9436,7 @@ def run_list_detached(name, argv, cmd=None, hw=None):
             p = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + (cmd or ["jobs", name] + list(argv)), stdin=subprocess.DEVNULL, stdout=lf, stderr=lf,
                                  env=dict(os.environ, RUN_DAEMON="1", PYTHONUNBUFFERED="1", COLUMNS=str(shutil.get_terminal_size((100, 24)).columns)), start_new_session=True)
             child = p
-        json.dump({"pid": p.pid, "log": log, "name": name}, open(LIVE, "w")); rec = {"pid": p.pid, "log": log, "name": name}
+        json.dump({"pid": p.pid, "log": log, "name": name, "argv": list(argv)}, open(LIVE, "w")); rec = {"pid": p.pid, "log": log, "name": name, "argv": list(argv)}
         if start_lock: start_lock.close(); start_lock = None
         json.dump({"name": name, "argv": list(argv)}, open(QDIR + "/run-list-last.json", "w"))   # `run status` without a list shows this one when none runs
     import signal
