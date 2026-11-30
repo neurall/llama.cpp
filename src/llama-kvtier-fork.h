@@ -91,6 +91,13 @@ template <class C, class F> static int kvx_select_pass_fewest(const C & cw, cons
     return fp >= 0 ? fp : tier;
 }
 
+// --moe kv-keep-experts (default on, =0 off): f16 only while its rows take no more expert blocks than q8_0's would; else q8_0 when q8_0 holds the request. f16 on
+// request 2 took 290 blocks from the experts on an 8 GB card (W10 RTX 4060, Inkling 2 Mini 12k: KV 0.95 -> 1.9 GB, decode 5616 -> 6642 ms a 128 steps, 2026-11-30).
+// evict_f16, evict_q8: expert bytes the tier's KV takes beyond the zone and the free blocks now.
+static inline int kvx_keep_experts(int tier, size_t evict_f16, size_t evict_q8, bool q8_holds) {
+    return tier == 0 && q8_holds && evict_f16 > evict_q8 ? 1 : tier;
+}
+
 // no tier in the pool (the list is "ram" alone): the RAM tier moves every layer's KV, not only as many as the request needs
 static inline bool kvx_ram_only(const std::vector<int> & allowed) { return !allowed.empty() && allowed.front() == 3; }
 
