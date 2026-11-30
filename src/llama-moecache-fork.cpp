@@ -10152,6 +10152,20 @@ static void mg_on_segv(int sig, siginfo_t * si, void * uc) {
     static std::atomic<bool> first{false};
     if (first.exchange(true)) { for (;;) { pause(); } }   // several CPU threads fault at once: the first prints, the others wait for its re-raise
     char buf[640];
+    bool llama_loader_noaccess_fork(const void * p);
+    if (llama_loader_noaccess_fork((const void *) x)) {   // no mapping at all (pool-nomap): an expert byte read past the pool and the file
+        uintptr_t ip = 0;
+#if defined(__x86_64__)
+        ip = (uintptr_t) ((ucontext_t *) uc)->uc_mcontext.gregs[REG_RIP];
+#endif
+        Dl_info di = {};
+        const bool mod = ip != 0 && dladdr((void *) ip, &di) != 0 && di.dli_fname != nullptr;
+        const int n = snprintf(buf, sizeof buf, "pool-nomap: read of an expert tensor's no-access space at %p by %s+0x%zx, stack:\n", (void *) x,
+                mod ? di.dli_fname : "?", mod ? (size_t) (ip - (uintptr_t) di.dli_fbase) : (size_t) ip);
+        if (n > 0) { (void) !write(2, buf, (size_t) n); }
+        void * st[48];
+        backtrace_symbols_fd(st, backtrace(st, 48), 2);
+    }
     for (const auto & r : mg_ranges()) {
         if (x >= r.a && x < r.b) {
             uintptr_t ip = 0;   // the instruction that read: backtrace() came back empty in these handlers (2026-11-08), this alone names the kernel (addr2line -e <module> <offset>)
@@ -11647,7 +11661,11 @@ bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_ten
 // the layer (llama_cache_skip_of_fork's split), so a layer it cannot split is counted and named, not left out without a word
 // fork: a file-mapped tensor (CPU_Mapped, -lm mmap or a model past the pin budget with --moe rampool=0) is split too, into a pinned host copy of its own
 // (gate_up_split_layer): before, its layers were left out and their experts ran on the CPU ("moe-cache: OFF ... file-mapped", user 2026-11-29: fix that)
-static bool gate_up_is_mapped(const ggml_tensor * gu) { return gu && gu->buffer && strcmp(ggml_backend_buffer_name(gu->buffer), "CPU_Mapped") == 0; }
+bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
+// file-backed, not bytes in RAM: the loader's mapping, or its no-access space (no mapping at all, the pool reads the file): the split is views of the file
+static bool gate_up_is_mapped(const ggml_tensor * gu) {
+    return gu && gu->buffer && ((gu->data && llama_loader_noaccess_fork(gu->data)) || strcmp(ggml_backend_buffer_name(gu->buffer), "CPU_Mapped") == 0);
+}
 static bool gate_up_can_split(const ggml_tensor * gu) {
     return gu && gu->data && gu->buffer && ggml_backend_buffer_is_host(gu->buffer) &&
            ggml_is_contiguous(gu) && gu->ne[1] % 2 == 0 && gu->ne[3] == 1 && ggml_is_quantized(gu->type);
@@ -11673,9 +11691,9 @@ static void rp_leave_mapping(moe_cache * mc) {
         ggml_tensor * ts[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
         for (int k = 0; k < 3; ++k) {
             ggml_tensor * t = ts[k];
-            if (!t || !ls.rp_tab[k] || ls.src_fd[k] < 0 || src_no_host(t) || !t->buffer || strcmp(ggml_backend_buffer_name(t->buffer), "CPU_Mapped") != 0) { continue; }
-            bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp: the loader gave it no-access space already (no mapping at all)
-            void * na = llama_loader_noaccess_fork(t->data) ? t->data : noaccess_reserve(ggml_nbytes(t));
+            const bool na0 = t && t->data && llama_loader_noaccess_fork(t->data);   // the loader gave it no-access space already (no mapping at all)
+            if (!t || !ls.rp_tab[k] || ls.src_fd[k] < 0 || src_no_host(t) || !t->buffer || (!na0 && strcmp(ggml_backend_buffer_name(t->buffer), "CPU_Mapped") != 0)) { continue; }
+            void * na = na0 ? t->data : noaccess_reserve(ggml_nbytes(t));
             GGML_ASSERT(na && "moe-cache: no address space for an expert tensor's no-access data");
             { std::lock_guard<std::mutex> lk(g_split_loc_mu); g_split_loc[t] = { ls.src_fd[k], ls.src_offs[k], (size_t) t->nb[2] }; }
             t->data = na;
@@ -12903,6 +12921,11 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 if (!file_location(model, srcs[k], &ls.src_fd[k], &ls.src_offs[k])) {
                     ls.src_fd[k] = -1;
                 }
+                // no mapping at all (the loader's no-access space): from here on every reader takes the pool or the file (src_expert_ptr), never src->data
+                if (ls.src_fd[k] >= 0 && srcs[k]->data && llama_loader_noaccess_fork(srcs[k]->data) && !src_no_host(srcs[k])) {
+                    std::lock_guard<std::mutex> lk(g_split_loc_mu);
+                    g_split_loc[srcs[k]] = { ls.src_fd[k], ls.src_offs[k], (size_t) srcs[k]->nb[2] };
+                }
                 ls.src_stride[k] = src_stride_of(srcs[k]);
             }
             ls.glob_count.assign(n_expert, 0);
@@ -13488,6 +13511,18 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         g_boot_model = &model;
         rp_setup(mc, model);
         rp_leave_mapping(mc);
+#ifndef _WIN32
+        if (moe_opt("pool-nomap")) {   // a read of the no-access expert space names its reader in the log, then the default crash
+            static bool installed = false;
+            if (!installed) {
+                installed = true;
+                { void * st[1]; (void) backtrace(st, 1); }   // loads libgcc now: its first call allocates, which a signal handler must not
+                struct sigaction sa = {};
+                sa.sa_sigaction = mg_on_segv; sa.sa_flags = SA_SIGINFO; sigemptyset(&sa.sa_mask);
+                sigaction(SIGSEGV, &sa, nullptr);
+            }
+        }
+#endif
         {
             size_t n_slow = 0, n_hot = 0, n_stk = 0;
             for (auto & ls : mc->layers) {
