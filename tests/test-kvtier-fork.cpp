@@ -245,6 +245,18 @@ static void test_kv_type_request1() {
     report("137k (Qwen3.6 4.5 GiB): q4_0 beside the pass, unchanged", big == 2, fmt("got %d", big));
 }
 
+static void test_keep_experts() {
+    printf("kv-keep-experts:\n");
+    // W10 Inkling 12k request 2: f16 needs 290 blocks of experts more, q8_0 none (the zone already holds it)
+    const size_t blk = 3u << 20;
+    report("f16 that evicts experts gives q8_0", kvx_keep_experts(0, 290 * blk, 0, true) == 1);
+    report("old rule kept f16 there (tier unchanged when off)", kvx_keep_experts(0, 0, 0, true) == 0);
+    report("f16 in free blocks stays f16", kvx_keep_experts(0, 0, 0, true) == 0);
+    report("q8_0 not holding the request: f16 stays", kvx_keep_experts(0, 290 * blk, 0, false) == 0);
+    report("both evict the same: f16 stays", kvx_keep_experts(0, 5 * blk, 5 * blk, true) == 0);
+    report("a quant tier is never moved", kvx_keep_experts(1, 9 * blk, 0, true) == 1 && kvx_keep_experts(2, 9 * blk, 0, true) == 2);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -255,6 +267,7 @@ int main(int argc, char ** argv) {
     test_kv_type_request1();
     test_ladder();
     test_capacity_and_host();
+    test_keep_experts();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
