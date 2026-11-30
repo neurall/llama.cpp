@@ -5889,7 +5889,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // between groups is kept in host memory; logits come from the last group only. A model whose builder reads the window (llama_lm_window_fork): OLMoE.
     static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return x ? atoi(x) : 0; }();
     std::vector<lm_group> lm_groups;
-    if (lm_size > 0 && !g_split_sub && !cparams.embeddings && !has_samplers && (model.arch == LLM_ARCH_OLMOE || model.arch == LLM_ARCH_QWEN4EXP) && n_tokens_all > (int64_t) cparams.n_ubatch) {   // the memory says at the first replay whether it can
+    if (lm_size > 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || model.arch == LLM_ARCH_QWEN4EXP) && n_tokens_all > (int64_t) cparams.n_ubatch) {   // the memory says at the first replay whether it can
         lm_groups = lm_fixed_groups((uint32_t) model.hparams.n_layer(), (uint32_t) lm_size);
         if (lm_groups.size() < 2) { lm_groups.clear(); }
     }
