@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+q38-12k-draft-q2-d1c128,qn_iq4xs,1,pf12k1k,1024,"-md /m/q/4/mtp-Qwen3.8-Flash-Next-Q2_0.gguf --spec-type draft-mtp --moe spec-depth=1,spec-log=1",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_GRAPH_CHUNK_SIZE=128,
+hy4-o-draft,hy4,2,tetrisc,1024,--spec-type draft-mtp,
+kd2-tail0,qn_iq4xs,1,pf14k,64,"--moe sim-vram=8192,kv-tail=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=1
+kd2-tm0,qn_iq4xs,1,pf14k,64,"--moe sim-vram=8192,kv-token-major=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=1
+qni4,qn_iq4xs,2,pf12k1k,1024,,--env PERF_LEDGER=0
