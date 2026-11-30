@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+qni4-keep-c60,qn_iq4xs,1,chat60k,1024,,
+qni4-nokeep-c60,qn_iq4xs,1,chat60k,1024,--moe kv-keep-experts=0,
