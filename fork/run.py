@@ -4148,6 +4148,20 @@ def judge_card():
     return (rest[-1] if rest else best), best
 
 
+def is_viewer(pid, argv):   # a foreground `run [LIST ...]` or `bg ...` only shows the detached run's log (the work is the RUN_DAEMON process); a plain `run` waits for the next run: stop leaves viewers (user 2026-11-11)
+    i = next((k for k in range(1, min(len(argv), 4)) if argv[k].endswith("run.py")), None)
+    if i is None or len(argv) < i + 2 or argv[i + 1] not in ("run", "jobs", "bg"):
+        return False
+    try:
+        if b"RUN_DAEMON=1" in open(f"/proc/{pid}/environ", "rb").read().split(b"\0"):
+            return False
+        runs = os.path.join(os.path.dirname(os.path.join(os.readlink(f"/proc/{pid}/cwd"), argv[i])), "runs")
+    except OSError:
+        return False
+    rest = argv[i + 2:]
+    return argv[i + 1] == "bg" or not rest or "-c" in rest or os.path.exists(os.path.join(runs, rest[0] + ".csv"))
+
+
 def rows_want_card(card, best):
     """True while a measured row may need this card: a llama-* process or a run.py row command, unless it is limited to other cards (its CUDA_VISIBLE_DEVICES, or -ng 1 when the judge is not on the fastest card)"""
     me = os.getpid()
@@ -4157,6 +4171,7 @@ def rows_want_card(card, best):
             argv = open(f"/proc/{d}/cmdline").read().split("\0")
             comm = open(f"/proc/{d}/comm").read().strip()
             if not comm.startswith("llama-") and not (any(x.endswith("run.py") for x in argv) and GPU_SUBCOMMANDS & set(argv)): continue
+            if is_viewer(int(d), argv[:-1]): continue   # a live view (a plain `run` left open held the judge off both free cards for the whole day, 2026-11-30)
             env = dict(x.split("=", 1) for x in open(f"/proc/{d}/environ").read().split("\0") if "=" in x)
         except (OSError, ValueError):
             continue
@@ -4198,7 +4213,7 @@ def w10_run_going():
         if int(d) == os.getpid(): continue
         try: argv = open(f"/proc/{d}/cmdline").read().split("\0")
         except OSError: continue
-        if any(x.endswith("run.py") for x in argv) and GPU_SUBCOMMANDS & set(argv) and any(x in ("pc3", "w10") for x in argv): return True
+        if any(x.endswith("run.py") for x in argv) and GPU_SUBCOMMANDS & set(argv) and any(x in ("pc3", "w10") for x in argv) and not is_viewer(int(d), argv[:-1]): return True
     return False
 
 
@@ -11407,18 +11422,6 @@ def cmd_stop(a):
         try: cwd = os.readlink(f"/proc/{pid}/cwd")
         except OSError: return False
         return "/.claude/jobs/" in cwd and len(argv) >= 2 and os.path.basename(argv[0]) in ("bash", "sh", "python3", "python") and argv[1].lstrip("./").endswith((".py", ".sh"))
-    def is_viewer(pid, argv):   # a foreground `run [LIST ...]` or `bg ...` only shows the detached run's log (the work is the RUN_DAEMON process); a plain `run` waits for the next run: stop leaves viewers (user 2026-11-11)
-        i = next((k for k in range(1, min(len(argv), 4)) if argv[k].endswith("run.py")), None)
-        if i is None or len(argv) < i + 2 or argv[i + 1] not in ("run", "jobs", "bg"):
-            return False
-        try:
-            if b"RUN_DAEMON=1" in open(f"/proc/{pid}/environ", "rb").read().split(b"\0"):
-                return False
-            runs = os.path.join(os.path.dirname(os.path.join(os.readlink(f"/proc/{pid}/cwd"), argv[i])), "runs")
-        except OSError:
-            return False
-        rest = argv[i + 2:]
-        return argv[i + 1] == "bg" or not rest or "-c" in rest or os.path.exists(os.path.join(runs, rest[0] + ".csv"))
     viewers = {p for p, (argv, _) in procs.items() if p not in protected and is_viewer(p, argv)}
     for p in sorted(viewers):
         print(f"  viewer   {p:>8}  left running  {' '.join(procs[p][0])[:80]}")
