@@ -3,6 +3,7 @@
 #include "llama-layermajor-fork.h"
 
 void llama_lm_window_set_fork(int lo, int hi);            // fork: layer-major (llama-graph.cpp)
+bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uint32_t n_layer, double state_b, lm_in & in);   // fork: layer-major planner inputs (llama-moecache-fork.cpp)
 void llama_moe_cache_lm_group_fork(int il_lo, int il_hi);  // fork: layer-major (llama-moecache-fork.cpp)
 #include "llama-oomretry-fork.h"
 #include "llama-nextnrows-fork.h"
@@ -138,6 +139,9 @@ LLAMA_API void llama_kv_fit_out_fork(uint32_t n_out) { g_request_out_fork = n_ou
 static uint32_t g_request_tokens_fork = 0;   // the cells the current request ends at (server), 0: unknown
 static thread_local uint32_t g_pass_cap_fork = 0;       // decode() runs the rest of a call after the pool refused one of its passes: its passes take at most this many tokens
 void llama_memory_recurrent_no_compute_fork(bool on);    // llama-memory-recurrent.cpp: the next seq_rm takes back a pass whose graph never ran
+// layer-major's graph_us: a prompt graph's host cost (build, placement, inputs, up to its compute) measured in process_ubatch, a running mean of the last ~8
+static std::atomic<double> g_lm_graph_us{0.0};
+static void lm_graph_us_add(double us) { const double o = g_lm_graph_us.load(std::memory_order_relaxed); g_lm_graph_us.store(o > 0.0 ? o + (us - o) / 8.0 : us, std::memory_order_relaxed); }
 static thread_local bool g_split_sub = false;          // decode() runs one pass of a call sized pass by pass (--moe split-pass=1)
 bool llama_dsplit_in_pass_loop_fork() { return g_split_sub; }   // llama-graph.cpp ds_plan: the pass was sized for all cards by the loop below (graph built on this thread)
 void llama_moe_prompt_progress_fork(uint32_t done);
@@ -4794,7 +4798,7 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
         }
     }
     if (cparams.moe_cache) { llama_moe_cache_verify_fork(sched.get(), (int32_t) ubatch.n_tokens); }   // --moe verify: the cached experts against the host's copy
-g_st_m[7] = ggml_time_us();     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
@@ -5892,10 +5896,29 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork (layer-major prompt, --moe layer-major=N, fork/docs/layer-major-prompt.md): the call's passes run group by group, N layers a group, every pass through
     // one group before the next starts, so each expert streams once per call. The memory replays each pass's first view (replay_fork); the residual stream
     // between groups is kept in host memory; logits come from the last group only. A model whose builder reads the window (llama_lm_window_fork): OLMoE.
-    static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return x ? atoi(x) : 0; }();
+    // --moe layer-major=auto (-1): the planner's groups (lm_in from the cache, estimate_layermajor_time at the context's micro-batch) when its time is below the
+    // equal passes' (lm_passes_time) from the same inputs; the pick and both times are logged
+    static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? 0 : strcmp(x, "auto") == 0 ? -1 : atoi(x); }();
     std::vector<lm_group> lm_groups;
-    if (lm_size > 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || model.arch == LLM_ARCH_QWEN4EXP) && n_tokens_all > (int64_t) cparams.n_ubatch) {   // the memory says at the first replay whether it can
-        lm_groups = lm_fixed_groups((uint32_t) model.hparams.n_layer(), (uint32_t) lm_size);
+    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP;
+    if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_hc0) && n_tokens_all > (int64_t) cparams.n_ubatch) {   // the memory says at the first replay whether it can
+        const uint32_t L = (uint32_t) model.hparams.n_layer();
+        if (lm_size > 0) {
+            lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
+        } else {
+            lm_in in;
+            const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
+            if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, cparams.n_ubatch, L, sb, in)) {
+                in.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
+                const uint32_t k = (uint32_t) ((n_tokens_all + cparams.n_ubatch - 1) / cparams.n_ubatch);
+                lm_plan p;
+                const double t_lm = estimate_layermajor_time(in, k, &p), t_pass = lm_passes_time(in, cparams.n_ubatch, 0);
+                const bool take = t_lm > 0.0 && (t_pass <= 0.0 || t_lm < t_pass);
+                if (take) { lm_groups = p.groups; }
+                LLAMA_LOG_WARN("%s: layer-major auto: %lld tokens, %u chunks: %s %.1f s (%zu groups; drives %.1f, uploads %.1f, compute %.1f s) vs passes %.1f s\n", __func__,
+                        (long long) n_tokens_all, k, take ? "taken" : "not taken", t_lm / 1e6, p.groups.size(), p.ssd_us / 1e6, p.link_us / 1e6, p.comp_us / 1e6, t_pass / 1e6);
+            }
+        }
         if (lm_groups.size() < 2) { lm_groups.clear(); }
     }
     const size_t lm_n = lm_groups.empty() ? 1 : lm_groups.size();
