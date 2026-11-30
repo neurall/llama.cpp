@@ -4205,6 +4205,15 @@ def rows_want_card(card, best):
     return False
 
 
+def build_going():
+    """True while a `run.py build` runs here: the second judge model (every thread, on the CPU) waits then"""
+    for d in filter(str.isdigit, os.listdir("/proc")):
+        try: argv = open(f"/proc/{d}/cmdline").read().split("\0")
+        except OSError: continue
+        if any(a.endswith("run.py") and b == "build" for a, b in zip(argv, argv[1:])): return True
+    return False
+
+
 def judge_free_card(cards, wanted, current):
     """the card for the judge's next server: the current one while no run wants it, else the last card no run wants (user 2026-11-30: a card no run uses is a judge), None: all wanted"""
     free = [c for c in cards if c not in wanted]
@@ -4322,7 +4331,7 @@ def judge_local_loop(a):
             say(f"{len(todo)} rows to read")
             for r in todo[:20]:
                 if rows_want_card(card, best) or card_has_other(card, srv.pid): break
-                free = not any(rows_want_card(c, best) for c in cards)   # the second model loads RAM and every thread: only while no run is on any card
+                free = not build_going() and not any(rows_want_card(c, best) for c in cards)   # the second model loads RAM and every thread: only while no run is on any card
                 if not free: second_down()
                 v = judge_w10.read_row(con, r, url, by_text, start=free)
                 if v.get("down"):
