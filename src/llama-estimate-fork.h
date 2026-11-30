@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -17,6 +18,22 @@
 // depth 1: "split decide" 104 us a call, LLAMA_STEP_TIME 2026-11-29). 64 tokens is where the split decision itself starts to look at a pass (dsplit_decide)
 inline bool dsplit_hw_due(int64_t n_tokens, int64_t t_now_us, int64_t t_last_us) {
     return n_tokens >= 64 || t_last_us == 0 || t_now_us - t_last_us > 1000000;
+}
+
+// The file the SSD read benchmarks open for a model at `path`: a split model's largest shard (its first can be metadata only, under the benchmarks' 1 GiB),
+// any other file itself; the path given when no shard is found. size(file) < 0: no such file
+static inline std::string ppx_bench_file(const std::string & path, const std::function<long long(const std::string &)> & size) {
+    int no = 0, of = 0, end = 0;
+    const size_t at = path.size() < 20 ? 0 : path.size() - 20;   // -00001-of-00003.gguf
+    if (at == 0 || std::sscanf(path.c_str() + at, "-%5d-of-%5d.gguf%n", &no, &of, &end) != 2 || end != 20) { return path; }
+    std::string best = path; long long most = -1;
+    for (int i = 1; i <= of; ++i) {
+        char tail[32]; std::snprintf(tail, sizeof tail, "-%05d-of-%05d.gguf", i, of);
+        const std::string f = path.substr(0, at) + tail;
+        const long long n = size(f);
+        if (n > most) { most = n; best = f; }
+    }
+    return best;
 }
 
 // A call that runs prompt passes (sized, planned, reported, learned from) against a decode call of a few tokens (the verify call of a draft window, a draft
