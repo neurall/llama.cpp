@@ -6557,6 +6557,12 @@ def devbuilds_prune(new):
     try: kb = [k for k in (l.split("#")[0].strip() for l in open(os.path.join(DEVBUILDS, "keepbuilds.txt"))) if k]   # one build name a line, # comments
     except OSError: kb = []
     links = [os.path.basename(os.readlink(os.path.join(DEVBUILDS, n))) for n, _, isd, _ in ents if not isd and os.path.islink(os.path.join(DEVBUILDS, n))]
+    try:   # builds with a run in the last 24 h stay: the pin_views build removed rel_ernie7 (newest rel_ was the release package rel_ernie7_rel), and the
+        # gate that followed failed 5 cells on a missing llama-server (2026-11-30)
+        import sqlite3
+        con = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        kb += [r[0] for r in con.execute("select distinct build from runs where ts > datetime('now', 'localtime', '-1 day')")]
+    except Exception: pass
     for n in devbuilds_to_prune(ents, new, kb, links):
         shutil.rmtree(os.path.join(DEVBUILDS, n), ignore_errors=True); print(f"build: removed old dev build {n}", flush=True)
 
