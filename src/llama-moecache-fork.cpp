@@ -10177,7 +10177,8 @@ static const void * rp_cpu_ptr(const ggml_tensor * src0, int64_t e) {
             if (l.pub.up_src == src0 || l.pub.gate_src == src0 || l.pub.down_src == src0) {
                 const void * keys[3] = { l.pub.up_src, l.pub.gate_src, l.pub.down_src };
                 ggml_rampool_demand_fork(keys, 3, &id, 1);
-                return ggml_rampool_get_fork(src0, e);
+                if (const char * p = ggml_rampool_get_fork(src0, e)) { return p; }
+                return src_no_host(src0) ? src_expert_ptr(src0, id) : nullptr;   // the pool full: the file read, never the mapping
             }
         }
     }
@@ -11655,6 +11656,25 @@ static void * noaccess_reserve(size_t n) {
     void * p = mmap(nullptr, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     return p == MAP_FAILED ? nullptr : p;
 #endif
+}
+// No expert byte is read through the file mapping (user 2026-11-30 "ram is precious and remove stupid mmap"): every expert tensor the RAM pool serves that still
+// points into the loader's mapping (CPU_Mapped) gets its file location as a split view has (src_no_host: the pool, else one read from the file, src_expert_ptr) and
+// no-access address space as its data, so a reader left on src->data faults at once on every OS instead of paging the SSD into the page cache.
+static void rp_leave_mapping(moe_cache * mc) {
+    size_t n = 0, bytes = 0;
+    for (auto & ls : mc->layers) {
+        ggml_tensor * ts[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
+        for (int k = 0; k < 3; ++k) {
+            ggml_tensor * t = ts[k];
+            if (!t || !ls.rp_tab[k] || ls.src_fd[k] < 0 || src_no_host(t) || !t->buffer || strcmp(ggml_backend_buffer_name(t->buffer), "CPU_Mapped") != 0) { continue; }
+            void * na = noaccess_reserve(ggml_nbytes(t));
+            GGML_ASSERT(na && "moe-cache: no address space for an expert tensor's no-access data");
+            { std::lock_guard<std::mutex> lk(g_split_loc_mu); g_split_loc[t] = { ls.src_fd[k], ls.src_offs[k], (size_t) t->nb[2] }; }
+            t->data = na;
+            n++; bytes += ggml_nbytes(t);
+        }
+    }
+    if (n > 0) { LLAMA_LOG_WARN("moe-cache: rampool: %zu expert tensors (%.1f GiB) left the file mapping: read only by the pool or from the file\n", n, bytes / 1073741824.0); }
 }
 static const llama_layer * gate_up_split_layer(const llama_model & model, size_t il, std::vector<uint8_t> & tmp) {
     const llama_layer & l = model.layers[il];
@@ -13459,6 +13479,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         }
         g_boot_model = &model;
         rp_setup(mc, model);
+        rp_leave_mapping(mc);
         {
             size_t n_slow = 0, n_hot = 0, n_stk = 0;
             for (auto & ls : mc->layers) {
