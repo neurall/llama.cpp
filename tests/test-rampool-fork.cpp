@@ -22,6 +22,7 @@ extern "C" size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t allo
 extern "C" size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);
 extern "C" size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" void   ggml_rampool_add_stride_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t fst, size_t pad, int32_t kind);
 
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
@@ -272,6 +273,53 @@ static void test_rows() {
     }
 }
 
+// the two halves of a fused tensor ([gate | up] per expert in the file, Inkling 2's gate_up experts) as two pool tensors with a file stride of both halves:
+// every element read in (fill and miss) holds its own half's bytes, never the other half's, and the bytes past it (pad) are zeros, not the other half
+static void test_stride(int fd, size_t base) {
+    static int kg = 0, ku = 0;
+    const size_t half = 4096 + 50, pad = 64;
+    std::vector<char> el(2 * half);
+    for (int64_t e = 0; e < N; ++e) {
+        memset(el.data(), (int) (uint8_t) (e * 3 + 11), half);
+        memset(el.data() + half, (int) (uint8_t) (e * 3 + 12), half);
+        if (pwrite(fd, el.data(), 2 * half, (off_t) (base + e * 2 * half)) != (ssize_t) (2 * half)) { CHECK(!"write failed"); return; }
+    }
+    auto own = [&](const int * key, int64_t e, uint8_t v) {
+        const char * q = ggml_rampool_table_fork(key)[e];
+        if (q == nullptr) { return -1; }
+        for (size_t i = 0; i < half; ++i) { if ((uint8_t) q[i] != v) { return 0; } }
+        for (size_t i = half; i < half + pad; ++i) { if (q[i] != 0) { return 0; } }
+        return 1;
+    };
+    ggml_rampool_add_stride_fork(&kg, fd, base, N, half, 2 * half, pad, 0);
+    ggml_rampool_add_stride_fork(&ku, fd, base + half, N, half, 2 * half, pad, 0);
+    CHECK(ggml_rampool_open_fork((size_t) N * (half + pad), t_alloc, t_heat, nullptr, 2));
+    ggml_rampool_evict_fork(true);
+    ggml_rampool_fill_fork();
+    int n_in = 0, n_bad = 0;
+    for (int64_t e = 0; e < N; ++e) {
+        const int g = own(&kg, e, (uint8_t) (e * 3 + 11)), u = own(&ku, e, (uint8_t) (e * 3 + 12));
+        n_in += (g > 0) + (u > 0); n_bad += (g == 0) + (u == 0);
+    }
+    printf("  stride, fill: %d halves in, %d with wrong bytes\n", n_in, n_bad);
+    CHECK(n_in > 0 && n_bad == 0);
+    next_graphs();
+    std::vector<int32_t> ids;
+    for (int32_t e = 40; e < 56; ++e) { ids.push_back(e); }   // past the fill (it took the lowest elements first): misses read by the readers, neighbours queued together (the run path)
+    const void * keys[2] = { &kg, &ku };
+    ggml_rampool_need_fork(keys, 2, ids.data(), (int) ids.size());
+    n_in = 0; n_bad = 0;
+    for (int64_t e = 40; e < 56; ++e) {
+        const int g = own(&kg, e, (uint8_t) (e * 3 + 11)), u = own(&ku, e, (uint8_t) (e * 3 + 12));
+        n_in += (g > 0) + (u > 0); n_bad += (g == 0) + (u == 0);
+    }
+    printf("  stride, misses: %d of 32 halves in, %d with wrong bytes\n", n_in, n_bad);
+    CHECK(n_in == 32 && n_bad == 0);
+    ggml_rampool_close_fork();
+    for (void * q : g_live) { free(q); }
+    g_live.clear();
+}
+
 int main() {
     char path[] = "/tmp/test-rampool-XXXXXX";
     const int fd = mkstemp(path);
@@ -366,6 +414,7 @@ int main() {
     for (void * p : g_live) { free(p); }
     g_live.clear();
     test_repay_classes(fd);
+    test_stride(fd, (size_t) N * ESZ + (size_t) N * (2 * 4096 + 300));
     close(fd);
 
     test_rows();
