@@ -13,3 +13,15 @@ static inline bool pin_plan_fork_pool_tensor(const char * name, bool pool, bool 
     if (!pool || !strstr(name, "_exps")) { return false; }
     return !(strstr(name, "_gate_up_exps") && fits_pin);
 }
+
+// how the pin budget splits between the loader and the RAM pool: the loader's walk (llama-model-loader.cpp, select buft) over the host tensors in tensor
+// order, with the rule above; the pool gets the rest (rp_start_want: pin budget - pinned by the loader). model: the model file's bytes
+struct pin_plan_fork_split_t { size_t loader, pool; };
+static inline pin_plan_fork_split_t pin_plan_fork_split(const char * const * names, const size_t * bytes, int n, bool rampool, size_t model, size_t budget) {
+    size_t used = 0;
+    for (int i = 0; i < n; ++i) {
+        const bool fits = used + bytes[i] <= budget;
+        if (!pin_plan_fork_pool_tensor(names[i], rampool && model > budget, fits) && fits) { used += bytes[i]; }
+    }
+    return { used, budget - used };
+}

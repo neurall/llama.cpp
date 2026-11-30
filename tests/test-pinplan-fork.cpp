@@ -2,14 +2,36 @@
 // the expert cache can split it in place; every other expert tensor of a model past the budget goes to the pool
 #include "../src/llama-pinplan-fork.h"
 #include <cstdio>
+#include <string>
+#include <vector>
 static int bad = 0;
 static void check(bool ok, const char * what) { printf("  %-80s %s\n", what, ok ? "OK" : "FAILED"); bad += !ok; }
+// Inkling 2 Mini UD-IQ4_XS (/m/ink, 14.64 GiB): the host tensors in tensor order are each layer's fused gate_up and down experts (the rest is on the card, the
+// token table read by rows is never pinned). W10 4060 8 GB, 31 GB RAM, 2026-11-30: pin budget 8.4 GiB gave the pool 0.1 GiB (decode 11.1 o/s), 12.7 GiB gave it 4.0 (26.1 o/s)
+static const size_t GU[24] = { 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 382205952, 467140608, 467140608, 382205952, 360972288 };
+static const size_t DN[24] = { 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 191102976, 233570304, 233570304, 233570304, 191102976 };
+static void inkling(double budget_gib) {
+    std::vector<std::string> nm; std::vector<size_t> by;
+    for (int l = 0; l < 24; ++l) {
+        nm.push_back("blk." + std::to_string(l) + ".ffn_gate_up_exps.weight"); by.push_back(GU[l]);
+        nm.push_back("blk." + std::to_string(l) + ".ffn_down_exps.weight");    by.push_back(DN[l]);
+    }
+    std::vector<const char *> np; for (auto & s : nm) { np.push_back(s.c_str()); }
+    const size_t G = (size_t) 1 << 30, budget = (size_t) (budget_gib * G), model = 15721776512ull;
+    const pin_plan_fork_split_t s = pin_plan_fork_split(np.data(), by.data(), (int) np.size(), true, model, budget);
+    printf("  Inkling, budget %.1f GiB, model %.1f GiB: loader pins %.2f GiB, pool %.2f GiB\n", budget_gib, model / (double) G, s.loader / (double) G, s.pool / (double) G);
+    char what[128];
+    snprintf(what, sizeof what, "budget %.1f GiB: the loader pins no expert, the pool picks by heat from the whole budget", budget_gib);
+    check(s.loader == 0 && s.pool == budget, what);
+}
 int main() {
     check(pin_plan_fork_pool_tensor("blk.3.ffn_down_exps.weight", true, true), "an expert tensor goes to the pool even when it fits");
     check(!pin_plan_fork_pool_tensor("blk.3.ffn_gate_up_exps.weight", true, true), "a fused gate_up tensor that fits is pinned: the cache splits it in place");
     check(pin_plan_fork_pool_tensor("blk.3.ffn_gate_up_exps.weight", true, false), "a fused gate_up tensor over the budget goes to the pool");
     check(!pin_plan_fork_pool_tensor("blk.3.attn_q.weight", true, true) && !pin_plan_fork_pool_tensor("blk.3.ffn_down_exps.weight", false, false),
           "no pool for a non-expert tensor, nor with the pool off (or a model within the budget)");
+    inkling(8.4);
+    inkling(12.7);
     printf("test-pinplan-fork: %s\n", bad ? "FAILED" : "ok");
     return bad != 0;
 }
