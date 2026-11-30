@@ -11641,7 +11641,9 @@ static const llama_layer * gate_up_split_layer(const llama_model & model, size_t
     // sent 54% of the misses to the SSD (W10 decode 8-26 o/s, user 2026-11-30: no mmap reads, experts by heat in the pool)
     int gfd = -1; size_t goff = 0;
     const char * rpv = moe_opt("rampool");
-    if (mapped && rpv && atoi(rpv) != 0 && file_location(model, gu, &gfd, &goff)) {
+    const bool have_loc = file_location(model, gu, &gfd, &goff);
+    if (il == 0 || !mapped) { LLAMA_LOG_WARN("moe-cache: layer %zu: fused gate_up in %s (mapped %d, rampool %s, file location %d)\n", il, gu->buffer ? ggml_backend_buffer_name(gu->buffer) : "none", (int) mapped, rpv ? rpv : "unset", (int) have_loc); }
+    if (mapped && rpv && atoi(rpv) != 0 && have_loc) {
         std::lock_guard<std::mutex> lk(g_split_mtx);
         if (!g_split_ctx) {
             const ggml_init_params ip = { ggml_tensor_overhead() * (3 * model.layers.size() + 2), nullptr, true };
@@ -11667,7 +11669,7 @@ static const llama_layer * gate_up_split_layer(const llama_model & model, size_t
         sl.ffn_up_exps      = u;
         sl.ffn_gate_up_exps = nullptr;
         g_split_shadow[gu]  = &sl;
-        LLAMA_LOG_INFO("moe-cache: layer %zu: fused gate_up experts split into gate and up views of the file (%.1f MiB, no copy)\n", il, ggml_nbytes(gu) / 1048576.0);
+        LLAMA_LOG_WARN("moe-cache: layer %zu: fused gate_up experts split into gate and up views of the file (%.1f MiB, no copy)\n", il, ggml_nbytes(gu) / 1048576.0);
         return &sl;
     }
     ggml_backend_buffer_t cbuf = nullptr;   // mapped: the file's pages are never written, the halves go to a pinned copy
@@ -12957,7 +12959,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 for (auto & ls2 : mc->layers) {
                     const ggml_tensor * ps[3] = { ls2.pub.up_src, ls2.pub.gate_src, ls2.pub.down_src };
                     for (int k2 = 0; k2 < 3; ++k2) {
-                        if (ls2.src_fd[k2] < 0 || !ps[k2]->buffer || ggml_backend_buffer_get_type(ps[k2]->buffer) == pinned_buft) { continue; }
+                        if (ls2.src_fd[k2] < 0 || !ps[k2]->buffer || ggml_backend_buffer_get_type(ps[k2]->buffer) == pinned_buft) {
+                            if (src_no_host(ps[k2])) { LLAMA_LOG_WARN("moe-cache: read-direct: split view %s left out (fd %d, buffer %s)\n", ps[k2]->name, ls2.src_fd[k2], ps[k2]->buffer ? ggml_backend_buffer_name(ps[k2]->buffer) : "none"); }
+                            continue;
+                        }
                         auto it = mc->rd_fds.find(ls2.src_fd[k2]);
                         if (it == mc->rd_fds.end()) {
                             it = mc->rd_fds.emplace(ls2.src_fd[k2], open_direct_fd(ls2.src_fd[k2])).first;
