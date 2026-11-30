@@ -7560,3 +7560,7 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-30 18:36:42,pin_fix_split -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4201
 2026-11-30 18:38:23,pin_fix_split -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3692
 2026-11-30 18:38:23,pin_fix_split -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4184
+2026-11-30 20:14:47,pin_fix_split -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4524
+2026-11-30 20:14:47,pin_fix_split -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.576
+2026-11-30 20:17:09,pin_fix_split -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4452
+2026-11-30 20:17:09,pin_fix_split -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5725
