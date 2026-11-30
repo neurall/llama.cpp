@@ -7512,3 +7512,51 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-30 13:51:07,"pin_views6 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9405
 2026-11-30 13:51:23,"pin_views6 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9381
 2026-11-30 13:51:23,"pin_views6 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9382
+2026-11-30 18:05:10,layer_major_v2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3573
+2026-11-30 18:05:10,layer_major_v2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4159
+2026-11-30 18:06:48,layer_major_v2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3703
+2026-11-30 18:06:48,layer_major_v2 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4232
+2026-11-30 18:08:41,layer_major_v2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4605
+2026-11-30 18:08:41,layer_major_v2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5826
+2026-11-30 18:09:59,layer_major_v2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4544
+2026-11-30 18:09:59,layer_major_v2 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5711
+2026-11-30 18:11:31,layer_major_v2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1435
+2026-11-30 18:11:31,layer_major_v2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1372
+2026-11-30 18:12:29,layer_major_v2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1395
+2026-11-30 18:12:29,layer_major_v2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1352
+2026-11-30 18:13:41,layer_major_v2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1314
+2026-11-30 18:13:41,layer_major_v2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.115
+2026-11-30 18:14:32,layer_major_v2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1273
+2026-11-30 18:14:32,layer_major_v2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1119
+2026-11-30 18:15:36,layer_major_v2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-30 18:15:36,layer_major_v2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-30 18:16:41,layer_major_v2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-11-30 18:16:41,layer_major_v2 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-11-30 18:18:09,layer_major_v2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-30 18:18:09,layer_major_v2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-30 18:18:50,layer_major_v2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-30 18:18:50,layer_major_v2 -np 1 -ub 512 -b 512,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-30 18:19:43,layer_major_v2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-30 18:19:43,layer_major_v2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-30 18:20:24,layer_major_v2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3926
+2026-11-30 18:20:24,layer_major_v2 -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5863
+2026-11-30 18:21:17,layer_major_v2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6662
+2026-11-30 18:21:17,layer_major_v2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5232
+2026-11-30 18:21:44,layer_major_v2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6615
+2026-11-30 18:21:44,layer_major_v2 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5207
+2026-11-30 18:22:22,"layer_major_v2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9409
+2026-11-30 18:22:22,"layer_major_v2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9414
+2026-11-30 18:22:38,"layer_major_v2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9393
+2026-11-30 18:22:38,"layer_major_v2 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9399
+2026-11-30 18:23:05,stock-b12864-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-30 18:23:05,stock-b12864-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-30 18:24:09,stock-b12864-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-11-30 18:24:09,stock-b12864-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-11-30 18:25:32,stock-b12864-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-30 18:25:32,stock-b12864-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-30 18:26:55,stock-b12864-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3896
+2026-11-30 18:26:55,stock-b12864-official -np 1,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5851
+2026-11-30 18:36:42,pin_fix_split -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3661
+2026-11-30 18:36:42,pin_fix_split -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4201
+2026-11-30 18:38:23,pin_fix_split -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3692
+2026-11-30 18:38:23,pin_fix_split -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4184

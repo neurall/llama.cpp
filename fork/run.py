@@ -6127,6 +6127,19 @@ def regress_list_verdict(rows, label, ref, src, tol, commit=None):
     print(f"regress: PASS, worst cell {worst:.3f} x the best"); return 0
 
 
+def wait_no_server(first=60, every=600):
+    """Waits while any llama-server runs, and says which one after `first` s and then every `every` s (it waited silently on a stray
+    hand-test server for 90 min, 2026-11-30)."""
+    t0 = time.time(); said = None
+    while True:
+        r = subprocess.run(["pgrep", "-a", "-x", "llama-server"], capture_output=True, text=True)
+        if r.returncode != 0: return
+        el = time.time() - t0
+        if el >= first and (said is None or el - said >= every):
+            print(f"waiting {el / 60:.0f} min for llama-server to exit (stop it by pid if it is a stray test): " + "; ".join(l[:160] for l in r.stdout.splitlines()), flush=True)
+            said = el
+        time.sleep(5)
+
 def queue_lock(wait=True):
     """/tmp/queue.lock for this process, unless it runs as a queue task (the daemon holds the lock for the task then: QUEUE_HOLDS_LOCK=1).
     Returns the open lock file (keep it referenced), None when the daemon holds it, or raises OSError when wait=False and the lock is taken."""
@@ -8858,7 +8871,7 @@ def simjoe_setup(c):
     """the limits for the whole list, before its first cell"""
     simjoe_teardown(quiet=True)
     if os.path.ismount("/mnt/huge1g"):
-        while subprocess.run(["pgrep", "-x", "llama-server"], capture_output=True).returncode == 0: time.sleep(5)
+        wait_no_server()
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()): cmd_hugepool(argparse.Namespace(action="unmount", what=[]))
     mi = lambda k: int(next(l.split()[1] for l in open("/proc/meminfo") if l.startswith(k + ":")))
@@ -8916,7 +8929,7 @@ def simjoe_teardown(quiet=False):
     for ln in open(JOE_MARK).read().split("\n"):   # the link speed it lowered, back to what it was
         f = ln.split()
         if len(f) == 3 and f[0] == "link":
-            while subprocess.run(["pgrep", "-x", "llama-server"], capture_output=True).returncode == 0: time.sleep(5)   # no retrain under a running server
+            wait_no_server()   # no retrain under a running server
             joe_link_gen(f[1], int(f[2])); did.append(f"PCIe Gen {f[2]} on {f[1]}")
     try: os.remove(JOE_MARK)
     except OSError: pass
@@ -8964,7 +8977,7 @@ def run_list_pool(model_bytes, mnt="/mnt/huge1g"):
     total, margin, most = pool_most_gib()
     if need > most:   # pinned whole, the model would leave the run less than the margin (DeepSeek 232 GiB on 251: its 232 pool left 15 GiB, memwatch killed both loads, 2026-11-15): no pool, the engine pins its own computed share from ordinary RAM
         if os.path.ismount(mnt):
-            while subprocess.run(["pgrep", "-x", "llama-server"], capture_output=True).returncode == 0: time.sleep(5)   # nothing may map the pool while it goes
+            wait_no_server()   # nothing may map the pool while it goes
             import contextlib, io
             try:
                 with contextlib.redirect_stdout(io.StringIO()): cmd_hugepool(argparse.Namespace(action="unmount", what=[]))
@@ -8974,7 +8987,7 @@ def run_list_pool(model_bytes, mnt="/mnt/huge1g"):
             run_list_pool.told_big = need
         return
     if have >= need and os.path.ismount(mnt): return   # a pool the model fits in stays as it is: every unmount fragments RAM further (the stock cells unmount in the caller, then the next model mounts its own size)
-    while subprocess.run(["pgrep", "-x", "llama-server"], capture_output=True).returncode == 0: time.sleep(5)   # nothing may map the pool while it is rebuilt
+    wait_no_server()   # nothing may map the pool while it is rebuilt
     import contextlib, io
     quiet = lambda a: contextlib.redirect_stdout(io.StringIO())   # the mount's own output is long: the list prints one line, "pool 101->108g"
     try:
