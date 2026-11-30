@@ -1839,8 +1839,9 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     int tier = n_pass > 64 && cw.valid ? kvx_select_pass_fewest(cw, cp, allowed, kv_tier, min_tier, n_tokens, std::min<size_t>(n_tokens, cparams.n_ubatch), caps_at)
                                              : kvx_select(cp, allowed, kv_tier, min_tier, n_tokens);
     if (tier == 0 && std::find(allowed.begin(), allowed.end(), 1) != allowed.end()) {
-        // --moe kv-keep-experts=1 (opt-in, A/B): f16 only while it takes no more expert blocks than q8_0 (kvx_keep_experts, llama-kvtier-fork.h)
-        static const bool keep = [] { const char * e = llama_moe_get_opt("kv-keep-experts"); return e && atoi(e) != 0; }();
+        // --moe kv-keep-experts (default on, =0 off): f16 only while it takes no more expert blocks than q8_0 (kvx_keep_experts, llama-kvtier-fork.h). W10 8 GB Inkling
+        // 12k clean A/B: 28.35/28.68 o/s on vs 26.10/26.59 off; user 2026-11-30: "default after clean A/B, q8 is fine"
+        static const bool keep = [] { const char * e = llama_moe_get_opt("kv-keep-experts"); return !e || atoi(e) != 0; }();
         if (keep) {
             size_t llama_moe_cache_kv_evict_bytes_fork(int32_t tier, size_t n_cells);   // llama-moecache-fork.cpp (no header edit)
             const size_t e0 = llama_moe_cache_kv_evict_bytes_fork(0, n_tokens), e1 = llama_moe_cache_kv_evict_bytes_fork(1, n_tokens);
