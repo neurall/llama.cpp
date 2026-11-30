@@ -132,7 +132,8 @@ static inline double kvx_att_at(const double * C, const double * t, int n, doubl
 }
 // The attention of one layer timed per KV type ([0] f16, [1] q8_0) at n cell counts up to the model's context: pp for T query tokens (a prompt pass), dec for
 // one (a decode step), us, the median of the repeats.
-struct kvx_att_pts { int n = 0; double T = 512, C[8] = {}, pp[2][8] = {}, dec[2][8] = {}; };
+// n_pp: the prompt shape is timed at the first n_pp counts only (a full pass at 256k cells takes seconds), past them the last slope.
+struct kvx_att_pts { int n = 0, n_pp = 0; double T = 512, C[8] = {}, pp[2][8] = {}, dec[2][8] = {}; };
 // What q8_0's attention costs a request more than f16's (ms): every attention layer (win: 0 = sees the whole context, else its sliding window), the prompt's tokens
 // at the prompt's mean cells, the answer's at the prompt plus half the answer. A sparse gate > 0: above it the attention gathers a fixed selection, priced at the gate.
 // tot (if asked): each type's whole attention, ms: prompt f16, prompt q8_0, answer f16, answer q8_0.
@@ -143,7 +144,7 @@ static inline void kvx_att_extra_ms(const kvx_att_pts & a, const std::vector<dou
         auto at = [&](double c) { c = w > 0.0 ? std::min(c, w) : c; return gate > 0.0 ? std::min(c, gate) : c; };
         const double cp = at(0.5 * n_prompt), cd = at(n_prompt + 0.5 * n_dec);
         for (int ty = 0; ty < 2; ++ty) {
-            t[ty]     += n_prompt * kvx_att_at(a.C, a.pp[ty], a.n, cp) / a.T / 1e3;
+            t[ty]     += n_prompt * kvx_att_at(a.C, a.pp[ty], a.n_pp > 0 ? a.n_pp : a.n, cp) / a.T / 1e3;
             t[2 + ty] += n_dec * kvx_att_at(a.C, a.dec[ty], a.n, cd) / 1e3;
         }
     }

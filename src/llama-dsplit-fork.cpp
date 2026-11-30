@@ -1413,67 +1413,94 @@ static void dsplit_att_bench(const llama_model & model, ggml_backend_dev_t d, gg
             ggml_backend_dev_name(d), il, (long long) nh, (long long) nkv, (long long) hsk, (long long) hsv, mla ? ", MLA" : "", (long long) ATT_T, t[0], t[1], t[2],
             f.a, f.b, f.g, f.b / (double) ATT_T, t[2] > 0.0 ? 100.0 * f.g * 32768.0 * 32768.0 / t[2] : 0.0);
 }
-// --moe kv-keep-experts by time (kv_fit_select): the real flash-attention op of the same layer as dsplit_att_bench, with f16 and with q8_0 K/V (the graph reads
-// the cache's own type), prompt-shaped (ATT_T query tokens) and decode-shaped (one), timed at 2k, 8k, 32k, 128k and 256k cells up to the model's context, the median
-// of 5 after 2 warm runs. At start, while the VRAM is free: a request's cell count lies between two timed points (timing at request time would need VRAM beside the pool).
+// --moe kv-keep-experts by time (kv_fit_select): what one layer's attention costs per KV type ([0] f16, [1] q8_0), as the graph runs it:
+// - the cache's layout: K and V of all the card's attention layers are rows of one record per cell (kv-token-major), each layer's K / V a strided view of it;
+// - the write: a pass's K and V rows set into the cache (set_rows, quantized for q8_0) before the attention reads them;
+// - the flash-attention op on that view, a prompt pass of KVX_PP_T query tokens and a decode step of one.
+// Timed at 2k, 8k, 32k, 128k and 256k cells up to the model's context (the prompt shape to 32k: a pass at 256k takes seconds), the median of 5 after 2 warm runs.
+// A first probe (contiguous K/V, 512 tokens, no write) put q8_0 at +1% where PC1 Qwen3.8 12k lost 17% of its prompt speed with q8_0 (2026-11-30).
+static constexpr int64_t KVX_PP_T = 4096;
 static std::map<ggml_backend_dev_t, kvx_att_pts> g_att_kv;   // under g_plan_mu
 static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be) {
     const auto & hp = model.hparams;
-    int il = -1;
-    for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i) && !hp.is_swa(i)) { il = (int) i; break; } }
+    int il = -1, n_l = 0;
+    for (uint32_t i = 0; i < hp.n_layer(); ++i) {
+        if (hp.is_recr(i)) { continue; }
+        if (il < 0 && !hp.is_swa(i)) { il = (int) i; }
+        if (model.dev_layer(i) == d) { n_l++; }
+    }
     if (il < 0 || hp.is_mla() || hp.n_lora_kv > 0) { return; }   // MLA reads K unquantized (ERNIE 5.5: f16 only): no q8_0 to time
     const int64_t hsk = hp.n_embd_head_k(il), hsv = hp.n_embd_head_v(il), nh = hp.n_head(il), nkv = std::max<int64_t>(1, hp.n_head_kv(il));
-    if (hsk <= 0 || hsv <= 0 || nh <= 0) { return; }
+    if (hsk <= 0 || hsv <= 0 || nh <= 0 || (hsk * nkv) % 32 != 0 || (hsv * nkv) % 32 != 0) { return; }
+    n_l = std::max(1, n_l);
     kvx_att_pts pts;
-    pts.T = (double) ATT_T;
+    pts.T = (double) KVX_PP_T;
     const ggml_type TY[2] = { GGML_TYPE_F16, GGML_TYPE_Q8_0 };
-    const int64_t   QT[2] = { ATT_T, 1 };
+    const int64_t   QT[2] = { KVX_PP_T, 1 };
     const int64_t   CC[5] = { 2048, 8192, 32768, 131072, 262144 };
     const int64_t   cmax  = std::max<int64_t>(32768, (int64_t) hp.n_ctx_train);
-    for (int k = 0; k < 5 && CC[k] <= std::max<int64_t>(cmax, CC[2]); ++k) {   // one buffer per cell count, freed before the next
+    const int64_t   rec_e = (int64_t) n_l * (hsk + hsv) * nkv;   // the record's row in elements: every attention layer of this card, K then V
+    for (int k = 0; k < 5 && CC[k] <= cmax; ++k) {   // one buffer per cell count, freed before the next
         const int64_t c = CC[k];
-        ggml_init_params ip = { 24 * ggml_tensor_overhead() + 5 * ggml_graph_overhead(), nullptr, true };
+        const int  n_s = c <= 32768 ? 2 : 1;   // shapes timed: prompt and decode to 32k, decode beyond
+        const int  s0  = 2 - n_s;
+        if ((double) rec_e * 2.0 * (double) c > 1.5 * 1073741824.0) { break; }   // the f16 record above 1.5 GiB: the slope of the last points stands
+        ggml_init_params ip = { 48 * ggml_tensor_overhead() + 9 * ggml_graph_overhead(), nullptr, true };
         ggml_context * ctx = ggml_init(ip);
-        ggml_cgraph * g[2][2];
+        ggml_cgraph * g[2][2] = {}, * gw[2][2] = {};
         bool ok = true;
-        ggml_tensor * q[2], * m[2];   // the queries and the mask of each shape, shared by both types
-        for (int s = 0; s < 2; ++s) {
-            q[s] = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hsk, QT[s], nh, 1);
-            m[s] = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, c, QT[s], 1, 1);   // all zero: every cell visible
+        ggml_tensor * q[2] = {}, * m[2] = {}, * src[2] = {}, * idx[2] = {};
+        for (int s = s0; s < 2; ++s) {
+            q[s]   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hsk, nh, QT[s]);   // as the graph has it: heads, then tokens (permuted for the op)
+            m[s]   = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, c, QT[s], 1, 1);   // all zero: every cell visible
+            src[s] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hsk * nkv, QT[s]);  // the pass's new K rows (V the same size or less: K stands for both)
+            idx[s] = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, QT[s]);             // all zero: every row to cell 0 (the write's cost, not its place)
         }
         for (int ty = 0; ty < 2 && ok; ++ty) {
-            ggml_tensor * kt = ggml_new_tensor_4d(ctx, TY[ty], hsk, c, nkv, 1);
-            ggml_tensor * vt = ggml_new_tensor_4d(ctx, TY[ty], hsv, c, nkv, 1);
-            for (int s = 0; s < 2 && ok; ++s) {
-                ggml_tensor * fa = ggml_flash_attn_ext(ctx, q[s], kt, vt, m[s], 1.0f / sqrtf((float) hsk), 0.0f, 0.0f);
-                ok = ggml_backend_dev_supports_op(d, fa);
+            const size_t ts = ggml_type_size(TY[ty]), bs = ggml_blck_size(TY[ty]);
+            ggml_tensor * rec = ggml_new_tensor_2d(ctx, TY[ty], rec_e, c);
+            const size_t kb = (size_t) hsk * ts / bs, vb = (size_t) hsv * ts / bs;
+            ggml_tensor * kt = ggml_permute(ctx, ggml_view_3d(ctx, rec, hsk, nkv, c, kb, rec->nb[1], 0), 0, 2, 1, 3);
+            ggml_tensor * vt = ggml_permute(ctx, ggml_view_3d(ctx, rec, hsv, nkv, c, vb, rec->nb[1], kb * nkv), 0, 2, 1, 3);
+            ggml_tensor * kr = ggml_view_2d(ctx, rec, hsk * nkv, c, rec->nb[1], 0);
+            for (int s = s0; s < 2 && ok; ++s) {
+                ggml_tensor * fa = ggml_flash_attn_ext(ctx, ggml_permute(ctx, q[s], 0, 2, 1, 3), kt, vt, m[s], 1.0f / sqrtf((float) hsk), 0.0f, 0.0f);
+                ggml_tensor * wr = ggml_set_rows(ctx, kr, src[s], idx[s]);
+                ok = ggml_backend_dev_supports_op(d, fa) && ggml_backend_dev_supports_op(d, wr);
                 if (!ok) {
-                    BENCH_LOG("kv-keep-experts: attention probe skipped: %s has no flash attention for %s K %lld V %lld\n", ggml_backend_dev_name(d), ggml_type_name(TY[ty]),
-                              (long long) hsk, (long long) hsv);
+                    BENCH_LOG("kv-keep-experts: attention probe skipped: %s has no flash attention or row write for %s K %lld V %lld\n", ggml_backend_dev_name(d),
+                              ggml_type_name(TY[ty]), (long long) hsk, (long long) hsv);
                     break;
                 }
-                g[ty][s] = ggml_new_graph(ctx);
-                ggml_build_forward_expand(g[ty][s], fa);
+                g[ty][s] = ggml_new_graph(ctx);  ggml_build_forward_expand(g[ty][s], fa);
+                gw[ty][s] = ggml_new_graph(ctx); ggml_build_forward_expand(gw[ty][s], wr);
             }
         }
         ggml_backend_buffer_t buf = ok ? ggml_backend_alloc_ctx_tensors(ctx, be) : nullptr;
         if (buf) {
             ggml_backend_buffer_clear(buf, 0);
-            for (int ty = 0; ty < 2; ++ty) {
-                for (int s = 0; s < 2; ++s) {
-                    for (int r = 0; r < 2; ++r) { ggml_backend_graph_compute(be, g[ty][s]); }
+            const auto med = [&](ggml_cgraph * gr) {
+                for (int r = 0; r < 2; ++r) { ggml_backend_graph_compute(be, gr); }
+                ggml_backend_synchronize(be);
+                double t[5];
+                for (int r = 0; r < 5; ++r) {
+                    const int64_t t0 = ggml_time_us();
+                    ggml_backend_graph_compute(be, gr);
                     ggml_backend_synchronize(be);
-                    double t[5];
-                    for (int r = 0; r < 5; ++r) {
-                        const int64_t t0 = ggml_time_us();
-                        ggml_backend_graph_compute(be, g[ty][s]);
-                        ggml_backend_synchronize(be);
-                        t[r] = (double) (ggml_time_us() - t0);
-                    }
-                    std::sort(t, t + 5);
-                    (s == 0 ? pts.pp : pts.dec)[ty][pts.n] = t[2];
+                    t[r] = (double) (ggml_time_us() - t0);
+                }
+                std::sort(t, t + 5);
+                return t[2];
+            };
+            for (int ty = 0; ty < 2; ++ty) {
+                for (int s = s0; s < 2; ++s) {
+                    const double w = 2.0 * med(gw[ty][s]);   // K and V
+                    (s == 0 ? pts.pp : pts.dec)[ty][pts.n] = med(g[ty][s]) + w;
+                    BENCH_LOG("kv-keep-experts: attention probe on %s: %s %lld cells, %lld tokens: flash attention %.0f us, K/V write %.0f us\n", ggml_backend_dev_name(d),
+                              ggml_type_name(TY[ty]), (long long) c, (long long) QT[s], (s == 0 ? pts.pp : pts.dec)[ty][pts.n] - w, w);
                 }
             }
+            if (n_s == 2) { pts.n_pp = pts.n + 1; }
             pts.C[pts.n++] = (double) c;
             ggml_backend_buffer_free(buf);
         } else if (ok) {
@@ -1482,15 +1509,16 @@ static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d,
         ggml_free(ctx);
         if (!buf) { break; }
     }
-    if (pts.n < 2) { return; }
+    if (pts.n < 2 || pts.n_pp < 2) { return; }
     g_att_kv[d] = pts;
     std::string tm;
     for (int k = 0; k < pts.n; ++k) {
-        tm += format("%s%.0fk: %lld tokens f16 %.0f q8_0 %.0f us, one token f16 %.0f q8_0 %.0f us", k ? "; " : "", pts.C[k] / 1024.0, (long long) ATT_T, pts.pp[0][k], pts.pp[1][k],
-                     pts.dec[0][k], pts.dec[1][k]);
+        tm += k < pts.n_pp ? format("%s%.0fk: %lld tokens f16 %.0f q8_0 %.0f us, one token f16 %.0f q8_0 %.0f us", k ? "; " : "", pts.C[k] / 1024.0, (long long) KVX_PP_T,
+                                    pts.pp[0][k], pts.pp[1][k], pts.dec[0][k], pts.dec[1][k])
+                           : format("; %.0fk: one token f16 %.0f q8_0 %.0f us", pts.C[k] / 1024.0, pts.dec[0][k], pts.dec[1][k]);
     }
-    BENCH_LOG("kv-keep-experts: attention probe on %s (layer %d, %lld heads / %lld KV heads, K %lld V %lld, median of 5): %s\n", ggml_backend_dev_name(d), il, (long long) nh,
-              (long long) nkv, (long long) hsk, (long long) hsv, tm.c_str());
+    BENCH_LOG("kv-keep-experts: attention probe on %s (layer %d, %lld heads / %lld KV heads, K %lld V %lld, in a record of %d layers, write + attention, median of 5): %s\n",
+              ggml_backend_dev_name(d), il, (long long) nh, (long long) nkv, (long long) hsk, (long long) hsv, n_l, tm.c_str());
 }
 // the probe of the card the experts run on (the last of the split's cards, as the planner's attention term), false = not probed
 bool llama_dsplit_att_kv_fork(kvx_att_pts & out) {
