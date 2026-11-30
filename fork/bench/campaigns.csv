@@ -13827,3 +13827,5 @@ pin_views6-ttft-olmoe-tetrisc,2026-11-30 14:06:37,bench /m/o/4/OLMoE-1B-7B-0924-
 stock-latest-ttft-olmoe-tetrisc,2026-11-30 14:07:42,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds stock-latest variants v test tetrisc n=2,,
 stock-latest-ttft-q36-tetrisc,2026-11-30 14:08:49,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds stock-latest variants v test tetrisc n=2,,
 stock-latest-ttft-ink2m-tetrisc,2026-11-30 14:09:45,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds stock-latest variants v test tetrisc n=2,,
+stock-latest-ttft-q36-tetrisc,2026-11-30 14:12:02,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds stock-latest variants v test tetrisc n=2,,
+stock-latest-ttft-ink2m-tetrisc,2026-11-30 14:12:53,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds stock-latest variants v test tetrisc n=2,,
