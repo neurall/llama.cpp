@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+lq0,qn_iq4xs,1,pf2k,64,"-ub 512 --moe layer-major=0",--env CUDA_VISIBLE_DEVICES=1 --env RUN_DBG_TOKENS=1
+lq12,qn_iq4xs,1,pf2k,64,"-ub 512 --moe layer-major=12",--env CUDA_VISIBLE_DEVICES=1 --env RUN_DBG_TOKENS=1
+lq0s,qn_iq4xs,1,pf2k,64,"-ub 512 --moe sim-vram=8192,layer-major=0",--env CUDA_VISIBLE_DEVICES=1 --env RUN_DBG_TOKENS=1
+lq12s,qn_iq4xs,1,pf2k,64,"-ub 512 --moe sim-vram=8192,layer-major=12",--env CUDA_VISIBLE_DEVICES=1 --env RUN_DBG_TOKENS=1
