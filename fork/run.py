@@ -1353,8 +1353,8 @@ def _ctx_args(default, ours=False):
     """-c for a test: --ctx N, else the test's own; --ctx -1 passes no -c at all (the engine decides: kv-tail makes it the model's maximum). Our builds get no -c
     unless --ctx asks (user 2026-11-21: "dont use -c, our ctx is automatic"): the test's own -c only made every cell start a server of its own"""
     c = OVR.get("ctx")
-    if c is not None and int(c) < 0 or (ours and not c): return []
-    return ["-c", str(c or default)]
+    if not c or int(c) < 0: return []   # no build gets -c unless --ctx asks (user 2026-11-30 "remove -c then everywhere"): stock runs -c 0 + --fit, as a user does
+    return ["-c", str(c)]
 
 IDX = 0    # run counter: test chatv answers prompt IDX mod len(CHAT_PROMPTS) (a repeated temp-0 answer would reuse exactly the cached experts)
 CHAT_PROMPTS = config.prompt_lines("chatv")
