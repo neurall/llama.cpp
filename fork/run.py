@@ -4168,10 +4168,63 @@ def rows_want_card(card, best):
     return False
 
 
+def judge_free_card(cards, wanted, current):
+    """the card for the judge's next server: the current one while no run wants it, else the last card no run wants (user 2026-11-30: a card no run uses is a judge), None: all wanted"""
+    free = [c for c in cards if c not in wanted]
+    return current if current in free else free[-1] if free else None
+
+
+assert judge_free_card(["0", "1"], set(), "1") == "1" and judge_free_card(["0", "1"], {"1"}, "1") == "0" and judge_free_card(["0", "1"], {"0", "1"}, "0") is None
+
+
+def judge_card_busy(rc, out, own):
+    """True when nvidia-smi's compute list of a card (return code, one pid a line) names any process but the judge's own server; True too when the query failed:
+    the judge takes a card only when it is shown to be empty (user 2026-11-30)"""
+    return rc != 0 or any(l.strip() and l.strip() != str(own) for l in out.splitlines())
+
+
+assert not judge_card_busy(0, "", None) and not judge_card_busy(0, "42\n", 42) and judge_card_busy(0, "42\n7\n", 42) and judge_card_busy(0, "7\n", None) and judge_card_busy(9, "", None)
+
+
+def card_has_other(card, own):
+    try: r = subprocess.run([NVSMI, "-i", card, "--query-compute-apps=pid", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError): return True
+    return judge_card_busy(r.returncode, r.stdout, own)
+
+
+def w10_run_going():
+    """True while a run.py list or cell of this machine drives W10: the judge there waits then"""
+    for d in filter(str.isdigit, os.listdir("/proc")):
+        if int(d) == os.getpid(): continue
+        try: argv = open(f"/proc/{d}/cmdline").read().split("\0")
+        except OSError: continue
+        if any(x.endswith("run.py") for x in argv) and GPU_SUBCOMMANDS & set(argv) and any(x in ("pc3", "w10") for x in argv): return True
+    return False
+
+
+def judge_w10_stop(m):
+    """before a W10 list: its judge tasks end and the two judge servers (ports 8190, 8191) with them; no other process"""
+    remote_sh(m, 'schtasks /end /tn judge & schtasks /end /tn gensrv & powershell -NoProfile -c "Get-NetTCPConnection -LocalPort 8190,8191 -State Listen -EA SilentlyContinue | ForEach-Object { Stop-Process -Force -Id $_.OwningProcess }"', 90)
+
+
+def judge_start_free():
+    """the answers get read wherever hardware is idle (user 2026-11-30): a PC1 card no run wants (the loop gives it back the moment one does), and W10 while no run uses it.
+    judge --sync brings W10's verdicts. A judge that cannot start is said, never raised: the run's own result stands."""
+    try:
+        judge_local_start(auto=False)
+        if not w10_run_going():
+            import sqlite3
+            remote_sh(machine("pc3"), "schtasks /run /tn gensrv", 60)
+            con = sqlite3.connect(RUNS_DB, timeout=60); judge_sync(con); con.commit(); con.close()
+    except (Exception, SystemExit) as e:
+        print(f"judge: not started: {str(e)[:200]}", flush=True)
+
+
 def judge_local_loop(a):
     """see the note above judge_local_pidfile"""
     import signal, sqlite3
     card, best = judge_card()
+    cards = [ln.split(",")[0].strip() for ln in subprocess.run(GPU_Q_NG, shell=True, capture_output=True, text=True).stdout.strip().splitlines()]
     exe, model = os.path.join(DEVBUILDS, "stock-latest", "llama-server"), fcfg.get("models", "qwen36")
     link = os.path.join(QDIR, "judge-server")   # the name in the process table: see above
     if os.path.lexists(link): os.remove(link)
@@ -4203,10 +4256,15 @@ def judge_local_loop(a):
             if a.auto and w10 and judge_w10.server_up(w10):
                 say("W10 answers again: it reads on, run.py judge --sync takes its verdicts")
                 return
-            if rows_want_card(card, best):
+            wanted = {c for c in cards if rows_want_card(c, best) or card_has_other(c, srv.pid if srv else None)}
+            pick = judge_free_card(cards, wanted, card)
+            if pick is None or (srv and pick != card):
                 if srv: say("a row wants the card: server stopped")
                 down(); quiet = 0; time.sleep(5)
                 continue
+            if pick != card:
+                card = pick; env["CUDA_VISIBLE_DEVICES"] = card; quiet = 0
+                say(f"judge moves to card {card}")
             quiet += 1
             if not srv or srv.poll() is not None:
                 srv = None
@@ -4225,8 +4283,8 @@ def judge_local_loop(a):
             todo = judge_w10.queue(con, done, readme)
             say(f"{len(todo)} rows to read")
             for r in todo[:20]:
-                if rows_want_card(card, best): break
-                free = not rows_want_card(best, best)
+                if rows_want_card(card, best) or card_has_other(card, srv.pid): break
+                free = not any(rows_want_card(c, best) for c in cards)   # the second model loads RAM and every thread: only while no run is on any card
                 if not free: second_down()
                 v = judge_w10.read_row(con, r, url, by_text, start=free)
                 if v.get("down"):
@@ -4366,6 +4424,8 @@ def store(row, build, test, rec, note, hw, vstr):
             if not d.get("pf_mode"): row["pf_mode"] = "no-decision"
     if no_answer(row.get("n_gen"), int(OVR.get("tokens") or 0)) and row.get("ok", 1):
         row["ok"] = 0; row["note"] = (f"no answer: {row.get('n_gen'):.0f} of {OVR.get('tokens')} tokens | " + str(row.get("note") or ""))[:400]
+    elif (_sn := __import__("runcheck").short_note(row.get("n_gen"), int(OVR.get("tokens") or 0))) and "short: " not in str(row.get("note") or ""):
+        row["note"] = (_sn + " | " + str(row.get("note") or ""))[:400]
     if not row.get("par_gpus"):   # every row, also when another path filled the prefill fields first (the bench's own log reading): 1,1 without a decision line
         row["par_gpus"] = par_gpus(row.get("pf_all"), row.get("pf_gpus"), " ".join(str(x) for x in (rec.get("args"), row.get("args")) if x))
     # the log of the cell: copied from the remote machine, else the running server's own (the cell's copy in QDIR is made after its last row: until 2026-11-18 only that
@@ -6252,6 +6312,18 @@ def _publish_db(here, push=True):
         subprocess.run(["git", "-C", R, "push", "--force-with-lease=refs/heads/runs-db", "neurall", "refs/heads/runs-db:refs/heads/runs-db"], check=True)
     print(f"runs-db = {com[:9]} ({n} runs in {len(parts)} part(s) of {', '.join(f'{len(d) / 1e6:.0f}' for _, d in parts)} MB, hot maps of {len(hm)} models){'' if push else ' (local only, not pushed)'}", flush=True)
 
+def cmd_check(a):
+    import runcheck
+    if a.ack:
+        if not a.cause.strip(): sys.exit("check: --ack needs --cause \"why\"")
+        runcheck.ack(RUNS_DB, a.ack, a.cause.strip()); print(f"check: cause recorded for {len(a.ack)} rows"); return 0
+    pend = runcheck.pending(RUNS_DB, a.since or time.strftime("%F 00:00:00"))
+    for d, f in pend:
+        print(f"{d['id']} {d['ts'][11:16]} {d['campaign']}  {'; '.join(f)}")
+    print(f"check: {len(pend)} rows open")
+    return 1 if pend else 0
+
+
 def cmd_publish(a):
     """run.py publish [--tree DIR] [--name NAME --notes FILE [--replace OLDTAG]]: pushes the tree's branch to the fork (remote neurall, explicit refspec, no force), replaces runs.db there (branch runs-db), and with --name tags the head
     release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first. Never origin."""
@@ -6267,6 +6339,11 @@ def cmd_publish(a):
         print("publish: the runs-db push FAILED; continuing with the release", flush=True)
     if not a.name:
         return
+    import runcheck   # no release while a row of the day, any machine, is flagged and has no recorded cause
+    pend = runcheck.pending(RUNS_DB, time.strftime("%F 00:00:00"))
+    unread = runcheck.unread(RUNS_DB, time.strftime("%F 00:00:00"))
+    if unread: sys.exit(f"publish: {len(unread)} answers of today not read by the judge (run.py judge --local, run.py judge --sync): {unread[:20]}")
+    if pend: sys.exit("publish: %d open rows today (run.py check): %s" % (len(pend), ", ".join(str(d["id"]) for d, _ in pend[:20])))
     rev = _git(tree, "rev-parse", "HEAD"); h = rev[:9]
     # the commit in an archive name is as long as the building git made it (the Linux recipe gave 10 characters on 2026-10-28, the Windows build 9): match the
     # 9-character prefix and any further hex digits
@@ -9755,8 +9832,18 @@ def run_list(name, argv):
                 with contextlib.redirect_stdout(io.StringIO()): cmd_hugepool(argparse.Namespace(action="unmount", what=[]))
                 print("pool ->0g", flush=True)
             except (SystemExit, subprocess.CalledProcessError) as e: print(f"pool: unmount failed: {e}", flush=True)
+    open_n = 0 if o.dry else list_check(rows, run_t0)
     print(f"[{name}] {len(rows)} cells, failed: {', '.join(bad) or 'none'}")
-    return 1 if bad else 0
+    return 1 if bad or open_n else 0
+
+
+def list_check(rows, t_list):
+    """a finished list's rows with the end of each answer, flagged ones counted (runcheck.py): the list exits 1 while one is open, so it is never read as done"""
+    import runcheck
+    judge_start_free()
+    lines, n = runcheck.report(RUNS_DB, OUT_DIR, time.strftime("%F %T", time.localtime(t_list)), [r["name"] for r in rows])
+    print("\n".join(lines), flush=True)
+    return n
 
 
 PS_INSTR = "Return the completed source with the bugs fixed."   # run -ps: the instruction in front of the cut source
@@ -10115,7 +10202,8 @@ def run_list_remote(o, rows, name):
     up on that machine by file name, then `run.py remote ID test` runs the server and the request there (stock row first with -sc) and records the rows with hw = ID."""
     m = machine(o.machine)
     here = PROMPT_DIR   # the request files (REMOTE_TESTS)
-    bad = []
+    bad = []; t_list = time.time()
+    if o.machine == "pc3" and not o.dry: judge_w10_stop(m)
     for b in dict.fromkeys(r["_b"] for r in rows):   # the same header as a local list: the binaries, the stock the gains compare against, the machine
         bin_ = os.path.join(os.path.realpath(os.path.join(DEVBUILDS, b)), "llama-server")
         if os.path.exists(bin_): print(f"{col(36, b)}: {bin_}  {col(33, time.strftime('%F %H:%M', time.localtime(os.path.getmtime(bin_))))}  {col(94, 'b' + own_build_no(b))}", flush=True)
@@ -10132,8 +10220,9 @@ def run_list_remote(o, rows, name):
     finally:
         pass   # the final block, complete for a screenshot, like a local list
         if CELL_REC and not o.dry: print("\n" + col(1, hw_line()) + "\n" + "\n".join(final_table(CELL_REC)), flush=True)
+    open_n = list_check(rows, t_list)
     print(f"[{name}] {len(rows)} cells on {o.machine}, failed: {', '.join(bad) or 'none'}")
-    return 1 if bad else 0
+    return 1 if bad or open_n else 0
 
 
 def _run_list_remote(o, rows, name, m, here, bad):
@@ -13197,6 +13286,11 @@ if __name__ == "__main__":
     m.add_argument("--ssh", help="ssh alias or user@host, or a whole ssh command line in quotes (-p PORT user@host ...): then ~/.ssh/config is written for the name")
     m.add_argument("--root", help="directory holding the build dirs on that machine")
     m.add_argument("--os", default="linux")
+    ck = sp.add_parser("check", help="the flagged runs.db rows that have no recorded cause (today unless --since); --ack ID.. --cause TEXT records one")
+    ck.add_argument("--since", default="", help="rows from this time on (YYYY-MM-DD), default today")
+    ck.add_argument("--ack", nargs="+", type=int, default=[], metavar="ID")
+    ck.add_argument("--cause", default="")
+    ck.set_defaults(fn=cmd_check)
     pu = sp.add_parser("publish", help="push the tree's branch to the fork (neurall) + runs.db; with --name the tag and the GitHub release from the REL_OUT archives")
     pu.add_argument("--tree", default="/p/bw/wt-rel"); pu.add_argument("--name"); pu.add_argument("--notes"); pu.add_argument("--replace", help="old release tag to delete first")
     pu.add_argument("--local", action="store_true", help="only build the local branch runs-db (runs.db and fork/hotmaps), push nothing")
@@ -13429,7 +13523,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "run" and os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", sys.argv[2] + ".csv")):
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
-    rc = {"run": cmd_run, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
+    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
      "show": cmd_show, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "ssd": cmd_ssd, "calib": cmd_calib,
      "exp": lambda a: runexp.run_exp(a.spec, sys.modules[__name__], a.dry, a.only.split(",") if a.only else None, a.rounds)}[a.cmd](a)
     # the command's result is the process's exit code: dropped, a failed cell exited 0 and every list said "failed: none" under FAIL rows (bug log, 4 times)

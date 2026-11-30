@@ -1,0 +1,91 @@
+"""The rows nobody may pass over (2026-11-30: 11 rows with no answer stayed ok, the quality judge had written no verdict, and the answers went unread).
+flags() says why a row needs a look; report() prints every row of a list with the end of its answer; a flagged row stays open until `run.py check --ack ID --cause ..`
+records why, and `run.py publish --name` refuses while a row of the day is open."""
+import os, sqlite3, time
+
+LOOP_UNIQ4 = 0.7   # below it an answer repeats itself (this day's good rows: 0.8-1.0, its loops: 0.58-0.67)
+
+
+def num(v):
+    try: return float(v)
+    except (TypeError, ValueError): return None
+
+
+def short_note(n_gen, asked):
+    """the note of an answer that ended before the asked length, '' when it did not"""
+    n = num(n_gen)
+    return f"short: {n:.0f} of {asked} tokens" if asked > 1 and n is not None and 1 < n < asked else ""
+
+
+def flags(r):
+    """why this row (a dict of runs.db columns) needs a look; [] when nothing does"""
+    f = []
+    note = str(r.get("note") or "")
+    if str(r.get("ok")) not in ("1", "True"): f.append("FAILED " + note[:90])
+    if "short: " in note: f.append(note[note.index("short: "):].split(" |")[0])
+    u = num(r.get("uniq4"))
+    if u is not None and u < LOOP_UNIQ4: f.append(f"repeats itself (uniq4 {u:.2f})")
+    n, c = num(r.get("n_gen")), num(r.get("out_chars"))
+    if n is not None and n > 1 and c == 0: f.append("no answer text stored")
+    return f
+
+
+def answer_end(outdir, rid, width=150):
+    for name in (f"{rid}.txt", f"{rid}s.txt"):
+        p = os.path.join(outdir, name)
+        if os.path.exists(p):
+            return " ".join(open(p, errors="replace").read().split())[-width:]
+    return ""
+
+
+def _open(db):
+    con = sqlite3.connect(db, timeout=30)
+    con.execute("create table if not exists review(run_id integer primary key, cause text, ts text)")
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def open_rows(db, since, cells=None):
+    """[(row dict with id, flags, cause)] of the rows since `since`; cells: only the rows of these list cell names"""
+    con = _open(db)
+    q = ("select r.rowid as id, r.ts, r.build, r.campaign, r.ok, r.note, r.uniq4, r.n_gen, r.out_chars, r.tps, r.pp, r.judge, v.cause "
+         "from runs r left join review v on v.run_id = r.rowid where r.ts >= ? order by r.rowid")
+    out = []
+    for r in con.execute(q, (since,)):
+        d = dict(r)
+        if cells is not None and not any(f"-{c}-" in f"{d['campaign']}-" for c in cells): continue
+        out.append((d, flags(d), d["cause"]))
+    con.close()
+    return out
+
+
+def report(db, outdir, since, cells):
+    """the lines of a finished list's CHECK block and the number of rows still open"""
+    lines, n = ["CHECK: read every answer end below; a flagged row needs `run.py check --ack ID --cause \"...\"`"], 0
+    for d, f, cause in open_rows(db, since, cells):
+        n += bool(f) and not cause
+        lines.append(f"  {d['id']} {d['campaign']}" + ("  !! " + "; ".join(f) if f else "  ok") + (f"  [acked: {cause}]" if f and cause else "")
+                     + f"  judge: {str(d.get('judge') or 'not read yet')[:60]}")
+        end = answer_end(outdir, d["id"])
+        if end: lines.append(f"      ...{end}")
+    lines.append(f"CHECK: {n} rows open")
+    return lines, n
+
+
+def unread(db, since):
+    """ids of the rows since `since` with an answer the judge has not read"""
+    con = _open(db)
+    ids = [r[0] for r in con.execute("select rowid from runs where ts >= ? and cast(out_chars as int) >= 16 and (judge is null or judge like 'none%') order by rowid", (since,))]
+    con.close()
+    return ids
+
+
+def ack(db, ids, cause):
+    con = _open(db)
+    for i in ids:
+        con.execute("insert or replace into review values (?,?,?)", (int(i), cause, time.strftime("%F %T")))
+    con.commit(); con.close()
+
+
+def pending(db, since):
+    return [(d, f) for d, f, cause in open_rows(db, since) if f and not cause]
