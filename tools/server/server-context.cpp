@@ -1579,12 +1579,17 @@ private:
                 }
 
                 if (ctx_dft == nullptr) {
-                    SRV_ERR("%s", "failed to create MTP context\n");
-                    return false;
+                    // fork: a model whose MTP block this build cannot run (Hy4 flash) serves without the draft, as a failed spec init does below
+                    SRV_WRN("%s", "failed to create MTP context: serving without the MTP draft\n");
+                    auto & ts = params_base.speculative.types;
+                    ts.erase(std::remove(ts.begin(), ts.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), ts.end());
+                    if (ts.empty()) { ts = { COMMON_SPECULATIVE_TYPE_NONE }; }
+                    spec_init.reset();
+                    model_dft = nullptr;
+                } else {
+                    params_base.speculative.draft.ctx_tgt = ctx_tgt;
+                    params_base.speculative.draft.ctx_dft = ctx_dft;
                 }
-
-                params_base.speculative.draft.ctx_tgt = ctx_tgt;
-                params_base.speculative.draft.ctx_dft = ctx_dft;
             }
 
             load_progress_callback(1.0f, &load_progress_spec);
