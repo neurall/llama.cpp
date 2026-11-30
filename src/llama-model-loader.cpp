@@ -835,7 +835,26 @@ llama_model_loader::llama_model_loader(
         g_dense_cache_out.clear();
         if (const char * dc = llama_moe_get_opt("dense-cache-path"), * dm = llama_moe_get_opt("dense-cache-model"); dc && *dc && dm && fname == dm && side_paths.empty()) {
             std::error_code ec;
-            if (std::filesystem::exists(dc, ec)) {
+            if (std::filesystem::exists(dc, ec)) {   // a cache this load refuses (another build's layout, a damaged file) is removed and written again, never a failed load
+                std::string bad;
+                {
+                    ggml_context * cctx = nullptr;
+                    gguf_init_params cp = { /*.no_alloc = */ true, /*.ctx = */ &cctx };
+                    gguf_context_ptr cg { gguf_init_from_file(dc, cp) };
+                    if (!cg) { bad = "cannot read the GGUF"; }
+                    for (ggml_tensor * cur = cctx ? ggml_get_first_tensor(cctx) : nullptr; cur && bad.empty(); cur = ggml_get_next_tensor(cctx, cur)) {
+                        const auto it = weights_map.find(cur->name);
+                        bad = llama_side_tensor_refusal_fork(cur->name, cur->ne, it == weights_map.end() ? nullptr : it->second.tensor->ne, false);
+                    }
+                    if (cctx) { ggml_free(cctx); }
+                }
+                if (!bad.empty()) {
+                    LLAMA_LOG_WARN("%s: dense cache %s refused (%s): removed, this start converts and writes it again\n", __func__, dc, bad.c_str());
+                    std::filesystem::remove(dc, ec);
+                    if (!no_alloc) { g_dense_cache_out = dc; }
+                }
+            }
+            if (g_dense_cache_out.empty() && std::filesystem::exists(dc, ec)) {
                 side_paths.push_back(dc);
                 LLAMA_LOG_INFO("%s: dense cache %s: the converted tensors of an earlier start (--moe dense-cache=0: convert again)\n", __func__, dc);
             } else if (!no_alloc) {
