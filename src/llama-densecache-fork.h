@@ -20,6 +20,20 @@ static inline std::string llama_dense_cache_name_fork(const std::string & dir, c
     return dir + "/" + base + "." + std::to_string(model_bytes) + "." + types + ".gguf";
 }
 
+// the tensor as the cache file stores it: the model tensor's name, type and bytes in the model FILE's shape (file_t; nullptr or another element count:
+// the model's own), strides recomputed for that shape. A tensor the model reshapes on load (ERNIE 5.5 attn_output_a: file [4096, 8192], model [4096, 1024, 8])
+// was written in the model's shape and the next start refused the cache (the side-file check compares with the file's shape), 2026-11-30.
+static inline ggml_tensor llama_dense_cache_file_shape_fork(const ggml_tensor & model_t, const ggml_tensor * file_t) {
+    ggml_tensor t = model_t;
+    if (file_t && ggml_nelements(file_t) == ggml_nelements(&model_t)) {
+        for (int d = 0; d < GGML_MAX_DIMS; ++d) { t.ne[d] = file_t->ne[d]; }
+        t.nb[0] = ggml_type_size(t.type);
+        t.nb[1] = t.nb[0] * (t.ne[0] / ggml_blck_size(t.type));
+        for (int d = 2; d < GGML_MAX_DIMS; ++d) { t.nb[d] = t.nb[d - 1] * t.ne[d - 1]; }
+    }
+    return t;
+}
+
 // Streams the converted tensors into <path>.part in the order they were announced (begin), each padded to the GGUF alignment; finish() renames it to
 // path once every tensor came. Any failure leaves no file behind and never fails the load.
 struct llama_dense_cache_writer_fork {
