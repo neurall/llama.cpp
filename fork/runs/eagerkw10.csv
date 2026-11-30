@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ekw-lazy-t,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,512,,
+ekw-eager-t,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,512,,--env CUDA_MODULE_LOADING=EAGER
+ekw-lazy-12k,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,1024,,
+ekw-eager-12k,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,1024,,--env CUDA_MODULE_LOADING=EAGER
