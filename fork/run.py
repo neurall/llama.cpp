@@ -5652,7 +5652,24 @@ def gains_write(camp):
                        n=len(v), pp_med=round(med, 1), base_variant=label(bk), base_n=len(cells[bk]), base_pp_med=round(bmed, 1), gain=round(med / bmed, 3)))
 
 
+class RunStopped(Exception):
+    pass
+
+
+STOPPED = [False]
+
+
+def _on_stop(*_):
+    """run.py stop sent SIGTERM: the request in flight ends as an exception, so run_cell stores its row (ok=0, note, the text generated so far) before the
+    process exits; a second SIGTERM ends at once (user 2026-11-30: "no data is lost")"""
+    if STOPPED[0]:
+        sys.exit(143)
+    STOPPED[0] = True
+    raise RunStopped("stopped by run.py stop")
+
+
 def cmd_bench(a):
+    signal.signal(signal.SIGTERM, _on_stop)
     global MODEL, PERFPROF, GPULOG, KEEP_LOOPS, CLI_EXE, TEMPLATED, KEEP_SERVER
     KEEP_SERVER = getattr(a, "keep_server", False)
     TEMPLATED = a.templated
@@ -5726,6 +5743,8 @@ def cmd_bench(a):
                         if i > a.rep_from and hotglobal.is_settled(model, a.test):   # never before the cell's first run: a cell without a result is a failed cell (vkgain, 2026-11-18: 6 cells whose map another cell had settled)
                             print(f"hot map {a.test}: settled, no more runs of this cell", flush=True); continue
                     run_cell(build, a.test, env, False, args, True, a.note, warm=warm)
+                    if STOPPED[0]:
+                        sys.exit(143)   # the stopped run's row is stored (run_cell's except path); no further runs
                     if hot_global() and not build.startswith("stock"):
                         import hotglobal
                         _hm = hotglobal.after_run(state_paths(args)[0], model, a.test); print(_hm, flush=True); runlog(_hm)
