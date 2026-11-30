@@ -866,7 +866,19 @@ static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     const void * key = t;
     ggml_rampool_demand_fork(&key, 1, &e, 1);   // read from the file into a pool block now, the wait a page fault would have been
     if (const char * p = ggml_rampool_get_fork(t, e)) { return p; }
-    GGML_ABORT("moe-cache: %s expert %d: a split view has no host bytes and the RAM pool did not take it", t->name, (int) e);
+    // the pool full (Inkling 16 GB sim 2026-11-30: blk.20 up e100 aborted here): one read from the file into this thread's ring, never the mapping.
+    // shortcut: 8 slots per thread, a caller holding more than 8 such pointers at once would see a reused one; upgrade to caller-owned buffers if one does.
+    bool pread_full(int fd, void * dst, size_t n, size_t off);
+    split_loc o;
+    split_loc_of(t, o);
+    thread_local std::vector<uint8_t> ring[8];
+    thread_local unsigned at = 0;
+    std::vector<uint8_t> & b = ring[at++ % 8];
+    b.resize(t->nb[2]);
+    if (!pread_full(o.fd, b.data(), t->nb[2], o.off + (size_t) e*o.stride)) {
+        GGML_ABORT("moe-cache: %s expert %d: a split view has no host bytes, the RAM pool did not take it and the file read failed", t->name, (int) e);
+    }
+    return (const char *) b.data();
 }
 // Where a tensor's raw GGUF bytes live (recorded by the model loader).
 bool file_location(const llama_model & model, const ggml_tensor * t, int * fd, size_t * off) {
