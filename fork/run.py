@@ -4031,6 +4031,11 @@ def judge_apply(con, rid, v, flip=True):
     return s
 
 
+def judge_replaces(old, v):
+    """True when W10's verdict v goes over the row's stored one. A lone "nonsense" (no second model read it) never goes over an existing verdict: PC1's second reading was overwritten at every sync"""
+    return old != judge_w10.verdict_str(v) and not (old and v.get("second"))
+
+
 def judge_sync(con):
     """the copy of runs.db to W10 (a consistent one: rows may be going in), the verdicts back. judge_w10.py takes the copy over by itself."""
     import sqlite3, tempfile
@@ -4060,7 +4065,7 @@ def judge_sync(con):
             except ValueError: continue
             r = con.execute("select ts, build, judge from runs where rowid=?", (v["id"],)).fetchone()
             if not r or r[0] != v["ts"] or r[1] != v["build"] or v["verdict"] == "none": continue
-            if r[2] != judge_w10.verdict_str(v):
+            if judge_replaces(r[2], v):
                 judge_apply(con, v["id"], v, flip=r[0] >= day)
                 n += 1
     print(f"{n} new verdicts from W10")
