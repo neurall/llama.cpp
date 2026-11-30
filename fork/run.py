@@ -11255,6 +11255,8 @@ def cmd_stop(a):
         # only the ones that never start a server are left alone
         i = next(k for k in range(1, min(len(argv), 4)) if argv[k].endswith("run.py"))
         sub = next((x for x in argv[i + 1:] if not x.startswith("-")), "")
+        if sub == "build" and (getattr(a, "match", None) or getattr(a, "pid", None)):
+            return True   # a build is stopped only when named (--match / --pid); a bare stop leaves builds alone (user 2026-11-30: stop builds via run.py too)
         return sub not in ("build", "show", "report", "gains", "machine", "stop", "cells", "branches", "misfires", "hugepool", "")
     def is_tool(argv):   # a server or tool of one of our builds, or an nsys wrapped around one
         exe = argv[0]
