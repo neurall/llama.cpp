@@ -129,6 +129,8 @@ extern "C" void ggml_backend_sched_link_add_fork(ggml_backend_dev_t dst, ggml_ba
 bool     llama_kv_parts_on_fork();   // llama-kv-cache.cpp: the attention runs on several cards now (--moe attn-split)
 bool     llama_moe_cache_kv_parts_fork(ggml_backend_sched_t sched, bool on, char * note, size_t note_size);   // llama-moecache-fork.cpp: the KV rows move
 size_t   llama_dsplit_attn_split_cells_fork(const llama_model & model);   // llama-dsplit-fork.cpp: from how many cells the split pays
+static uint32_t g_request_out_fork = 0;      // the answer's tokens of the request kv_fit_select is asked for next (server), 0: unknown (all prompt)
+LLAMA_API void llama_kv_fit_out_fork(uint32_t n_out) { g_request_out_fork = n_out; }   // fork: no header edit; the server declares it
 static uint32_t g_request_tokens_fork = 0;   // the cells the current request ends at (server), 0: unknown
 static thread_local uint32_t g_pass_cap_fork = 0;       // decode() runs the rest of a call after the pool refused one of its passes: its passes take at most this many tokens
 void llama_memory_recurrent_no_compute_fork(bool on);    // llama-memory-recurrent.cpp: the next seq_rm takes back a pass whose graph never ran
@@ -1841,15 +1843,48 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     int tier = n_pass > 64 && cw.valid ? kvx_select_pass_fewest(cw, cp, allowed, kv_tier, min_tier, n_tokens, std::min<size_t>(n_tokens, cparams.n_ubatch), caps_at)
                                              : kvx_select(cp, allowed, kv_tier, min_tier, n_tokens);
     if (tier == 0 && std::find(allowed.begin(), allowed.end(), 1) != allowed.end()) {
-        // --moe kv-keep-experts (default on, =0 off): f16 only while it takes no more expert blocks than q8_0 (kvx_keep_experts, llama-kvtier-fork.h). W10 8 GB Inkling
-        // 12k clean A/B: 28.35/28.68 o/s on vs 26.10/26.59 off; user 2026-11-30: "default after clean A/B, q8 is fine"
+        // --moe kv-keep-experts (default on, =0 off): f16 while the misses of the experts its KV takes beyond q8_0's cost less time than q8_0's slower attention
+        // (llama-kvtier-fork.h, kvx_keep_by_time). W10 8 GB Inkling 12k: q8_0 28.35/28.68 o/s against f16 26.10/26.59; PC1 Qwen3.8 12k: f16 2491/2788 i/s against
+        // q8_0 2123/2299 for 65 MiB of the coldest experts (the byte rule took q8_0 there). Without the probe or the cache's blocks: the byte rule (kvx_keep_experts).
         static const bool keep = [] { const char * e = llama_moe_get_opt("kv-keep-experts"); return !e || atoi(e) != 0; }();
         if (keep) {
             size_t llama_moe_cache_kv_evict_bytes_fork(int32_t tier, size_t n_cells);   // llama-moecache-fork.cpp (no header edit)
+            double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior);
+            bool   llama_dsplit_att_kv_fork(kvx_att_pts & out);                          // llama-dsplit-fork.cpp
+            int32_t llama_dsplit_sparse_min_fork();
             const size_t e0 = llama_moe_cache_kv_evict_bytes_fork(0, n_tokens), e1 = llama_moe_cache_kv_evict_bytes_fork(1, n_tokens);
-            const int t2 = kvx_keep_experts(tier, e0, e1, n_tokens <= cp.k8v8);
-            LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB: %s\n", __func__, n_tokens, e0 / 1048576.0, e1 / 1048576.0,
-                           t2 == 1 ? "q8_0, the experts stay" : "f16");
+            const bool q8_holds = n_tokens <= cp.k8v8;
+            std::vector<kvx_blk> blk;
+            bool prior = false;
+            kvx_att_pts att;
+            const double gbs = e0 > e1 && q8_holds ? llama_moe_cache_kv_blocks_fork(blk, &prior) : 0.0;
+            const bool probed = gbs > 0.0 && llama_dsplit_att_kv_fork(att);
+            int t2 = tier;
+            if (e0 <= e1 || !q8_holds) {
+                LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB%s: f16\n", __func__, n_tokens, e0 / 1048576.0, e1 / 1048576.0,
+                               q8_holds ? "" : " (q8_0 does not hold the request)");
+            } else if (!probed || blk.empty()) {
+                t2 = kvx_keep_experts(tier, e0, e1, q8_holds);
+                LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB: %s (no time estimate: %s; the byte rule)\n", __func__, n_tokens,
+                               e0 / 1048576.0, e1 / 1048576.0, t2 == 1 ? "q8_0" : "f16", gbs <= 0.0 ? "no cached blocks or link rate" : "no attention probe");
+            } else {
+                const auto & hp = model.hparams;
+                const double n_dec    = (double) std::min<uint32_t>(g_request_out_fork, n_tokens), n_prompt = (double) n_tokens - n_dec;
+                const double pass_tok = std::max(1.0, std::min(n_prompt, (double) (n_pass > 64 ? n_pass : cparams.n_ubatch)));
+                const double passes   = std::ceil(n_prompt / pass_tok);
+                std::vector<double> win;
+                for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { win.push_back(hp.is_swa(i) ? (double) hp.n_swa : 0.0); } }
+                const double gate = hp.indexer_top_k > 0 ? (double) llama_dsplit_sparse_min_fork() : 0.0;
+                double m_pp, m_dec, a_pp, a_dec;
+                const size_t n_out = kvx_miss_ms(blk, (double) (e0 - e1), passes, pass_tok, n_dec, m_pp, m_dec);
+                kvx_att_extra_ms(att, win, gate, n_prompt, n_dec, a_pp, a_dec);
+                t2 = kvx_keep_by_time(tier, q8_holds, m_pp + m_dec, a_pp + a_dec);
+                LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens (%.0f prompt in %.0f passes of %.0f, %.0f answer): f16 takes %.0f MiB of experts more than q8_0 (%zu coldest of %zu "
+                               "blocks, asked %.4f..%.4f per token%s, %.1f GB/s): f16 misses %.0f + %.0f ms; q8_0 attention %.0f + %.0f ms (probe, %zu layers at %.0f / %.0f cells%s): %s\n",
+                               __func__, n_tokens, n_prompt, passes, pass_tok, n_dec, (e0 - e1) / 1048576.0, n_out, blk.size(), blk.front().p, blk[n_out ? n_out - 1 : 0].p,
+                               prior ? " (no uses counted yet: the uniform prior)" : "", gbs, m_pp, m_dec, a_pp, a_dec, win.size(), 0.5 * n_prompt, n_prompt + 0.5 * n_dec,
+                               gate > 0.0 ? format(", above %.0f the sparse gather", gate).c_str() : "", t2 == 1 ? "q8_0, the experts stay" : "f16");
+            }
             tier = t2;
         }
     }
