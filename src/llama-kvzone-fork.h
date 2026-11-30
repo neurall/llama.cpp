@@ -57,9 +57,11 @@ template <class P> static std::vector<std::pair<size_t, size_t>> kvz_gaps(const 
 }
 
 // what the compute alias could lend if the KV zone moved behind the graph: the end of the pool less the zone (fixed part and max(cells laid out, min_cells) rows),
-// down to the block edge the zone then starts on: the largest lend end (a lend ends on a block edge, poolx_lend_round).
+// down to the block edge the zone then starts on: the largest lend end (a lend ends on a block edge, poolx_lend_round). A pool without a zone (the KV in its
+// own buffer: kv-tail=0, kv-token-major=0) lends up to the floor too, never into the stream's ring reserve behind it: its span let a 7936-token pass take 808
+// of class 0's 938 blocks in front of the tail and leave 130 for a layer of 512 ("cstream: layer 0 finds too few blocks", Qwen3.8 at 8 GiB, 2026-11-30)
 template <class P> static size_t kvz_lend_potential(const P & ap, size_t min_cells) {
-    if (ap.kvt.empty()) { return ap.span; }
+    if (ap.kvt.empty()) { return std::min(ap.span, ap.floor_end); }
     const size_t bmax = std::max<size_t>(1, kvz_bmax(ap)), zone = kvz_bytes(ap, std::max<size_t>(ap.kv_h, min_cells));
     size_t best = 0;
     for (const auto & g : kvz_gaps(ap, 0, bmax)) {
