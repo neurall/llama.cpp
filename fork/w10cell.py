@@ -24,6 +24,21 @@ def stale_servers(procs, root):
         if par is None or "w10cell.py" not in (par.get("cmd") or ""): out.append(p["pid"])
     return out
 
+def stale_watchers(procs):
+    """The pids of stats.log watchers whose cell is over: run.py follows a cell's stats.log over ssh, and ending that ssh never ended the remote side
+    (322 PowerShell `Get-Content -Wait` watchers since 2026-11-25 held 24 GB of commit, every cell then failed with "bad allocation", 2026-11-30).
+    A watcher: a command line naming RUN\\stats.log (the old PowerShell loop) or `w10cell.py --tail RUN`. Over: no w10cell.py cell of that RUN is alive."""
+    import re
+    out = []
+    for p in procs:
+        cmd = p.get("cmd") or ""
+        m = re.search(r"Test-Path '([^']+)\\stats\.log'", cmd) or re.search(r'w10cell\.py"?\s+--tail\s+"?([^"\s]+)', cmd)
+        if not m: continue
+        run = m.group(1).lower()
+        if not any(q is not p and "w10cell.py" in (q.get("cmd") or "") and "--tail" not in (q.get("cmd") or "") and run in (q.get("cmd") or "").lower() for q in procs):
+            out.append(p["pid"])
+    return out
+
 def procs_now():
     """every process (pid, ppid, name, exe, cmd), from CIM"""
     r = subprocess.run(["powershell", "-NoProfile", "-c", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"],
@@ -73,6 +88,25 @@ def save_start_state(run):
     try: json.dump(start_state(), open(os.path.join(run, "start.json"), "w"))
     except Exception: pass
 
+if sys.argv[1:2] == ["--tail"]:   # run.py's progress feed: stats.log lines as they come, until the cell is over (its `done` file, or no cell of RUN alive)
+    run = sys.argv[2]; sl = os.path.join(run, "stats.log"); pos = None; t_chk = 0.0
+    while True:
+        if os.path.exists(sl):
+            with open(sl, "rb") as f:
+                if pos is None: f.seek(0, 2); pos = f.tell()   # like -Tail 0: only lines written from now on
+                f.seek(pos); data = f.read(); pos += len(data)
+            if data: sys.stdout.write(data.decode("utf-8", "replace")); sys.stdout.flush()
+        if os.path.exists(os.path.join(run, "done")): break
+        if time.time() - t_chk > 30:
+            t_chk = time.time()
+            if not any("w10cell.py" in (q.get("cmd") or "") and "--tail" not in (q.get("cmd") or "") and run.lower() in (q.get("cmd") or "").lower() for q in procs_now()): break
+        time.sleep(1)
+    sys.exit(0)
+if sys.argv[1:2] == ["--orphans"]:   # run.py stop -hw w10: the watchers of cells that are over, ended with their process trees, each named
+    for pid in stale_watchers(procs_now()):
+        r = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, text=True)
+        print(f"watcher {pid}: {(r.stdout or r.stderr).strip()[:120]}")
+    sys.exit(0)
 if sys.argv[1:2] == ["--start-state"]:   # run.py's CLI path asks for the machine's state before a llama-cli run
     print(json.dumps(start_state())); sys.exit(0)
 

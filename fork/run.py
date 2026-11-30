@@ -5353,7 +5353,8 @@ def cmd_remote(a):
         _th = []
         if getattr(a, "slots", None):   # the cell's /slots progress (w10cell.py writes stats.log there): each line stamped with THIS clock for slots_progress
             def _tail(path=f'{run}{S}stats.log'):
-                p_ = subprocess.Popen(["ssh", "-o", "ServerAliveInterval=30", m["ssh"], f'powershell -NoProfile -c "while (-not (Test-Path \'{path}\')) {{ Start-Sleep 1 }}; Get-Content -Path \'{path}\' -Wait -Tail 0"'],
+                # w10cell.py --tail ends with the cell: the PowerShell Get-Content -Wait it replaced outlived every ssh (322 of them, 24 GB of commit, 2026-11-30)
+                p_ = subprocess.Popen(["ssh", "-o", "ServerAliveInterval=30", m["ssh"], f'python "{m["root"]}{S}w10cell.py" --tail "{run}"'],
                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 _th.append(p_)
                 with open(a.slots, "w") as f:
@@ -11248,6 +11249,14 @@ def cmd_stop(a):
     SIGTERM first, SIGKILL for what is still there after --grace seconds, then it waits until the GPUs have (almost) no memory in use, and puts the power limits
     to the schedule (power_schedule: day 220/280 W, night 200/200 W) unless --no-power. --dry lists what it would stop and changes nothing.
     A build (docker) is not a measurement and is not touched; stop it with docker."""
+    if getattr(a, "orphans", False):   # stop --orphans: only the W10 stats.log watchers of cells that are over (w10cell.py --orphans), nothing that runs
+        m = machine("pc3")
+        subprocess.run(["scp", "-q", os.path.join(os.path.dirname(os.path.abspath(__file__)), "w10cell.py"), f'{m["ssh"]}:{m["root"].replace(chr(92), "/")}/w10cell.py'], check=True)
+        out = remote_sh(m, f'python "{m["root"]}\\w10cell.py" --orphans', 900).strip()
+        n_ = len([l for l in out.splitlines() if l.startswith("watcher ")])
+        runlog(f"stop --orphans (w10): {n_} watchers of finished cells ended")
+        print(out or "no orphan watchers", flush=True); print(f"{n_} ended", flush=True)
+        return
     if not getattr(a, "dry", False): judge_local_stop()
     import signal
     me = os.getpid()
@@ -13289,6 +13298,7 @@ if __name__ == "__main__":
     st.add_argument("--grace", type=float, default=10.0, help="seconds between SIGTERM and SIGKILL")
     st.add_argument("--match", action="append", help="only the tasks with this text in a command line (list, build, model, cell name); repeatable")
     st.add_argument("--pid", type=int, action="append", help="only the task holding this PID; repeatable")
+    st.add_argument("--orphans", action="store_true", help="only the W10 stats.log watchers whose cell is over (they held 24 GB of commit, 2026-11-30); runs keep running")
     st.add_argument("--wait-gpu", type=float, default=60.0, help="seconds to wait until the GPUs have no memory in use")
     st.add_argument("--no-power", action="store_true", help="leave the power limits alone")
     st.add_argument("-hw", "-pc", "--pc", dest="stop_pc", default="", help="stop only the runs on this machine: -hw pc1, -hw w10 (= pc3), or -hw all; by default the runs of PC1 only")
