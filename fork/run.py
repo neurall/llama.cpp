@@ -1737,11 +1737,11 @@ def wait_host_free(limit_s=900):
     print(f"wait_host_free: not free after {limit_s} s ({why}); going on", flush=True)
 
 
-CTX_OK_BUILDS = ("stock",)   # only stock llama.cpp gets -c (its default 4096 refuses long prompts); ours and other forks size their own context (user 2026-11-30)
+CTX_OK_BUILDS = ()   # no build gets -c (user 2026-11-30: "remove -c then everywhere"): stock defaults to -c 0 (the model's trained context) with --fit on, as a user runs it; ours and other forks size their own
 def strip_ctx_ours(build, args):
     """our builds size their context themselves: any -c / --ctx-size in their arguments is dropped (user, many times, last 2026-11-30: "our runs shall not
     have any -c", "and for other forks dont set it either"). args: a list or a string, returned in the same form; the dropped words are printed"""
-    if str(build).startswith(CTX_OK_BUILDS): return args
+    if CTX_OK_BUILDS and str(build).startswith(CTX_OK_BUILDS): return args
     w = shlex.split(args) if isinstance(args, str) else list(args)
     out, gone, i = [], [], 0
     while i < len(w):
@@ -1751,7 +1751,7 @@ def strip_ctx_ours(build, args):
     if gone: print(f"{build}: {' '.join(gone)} dropped, our builds size their context themselves", flush=True)
     return " ".join(shlex.quote(x) for x in out) if isinstance(args, str) else out
 assert strip_ctx_ours("rel_x", "-np 1 -c 59392 --moe a=1") == "-np 1 --moe a=1"
-assert strip_ctx_ours("stock-b1", "-c 4096") == "-c 4096"
+assert strip_ctx_ours("stock-b1", "-c 4096 -np 1") == "-np 1"
 assert strip_ctx_ours("adamant-x", "-c 4096 -np 1") == "-np 1"
 assert strip_ctx_ours("rel_x", ["-c", "9", "-np", "1"]) == ["-np", "1"]
 
