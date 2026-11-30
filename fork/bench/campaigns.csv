@@ -13862,3 +13862,4 @@ layer_major_v2-lq12s-pf2k,2026-11-30 18:33:58,bench /m/q/4/Qwen3.8-Flash-Next-UD
 pin_fix_split-rg-glm-ppl,2026-11-30 18:36:36,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf builds pin_fix_split variants v test ppl n=2,,
 pin_fix_split-rg-mimo-ppl,2026-11-30 20:14:41,bench /m/m/3/MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf builds pin_fix_split variants v test ppl n=2,,
 pin_fix_split-rg-qni4-ppl,2026-11-30 20:19:46,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds pin_fix_split variants v test ppl n=2,,
+pin_fix_split-rg-qwen38-iq3-ppl,2026-11-30 20:23:54,bench /m/q/1/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf builds pin_fix_split variants v test ppl n=2,,
