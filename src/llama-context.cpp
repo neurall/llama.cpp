@@ -5889,14 +5889,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // between groups is kept in host memory; logits come from the last group only. A model whose builder reads the window (llama_lm_window_fork): OLMoE.
     static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return x ? atoi(x) : 0; }();
     std::vector<lm_group> lm_groups;
-    if (lm_size > 0 && !g_split_sub && !cparams.embeddings && !has_samplers && model.arch == LLM_ARCH_OLMOE && n_tokens_all > (int64_t) cparams.n_ubatch &&
-        dynamic_cast<llama_kv_cache_context *>(mctx.get()) != nullptr) {
+    if (lm_size > 0 && !g_split_sub && !cparams.embeddings && !has_samplers && (model.arch == LLM_ARCH_OLMOE || model.arch == LLM_ARCH_QWEN4EXP) && n_tokens_all > (int64_t) cparams.n_ubatch) {   // the memory says at the first replay whether it can
         lm_groups = lm_fixed_groups((uint32_t) model.hparams.n_layer(), (uint32_t) lm_size);
         if (lm_groups.size() < 2) { lm_groups.clear(); }
     }
     const size_t lm_n = lm_groups.empty() ? 1 : lm_groups.size();
     std::vector<float> lm_state;   // shortcut: pageable host rows, the state in pinned memory is step 4b
-    const int64_t lm_embd = model.hparams.n_embd;
+    const bool lm_hc = model.arch == LLM_ARCH_QWEN4EXP;   // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state
+    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc ? (int64_t) model.hparams.dsv4_hc_mult : 1);
     if (lm_n > 1) {
         lm_state.resize((size_t) n_tokens_all * (size_t) lm_embd);
         static int said = 0;
@@ -5918,8 +5918,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         llama_ubatch lm_ub;   // a later group's pass: the same tokens, the residual stream rows as its input
         if (lm_on && lm_g > 0) {
             lm_ub = ubatch_m;
-            lm_ub.token = nullptr;
-            lm_ub.embd  = lm_state.data() + (size_t) n_tokens_prev * (size_t) lm_embd;
+            float * st = lm_state.data() + (size_t) n_tokens_prev * (size_t) lm_embd;
+            if (lm_hc) { lm_ub.embd_state = st; }
+            else       { lm_ub.token = nullptr; lm_ub.embd = st; }
         }
         const auto & ubatch = lm_on && lm_g > 0 ? lm_ub : ubatch_m;
         llama_moe_last_pass_fork(!g_split_sub && (!lm_on || lm_last) && (int64_t) n_tokens_prev + (int64_t) ubatch.n_tokens >= (int64_t) n_tokens_all);

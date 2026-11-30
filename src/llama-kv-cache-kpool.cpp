@@ -190,6 +190,14 @@ int64_t kpool_rank(const std::vector<std::pair<llama_pos, uint32_t>> & cells, ll
 
 llama_kv_cache_kpool::~llama_kv_cache_kpool() = default;
 
+std::shared_ptr<const llama_kv_cache_kpool::layout> llama_kv_cache_kpool::layout_snapshot_fork() const {
+    return lay ? std::make_shared<const layout>(*lay) : nullptr;
+}
+
+void llama_kv_cache_kpool::layout_restore_fork(const std::shared_ptr<const layout> & l) {
+    if (l) { lay = std::make_unique<layout>(*l); } else { lay.reset(); }
+}
+
 const llama_kv_cache_kpool::layout & llama_kv_cache_kpool::layout_get() const {
     GGML_ASSERT(lay != nullptr);
 
@@ -366,6 +374,15 @@ bool llama_kv_cache_kpool_context::apply(bool res) {
 
     res = res & ctx_idx->apply();
 
+    // fork (layer-major prompt): a replayed ubatch gets the layout and the re-pool state of its first apply back; the cells of later passes are in the
+    // cache already, a layout built now would hold their pools
+    if (res && kpool_track() && i_cur < st_snap_fork.size()) {
+        mem->layout_restore_fork(lay_snap_fork[i_cur]);
+        kpool_st = std::make_unique<kpool_state>(*st_snap_fork[i_cur]);
+        i_kpool  = i_cur;
+        return res;
+    }
+
     // Extend the pool layout with this ubatch's cells, then pick what it must re-pool.
     if (res && kpool_track()) {
         mem->layout_update();
@@ -374,9 +391,24 @@ bool llama_kv_cache_kpool_context::apply(bool res) {
         }
         kpool_build_state(ctx_idx->get_ubatch());
         i_kpool  = i_cur;
+        if (i_cur == st_snap_fork.size()) {
+            lay_snap_fork.push_back(mem->layout_snapshot_fork());
+            st_snap_fork.push_back(std::make_shared<const kpool_state>(*kpool_st));
+        }
     }
 
     return res;
+}
+
+bool llama_kv_cache_kpool_context::replay_fork(uint32_t i) {
+    if (mem == nullptr) {
+        return true;
+    }
+    if (!ctx_idx->replay_fork(i)) {
+        return false;
+    }
+    i_cur = i;
+    return true;
 }
 
 llama_memory_status llama_kv_cache_kpool_context::get_status() const {

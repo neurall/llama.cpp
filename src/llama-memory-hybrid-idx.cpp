@@ -296,6 +296,10 @@ bool llama_memory_hybrid_idx_context::next() {
     return llama_memory_hybrid_context::next();
 }
 
+bool llama_memory_hybrid_idx_context::replay_fork(uint32_t i) {
+    return llama_memory_hybrid_context::replay_fork(i) && kpool.replay_fork(i);
+}
+
 bool llama_memory_hybrid_idx_context::apply() {
     const bool res = llama_memory_hybrid_context::apply();
 
