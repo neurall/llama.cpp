@@ -4009,11 +4009,19 @@ def judge_build_line(row):
         print(col("1;93", f"LONG PROMPT NOT CHECKED on {row.get('build')}: no answer past {JUDGE_LONG} prompt tokens judged good yet. run.py jobs -c sane -b {row.get('build')} -r 0 -nm, then run.py judge --build {row.get('build')}"), flush=True)
 
 
+def judge_flips(v, flip, ok):
+    """True when this verdict fails the row. Qwen3.6 alone never does (v["second"] set: no second model read it): on 2026-11-30 the W10 sync failed 60+ coherent answers as "loop" that way"""
+    return v["verdict"] == "nonsense" and bool(flip) and not v.get("second") and ok != "0"
+
+
+assert judge_flips({"verdict": "nonsense"}, True, "1") and not judge_flips({"verdict": "nonsense", "second": "none"}, True, "1") and not judge_flips({"verdict": "good"}, True, "1") and not judge_flips({"verdict": "nonsense"}, False, "1")
+
+
 def judge_apply(con, rid, v, flip=True):
     """a verdict into runs.db. Nonsense fails the row when flip is set; good on a row failed by the judge gives it back, the row counts after all. Returns the verdict text."""
     s = judge_w10.verdict_str(v)
     ok, note = con.execute("select ok, note from runs where rowid=?", (rid,)).fetchone()
-    if v["verdict"] == "nonsense" and flip and ok != "0":
+    if judge_flips(v, flip, ok):
         con.execute("update runs set judge=?, ok='0', okf=0, stats_ok=NULL, note=? where rowid=?", (s, f"JUDGE NONSENSE: {v['why']} | " + str(note or ""), rid))
     elif v["verdict"] == "good" and str(note or "").startswith("JUDGE NONSENSE:"):
         con.execute("update runs set judge=?, ok='1', okf=1, stats_ok=NULL, note=? where rowid=?", (s, str(note).split(" | ", 1)[-1] if " | " in str(note) else "", rid))
