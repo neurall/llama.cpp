@@ -10,6 +10,21 @@ ggml_tensor * llama_moe_side_take_fork();
 // fork (llama-graph.cpp): a decode state read in place when its cell already holds it; nullptr = the gather as before
 llm_graph_get_rows_fn llama_rs_inplace_getter_fork(llm_graph_input_rs * inp, const llama_ubatch & ub, uint32_t n_rs_seq);
 
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+
+// fork (layer-major prompt, fork/docs/layer-major-prompt.md): a later group's input is the hc-wide residual stream after the group before, from
+// ubatch.embd_state (the decode loop keeps it in host rows). Its own class so the token input is not needed (PLE reads the tokens through its own input).
+class llm_graph_input_lm_state_fork : public llm_graph_input_i {
+public:
+    explicit llm_graph_input_lm_state_fork(int64_t w) : w(w) {}
+    void set_input(const llama_ubatch * ub) override {
+        GGML_ASSERT(ub->embd_state && h->ne[0] == w && "layer-major: a later group's pass carries no state rows");
+        ggml_backend_tensor_set(h, ub->embd_state, 0, (size_t) ub->n_tokens * (size_t) w * sizeof(float));
+    }
+    ggml_tensor * h = nullptr;   // F32 [n_embd x hc, n_tokens]
+    const int64_t w;
+};
+
 #include <algorithm>
 #include <cinttypes>
 
@@ -538,16 +553,34 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                 "the indexer cache must track the attention cache cell for cell");
     }
 
+    int lm_lo = 0, lm_hi = n_layer;   // fork (layer-major): the layers [lm_lo, lm_hi) of this group
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const bool lm_win = lm_lo > 0 || lm_hi < n_layer;
+    bool lm_ple = false;
+    for (int il = lm_lo; il < lm_hi; ++il) { lm_ple = lm_ple || hparams.is_ple(il); }
+
     ggml_tensor * ple_emb = nullptr;
-    if (hparams.ple_n_heads > 0) {
+    if (hparams.ple_n_heads > 0 && (!lm_win || lm_ple)) {
         ple_emb = build_inp_ple(mctx_hyb);
         // make sure ple_emb and build_inp_embd are in the same graph split
         ggml_build_forward_expand(gf, ple_emb);
     }
 
-    ggml_tensor * inpL = build_inp_embd(model.tok_embd);
-    cb(inpL, "model.input_embed", -1);
-    ggml_build_forward_expand(gf, inpL);
+    const int64_t hc_w = n_embd * hc;
+    ggml_tensor * inpL = nullptr;
+    ggml_tensor * lm_h = nullptr;   // a later group: the residual stream rows of the group before
+    if (lm_lo > 0) {
+        auto si = std::make_unique<llm_graph_input_lm_state_fork>(hc_w);
+        si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hc_w, n_tokens);
+        ggml_set_input(si->h);
+        ggml_set_name(si->h, "lm_state_in");
+        lm_h = si->h;
+        res->add_input(std::move(si));
+    } else {
+        inpL = build_inp_embd(model.tok_embd);
+        cb(inpL, "model.input_embed", -1);
+        ggml_build_forward_expand(gf, inpL);
+    }
 
     // the QSA layers share one set of k-pool inputs
     // the CUDA lightning indexer takes 32 or 64 heads, QSA has a few, so it scores with plain ops
@@ -557,10 +590,10 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     }
 
     ggml_tensor * inp_pos     = build_inp_pos();
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_out_ids = lm_hi == n_layer ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
 
-    // the wide residual starts as hc identical copies of the embedding
-    ggml_tensor * res_hc = ggml_repeat_4d(ctx0,
+    // the wide residual starts as hc identical copies of the embedding (a later layer-major group: the state rows)
+    ggml_tensor * res_hc = lm_h ? ggml_reshape_3d(ctx0, lm_h, n_embd, hc, n_tokens) : ggml_repeat_4d(ctx0,
             ggml_reshape_3d(ctx0, inpL, n_embd, 1, n_tokens),
             n_embd, hc, n_tokens, 1);
     cb(res_hc, "hc_init", -1);
@@ -583,7 +616,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         auto * ia = inp->get_attn();
         // the block-sparse branch below does not rotate, build_layer_attn does: a rotated KV with block-sparse layers runs on one card
         const bool ds_rot_qsa = inp_kpool != nullptr && std::any_of(ia->self_k_rot.begin(), ia->self_k_rot.end(), [](ggml_tensor * t) { return t != nullptr; });
-        bool ds_ok = cparams.flash_attn && !ds_rot_qsa &&
+        bool ds_ok = !lm_win && cparams.flash_attn && !ds_rot_qsa &&
                      std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         if (ds_ok && ds_plan(64)) {
             const size_t NR = ds_r.size();
@@ -1027,7 +1060,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     // make sure hc_init is in the same graph split as the first layer (-sm tensor). Not in a dense split pass: its ranges build their own, and expanded before the
     // split was decided it sat in the graph with no reader to the end (640 MiB at 16384 tokens on Qwen3.8, named by the graph planner's check, 2026-11-14)
     if (!ds_done) { ggml_build_forward_expand(gf, res_hc); }
-    for (int il = 0; il < n_layer && !ds_done; ++il) {
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
             cb(res->t_layer_inp[il], "layer_inp", il);
@@ -1083,6 +1116,15 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
         // "l_last" is the layer output name that build_cvec and imatrix look for
         cb(res_hc, "l_last", il);
+    }
+
+    if (lm_hi < n_layer) {   // fork (layer-major): a group before the last: the hc-wide residual after layer lm_hi - 1 is its output, no head
+        ggml_tensor * st = ggml_reshape_2d(ctx0, res_hc, hc_w, res_hc->ne[2]);
+        ggml_set_output(st);
+        cb(st, "lm_state_out", -1);
+        res->t_embd = st;
+        ggml_build_forward_expand(gf, st);
+        return;
     }
 
     // the MTP head reads the hc-wide residual, before the final mixer
