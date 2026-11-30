@@ -11665,7 +11665,8 @@ void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
     }
     const int64_t t0 = ggml_time_us();
     const size_t lent = g_rp_lent.load(), free_now = ram_avail_bytes();
-    const size_t want = rp_repay_bytes(lent, free_now, ram_floor_bytes() + dec_buf);
+    // the grow's floor (at least 4 GiB), not the OS's: on W10 ram_floor_bytes is 64 MiB, and RAM another program took during the prompt would be pinned down to it
+    const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
     uint64_t queued = 0;
     const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, &queued) : 0;
     { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
@@ -11673,7 +11674,7 @@ void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
     const std::string line = tr_fmt("repay: pool %.2f GiB before the prompt, %.2f GiB after it, %.2f GiB after the repay in %.0f ms (%.2f GiB added of %.2f GiB lent, "
             "%.2f GiB asked: %.2f GiB RAM available after the prompt's %.2f GiB host buffer was released, floor %.2f GiB, decode buffer %.0f MiB; %llu elements queued to refill by heat, %.2f GiB still lent)",
             pre / G, st0.bytes / G, (st0.bytes + added) / G, (ggml_time_us() - t0) / 1e3, added / G, lent / G, want / G, free_now / G, released / G,
-            ram_floor_bytes() / G, dec_buf / 1048576.0, (unsigned long long) queued, g_rp_lent.load() / G);
+            rp_grow_floor() / G, dec_buf / 1048576.0, (unsigned long long) queued, g_rp_lent.load() / G);
     llama_moe_stats_log_fork("RPL", line.c_str());
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }   // res_query: in the anonymous namespace
