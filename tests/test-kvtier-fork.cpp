@@ -5,6 +5,7 @@
 // build: cmake --build <dir> --target test-kvtier-fork;  run: ctest -R test-kvtier-fork   or   test-kvtier-fork [iterations] [seed]
 #include "../src/llama-kvtier-fork.h"
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -343,6 +344,27 @@ static void test_keep_cases() {
     report("size buckets: 12k 1, 60k 4, 256k 6", kvx_bucket(14810) == 1 && kvx_bucket(69300) == 4 && kvx_bucket(262144) == 6 && kvx_bucket(100) == 0);
     kvx_meas m = kvx_meas_add(kvx_meas_add({}, 400.0, 12000.0), 500.0, 0.0);
     report("measured mean: two prompts, one answer", m.n == 2 && m.pp == 450.0 && m.dec == 12000.0, fmt("%.0f %.0f n=%d", m.pp, m.dec, m.n));
+    // the workload ring: the same request (18642 prompt tokens, max_tokens 4096) after document-heavy and after generation-heavy requests. Per token (W10-like):
+    // f16 misses 0.05 ms per prompt token and 2.8 ms per answer token, q8_0 attention 0.14 and 0.36 ms: the prompt favours f16, the answer q8_0
+    {
+        kvx_ring docs, gen, none;
+        for (int i = 0; i < 12; ++i) { kvx_ring_add(docs, 30000 + 100 * i, 40 + i); kvx_ring_add(gen, 300 + i, 3000 + 10 * i); }
+        auto pick = [](const kvx_ring & r) {
+            const double n_dec = kvx_ring_answer(r, 4096), np = 18642;
+            return kvx_keep_by_time(0, true, np * 0.05 + n_dec * 2.8, np * 0.14 + n_dec * 0.36);
+        };
+        double wi, wo, wi2, wo2;
+        kvx_ring_weights(docs, 18642, 4096, wi, wo);
+        kvx_ring_weights(gen, 18642, 4096, wi2, wo2);
+        report("ring keeps the last 10", docs.n == 10 && docs.a[(docs.at + 9) % 10] == 51);
+        report("documents: answer 46.5 tokens (median of the last 10), prompt-weighted, f16", kvx_ring_answer(docs, 4096) == 46.5 && wi > 0.99 && pick(docs) == 0,
+               fmt("answer %.1f, weights %.3f / %.3f", kvx_ring_answer(docs, 4096), wi, wo));
+        report("generation: answer 3065 tokens, answer-weighted, q8_0", kvx_ring_answer(gen, 4096) == 3065 && wo2 > 0.9 && pick(gen) == 1,
+               fmt("answer %.1f, weights %.3f / %.3f", kvx_ring_answer(gen, 4096), wi2, wo2));
+        report("the median is capped by max_tokens", kvx_ring_answer(gen, 1000) == 1000);
+        kvx_ring_weights(none, 18642, 4096, wi, wo);
+        report("empty ring: the request's prompt and max_tokens", kvx_ring_answer(none, 4096) == 4096 && std::abs(wi - 18642.0 / 22738.0) < 1e-12);
+    }
     report("q8_0 not holding the request: f16 stays", kvx_keep_by_time(0, false, 1e9, 0.0) == 0);
     report("a quant tier is never moved", kvx_keep_by_time(1, true, 0.0, 1e9) == 1 && kvx_keep_by_time(2, true, 0.0, 1e9) == 2);
 }

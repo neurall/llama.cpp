@@ -167,6 +167,28 @@ static inline int kvx_keep_by_time(int tier, bool q8_holds, double f16_ms, doubl
     return tier == 0 && q8_holds && f16_ms > q8_ms ? 1 : tier;
 }
 
+// The workload of the last requests (user 2026-11-30): the real prompt and answer tokens of each (the server's prompt_n and predicted_n), not max_tokens, which is a cap.
+// Many big documents with short answers weigh the prompt; generation weighs the answer. An empty ring: the request's own prompt and max_tokens.
+struct kvx_ring { static constexpr int N = 10; double p[N] = {}, a[N] = {}; int n = 0, at = 0; };
+static inline void kvx_ring_add(kvx_ring & r, double prompt, double answer) {
+    r.p[r.at] = prompt; r.a[r.at] = answer; r.at = (r.at + 1) % kvx_ring::N; r.n = std::min(r.n + 1, kvx_ring::N);
+}
+// the answer tokens to price: the ring's median answer, at most the request's max_tokens
+static inline double kvx_ring_answer(const kvx_ring & r, double max_tok) {
+    if (r.n == 0) { return max_tok; }
+    std::vector<double> a(r.a, r.a + r.n);
+    std::sort(a.begin(), a.end());
+    const double med = r.n % 2 ? a[r.n / 2] : 0.5 * (a[r.n / 2 - 1] + a[r.n / 2]);
+    return std::min(med, max_tok);
+}
+// the prompt's and the answer's share of the ring's tokens (w_in + w_out = 1; empty: from the request, prompt and max_tokens)
+static inline void kvx_ring_weights(const kvx_ring & r, double prompt, double max_tok, double & w_in, double & w_out) {
+    double P = 0.0, A = 0.0;
+    for (int i = 0; i < r.n; ++i) { P += r.p[i]; A += r.a[i]; }
+    if (r.n == 0) { P = prompt; A = max_tok; }
+    w_in = P + A > 0.0 ? P / (P + A) : 0.5; w_out = 1.0 - w_in;
+}
+
 // no tier in the pool (the list is "ram" alone): the RAM tier moves every layer's KV, not only as many as the request needs
 static inline bool kvx_ram_only(const std::vector<int> & allowed) { return !allowed.empty() && allowed.front() == 3; }
 
