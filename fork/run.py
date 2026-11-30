@@ -9687,6 +9687,11 @@ def run_list(name, argv):
     _nd = lambda r: str(r["_b"]).startswith("stock") and re.search(r"(^|\s)(-md|--spec-type)\s", " " + (r.get("args") or "") + " ") and str((fcfg.models_ini().get(model_alias(r["model"]) or r["model"]) or {}).get("stock_draft", "1")).strip() == "0"
     for r in [r for r in rows if _nd(r)]: print(col(33, f"{r['name']}: no stock cell, the stock build cannot load this model's draft (models.ini stock_draft = 0)"), flush=True)
     rows = [r for r in rows if not _nd(r)]   # a draft stock cannot load is no measurement: it would only fail and stop the list (user 2026-11-26)
+    if o.machine == "pc1" and not getattr(o, "dry", False):   # preflight: what would only fail or stall a timed list hours in shows now (todo FORGOTTEN 8)
+        _miss = sorted({first_shard(r["model"]) + " (" + r["name"] + ")" for r in rows if not os.path.exists(re.split(r"[,\s]", str(r["model"]).strip())[0])})
+        if _miss: sys.exit("run: model files missing, nothing started:\n  " + "\n  ".join(_miss))
+        _srv = subprocess.run(["pgrep", "-a", "-x", "llama-server"], capture_output=True, text=True).stdout.strip()
+        if _srv: print(col(33, "run: a llama-server is already running (a stray test? the cells wait for it): " + "; ".join(l[:150] for l in _srv.splitlines())), flush=True)
     for r in rows:   # every stock cell is measured by the clock (PERF_BOX; user 2026-11-21: the default for any stock run, -s, -sc or the -nrt gap, was models bigger than 80% of RAM): the same request as ours, stopped when our prompt time and our answer time have passed
         if not str(r["_b"]).startswith("stock") or "PERF_BOX" in (r.get("extra") or ""): continue
         out0 = int(r.get("tokens") or 1024); mt = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or "")
