@@ -1,10 +1,13 @@
 #include "server-slot-sched.h"
+#include "server-spare-fork.h"
 
 #include "common.h"
 #include "llama.h"
 #include "log.h"
 
 #include <algorithm>
+#include <cstring>
+#include <new>
 
 LLAMA_API bool llama_moe_ram_short_fork(uint64_t n_cells, uint64_t bytes);   // src/llama-context.cpp
 
@@ -64,7 +67,7 @@ server_prompt_reuse server_prompt::get_reuse(int32_t n_prefix, bool has_new_toke
 //
 
 size_t server_prompt_cache::size() const {
-    size_t res = 0;
+    size_t res = spare_bytes;
 
     for (const auto & state : states) {
         res += state.size();
@@ -109,6 +112,19 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
         return nullptr;
     }
 
+    // fork: the spare made in the idle time (server-spare-fork.h): its pages are touched already, so the save's first write faults none in
+    common_state_data state_data_tgt;
+    size_t taken = 0;
+    if (spare.valid() && server_spare_take_fork(spare_bytes, state_size_tgt)) {
+        common_state_data got = spare.get();
+        spare_bytes = 0;
+        if (got.size() >= state_size_tgt) {
+            taken = got.capacity();
+            state_data_tgt = std::move(got);
+            SRV_WRN(" - the state lands in the spare made in the idle time (%.3f MiB of %.3f MiB)\n", state_size_tgt / (1024.0 * 1024.0), taken / (1024.0 * 1024.0));
+        }
+    }
+
     // remove any cached prompts that are fully contained in the current prompt
     for (auto it = states.begin(); it != states.end();) {
         const int len = it->prompt.tokens.get_common_prefix(prompt.tokens);
@@ -133,7 +149,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     }
 
     // fork: a saved prompt never takes the RAM a prompt pass needs: oldest entries go first, and with none left this one is not saved (llama_moe_ram_short_fork)
-    while (llama_moe_ram_short_fork(prompt.tokens.size(), state_size_new)) {
+    while (llama_moe_ram_short_fork(prompt.tokens.size(), state_size_new > taken ? state_size_new - taken : 0)) {   // a taken spare's RAM is in use already
         if (states.empty()) {
             SRV_WRN(" - prompt state size %.3f MiB does not fit beside a prompt pass, skipping\n", state_size_new / (1024.0 * 1024.0));
             return nullptr;
@@ -142,7 +158,6 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
         states.pop_front();
     }
 
-    common_state_data state_data_tgt;
     common_state_data state_data_dft;
 
     // check if we can allocate enough memory for the new state
@@ -466,4 +481,31 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
     update_cache = update_cache || prompt_cache->has_better(*ret->prompt, task.tokens, lora);
 
     return { ret->id, update_cache };
+}
+
+void server_prompt_cache::spare_prepare(size_t n_tokens, size_t need) {
+    const size_t n = server_spare_bytes_fork(need, spare_bytes, size(), limit_size, llama_moe_ram_short_fork(n_tokens, need));
+    if (n == 0) {
+        return;
+    }
+    spare_drop();
+    spare_bytes = n;
+    spare = std::async(std::launch::async, [n]() {
+        common_state_data d;
+        try {
+            d.resize(n);
+            memset(d.data(), 0, n);   // every page faulted in here, off the next request's path
+        } catch (const std::bad_alloc &) {
+            d = common_state_data();   // too small for any save: the save allocates as before
+        }
+        return d;
+    });
+    SRV_WRN(" - preparing a spare of %.3f MiB for the next save of this state (%zu tokens) in the idle time\n", n / (1024.0 * 1024.0), n_tokens);
+}
+
+void server_prompt_cache::spare_drop() {
+    if (spare.valid()) {
+        spare.get();
+    }
+    spare_bytes = 0;
 }
