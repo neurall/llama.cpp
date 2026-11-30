@@ -257,27 +257,85 @@ static void test_keep_experts() {
     report("a quant tier is never moved", kvx_keep_experts(1, 9 * blk, 0, true) == 1 && kvx_keep_experts(2, 9 * blk, 0, true) == 2);
 }
 
-// kv-keep-experts by time: the two measured cases. Inputs: (log) read from a server log, (A/B) back-derived from a measured on/off pair, (assumed) no source yet.
+// kv-keep-experts by time: the measured cases. Inputs: (log) read from a server log, (A/B) back-derived from a measured on/off pair, (assumed) no source yet.
+// The q8_0 attention points are no probe yet (the probe is new): back-derived from the 12k A/B.
 struct keep_case {
     const char * name;
     double evict_f16, evict_q8;   // expert bytes each tier's KV takes (log)
     int    want;                  // the faster tier by the A/B
+    double n_prompt, n_dec, n_pass, pass_tok;
+    int    n_blk; double blk_b, gbs;   // the cache: blocks, bytes per block, service rate GB/s
+    double p_cold, p_step;        // the coldest block's ask rate per token, its rise per block up the ranking
+    double att_scale;             // the card's attention against PC1's probe
+    int    n_att; double gate;    // full-attention layers, the sparse gate (cells)
 };
 static const double MiB = 1048576.0;
-// PC1 Qwen3.8 IQ4_XS 12k (rel_ernie6-qni4.server.log): kv-keep-experts: 14810 tokens: f16 takes 136 MiB of experts, q8_0 71 MiB. A/B: f16 2491/2788 i/s 80.4/81.0 o/s,
-// q8_0 2123/2299 i/s 78.6/79.6 o/s: f16 is faster in both
-static const keep_case PC1_QWEN_12K { "PC1 Qwen3.8 12k: f16 (136 vs 71 MiB of 36 GiB)", 136 * MiB, 71 * MiB, 0 };
-// the same at pf60k (68276 prompt tokens): kv-keep-experts: 69300 tokens: f16 takes 1732 MiB of experts, q8_0 1428 MiB. A/B: f16 2523/2871 i/s 66.3 o/s, q8_0 2247/2416 i/s 50.0/67.1 o/s
-static const keep_case PC1_QWEN_60K { "PC1 Qwen3.8 60k: f16 (1732 vs 1428 MiB)", 1732 * MiB, 1428 * MiB, 0 };
-// W10 RTX 4060 8 GB Inkling 2 Mini 12k request 2: f16 takes 290 blocks (3 MiB) more than q8_0. A/B: q8_0 380.8 i/s 28.68 o/s, f16 332.5 i/s 26.59 o/s
-static const keep_case W10_INK_12K { "W10 Inkling 12k: q8_0 (290 blocks)", 290 * 3 * MiB, 0, 1 };
+// PC1 Qwen3.8 IQ4_XS 12k (rel_ernie6-qni4.server.log): kv-keep-experts: 14810 tokens: f16 takes 136 MiB of experts, q8_0 71 MiB (log); one prompt pass of 13782 (log);
+// 18435 blocks of 2.24 MiB, 26.6 GB/s (log); hit 99.1% (log), so the coldest blocks are asked ~0.002 per token (assumed); 12 full-attention layers, sparse gate
+// 19490 cells (log). A/B: f16 2491/2788 i/s 80.4/81.0 o/s, q8_0 2123/2299 i/s 78.6/79.6 o/s: f16 faster in both
+static const keep_case PC1_QWEN_12K { "PC1 Qwen3.8 12k: f16 (136 vs 71 MiB of 40 GiB)", 136 * MiB, 71 * MiB, 0,
+                                      13782, 1024, 1, 13782, 18435, 2.24 * MiB, 26.6, 0.002, 2e-5, 1.0, 12, 19490 };
+// the same at pf60k (68276 prompt tokens): kv-keep-experts: 69300 tokens: f16 takes 1732 MiB of experts, q8_0 1428 MiB (log); passes of up to 16384 (ubatch, log): 5.
+// A/B: f16 2523/2871 i/s 66.3 o/s, q8_0 2247/2416 i/s 50.0/67.1 o/s
+static const keep_case PC1_QWEN_60K { "PC1 Qwen3.8 60k: f16 (1732 vs 1428 MiB)", 1732 * MiB, 1428 * MiB, 0,
+                                      68276, 1024, 5, 13656, 18435, 2.24 * MiB, 26.6, 0.002, 2e-5, 1.0, 12, 19490 };
+// W10 RTX 4060 8 GB Inkling 2 Mini 12k request 2: f16 takes 290 blocks of 3 MiB more than q8_0 (log, todo.md rows 38290-38295), prompt 18642 tokens in passes of 459
+// (log): 41; upload 12 GB/s (assumed, PCIe 4.0 x8); the 290 coldest of a small cache asked 0.022..0.051 per token, 0.036 on average (A/B: 2.7 ms per token at 12 GB/s); attention at half
+// PC1's speed, 12 full layers, no gate (assumed). A/B: q8_0 380.8 i/s 28.68 o/s, f16 332.5 i/s 26.59 o/s
+static const keep_case W10_INK_12K { "W10 Inkling 12k: q8_0 (290 blocks)", 290 * 3 * MiB, 0, 1,
+                                     18642, 1024, 41, 459, 1200, 3 * MiB, 12.0, 0.022, 1e-4, 2.0, 12, 0 };
+
+// PC1's probe (log, CUDA0, layer 3, 512 tokens): f16 606/2221/8426 us at 2k/8k/32k. q8_0 prompt: f16 + 2990 us (A/B 12k: 70 us per token over 12 layers);
+// decode one token f16 10/25/80 us (assumed), q8_0 1.3x (assumed)
+static kvx_att_pts pc1_pts(double scale) {
+    kvx_att_pts a;
+    const double pp[3] = { 606, 2221, 8426 }, dec[3] = { 10, 25, 80 };
+    for (int k = 0; k < 3; ++k) {
+        a.pp[0][k] = scale * pp[k];  a.pp[1][k]  = scale * (pp[k] + 2990);
+        a.dec[0][k] = scale * dec[k]; a.dec[1][k] = scale * dec[k] * 1.3;
+    }
+    return a;
+}
+
+struct keep_est { double miss_pp, miss_dec, att_pp, att_dec; int pick; };
+static keep_est estimate(const keep_case & c) {
+    std::vector<kvx_blk> blk;
+    for (int i = 0; i < c.n_blk; ++i) { blk.push_back({ c.p_cold + c.p_step * i, c.blk_b, 1.0 / (c.gbs * 1e3) }); }
+    keep_est e;
+    kvx_miss_ms(blk, c.evict_f16 - c.evict_q8, c.n_pass, c.pass_tok, c.n_dec, e.miss_pp, e.miss_dec);
+    kvx_att_extra_ms(pc1_pts(c.att_scale), std::vector<double>(c.n_att, 0.0), c.gate, c.n_prompt, c.n_dec, e.att_pp, e.att_dec);
+    e.pick = kvx_keep_by_time(0, true, e.miss_pp + e.miss_dec, e.att_pp + e.att_dec);
+    return e;
+}
 
 static void test_keep_cases() {
     printf("kv-keep-experts, measured cases:\n");
     for (const keep_case * c : { &PC1_QWEN_12K, &PC1_QWEN_60K, &W10_INK_12K }) {
-        const int got = kvx_keep_experts(0, (size_t) c->evict_f16, (size_t) c->evict_q8, true);
-        report(c->name, got == c->want, fmt("got %s", got == 0 ? "f16" : "q8_0"));
+        const int old = kvx_keep_experts(0, (size_t) c->evict_f16, (size_t) c->evict_q8, true);
+        const keep_est e = estimate(*c);
+        report(c->name, e.pick == c->want, fmt("got %s (byte rule %s): f16 misses %.0f + %.0f ms, q8_0 attention %.0f + %.0f ms (prompt + answer)", e.pick == 0 ? "f16" : "q8_0",
+                old == 0 ? "f16" : "q8_0", e.miss_pp, e.miss_dec, e.att_pp, e.att_dec));
     }
+    // 256k on PC1 (unmeasured): KV 30 KB per token, q8_0 about half: ~3.7 GiB more taken from the experts, 16 passes; the pick is printed, not asserted
+    keep_case big = PC1_QWEN_60K;
+    big.name = "PC1 Qwen3.8 256k"; big.n_prompt = 255000; big.n_pass = 16; big.pass_tok = 15938; big.evict_f16 = 3.7 * 1024 * MiB; big.evict_q8 = 0;
+    const keep_est e = estimate(big);
+    printf("  %s (no A/B yet): %s: f16 misses %.0f + %.0f ms, q8_0 attention %.0f + %.0f ms\n", big.name, e.pick == 0 ? "f16" : "q8_0", e.miss_pp, e.miss_dec, e.att_pp, e.att_dec);
+    // properties: the miss time grows with the bytes taken; the attention never falls with the cells (past the last probe point too); no bytes, f16
+    double a0, d0, a1, d1;
+    std::vector<kvx_blk> blk;
+    for (int i = 0; i < 1000; ++i) { blk.push_back({ 0.001 * (i % 97), MiB, 1e-4 }); }
+    kvx_miss_ms(blk, 10 * MiB, 1, 512, 1000, a0, d0);
+    kvx_miss_ms(blk, 100 * MiB, 1, 512, 1000, a1, d1);
+    report("more bytes taken, more miss time", a1 + d1 > a0 + d0);
+    kvx_miss_ms(blk, 0, 1, 512, 1000, a0, d0);
+    report("no bytes taken: no miss time, f16", a0 + d0 == 0.0 && kvx_keep_by_time(0, true, 0.0, 0.0) == 0);
+    const kvx_att_pts a = pc1_pts(1.0);
+    bool mono = true;
+    for (double c = 1024; c < 300000; c *= 1.5) { mono = mono && kvx_att_at(a.C, a.pp[0], c * 1.5) >= kvx_att_at(a.C, a.pp[0], c); }
+    report("attention does not fall with the cells (to 300k)", mono, fmt("%.0f us at 32k, %.0f at 256k", kvx_att_at(a.C, a.pp[0], 32768), kvx_att_at(a.C, a.pp[0], 262144)));
+    report("q8_0 not holding the request: f16 stays", kvx_keep_by_time(0, false, 1e9, 0.0) == 0);
+    report("a quant tier is never moved", kvx_keep_by_time(1, true, 0.0, 1e9) == 1 && kvx_keep_by_time(2, true, 0.0, 1e9) == 2);
 }
 
 int main(int argc, char ** argv) {

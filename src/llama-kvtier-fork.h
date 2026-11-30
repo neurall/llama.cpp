@@ -8,6 +8,7 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -96,6 +97,50 @@ template <class C, class F> static int kvx_select_pass_fewest(const C & cw, cons
 // evict_f16, evict_q8: expert bytes the tier's KV takes beyond the zone and the free blocks now.
 static inline int kvx_keep_experts(int tier, size_t evict_f16, size_t evict_q8, bool q8_holds) {
     return tier == 0 && q8_holds && evict_f16 > evict_q8 ? 1 : tier;
+}
+
+// --moe kv-keep-experts by time (user 2026-11-30: "estimators decide, measurement corrects"). The byte rule above took q8_0 on PC1 Qwen3.8 12k for 65 MiB of the
+// coldest experts of 40 GiB and cost 17% of the prompt speed: q8_0's attention is slower, the misses of those blocks cost milliseconds.
+// One cached expert block: its ask rate per token (uses per step / steps), its bytes, its service time per byte when it misses (us/byte: upload, RAM pool or SSD).
+struct kvx_blk { double p, bytes, us_b; };
+// The time f16's extra eviction costs (ms): the KV takes the bytes from the cache, the coldest blocks drop out first. Decode: each asks p per token and misses;
+// a prompt pass of pass_tok tokens asks it at least once with 1 - (1 - p)^pass_tok, once per pass.
+// shortcut: the zone takes the blocks at its addresses, the hot ones among them come back and push the coldest out; their one upload is not counted.
+static inline void kvx_miss_ms(std::vector<kvx_blk> blk, double evict, double n_pass, double pass_tok, double n_dec, double & pp_ms, double & dec_ms) {
+    std::sort(blk.begin(), blk.end(), [](const kvx_blk & a, const kvx_blk & b) { return a.p < b.p; });
+    pp_ms = dec_ms = 0.0;
+    double took = 0.0;
+    for (const kvx_blk & b : blk) {
+        if (took >= evict) { break; }
+        took += b.bytes;
+        const double ms = b.bytes * b.us_b / 1e3;
+        dec_ms += n_dec * std::min(1.0, b.p) * ms;
+        pp_ms  += n_pass * (1.0 - std::pow(1.0 - std::min(1.0, b.p), pass_tok)) * ms;
+    }
+}
+// One layer's attention at c cells from three probed points C[0..2] (times t for the probe's token count): linear between them, past the last the last segment's
+// slope (the quadratic through them fell past 32k on Qwen3.8: 7.1 ms at 256k for 8.4 at 32k), never below 0.
+static inline double kvx_att_at(const double C[3], const double t[3], double c) {
+    const int k = c <= C[1] ? 0 : 1;
+    return std::max(0.0, t[k] + (c - C[k]) * (t[k + 1] - t[k]) / (C[k + 1] - C[k]));
+}
+// The attention probe of one layer per KV type ([0] f16, [1] q8_0) at three cell counts: pp for T query tokens (a prompt pass), dec for one (a decode step), us.
+struct kvx_att_pts { double C[3] = { 2048, 8192, 32768 }, T = 512, pp[2][3] = {}, dec[2][3] = {}; };
+// What q8_0's attention costs a request more than f16's (ms): every attention layer (win: 0 = sees the whole context, else its sliding window), the prompt's tokens
+// at the prompt's mean cells, the answer's at the prompt plus half the answer. A sparse gate > 0: above it the attention gathers a fixed selection, priced at the gate.
+static inline void kvx_att_extra_ms(const kvx_att_pts & a, const std::vector<double> & win, double gate, double n_prompt, double n_dec, double & pp_ms, double & dec_ms) {
+    pp_ms = dec_ms = 0.0;
+    for (double w : win) {
+        auto at = [&](double c) { c = w > 0.0 ? std::min(c, w) : c; return gate > 0.0 ? std::min(c, gate) : c; };
+        const double cp = at(0.5 * n_prompt), cd = at(n_prompt + 0.5 * n_dec);
+        pp_ms  += n_prompt * (kvx_att_at(a.C, a.pp[1], cp) - kvx_att_at(a.C, a.pp[0], cp)) / a.T / 1e3;
+        dec_ms += n_dec * (kvx_att_at(a.C, a.dec[1], cd) - kvx_att_at(a.C, a.dec[0], cd)) / 1e3;
+    }
+}
+// f16 while its extra misses cost less time than q8_0's slower attention (or, once both are measured for this size, the faster measured tier); q8_0 only when it holds
+// the request. f16_ms, q8_ms: what each tier costs the request more than the other.
+static inline int kvx_keep_by_time(int tier, bool q8_holds, double f16_ms, double q8_ms) {
+    return tier == 0 && q8_holds && f16_ms > q8_ms ? 1 : tier;
 }
 
 // no tier in the pool (the list is "ram" alone): the RAM tier moves every layer's KV, not only as many as the request needs
