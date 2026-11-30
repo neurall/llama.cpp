@@ -890,6 +890,12 @@ int llama_server(int argc, char ** argv) {
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
         return 1;
     }
+    // fork: -c is ignored. The server sizes the context itself (KV grows in the pool up to the model's maximum, or the fit picks it); a fixed -c only
+    // took VRAM from the experts or refused long prompts (user 2026-11-30: "disable / ignore -c in our build, people will just hurt their perf")
+    if (params.n_ctx != 0) {
+        SRV_WRN("-c %d ignored: this build sizes the context itself (up to the model's maximum, as the memory allows)\n", params.n_ctx);
+        params.n_ctx = 0;
+    }
 
     SRV_INF("%s", "initializing ...\n");
 
