@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+dr-sync-off,qn_iq4xs,4,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+dr-sync-on,qn_iq4xs,4,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-sync=1,
