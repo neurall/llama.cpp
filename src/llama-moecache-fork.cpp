@@ -66,6 +66,7 @@
 #include "llama-classpick-fork.h"   // pool v2: one block size (--moe pv2-block=1)   // pool v2: the card's pool map, the alloc kernel's report
 #include "llama-moetopic-fork.h"
 #include "llama-passplan-fork.h"
+#include "llama-layermajor-fork.h"   // lm_in: the layer-major planner's inputs
 #include "llama-kvtier-fork.h"
 
 #ifndef _WIN32
@@ -19918,6 +19919,67 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
             est && cap_err[b] > 0.0 ? format("; the picked caps estimated, counted %.1f%% lower (the error stored)", 100.0 * cap_err[b]).c_str() : "");
     LLAMA_LOG_WARN("moe-cache: %s\n", line.c_str());
     llama_moe_stats_log_fork("DEC", line.c_str());
+    return true;
+}
+
+// Layer-major planner inputs (llama-layermajor-fork.h, lm_in) from the cache now: per layer the expert bytes no block of its card holds (S), of those the ones only the
+// drives have (M), its card; per card the ring room, the lend line and the link rate; the drives' rate and a token's compute. n_layer: the model's layers (a layer
+// without experts keeps the card of the layer before it). state_b: bytes a token's hidden state takes between groups. False: no cache.
+// free_b: the lend the pool can give at the cells the call ends at (kvz_lend_potential, as the pass cap) and the ring behind the floor, less the draft's and the
+// mirror's reserves; hold_b: the RAM pool's free and probation bytes. graph_us is the caller's (measured per prompt graph in llama-context.cpp).
+extern "C" void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob);   // ggml-rampool-fork.cpp: the kept and probation bytes
+bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uint32_t n_layer, double state_b, lm_in & in) {
+    moe_cache * mc = g_cache;
+    if (!mc || mc->alias.empty() || n == 0 || n_layer == 0) { return false; }
+    in = lm_in{};
+    in.n = n; in.cap = ub; in.max_entries = cs_chunks_max(); in.ssd_gbs = pp_ssd_rate_gbs();
+    for (const auto & a : mc->alias) {
+        lm_card c;
+        size_t pad = 1, cells = cells_end > 0 ? cells_end : n;
+        for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+        double la = 0.0, lb = 0.0;
+        if (ppx_lend_line(need_pts(a, cells), la, lb)) { c.lend_a = la; c.lend_b = lb; }
+        const double lend_max = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad));
+        const double ring     = (double) (a.tail_end > a.floor_end ? a.tail_end - a.floor_end : 0);
+        c.free_b   = std::max(0.0, lend_max + ring - (double) (a.draft_c + a.mirror_b));
+        c.link_gbs = llama_moe_cache_link_gbs_fork(a.dev);
+        in.cards.push_back(c);
+    }
+    in.layers.assign(n_layer, lm_layer{});
+    for (auto & x : in.layers) { x.card = -1; x.state_b = state_b; }
+    {
+        std::lock_guard<std::mutex> lock(mc->mtx);
+        for (const auto & l : mc->layers) {
+            if (l.home_li >= 0 || !l.pub.up_src || !l.pub.gate_src || !l.pub.down_src || l.pub.il < 0 || (uint32_t) l.pub.il >= n_layer) { continue; }
+            const ggml_tensor * c = l.pub.up_c;
+            const ggml_backend_dev_t dev = c && c->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)) : nullptr;
+            int card = 0;
+            for (size_t k = 0; k < mc->alias.size(); ++k) { if (mc->alias[k].dev == dev) { card = (int) k; break; } }
+            ggml_backend_buffer_type_t pinned_buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
+            const int64_t n_exp = std::max<int64_t>(1, l.pub.up_src->ne[2]);
+            const double  eb    = ((double) ggml_nbytes(l.pub.up_src) + (double) ggml_nbytes(l.pub.gate_src) + (double) ggml_nbytes(l.pub.down_src)) / (double) n_exp;
+            lm_layer & x = in.layers[(size_t) l.pub.il];
+            x.card = card;
+            for (int64_t e = 0; e < n_exp; ++e) {
+                const int32_t sl = dev && (size_t) e < l.expert_slot.size() ? l.expert_slot[e] : -1;
+                if (sl >= 0 && !((size_t) sl < l.slot_in_flight.size() && l.slot_in_flight[sl])) { continue; }
+                x.S += eb;
+                x.M += pp_mapped_expert_bytes(l, pinned_buft, e);
+            }
+        }
+    }
+    int last = 0;
+    for (auto & x : in.layers) { if (x.card < 0) { x.card = last; } last = x.card; }
+    double c_us = 0.0;
+    { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); c_us = pp_c_guess(); }
+    if (c_us <= 0.0) { c_us = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]); }
+    in.tok_us = std::max(0.0, c_us);
+    in.entry_us_tok = CS_ENTRY_COST * in.tok_us;
+    ggml_rampool_stats st;
+    ggml_rampool_stats_fork(&st, false);
+    uint64_t kept = 0, prob = 0;
+    ggml_rampool_map_fork(&kept, &prob);
+    in.hold_b = (double) (st.bytes > st.used ? st.bytes - st.used : 0) + (double) prob;
     return true;
 }
 
