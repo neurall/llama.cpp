@@ -1737,6 +1737,19 @@ def wait_host_free(limit_s=900):
     print(f"wait_host_free: not free after {limit_s} s ({why}); going on", flush=True)
 
 
+MMAP_LINE = re.compile(r"mapped \(mmap / page cache\)|weights NOT pinned: mmap|expert weights stayed mapped|pin-lazy: .* the rest stays mapped")
+def mmap_violation(log):
+    """the first line of a server log that says weights are read through a file mapping (user rule: no mmap reads; the 'rest mapped' fallback came back
+    unseen on W10 because nothing checked it, 2026-11-30); '' when none"""
+    m = MMAP_LINE.search(log or "")
+    if not m: return ""
+    a = log.rfind("\n", 0, m.start()) + 1; b = log.find("\n", m.end())
+    return log[a:b if b >= 0 else len(log)].strip()[:200]
+assert mmap_violation("x\n0.12 I common_init_result: up to 8.4 GiB pinned (in tensor order), the rest mapped (mmap / page cache)\ny").endswith("(mmap / page cache)")
+assert mmap_violation("moe-cache: read-direct: 1.0 GiB of expert weights stayed mapped, read with O_DIRECT") != ""
+assert mmap_violation("weights pinned (swapped 0.0 GiB)") == ""
+
+
 def fail_reason(build, n=3):
     """why a run failed: the first distinct error lines (' E ' level) of this build's server log, so the history note says 'cudaMalloc failed: out of memory'
     and not just 'HTTP Error 500'"""
@@ -4315,7 +4328,12 @@ def store(row, build, test, rec, note, hw, vstr):
     # copy was read here, so thr_dec, batch, ubatch and the walk were empty in every local row), else the cell's copy
     for lg in (f"{QDIR}/{CAMPAIGN}.remote.server.log", globals().get("WATCH_LOG") or "", f"{QDIR}/{CAMPAIGN.rsplit('-', 1)[0]}.server.log") if CAMPAIGN else ():
         if lg and os.path.exists(lg):
-            for k, v in server_params(open(lg, errors="replace").read()).items(): row.setdefault(k, v)
+            _lt = open(lg, errors="replace").read()
+            for k, v in server_params(_lt).items(): row.setdefault(k, v)
+            _mm = "" if "stock" in build else mmap_violation(_lt)   # stock llama.cpp maps by design; ours never may
+            if _mm and row.get("ok", 1):
+                row["ok"] = 0; row["note"] = ("MMAP: " + _mm + " | " + str(row.get("note") or ""))[:400]
+                print(f"MMAP READ in {build}: {_mm[:120]} (rule: no mmap reads), row stored as failed", flush=True)
             break
     if not row.get("driver"):   # the loaded kernel module, read from /proc (no nvidia-smi: it can mismatch the module and costs NVML calls); a remote cell sets its own
         try:
