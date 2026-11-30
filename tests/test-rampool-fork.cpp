@@ -20,6 +20,8 @@
 
 extern "C" size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);   // declared where used, as in llama-moecache-fork.cpp
 extern "C" size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);
+extern "C" size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
@@ -153,6 +155,57 @@ static void test_start() {
     CHECK(rp_grow_with_loan(gib(1.0), gib(8.0), 0, gib(20.0), gib(4.0)) == gib(1.0));   // no loan: the cap's own
     // the need beside the pool counts the loan as pool (W10: pool 11.0 GiB lent 4.1 to a pass, RAM at its lowest 0.5 of 16.2 available at the start)
     CHECK(near(rp_need_now(gib(16.2), gib(11.0 - 4.1) + gib(4.1), gib(0.5)), 4.7));
+    // W10 Inkling 12k (2026-11-29): five passes took the pool 4.4 -> 1.0 GiB. With the passes' host buffer released at decode start the whole loan comes back,
+    // where the grow's rule (half above the 4 GiB grow floor) gave a part of it, and only after the request
+    CHECK(rp_repay_bytes(gib(3.4), gib(6.0), gib(0.1)) == gib(3.4));
+    CHECK(rp_grow_with_loan(0, SIZE_MAX, gib(3.4), gib(6.0), gib(4.0)) == gib(1.0));
+    CHECK(near(rp_repay_bytes(gib(3.4), gib(2.0), gib(0.5)), 1.5));   // less RAM came back than was lent: what is above the floor and the decode buffer
+    CHECK(rp_repay_bytes(gib(3.4), gib(0.3), gib(0.5)) == 0);
+    CHECK(rp_repay_bytes(0, gib(6.0), gib(0.1)) == 0);
+}
+
+// two size classes: a loan goes back to the class that lent it. The repay's pressure rule alone put it in the class the prompt read from (here A), and B's
+// experts stayed out of RAM; the class's own record (lend) brings B's blocks and, by the refill, its hottest elements back
+static void test_repay_classes(int fd) {
+    static int ka = 0, kb = 0;
+    const size_t esz_b = 2 * 4096 + 300;
+    std::vector<char> el(esz_b);
+    for (int64_t e = 0; e < N; ++e) {
+        memset(el.data(), (int) (uint8_t) (e * 5 + 3), esz_b);
+        if (pwrite(fd, el.data(), esz_b, (off_t) (N * ESZ + e * esz_b)) != (ssize_t) esz_b) { CHECK(!"write failed"); return; }
+    }
+    auto in_b = [&](int64_t e) {
+        const char * q = ggml_rampool_table_fork(&kb)[e];
+        if (q == nullptr) { return false; }
+        for (size_t i = 0; i < esz_b; ++i) { if ((uint8_t) q[i] != (uint8_t) (e * 5 + 3)) { return false; } }
+        return true;
+    };
+    auto count = [&](const int * key) { int64_t n = 0; for (int64_t e = 0; e < N; ++e) { n += ggml_rampool_table_fork(key)[e] != nullptr; } return n; };
+    ggml_rampool_add_fork(&ka, fd, 0, N, ESZ, 0, 0);
+    ggml_rampool_add_fork(&kb, fd, (size_t) N * ESZ, N, esz_b, 0, 0);
+    CHECK(ggml_rampool_open_fork((size_t) N / 4 * (ESZ + esz_b), t_alloc, t_heat, nullptr, 2));
+    ggml_rampool_evict_fork(true);
+    ggml_rampool_fill_fork();
+    const int64_t a0 = count(&ka), b0 = count(&kb);
+    CHECK(a0 > 0 && b0 > 0);
+    next_graphs();
+    const size_t lent = ggml_rampool_lend_fork(1, t_free);   // the smallest last chunk that covers the ask: B's
+    CHECK(lent > 0 && count(&kb) == 0 && count(&ka) == a0);
+    std::vector<int32_t> ids;
+    for (int32_t e = 40; e < 45; ++e) { ids.push_back(e); }
+    const void * keys[1] = { &ka };
+    ggml_rampool_need_fork(keys, 1, ids.data(), (int) ids.size());   // the prompt reads A: A has the pressure
+    uint64_t queued = 0;
+    CHECK(ggml_rampool_repay_fork(lent, t_alloc, &queued) == lent);
+    CHECK((int64_t) queued == b0);
+    bool landed = false;
+    for (int w = 0; w < 500 && !landed; ++w) { landed = count(&kb) == b0; if (!landed) { usleep(10000); } }
+    CHECK(landed);
+    for (int64_t e = 0; e < b0; ++e) { CHECK(in_b(e)); }
+    CHECK(count(&ka) == a0);
+    ggml_rampool_close_fork();
+    for (void * q : g_live) { free(q); }
+    g_live.clear();
 }
 
 static void test_rows() {
@@ -286,8 +339,33 @@ int main() {
     for (int64_t e = 0; e < N; ++e) { if (ggml_rampool_table_fork(&g_key)[e]) { in++; CHECK(holds_own_bytes(e)); } }
     CHECK(in > 0 && in <= n0);
 
+    // a prompt pass's loan back at decode start (rp_give, then ggml_rampool_repay_fork): the give's shrink zeroed every class's file reads, so the grow's own rule
+    // gives nothing back, and it adds one chunk per class a call; the repay takes the whole loan (two chunks of 16 blocks here) and queues the elements expected
+    // back soonest (t_heat: the lowest numbers) into its empty blocks, read behind any demand
+    CHECK(ggml_rampool_grow_fork((size_t) 32 * ESZ, t_alloc) == 0);
+    std::vector<int64_t> out;
+    for (int64_t e = 0; e < N; ++e) { if (!ggml_rampool_table_fork(&g_key)[e]) { out.push_back(e); } }
+    CHECK(out.size() >= 32);
+    const size_t pool0 = (size_t) stats().bytes;
+    uint64_t queued = 0;
+    CHECK(ggml_rampool_repay_fork((size_t) 32 * ESZ, t_alloc, &queued) == (size_t) 32 * ESZ);
+    CHECK(stats().bytes == pool0 + (size_t) 32 * ESZ);
+    CHECK(g_live.size() == 3);
+    CHECK(queued == 32);
+    bool landed = false;
+    for (int w = 0; w < 500 && !landed; ++w) {   // the readers' queue: at most 5 s
+        landed = true;
+        for (size_t i = 0; i < 32; ++i) { landed = landed && ggml_rampool_table_fork(&g_key)[out[i]] != nullptr; }
+        if (!landed) { usleep(10000); }
+    }
+    CHECK(landed);
+    for (size_t i = 0; i < 32; ++i) { CHECK(holds_own_bytes(out[i])); }
+    for (size_t i = 32; i < out.size(); ++i) { CHECK(ggml_rampool_table_fork(&g_key)[out[i]] == nullptr); }   // nothing hotter was left out, nothing else came
+
     ggml_rampool_close_fork();
     for (void * p : g_live) { free(p); }
+    g_live.clear();
+    test_repay_classes(fd);
     close(fd);
 
     test_rows();

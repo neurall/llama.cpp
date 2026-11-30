@@ -80,3 +80,10 @@ static inline size_t rp_grow_with_loan(size_t capped, size_t want, size_t lent, 
     return std::max(capped, loan);
 }
 
+// What the RAM pool takes back at decode start of a request whose prompt passes borrowed from it (rp_give): the whole loan, as far as the RAM available once the
+// passes' host buffer is released (free_now) stays above `keep` (the system's floor and the decode graph's own host buffer). Not the grow's half above the grow floor
+// (rp_grow_with_loan): these bytes were the pool's before the prompt and the buffer that took them is gone. W10 8 GB, 16 GB RAM, Inkling 12k, 2026-11-29: the
+// loan stayed into decode (pool 4.4 -> 1.0 GiB, 27% of decode misses from the SSD, 25.6 -> 12.9 o/s) and the grow after the request added 0.41 GiB.
+static inline size_t rp_repay_bytes(size_t lent, size_t free_now, size_t keep) {
+    return std::min(lent, free_now > keep ? free_now - keep : (size_t) 0);
+}

@@ -10135,6 +10135,7 @@ static void rp_raw_free(moe_cache * mc) {   // after ggml_rampool_close_fork: no
 extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud));   // ggml-rampool-fork.cpp, declared here: no header edit
 extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
 extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
 extern "C" GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
 extern "C" GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
 // a chunk rp_resize adds between requests: pinned at once (no fill read lands in it, misses fill it)
@@ -11221,6 +11222,7 @@ static std::mutex g_vram_mtx;
 // PC1): a growth never takes a card's lowest free VRAM of this session below the safety the margin keeps over its need. Swap-out since the last resize (more than a
 // thousandth of the pool) is pressure too: what this session grew goes back first, as much as was swapped out, and nothing is added.
 static std::atomic<size_t> g_rp_lent{0};   // bytes prompt passes took from the pool (rp_give) the grow has not taken back yet
+static std::atomic<size_t> g_rp_pre{0};    // pool bytes before the first loan since the last repay (0: no loan waits for decode, llama_moe_cache_rp_repay_fork)
 static std::atomic<bool> g_rp_growing{false};   // a grow pins on its own thread: until it ends no resize starts and the teardown waits
 // the page tables of a RAM pool grow of `bytes` on every card: what the card's free VRAM lacks is asked from CUDA's room at the pool's tail (applied at the next
 // graph's lend). Returns the room generation to wait for (rp_room_wait), 0: nothing asked
@@ -11640,20 +11642,65 @@ bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { ret
 // each pass streams the experts once more (57.7 GB a pass), its prompt fell to 54 from 88 i/s (Qwen3.8 14k, W10 8 GB, 16 GB RAM, 2026-11-29).
 size_t llama_moe_cache_rp_give_fork(size_t bytes) {
     moe_cache * mc = g_cache;
-    // --moe rp-give=1: a pass takes RAM from the pool instead of being cut. Off by default: the loan stays with the pass's host buffer into decode (W10 8 GB Inkling
-    // 12k: pool 4.4 -> 1.0 GiB, 27% of decode misses from SSD, 25.6 -> 12.9 o/s; prompt 371 -> 446 i/s; request 73 -> 109 s, 2026-11-29)
+    // --moe rp-give=1: a pass takes RAM from the pool instead of being cut. Off by default: the loan stayed with the pass's host buffer into decode (W10 8 GB Inkling
+    // 12k: pool 4.4 -> 1.0 GiB, 27% of decode misses from SSD, 25.6 -> 12.9 o/s; prompt 371 -> 446 i/s; request 73 -> 109 s, 2026-11-29). Decode's first call now
+    // releases that buffer and takes the loan back (llama_moe_cache_rp_repay_fork); the default waits for that A/B
     static const bool on = [] { const char * e = moe_opt("rp-give"); return e && atoi(e) != 0; }();
     if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return 0; }
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
     ggml_rampool_graph_fork();   // between calls no graph runs: the last two graphs' elements may go too (as rp_resize)
     ggml_rampool_graph_fork();
-    const size_t freed = ggml_rampool_shrink_fork(bytes, rp_chunk_free);
-    if (freed > 0) { g_rp_lent.fetch_add(freed); }   // a loan: the grow between requests takes it back (rp_grow_with_loan), so nothing is learned from it
+    const size_t freed = ggml_rampool_lend_fork(bytes, rp_chunk_free);
+    if (freed > 0) {   // a loan: decode's first call takes it back (llama_moe_cache_rp_repay_fork), so nothing is learned from it
+        g_rp_lent.fetch_add(freed);
+        size_t none = 0;
+        g_rp_pre.compare_exchange_strong(none, (size_t) st0.bytes);   // the first loan of this prompt: the size the repay restores
+    }
     const double G = 1073741824.0;
     LLAMA_LOG_WARN("moe-cache: rampool: %.2f GiB given back of %.2f GiB asked for a prompt pass's host buffer; pool %.1f GiB\n", freed / G, bytes / G,
                    (st0.bytes - std::min<uint64_t>(st0.bytes, freed)) / G);
     return freed;
+}
+
+// fork: a loan of the prompt passes waits for decode (llama-context.cpp asks on every decode call: one atomic load)
+bool llama_moe_cache_rp_owed_fork() { return g_rp_pre.load(std::memory_order_relaxed) != 0; }
+
+extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
+// fork: decode's first call after prompt passes that borrowed from the RAM pool (rp_give). The caller has released the passes' host buffer (released bytes); the
+// pool takes its loan back now, before the first decode step, not after the request: decode misses are served from this pool. With the loan kept into decode the
+// pool went 4.4 -> 1.0 GiB over five passes, 27% of decode misses were read from the SSD, decode 25.6 -> 12.9 o/s, and the grow after the request added only
+// 0.41 GiB (W10 8 GB, 16 GB RAM, Inkling 2 Mini IQ4_XS 12k, 2026-11-29). dec_buf: the decode graph's host buffer (the startup fit), kept free beside the floor.
+// Pinned on this thread (the request waits for it, the log says how long); the empty blocks are refilled by heat behind decode's own reads (ggml_rampool_repay_fork).
+// shortcut: no page-table room is asked from the cards (rp_room_ask): those pages held their tables before the prompt and the lend that would apply a new room
+// runs on this thread (it would wait 60 s); ask it if a repay ever fails to pin on a card filled to its last MiB. Nothing is learned (rp_learn) and the cards'
+// lowest free VRAM is not lowered: the give changed neither, and the lowest point was measured with these pages pinned.
+void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
+    moe_cache * mc = g_cache;
+    const size_t pre = g_rp_pre.exchange(0);
+    if (pre == 0 || mc == nullptr) { return; }
+    const double G = 1073741824.0;
+    ggml_rampool_stats st0;
+    ggml_rampool_stats_fork(&st0, false);
+    bool idle = false;
+    if (!g_rp_growing.compare_exchange_strong(idle, true)) {   // a grow pins on its own thread: it owns rp_bufs until it ends (its want counted the loan)
+        LLAMA_LOG_WARN("moe-cache: rampool: repay skipped, a grow is pinning: pool %.2f GiB before the prompt, %.2f GiB after it\n", pre / G, st0.bytes / G);
+        return;
+    }
+    const int64_t t0 = ggml_time_us();
+    const size_t lent = g_rp_lent.load(), free_now = ram_avail_bytes();
+    // the grow's floor (at least 4 GiB), not the OS's: on W10 ram_floor_bytes is 64 MiB, and RAM another program took during the prompt would be pinned down to it
+    const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
+    uint64_t queued = 0;
+    const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, &queued) : 0;
+    { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
+    g_rp_growing.store(false);
+    const std::string line = tr_fmt("repay: pool %.2f GiB before the prompt, %.2f GiB after it, %.2f GiB after the repay in %.0f ms (%.2f GiB added of %.2f GiB lent, "
+            "%.2f GiB asked: %.2f GiB RAM available after the prompt's %.2f GiB host buffer was released, floor %.2f GiB, decode buffer %.0f MiB; %llu elements queued to refill by heat, %.2f GiB still lent)",
+            pre / G, st0.bytes / G, (st0.bytes + added) / G, (ggml_time_us() - t0) / 1e3, added / G, lent / G, want / G, free_now / G, released / G,
+            rp_grow_floor() / G, dec_buf / 1048576.0, (unsigned long long) queued, g_rp_lent.load() / G);
+    llama_moe_stats_log_fork("RPL", line.c_str());
+    LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }   // res_query: in the anonymous namespace
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
