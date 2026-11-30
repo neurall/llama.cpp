@@ -1737,7 +1737,7 @@ def wait_host_free(limit_s=900):
     print(f"wait_host_free: not free after {limit_s} s ({why}); going on", flush=True)
 
 
-MMAP_LINE = re.compile(r"mapped \(mmap / page cache\)|weights NOT pinned: mmap|expert weights stayed mapped|pin-lazy: .* the rest stays mapped")
+MMAP_LINE = re.compile(r"MMAP USED:|mapped \(mmap / page cache\)|weights NOT pinned: mmap|expert weights stayed mapped|pin-lazy: .* the rest stays mapped")
 def mmap_violation(log):
     """the first line of a server log that says weights are read through a file mapping (user rule: no mmap reads; the 'rest mapped' fallback came back
     unseen on W10 because nothing checked it, 2026-11-30); '' when none"""
