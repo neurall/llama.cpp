@@ -1,0 +1,9 @@
+name,model,n,test,tokens,args,extra
+df-auto-a,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+df-auto-b,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+df-auto-c,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+df-auto-d,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+df-pin2-a,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe spec-depth=2,
+df-pin2-b,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe spec-depth=2,
+df-12k,qn_iq4xs,1,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+df-nodraft-tet,qn_iq4xs,1,tetrisc,1024,,
