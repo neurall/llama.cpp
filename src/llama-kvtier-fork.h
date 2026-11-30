@@ -259,6 +259,47 @@ static inline void kvx_ring_weights(const kvx_ring & r, double prompt, double ma
     w_in = P + A > 0.0 ? P / (P + A) : 0.5; w_out = 1.0 - w_in;
 }
 
+// --prefer (server-wide; also --moe prefer=, a request's "prefer" field): what the planner's levers serve. Words, combinable: speed | quality, input | output
+// ("speed,output"). quality: f16, q8_0 only when f16 does not fit, never q4_0 or RAM. speed: the fastest KV by time. input / output: only the prompt's / the
+// answer's time counts; both or neither: the whole request at max_tokens. Unset (empty): the workload ring prices the answer (kvx_ring_answer).
+struct kvx_prefer { bool set = false, speed = false, quality = false, in = false, out = false; };
+static inline bool kvx_prefer_parse(const std::string & v, kvx_prefer & p, std::string * bad = nullptr) {
+    p = kvx_prefer();
+    std::string w;
+    bool ok = true;
+    auto word = [&]() {
+        if (w.empty()) { return; }
+        if      (w == "speed")   { p.speed = true; }
+        else if (w == "quality") { p.quality = true; }
+        else if (w == "input")   { p.in = true; }
+        else if (w == "output")  { p.out = true; }
+        else { ok = false; if (bad) { *bad = w; } }
+        p.set = true;
+        w.clear();
+    };
+    for (char c : v) {
+        if (c == ',' || c == '+' || c == ' ') { word(); } else { w += (char) tolower((unsigned char) c); }
+    }
+    word();
+    if (ok && p.speed && p.quality) { ok = false; if (bad) { *bad = "speed and quality together"; } }
+    if (!ok) { p = kvx_prefer(); }
+    return ok;
+}
+static inline const char * kvx_prefer_values() { return "speed, quality, input, output (combinable: speed,output)"; }
+// the tiers a preference allows (quality: f16 and q8_0 only), in the list's order
+static inline std::vector<int> kvx_prefer_allowed(const kvx_prefer & p, std::vector<int> allowed) {
+    if (!p.quality) { return allowed; }
+    allowed.erase(std::remove_if(allowed.begin(), allowed.end(), [](int t) { return t > 1; }), allowed.end());
+    return allowed.empty() ? std::vector<int>{ 0 } : allowed;
+}
+// the KV lever: quality keeps f16 where it fits (q8_0 only by the capacity rule before this); else the time pick over the parts the preference counts
+static inline int kvx_keep_prefer(const kvx_prefer & p, int tier, bool q8_holds, double miss_pp, double miss_dec, double att_pp, double att_dec) {
+    if (p.quality) { return tier; }
+    const bool any = p.in || p.out;
+    const double wi = !any || p.in ? 1.0 : 0.0, wo = !any || p.out ? 1.0 : 0.0;
+    return kvx_keep_by_time(tier, q8_holds, wi * miss_pp + wo * miss_dec, wi * att_pp + wo * att_dec);
+}
+
 // no tier in the pool (the list is "ram" alone): the RAM tier moves every layer's KV, not only as many as the request needs
 static inline bool kvx_ram_only(const std::vector<int> & allowed) { return !allowed.empty() && allowed.front() == KVX_RAM; }
 
