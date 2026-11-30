@@ -4326,6 +4326,13 @@ def build_number(sha):
         return None
 
 
+def no_answer(n_gen, asked):
+    """an answer that ended at its first token where more were asked is a failed row: 11 rows of 2026-11-30 (pf60k, pf225k, kd2) stayed ok=1 with
+    no decode, so the day's failed-run check passed over them"""
+    return asked > 1 and n_gen is not None and float(n_gen) <= 1
+assert no_answer(1, 1024) and no_answer(0.0, 64) and not no_answer(1, 1) and not no_answer(51, 1024) and not no_answer(None, 1024) and not no_answer(1, 0)
+
+
 def store(row, build, test, rec, note, hw, vstr):
     """One csv row per run: date and commit first (the commit and build number come from the binary's own --version), host, model, settings."""
     mc = re.search(r"commit (\w+)", vstr or "")
@@ -4357,6 +4364,8 @@ def store(row, build, test, rec, note, hw, vstr):
             d.update(decisions(txt[pos:]))
             row.update({k: v for k, v in d.items() if k.startswith("pf_") or k in ("layout", "placement", "ubatch_max")})
             if not d.get("pf_mode"): row["pf_mode"] = "no-decision"
+    if no_answer(row.get("n_gen"), int(OVR.get("tokens") or 0)) and row.get("ok", 1):
+        row["ok"] = 0; row["note"] = (f"no answer: {row.get('n_gen'):.0f} of {OVR.get('tokens')} tokens | " + str(row.get("note") or ""))[:400]
     if not row.get("par_gpus"):   # every row, also when another path filled the prefill fields first (the bench's own log reading): 1,1 without a decision line
         row["par_gpus"] = par_gpus(row.get("pf_all"), row.get("pf_gpus"), " ".join(str(x) for x in (rec.get("args"), row.get("args")) if x))
     # the log of the cell: copied from the remote machine, else the running server's own (the cell's copy in QDIR is made after its last row: until 2026-11-18 only that
