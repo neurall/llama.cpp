@@ -1739,7 +1739,8 @@ def wait_host_free(limit_s=900):
 
 CTX_OK_BUILDS = ()   # no build gets -c (user 2026-11-30: "remove -c then everywhere"): stock defaults to -c 0 (the model's trained context) with --fit on, as a user runs it; ours and other forks size their own
 # flags every engine decides itself (user 2026-11-30: "remove -c then everywhere", "--ngl and --fit as well"): context, GPU layers, fit
-AUTO_FLAGS = {"-c", "--ctx-size", "-ngl", "--n-gpu-layers", "--gpu-layers", "-fit", "--fit", "-fitt", "--fit-target", "-fitc", "--fit-ctx"}
+AUTO_FLAGS = {"-c", "--ctx-size", "-ngl", "--n-gpu-layers", "--gpu-layers", "-fit", "--fit", "-fitt", "--fit-target", "-fitc", "--fit-ctx",
+              "-t", "--threads", "-tb", "--threads-batch", "-b", "--batch-size", "-ub", "--ubatch-size", "-ncmoe", "--n-cpu-moe", "-ts", "--tensor-split"}   # "full auto everywhere"
 def strip_ctx_ours(build, args):
     """our builds size their context themselves: any -c / --ctx-size in their arguments is dropped (user, many times, last 2026-11-30: "our runs shall not
     have any -c", "and for other forks dont set it either"). args: a list or a string, returned in the same form; the dropped words are printed"""
@@ -1750,12 +1751,13 @@ def strip_ctx_ours(build, args):
         if w[i] in AUTO_FLAGS and i + 1 < len(w): gone += w[i:i + 2]; i += 2; continue
         if w[i].split("=", 1)[0] in AUTO_FLAGS and "=" in w[i]: gone.append(w[i]); i += 1; continue
         out.append(w[i]); i += 1
-    if gone: print(f"{build}: {' '.join(gone)} dropped: every engine sets its context, GPU layers and fit itself", flush=True)
+    if gone: print(f"{build}: {' '.join(gone)} dropped: full auto, every engine sets context, GPU layers, fit, threads, batch sizes and splits itself", flush=True)
     return " ".join(shlex.quote(x) for x in out) if isinstance(args, str) else out
 assert strip_ctx_ours("rel_x", "-np 1 -c 59392 --moe a=1") == "-np 1 --moe a=1"
 assert strip_ctx_ours("stock-b1", "-c 4096 -np 1") == "-np 1"
 assert strip_ctx_ours("adamant-x", "-c 4096 -np 1") == "-np 1"
 assert strip_ctx_ours("stock-b1", "-ngl 99 --fit off -fitt 512 --ctx-size=8192 -np 1") == "-np 1"
+assert strip_ctx_ours("rel_x", "-t 8 -ub 4096 -b 8192 --n-cpu-moe 30 -np 1 --moe a=1") == "-np 1 --moe a=1"
 assert strip_ctx_ours("rel_x", ["-c", "9", "-np", "1"]) == ["-np", "1"]
 
 
