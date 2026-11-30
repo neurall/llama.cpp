@@ -9412,6 +9412,12 @@ def run_list_detached(name, argv, cmd=None, hw=None):
                 time.sleep(1); rec = alive()
         except KeyboardInterrupt:
             print(); return 1
+    if rec and name is not None and rec.get("name") != name:   # another list runs: queue behind it, never attach to it (2026-11-30: lmv, scan, nomap, pinall attached to vs-engines and ran nothing)
+        print(f"list {rec.get('name') or '?'} runs (pid {rec['pid']}): {name} waits for it to end ...", flush=True)
+        t0 = time.time()
+        while (rec := alive()):
+            time.sleep(5)
+            if int(time.time() - t0) % 600 < 5: print(f"  still waiting behind {rec.get('name') or '?'} (pid {rec['pid']}), {int(time.time() - t0) // 60} min", flush=True)
     if rec: print(f"a run is going (pid {rec['pid']}): attaching, Ctrl-C detaches, `run stop` stops it", flush=True)
     else:
         log = f"{QDIR}/run-list-{time.strftime('%m%d-%H%M%S')}.log"
@@ -9419,7 +9425,7 @@ def run_list_detached(name, argv, cmd=None, hw=None):
             p = subprocess.Popen([sys.executable, os.path.abspath(__file__)] + (cmd or ["jobs", name] + list(argv)), stdin=subprocess.DEVNULL, stdout=lf, stderr=lf,
                                  env=dict(os.environ, RUN_DAEMON="1", PYTHONUNBUFFERED="1", COLUMNS=str(shutil.get_terminal_size((100, 24)).columns)), start_new_session=True)
             child = p
-        json.dump({"pid": p.pid, "log": log}, open(LIVE, "w")); rec = {"pid": p.pid, "log": log}
+        json.dump({"pid": p.pid, "log": log, "name": name}, open(LIVE, "w")); rec = {"pid": p.pid, "log": log, "name": name}
         json.dump({"name": name, "argv": list(argv)}, open(QDIR + "/run-list-last.json", "w"))   # `run status` without a list shows this one when none runs
     import signal
     def kill_run(*_):   # SIGINT to the detached run: its Ctrl-C path stops the cell, the server, then the list ends and gives the pool back
