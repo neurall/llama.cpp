@@ -17343,10 +17343,10 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
 #ifdef _WIN32
     struct { long long st_size; } st;
     st.st_size = _lseeki64(dfd, 0, SEEK_END);   // stat's 32-bit size fails on a model file
-    if (st.st_size < (1LL << 30)) { close(dfd); return; }
+    if (st.st_size < (1LL << 30)) { close(dfd); LLAMA_LOG_WARN("moe-cache: machine: SSD read shape: %s is under 1 GiB, the readers keep their defaults\n", path); return; }
 #else
     struct stat st;
-    if (fstat(dfd, &st) != 0 || st.st_size < ((off_t) 1 << 30)) { close(dfd); return; }
+    if (fstat(dfd, &st) != 0 || st.st_size < ((off_t) 1 << 30)) { close(dfd); LLAMA_LOG_WARN("moe-cache: machine: SSD read shape: %s is under 1 GiB, the readers keep their defaults\n", path); return; }
 #endif
 #ifdef _WIN32
     const size_t range = (size_t) 64 << 20;   // Windows: the block size is what matters (256 KiB: 28 s cold load of 11.4 GB, 16 MiB: 12.7 s), so the blocks tried are big
@@ -17477,6 +17477,13 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path) {
     const std::string sec = "machine";
     const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
     std::string v;
+    const std::string bench_file = ppx_bench_file(model_path, [](const std::string & f) -> long long {   // the file the SSD benchmarks open
+#ifdef _WIN32
+        struct _stat64 s; return _stat64(f.c_str(), &s) == 0 ? (long long) s.st_size : -1;
+#else
+        struct stat s; return stat(f.c_str(), &s) == 0 ? (long long) s.st_size : -1;
+#endif
+    });
 #ifndef _WIN32
     struct stat st;
     if (stat(model_path, &st) == 0) {
@@ -17495,7 +17502,7 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path) {
             llama_moe_ssd_max_fork(atof(v.c_str()));
             LLAMA_LOG_WARN("moe-cache: machine: SSD maximum %.2f GB/s, %d read threads (stored)\n", atof(v.c_str()), g_early_rd_threads);
         } else {
-            const int dfd = open_direct(model_path);
+            const int dfd = open_direct(bench_file.c_str());
             if (dfd >= 0) {
                 std::map<int, int> fds{{ 0, dfd }};
                 g_early_rd_threads = read_threads_probe(fds, sec, /*measure =*/ true);   // this drive is new to the state: measured, not another drive's stored answer; stores read_threads.<hw> and ssd_max_gbs.<hw>
@@ -17507,13 +17514,13 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path) {
             }
         }
 #ifdef SR_HAVE_AIO
-        rd_shape_bench(model_path, (unsigned long long) st.st_dev, sec);
+        rd_shape_bench(bench_file.c_str(), (unsigned long long) st.st_dev, sec);
 #endif
     }
 #else
     {
         struct _stat64 st;
-        if (_stat64(model_path, &st) == 0) { rd_shape_bench(model_path, (unsigned long long) st.st_dev, sec); }
+        if (_stat64(model_path, &st) == 0) { rd_shape_bench(bench_file.c_str(), (unsigned long long) st.st_dev, sec); }
     }
 #endif
     {   // RAM read: the pinned weights and the stream ring are read by the CPU and the DMA engines at this rate at most
