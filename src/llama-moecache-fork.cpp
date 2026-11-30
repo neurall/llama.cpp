@@ -251,6 +251,7 @@ struct layer_state {
     int    src_fd[3]   = { -1, -1, -1 };
     int    src_dfd[3]  = { -1, -1, -1 };   // --moe read-direct: the file again with O_DIRECT, set only for a tensor that stayed mapped (not in pinned memory)
     size_t src_offs[3] = { 0, 0, 0 };
+    size_t src_stride[3] = { 0, 0, 0 };   // file bytes from one expert to the next: nb[2], or 2 x the half of a split fused gate_up (split_loc)
 
     std::vector<uint64_t> glob_count;     // expert id -> lifetime uses
     std::vector<uint64_t> glob_base;      // the counts a profile preloaded at start (research emb=1 records this run's counts: glob_count - glob_base)
@@ -842,8 +843,34 @@ static layer_state & csl(moe_cache * mc, size_t li) { return li < mc->layers.siz
 static int32_t cs_owner(const moe_cache * mc, size_t li) { return li < mc->layers.size() ? (int32_t) li : POOLX_SHADOW0 - (int32_t) (li - mc->layers.size()); }
 static int64_t cs_li_of(const moe_cache * mc, int32_t o) { return o >= 0 ? (int64_t) o : o <= POOLX_SHADOW0 ? (int64_t) mc->layers.size() + (POOLX_SHADOW0 - o) : -1; }
 
+// A gate or up half of a fused gate_up the cache took as views with no host bytes (gate_up_split_layer, user 2026-11-30: no mmap reads, no pinned copy):
+// its expert e is the file's bytes at off + e*stride, nb[2] bytes long. The loader's map knows only the fused tensor.
+extern "C" GGML_API void ggml_rampool_add_stride_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t fst, size_t pad, int32_t kind);   // ggml-rampool-fork.cpp
+struct split_loc { int fd = -1; size_t off = 0, stride = 0; };
+static std::mutex g_split_loc_mu;
+static std::unordered_map<const ggml_tensor *, split_loc> g_split_loc;
+static bool split_loc_of(const ggml_tensor * t, split_loc & o) {
+    std::lock_guard<std::mutex> lk(g_split_loc_mu);
+    const auto it = g_split_loc.find(t);
+    if (it == g_split_loc.end()) { return false; }
+    o = it->second;
+    return true;
+}
+static size_t src_stride_of(const ggml_tensor * t) { split_loc o; return split_loc_of(t, o) ? o.stride : t->nb[2]; }
+static bool src_no_host(const ggml_tensor * t) { split_loc o; return split_loc_of(t, o); }
+// expert e's host bytes of an expert source: the tensor's own, or for a split view (no host bytes) the RAM pool's block, read from the file on demand.
+// Every fallback that used the tensor's pointer goes through here, so no read of a split view ever lands on the mapping.
+static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
+    if (!src_no_host(t)) { return (const char *) t->data + (size_t) e*t->nb[2]; }
+    if (const char * p = ggml_rampool_get_fork(t, e)) { return p; }
+    const void * key = t;
+    ggml_rampool_demand_fork(&key, 1, &e, 1);   // read from the file into a pool block now, the wait a page fault would have been
+    if (const char * p = ggml_rampool_get_fork(t, e)) { return p; }
+    GGML_ABORT("moe-cache: %s expert %d: a split view has no host bytes and the RAM pool did not take it", t->name, (int) e);
+}
 // Where a tensor's raw GGUF bytes live (recorded by the model loader).
 bool file_location(const llama_model & model, const ggml_tensor * t, int * fd, size_t * off) {
+    if (split_loc o; split_loc_of(t, o)) { *fd = o.fd; *off = o.off; return true; }
     auto it = model.exps_file_locs.find(t);
     if (it == model.exps_file_locs.end()) {
         return false;
@@ -1019,7 +1046,7 @@ const char * pin_slice(moe_cache * mc, layer_state & ls, int k, int32_t e, size_
     if (!dst) {
         return nullptr;
     }
-    memcpy(dst, (const char *) src->data + (size_t) e*sz, sz + pb);   // with the bytes a matmul reads past the slice (the next expert's), like the preheat's copies
+    memcpy(dst, src_expert_ptr(src, (int32_t) e), sz + pb);   // with the bytes a matmul reads past the slice (the next expert's), like the preheat's copies
     ls.pin_ptr[k][e].store(dst, std::memory_order_release);
     return dst;
 }
@@ -1041,7 +1068,7 @@ static void pin_prefetch_run(moe_cache * mc, size_t budget) {
         for (int k = 0; k < 3; ++k) {
             if (mc->lazy_stop.load()) { return; }
             ggml_tensor * t = const_cast<ggml_tensor *>(k == 0 ? ls.pub.up_src : k == 1 ? ls.pub.gate_src : ls.pub.down_src);
-            if (ls.src_fd[k] < 0 || !t->buffer || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
+            if (ls.src_fd[k] < 0 || !t->buffer || !ggml_backend_buffer_is_host(t->buffer) || src_no_host(t)) { continue; }   // a split view is not one run in the file
             const size_t nb = ggml_nbytes(t);
             if (used + nb > budget) { continue; }   // a smaller tensor further on may still fit
             if (mem_available_bytes() < nb + ((size_t) 8 << 30)) {   // never push the system into swapping
@@ -5180,7 +5207,7 @@ void pred_loop(moe_cache * mc) {
 static size_t expert_past(const moe_cache * mc, const layer_state & ls, int k, int32_t expert, const ggml_tensor * src, const char * & from) {
     if (ls.pcls < 0 || mc->pool[ls.pcls].past[k] == 0) { return 0; }
     static const std::vector<uint8_t> zeros(1u << 16, 0);
-    const bool next = expert + 1 < src->ne[2] && ggml_backend_buffer_is_host(src->buffer);
+    const bool next = expert + 1 < src->ne[2] && ggml_backend_buffer_is_host(src->buffer) && !src_no_host(src);
     from = next ? (const char *) src->data + (size_t) (expert + 1) * src->nb[2] : (const char *) zeros.data();
     return std::min(mc->pool[ls.pcls].past[k], zeros.size());
 }
@@ -5310,7 +5337,7 @@ void upload_slice(ggml_tensor * dst_c, const ggml_tensor * src, int32_t expert, 
                 dst_c->name, src->name, expert, slot, off, sz, dst_c->nb[2], ggml_nbytes(dst_c), ggml_nbytes(src));
         return;
     }
-    ggml_backend_tensor_set(dst_c, (const char *) src->data + (size_t) expert*sz, off, sz);
+    ggml_backend_tensor_set(dst_c, src_expert_ptr(src, (int32_t) expert), off, sz);
 }
 
 // The CUDA backend's copy without the stream synchronisation (see ggml_backend_cuda_set_tensor_nosync_fork in ggml-cuda.cu for why: one sync per expert slice
@@ -5794,6 +5821,17 @@ static const void * moe_read_fn(const ggml_tensor * weight, size_t off, size_t n
     const auto it = mc->rd_src.find(weight);
     if (it == mc->rd_src.end() || it->second.first < 0) { return nullptr; }
     if (!dst) { return mc; }   // only asked
+    if (split_loc sl; split_loc_of(weight, sl)) {   // a split view: each expert's bytes lie apart in the file (stride 2 x half), read piece by piece
+        uint8_t * out = (uint8_t *) (((uintptr_t) dst + 4095) & ~(uintptr_t) 4095);
+        if ((size_t) (out - (uint8_t *) dst) + n > cap) { return nullptr; }
+        const size_t esz = weight->nb[2];
+        for (size_t done = 0; done < n; ) {
+            const size_t at = off + done, e = at / esz, in = at % esz, len = std::min(n - done, esz - in);
+            if (!pread_full(sl.fd, out + done, len, sl.off + e*sl.stride + in)) { return nullptr; }
+            done += len;
+        }
+        return out;
+    }
     const size_t a = direct_align(), file_off = it->second.second + off, beg = file_off & ~(a - 1), end = (file_off + n + a - 1) & ~(a - 1), need = file_off + n - beg;
     uint8_t * buf = (uint8_t *) (((uintptr_t) dst + a - 1) & ~(uintptr_t) (a - 1));
     if ((size_t) (buf - (uint8_t *) dst) + (end - beg) > cap) { return nullptr; }
@@ -5843,7 +5881,7 @@ static int moe_read_batch_fn(const ggml_tensor * weight, int n, const size_t * o
     const auto it = mc->rd_src.find(weight);
     int i0 = 0, ok = 0;   // runs from i0 on are left to the plain loop at the end
 #ifdef MOE_HAVE_AIO
-    if (it != mc->rd_src.end() && it->second.first >= 0 && g_aio_ok.load()) {
+    if (it != mc->rd_src.end() && it->second.first >= 0 && g_aio_ok.load() && !src_no_host(weight)) {   // a split view: the plain loop (moe_read_fn reads it piecewise)
         constexpr int QD = 32;
         constexpr uint64_t BLK = (uint64_t) 1 << 20;
         struct ctx_t { aio_context_t c = 0; ~ctx_t() { if (c) { syscall(SYS_io_destroy, c); } } };
@@ -9897,7 +9935,7 @@ static void preheat_run(moe_cache * mc) {
             const size_t sz = t->nb[2];
             const size_t pb = expert_past(mc, ls, k, x.e, t, from);   // bytes a matmul reads past the slice: the next expert's, read along (as the upload worker does)
             if (pb > 0 && x.e + 1 >= t->ne[2]) { ok = false; n_last++; break; }   // the last expert's past bytes are padding, not in the file: it stays with the mapping
-            const size_t off = ls.src_offs[k] + (size_t) x.e*sz, beg = off & ~(size_t) 4095, end = (off + sz + pb + 4095) & ~(size_t) 4095;
+            const size_t off = ls.src_offs[k] + (size_t) x.e*ls.src_stride[k], beg = off & ~(size_t) 4095, end = (off + sz + pb + 4095) & ~(size_t) 4095;
             char * d = pin_alloc(mc, end - beg, 4096);   // the O_DIRECT read lands in the pinned block itself: no staging buffer, no copy, no page cache
             if (!d) { ok = false; spent = true; break; }
             size_t got = 0;
@@ -10396,7 +10434,11 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
             // 2026-11-08 these tensors stayed out of the pool and every read of them went to the mapping: DS 12k rampool=1 decode 16.2 against 20.9 t/s, 0.5 GB/s SSD
             const size_t pb = expert_past(mc, ls, k, 0, ts[k], from);
             n_past += pb > 0;
-            ggml_rampool_add_fork(ts[k], ls.src_fd[k], ls.src_offs[k], ts[k]->ne[2], ts[k]->nb[2], pb, (int32_t) ts[k]->type);
+            if (ls.src_stride[k] != ts[k]->nb[2]) {   // a split view: its experts are nb[2] bytes every stride bytes of the file
+                ggml_rampool_add_stride_fork(ts[k], ls.src_fd[k], ls.src_offs[k], ts[k]->ne[2], ts[k]->nb[2], ls.src_stride[k], pb, (int32_t) ts[k]->type);
+            } else {
+                ggml_rampool_add_fork(ts[k], ls.src_fd[k], ls.src_offs[k], ts[k]->ne[2], ts[k]->nb[2], pb, (int32_t) ts[k]->type);
+            }
             n_t++; bytes += ggml_nbytes(ts[k]);
         }
     }
@@ -11581,6 +11623,40 @@ static const llama_layer * gate_up_split_layer(const llama_model & model, size_t
     const size_t  half  = (size_t) n_ff * gu->nb[1];
     const int64_t t0    = ggml_time_us();
     const bool mapped = gate_up_is_mapped(gu);
+    // a mapped fused tensor with the RAM pool on: the halves become views with no host bytes, each expert read from the file where it lies (gate at e*2*half,
+    // up at e*2*half + half). Before: an 8.68 GiB pinned de-interleaved copy (Inkling IQ4_XS), which left the RAM pool 0.1 GiB on an 8 GB laptop and
+    // sent 54% of the misses to the SSD (W10 decode 8-26 o/s, user 2026-11-30: no mmap reads, experts by heat in the pool)
+    int gfd = -1; size_t goff = 0;
+    const char * rpv = moe_opt("rampool");
+    if (mapped && rpv && atoi(rpv) != 0 && file_location(model, gu, &gfd, &goff)) {
+        std::lock_guard<std::mutex> lk(g_split_mtx);
+        if (!g_split_ctx) {
+            const ggml_init_params ip = { ggml_tensor_overhead() * (3 * model.layers.size() + 2), nullptr, true };
+            g_split_ctx = ggml_init(ip);
+        }
+        ggml_tensor * g = ggml_new_tensor_3d(g_split_ctx, gu->type, gu->ne[0], n_ff, n_exp);
+        ggml_tensor * u = ggml_new_tensor_3d(g_split_ctx, gu->type, gu->ne[0], n_ff, n_exp);
+        GGML_ASSERT(g->nb[1] == gu->nb[1] && g->nb[2] == half);
+        g->buffer = u->buffer = gu->buffer;   // host-typed like the fused tensor; data stays null: every read goes to the file or the pool (src_expert_ptr)
+        ggml_format_name(g, "blk.%zu.ffn_gate_exps.weight", il);
+        ggml_format_name(u, "blk.%zu.ffn_up_exps.weight", il);
+        llama_model_w_scale_alias_fork(model, g, gu);
+        llama_model_w_scale_alias_fork(model, u, gu);
+        {
+            std::lock_guard<std::mutex> lk2(g_split_loc_mu);
+            g_split_loc[g] = { gfd, goff, 2 * half };
+            g_split_loc[u] = { gfd, goff + half, 2 * half };
+        }
+        g_gate_up_split[gu] = { g, u };
+        g_split_layers.push_back(l);
+        llama_layer & sl = g_split_layers.back();
+        sl.ffn_gate_exps    = g;
+        sl.ffn_up_exps      = u;
+        sl.ffn_gate_up_exps = nullptr;
+        g_split_shadow[gu]  = &sl;
+        LLAMA_LOG_INFO("moe-cache: layer %zu: fused gate_up experts split into gate and up views of the file (%.1f MiB, no copy)\n", il, ggml_nbytes(gu) / 1048576.0);
+        return &sl;
+    }
     ggml_backend_buffer_t cbuf = nullptr;   // mapped: the file's pages are never written, the halves go to a pinned copy
     if (mapped) {
         ggml_backend_buffer_type_t bt = ggml_backend_cpu_buffer_type();
@@ -12746,6 +12822,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 if (!file_location(model, srcs[k], &ls.src_fd[k], &ls.src_offs[k])) {
                     ls.src_fd[k] = -1;
                 }
+                ls.src_stride[k] = src_stride_of(srcs[k]);
             }
             ls.glob_count.assign(n_expert, 0);
             if (const char * rv = moe_opt("rampool"); rv && atoi(rv) != 0) { ls.vis.assign((size_t) n_expert * RP_VIS, 0); }
@@ -13141,8 +13218,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         // a slice that stayed mapped: the file into this worker's pinned buffer, then DMA. The bytes a matmul reads past the slice come with it.
                         const char * past = nullptr;
                         const size_t pb = expert_past(mc, ls, k, j.expert, srcs[k], past);
-                        const bool past_in_file = pb > 0 && j.expert + 1 < srcs[k]->ne[2];
-                        const size_t off = ls.src_offs[k] + (size_t) j.expert*sz;
+                        const bool past_in_file = pb > 0 && j.expert + 1 < srcs[k]->ne[2] && ls.src_stride[k] == sz;   // a split view's next bytes in the file are the other half
+                        const size_t off = ls.src_offs[k] + (size_t) j.expert*ls.src_stride[k];
                         if (const char * got = read_direct(ls.src_dfd[k], rd_ptr, mc->rd_size - 4096, off, sz + (past_in_file ? pb : 0))) {
                             const int64_t dr = ggml_time_us() - tr;
                             t_read += dr;
@@ -13156,12 +13233,12 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         // a failed read falls through to the mapping below
                     }
                     if (staging_ptr && mc->bounce_bytes == 0 && ls.src_fd[k] >= 0 &&
-                            pread_full(ls.src_fd[k], staging_ptr, sz, ls.src_offs[k] + (size_t) j.expert*sz)) {
+                            pread_full(ls.src_fd[k], staging_ptr, sz, ls.src_offs[k] + (size_t) j.expert*ls.src_stride[k])) {
                         t_read += ggml_time_us() - tr;
                         ggml_backend_tensor_set(dsts[k], staging_ptr, slot_off(dsts[k], ls, j.slot), sz);
                     } else if (mc->bounce_bytes > 0 && staging_ptr && ggml_backend_buffer_is_host(srcs[k]->buffer)) {
                         // BOUNCE: the mmap'd slice goes through this worker's pinned staging buffer: the DMA then runs from pinned memory
-                        const char * bsrc = (const char *) srcs[k]->data + (size_t) j.expert*sz;
+                        const char * bsrc = src_expert_ptr(srcs[k], (int32_t) j.expert);
                         const size_t bdst = slot_off(dsts[k], ls, j.slot);
                         for (size_t off = 0; off < sz; off += mc->bounce_bytes) {
                             const size_t n = std::min(mc->bounce_bytes, sz - off);
@@ -13181,14 +13258,14 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             const cuda_set_nosync_t ns = cuda_set_nosync_for(dsts[k]->buffer);
                             if (ns) {
                                 const size_t doff = slot_off(dsts[k], ls, j.slot);
-                                ns(dsts[k], pinned ? pinned : (const char *) srcs[k]->data + (size_t) j.expert*sz, doff, sz);
+                                ns(dsts[k], pinned ? pinned : src_expert_ptr(srcs[k], (int32_t) j.expert), doff, sz);
                                 nosync_used = true;
                             }
                             else if (pinned) { ggml_backend_tensor_set(dsts[k], pinned, slot_off(dsts[k], ls, j.slot), sz); }
                             else        { upload_slice(dsts[k], srcs[k], j.expert, j.slot, slot_off(dsts[k], ls, j.slot)); }
                         } else {
                             // re-check the DDR budget per chunk: a CPU phase that started meanwhile makes the rest wait
-                            const char * src = pinned ? pinned : (const char *) srcs[k]->data + (size_t) j.expert*sz;
+                            const char * src = pinned ? pinned : src_expert_ptr(srcs[k], (int32_t) j.expert);
                             const size_t dst = slot_off(dsts[k], ls, j.slot);
                             for (size_t off = 0; off < sz; off += ch) {
                                 const int64_t tw = ggml_time_us();
@@ -13856,7 +13933,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 std::unique_lock<std::mutex> jl(mc->jit_mu, std::defer_lock);
                 if (!rp) { jl.lock(); }
                 const char * dr = rp ? nullptr : jit_direct_src(mc, be, srcs[k], (size_t) id*sz, sz, (int) ids->ne[0]);   // else an O_DIRECT read into a pinned slot
-                ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : dr ? dr : (const char *) srcs[k]->data + (size_t) id*sz, (size_t) ps*dsts[k]->nb[2], sz);
+                ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), (size_t) ps*dsts[k]->nb[2], sz);
                 if (dr) { jit_direct_done(mc, be); }
             }
             ls.pool_expert[ps] = id;
@@ -13925,7 +14002,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
             std::unique_lock<std::mutex> jl(mc->jit_mu, std::defer_lock);
             if (!rp) { jl.lock(); }
             const char * dr = rp ? nullptr : jit_direct_src(mc, be, srcs[k], (size_t) id*sz, sz + (past_next ? pb : 0), (int) ids->ne[0]);   // else an O_DIRECT read into a pinned slot
-            ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : dr ? dr : (const char *) srcs[k]->data + (size_t) id*sz, slot_off(dsts[k], ls, slot), sz);
+            ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
             if (pb) {
                 ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, slot) + sz, pb);
                 ggml_backend_tensor_set_async(be, &z, rp ? rp + sz : dr && past_next ? dr + sz : from, 0, pb);   // the pool's block carries the past bytes
@@ -14101,7 +14178,7 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
             sh.home_li = (int32_t) li;
             sh.pcls = twin ? twin->pcls : ftw->pcls;
             sh.tbl_mul = twin ? twin->tbl_mul : 1;   // the views it borrows step as its twin's (a foreign class keeps nb[2] = its block)
-            for (int t = 0; t < 3; ++t) { sh.src_fd[t] = L.src_fd[t]; sh.src_dfd[t] = L.src_dfd[t]; sh.src_offs[t] = L.src_offs[t]; sh.rp_tab[t] = L.rp_tab[t]; }
+            for (int t = 0; t < 3; ++t) { sh.src_fd[t] = L.src_fd[t]; sh.src_dfd[t] = L.src_dfd[t]; sh.src_offs[t] = L.src_offs[t]; sh.src_stride[t] = L.src_stride[t]; sh.rp_tab[t] = L.rp_tab[t]; }
             const size_t nb = mc->pool[sh.pcls].owner.size();
             sh.slot_expert.assign(nb, -1); sh.slot_in_flight.assign(nb, false); sh.is_stream.assign(nb, 0); sh.slot_last_use.assign(nb, 0);
             sh.expert_slot.assign((size_t) E, -1); sh.cached_since.assign((size_t) E, 0); sh.sticky.assign((size_t) E, false); sh.dropped.assign((size_t) E, false);
@@ -15741,7 +15818,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
                 for (size_t m = 0; m < n && k == 0; ++m) { guard_ring_queued(mc, li, cps[i + m].e, cps[i + m].b); }
                 if (n == 1) { guard_ring_note(mc, (const char *) dsts[k]->data + off_of(cps[i].b, B), (size_t) mc->cs_pos[li], link); }
             }
-            ggml_backend_tensor_set_2d_async(rb, dsts[k], rpp ? rpp : dr ? dr : (const char *) srcs[k]->data + (size_t) cps[i].e*sz, off_of(cps[i].b, B), sz, n, B, sz);
+            ggml_backend_tensor_set_2d_async(rb, dsts[k], rpp ? rpp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) cps[i].e), off_of(cps[i].b, B), sz, n, B, sz);
             // a run from the tensor itself: each slice's past bytes are the next expert's first bytes, one strided copy for the run (one copy per expert was 12461 copies
             // before a Qwen3.8 12k split pass's first kernel: 650 ms of the scheduler thread). The tensor's last expert, when in the run, takes its zeros below.
             size_t m0 = 0;
@@ -16375,7 +16452,7 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 got.resize(n);
                 ggml_backend_tensor_get(dsts[k], got.data(), off, sz);
                 if (pb) { ggml_tensor z = expert_past_view(dsts[k], off + sz, pb); ggml_backend_tensor_get(&z, got.data() + sz, 0, pb); }
-                const uint8_t * want = (const uint8_t *) srcs[k]->data + (size_t) e * sz;
+                const uint8_t * want = (const uint8_t *) src_expert_ptr(srcs[k], (int32_t) e);
                 const uint8_t * next = (const uint8_t *) from;
                 size_t diff = 0, first = n, last = 0;
                 for (size_t i = 0; i < n; ++i) {
@@ -16707,7 +16784,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                 for (int k = 0; k < 3; ++k) {
                     const size_t sz = srcs[k]->nb[2];
                     const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], id) : nullptr;   // the pool's pinned block (asked above), not the mapping; the block carries the past bytes too
-                    ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : (const char *) srcs[k]->data + (size_t) id*sz, slot_off(dsts[k], ls, slot), sz);
+                    ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
                     const char * from = nullptr;
                     if (const size_t pb = expert_past(mc, ls, k, id, srcs[k], from)) {
                         ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, slot) + sz, pb);
@@ -16801,7 +16878,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             for (int k = 0; k < 3; ++k) {
                 const size_t sz = srcs[k]->nb[2];
                 const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], a.e) : nullptr;   // shortcut: the pool block is not held until the copy lands (no pool eviction while it fits in RAM)
-                ggml_backend_tensor_set_async(rb, dsts[k], rp ? rp : (const char *) srcs[k]->data + (size_t) a.e*sz, slot_off(dsts[k], *l, a.slot), sz);
+                ggml_backend_tensor_set_async(rb, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) a.e), slot_off(dsts[k], *l, a.slot), sz);
                 const char * from = nullptr;
                 if (const size_t pb = expert_past(mc, *l, k, a.e, srcs[k], from)) {
                     ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], *l, a.slot) + sz, pb);
