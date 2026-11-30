@@ -1820,6 +1820,22 @@ void llama_context::sched_new(const sched_params & params) {
 // rebuilt (the caller drops what it knew of the old one).
 int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char * note, size_t note_size) {
     if (min_tier >= 0) { g_request_tokens_fork = n_tokens; }   // the server asks at a request's start, with its whole size (--moe attn-split=2, decode)
+    bool llama_dsplit_state_get_fork(const char * what, std::string & v);   // llama-dsplit-fork.cpp: this model's, cards' and build's state section
+    void llama_dsplit_state_set_fork(const char * what, const std::string & v);
+    // --moe kv-keep-experts correction: the request before this one ran with the KV type now in place; its measured prompt and answer us per token go to its size bucket
+    static struct { bool on = false; int bucket = 0; int64_t tp = 0, te = 0; int32_t np = 0, ne = 0; } kvm;
+    const auto meas_key = [](int b, int ty) { return format("kvkeep.b%d.%s", b, ty == 0 ? "f16" : "q8_0"); };
+    if (min_tier >= 0) {
+        const int32_t dp = n_p_eval - kvm.np, de = n_eval - kvm.ne;
+        if (kvm.on && (kv_tier == 0 || kv_tier == 1) && dp >= 0 && de >= 0 && dp + de > 0) {
+            std::string v;
+            kvx_meas m;
+            if (llama_dsplit_state_get_fork(meas_key(kvm.bucket, kv_tier).c_str(), v) && sscanf(v.c_str(), "%lf %lf %d", &m.pp, &m.dec, &m.n) != 3) { m = kvx_meas(); }
+            m = kvx_meas_add(m, dp > 0 ? (double) (t_p_eval_us - kvm.tp) / dp : 0.0, de > 0 ? (double) (t_eval_us - kvm.te) / de : 0.0);
+            llama_dsplit_state_set_fork(meas_key(kvm.bucket, kv_tier).c_str(), format("%.1f %.1f %d", m.pp, m.dec, m.n));
+        }
+        kvm.on = true; kvm.bucket = kvx_bucket(n_tokens); kvm.tp = t_p_eval_us; kvm.te = t_eval_us; kvm.np = n_p_eval; kvm.ne = n_eval;
+    }
     auto say = [&](const char * fmt, auto... args) { if (note && note_size) { snprintf(note, note_size, fmt, args...); } };
     const llama_kv_fit_caps cp = llama_moe_cache_kv_fit_caps_fork();
     if (!cp.valid) { return -2; }
@@ -1860,7 +1876,21 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
             const double gbs = e0 > e1 && q8_holds ? llama_moe_cache_kv_blocks_fork(blk, &prior) : 0.0;
             const bool probed = gbs > 0.0 && llama_dsplit_att_kv_fork(att);
             int t2 = tier;
-            if (e0 <= e1 || !q8_holds) {
+            const double n_dec = (double) std::min<uint32_t>(g_request_out_fork, n_tokens), n_prompt = (double) n_tokens - n_dec;
+            kvx_meas ms[2];
+            for (int ty = 0; ty < 2; ++ty) {
+                std::string v;
+                if (!llama_dsplit_state_get_fork(meas_key(kvx_bucket(n_tokens), ty).c_str(), v) || sscanf(v.c_str(), "%lf %lf %d", &ms[ty].pp, &ms[ty].dec, &ms[ty].n) != 3) { ms[ty] = kvx_meas(); }
+            }
+            // both measured at this size (prompt and answer): the measurement decides
+            const bool measured = ms[0].pp > 0.0 && ms[0].dec > 0.0 && ms[1].pp > 0.0 && ms[1].dec > 0.0;
+            if (e0 > e1 && q8_holds && measured) {
+                const double f16_ms = (n_prompt * ms[0].pp + n_dec * ms[0].dec) / 1e3, q8_ms = (n_prompt * ms[1].pp + n_dec * ms[1].dec) / 1e3;
+                t2 = kvx_keep_by_time(tier, q8_holds, f16_ms, q8_ms);
+                LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens (%.0f prompt, %.0f answer): f16 takes %.0f MiB of experts more than q8_0; measured at this size (bucket %d): f16 %.1f / %.1f us "
+                               "per prompt / answer token (%d requests) = %.0f ms, q8_0 %.1f / %.1f us (%d) = %.0f ms: %s\n", __func__, n_tokens, n_prompt, n_dec, (e0 - e1) / 1048576.0,
+                               kvx_bucket(n_tokens), ms[0].pp, ms[0].dec, ms[0].n, f16_ms, ms[1].pp, ms[1].dec, ms[1].n, q8_ms, t2 == 1 ? "q8_0, the experts stay" : "f16");
+            } else if (e0 <= e1 || !q8_holds) {
                 LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB%s: f16\n", __func__, n_tokens, e0 / 1048576.0, e1 / 1048576.0,
                                q8_holds ? "" : " (q8_0 does not hold the request)");
             } else if (!probed || blk.empty()) {
@@ -1869,20 +1899,19 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
                                e0 / 1048576.0, e1 / 1048576.0, t2 == 1 ? "q8_0" : "f16", gbs <= 0.0 ? "no cached blocks or link rate" : "no attention probe");
             } else {
                 const auto & hp = model.hparams;
-                const double n_dec    = (double) std::min<uint32_t>(g_request_out_fork, n_tokens), n_prompt = (double) n_tokens - n_dec;
                 const double pass_tok = std::max(1.0, std::min(n_prompt, (double) (n_pass > 64 ? n_pass : cparams.n_ubatch)));
                 const double passes   = std::ceil(n_prompt / pass_tok);
                 std::vector<double> win;
                 for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { win.push_back(hp.is_swa(i) ? (double) hp.n_swa : 0.0); } }
                 const double gate = hp.indexer_top_k > 0 ? (double) llama_dsplit_sparse_min_fork() : 0.0;
-                double m_pp, m_dec, a_pp, a_dec;
+                double m_pp, m_dec, a_pp, a_dec, at[4];
                 const size_t n_out = kvx_miss_ms(blk, (double) (e0 - e1), passes, pass_tok, n_dec, m_pp, m_dec);
-                kvx_att_extra_ms(att, win, gate, n_prompt, n_dec, a_pp, a_dec);
+                kvx_att_extra_ms(att, win, gate, n_prompt, n_dec, a_pp, a_dec, at);
                 t2 = kvx_keep_by_time(tier, q8_holds, m_pp + m_dec, a_pp + a_dec);
                 LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens (%.0f prompt in %.0f passes of %.0f, %.0f answer): f16 takes %.0f MiB of experts more than q8_0 (%zu coldest of %zu "
-                               "blocks, asked %.4f..%.4f per token%s, %.1f GB/s): f16 misses %.0f + %.0f ms; q8_0 attention %.0f + %.0f ms (probe, %zu layers at %.0f / %.0f cells%s): %s\n",
+                               "blocks, asked %.4f..%.4f per token%s, %.1f GB/s): f16 misses %.0f + %.0f ms; q8_0 attention %.0f + %.0f ms more (timed: prompt f16 %.0f, q8_0 %.0f ms; answer f16 %.0f, q8_0 %.0f ms; %zu layers at %.0f / %.0f cells%s): %s\n",
                                __func__, n_tokens, n_prompt, passes, pass_tok, n_dec, (e0 - e1) / 1048576.0, n_out, blk.size(), blk.front().p, blk[n_out ? n_out - 1 : 0].p,
-                               prior ? " (no uses counted yet: the uniform prior)" : "", gbs, m_pp, m_dec, a_pp, a_dec, win.size(), 0.5 * n_prompt, n_prompt + 0.5 * n_dec,
+                               prior ? " (no uses counted yet: the uniform prior)" : "", gbs, m_pp, m_dec, a_pp, a_dec, at[0], at[1], at[2], at[3], win.size(), 0.5 * n_prompt, n_prompt + 0.5 * n_dec,
                                gate > 0.0 ? format(", above %.0f the sparse gather", gate).c_str() : "", t2 == 1 ? "q8_0, the experts stay" : "f16");
             }
             tier = t2;
