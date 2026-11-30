@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+ink-views-16g,ink2m,1,pf12k1k,256,"--moe sim-vram=7154,sim-ram=16384,verify=2,map-guard=1",--env CUDA_VISIBLE_DEVICES=0
