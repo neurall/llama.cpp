@@ -11318,6 +11318,16 @@ def cmd_stop(a):
             p = procs[p][1]
         return p
     pick = set(a.tasks or [])
+    # by text or PID instead of a number (numbers shift after each stop): the tasks whose tree holds a process with TEXT in its command line, or that PID
+    for txt in (getattr(a, "match", None) or []):
+        hit = {tops.index(top_of(p)) + 1 for p in targets if txt in " ".join(procs[p][0])}
+        if not hit:
+            print(f"stop: no running task matches '{txt}'; nothing stopped"); return
+        pick |= hit
+    for q in (getattr(a, "pid", None) or []):
+        if q not in targets:
+            print(f"stop: PID {q} is in no stoppable task; nothing stopped"); return
+        pick.add(tops.index(top_of(q)) + 1)
     if a.last:
         pick |= set(range(len(tops) - a.last + 1, len(tops) + 1))
     if pick:
@@ -13243,6 +13253,8 @@ if __name__ == "__main__":
     st.add_argument("--last", type=int, default=0, metavar="N", help="only the N most recently started tasks")
     st.add_argument("--dry", action="store_true", help="list what would be stopped, change nothing")
     st.add_argument("--grace", type=float, default=10.0, help="seconds between SIGTERM and SIGKILL")
+    st.add_argument("--match", action="append", help="only the tasks with this text in a command line (list, build, model, cell name); repeatable")
+    st.add_argument("--pid", type=int, action="append", help="only the task holding this PID; repeatable")
     st.add_argument("--wait-gpu", type=float, default=60.0, help="seconds to wait until the GPUs have no memory in use")
     st.add_argument("--no-power", action="store_true", help="leave the power limits alone")
     st.add_argument("-hw", "-pc", "--pc", dest="stop_pc", default="", help="stop only the runs on this machine: -hw pc1, -hw w10 (= pc3), or -hw all; by default the runs of PC1 only")
