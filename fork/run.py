@@ -1737,6 +1737,25 @@ def wait_host_free(limit_s=900):
     print(f"wait_host_free: not free after {limit_s} s ({why}); going on", flush=True)
 
 
+CTX_OK_BUILDS = ("stock",)   # only stock llama.cpp gets -c (its default 4096 refuses long prompts); ours and other forks size their own context (user 2026-11-30)
+def strip_ctx_ours(build, args):
+    """our builds size their context themselves: any -c / --ctx-size in their arguments is dropped (user, many times, last 2026-11-30: "our runs shall not
+    have any -c", "and for other forks dont set it either"). args: a list or a string, returned in the same form; the dropped words are printed"""
+    if str(build).startswith(CTX_OK_BUILDS): return args
+    w = shlex.split(args) if isinstance(args, str) else list(args)
+    out, gone, i = [], [], 0
+    while i < len(w):
+        if w[i] in ("-c", "--ctx-size") and i + 1 < len(w): gone += w[i:i + 2]; i += 2; continue
+        if w[i].startswith("--ctx-size="): gone.append(w[i]); i += 1; continue
+        out.append(w[i]); i += 1
+    if gone: print(f"{build}: {' '.join(gone)} dropped, our builds size their context themselves", flush=True)
+    return " ".join(shlex.quote(x) for x in out) if isinstance(args, str) else out
+assert strip_ctx_ours("rel_x", "-np 1 -c 59392 --moe a=1") == "-np 1 --moe a=1"
+assert strip_ctx_ours("stock-b1", "-c 4096") == "-c 4096"
+assert strip_ctx_ours("adamant-x", "-c 4096 -np 1") == "-np 1"
+assert strip_ctx_ours("rel_x", ["-c", "9", "-np", "1"]) == ["-np", "1"]
+
+
 MMAP_LINE = re.compile(r"MMAP USED:|mapped \(mmap / page cache\)|weights NOT pinned: mmap|expert weights stayed mapped|pin-lazy: .* the rest stays mapped")
 def mmap_violation(log):
     """the first line of a server log that says weights are read through a file mapping (user rule: no mmap reads; the 'rest mapped' fallback came back
@@ -2310,6 +2329,7 @@ def _server_start_once(build, env, args):
     logf = f"/tmp/perf-{build}{LOGTAG}.log"
     if os.path.exists(logf): os.replace(logf, logf + ".prev")   # the previous start's log stays readable: in a clean-state cell the cold run is the start before the warm one
     global WATCH_LOG; WATCH_LOG = logf   # post() watches this file
+    args = strip_ctx_ours(build, args)
     runlog(f"server start: {build} {os.path.basename(MODEL)} {' '.join(args)}")
     joe = simjoe_cfg()
     if joe:   # simjoe: the first chiplet only; ours probes its bandwidth there (the probe cache cannot see a cap); stock gets no thread switches (user 2026-11-15: it chooses its own, as for a user)
@@ -5300,7 +5320,7 @@ def cmd_remote(a):
             subprocess.run(ssh + [f"cat > {pf}.part && mv {pf}.part {pf}"], input=body, text=True, check=True)
         print(f"prompt {sha} uploaded to {a.id} ({len(body) // 1024} KB)", flush=True)
     remote_sh(m, f'copy /Y "{pf}" "{run}{S}req.json"' if W else f"ln -sf {pf} {run}/req.json", 30)
-    ng_env = ""; ng_args = a.args
+    ng_env = ""; ng_args = strip_ctx_ours(build, a.args or "")
     if NGPU[0] is not None:   # -ng N: which cards the server may see on this machine (read-only query), the fastest last; 0 = none and no offload
         vis = pick_gpus(NGPU[0], remote_sh(m, GPU_Q_NG, 30)) if NGPU[0] > 0 else ""
         ng_env = f"export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES='{vis}'"
