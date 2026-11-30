@@ -6579,6 +6579,10 @@ def cmd_build(a):
     B = os.path.join(W, "build-linux" if a.release else "build-dev")
     gitc = _git(W, "rev-parse", "--path-format=absolute", "--git-common-dir")
     os.makedirs(B, exist_ok=True); os.makedirs(fcfg.path("ccache"), exist_ok=True)
+    short = build_disk_short(B, a.release)
+    if short:
+        if tmp: _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
+        sys.exit("build: not enough free disk, nothing started (a full / killed a timed list on 11-30): " + "; ".join(short))
     gtd = "--gcc-install-dir=/opt/rh/gcc-toolset-15/root/usr/lib/gcc/x86_64-redhat-linux/15"
     inner = ("source /opt/rh/gcc-toolset-13/enable && git config --global --add safe.directory '*' && SLD='-static-libstdc++ -static-libgcc' && "
              f"cmake -S {W} -B {B} -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS={gtd} -DCMAKE_CXX_FLAGS={gtd} "
@@ -6689,6 +6693,36 @@ assert devbuilds_to_prune([("a", 1, True, 300), ("b", 2, True, 300), ("c", 3, Tr
 assert devbuilds_to_prune([("c", 3, True, 300), ("stock-b1-official", 1, True, 800), ("stock-pr9", 2, True, 800), ("stock-latest", 4, False, 0)], "c",
                           link_targets=["stock-b1-official"]) == []   # a link's target stays beside a newer stock build
 
+
+def _dir_bytes(p):
+    r = subprocess.run(["du", "-sb", p], capture_output=True, text=True)
+    return int(r.stdout.split()[0]) if r.returncode == 0 and r.stdout else 0
+
+def disk_shortfalls(need_by_path, free_of, dev_of):
+    """Pure: the disks whose free bytes are below what the build writes there. need_by_path {path: bytes}; free_of(path) and dev_of(path) give each
+    path's disk. Paths on one disk add up. Returns ["<path>: need X GiB, free Y GiB", ...]."""
+    per = {}
+    for p_, n in need_by_path.items():
+        d = dev_of(p_); per.setdefault(d, [p_, 0]); per[d][1] += n
+    out = []
+    for d, (p_, n) in per.items():
+        f = free_of(p_)
+        if f < n: out.append(f"{p_}: need {n / 2**30:.1f} GiB, free {f / 2**30:.1f} GiB")
+    return out
+
+def build_disk_short(B, release):
+    """What a pc1 build writes, computed from what earlier builds took: the build tree (the largest other tree of the same kind beside B, less what B holds
+    already), the dev build copy (the largest kept one) and, for a release, the archives (the newest one's size, twice: tar + unpacked smoke copy)."""
+    kind = os.path.basename(B)
+    sib = [os.path.join(os.path.dirname(os.path.dirname(B)), d, kind) for d in os.listdir(os.path.dirname(os.path.dirname(B)))]
+    sizes = [_dir_bytes(x) for x in sib if os.path.isdir(x) and os.path.realpath(x) != os.path.realpath(B)]
+    need = {B: max(0, max(sizes, default=0) - _dir_bytes(B))}
+    dbs = [_dir_bytes(os.path.join(DEVBUILDS, n)) for n in sorted(os.listdir(DEVBUILDS))[-3:]] if os.path.isdir(DEVBUILDS) else []
+    need[DEVBUILDS] = max(dbs, default=0)
+    if release and os.path.isdir(REL_OUT):
+        arc = sorted((os.path.join(REL_OUT, f) for f in os.listdir(REL_OUT) if f.endswith(".tar.gz")), key=os.path.getmtime)
+        need[REL_OUT] = 2 * os.path.getsize(arc[-1]) if arc else 0
+    return disk_shortfalls(need, lambda p_: shutil.disk_usage(p_).free, lambda p_: os.stat(p_).st_dev)
 
 def devbuilds_prune(new):
     ents = []
