@@ -10134,6 +10134,8 @@ static void * rp_alloc(size_t bytes, void * ud) {
     return base;
 }
 #ifndef _WIN32
+static std::vector<const ggml_tensor *> split_fused_tensors();   // the fused gate_up tensors split into views (defined beside g_gate_up_split)
+static bool gate_up_is_mapped(const ggml_tensor * gu);
 // --moe map-guard: the guarded ranges, and the SIGSEGV report that names the tensor and the stack of the reader left on the mapping (a test mode: snprintf in a handler is fine here)
 struct mg_range { uintptr_t a, b; const char * name; };
 static std::vector<mg_range> & mg_ranges() { static std::vector<mg_range> v; return v; }
@@ -10522,10 +10524,15 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
         for (auto & ls : mc->layers) {
             const ggml_tensor * ts[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
             for (int k = 0; k < 3; ++k) {
-                if (!ls.rp_tab[k] || !ts[k]->data) { continue; }
+                if (!ls.rp_tab[k] || !ts[k]->data || src_no_host(ts[k])) { continue; }   // a split view: its fused tensor is guarded below
                 const uintptr_t a = ((uintptr_t) ts[k]->data + 4095) & ~(uintptr_t) 4095, b = ((uintptr_t) ts[k]->data + ggml_nbytes(ts[k])) & ~(uintptr_t) 4095;
                 if (b > a && mprotect((void *) a, b - a, PROT_NONE) == 0) { guarded += b - a; mg_ranges().push_back({ a, b, ts[k]->name }); }
             }
+        }
+        for (const ggml_tensor * gu : split_fused_tensors()) {   // a fused gate_up the cache took as views: the views' data is reserved space, the file's bytes are mapped here
+            if (!gate_up_is_mapped(gu)) { continue; }
+            const uintptr_t a = ((uintptr_t) gu->data + 4095) & ~(uintptr_t) 4095, b = ((uintptr_t) gu->data + ggml_nbytes(gu)) & ~(uintptr_t) 4095;
+            if (b > a && mprotect((void *) a, b - a, PROT_NONE) == 0) { guarded += b - a; mg_ranges().push_back({ a, b, gu->name }); }
         }
         { void * st[1]; (void) backtrace(st, 1); }   // loads libgcc now: its first call allocates, which a signal handler must not
         struct sigaction sa = {};
@@ -11609,6 +11616,11 @@ void llama_moe_cache_vram_oom_fork(int cuda_device, size_t bytes) {
 static std::mutex g_split_mtx;
 static std::deque<llama_layer> g_split_layers;   // the cache's copies of split layers (addresses stay valid)
 static std::unordered_map<const ggml_tensor *, std::pair<ggml_tensor *, ggml_tensor *>> g_gate_up_split;   // fused tensor -> (gate view, up view)
+static std::vector<const ggml_tensor *> split_fused_tensors() {
+    std::vector<const ggml_tensor *> v;
+    for (const auto & kv : g_gate_up_split) { if (src_no_host(kv.second.first)) { v.push_back(kv.first); } }
+    return v;
+}
 static std::unordered_map<const ggml_tensor *, const llama_layer *> g_split_shadow;                           // fused tensor -> the cache's layer copy
 static ggml_context * g_split_ctx = nullptr;   // the views' headers; shortcut: kept for the process (two tensor headers a layer)
 void llama_model_w_scale_alias_fork(const llama_model & model, const ggml_tensor * view, const ggml_tensor * parent);   // src/llama-model.cpp
