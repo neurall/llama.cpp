@@ -1618,6 +1618,8 @@ static void test_regress_guard_owner() {
     report("random grids: a byte has at most one holder", two == 0, fmt("%ld of %ld bytes held twice", two, n_bytes));
     report("random grids: poolg_block_at names the holder of every byte", bad_new == 0 && n_bytes > 0, first);
     report("random grids: the homes-only rule misses claimed grid bytes (not vacuous)", miss_old > 0, fmt("%ld of %ld bytes", miss_old, n_bytes));
+}
+
 // layer-major: a done group's cached expert goes after free and empty blocks, before every computed block of the pass; it is evicted, never claimed
 static void test_ring_lm_done() {
     printf("Testing the done group's tier (layer-major):\n");
