@@ -11640,6 +11640,8 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
 // finished (cs_plan takes their blocks first, POOLX_TIER_LM_DONE). -1: no layer-major call (every layer outside the graph keeps its blocks, as before)
 static std::atomic<int> g_lm_lo{-1}, g_lm_hi{-1};
 static bool lm_done_layer(int il) { const int lo = g_lm_lo.load(std::memory_order_relaxed); return lo > 0 && il >= 0 && il < lo; }
+// a layer of a group the call runs later: outside this graph now, read again at its group's turn (a costly block, tier 4: its expert goes up again then)
+static bool lm_later_layer(int il) { const int hi = g_lm_hi.load(std::memory_order_relaxed); return hi > 0 && il >= hi; }
 
 // layer-major: the group the call runs from now on, layers [il_lo, il_hi); (-1, -1) at the call's end. The caller synchronizes the card at a group's start, so the
 // done groups' kernels have run when the stream takes their blocks
@@ -15402,6 +15404,13 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
         if (q < 0) {   // a layer outside the cstream graph (its path may read the block); layer-major: a group the call finished is not read again in it
             if (lm_done_layer(lo.pub.il)) { c.push_back({ POOLX_TIER_LM_DONE, b, lx, i, -1, 0.0, 0.0 }); continue; }
+            // layer-major: a later group's block is taken like a layer still to come (tier 4, only for the entry needed now), its furthest layer first; kept out, a
+            // group of 12 layers of Qwen3.8 at 8 GiB found 130 takeable blocks with 727 held by layers 12-47 and the stream aborted (layer_major_v4 lmv-g12, 2026-12-01)
+            if (lm_later_layer(lo.pub.il) && (force || !pinned(mc, lo, x))) {
+                const double s = victim_score(mc, lo, x, true);
+                c.push_back({ 4, b, lx, i, -1, -(double) lo.pub.il + 1e-6 * s, s });
+                continue;
+            }
             n_sk[3]++; continue;
         }
         if (!force && pinned(mc, lo, x)) { n_sk[4]++; continue; }   // a pinned expert
