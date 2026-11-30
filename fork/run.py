@@ -11242,10 +11242,11 @@ def cmd_stop(a):
             if x.startswith(("--pc=", "--machine=")): return x.split("=", 1)[1]
         return ""
     want_pc = getattr(a, "stop_pc", "") or ""
+    want_pc = HW_ALIAS.get(want_pc, want_pc)   # stop -hw w10
     for p, (argv, _) in procs.items():
         rp = remote_pc(argv) if is_harness(argv) else ""
         if p not in protected and rp and rp != "pc1" and want_pc not in ("all", rp):
-            print(f"  remote   {p:>8}  left running ({rp}; stop -pc {rp} stops it)  {' '.join(argv)[:80]}")
+            print(f"  remote   {p:>8}  left running ({rp}; stop -hw {HW_LABEL.get(rp, rp)} stops it)  {' '.join(argv)[:80]}")
             protected.add(p)
         # stop -pc pc3 stops only pc3's runs: it also ended PC1's gate (2026-11-30); -pc all stops both
         elif p not in protected and is_harness(argv) and want_pc not in ("", "all", "pc1") and (rp or "pc1") != want_pc:
@@ -13201,7 +13202,7 @@ if __name__ == "__main__":
     st.add_argument("--grace", type=float, default=10.0, help="seconds between SIGTERM and SIGKILL")
     st.add_argument("--wait-gpu", type=float, default=60.0, help="seconds to wait until the GPUs have no memory in use")
     st.add_argument("--no-power", action="store_true", help="leave the power limits alone")
-    st.add_argument("-pc", "--pc", dest="stop_pc", default="", help="stop only the runs on this machine (pc3 ...), or 'all' for every machine; by default the runs of PC1 only")
+    st.add_argument("-hw", "-pc", "--pc", dest="stop_pc", default="", help="stop only the runs on this machine: -hw pc1, -hw w10 (= pc3), or -hw all; by default the runs of PC1 only")
     qq = sp.add_parser("queue", help="the bench queue (queued.service): add TASK_ID --cli '...' [--order N] [--note ..]  |  add-json (a JSON list on stdin)  |  backups  |  pause (no new task starts; the running one finishes) / resume / status; edits take the queue's own file lock and keep the last 3 versions of tasks.csv")
     qq.add_argument("action", choices=["add", "add-json", "del", "backups", "pause", "resume", "status"])
     qq.add_argument("task_id", nargs="?")
