@@ -787,14 +787,22 @@ static inline place_line place_pick_line(bool one, bool have_one, double p1, dou
 // never learn which variant the split runs best with (GLM 3.5 2026-11-25: mix and layer parallel both n=0, drawn every call). took[i] = the split pass
 // time measured with variant i at this size (0 = never ran), ok[i] = allowed this call. An untried allowed variant first (in order), else the fastest; -1 none.
 // shortcut: one sample per variant decides (the last pass of the size); upgrade to the posterior per variant if split passes prove noisy.
-static inline int split_variant_pick(const double * took, const bool * ok, int n) {
+// est[i] (may be null): the variant's one-card estimate. With it an untried variant is tried only where its estimate is not above the best measured
+// variant's (the lowest estimate first when none ran): Qwen3.8 12k q8_0 KV 2026-11-30, layer parallel tried untried, 6.01 s against the stream's 5.10 s.
+static inline int split_variant_pick(const double * took, const bool * ok, int n, const double * est = nullptr) {
     int best = -1;
     for (int i = 0; i < n; ++i) {
         if (!ok[i]) { continue; }
-        if (took[i] <= 0.0) { return i; }
+        if (took[i] <= 0.0) { if (!est) { return i; } continue; }
         if (best < 0 || took[i] < took[best]) { best = i; }
     }
-    return best;
+    if (!est) { return best; }
+    int tr = -1;   // the untried variant with the lowest estimate, not above the best measured one's
+    for (int i = 0; i < n; ++i) {
+        if (!ok[i] || took[i] > 0.0) { continue; }
+        if ((best < 0 || est[i] < est[best]) && (tr < 0 || est[i] < est[tr])) { tr = i; }
+    }
+    return tr >= 0 ? tr : best;
 }
 
 // The prompt paths of the moe-cache planner (llama_moe_cache_pp_decide_fork), here so its rules and its pick are pure functions (tests/test-crossover-fork.cpp).
@@ -869,7 +877,8 @@ static inline pp_pick_out pp_pick(const double * mu, const double * var, const b
     if (split_took && (o.pick == PP_RING || o.pick == PP_MIX || o.pick == PP_LP)) {
         const int vp[3] = { PP_RING, PP_MIX, PP_LP };
         const bool vok[3] = { ok[PP_RING], ok[PP_MIX], ok[PP_LP] };
-        const int v = split_variant_pick(split_took, vok, 3);
+        const double vest[3] = { mu[PP_RING], mu[PP_MIX], mu[PP_LP] };
+        const int v = split_variant_pick(split_took, vok, 3, vest);
         if (v >= 0 && vp[v] != o.pick) {   // the split's own passes decide, not the means: the reason said "lowest mean among the paths known here" (Qwen3.6 1280, 2026-11-25)
             o.drawn = o.pick; o.pick = vp[v]; o.trial = false;
             o.why = split_took[v] <= 0.0 ? "the dense split's stream variant not run at this size yet, tried first" : "the dense split's fastest stream variant at this size";
