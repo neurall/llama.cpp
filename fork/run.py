@@ -1563,7 +1563,7 @@ def stop(p):
         p.wait()
 
 
-POWER_DAY, POWER_NIGHT = (280, 280), (200, 200)   # W per GPU (narrower link, widest link); day 280 280 (2026-11-19), night 200 (user 2026-11-25: the Gainward "on 200w")
+POWER_DAY, POWER_NIGHT = (280, 280), (150, 150)   # W per GPU (narrower link, widest link); day 280 280 (2026-11-19), night 150 (user 2026-12-01 00:07 "loud ... go slower on pc 1"; was 200, 2026-11-25)
 NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 3090 (bottom slot, 350 W max) is loud at night: "keep loud card ... on 100w" (PCI subsystem vendor)
 
 
@@ -1629,7 +1629,7 @@ def power_targets(widths, spec=None, maxes=None, loud=None):
     return [min(w, X4_MAX_W) if wd < max(widths) else w for w, wd in zip(t, widths)]
 
 
-NIGHT_CPU_KHZ = 2000000   # user 2026-11-26 20:50 "reduce cpu usage": night CPU clock cap (3975WX max 4.37 GHz); day lifts it
+NIGHT_CPU_KHZ = 1600000   # user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "go slower on pc 1": night CPU clock cap 1.6 GHz (was 2.0; 3975WX max 4.37 GHz); day lifts it
 
 
 def apply_cpu_schedule():
