@@ -4248,7 +4248,7 @@ def judge_local_loop(a):
     url, srv, seen, by_text, quiet, last = f"http://127.0.0.1:{JUDGE_LOCAL_PORT}", None, set(), {}, 0, time.time()
     second = sorted(glob.glob(os.path.join(os.path.dirname(os.path.dirname(model)), "*", "Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf")))
     judge_w10.SECOND_LOG = os.path.join(QDIR, "judge-second.log")
-    judge_w10.SECOND_CMD = [link, "-m", second[0], "--host", "127.0.0.1", "--port", str(judge_w10.SECOND_PORT), "-np", "1", "-c", str(JUDGE_LOCAL_CTX), "-ngl", "0", "--no-mmap", "--no-webui"] if second else ["false"]
+    judge_w10.SECOND_CMD = [link, "-m", second[0], "--host", "127.0.0.1", "--port", str(judge_w10.SECOND_PORT), "-np", "1", "-c", str(JUDGE_LOCAL_CTX), "-ngl", "0", "--load-mode", "none", "--no-webui"] if second else ["false"]
     readme = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md")
     db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")
     w10 = (fcfg.get("hosts", "gen_url") or "").rstrip("/")
@@ -4287,7 +4287,7 @@ def judge_local_loop(a):
                 if quiet < 3 or not used or int(used[int(card)]) > 600:   # a chain between two rows: its next row comes within seconds, and the card must be empty
                     time.sleep(5)
                     continue
-                srv = subprocess.Popen([link, "-m", model, "--host", "127.0.0.1", "--port", str(JUDGE_LOCAL_PORT), "-np", "1", "-c", str(JUDGE_LOCAL_CTX), "-ngl", "99", "--no-mmap", "--no-webui"], env=env, stdin=subprocess.DEVNULL, stdout=open(os.path.join(QDIR, "judge-server.log"), "w"), stderr=subprocess.STDOUT)
+                srv = subprocess.Popen([link, "-m", model, "--host", "127.0.0.1", "--port", str(JUDGE_LOCAL_PORT), "-np", "1", "-c", str(JUDGE_LOCAL_CTX), "-ngl", "99", "--load-mode", "none", "--no-webui"], env=env, stdin=subprocess.DEVNULL, stdout=open(os.path.join(QDIR, "judge-server.log"), "w"), stderr=subprocess.STDOUT)
                 for _ in range(60):
                     if judge_w10.server_up(url) or rows_want_card(card, best) or srv.poll() is not None: break
                     time.sleep(3)
