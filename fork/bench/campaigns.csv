@@ -13820,3 +13820,4 @@ pin_views6-rg-ink2m-ub512-ppl,2026-11-30 13:46:35,bench /m/ink/Inkling-2-Mini-UD
 pin_views6-rg-ink2m-ppl,2026-11-30 13:48:09,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds pin_views6 variants v test ppl n=2,,
 pin_views6-rg-qwen36-ppl,2026-11-30 13:49:50,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds pin_views6 variants v test ppl n=2,,
 pin_views6-rg-olmoe-ppl,2026-11-30 13:51:01,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds pin_views6 variants v test ppl n=2,,
+pin_views6-r1-q36-pf12k1k,2026-11-30 13:54:28,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds pin_views6 variants v test pf12k n=2,,
