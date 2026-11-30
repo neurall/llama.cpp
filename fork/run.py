@@ -4170,6 +4170,14 @@ def is_viewer(pid, argv):   # a foreground `run [LIST ...]` or `bg ...` only sho
     return argv[i + 1] == "bg" or not rest or "-c" in rest or os.path.exists(os.path.join(runs, rest[0] + ".csv"))
 
 
+def remote_rows_argv(argv):
+    """True for a run.py process that drives another machine (-pc pc3, -hw w10 ...): it holds no card here"""
+    return any(a in ("-pc", "-hw", "--machine") and b in ("pc2", "pc3", "w10") for a, b in zip(argv, argv[1:]))
+
+
+assert remote_rows_argv(["python3", "run.py", "run", "x", "-pc", "pc3"]) and not remote_rows_argv(["python3", "run.py", "run", "x", "-onl", "pc3"])
+
+
 def rows_want_card(card, best):
     """True while a measured row may need this card: a llama-* process or a run.py row command, unless it is limited to other cards (its CUDA_VISIBLE_DEVICES, or -ng 1 when the judge is not on the fastest card)"""
     me = os.getpid()
@@ -4179,6 +4187,7 @@ def rows_want_card(card, best):
             argv = open(f"/proc/{d}/cmdline").read().split("\0")
             comm = open(f"/proc/{d}/comm").read().strip()
             if not comm.startswith("llama-") and not (any(x.endswith("run.py") for x in argv) and GPU_SUBCOMMANDS & set(argv)): continue
+            if not comm.startswith("llama-") and remote_rows_argv(argv): continue
             if is_viewer(int(d), argv[:-1]): continue   # a live view (a plain `run` left open held the judge off both free cards for the whole day, 2026-11-30)
             env = dict(x.split("=", 1) for x in open(f"/proc/{d}/environ").read().split("\0") if "=" in x)
         except (OSError, ValueError):
