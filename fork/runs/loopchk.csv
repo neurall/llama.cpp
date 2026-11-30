@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+loop-ink-32g,ink2m,4,pf12k1k,1024,"--moe sim-vram=8192,sim-ram=32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off
