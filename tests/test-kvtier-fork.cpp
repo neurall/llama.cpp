@@ -289,8 +289,10 @@ static const keep_case W10_INK_12K { "W10 Inkling 12k: q8_0 (290 blocks)", 290 *
 // decode one token f16 10/25/80 us (assumed), q8_0 1.3x (assumed)
 static kvx_att_pts pc1_pts(double scale) {
     kvx_att_pts a;
-    const double pp[3] = { 606, 2221, 8426 }, dec[3] = { 10, 25, 80 };
+    const double pp[3] = { 606, 2221, 8426 }, dec[3] = { 10, 25, 80 }, C[3] = { 2048, 8192, 32768 };
+    a.n = 3;
     for (int k = 0; k < 3; ++k) {
+        a.C[k] = C[k];
         a.pp[0][k] = scale * pp[k];  a.pp[1][k]  = scale * (pp[k] + 2990);
         a.dec[0][k] = scale * dec[k]; a.dec[1][k] = scale * dec[k] * 1.3;
     }
@@ -332,8 +334,11 @@ static void test_keep_cases() {
     report("no bytes taken: no miss time, f16", a0 + d0 == 0.0 && kvx_keep_by_time(0, true, 0.0, 0.0) == 0);
     const kvx_att_pts a = pc1_pts(1.0);
     bool mono = true;
-    for (double c = 1024; c < 300000; c *= 1.5) { mono = mono && kvx_att_at(a.C, a.pp[0], c * 1.5) >= kvx_att_at(a.C, a.pp[0], c); }
-    report("attention does not fall with the cells (to 300k)", mono, fmt("%.0f us at 32k, %.0f at 256k", kvx_att_at(a.C, a.pp[0], 32768), kvx_att_at(a.C, a.pp[0], 262144)));
+    for (double c = 1024; c < 300000; c *= 1.5) { mono = mono && kvx_att_at(a.C, a.pp[0], a.n, c * 1.5) >= kvx_att_at(a.C, a.pp[0], a.n, c); }
+    report("attention does not fall with the cells (to 300k)", mono, fmt("%.0f us at 32k, %.0f at 256k", kvx_att_at(a.C, a.pp[0], a.n, 32768), kvx_att_at(a.C, a.pp[0], a.n, 262144)));
+    const double C5[5] = { 2048, 8192, 32768, 131072, 262144 }, t5[5] = { 1, 4, 16, 70, 150 };
+    report("five timed points: each point exact, linear between", kvx_att_at(C5, t5, 5, 131072) == 70 && kvx_att_at(C5, t5, 5, 196608) == 110,
+           fmt("%.1f at 128k, %.1f at 192k", kvx_att_at(C5, t5, 5, 131072), kvx_att_at(C5, t5, 5, 196608)));
     report("q8_0 not holding the request: f16 stays", kvx_keep_by_time(0, false, 1e9, 0.0) == 0);
     report("a quant tier is never moved", kvx_keep_by_time(1, true, 0.0, 1e9) == 1 && kvx_keep_by_time(2, true, 0.0, 1e9) == 2);
 }

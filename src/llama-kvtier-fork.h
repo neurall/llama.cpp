@@ -122,14 +122,17 @@ static inline size_t kvx_miss_ms(std::vector<kvx_blk> & blk, double evict, doubl
     }
     return n;
 }
-// One layer's attention at c cells from three probed points C[0..2] (times t for the probe's token count): linear between them, past the last the last segment's
-// slope (the quadratic through them fell past 32k on Qwen3.8: 7.1 ms at 256k for 8.4 at 32k), never below 0.
-static inline double kvx_att_at(const double C[3], const double t[3], double c) {
-    const int k = c <= C[1] ? 0 : 1;
+// One layer's attention at c cells from n timed points C[0..n) (times t): linear between them, past the last the last segment's slope (the quadratic through
+// 2k/8k/32k fell past 32k on Qwen3.8: 7.1 ms at 256k for 8.4 at 32k), never below 0.
+static inline double kvx_att_at(const double * C, const double * t, int n, double c) {
+    if (n < 2) { return n == 1 ? t[0] * c / C[0] : 0.0; }
+    int k = 0;
+    while (k + 2 < n && c > C[k + 1]) { k++; }
     return std::max(0.0, t[k] + (c - C[k]) * (t[k + 1] - t[k]) / (C[k + 1] - C[k]));
 }
-// The attention probe of one layer per KV type ([0] f16, [1] q8_0) at three cell counts: pp for T query tokens (a prompt pass), dec for one (a decode step), us.
-struct kvx_att_pts { double C[3] = { 2048, 8192, 32768 }, T = 512, pp[2][3] = {}, dec[2][3] = {}; };
+// The attention of one layer timed per KV type ([0] f16, [1] q8_0) at n cell counts up to the model's context: pp for T query tokens (a prompt pass), dec for
+// one (a decode step), us, the median of the repeats.
+struct kvx_att_pts { int n = 0; double T = 512, C[8] = {}, pp[2][8] = {}, dec[2][8] = {}; };
 // What q8_0's attention costs a request more than f16's (ms): every attention layer (win: 0 = sees the whole context, else its sliding window), the prompt's tokens
 // at the prompt's mean cells, the answer's at the prompt plus half the answer. A sparse gate > 0: above it the attention gathers a fixed selection, priced at the gate.
 static inline void kvx_att_extra_ms(const kvx_att_pts & a, const std::vector<double> & win, double gate, double n_prompt, double n_dec, double & pp_ms, double & dec_ms) {
@@ -137,8 +140,8 @@ static inline void kvx_att_extra_ms(const kvx_att_pts & a, const std::vector<dou
     for (double w : win) {
         auto at = [&](double c) { c = w > 0.0 ? std::min(c, w) : c; return gate > 0.0 ? std::min(c, gate) : c; };
         const double cp = at(0.5 * n_prompt), cd = at(n_prompt + 0.5 * n_dec);
-        pp_ms  += n_prompt * (kvx_att_at(a.C, a.pp[1], cp) - kvx_att_at(a.C, a.pp[0], cp)) / a.T / 1e3;
-        dec_ms += n_dec * (kvx_att_at(a.C, a.dec[1], cd) - kvx_att_at(a.C, a.dec[0], cd)) / 1e3;
+        pp_ms  += n_prompt * (kvx_att_at(a.C, a.pp[1], a.n, cp) - kvx_att_at(a.C, a.pp[0], a.n, cp)) / a.T / 1e3;
+        dec_ms += n_dec * (kvx_att_at(a.C, a.dec[1], a.n, cd) - kvx_att_at(a.C, a.dec[0], a.n, cd)) / 1e3;
     }
 }
 // f16 while its extra misses cost less time than q8_0's slower attention (or, once both are measured for this size, the faster measured tier); q8_0 only when it holds
