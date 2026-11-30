@@ -11343,6 +11343,8 @@ def cmd_stop(a):
         print(f"  task {tops.index(top_of(p)) + 1}  {kind:8} {p:>8}  {' '.join(procs[p][0])[:100]}")
     if a.dry:
         return
+    for p in sorted(targets):   # every stop is in the watch log: who was stopped and by which call (user 2026-11-30: "so stuff is logged")
+        runlog(f"stop ({' '.join(sys.argv[2:]) or 'all'}): task {tops.index(top_of(p)) + 1} pid {p}: {' '.join(procs[p][0])[:300]}")
     def alive(p):
         argv, _ = read_proc(p)
         return argv is not None
