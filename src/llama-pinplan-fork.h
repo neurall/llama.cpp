@@ -11,9 +11,12 @@
 // 2026-11-30: a fused gate_up goes to the pool too. The cache splits a mapped one into gate and up views of the file (gate_up_split_layer: each half's
 // experts read from the file by stride 2 x half, the RAM pool keyed the same way), so pinning it in tensor order is no longer needed. It took 8.68 GiB
 // of an Inkling W10 pin budget of 8.4-12.7 and left the pool 0.05-4 GiB: the hot experts by heat lost to the fused tensor by position (user: no mmap reads).
+// only the expert weight tensors: their small companions (Inkling 2's per-expert ".scale", 512 B) are read whole as host bytes (the cache's device copy,
+// the bell pool's CPU misses); with no mapping a pooled one had no bytes and the cache's start segfaulted reading it (2026-11-30)
 static inline bool pin_plan_fork_pool_tensor(const char * name, bool pool, bool fits_pin) {
     (void) fits_pin;
-    return pool && strstr(name, "_exps") != nullptr;
+    const char * e = strstr(name, "_exps");
+    return pool && e != nullptr && strstr(e, ".scale") == nullptr && strstr(e, "_scale") == nullptr;
 }
 
 // how the pin budget splits between the loader and the RAM pool: the loader's walk (llama-model-loader.cpp, select buft) over the host tensors in tensor
