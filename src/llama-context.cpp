@@ -1207,7 +1207,12 @@ static void draft_park_drop(const void * ctx, bool all) {
     for (auto & [k, s] : it->second.slots) { if (k != it->second.cur) { s.active = false; s.sched.reset(); } }
 }
 
+// layer-major: each context's pinned state rows (decode), freed with the context
+static std::mutex lm_buf_mtx;
+static std::unordered_map<const llama_context *, ggml_backend_buffer_ptr> lm_bufs;
+
 llama_context::~llama_context() {
+    { std::lock_guard<std::mutex> lk(lm_buf_mtx); lm_bufs.erase(this); }
     llama_tokheat_dump_fork();   // --moe tokheat=DIR: whatever the last request left
     if (g_lt.ctx == this) { g_lt.ctx = nullptr; }   // research trace (log=l, log=x): the callback state must not point at a freed context
     if (moe_embsnap_enabled()) {   // research (--moe log=e): at exit only, the last layer embedding of the last token of the last graph; nothing is read while running
@@ -5894,14 +5899,28 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (lm_groups.size() < 2) { lm_groups.clear(); }
     }
     const size_t lm_n = lm_groups.empty() ? 1 : lm_groups.size();
-    std::vector<float> lm_state;   // shortcut: pageable host rows, the state in pinned memory is step 4b
+    // the state rows in pinned memory of the output card's host type (as buf_output): the group graphs' copies out of the card run async, and set_input reads
+    // them without a pageable bounce. One buffer per context, kept between calls and grown to the largest call (host memory only: a grow frees and allocates once)
+    float * lm_state_p = nullptr;
+    size_t  lm_state_n = 0;
     const bool lm_hc = model.arch == LLM_ARCH_QWEN4EXP;   // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state
     const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc ? (int64_t) model.hparams.dsv4_hc_mult : 1);
     if (lm_n > 1) {
-        lm_state.resize((size_t) n_tokens_all * (size_t) lm_embd);
+        lm_state_n = (size_t) n_tokens_all * (size_t) lm_embd;
+        std::lock_guard<std::mutex> lk(lm_buf_mtx);
+        auto & lb = lm_bufs[this];
+        if (!lb || ggml_backend_buffer_get_size(lb.get()) < lm_state_n * sizeof(float)) {
+            lb.reset();
+            ggml_backend_dev_t od = model.dev_output();
+            ggml_backend_buffer_type_t hb = od ? ggml_backend_dev_host_buffer_type(od) : nullptr;
+            lb.reset(ggml_backend_buft_alloc_buffer(hb ? hb : ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float)));
+            if (!lb && hb) { lb.reset(ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float))); }   // no pinned memory left: pageable
+            GGML_ASSERT(lb && "layer-major: no host memory for the state rows");
+        }
+        lm_state_p = (float *) ggml_backend_buffer_get_base(lb.get());
         static int said = 0;
         if (said++ < 4) { LLAMA_LOG_WARN("%s: layer-major: %lld tokens in %zu groups of %d layers, state %.1f MiB\n", __func__, (long long) n_tokens_all, lm_n, lm_size,
-                                         lm_state.size() * sizeof(float) / 1048576.0); }
+                                         lm_state_n * sizeof(float) / 1048576.0); }
     }
     struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_moe_cache_lm_group_fork(-1, -1); } } } lm_reset { lm_n > 1 };   // every return
     for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
@@ -5918,7 +5937,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         llama_ubatch lm_ub;   // a later group's pass: the same tokens, the residual stream rows as its input
         if (lm_on && lm_g > 0) {
             lm_ub = ubatch_m;
-            float * st = lm_state.data() + (size_t) n_tokens_prev * (size_t) lm_embd;
+            float * st = lm_state_p + (size_t) n_tokens_prev * (size_t) lm_embd;
             if (lm_hc) { lm_ub.embd_state = st; }
             else       { lm_ub.token = nullptr; lm_ub.embd = st; }
         }
@@ -6136,7 +6155,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             GGML_ASSERT(t_st && t_st->ne[0] == lm_embd && t_st->ne[1] == (int64_t) ubatch.n_tokens && t_st->type == GGML_TYPE_F32 && "layer-major: the group's graph gave no state rows");
             ggml_backend_t be_st = ggml_backend_sched_get_tensor_backend(sched.get(), t_st);
             GGML_ASSERT(be_st != nullptr);
-            ggml_backend_tensor_get_async(be_st, t_st, lm_state.data() + (size_t) n_tokens_prev * (size_t) lm_embd, 0, ggml_nbytes(t_st));
+            ggml_backend_tensor_get_async(be_st, t_st, lm_state_p + (size_t) n_tokens_prev * (size_t) lm_embd, 0, ggml_nbytes(t_st));
             n_tokens_prev += ubatch.n_tokens;
             continue;
         }
