@@ -58,6 +58,7 @@
 #include <unordered_set>
 #include <vector>
 #include "llama-poolalloc-fork.h"
+#include "llama-poolguard-fork.h"   // the pool guard: the block that holds a write's bytes (guard_dma, guard_owners)
 #include "llama-room-fork.h"   // CUDA's room before a lend's scratch plan (room_lo_before_plan)
 #include "llama-poolv2-fork.h"   // pool v2 (fork/docs/pool-v2.md): the unit of an expert's views (pv2_shape_of)
 #include "llama-mapsync-fork.h"   // pool v2: expert tables to the card through a mapped ring
@@ -3280,6 +3281,7 @@ static bool node_indexed(const ggml_tensor * node, int k) {
         default:                 return false;
     }
 }
+static std::string guard_owners(moe_cache * mc, const moe_cache::alias_pool & ap, size_t lo, size_t hi);   // below: who holds [lo, hi) now
 static void pool_guard_access(const ggml_tensor * t, const void * ptr, size_t len, const char * op) {
     moe_cache * mc = g_cache;
     if (!mc || !t || t->name[0] == '\0') { return; }   // unnamed: our own writers, each with its own ledger line
@@ -3308,18 +3310,7 @@ static void pool_guard_access(const ggml_tensor * t, const void * ptr, size_t le
         if (!why) { return; }
         const int64_t nb = ++g_guard_bad;
         if (nb <= 64 || guard_level() >= 2) {
-            std::string owners;
-            for (const auto & sg : ap.segs) {
-                const size_t s0 = sg.base, s1 = sg.base + (size_t) sg.n * sg.B;
-                if (sg.B == 0 || hi <= s0 || lo >= s1 || sg.pcls < 0 || sg.pcls >= (int32_t) mc->pool.size()) { continue; }
-                const auto & ps = mc->pool[sg.pcls];
-                for (size_t b = (std::max(lo, s0) - s0) / sg.B; b < (size_t) sg.n && s0 + b * sg.B < hi && owners.size() < 400; ++b) {
-                    const int32_t own = b < ps.owner.size() ? ps.owner[b] : -9;
-                    const int32_t e   = own >= 0 && (size_t) own < mc->layers.size() && b < mc->layers[own].slot_expert.size() ? mc->layers[own].slot_expert[b] : -1;
-                    owners += tr_fmt(" class %d block %zu +%zu: %s", sg.pcls, b, std::max(lo, s0 + b * sg.B) - (s0 + b * sg.B),
-                            own >= 0 ? tr_fmt("L%d e%d", own, e).c_str() : own == -1 ? "free" : own == -2 ? "lent" : own == -3 ? "KV zone" : "?");
-                }
-            }
+            const std::string owners = guard_owners(mc, ap, lo, hi);
             LLAMA_LOG_ERROR("pool-guard: VIOLATION %lld on %s: %s %s '%s' (%s ne0 %lld, %s) writes [%.6f, %.6f) MiB (%zu bytes): %s; lend [0, %.3f) MiB, zone [%.3f, %.3f) MiB;%s\n",
                     (long long) nb, led_card(ap), op, graph ? "graph tensor" : cls ? "expert class tensor" : "tensor", t->name, ggml_type_name(t->type), (long long) t->ne[0],
                     t->buffer ? ggml_backend_buffer_name(t->buffer) : "no buffer", lo / 1048576.0, hi / 1048576.0, len, why, ap.want_b / 1048576.0, zlo / 1048576.0, zhi / 1048576.0,
@@ -3499,18 +3490,27 @@ static void led_dma(int device, const void * dst, size_t bytes, const char * who
 
 // --moe guard (debug), the kernel probe: what the kernels and the copies touch, checked where the backend-neutral hooks see them, before it happens. Nothing of it runs
 // with the guard off: the split and DMA hooks are only set with it. One violation report for all of them (pool_guard_access keeps its own for ggml's host-side writes).
+// the block that holds the bytes at lo now, whichever class's grid it is (llama-poolguard-fork.h; pcls -1: in no block)
+static poolg_hit guard_block(const moe_cache * mc, const moe_cache::alias_pool & ap, size_t lo) {
+    return poolg_block_at(ap.segs, [&](int32_t q) { return q >= 0 && q < (int32_t) mc->pool.size() ? (int32_t) mc->pool[q].owner.size() : 0; },
+                          [&](int32_t q, int32_t b) { return mc->pool[q].owner[b]; }, lo);
+}
+static const char * guard_owner_name(int32_t own) {
+    return own == -1 ? "free" : own == -2 ? "lent to a graph" : own == -3 ? "under the KV zone" : own == -4 ? "another class's bytes" : own == POOLX_ROOM ? "CUDA's room" :
+           own <= POOLX_SHADOW0 ? "a stream shadow's" : "of no layer";
+}
+// who holds [lo, hi) now, block by block: a layer's expert (L e), a stream shadow's (S e), free, lent, the KV zone, CUDA's room; "?": no class holds those bytes
 static std::string guard_owners(moe_cache * mc, const moe_cache::alias_pool & ap, size_t lo, size_t hi) {
     std::string owners;
-    for (const auto & sg : ap.segs) {
-        const size_t s0 = sg.base, s1 = sg.base + (size_t) sg.n * sg.B;
-        if (sg.B == 0 || hi <= s0 || lo >= s1 || sg.pcls < 0 || sg.pcls >= (int32_t) mc->pool.size()) { continue; }
-        const auto & ps = mc->pool[sg.pcls];
-        for (size_t b = (std::max(lo, s0) - s0) / sg.B; b < (size_t) sg.n && s0 + b * sg.B < hi && owners.size() < 400; ++b) {
-            const int32_t own = b < ps.owner.size() ? ps.owner[b] : -9;
-            const int32_t e   = own >= 0 && (size_t) own < mc->layers.size() && b < mc->layers[own].slot_expert.size() ? mc->layers[own].slot_expert[b] : -1;
-            owners += tr_fmt(" class %d block %zu +%zu: %s", sg.pcls, b, std::max(lo, s0 + b * sg.B) - (s0 + b * sg.B),
-                    own >= 0 ? tr_fmt("L%d e%d", own, e).c_str() : own == -1 ? "free" : own == -2 ? "lent" : own == -3 ? "KV zone" : "?");
-        }
+    for (size_t at = lo; at < hi && owners.size() < 400; ) {
+        const poolg_hit h = guard_block(mc, ap, at);
+        if (h.pcls < 0) { break; }
+        const int64_t lx = cs_li_of(mc, h.own);   // a layer's or a shadow's entry
+        const int32_t e  = lx >= 0 && (size_t) lx < mc->layers.size() + mc->shadows.size() && (size_t) h.b < csl(mc, (size_t) lx).slot_expert.size() ? csl(mc, (size_t) lx).slot_expert[h.b] : -1;
+        owners += tr_fmt(" class %d block %d +%zu: %s", h.pcls, h.b, at - h.lo,
+                h.own >= 0 ? tr_fmt("L%d e%d", h.own, e).c_str() : h.own <= POOLX_SHADOW0 ? tr_fmt("S%d e%d", POOLX_SHADOW0 - h.own, e).c_str() :
+                h.own == -1 ? "free" : h.own == -2 ? "lent" : h.own == -3 ? "KV zone" : h.own == POOLX_ROOM ? "CUDA's room" : "?");
+        at = h.hi;
     }
     return owners;
 }
@@ -3527,15 +3527,6 @@ static void guard_violation(moe_cache * mc, const moe_cache::alias_pool & ap, si
         GGML_ABORT("pool-guard: --moe guard=2 stops at the first violation (above)");
     }
 }
-// the block an offset lies in: its end, class and index (0 when the offset is in no block)
-static size_t guard_block(const moe_cache::alias_pool & ap, size_t lo, int32_t & pcls, size_t & b) {
-    for (const auto & sg : ap.segs) {
-        const size_t s0 = sg.base, s1 = sg.base + (size_t) sg.n * sg.B;
-        if (sg.B > 0 && lo >= s0 && lo < s1) { b = (lo - s0) / sg.B; pcls = sg.pcls; return s0 + (b + 1) * sg.B; }
-    }
-    return 0;
-}
-static const char * guard_owner_name(int32_t own) { return own == -1 ? "free" : own == -2 ? "lent to a graph" : own == -3 ? "under the KV zone" : "of no layer"; }
 // the device tables as last flushed: every expert they send to a block must be that block's expert of that layer, or the kernels read another expert's weights (or bytes
 // an upload is overwriting). Only the tables a node of this split reads (used): a later layer's table may still point at blocks given back, a prompt pass writes it
 // again before that layer's kernels (kg-f16-sim, 2026-11-29: 64 such lines for L11-L16 at a split of earlier layers)
@@ -3601,12 +3592,10 @@ static void guard_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_
                 } else if (zhi > zlo && lo >= zlo && lo < zhi) {
                     if (hi > zhi) { why = "reads past the end of the KV zone"; }
                 } else {
-                    int32_t pc = -1; size_t b = 0;
-                    const size_t bend = guard_block(ap, lo, pc, b);
-                    const int32_t own = bend && pc >= 0 && pc < (int32_t) mc->pool.size() && b < mc->pool[pc].owner.size() ? mc->pool[pc].owner[b] : -9;
-                    if (!bend)         { why = "reads pool bytes in no region"; }
-                    else if (hi > bend) { why = tr_fmt("reads past the end of its expert block (class %d block %zu)", pc, b); }
-                    else if (own < 0)   { why = tr_fmt("reads expert block %zu of class %d, which is %s", b, pc, guard_owner_name(own)); }
+                    const poolg_hit h = guard_block(mc, ap, lo);   // the block that holds these bytes now, whichever class's grid it is
+                    if (h.pcls < 0)                      { why = "reads pool bytes in no region"; }
+                    else if (!poolg_expert_owner(h.own)) { why = tr_fmt("reads expert block %d of class %d, which is %s", h.b, h.pcls, guard_owner_name(h.own)); }
+                    else if (hi > h.hi)                  { why = tr_fmt("reads past the end of its expert block (class %d block %d)", h.pcls, h.b); }
                 }
                 if (!why.empty()) {
                     guard_violation(mc, ap, lo, hi, tr_fmt("split %d of %d node %d %s '%s' src %d '%s' (%s): %s", split_id, n_splits, j, ggml_op_name(t->op), t->name, k,
@@ -3623,7 +3612,8 @@ static void guard_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_
     }
 }
 // copies into a pool as their streams run them (begin and end, ggml_cuda_dma): at the begin, where it writes (the lend, the zone, or inside one owned block) and whether another
-// copy still runs into the same bytes (two writers at once). The record's name pointer is the same at begin and end: the key.
+// copy still runs into the same bytes (two writers at once). The record's name pointer is the same at begin and end: the key. Until 2026-11-30 the block was looked up in the
+// class homes only and a stream shadow's owner counted as no layer's: 64 false lines in every stream run (bootbatch-s8 cells, W10 Inkling 2 Mini and Qwen3.8).
 struct guard_dma_ent { const char * key; const moe_cache::alias_pool * ap; size_t lo, hi; int64_t t0; std::string who; };
 static std::mutex g_gdma_mu;
 static std::vector<guard_dma_ent> g_gdma;
@@ -3650,13 +3640,11 @@ static void guard_dma(int device, const void * dst, size_t bytes, const char * w
         if (!named || hi <= ap.want_b || (zhi > zlo && lo >= zlo && hi <= zhi)) {
         } else if (lo < ap.want_b || (zhi > zlo && lo < zhi && hi > zlo)) {
             why = "across the edge of the lend or the KV zone";
-        } else {
-            int32_t pc = -1; size_t b = 0;
-            const size_t bend = guard_block(ap, lo, pc, b);
-            const int32_t own = bend && pc >= 0 && pc < (int32_t) mc->pool.size() && b < mc->pool[pc].owner.size() ? mc->pool[pc].owner[b] : -9;
-            if (!bend)          { why = "into pool bytes in no region"; }
-            else if (hi > bend) { why = tr_fmt("across the end of expert block %zu of class %d", b, pc); }
-            else if (own < 0)   { why = tr_fmt("into expert block %zu of class %d, which is %s", b, pc, guard_owner_name(own)); }
+        } else {   // the block that holds these bytes now: a grid block the ring claimed over another class's home too, a stream shadow's is an expert's
+            const poolg_hit h = guard_block(mc, ap, lo);
+            if (h.pcls < 0)                      { why = "into pool bytes in no region"; }
+            else if (!poolg_expert_owner(h.own)) { why = tr_fmt("into expert block %d of class %d, which is %s", h.b, h.pcls, guard_owner_name(h.own)); }
+            else if (hi > h.hi)                  { why = tr_fmt("across the end of expert block %d of class %d", h.b, h.pcls); }
         }
         const int64_t now = poolx_ranges<const void *>::now_us();
         {
