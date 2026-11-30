@@ -13691,3 +13691,8 @@ rel_ernie4-ek-lazy-12k-pf12k1k,2026-11-30 06:42:09,bench /m/ink/Inkling-2-Mini-U
 rel_ernie4-ek-eager-12k-pf12k1k,2026-11-30 06:44:39,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_ernie4 variants v test pf12k n=2,,
 rel_ernie4-ek2-ink-t-tetrisc,2026-11-30 07:48:06,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_ernie4 variants v test tetrisc n=2,,
 eager_kernels-ek2-ink-t-tetrisc,2026-11-30 07:49:09,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds eager_kernels variants v test tetrisc n=2,,
+rel_ernie4-ek2-ink-t-tetrisc,2026-11-30 07:53:41,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_ernie4 variants v test tetrisc n=2,,
+eager_kernels-ek2-ink-t-tetrisc,2026-11-30 07:54:44,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds eager_kernels variants v test tetrisc n=2,,
+rel_ernie4-ek2-ink-12k-pf12k1k,2026-11-30 07:55:51,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_ernie4 variants v test pf12k n=2,,
+eager_kernels-ek2-ink-12k-pf12k1k,2026-11-30 07:58:21,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds eager_kernels variants v test pf12k n=2,,
+rel_ernie4-ek2-ink-12k-8g-pf12k1k,2026-11-30 08:00:55,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds rel_ernie4 variants v test pf12k n=2,,
