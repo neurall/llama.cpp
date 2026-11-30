@@ -11247,6 +11247,10 @@ def cmd_stop(a):
         if p not in protected and rp and rp != "pc1" and want_pc not in ("all", rp):
             print(f"  remote   {p:>8}  left running ({rp}; stop -pc {rp} stops it)  {' '.join(argv)[:80]}")
             protected.add(p)
+        # stop -pc pc3 stops only pc3's runs: it also ended PC1's gate (2026-11-30); -pc all stops both
+        elif p not in protected and is_harness(argv) and want_pc not in ("", "all", "pc1") and (rp or "pc1") != want_pc:
+            print(f"  local    {p:>8}  left running (runs on {rp or 'pc1'}, not {want_pc})  {' '.join(argv)[:80]}")
+            protected.add(p)
     roots = {p for p, (argv, _) in procs.items() if p not in protected and (is_driver(p, argv) or is_harness(argv) or is_tool(argv) or (os.path.basename(argv[0]) in ("flock", "timeout") and any(x.endswith("run.py") for x in argv)))}
     scripts = set()
     for r in roots:   # the scripts above the harness: they would start the next cell
@@ -13197,7 +13201,7 @@ if __name__ == "__main__":
     st.add_argument("--grace", type=float, default=10.0, help="seconds between SIGTERM and SIGKILL")
     st.add_argument("--wait-gpu", type=float, default=60.0, help="seconds to wait until the GPUs have no memory in use")
     st.add_argument("--no-power", action="store_true", help="leave the power limits alone")
-    st.add_argument("-pc", "--pc", dest="stop_pc", default="", help="also stop the runs on this remote machine (pc3 ...) or 'all'; by default a run started with -pc for another machine is left running")
+    st.add_argument("-pc", "--pc", dest="stop_pc", default="", help="stop only the runs on this machine (pc3 ...), or 'all' for every machine; by default the runs of PC1 only")
     qq = sp.add_parser("queue", help="the bench queue (queued.service): add TASK_ID --cli '...' [--order N] [--note ..]  |  add-json (a JSON list on stdin)  |  backups  |  pause (no new task starts; the running one finishes) / resume / status; edits take the queue's own file lock and keep the last 3 versions of tasks.csv")
     qq.add_argument("action", choices=["add", "add-json", "del", "backups", "pause", "resume", "status"])
     qq.add_argument("task_id", nargs="?")
