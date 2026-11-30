@@ -1824,9 +1824,11 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     void llama_dsplit_state_set_fork(const char * what, const std::string & v);
     // --moe kv-keep-experts correction: the request before this one ran with the KV type now in place; its measured prompt and answer us per token go to its size bucket
     static struct { bool on = false; int bucket = 0; int64_t tp = 0, te = 0; int32_t np = 0, ne = 0; } kvm;
+    static kvx_ring ring;   // the last 10 requests' prompt tokens computed and answer tokens decoded (the server's prompt_n and predicted_n)
     const auto meas_key = [](int b, int ty) { return format("kvkeep.b%d.%s", b, ty == 0 ? "f16" : "q8_0"); };
     if (min_tier >= 0) {
         const int32_t dp = n_p_eval - kvm.np, de = n_eval - kvm.ne;
+        if (kvm.on && dp >= 0 && de >= 0 && dp + de > 0) { kvx_ring_add(ring, (double) dp, (double) de); }
         if (kvm.on && (kv_tier == 0 || kv_tier == 1) && dp >= 0 && de >= 0 && dp + de > 0) {
             std::string v;
             kvx_meas m;
@@ -1876,7 +1878,14 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
             const double gbs = e0 > e1 && q8_holds ? llama_moe_cache_kv_blocks_fork(blk, &prior) : 0.0;
             const bool probed = gbs > 0.0 && llama_dsplit_att_kv_fork(att);
             int t2 = tier;
-            const double n_dec = (double) std::min<uint32_t>(g_request_out_fork, n_tokens), n_prompt = (double) n_tokens - n_dec;
+            // the answer priced: the workload ring's median answer, at most this request's max_tokens (a cap, not a length); empty ring: max_tokens.
+            // shortcut: an explicit preference (--prefer, next) is to override the ring
+            const double n_max = (double) std::min<uint32_t>(g_request_out_fork, n_tokens), n_prompt = (double) n_tokens - n_max;
+            const double n_dec = kvx_ring_answer(ring, n_max);
+            double w_in, w_out;
+            kvx_ring_weights(ring, n_prompt, n_max, w_in, w_out);
+            const std::string wl = format("workload: %d requests, prompt %.0f%% / answer %.0f%% of their tokens, answer priced at %.0f of max %.0f", ring.n, 100.0 * w_in, 100.0 * w_out,
+                                          n_dec, n_max);
             kvx_meas ms[2];
             for (int ty = 0; ty < 2; ++ty) {
                 std::string v;
@@ -1888,8 +1897,8 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
                 const double f16_ms = (n_prompt * ms[0].pp + n_dec * ms[0].dec) / 1e3, q8_ms = (n_prompt * ms[1].pp + n_dec * ms[1].dec) / 1e3;
                 t2 = kvx_keep_by_time(tier, q8_holds, f16_ms, q8_ms);
                 LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens (%.0f prompt, %.0f answer): f16 takes %.0f MiB of experts more than q8_0; measured at this size (bucket %d): f16 %.1f / %.1f us "
-                               "per prompt / answer token (%d requests) = %.0f ms, q8_0 %.1f / %.1f us (%d) = %.0f ms: %s\n", __func__, n_tokens, n_prompt, n_dec, (e0 - e1) / 1048576.0,
-                               kvx_bucket(n_tokens), ms[0].pp, ms[0].dec, ms[0].n, f16_ms, ms[1].pp, ms[1].dec, ms[1].n, q8_ms, t2 == 1 ? "q8_0, the experts stay" : "f16");
+                               "per prompt / answer token (%d requests) = %.0f ms, q8_0 %.1f / %.1f us (%d) = %.0f ms (%s): %s\n", __func__, n_tokens, n_prompt, n_dec, (e0 - e1) / 1048576.0,
+                               kvx_bucket(n_tokens), ms[0].pp, ms[0].dec, ms[0].n, f16_ms, ms[1].pp, ms[1].dec, ms[1].n, q8_ms, wl.c_str(), t2 == 1 ? "q8_0, the experts stay" : "f16");
             } else if (e0 <= e1 || !q8_holds) {
                 LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB%s: f16\n", __func__, n_tokens, e0 / 1048576.0, e1 / 1048576.0,
                                q8_holds ? "" : " (q8_0 does not hold the request)");
@@ -1909,10 +1918,10 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
                 kvx_att_extra_ms(att, win, gate, n_prompt, n_dec, a_pp, a_dec, at);
                 t2 = kvx_keep_by_time(tier, q8_holds, m_pp + m_dec, a_pp + a_dec);
                 LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens (%.0f prompt in %.0f passes of %.0f, %.0f answer): f16 takes %.0f MiB of experts more than q8_0 (%zu coldest of %zu "
-                               "blocks, asked %.4f..%.4f per token%s, %.1f GB/s): f16 misses %.0f + %.0f ms; q8_0 attention %.0f + %.0f ms more (timed: prompt f16 %.0f, q8_0 %.0f ms; answer f16 %.0f, q8_0 %.0f ms; %zu layers at %.0f / %.0f cells%s): %s\n",
+                               "blocks, asked %.4f..%.4f per token%s, %.1f GB/s): f16 misses %.0f + %.0f ms; q8_0 attention %.0f + %.0f ms more (timed: prompt f16 %.0f, q8_0 %.0f ms; answer f16 %.0f, q8_0 %.0f ms; %zu layers at %.0f / %.0f cells%s; %s): %s\n",
                                __func__, n_tokens, n_prompt, passes, pass_tok, n_dec, (e0 - e1) / 1048576.0, n_out, blk.size(), blk.front().p, blk[n_out ? n_out - 1 : 0].p,
                                prior ? " (no uses counted yet: the uniform prior)" : "", gbs, m_pp, m_dec, a_pp, a_dec, at[0], at[1], at[2], at[3], win.size(), 0.5 * n_prompt, n_prompt + 0.5 * n_dec,
-                               gate > 0.0 ? format(", above %.0f the sparse gather", gate).c_str() : "", t2 == 1 ? "q8_0, the experts stay" : "f16");
+                               gate > 0.0 ? format(", above %.0f the sparse gather", gate).c_str() : "", wl.c_str(), t2 == 1 ? "q8_0, the experts stay" : "f16");
             }
             tier = t2;
         }
