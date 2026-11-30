@@ -21927,9 +21927,19 @@ static bool bell_pool_check(bell_chain & c) {
     c.up = up; c.gate = gate; c.down = down;
     return true;
 }
-static const char * bell_pool_expert(const ggml_tensor * w, int32_t e) {
+// own: the exchange's copies for the pool-full reads: it holds up to 3 x 64 pointers at once, the read ring 8 (pin_all_ram Inkling 16 GB sim 2026-11-30:
+// segfault of several pool threads on a reused ring buffer)
+static const char * bell_pool_expert(const ggml_tensor * w, int32_t e, std::vector<std::vector<uint8_t>> & own) {
     const moe_cache * mc = g_cache;
-    if (mc && mc->rp_on) { if (const void * p = rp_cpu_ptr(w, e)) { return (const char *) p; } }   // the pinned pool's copy, as the CPU op reads it (ggml_cpu_expert_ptr_hook)
+    t_src_transient = false;
+    if (mc && mc->rp_on) {
+        if (const char * p = (const char *) rp_cpu_ptr(w, e)) {   // the pinned pool's copy, as the CPU op reads it (ggml_cpu_expert_ptr_hook)
+            if (!t_src_transient) { return p; }
+            t_src_transient = false;
+            own.emplace_back((const uint8_t *) p, (const uint8_t *) p + w->nb[2] + (1u << 16));   // a moved vector keeps its bytes' address
+            return (const char *) own.back().data();
+        }
+    }
     return (const char *) w->data + (size_t) e * w->nb[2];
 }
 // the pool runs the chain: false when this chain is not one it can run (the caller runs the graph)
@@ -21972,10 +21982,11 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     auto scale_at = [](const ggml_tensor * sc, int32_t e) { return sc ? ((const float *) sc->data)[e] : 1.0f; };
     const size_t row = sizeof(float) * (size_t) c.b->n_embd;
     const int32_t n_pick = ggml_bell_picks(c.b);
+    std::vector<std::vector<uint8_t>> own;
     for (int i = 0; i < n_pick; ++i) {
         if (miss[i] < 0) { continue; }
         if (L.scaled) { L.s_up[L.n] = scale_at(c.s_up, miss[i]); L.s_gate[L.n] = scale_at(c.s_gate, miss[i]); L.s_down[L.n] = scale_at(c.s_down, miss[i]); }
-        L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i]); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i]); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i]);
+        L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i], own); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i], own); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i], own);
         L.out[L.n] = (float *) ((char *) ggml_bell_rows(c.b) + (size_t) i * row);
         L.xi[L.n]  = (uint8_t) (i / c.b->n_used);
         L.n++;
