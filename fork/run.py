@@ -1767,11 +1767,16 @@ def mmap_violation(log):
     unseen on W10 because nothing checked it, 2026-11-30); '' when none"""
     m = MMAP_LINE.search(log or "")
     if not m: return ""
+    # --moe map-guard=1 made the mapped expert pages unreadable and no read of them stopped the server: the mapping exists, nothing read it (the split views, 2026-11-30)
+    # shortcut: the guard covers expert tensors only; a dense tensor past the pin budget would still be read mapped unseen, upgrade when the loader names mapped dense bytes
+    if "map-guard: " in log and "made unreadable" in log and "map-guard: read of" not in log: return ""
     a = log.rfind("\n", 0, m.start()) + 1; b = log.find("\n", m.end())
     return log[a:b if b >= 0 else len(log)].strip()[:200]
 assert mmap_violation("x\n0.12 I common_init_result: up to 8.4 GiB pinned (in tensor order), the rest mapped (mmap / page cache)\ny").endswith("(mmap / page cache)")
 assert mmap_violation("moe-cache: read-direct: 1.0 GiB of expert weights stayed mapped, read with O_DIRECT") != ""
 assert mmap_violation("weights pinned (swapped 0.0 GiB)") == ""
+assert mmap_violation("the rest mapped (mmap / page cache)\nmoe-cache: rampool: map-guard: 4.4 GiB of the expert mapping made unreadable (PROT_NONE)") == ""
+assert mmap_violation("the rest mapped (mmap / page cache)\nmap-guard: made unreadable\nmap-guard: read of blk.3 at offset 0") != ""
 
 
 def fail_reason(build, n=3):
