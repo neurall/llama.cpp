@@ -22203,3 +22203,39 @@ LLAMA_API size_t llama_moe_cache_kv_evict_bytes_fork(int32_t tier, size_t n_cell
     }
     return ev;
 }
+
+// --moe kv-keep-experts by time (kv_fit_select): every cached expert as a block the KV could take, its ask rate per token from the layer's lifetime counts (n_used x its
+// share of the layer's uses; no uses counted yet: the uniform n_used / n_expert, *prior set) and its miss time per byte (upload over the card's link, the bytes still
+// mapped from the SSD at its rate when slower). Returns the link rate the misses go over (GB/s, the slowest), 0 = no cache.
+// shortcut: all cards' blocks in one list, each card's KV takes from its own; the coldest are about as cold on both (PC1: 51 and 47 evicted). Split when a card differs.
+// shortcut: glob_count counts a prompt batch once per expert, a decode step per token; the share is the heat of both.
+double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) {
+    out.clear();
+    if (prior) { *prior = false; }
+    moe_cache * mc = g_cache;
+    if (!mc) { return 0.0; }
+    const double ssd = pp_ssd_rate_gbs();
+    std::lock_guard<std::mutex> lock(mc->mtx);
+    double slow = 0.0;
+    for (const auto & l : mc->layers) {
+        if (l.home_li >= 0 || !l.pub.up_src || !l.pub.gate_src || !l.pub.down_src) { continue; }
+        const double gbs = llama_moe_cache_link_gbs_fork(mc->link_dev[l.link]);
+        if (gbs <= 0.0) { continue; }
+        slow = slow > 0.0 ? std::min(slow, gbs) : gbs;
+        const int64_t n_exp = std::max<int64_t>(1, l.pub.up_src->ne[2]);
+        const double  eb    = ((double) ggml_nbytes(l.pub.up_src) + (double) ggml_nbytes(l.pub.gate_src) + (double) ggml_nbytes(l.pub.down_src)) / (double) n_exp;
+        const double  k     = (double) std::max<int64_t>(1, mc->n_expert_used);
+        double sum = 0.0;
+        for (uint64_t c : l.glob_count) { sum += (double) c; }
+        if (sum <= 0.0 && prior) { *prior = true; }
+        ggml_backend_buffer_type_t pinned = ggml_backend_dev_host_buffer_type(mc->link_dev[l.link]);
+        for (size_t e = 0; e < l.expert_slot.size(); ++e) {
+            if (l.expert_slot[e] < 0) { continue; }
+            const double p  = sum > 0.0 && e < l.glob_count.size() ? k * (double) l.glob_count[e] / sum : k / (double) n_exp;
+            const double mb = ssd > 0.0 ? pp_mapped_expert_bytes(l, pinned, (int64_t) e) : 0.0;
+            const double us = std::max(eb / (gbs * 1e3), ssd > 0.0 ? mb / (ssd * 1e3) : 0.0);
+            out.push_back({ p, eb, us / eb });
+        }
+    }
+    return slow;
+}

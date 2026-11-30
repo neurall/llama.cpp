@@ -106,17 +106,21 @@ struct kvx_blk { double p, bytes, us_b; };
 // The time f16's extra eviction costs (ms): the KV takes the bytes from the cache, the coldest blocks drop out first. Decode: each asks p per token and misses;
 // a prompt pass of pass_tok tokens asks it at least once with 1 - (1 - p)^pass_tok, once per pass.
 // shortcut: the zone takes the blocks at its addresses, the hot ones among them come back and push the coldest out; their one upload is not counted.
-static inline void kvx_miss_ms(std::vector<kvx_blk> blk, double evict, double n_pass, double pass_tok, double n_dec, double & pp_ms, double & dec_ms) {
+// Returns how many blocks go; blk is left sorted coldest first.
+static inline size_t kvx_miss_ms(std::vector<kvx_blk> & blk, double evict, double n_pass, double pass_tok, double n_dec, double & pp_ms, double & dec_ms) {
     std::sort(blk.begin(), blk.end(), [](const kvx_blk & a, const kvx_blk & b) { return a.p < b.p; });
     pp_ms = dec_ms = 0.0;
     double took = 0.0;
+    size_t n = 0;
     for (const kvx_blk & b : blk) {
         if (took >= evict) { break; }
+        n++;
         took += b.bytes;
         const double ms = b.bytes * b.us_b / 1e3;
         dec_ms += n_dec * std::min(1.0, b.p) * ms;
         pp_ms  += n_pass * (1.0 - std::pow(1.0 - std::min(1.0, b.p), pass_tok)) * ms;
     }
+    return n;
 }
 // One layer's attention at c cells from three probed points C[0..2] (times t for the probe's token count): linear between them, past the last the last segment's
 // slope (the quadratic through them fell past 32k on Qwen3.8: 7.1 ms at 256k for 8.4 at 32k), never below 0.

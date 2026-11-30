@@ -51,6 +51,8 @@
 #include <windows.h>
 #endif
 
+LLAMA_API void llama_kv_fit_out_fork(uint32_t n_out);   // fork: llama-context.cpp (no header edit), the answer tokens of the next llama_kv_fit_select
+
 LLAMA_API void llama_dsplit_request_cells_fork(int64_t n);   // llama-dsplit-fork.cpp (no header edit)
 
 constexpr int HTTP_POLLING_SECONDS = 1;
@@ -4319,6 +4321,7 @@ private:
                             // cells the cache holds in place (nothing is lost). A KV that fills up later moves up a tier inside llama_decode (same batch again).
                             char note[512] = { 0 };
                             const int n_out = slot.task->params.n_predict > 0 ? slot.task->params.n_predict : (int) llama_moe_live_get("def_out_len");
+                            llama_kv_fit_out_fork((uint32_t) std::max(0, n_out));   // fork: kv-keep-experts prices the prompt and the answer apart
                             const int32_t r = llama_kv_fit_select(ctx_tgt, (uint32_t) (input_tokens.size() + n_out), 0, note, sizeof(note));
                             kv_tier_fit_ok = r >= 0;   // a tier holds this request: the capacity check below (current tier only) must not refuse what the ladder accepted
                             if (note[0]) { SLT_WRN(slot, "%s\n", note); }
