@@ -9,12 +9,14 @@
 //   [#8]      the lend potential walks the same gaps (block-aligned starts) as the placement              -> test_regress_potential_matches_place
 //   [#9]      capacity is the largest gap, not pool bytes / row                                           -> test_regress_capacity_is_gap
 //   [#10]     capacity and claim check are the LEAST over every card                                      -> test_regress_least_over_cards
+//   [2026-11-30] the pool guard names the block that holds a write's bytes (a claimed grid block, a stream shadow's) -> test_regress_guard_owner
 //   plus the allocator itself: block sizing, lend granularity (never more blocks than a class has), the owner ledger under random operations with a byte-exact
 //   check that no two owners claim the same byte, the gate, the range map's collision rule, and the range map and free list from many threads.
 //
 // build: cmake --build <dir> --target test-pool-fork;  run: ctest -R test-pool-fork   or   test-pool-fork [iterations] [seed]
 #include "../src/llama-poolalloc-fork.h"
 #include "../src/llama-kvzone-fork.h"
+#include "../src/llama-poolguard-fork.h"
 
 #include <atomic>
 #include <cstdarg>
@@ -1474,6 +1476,128 @@ static void test_regress_room_keeps_while_cache_free() {
     report("free exactly the tail area: the room keeps its blocks", !poolx_room_give_back_wanted(area, area));
 }
 
+// ---- the pool guard's owner of a write (guard_dma, guard_split_cb, guard_owners) ------------------------------------------------------------------------
+// [2026-11-30] --moe guard=1 logged 64 VIOLATION lines a run, none of them real: ring uploads into claimed grid blocks were judged by the home blocks under them
+// (-4), and a stream shadow's block counted as no layer's. The logs' own layouts and writes: the old rule flags them with the logs' numbers, the new one does not,
+// and still flags a write into a free, lent or CUDA's-room block, into bytes no class holds, and across a block's end. Then random grid pools, byte by byte: the
+// block poolg_block_at names is the one block over the byte whose owner is not -4.
+static void test_regress_guard_owner() {
+    printf("Testing the pool guard's owner of a write (claimed grid blocks, stream shadows; bootbatch-s8 cells 2026-11-30):\n");
+    auto old_at = [](const std::vector<tseg> & segs, const std::vector<tps> & ps, size_t at) {   // the rule before: the block of the class whose home covers the bytes
+        poolg_hit h;
+        for (const auto & sg : segs) {
+            if (sg.B == 0 || at < sg.base || at >= sg.base + (size_t) sg.n * sg.B) { continue; }
+            const int32_t b = (int32_t) ((at - sg.base) / sg.B);
+            h = { sg.pcls, b, ps[(size_t) sg.pcls].owner[(size_t) b], sg.base + (size_t) b * sg.B, sg.base + (size_t) (b + 1) * sg.B };
+            break;
+        }
+        return h;
+    };
+    auto new_at = [](const std::vector<tseg> & segs, const std::vector<tps> & ps, size_t at) {
+        return poolg_block_at(segs, [&](int32_t q) { return (int32_t) ps[(size_t) q].owner.size(); }, [&](int32_t q, int32_t b) { return ps[(size_t) q].owner[(size_t) b]; }, at);
+    };
+    // guard_dma's verdict on a named copy [lo, hi) outside the lend and the zone: "" or what is wrong (the old rule: its end first, then any owner below 0)
+    auto judge = [&](const std::vector<tseg> & segs, const std::vector<tps> & ps, size_t lo, size_t hi, bool old_rule) -> std::string {
+        const poolg_hit h = old_rule ? old_at(segs, ps, lo) : new_at(segs, ps, lo);
+        const std::string owner = fmt("class %d block %d +%zu owner %d", h.pcls, h.b, lo - h.lo, h.own), end = fmt("across the end of class %d block %d", h.pcls, h.b);
+        if (h.pcls < 0) { return "in no region"; }
+        if (old_rule)   { return hi > h.hi ? end : h.own < 0 ? owner : ""; }
+        return !poolg_expert_owner(h.own) ? owner : hi > h.hi ? end : "";
+    };
+    auto layout = [](const std::vector<tseg> & segs, const std::vector<int32_t> & grid) {   // grid[class]: the blocks of its grid (its home first)
+        std::vector<tps> ps(segs.size());
+        for (const auto & sg : segs) {
+            tps & s = ps[(size_t) sg.pcls];
+            s.owner.assign((size_t) grid[(size_t) sg.pcls], -4);
+            for (int32_t b = sg.n - 1; b >= 0; --b) { s.owner[(size_t) b] = -1; s.free.push_back(b); }
+            s.home_lo = 0; s.home_hi = sg.n;
+        }
+        return ps;
+    };
+    {   // bootbatch-s8-f16-full (Qwen3.8 IQ4_XS, a whole 24 GB card): "7310 x 2.24 MiB (43 layers), 230 x 3.32 MiB (1 layers, grid of 5682), 680 x 3.08 MiB (4
+        // layers, grid of 5878)", in the buffer class 1, 2, 0. Layer 2 (class 1) streams 512 experts into a home of 230: the ring claims grid blocks over class 0's home
+        const std::vector<tseg> segs = { { 1, 0, 3483776, 230 }, { 2, 801268480, 3231360, 680 }, { 0, 2998593280, 2344320, 7310 } };
+        std::vector<tps> ps = layout(segs, { 7310, 5682, 5878 });
+        poolx_take_bytes(segs, ps, 1, 1498, [](int32_t, int32_t) {});   // cls_claim of class 1 block 1498: class 0 blocks 947 and 948 give it their bytes
+        ps[1].owner[1498] = 2;                                            // pool_take: layer 2's
+        const size_t b0 = (size_t) 1498 * 3483776;                         // VIOLATIONS 1-3: one expert's up, gate and down (870400, 870400, 1740800 bytes)
+        const size_t w[3][2] = { { b0, b0 + 870400 }, { b0 + 870400, b0 + 1740800 }, { b0 + 1740800, b0 + 3481600 } };
+        const std::string o0 = judge(segs, ps, w[0][0], w[0][1], true), o1 = judge(segs, ps, w[1][0], w[1][1], true), o2 = judge(segs, ps, w[2][0], w[2][1], true);
+        report("full card, old rule: class 0 block 947 +32128, +902528 (-4), down across its end (the log)",
+               o0 == "class 0 block 947 +32128 owner -4" && o1 == "class 0 block 947 +902528 owner -4" && o2 == "across the end of class 0 block 947", o0 + "; " + o1 + "; " + o2);
+        std::string n;
+        for (const auto & x : w) { n += judge(segs, ps, x[0], x[1], false); }
+        report("full card, new rule: the three slices in layer 2's claimed class 1 block 1498 are fine", n.empty(), n);
+        ps[1].owner[1498] = -1;
+        const std::string f = judge(segs, ps, w[0][0], w[0][1], false);
+        ps[1].owner[1498] = 2;
+        const size_t c947 = 2998593280 + (size_t) 947 * 2344320;   // a class 0 copy into block 947, whose bytes class 1's grid holds or nobody does
+        const std::string g = judge(segs, ps, c947, c947 + 704000, false), x = judge(segs, ps, b0 + 3481600 - 64, b0 + 3483776 + 64, false);
+        report("full card, new rule: still flags a free block, bytes no class holds, a copy across the block's end", !f.empty() && !g.empty() && x == "across the end of class 1 block 1498",
+               f + "; " + g + "; " + x);
+    }
+    {   // bootbatch-s8-f16-sim (--moe sim-vram=8192): "1290 x 2.24 MiB (43 layers), 85 x 3.32 MiB (1 layers, grid of 967), 120 x 3.08 MiB (4 layers, grid of 951)";
+        // a layer in 4 chunks: chunks 1-3 are stream shadows over the blocks of the layer's class, their copies go through layer 0's views ("moe_cache_up.0")
+        const std::vector<tseg> segs = { { 1, 0, 3483776, 85 }, { 2, 296120960, 3231360, 120 }, { 0, 683884160, 2344320, 1290 } };
+        std::vector<tps> ps = layout(segs, { 1290, 967, 951 });
+        ps[0].free.erase(std::find(ps[0].free.begin(), ps[0].free.end(), 801));
+        ps[0].owner[801] = POOLX_SHADOW0 - 2;   // pool_take for a shadow's entry: the shadow's tag
+        const size_t s0 = 683884160 + (size_t) 801 * 2344320;   // VIOLATION 1: 704000 bytes at block 801 +0
+        const std::string o = judge(segs, ps, s0, s0 + 704000, true), n = judge(segs, ps, s0, s0 + 704000, false);
+        report("sim card, old rule: class 0 block 801 +0, a shadow's tag as no layer's (the log)", o == fmt("class 0 block 801 +0 owner %d", POOLX_SHADOW0 - 2), o);
+        report("sim card, new rule: a shadow's copy into its block is fine", n.empty(), n);
+        std::string bad;
+        for (int32_t own : { -1, -2, -3, POOLX_ROOM }) { ps[0].owner[801] = own; bad += judge(segs, ps, s0, s0 + 704000, false).empty() ? fmt(" %d passed", own) : ""; }
+        report("sim card, new rule: still flags a free, lent, zone or CUDA's-room block", bad.empty(), bad);
+    }
+    std::mt19937_64 rng(g_seed + 31);
+    long n_bytes = 0, bad_new = 0, miss_old = 0, two = 0; std::string first;
+    for (long it = 0; it < g_iters / 200; ++it) {
+        tpool p = make_pool(rng, false, true);
+        if (p.segs.size() < 2) { continue; }
+        for (int st = 0; st < 60; ++st) {
+            const size_t i = (size_t) (rng() % p.segs.size());
+            auto & ps = p.ps[i];
+            const int op = (int) (rng() % 5);
+            if (op <= 1) {   // a grid block claims other classes' bytes (cls_claim; no lend or zone here)
+                const int32_t b = (int32_t) (rng() % ps.owner.size());
+                if (ps.owner[(size_t) b] != -4) { continue; }
+                poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, [](int32_t, int32_t) {});
+                ps.owner[(size_t) b] = -1; ps.free.push_back(b);
+            } else if (op == 2) {   // pool_take of a free block: a layer's expert or a shadow's
+                if (ps.free.empty()) { continue; }
+                const int32_t b = ps.free.back(); ps.free.pop_back();
+                ps.owner[(size_t) b] = rng() % 2 ? (int32_t) (rng() % 4) : POOLX_SHADOW0 - (int32_t) (rng() % 3);
+            } else if (op == 3) {   // a block that holds an expert or a shadow's goes back (free at home, -4 in the grid)
+                const int32_t b = (int32_t) (rng() % ps.owner.size());
+                if (poolg_expert_owner(ps.owner[(size_t) b])) { poolx_give_back(ps, b); }
+            } else {   // the end of a prompt call: the shadows' blocks back (cs_shadow_drop), then every class home (cls_home)
+                for (auto & q : p.ps) { for (int32_t b = 0; b < (int32_t) q.owner.size(); ++b) { if (q.owner[(size_t) b] <= POOLX_SHADOW0) { poolx_give_back(q, b); } } }
+                for (int pass = 0; pass < 2; ++pass) { for (auto & q : p.ps) { poolx_home_pass(q, pass, [](int32_t, int32_t) {}); } }
+            }
+            std::vector<int> cnt(p.tail_end, 0);   // every block that is not -4, byte by byte: who holds what
+            std::vector<std::pair<int32_t, int32_t>> who(p.tail_end, { -1, -1 });
+            for (size_t c = 0; c < p.segs.size(); ++c) {
+                for (size_t b = 0; b < p.ps[c].owner.size(); ++b) {
+                    if (p.ps[c].owner[b] == -4) { continue; }
+                    for (size_t x = p.segs[c].base + b * p.segs[c].B; x < std::min(p.tail_end, p.segs[c].base + (b + 1) * p.segs[c].B); ++x) { cnt[x]++; who[x] = { p.segs[c].pcls, (int32_t) b }; }
+                }
+            }
+            for (size_t x = 0; x < p.tail_end; ++x) {
+                n_bytes++;
+                if (cnt[x] > 1) { two++; continue; }
+                const poolg_hit h = new_at(p.segs, p.ps, x), o = old_at(p.segs, p.ps, x);
+                const bool ok = cnt[x] == 0 ? h.own == -4 : h.pcls == who[x].first && h.b == who[x].second && h.lo <= x && x < h.hi;
+                if (!ok && bad_new++ == 0) { first = fmt("byte %zu: held by class %d block %d, named class %d block %d owner %d", x, who[x].first, who[x].second, h.pcls, h.b, h.own); }
+                miss_old += cnt[x] == 1 && !(o.pcls == who[x].first && o.b == who[x].second);
+            }
+        }
+    }
+    report("random grids: a byte has at most one holder", two == 0, fmt("%ld of %ld bytes held twice", two, n_bytes));
+    report("random grids: poolg_block_at names the holder of every byte", bad_new == 0 && n_bytes > 0, first);
+    report("random grids: the homes-only rule misses claimed grid bytes (not vacuous)", miss_old > 0, fmt("%ld of %ld bytes", miss_old, n_bytes));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1514,6 +1638,7 @@ int main(int argc, char ** argv) {
     test_regress_room_keeps_queued_uploads();
     test_regress_pool_holds_every_expert();
     test_regress_room_keeps_while_cache_free();
+    test_regress_guard_owner();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
