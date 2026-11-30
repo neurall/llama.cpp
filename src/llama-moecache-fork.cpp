@@ -5822,12 +5822,25 @@ static const void * moe_read_fn(const ggml_tensor * weight, size_t off, size_t n
     if (it == mc->rd_src.end() || it->second.first < 0) { return nullptr; }
     if (!dst) { return mc; }   // only asked
     if (split_loc sl; split_loc_of(weight, sl)) {   // a split view: each expert's bytes lie apart in the file (stride 2 x half), read piece by piece
-        uint8_t * out = (uint8_t *) (((uintptr_t) dst + 4095) & ~(uintptr_t) 4095);
-        if ((size_t) (out - (uint8_t *) dst) + n > cap) { return nullptr; }
-        const size_t esz = weight->nb[2];
+        // O_DIRECT like every other expert read (W10 Inkling 12k: buffered pieces cost the prompt 20%, 256-303 against 299-438 i/s): a run inside one
+        // expert is one file range, read straight into the caller's place; a run across experts is read piece by piece through a scratch buffer
+        const size_t esz = weight->nb[2], a = direct_align();
+        uint8_t * out = (uint8_t *) (((uintptr_t) dst + a - 1) & ~(uintptr_t) (a - 1));
+        const size_t room = cap - (size_t) (out - (uint8_t *) dst);
+        if (off / esz == (off + n - 1) / esz) {
+            const size_t e = off / esz, fo = sl.off + e*sl.stride + off % esz;
+            if (const char * got = read_direct(it->second.first, out, room, fo, n)) { return got; }
+            return pread_full(sl.fd, out, n, fo) && n <= room ? out : nullptr;
+        }
+        if (n > room) { return nullptr; }
+        thread_local std::vector<uint8_t> scratch;
         for (size_t done = 0; done < n; ) {
-            const size_t at = off + done, e = at / esz, in = at % esz, len = std::min(n - done, esz - in);
-            if (!pread_full(sl.fd, out + done, len, sl.off + e*sl.stride + in)) { return nullptr; }
+            const size_t at = off + done, e = at / esz, in = at % esz, len = std::min(n - done, esz - in), fo = sl.off + e*sl.stride + in;
+            if (scratch.size() < len + 3*a) { scratch.resize(len + 3*a); }
+            uint8_t * sb = (uint8_t *) (((uintptr_t) scratch.data() + a - 1) & ~(uintptr_t) (a - 1));
+            const char * got = read_direct(it->second.first, sb, scratch.size() - (size_t) (sb - scratch.data()), fo, len);
+            if (got) { memcpy(out + done, got, len); }
+            else if (!pread_full(sl.fd, out + done, len, fo)) { return nullptr; }
             done += len;
         }
         return out;
