@@ -9,6 +9,8 @@ static std::string g_dense_cache_out;   // fork: the dense cache this load write
 #include "llama-backend-fork.h"
 #include "llama-moestate-fork.h"
 #include <map>
+#include <mutex>
+#include <vector>
 
 #if defined(__linux__)
 #include <fcntl.h>
