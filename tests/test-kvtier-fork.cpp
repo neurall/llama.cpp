@@ -339,6 +339,9 @@ static void test_keep_cases() {
     const double C5[5] = { 2048, 8192, 32768, 131072, 262144 }, t5[5] = { 1, 4, 16, 70, 150 };
     report("five timed points: each point exact, linear between", kvx_att_at(C5, t5, 5, 131072) == 70 && kvx_att_at(C5, t5, 5, 196608) == 110,
            fmt("%.1f at 128k, %.1f at 192k", kvx_att_at(C5, t5, 5, 131072), kvx_att_at(C5, t5, 5, 196608)));
+    report("size buckets: 12k 1, 60k 4, 256k 6", kvx_bucket(14810) == 1 && kvx_bucket(69300) == 4 && kvx_bucket(262144) == 6 && kvx_bucket(100) == 0);
+    kvx_meas m = kvx_meas_add(kvx_meas_add({}, 400.0, 12000.0), 500.0, 0.0);
+    report("measured mean: two prompts, one answer", m.n == 2 && m.pp == 450.0 && m.dec == 12000.0, fmt("%.0f %.0f n=%d", m.pp, m.dec, m.n));
     report("q8_0 not holding the request: f16 stays", kvx_keep_by_time(0, false, 1e9, 0.0) == 0);
     report("a quant tier is never moved", kvx_keep_by_time(1, true, 0.0, 1e9) == 1 && kvx_keep_by_time(2, true, 0.0, 1e9) == 2);
 }

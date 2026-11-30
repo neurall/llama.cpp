@@ -135,14 +135,31 @@ static inline double kvx_att_at(const double * C, const double * t, int n, doubl
 struct kvx_att_pts { int n = 0; double T = 512, C[8] = {}, pp[2][8] = {}, dec[2][8] = {}; };
 // What q8_0's attention costs a request more than f16's (ms): every attention layer (win: 0 = sees the whole context, else its sliding window), the prompt's tokens
 // at the prompt's mean cells, the answer's at the prompt plus half the answer. A sparse gate > 0: above it the attention gathers a fixed selection, priced at the gate.
-static inline void kvx_att_extra_ms(const kvx_att_pts & a, const std::vector<double> & win, double gate, double n_prompt, double n_dec, double & pp_ms, double & dec_ms) {
-    pp_ms = dec_ms = 0.0;
+// tot (if asked): each type's whole attention, ms: prompt f16, prompt q8_0, answer f16, answer q8_0.
+static inline void kvx_att_extra_ms(const kvx_att_pts & a, const std::vector<double> & win, double gate, double n_prompt, double n_dec, double & pp_ms, double & dec_ms,
+                                    double * tot = nullptr) {
+    double t[4] = { 0.0, 0.0, 0.0, 0.0 };
     for (double w : win) {
         auto at = [&](double c) { c = w > 0.0 ? std::min(c, w) : c; return gate > 0.0 ? std::min(c, gate) : c; };
         const double cp = at(0.5 * n_prompt), cd = at(n_prompt + 0.5 * n_dec);
-        pp_ms  += n_prompt * (kvx_att_at(a.C, a.pp[1], a.n, cp) - kvx_att_at(a.C, a.pp[0], a.n, cp)) / a.T / 1e3;
-        dec_ms += n_dec * (kvx_att_at(a.C, a.dec[1], a.n, cd) - kvx_att_at(a.C, a.dec[0], a.n, cd)) / 1e3;
+        for (int ty = 0; ty < 2; ++ty) {
+            t[ty]     += n_prompt * kvx_att_at(a.C, a.pp[ty], a.n, cp) / a.T / 1e3;
+            t[2 + ty] += n_dec * kvx_att_at(a.C, a.dec[ty], a.n, cd) / 1e3;
+        }
     }
+    pp_ms = t[1] - t[0]; dec_ms = t[3] - t[2];
+    if (tot) { for (int k = 0; k < 4; ++k) { tot[k] = t[k]; } }
+}
+// --moe kv-keep-experts correction: requests of one size bucket (4k x 2^b tokens) run with a KV type store their measured prompt and answer us per token under it.
+static inline int kvx_bucket(size_t n_tokens) { int b = 0; while (b < 12 && ((size_t) 4096 << (b + 1)) <= n_tokens) { b++; } return b; }
+// one request's measured us per token merged into the stored mean (n requests so far); a side without tokens keeps its mean
+struct kvx_meas { double pp = 0.0, dec = 0.0; int n = 0; };
+static inline kvx_meas kvx_meas_add(kvx_meas m, double pp_us, double dec_us) {
+    const double w = 1.0 / (double) (m.n + 1);
+    m.pp  = pp_us  > 0.0 ? (m.pp  > 0.0 ? m.pp  + w * (pp_us  - m.pp)  : pp_us)  : m.pp;
+    m.dec = dec_us > 0.0 ? (m.dec > 0.0 ? m.dec + w * (dec_us - m.dec) : dec_us) : m.dec;
+    m.n++;
+    return m;
 }
 // f16 while its extra misses cost less time than q8_0's slower attention (or, once both are measured for this size, the faster measured tier); q8_0 only when it holds
 // the request. f16_ms, q8_ms: what each tier costs the request more than the other.
