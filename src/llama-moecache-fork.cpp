@@ -11622,6 +11622,15 @@ static bool gate_up_can_split(const ggml_tensor * gu) {
 static std::vector<ggml_backend_buffer_t> g_split_bufs;   // the pinned copies of file-mapped fused tensors; shortcut: kept for the process like g_split_ctx
 
 // the layer with its fused gate_up tensor split (a copy of it with ffn_gate_exps / ffn_up_exps set), or nullptr when it has none or it cannot be split here
+// address space no access is allowed to (a split view's data, gate_up_split_layer): reserved, never backed, a read of it faults
+static void * noaccess_reserve(size_t n) {
+#ifdef _WIN32
+    return VirtualAlloc(nullptr, n, MEM_RESERVE, PAGE_NOACCESS);
+#else
+    void * p = mmap(nullptr, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return p == MAP_FAILED ? nullptr : p;
+#endif
+}
 static const llama_layer * gate_up_split_layer(const llama_model & model, size_t il, std::vector<uint8_t> & tmp) {
     const llama_layer & l = model.layers[il];
     ggml_tensor * gu = l.ffn_gate_up_exps;
@@ -11652,7 +11661,12 @@ static const llama_layer * gate_up_split_layer(const llama_model & model, size_t
         ggml_tensor * g = ggml_new_tensor_3d(g_split_ctx, gu->type, gu->ne[0], n_ff, n_exp);
         ggml_tensor * u = ggml_new_tensor_3d(g_split_ctx, gu->type, gu->ne[0], n_ff, n_exp);
         GGML_ASSERT(g->nb[1] == gu->nb[1] && g->nb[2] == half);
-        g->buffer = u->buffer = gu->buffer;   // host-typed like the fused tensor; data stays null: every read goes to the file or the pool (src_expert_ptr)
+        g->buffer = u->buffer = gu->buffer;   // host-typed like the fused tensor: every read goes to the file or the pool (src_expert_ptr)
+        // data is address space with no access: the graph allocator takes a null data for a tensor still to place (ggml_backend_tensor_alloc asserted at start,
+        // 2026-11-30), and a reader left on src->data (the CPU kernel's fallback when the pool hook gives nothing) faults at once instead of reading wrong bytes
+        g->data = noaccess_reserve(ggml_nbytes(g));
+        u->data = noaccess_reserve(ggml_nbytes(u));
+        GGML_ASSERT(g->data && u->data);
         ggml_format_name(g, "blk.%zu.ffn_gate_exps.weight", il);
         ggml_format_name(u, "blk.%zu.ffn_up_exps.weight", il);
         llama_model_w_scale_alias_fork(model, g, gu);
@@ -15776,7 +15790,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
                 const char * nx = nullptr;
                 const size_t pb0 = expert_past(mc, ls, k, cps[i].e, srcs[k], nx);
                 const bool past_next = pb0 > 0 && nx == (const char *) srcs[k]->data + (size_t) (cps[i].e + 1)*sz;
-                const size_t o = b.base + (size_t) cps[i].e*sz;
+                const size_t o = b.base + (size_t) cps[i].e*ls.src_stride[k];   // the file stride: a split view's experts lie 2 halves apart (verify BAD from e89 on, 2026-11-30)
                 if (!b.off.empty() && o < b.off.back() + b.len.back()) { continue; }   // not ascending (a repeated expert): that slice is read on its own, the old way
                 b.run_of[i] = (int32_t) b.off.size();
                 b.off.push_back(o); b.len.push_back(sz + (past_next ? pb0 : 0)); b.idx.push_back(i);
