@@ -1,3 +1,3 @@
 name,model,n,test,tokens,args,extra
-ink-60k-keep,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf60k,1024,,
-ink-60k-nokeep,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf60k,1024,--moe kv-keep-experts=0,
+ink-60k-keep,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,60k-1k,1024,,
+ink-60k-nokeep,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,60k-1k,1024,--moe kv-keep-experts=0,
