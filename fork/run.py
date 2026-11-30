@@ -4254,7 +4254,8 @@ def judge_local_loop(a):
     os.symlink(os.path.realpath(exe), link)
     env = {**os.environ, "CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": card, "LD_LIBRARY_PATH": os.path.dirname(os.path.realpath(exe))}
     url, srv, seen, by_text, quiet, last = f"http://127.0.0.1:{JUDGE_LOCAL_PORT}", None, set(), {}, 0, time.time()
-    second = sorted(glob.glob(os.path.join(os.path.dirname(os.path.dirname(model)), "*", "Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf")))
+    second = [p for n in ("Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf", "Qwen3.8-27B-IQ4_NL.gguf")   # the first that this disk holds
+              for p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.dirname(model)), "*", n)))]
     judge_w10.SECOND_LOG = os.path.join(QDIR, "judge-second.log")
     judge_w10.SECOND_CMD = [link, "-m", second[0], "--host", "127.0.0.1", "--port", str(judge_w10.SECOND_PORT), "-np", "1", "-c", str(JUDGE_LOCAL_CTX), "-ngl", "0", "--load-mode", "none", "--no-webui"] if second else ["false"]
     readme = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md")
@@ -4302,7 +4303,7 @@ def judge_local_loop(a):
                 say("server up" if judge_w10.server_up(url) else "server did not come up")
                 continue
             con = sqlite3.connect(db, timeout=60)
-            done = seen | {r[0] for r in con.execute("select rowid from runs where judge is not null")}
+            done = seen | {r[0] for r in con.execute("select rowid from runs where judge is not null" + (" and judge not like 'nonsense%no second opinion%'" if second else ""))}   # a lone "nonsense" gets its second reading here
             todo = judge_w10.queue(con, done, readme)
             say(f"{len(todo)} rows to read")
             for r in todo[:20]:
