@@ -105,7 +105,7 @@ and per setting with the environment variable FORK_<SECTION>_<KEY> (upper case),
             "glm": _BASE + "/models/GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf",
             "mimo": _BASE + "/models/MiMo-V2.6-Flash-MOPD-MXFP4.gguf",
         },
-        "hosts": {"w10_ssh": "", "w10_root": "N:", "history_sources": "", "gen_url": ""},
+        "hosts": {"w10_ssh": "", "w10_root": "N:\\dev\\fork", "history_sources": "", "gen_url": ""},
         "gpu": {"nvidia_smi": "nvidia-smi", "ld_extra": "", "limits_env": "", "limits_service": "", "env_sh": ""},
     }
 
@@ -4041,7 +4041,7 @@ def judge_sync(con):
     import sqlite3, tempfile
     host, root = fcfg.get("hosts", "w10_ssh"), fcfg.get("hosts", "w10_root")
     here = os.path.dirname(os.path.abspath(__file__))
-    remote = f"{host}:/{root}/judge"
+    remote = f"{host}:/{root.replace(chr(92), '/')}/judge"   # scp wants N:/dev/fork; cmd below wants backslashes
     with tempfile.TemporaryDirectory() as d:
         snap = sqlite3.connect(os.path.join(d, "runs.db.tmp"))
         con.backup(snap)
