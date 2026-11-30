@@ -6754,6 +6754,7 @@ def devbuilds_prune(new):
         con = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         kb += [r[0] for r in con.execute("select distinct build from runs where ts > datetime('now', 'localtime', '-1 day')")]
     except Exception: pass
+    kb += [n for n, mt, isd, _ in ents if isd and time.time() - mt < 6 * 3600]   # built in the last 6 h: its list may still wait in a queue (2026-11-30: each queued build removed the one before it, 6 lists ran nothing)
     for n in devbuilds_to_prune(ents, new, kb, links):
         shutil.rmtree(os.path.join(DEVBUILDS, n), ignore_errors=True); print(f"build: removed old dev build {n}", flush=True)
 
