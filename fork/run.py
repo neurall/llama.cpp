@@ -2976,7 +2976,13 @@ def ramp_rate(samples, n_full, r_steady):
 assert ramp_rate([(0, 1), (10, 11), (20, 41)], 1024, 3.0) == 1024 / (20 + (1024 - 41) / 3.0)   # a slow start (1 token/s), then 3/s: the whole answer below 3/s
 assert ramp_rate([(0, 1), (5, 2000)], 1024, 400.0) == 1999 / 5                                  # past the asked length: its own rate
 
-def settle_request(path, body, port, n_full, short_in=False):
+def settle_in_tokens(rates, budget_s=10.0):
+    """phase 2's prompt length from the model's prompt token time (user 2026-12-01: "per token time rules, not per model"): the tokens its measured prompt rate reads in
+    budget_s, 40 to 1024; rates = (prompt t/s, decode t/s) or None (1024)"""
+    return 1024 if not rates or rates[0] <= 0 else int(min(1024, max(40, budget_s * rates[0])))
+assert settle_in_tokens((58.8, 2.2)) == 588 and settle_in_tokens((360.0, 18.0)) == 1024 and settle_in_tokens((2.0, 0.5)) == 40 and settle_in_tokens(None) == 1024
+
+def settle_request(path, body, port, n_full, n_in=1024):
     """PERF_SETTLE=<n> (user 2026-12-01: "disconnecting any run after pp/s settles, storing pp, then a short prompt and answer: 64 in 64 out for K3.1, 1k in 1k out for
     the rest"): phase 1 the whole prompt with one answer token, the slot polled, the client disconnects once the prompt rate has settled (settled_rate; a prompt that
     ends first gives the server's own timings); phase 2 a short request run whole (n = 64: a 40-token prompt, 64 tokens; else a 1k-token code review, n tokens), its
@@ -3007,8 +3013,9 @@ def settle_request(path, body, port, n_full, short_in=False):
         pp_n = samples[-1][1] if samples else 0; pp_rate = rate or 0.0; pp_ms = (samples[-1][0] - t0) * 1000 if samples else 0.0
     sb = dict(body); sb["n_predict"] = max(n_full, 64); sb["max_tokens"] = sb["n_predict"]
     here = os.path.dirname(os.path.abspath(__file__))
-    short = open(os.path.join(here, "prompts", "prompt-photosynthesis.txt")).read().strip() if short_in else \
-        "Do a code review of this C++ source: bugs, risks, fixes.\n\n" + open(os.path.join(here, "prompts", "src_1k.cpp")).read()   # about 1k tokens in (user: 64 in is a bad estimate); slow models (K3.1): a 40-token prompt (user: 1k is too much there)
+    src = open(os.path.join(here, "prompts", "src_1k.cpp")).read()   # about 1k tokens; n_in from the model's prompt token time (settle_in_tokens), about 4 characters a token
+    short = open(os.path.join(here, "prompts", "prompt-photosynthesis.txt")).read().strip() if n_in <= 64 else \
+        "Do a code review of this C++ source: bugs, risks, fixes.\n\n" + src[:max(256, n_in * 4)]
     if "messages" in sb: sb["messages"] = [{"role": "user", "content": short}]
     else: sb["prompt"] = short
     for _ in range(600):   # the disconnected request leaves the slot at its next step
@@ -3264,7 +3271,7 @@ def server_run(build, env, args, path, body, render=None):
             return res, logf
         _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
         if os.environ.get("PERF_SETTLE", "0") not in ("", "0") and not _box:   # PERF_SETTLE=<n>: prompt rate until settled, then a short whole request (settle_request)
-            res = settle_request(path, body, PORT, int(OVR.get("tokens") or 1024), os.environ["PERF_SETTLE"] == "short"); t_req[1] = time.time()
+            res = settle_request(path, body, PORT, int(OVR.get("tokens") or 1024), int(os.environ["PERF_SETTLE"])); t_req[1] = time.time()
             return res, logf
         if os.environ.get("PERF_TWO", "0") not in ("", "0") and not _box:   # PERF_TWO=<s>: slow models in two phases (two_phase_request)
             res = two_phase_request(path, body, float(os.environ["PERF_TWO"]), PORT); t_req[1] = time.time()
@@ -9869,7 +9876,7 @@ def run_list(name, argv):
         # take over 5 min at the model's last decode rate runs its whole prompt with one answer token, then a short prompt's answer for 60 s. --env PERF_TWO=0 in a row: the whole request
         if o.machine != "pc1" or str(r["_b"]).startswith(("stock", "strata")) or re.search(r"PERF_(TWO|BOX|TBOX|SETTLE)=", r.get("extra") or ""): continue   # W10 cells request through w10cell.py: not there yet
         ra = ours_rates_any(r["model"]); slow = bool(ra and int(r.get("tokens") or 1024) / ra[1] > 300)
-        if slow or getattr(o, "settle", False): r["extra"] = ((r.get("extra") or "") + f" --env PERF_SETTLE={'short' if slow else 1}").strip()   # --settle: every cell; slow ones (answer over 5 min) always
+        if slow or getattr(o, "settle", False): r["extra"] = ((r.get("extra") or "") + f" --env PERF_SETTLE={settle_in_tokens(ra)}").strip()   # --settle: every cell; slow ones (answer over 5 min) always
     if o.one_server:   # -1s (user 2026-11-21: "each cell in same model be just req"): a kept server serves only a cell with its own arguments, and each test brings its own -c; one -c per model and build, its largest cell's prompt + answer
         def _need(r):
             mt_, mk_ = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""), re.fullmatch(r"pf(\d+)k", str(r.get("test")))
