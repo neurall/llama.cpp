@@ -1137,21 +1137,15 @@ static void pin_prefetch_run(moe_cache * mc, size_t budget) {
 }
 
 bool pread_full(int fd, void * dst, size_t n, size_t off) {
-#ifdef _WIN32
-    // no file locations are recorded on Windows; uploads use host memory
-    GGML_UNUSED(fd); GGML_UNUSED(dst); GGML_UNUSED(n); GGML_UNUSED(off);
-    return false;
-#else
     uint8_t * d = (uint8_t *) dst;
     while (n > 0) {
-        const ssize_t r = pread(fd, d, n, (off_t) off);
+        const int64_t r = sr_pread1(fd, d, n, off);   // pread, on Windows an overlapped ReadFile
         if (r <= 0) {
             return false;
         }
         d += r; n -= (size_t) r; off += (size_t) r;
     }
     return true;
-#endif
 }
 
 // O_DIRECT reads of one byte range, two engines: the pread pool (several threads, each one block at a time) and kernel AIO (ONE thread, 32 blocks of 1 MiB in flight).
