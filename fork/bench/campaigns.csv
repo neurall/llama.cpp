@@ -14017,3 +14017,5 @@ gate_up_rel3-gup-ink-ppl-ppl,2026-12-01 05:00:13,bench /m/ink/Inkling-2-Mini-UD-
 gate_up_rel3-gup-ink-16g-pf12k1k,2026-12-01 05:05:17,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel3 variants v test pf12k n=2,,
 gate_up_rel3-gup-ink-32g-pf12k1k,2026-12-01 05:11:04,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel3 variants v test pf12k n=2,,
 gate_up_rel3-gst-ppl3-ppl,2026-12-01 05:24:53,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel3 variants v test ppl n=2,,
+gate_up_rel3-gst-ppl-v3-ppl,2026-12-01 05:29:55,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel3 variants v test ppl n=2,,
+draft_pool_order-gup-ink-32g-pf12k1k,2026-12-01 05:42:27,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds draft_pool_order variants v test pf12k n=2,,
