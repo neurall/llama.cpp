@@ -2,3 +2,4 @@ name,model,n,test,tokens,args,extra
 lmw-off,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,--moe layer-major=0,
 lmw-auto,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,--moe layer-major=auto,
 lmw-g12,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,--moe layer-major=12,
+lmw-one,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,--moe layer-major=1,
