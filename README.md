@@ -11,7 +11,7 @@ llama-server -m MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf
 
 No `-c`, `-ub`, `-ngl` or `--moe` flags: the context, the micro-batch, the expert placement and the threads are sized per request.
 
-**Download:** the [latest release](https://github.com/neurall/llama.cpp/releases/latest) has one package per OS with CPU, CUDA, Vulkan and HIP backends (Linux `tar.gz`, Windows `zip`). NVIDIA cards also need the `cudart-` archive if CUDA 13 is not installed.
+**Download:** the [latest release](https://github.com/neurall/llama.cpp/releases/latest) has one package per OS with CPU, CUDA and HIP backends (Linux `tar.gz`, Windows `zip`). **Vulkan** is not in the current release: use [b17441](https://github.com/neurall/llama.cpp/releases/tag/release-b17441-7818f930f-ernie). NVIDIA cards also need the `cudart-` archive if CUDA 13 is not installed.
 
 ## Best gains against stock llama.cpp
 
