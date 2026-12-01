@@ -6025,7 +6025,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         static uint32_t lm_S_call = 0;
         static int64_t  lm_S_n    = -1;
         const uint32_t n_all = (uint32_t) n_tokens_all;
-        if (lm_S_n != n_tokens_all || lm_g == 1) { lm_S_call = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : n_all; lm_S_n = n_tokens_all; }
+        if (lm_S_n != n_tokens_all || lm_g == 1) {
+            // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the hc-wide state in and out and the mix), 10% over:
+            // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317
+            const auto & hp = model.hparams;
+            const double hcm = hp.dsv4_hc_mult > 0 ? (double) hp.dsv4_hc_mult : 1.0;
+            const double b_tok = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + 3.0 * hcm * (double) hp.n_embd);
+            uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok);
+            const uint32_t S_room = lm_super_opt > 0 ? 0 : llama_moe_cache_lm_super_fork(n_all, 0, b_tok);
+            lm_S_call = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : S_room > 0 ? S_room : n_all;
+            lm_S_n = n_tokens_all;
+        }
         uint32_t S = lm_S_call;
         std::vector<llama_pos> b_pos(n_all, 0);
         std::vector<int32_t> b_nsid(n_all, 1), b_idx(LLAMA_MAX_SEQ, 0);
@@ -6042,7 +6052,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             n_outputs = 0;
             ggml_status st_b = GGML_STATUS_SUCCESS;
             const auto * rb = process_ubatch(ub, ctx_type_to_graph_type(cparams.ctx_type), nullptr, st_b);
-            if (!rb && st_b == GGML_STATUS_ALLOC_FAILED && S > 256) {
+            if (!rb && st_b != GGML_STATUS_SUCCESS && st_b != GGML_STATUS_ABORTED && S > 256) {   // the pool refused it (its lend, or the KV zone behind it)
                 S = std::max<uint32_t>(256, S / 2);
                 lm_S_call = S;
                 LLAMA_LOG_WARN("%s: layer-major: the FFN half of layer %u over %u tokens did not fit: super-chunks of %u from now on\n", __func__, lm_groups[lm_g].a, ns, S);
