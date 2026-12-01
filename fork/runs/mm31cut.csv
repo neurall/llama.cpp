@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+cut-off,mm31cut,1,paris,64,--fork off,
+cut-def,mm31cut,1,paris,64,,
+cut-notm,mm31cut,1,paris,64,--moe kv-token-major=0,
