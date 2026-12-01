@@ -1685,6 +1685,68 @@ def card_is_mine(i):
     return vis is None or not vis.strip() or str(i) in [x.strip() for x in vis.split(",")]
 
 
+def holder_action(comm, mine, other_list, keep):
+    """what a process holding GPU memory gets before a server starts: 'skip' (not on this list's cards, another list's cards, or the server this cell reuses),
+    'kill' (a llama-* run process: nothing of this list may hold the card now, so it is an orphan), 'wait' (anything else: named, waited for, never killed)"""
+    if not mine or other_list or keep: return "skip"
+    if comm.startswith("llama-") and comm not in ("llama-quantize", "llama-imatrix", "llama-gguf-split"): return "kill"
+    return "wait"
+
+
+assert holder_action("llama-server", True, False, False) == "kill" and holder_action("llama-server", True, False, True) == "skip"
+assert holder_action("llama-server", False, False, False) == "skip" and holder_action("llama-server", True, True, False) == "skip"
+assert holder_action("python3", True, False, False) == "wait" and holder_action("llama-quantize", True, False, False) == "wait"
+
+
+def gpu_holders():
+    """(pid, MiB, card index) of every process holding GPU memory, from the driver itself (not by name: an orphan whose wrapper was stopped kept 24 GB on
+    both cards and a K3.1 cell waited 48 min, 2026-12-01, because the kept-server record let every check skip it)"""
+    try:
+        q = subprocess.run([NVSMI, "--query-gpu=index,pci.bus_id", "--format=csv,noheader"], capture_output=True, text=True, timeout=20).stdout
+        idx = {b.strip().lower(): int(i) for i, b in (l.split(",") for l in q.splitlines() if "," in l)}
+        a = subprocess.run([NVSMI, "--query-compute-apps=pid,used_memory,gpu_bus_id", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    out = []
+    for l in a.splitlines():
+        f = [x.strip() for x in l.split(",")]
+        if len(f) == 3 and f[0].isdigit():
+            out.append((int(f[0]), int(f[1]) if f[1].isdigit() else 0, idx.get(f[2].lower(), -1)))
+    return out
+
+
+def clear_gpu_holders(keep=(), limit_s=600):
+    """before a server starts (and before a kept one is reused): no other process may hold memory on this list's cards. An orphan llama-* is killed and
+    logged; another holder is named once a minute and waited for up to limit_s"""
+    t0, said = time.time(), 0.0
+    while True:
+        waits = []
+        for pid, mib, card in gpu_holders():
+            try: comm = open(f"/proc/{pid}/comm").read().strip()
+            except OSError: continue
+            act = holder_action(comm, card < 0 or card_is_mine(card), other_cards(str(pid)), pid in keep)
+            if act == "kill":
+                msg = f"orphan {comm} pid {pid} held {mib} MiB on card {card}: killed before this server starts"
+                print(msg, flush=True); runlog(msg)
+                try: os.kill(pid, signal.SIGTERM)
+                except OSError: pass
+                for _ in range(60):
+                    if not os.path.exists(f"/proc/{pid}"): break
+                    time.sleep(1)
+                else:
+                    try: os.kill(pid, signal.SIGKILL)
+                    except OSError: pass
+            elif act == "wait":
+                waits.append(f"{comm} pid {pid} ({mib} MiB, card {card})")
+        if not waits: return
+        if time.time() - t0 > limit_s:
+            print(f"GPU still held by {', '.join(waits)} after {limit_s} s: starting anyway", flush=True); return
+        if time.time() - said > 60:
+            said = time.time(); msg = f"waiting for GPU memory held by {', '.join(waits)}"
+            print(msg, flush=True); runlog(msg)
+        time.sleep(3)
+
+
 def wait_vram_free():
     apply_power_schedule()
     kill_leftovers()
@@ -2163,6 +2225,7 @@ def server_start(build, env, args):
     """a server that bails with exit code 75 (the engine's [PIN_STALL]: pinning the weights stalled) is started again, three attempts in all; then this run.py exits"""
     if _pin_flag_needed(build, list(args)):
         args = list(args) + ["--load-mode", "pin"]
+    clear_gpu_holders()   # every new server: nothing else holds this list's cards (the kept-server shortcuts never skip this)
     for attempt in range(1, PIN_ATTEMPTS + 1):
         try:
             return _server_start_once(build, env, args)
@@ -3179,6 +3242,7 @@ def server_run(build, env, args, path, body, render=None):
     key = repr((build, MODEL, tuple(args), sorted((k, v) for k, v in env.items() if os.environ.get(k) != v), os.environ.get("PERF_CELL_ENV", ""), STATE_FILE["v"], STATE_FILE.get("gen")))   # a cell that resets its state file (--clean-state) gets a server of its own
     d = kept_get() if KEEP_SERVER else None
     if d and d["key"] == key:
+        clear_gpu_holders(keep={d["pid"]})   # the reused server only: any other holder is an orphan
         p, logf = PidProc(d["pid"]), d["logf"]   # kept from an earlier run or cell: no start, no load wait
         PROCSTAT["kept"] = 1
         PROCSTAT.update(start_state()); _t0 = time.time()   # the kept server is in the numbers; its load time stays about 0
