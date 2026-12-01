@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+ot-base,qn_iq4xs,1,14k,256,"--moe sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0
+ot-nan,qn_iq4xs,1,14k,256,"--moe sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0 --env GGML_SCHED_NAN_CHECK=1
+ot-verify,qn_iq4xs,1,14k,256,"--moe sim-vram=8192,verify=2",--env CUDA_VISIBLE_DEVICES=0
+ot-poison,qn_iq4xs,1,14k,256,"--moe sim-vram=8192,poison=1",--env CUDA_VISIBLE_DEVICES=0
+ot-room0,qn_iq4xs,1,14k,256,"--moe sim-vram=8192,room=0",--env CUDA_VISIBLE_DEVICES=0
