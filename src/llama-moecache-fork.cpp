@@ -20019,9 +20019,14 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
     }
     int last = 0;
     for (auto & x : in.layers) { if (x.card < 0) { x.card = last; } last = x.card; }
-    double c_us = 0.0;
-    { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); c_us = pp_c_guess(); }
-    if (c_us <= 0.0) { c_us = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]); }
+    // compute per token: measured when a prompt pass ran; else the matmul rate probed at load (flops-like: a batched pass reads each weight once for all its
+    // tokens), before the byte-read prior (a token's expert bytes / the read rate: 8.4 ms against 2.57 measured, Qwen3.8 sim-vram 8192, 2026-12-01)
+    double c_us = 0.0, c_meas = 0.0;
+    { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); c_meas = g_pp_c_us > 0.0 ? g_pp_c_us : g_pp_c_chain; c_us = pp_c_guess(); }
+    const double c_calc = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]);
+    const char * c_from = c_meas > 0.0 ? "measured" : c_calc > 0.0 ? "matmul rate at load" : "byte-read prior";
+    if (c_meas <= 0.0 && c_calc > 0.0) { c_us = c_calc; }
+    LLAMA_LOG_WARN("moe-cache: layer-major inputs: compute %.1f us a token (%s; measured %.1f, matmul rate %.1f, byte-read prior %.1f)\n", c_us, c_from, c_meas, c_calc, g_pp_ctok_prior);
     in.tok_us = std::max(0.0, c_us);
     in.entry_us_tok = CS_ENTRY_COST * in.tok_us;
     ggml_rampool_stats st;
