@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+gup-ink-ppl,ink2m,1,ppl,2048,--moe sim-vram=7154,--clean-state --env CUDA_VISIBLE_DEVICES=0
+gup-q38-ppl,qwen38,1,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=0
+gup-ink-16g,ink2m,1,pf12k1k,256,"--moe sim-vram=7154,sim-ram=16384,verify=2",--env CUDA_VISIBLE_DEVICES=0
+gup-ink-32g,ink2m,2,pf12k1k,1024,"--moe sim-vram=8192,sim-ram=32768",--env CUDA_VISIBLE_DEVICES=0
+gup-ink-dbg,ink2m,1,ppl,2048,--moe sim-vram=7154,"--clean-state --env CUDA_VISIBLE_DEVICES=0 --wrap ""gdb -q -batch -ex run -ex bt --args"""
