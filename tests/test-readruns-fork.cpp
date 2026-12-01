@@ -61,6 +61,18 @@ int main() {
         assert(p.size() >= 8);                                                          // 0.7 MiB experts: at least 9 in one 8 MiB read
         assert(rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 1024 * K).empty());      // old cap (one block): no run
     }
+    {   // holes: experts already in RAM are not queued; the run reads through a hole of at most gap_bytes (W10: a third of Qwen3.8's experts sit in RAM, runs ended at ~3)
+        std::vector<rr_cand> q;
+        for (long long e : { 5LL, 6LL, 8LL, 9LL, 12LL, 13LL }) { for (int t = 0; t < 3; ++t) { q.push_back({ t, e, true }); } }
+        auto p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 32u << 20);
+        assert(p.size() == 2);                                                           // the old rule: 5, 6, then the hole at 7 ends it
+        p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 32u << 20, 1024 * 1024);
+        assert(p.size() == 4 && q[p[3]].e == 9);                                         // 1 MiB: reads through 7 (one 0.7 MiB expert), not through 10-11
+        p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 32u << 20, 2 * E);
+        assert(p.size() == 6 && q[p[5]].e == 13);                                        // two experts' gap: through 10-11 too
+        p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 4 * E + E / 2, 1024 * 1024);
+        assert(p.size() == 2);                                                           // the hole's bytes count against the cap: 4, 5, 6, 7 (read through), 8 = 5 E > 4.5 E
+    }
     printf("test-readruns-fork: ok\n");
     return 0;
 }

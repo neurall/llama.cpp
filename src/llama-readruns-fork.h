@@ -33,12 +33,19 @@ static inline size_t rr_run_cap(size_t blk, int qd) {
 }
 
 struct rr_cand { int tensor; long long e; bool free; };
-static inline std::vector<size_t> rr_pick_next(int tensor, long long e, const rr_cand * q, size_t n, size_t window, size_t esz, size_t first_bytes, size_t cap) {
+// gap_bytes: the run reads through a hole of elements not queued (already in RAM, or claimed) of at most this many bytes; their bytes count against cap. 0: a hole ends the run.
+static inline std::vector<size_t> rr_pick_next(int tensor, long long e, const rr_cand * q, size_t n, size_t window, size_t esz, size_t first_bytes, size_t cap, size_t gap_bytes = 0) {
     std::vector<size_t> r;
     long long nxt = e + 1;
     size_t bytes = first_bytes;
+    const long long skip = esz > 0 ? (long long) (gap_bytes / esz) : 0;
     for (size_t i = 0; i < n && i < window && bytes + esz <= cap; ++i) {
-        if (q[i].tensor == tensor && q[i].e == nxt && q[i].free) { r.push_back(i); ++nxt; bytes += esz; }
+        if (q[i].tensor != tensor || !q[i].free) { continue; }
+        const long long d = q[i].e - nxt;
+        if (d < 0 || d > skip) { continue; }
+        const size_t add = (size_t) (d + 1) * esz;
+        if (bytes + add > cap) { break; }
+        r.push_back(i); nxt = q[i].e + 1; bytes += add;
     }
     return r;
 }
