@@ -228,7 +228,20 @@ static void test_tail_read() {
 }
 #endif
 
+static void test_inner_range() {
+    const size_t a = 4096;
+    for (size_t off : { (size_t) 0, (size_t) 1, (size_t) 4095, (size_t) 4096, (size_t) 10000 }) {
+        for (size_t n : { (size_t) 0, (size_t) 1, (size_t) 4095, (size_t) 4096, (size_t) 8191, (size_t) 100000 }) {
+            size_t head = 0, body = 0;
+            sr_inner_range(off, n, a, &head, &body);
+            const bool ok = head + body <= n && head < a && body % a == 0 && (body == 0 || (off + head) % a == 0) && n - head - body < a;   // never outside [off, off + n)
+            if (!ok) { printf("inner range off %zu n %zu: head %zu body %zu\n", off, n, head, body); ++n_failed; }
+        }
+    }
+}
+
 int main() {
+    test_inner_range();
     test_holds_pick_parse();
     test_schedule();
 #if defined(__linux__)
