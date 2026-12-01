@@ -15,3 +15,7 @@ dr-p3-a,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.
 dr-p3-b,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-sync=3,
 dr-p3-c,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-sync=3,
 dr-p3-d,qn_iq4xs,1,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-sync=3,
+dr1-p0,qn_iq4xs,2,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env CUDA_VISIBLE_DEVICES=0
+dr1-p1,qn_iq4xs,2,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-sync=1,--env CUDA_VISIBLE_DEVICES=0
+dr1-p0b,qn_iq4xs,2,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env CUDA_VISIBLE_DEVICES=0
+dr1-p1b,qn_iq4xs,2,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-sync=1,--env CUDA_VISIBLE_DEVICES=0
