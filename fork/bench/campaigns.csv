@@ -14069,3 +14069,4 @@ rel_ssd_merge2-rg-qni4-ppl,2026-12-01 09:21:34,bench /m/q/4/Qwen3.8-Flash-Next-U
 rel_ssd_merge2-rg-qwen38-iq3-ppl,2026-12-01 09:23:47,bench /m/q/1/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf builds rel_ssd_merge2 variants v test ppl n=2,,
 rel_ssd_merge3-rg-glm-ppl,2026-12-01 09:26:07,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf builds rel_ssd_merge3 variants v test ppl n=2,,
 draft_pool_scale-q38-ssd-pf14k1k,2026-12-01 09:26:49,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds draft_pool_scale variants v test pf14k n=2,,
+draft_pool_scale-q38-ssd-pf14k1k,2026-12-01 09:27:40,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds draft_pool_scale variants v test pf14k n=2,,

@@ -1,4 +1,5 @@
 name,model,n,test,tokens,args,extra
 q38-ssd,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,sim-ram=32768",--env CUDA_VISIBLE_DEVICES=0
 ds-ssd,ds,2,pf12k1k,1024,"--moe sim-ram=65536",
-k31-ssd,k31,1,pf13k1k,128,,
+k31-pp,k31,2,pf13k1k,16,,
+k31-tg,k31,1,photosynthesis,256,,
