@@ -7596,3 +7596,25 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-01 01:55:13,gate_up_class2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1127
 2026-12-01 01:57:50,gate_up_class2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1293
 2026-12-01 01:57:50,gate_up_class2 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1115
+2026-12-01 02:27:48,rel_hot_order6 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1298
+2026-12-01 02:27:48,rel_hot_order6 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1109
+2026-12-01 02:30:23,rel_hot_order6 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1358
+2026-12-01 02:30:23,rel_hot_order6 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.116
+2026-12-01 02:33:20,rel_hot_order6 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.382
+2026-12-01 02:33:20,rel_hot_order6 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5836
+2026-12-01 02:35:47,rel_hot_order6 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3997
+2026-12-01 02:35:47,rel_hot_order6 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5929
+2026-12-01 04:20:18,gate_up_rel1 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1298
+2026-12-01 04:20:18,gate_up_rel1 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1144
+2026-12-01 04:22:52,gate_up_rel1 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1255
+2026-12-01 04:22:52,gate_up_rel1 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1113
+2026-12-01 04:40:02,gate_up_rel3 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3689
+2026-12-01 04:40:02,gate_up_rel3 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4245
+2026-12-01 04:44:32,gate_up_rel3 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3746
+2026-12-01 04:44:32,gate_up_rel3 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4297
+2026-12-01 04:49:28,gate_up_rel3 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4528
+2026-12-01 04:49:28,gate_up_rel3 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5696
+2026-12-01 04:52:36,gate_up_rel3 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4436
+2026-12-01 04:52:36,gate_up_rel3 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5651
+2026-12-01 04:56:09,gate_up_rel3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.143
+2026-12-01 04:56:09,gate_up_rel3 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1311
