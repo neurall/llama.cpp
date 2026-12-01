@@ -6020,14 +6020,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_tokens_prev = 0;
     }
     if (lm_ph == 2) {   // the layer's FFN half over super-chunks of the call: no memory (no attention), the state rows in and out in place
-        const uint32_t n_all = (uint32_t) n_tokens_all, S = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : n_all;
-        std::vector<llama_pos> b_pos(S, 0);
-        std::vector<int32_t> b_nsid(S, 1), b_idx(LLAMA_MAX_SEQ, 0);
+        // the super-chunk: --moe lm-super, else the whole call; a graph the pool refuses (its MUL_MAT_ID rows grow with the tokens) halves it for the rest of the
+        // call (shortcut: halving, not the FFN half's own lend line; compute S from that line once it is measured)
+        static uint32_t lm_S_call = 0;
+        static int64_t  lm_S_n    = -1;
+        const uint32_t n_all = (uint32_t) n_tokens_all;
+        if (lm_S_n != n_tokens_all || lm_g == 1) { lm_S_call = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : n_all; lm_S_n = n_tokens_all; }
+        uint32_t S = lm_S_call;
+        std::vector<llama_pos> b_pos(n_all, 0);
+        std::vector<int32_t> b_nsid(n_all, 1), b_idx(LLAMA_MAX_SEQ, 0);
         llama_seq_id b_s0 = 0, b_unq[1] = { 0 };
-        std::vector<llama_seq_id *> b_sid(S, &b_s0);
-        std::vector<int8_t> b_out(S, 0);
+        std::vector<llama_seq_id *> b_sid(n_all, &b_s0);
+        std::vector<int8_t> b_out(n_all, 0);
         llama_moe_last_pass_fork(false);
-        for (uint32_t s0 = 0; s0 < n_all; s0 += S) {
+        for (uint32_t s0 = 0; s0 < n_all; ) {
             const uint32_t ns = std::min(S, n_all - s0);
             llama_ubatch ub {};
             ub.b_equal_seqs = 1; ub.n_tokens = ns; ub.n_seq_tokens = ns; ub.n_seqs = 1; ub.n_seqs_unq = 1; ub.n_pos = 1;
@@ -6036,6 +6042,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             n_outputs = 0;
             ggml_status st_b = GGML_STATUS_SUCCESS;
             const auto * rb = process_ubatch(ub, ctx_type_to_graph_type(cparams.ctx_type), nullptr, st_b);
+            if (!rb && st_b == GGML_STATUS_ALLOC_FAILED && S > 256) {
+                S = std::max<uint32_t>(256, S / 2);
+                lm_S_call = S;
+                LLAMA_LOG_WARN("%s: layer-major: the FFN half of layer %u over %u tokens did not fit: super-chunks of %u from now on\n", __func__, lm_groups[lm_g].a, ns, S);
+                continue;
+            }
             if (!rb) { LLAMA_LOG_ERROR("%s: layer-major: the FFN half of layer %u over %u tokens failed (status %d)\n", __func__, lm_groups[lm_g].a, ns, (int) st_b); return -3; }
             ggml_tensor * t_st = rb->get_embd();
             GGML_ASSERT(t_st && t_st->ne[0] == lm_embd && t_st->ne[1] == (int64_t) ns && "layer-major: the FFN half gave no state rows");
@@ -6043,9 +6055,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             GGML_ASSERT(be_st != nullptr);
             ggml_backend_tensor_get_async(be_st, t_st, ub.embd_state, 0, ggml_nbytes(t_st));
             ggml_backend_sched_synchronize(sched.get());   // its rows are the next layer's input; the next super-chunk's graph reuses the buffers
+            s0 += ns;
         }
         static int said_b = 0;
-        if (said_b++ < 2) { LLAMA_LOG_WARN("%s: layer-major: FFN halves over super-chunks of %u tokens (%u a call)\n", __func__, S, n_all); }
+        if (said_b++ < 4) { LLAMA_LOG_WARN("%s: layer-major: FFN half of layer %u over super-chunks of %u tokens (%u a call)\n", __func__, lm_groups[lm_g].a, S, n_all); }
         continue;
     }
     do {
