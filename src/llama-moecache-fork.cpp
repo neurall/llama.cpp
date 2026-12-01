@@ -17342,11 +17342,12 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
 #else
     const char * kp = "rd_";
 #endif
-    const std::string kb = format("%sblk_kb.%llu", kp, dev), kg = format("%sgap_kb.%llu", kp, dev), kq = format("%sqd.%llu", kp, dev);
-    std::string b, g, q;
-    if (moe_state_get(sec, kb, b) && moe_state_get(sec, kg, g) && moe_state_get(sec, kq, q) && atoi(b.c_str()) > 0 && atoi(q.c_str()) > 0) {
-        g_sr_blk = (size_t) atol(b.c_str()) << 10; g_sr_gap = (size_t) atol(g.c_str()) << 10; g_sr_qd = atoi(q.c_str()); ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
-        LLAMA_LOG_WARN("moe-cache: machine: SSD reads %s KiB blocks, %s KiB gaps, %s in flight (stored)\n", b.c_str(), g.c_str(), q.c_str());
+    const std::string kb = format("%sblk_kb.%llu", kp, dev), kg = format("%sgap_kb.%llu", kp, dev), kq = format("%sqd.%llu", kp, dev), kh = format("%shole_kb.%llu", kp, dev);
+    std::string b, g, q, hk;
+    if (moe_state_get(sec, kb, b) && moe_state_get(sec, kg, g) && moe_state_get(sec, kq, q) && moe_state_get(sec, kh, hk) && atoi(b.c_str()) > 0 && atoi(q.c_str()) > 0) {
+        g_sr_blk = (size_t) atol(b.c_str()) << 10; g_sr_gap = (size_t) atol(g.c_str()) << 10; g_sr_qd = atoi(q.c_str());
+        ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd, (size_t) atol(hk.c_str()) << 10);
+        LLAMA_LOG_WARN("moe-cache: machine: SSD reads %s KiB blocks, %s KiB gaps, %s in flight, holes up to %s KiB read through (stored)\n", b.c_str(), g.c_str(), q.c_str(), hk.c_str());
         // the drive's stored maximum too: the stream prices its first pass from it until a pass measured its own rate (2026-11-28: on Windows this branch
         // left it at 0, and the planner read "the SSD at 0.00 GB/s" for every W10 call)
         std::string mx;
@@ -17413,7 +17414,11 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
 #endif
     const combo * pick = nullptr; std::string row;
     for (const combo & c : cs) { if (!pick && c.gbs >= 0.93 * best) { pick = &c; } row += format(" %zuK/%zuK/%d:%.2f", c.blk >> 10, c.gap >> 10, c.qd, c.gbs); }
-    g_sr_blk = pick->blk; g_sr_gap = pick->gap; g_sr_qd = pick->qd; ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
+    const combo * small = pick;   // the smallest gap-free block at the pick's depth: its rate against the best gives the cost of one more request
+    for (const combo & c : cs) { if (c.qd == pick->qd && c.gap == 0 && c.gbs > 0.0 && c.blk < small->blk) { small = &c; } }
+    const size_t hole = rr_hole_bytes(small->blk, small->gbs, best, pick->blk);
+    g_sr_blk = pick->blk; g_sr_gap = pick->gap; g_sr_qd = pick->qd; ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd, hole);
+    LLAMA_LOG_WARN("moe-cache: machine: SSD read hole: %zu KiB read through rather than a request of its own (%zuK at %.2f GB/s against the best %.2f)\n", hole >> 10, small->blk >> 10, small->gbs, best);
     LLAMA_LOG_WARN("moe-cache: machine: SSD read shape GB/s by block/gap/in flight%s -> %zuK/%zuK/%d (the %s within 7%% of the best %.2f GB/s)\n", row.c_str(), pick->blk >> 10, pick->gap >> 10, pick->qd,
 #ifdef _WIN32
         "largest block",
@@ -17421,7 +17426,7 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
         "smallest block",
 #endif
         best);
-    std::vector<std::pair<std::string, std::string>> kv = {{ kb, std::to_string(pick->blk >> 10) }, { kg, std::to_string(pick->gap >> 10) }, { kq, std::to_string(pick->qd) }};
+    std::vector<std::pair<std::string, std::string>> kv = {{ kb, std::to_string(pick->blk >> 10) }, { kg, std::to_string(pick->gap >> 10) }, { kq, std::to_string(pick->qd) }, { kh, std::to_string(hole >> 10) }};
     const std::string km = format("ssd_max_gbs.%llu", dev);
     std::string mx;
     if (!moe_state_get(sec, km, mx) || atof(mx.c_str()) < best) { kv.push_back({ km, format("%.3f", best) }); llama_moe_ssd_max_fork(best); }
