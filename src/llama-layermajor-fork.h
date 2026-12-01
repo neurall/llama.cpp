@@ -56,8 +56,9 @@ static inline double lm_ring_b(const lm_card & c, uint32_t chunk) { return c.fre
 
 // The largest chunk at which every layer stays on its card for all chunks with the next layer's uploads beside it (LM_HELD2 for one layer): per card
 // (free_b - lend_a - 2 x its largest layer) / lend_b, the least over the cards, at most the cap and the call. Each layer then streams once a call whatever the
-// chunk count. 0: some card cannot hold a layer and the next at any chunk.
-static inline uint32_t lm_chunk_max(const lm_in & in) {
+// chunk count. 0: some card cannot hold a layer and the next at any chunk. layers = 1: a layer alone (LM_HELD: the next layer's uploads wait for its last chunk,
+// still once a call), the fallback when a layer and the next fit at no chunk.
+static inline uint32_t lm_chunk_max(const lm_in & in, int layers = 2) {
     double best = in.cap > 0 ? (double) in.cap : (double) in.n;
     if (in.n > 0) { best = std::min(best, (double) in.n); }
     for (size_t k = 0; k < in.cards.size(); ++k) {
@@ -65,7 +66,7 @@ static inline uint32_t lm_chunk_max(const lm_in & in) {
         for (const auto & x : in.layers) { if (x.card == (int) k) { S = std::max(S, x.S); } }
         if (S <= 0.0) { continue; }
         const lm_card & c = in.cards[k];
-        const double room = c.free_b - c.lend_a - 2.0 * S;
+        const double room = c.free_b - c.lend_a - (double) layers * S;
         if (room < 0.0) { return 0; }
         if (c.lend_b > 0.0) { best = std::min(best, std::floor(room / c.lend_b)); }
     }

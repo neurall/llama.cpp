@@ -390,6 +390,15 @@ static void test_chunk_max() {
     }
     {   // K3.1: a layer (5.52 GiB) is larger than half the pool: no chunk holds it
         check("K3.1: 0 (a layer and the next do not fit at any chunk)", lm_chunk_max(k31(12558, 5814.0)) == 0);
+        check("K3.1, one layer alone: 0 too (5.52 GiB > the pool)", lm_chunk_max(k31(12558, 5814.0), 1) == 0);
+    }
+    {   // OLMoE 0.9 GiB, one layer alone: (921.6 - 249) / 0.3 = 2242, and at that chunk every layer is HELD
+        lm_in in = olmoe(8192, 1.0, 0.9);
+        in.cap = 0;
+        const uint32_t c = lm_chunk_max(in, 1);
+        std::vector<lm_group> gs;
+        check("OLMoE 0.9 GiB, one layer alone: 2241-2242 tokens, every layer held", c >= 2241 && c <= 2242 && lm_groups(in, c, gs) && count_kind(gs, LM_STREAMED) == 0,
+              fmt("%u", c));
     }
 }
 
