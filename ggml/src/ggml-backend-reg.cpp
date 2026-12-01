@@ -342,7 +342,7 @@ ggml_backend_dev_t ggml_backend_dev_get(size_t index) {
     return get_reg().devices[index];
 }
 
-ggml_backend_dev_t ggml_backend_dev_by_name(const char * name) {
+static ggml_backend_dev_t dev_by_loaded_name(const char * name) {
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         if (striequals(ggml_backend_dev_name(dev), name)) {
@@ -350,6 +350,40 @@ ggml_backend_dev_t ggml_backend_dev_by_name(const char * name) {
         }
     }
     return nullptr;
+}
+
+// fork: with a CUDA device the HIP and Vulkan libraries stay unloaded: they cost RAM, and their devices (the same cards again) were counted as free VRAM,
+// which took RAM from the experts (W10 Inkling 8 GB 2026-12-01: 43.4 GiB "free VRAM" on a 8 GiB card, 3.1 of 14.7 GiB pinned). Asking for one of their devices loads them.
+static bool g_deferred_fork = false;
+static bool g_deferred_has_dir_fork = false;
+static std::string g_deferred_dir_fork;
+
+static ggml_backend_reg_t ggml_backend_load_best(const char * name, bool silent, const char * user_search_path);
+
+extern "C" GGML_API void ggml_backend_load_deferred_fork(void);   // common/arg.cpp declares it too (no header edits)
+void ggml_backend_load_deferred_fork(void) {
+    if (!g_deferred_fork) {
+        return;
+    }
+    g_deferred_fork = false;
+#ifdef NDEBUG
+    bool silent = true;
+#else
+    bool silent = false;
+#endif
+    const char * dir = g_deferred_has_dir_fork ? g_deferred_dir_fork.c_str() : nullptr;
+    ggml_backend_load_best("hip",    silent, dir);
+    ggml_backend_load_best("vulkan", silent, dir);
+}
+
+ggml_backend_dev_t ggml_backend_dev_by_name(const char * name) {
+    ggml_backend_dev_t dev = dev_by_loaded_name(name);
+    const std::string n = name;
+    if (!dev && g_deferred_fork && (striequals(n.substr(0, 6).c_str(), "vulkan") || striequals(n.substr(0, 4).c_str(), "rocm"))) {
+        ggml_backend_load_deferred_fork();
+        dev = dev_by_loaded_name(name);
+    }
+    return dev;
 }
 
 ggml_backend_dev_t ggml_backend_dev_by_type(enum ggml_backend_dev_type type) {
@@ -580,11 +614,19 @@ void ggml_backend_load_all_from_path(const char * dir_path) {
     ggml_backend_load_best("zdnn",     silent, dir_path);  // IBM zDNN backend
     ggml_backend_load_best("cann",     silent, dir_path);
     ggml_backend_load_best("cuda",     silent, dir_path);
-    ggml_backend_load_best("hip",      silent, dir_path);
+    ggml_backend_reg_t cuda = ggml_backend_reg_by_name("CUDA");
+    g_deferred_fork = cuda && ggml_backend_reg_dev_count(cuda) > 0;
+    g_deferred_has_dir_fork = dir_path != nullptr;
+    g_deferred_dir_fork = dir_path ? dir_path : "";
+    if (!g_deferred_fork) {
+        ggml_backend_load_best("hip",  silent, dir_path);
+    }
     ggml_backend_load_best("metal",    silent, dir_path);
     ggml_backend_load_best("rpc",      silent, dir_path);
     ggml_backend_load_best("sycl",     silent, dir_path);
-    ggml_backend_load_best("vulkan",   silent, dir_path);
+    if (!g_deferred_fork) {
+        ggml_backend_load_best("vulkan", silent, dir_path);
+    }
     ggml_backend_load_best("virtgpu",  silent, dir_path);
     ggml_backend_load_best("opencl",   silent, dir_path);
     ggml_backend_load_best("hexagon",  silent, dir_path);
