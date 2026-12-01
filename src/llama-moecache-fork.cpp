@@ -15937,9 +15937,10 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
     // expert's bytes up to its unit (pool-v2: experts packed back to back)
     const auto off_of = [&](int32_t b, size_t B) { return ls.v2u ? (size_t) ls.at[(size_t) b] * ls.v2u : (size_t) b * B; };
     const auto adjacent = [&](int32_t a, int32_t b, size_t n) { return ls.v2u ? (size_t) ls.at[(size_t) b] * ls.v2u == (size_t) ls.at[(size_t) a] * ls.v2u + n * ls.v2p : b == a + (int32_t) n; };
+    const bool host_arr = !src_no_host(srcs[0]) && !src_no_host(srcs[1]) && !src_no_host(srcs[2]);   // no host bytes (no mapping, no pool): src_expert_ptr gives one expert's file read, never a run
     for (size_t i = 0; i < cps.size(); ) {
         size_t n = 1;   // a run: consecutive experts into consecutive blocks (host weights are one array per tensor; the RAM pool's blocks are not)
-        while (!rp && i + n < cps.size() && cps[i + n].e == cps[i].e + (int32_t) n && adjacent(cps[i].b, cps[i + n].b, n)) { ++n; }
+        while (!rp && host_arr && i + n < cps.size() && cps[i + n].e == cps[i].e + (int32_t) n && adjacent(cps[i].b, cps[i + n].b, n)) { ++n; }
         for (int k = 0; k < 3; ++k) {
             const size_t sz = srcs[k]->nb[2], B = ls.v2u ? ls.v2p : slot_off(dsts[k], ls, 1);   // a block (pool-v2: tbl_mul units of nb[2]; the heap: the run's pitch)
             const char * rpp = rp ? ggml_rampool_use_fork(srcs[k], cps[i].e) : nullptr;   // shortcut: the pool block is not held until the copy lands (no pool eviction while it fits in RAM)
