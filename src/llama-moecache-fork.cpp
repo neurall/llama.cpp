@@ -4564,6 +4564,7 @@ void numa_probe(moe_cache * mc) {
 #endif
 }
 
+bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 void resource_probe(moe_cache * mc, const llama_model & model) {
     const char * pe = moe_opt("probe");
     if ((pe && pe[0] == '0') || mc->layers.empty()) {
@@ -11693,7 +11694,6 @@ bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_ten
 // the layer (llama_cache_skip_of_fork's split), so a layer it cannot split is counted and named, not left out without a word
 // fork: a file-mapped tensor (CPU_Mapped, -lm mmap or a model past the pin budget with --moe rampool=0) is split too, into a pinned host copy of its own
 // (gate_up_split_layer): before, its layers were left out and their experts ran on the CPU ("moe-cache: OFF ... file-mapped", user 2026-11-29: fix that)
-bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 // file-backed, not bytes in RAM: the loader's mapping, or its no-access space (no mapping at all, the pool reads the file): the split is views of the file
 static bool gate_up_is_mapped(const ggml_tensor * gu) {
     return gu && gu->buffer && ((gu->data && llama_loader_noaccess_fork(gu->data)) || strcmp(ggml_backend_buffer_name(gu->buffer), "CPU_Mapped") == 0);
