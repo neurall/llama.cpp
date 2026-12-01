@@ -371,10 +371,33 @@ static void test_order() {
     }
 }
 
+static void test_chunk_max() {
+    printf("Testing the largest chunk beside a held layer and the next one's uploads:\n");
+    {   // OLMoE, 1.2 GiB pool, 0.3 MiB a token: (1228.8 - 2 x 249) / 0.3 = 2436 tokens
+        lm_in in = olmoe(8192);
+        in.cap = 0;
+        const uint32_t c = lm_chunk_max(in);
+        check("OLMoE 1.2 GiB, no cap: 2435-2436 tokens", c >= 2435 && c <= 2436, fmt("%u", c));
+        std::vector<lm_group> gs;
+        check("OLMoE: at that chunk every layer is HELD2, one past it the first is not", lm_groups(in, c, gs) && count_kind(gs, LM_HELD2) == (int) gs.size() &&
+              lm_groups(in, c + 1, gs) && gs[0].kind != LM_HELD2);
+    }
+    {   // 0.9 GiB pool: (921.6 - 498) / 0.3 = 1412; capped by the 1024 cap
+        lm_in in = olmoe(8192, 1.0, 0.9);
+        check("OLMoE 0.9 GiB: 1411-1412 tokens", lm_chunk_max(in) >= 1411 && lm_chunk_max(in) <= 1412, fmt("%u", lm_chunk_max(in)));
+        in.cap = 1024;
+        check("OLMoE 0.9 GiB, cap 1024: 1024", lm_chunk_max(in) == 1024);
+    }
+    {   // K3.1: a layer (5.52 GiB) is larger than half the pool: no chunk holds it
+        check("K3.1: 0 (a layer and the next do not fit at any chunk)", lm_chunk_max(k31(12558, 5814.0)) == 0);
+    }
+}
+
 int main() {
     test_groups();
     test_time();
     test_pick();
+    test_chunk_max();
     test_replay();
     test_order();
     if (g_fail > 0) {

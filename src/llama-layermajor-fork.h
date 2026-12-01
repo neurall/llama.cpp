@@ -54,6 +54,24 @@ struct lm_plan {
 // what a card's ring holds beside a graph of `chunk` tokens (<= 0: the graph does not fit)
 static inline double lm_ring_b(const lm_card & c, uint32_t chunk) { return c.free_b - (c.lend_a + c.lend_b * (double) chunk); }
 
+// The largest chunk at which every layer stays on its card for all chunks with the next layer's uploads beside it (LM_HELD2 for one layer): per card
+// (free_b - lend_a - 2 x its largest layer) / lend_b, the least over the cards, at most the cap and the call. Each layer then streams once a call whatever the
+// chunk count. 0: some card cannot hold a layer and the next at any chunk.
+static inline uint32_t lm_chunk_max(const lm_in & in) {
+    double best = in.cap > 0 ? (double) in.cap : (double) in.n;
+    if (in.n > 0) { best = std::min(best, (double) in.n); }
+    for (size_t k = 0; k < in.cards.size(); ++k) {
+        double S = 0.0;
+        for (const auto & x : in.layers) { if (x.card == (int) k) { S = std::max(S, x.S); } }
+        if (S <= 0.0) { continue; }
+        const lm_card & c = in.cards[k];
+        const double room = c.free_b - c.lend_a - 2.0 * S;
+        if (room < 0.0) { return 0; }
+        if (c.lend_b > 0.0) { best = std::min(best, std::floor(room / c.lend_b)); }
+    }
+    return best < 1.0 ? 0u : (uint32_t) best;
+}
+
 // The groups at chunk size `chunk`, consecutive layers of one card; a layer without bytes to stream joins the group it falls in. The first layer with experts
 // decides the kind: held while the group fits the ring (HELD2 while twice it does, so the next group's uploads fit beside it), streamed when one layer is larger
 // than the ring; a streamed group grows while twice its drive bytes fit the hold (its own reads stay to its last chunk, the next group's are read ahead beside them),
