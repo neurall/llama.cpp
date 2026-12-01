@@ -5,6 +5,7 @@
 #include "llama-readruns-fork.h"
 #include "../ggml/src/ggml-rampool-fork.h"
 #include "../ggml/src/ggml-rampool-tune-fork.h"   // rp_start_pick, rp_grow_cap, rp_need_now
+bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 #include "llama-moecache-fork.h"
 #include "llama-cacheskip-fork.h"
 #include "llama-hotship-fork.h"
@@ -4564,7 +4565,6 @@ void numa_probe(moe_cache * mc) {
 #endif
 }
 
-bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 void resource_probe(moe_cache * mc, const llama_model & model) {
     const char * pe = moe_opt("probe");
     if ((pe && pe[0] == '0') || mc->layers.empty()) {
