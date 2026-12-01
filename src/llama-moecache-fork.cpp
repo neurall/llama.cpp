@@ -10460,7 +10460,7 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
     std::atomic<bool> stop{false};
     auto worker = [&] {
         for (size_t i; !stop && (i = next++) < n_want; ) {
-            if (mem_available_bytes() < RP_PIECE + ((size_t) 6 << 30)) { stop = true; break; }
+            if (mem_available_bytes() < RP_PIECE + ram_floor_bytes()) { stop = true; break; }   // a fixed 6 GiB floor here left W10 with under 7 GiB free no piece: the pool pinned after the sizing and nvcuda64 crashed
             ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, RP_PIECE);
             if (!b) { stop = true; break; }
 #ifndef _WIN32
