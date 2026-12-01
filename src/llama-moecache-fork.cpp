@@ -11727,7 +11727,7 @@ static void rp_leave_mapping(moe_cache * mc) {
         for (int k = 0; k < 3; ++k) {
             ggml_tensor * t = ts[k];
             const bool na0 = t && t->data && llama_loader_noaccess_fork(t->data);   // the loader gave it no-access space already (no mapping at all)
-            if (!t || !ls.rp_tab[k] || ls.src_fd[k] < 0 || src_no_host(t) || !t->buffer || (!na0 && strcmp(ggml_backend_buffer_name(t->buffer), "CPU_Mapped") != 0)) { continue; }
+            if (!t || (!ls.rp_tab[k] && !na0) || ls.src_fd[k] < 0 || src_no_host(t) || !t->buffer || (!na0 && strcmp(ggml_backend_buffer_name(t->buffer), "CPU_Mapped") != 0)) { continue; }
             void * na = na0 ? t->data : noaccess_reserve(ggml_nbytes(t));
             GGML_ASSERT(na && "moe-cache: no address space for an expert tensor's no-access data");
             { std::lock_guard<std::mutex> lk(g_split_loc_mu); g_split_loc[t] = { ls.src_fd[k], ls.src_offs[k], (size_t) t->nb[2] }; }
@@ -11736,6 +11736,10 @@ static void rp_leave_mapping(moe_cache * mc) {
         }
     }
     if (n > 0) { LLAMA_LOG_WARN("moe-cache: rampool: %zu expert tensors (%.1f GiB) left the file mapping: read only by the pool or from the file\n", n, bytes / 1073741824.0); }
+    // no pool (its budget 0 at low RAM): the CPU kernels still must not read the no-access space; the hook sends them to the file read (src_expert_ptr)
+    if (n > 0 && !mc->rp_on) {
+        if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(rp_cpu_ptr); }
+    }
 }
 static const llama_layer * gate_up_split_layer(const llama_model & model, size_t il, std::vector<uint8_t> & tmp) {
     const llama_layer & l = model.layers[il];
@@ -22000,7 +22004,7 @@ static bool bell_pool_check(bell_chain & c) {
 static const char * bell_pool_expert(const ggml_tensor * w, int32_t e, std::vector<std::vector<uint8_t>> & own) {
     const moe_cache * mc = g_cache;
     t_src_transient = false;
-    if (mc && mc->rp_on) {
+    if ((mc && mc->rp_on) || src_no_host(w)) {   // no pool and no host bytes: rp_cpu_ptr reads the file (src_expert_ptr), never the no-access space
         if (const char * p = (const char *) rp_cpu_ptr(w, e)) {   // the pinned pool's copy, as the CPU op reads it (ggml_cpu_expert_ptr_hook)
             if (!t_src_transient) { return p; }
             t_src_transient = false;
