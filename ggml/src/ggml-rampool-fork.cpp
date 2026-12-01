@@ -427,7 +427,7 @@ void rp_reader(rp_pool * p) {
             if (t0.dfd >= 0 && t0.fst == t0.esz && (t0.esz + t0.pad) * 2 <= cap_run) {   // strided elements are not neighbours in the file: one read each
                 std::vector<rr_cand> cand;
                 for (size_t i = 0; i < q.size() && i < 64; ++i) { cand.push_back({ q[i].t->idx, q[i].e, q[i].t == &t0 && t0.rec[q[i].e].state == RP_READING && !t0.rec[q[i].e].claimed }); }
-                const std::vector<size_t> pick = rr_pick_next(t0.idx, j.e, cand.data(), cand.size(), 64, t0.esz, (size_t) (t0.esz + t0.pad), cap_run);
+                const std::vector<size_t> pick = rr_pick_next(t0.idx, j.e, cand.data(), cand.size(), 64, t0.esz, (size_t) (t0.esz + t0.pad), cap_run, sr_blk());   // reads through a hole up to one drive block (the experts RAM holds are not queued)
                 for (size_t k = 0; k < pick.size(); ++k) { t0.rec[q[pick[k]].e].claimed = true; run.push_back(q[pick[k]]); }
                 for (size_t k = pick.size(); k-- > 0; ) { q.erase(q.begin() + (std::ptrdiff_t) pick[k]); }
             }
