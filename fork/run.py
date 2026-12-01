@@ -2946,6 +2946,25 @@ def timed_answer_request(path, body, tg_s, port):
     PROCSTAT["boxed"] = f"pp {pp_done} tok whole; t {n_dec} tok, {tg_s:.1f} s from the first token"
     return {"timings": {"prompt_n": pp_done, "prompt_per_second": pp_rate, "prompt_ms": pp_ms, "predicted_n": n_dec, "predicted_per_second": t_rate, "predicted_ms": (n_dec / t_rate * 1000) if t_rate else 0}, "content": "", "choices": [{"message": {"content": ""}}]}
 
+def two_phase_request(path, body, tg_s, port):
+    """PERF_TWO=<s> (slow models such as K3.1, user 2026-12-01: "slow pp runs in 2 phases"): phase 1 the whole prompt with one answer token (the server's own prompt
+    timings, nothing cut); phase 2 a short prompt with a long answer, cut tg_s seconds after its first token (timed_answer_request). The row: phase 1's prompt rate,
+    phase 2's decode rate; no answer text is stored"""
+    b1 = dict(body); b1["n_predict"] = 1; b1["max_tokens"] = 1
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", json.dumps(b1).encode(), {"Content-Type": "application/json"})
+    r1 = json.load(urllib.request.urlopen(req, timeout=None))
+    t1 = r1.get("timings") or {}
+    sb = dict(body); sb["n_predict"] = max(int(body.get("n_predict") or 0), 1024); sb["max_tokens"] = sb["n_predict"]
+    short = "Write a long Tetris game in Python."   # a few tokens that make a long answer
+    if "messages" in sb: sb["messages"] = [{"role": "user", "content": short}]
+    else: sb["prompt"] = short
+    r2 = timed_answer_request(path, sb, tg_s, port)
+    t2 = r2.get("timings") or {}
+    PROCSTAT["boxed"] = f"two-phase: pp {t1.get('prompt_n', 0)} tok whole; t {t2.get('predicted_n', 0)} tok, {tg_s:.0f} s from a short prompt"
+    return {"timings": {"prompt_n": t1.get("prompt_n", 0), "prompt_per_second": t1.get("prompt_per_second", 0.0), "prompt_ms": t1.get("prompt_ms", 0.0),
+                        "predicted_n": t2.get("predicted_n", 0), "predicted_per_second": t2.get("predicted_per_second", 0.0), "predicted_ms": t2.get("predicted_ms", 0.0)},
+            "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "box"}]}
+
 def ram_free_mib(meminfo):
     """/proc/meminfo text: MemAvailable less CmaFree (the CMA pool is not ordinary RAM), MiB; None without MemAvailable"""
     kv = {l.split(":")[0]: int(l.split()[1]) for l in meminfo.splitlines() if ":" in l and len(l.split()) > 1 and l.split()[1].isdigit()}
@@ -3149,6 +3168,9 @@ def server_run(build, env, args, path, body, render=None):
                       "predicted_per_second": gen / max(wall - pms, 1e-3), "prompt_per_second": pn / max(pms, 1e-3), "prompt_ms": pms * 1000}
             return res, logf
         _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
+        if os.environ.get("PERF_TWO") and not _box:   # PERF_TWO=<s>: slow models in two phases (two_phase_request)
+            res = two_phase_request(path, body, float(os.environ["PERF_TWO"]), PORT); t_req[1] = time.time()
+            return res, logf
         if os.environ.get("PERF_TBOX") and not _box:   # PERF_TBOX=<s>: the whole prompt, the answer stopped s seconds after its first token (-ps 2p10s)
             res = timed_answer_request(path, body, float(os.environ["PERF_TBOX"]), PORT); t_req[1] = time.time()
             return res, logf
