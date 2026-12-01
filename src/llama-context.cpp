@@ -5767,6 +5767,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pipe_stages), 0))
         : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim, pipe_stages), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
+    // --moe lm-chunk=N (an experiment's knob beside a fixed --moe layer-major=N): the call's chunks at most N tokens, equal; the ubatch sweep of a layer-major row
+    static const uint32_t lm_chunk_opt = [] { const char * x = llama_moe_get_opt("lm-chunk"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
+    if (lm_chunk_opt > 0 && n_tokens_all > (int64_t) lm_chunk_opt && n_ubatch_call > lm_chunk_opt) {
+        const uint32_t k = (uint32_t) ((n_tokens_all + lm_chunk_opt - 1) / lm_chunk_opt);
+        n_ubatch_call = (uint32_t) ((n_tokens_all + k - 1) / k);
+    }
     static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? 0 : strcmp(x, "auto") == 0 ? -1 : atoi(x); }();
     std::vector<lm_group> lm_groups;
     // GLM5-Next: a shared-indexer layer reads the selection of the full-indexer layer before it, which a group's start would not have; such a model runs no
