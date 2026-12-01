@@ -2976,9 +2976,10 @@ def ramp_rate(samples, n_full, r_steady):
 assert ramp_rate([(0, 1), (10, 11), (20, 41)], 1024, 3.0) == 1024 / (20 + (1024 - 41) / 3.0)   # a slow start (1 token/s), then 3/s: the whole answer below 3/s
 assert ramp_rate([(0, 1), (5, 2000)], 1024, 400.0) == 1999 / 5                                  # past the asked length: its own rate
 
-def settle_in_tokens(rates, budget_s=10.0):
+def settle_in_tokens(rates, budget_s=None):
     """phase 2's prompt length from the model's prompt token time (user 2026-12-01: "per token time rules, not per model"): the tokens its measured prompt rate reads in
     budget_s, 40 to 1024; rates = (prompt t/s, decode t/s) or None (1024)"""
+    budget_s = budget_s if budget_s is not None else float(os.environ.get("PERF_SETTLE_IN") or 10)   # the in budget, seconds
     return 1024 if not rates or rates[0] <= 0 else int(min(1024, max(40, budget_s * rates[0])))
 assert settle_in_tokens((58.8, 2.2)) == 588 and settle_in_tokens((360.0, 18.0)) == 1024 and settle_in_tokens((2.0, 0.5)) == 40 and settle_in_tokens(None) == 1024
 
@@ -3028,20 +3029,24 @@ def settle_request(path, body, port, n_full, n_in=1024):
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=None); box2["c"] = c
             c.request("POST", path, json.dumps(sb), {"Content-Type": "application/json"}); box2["r"] = c.getresponse().read()
         except BaseException as e: box2["e"] = e
-    threading.Thread(target=fire2, daemon=True).start(); dsamp = []; drate = None
+    out_s = float(os.environ.get("PERF_SETTLE_OUT") or 120)   # the answer's time budget (user: "have in and out time budgets"): settled or this many seconds after its first token
+    threading.Thread(target=fire2, daemon=True).start(); dsamp = []; drate = None; t_tok = None
     while "r" not in box2 and "e" not in box2:
         time.sleep(0.5); sl = slots()
         if not sl: continue
         x = next((y for y in sl if y.get("is_processing")), sl[0])
-        dsamp.append((time.time(), int(((x.get("next_token") or [{}])[0]).get("n_decoded", 0) or 0)))
+        now = time.time(); nd_ = int(((x.get("next_token") or [{}])[0]).get("n_decoded", 0) or 0)
+        dsamp.append((now, nd_))
+        if nd_ >= 1 and t_tok is None: t_tok = now
         if (drate := settled_rate(dsamp, min_dn=40)) is not None: break
+        if t_tok and now - t_tok >= out_s: drate = box_rate(dsamp); PROCSTAT["settle_budget"] = 1; break   # not settled in the budget: the whole answer's average (the start included)
     if "r" in box2 and drate is None: r2 = json.loads(box2["r"])
     else:
         try: box2["c"].sock.shutdown(2); box2["c"].close()
         except Exception: pass
         nd = dsamp[-1][1] if dsamp else 0
-        rr = ramp_rate(dsamp, n_full, drate or 0.0)   # the refill at the start counted, the rest at the settled rate
-        PROCSTAT["settle_decode"] = f"settled {drate or 0:.2f}/s after {nd} tok"
+        rr = (drate or 0.0) if PROCSTAT.get("settle_budget") else ramp_rate(dsamp, n_full, drate or 0.0)   # the refill at the start counted, the rest at the settled rate
+        PROCSTAT["settle_decode"] = (f"out budget {out_s:.0f} s, average {drate or 0:.2f}/s over {nd} tok" if PROCSTAT.get("settle_budget") else f"settled {drate or 0:.2f}/s after {nd} tok")
         r2 = {"timings": {"prompt_n": 0, "predicted_n": nd, "predicted_per_second": rr, "predicted_ms": (n_full / rr * 1000) if rr else 0.0}, "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "settled"}]}
     t2 = r2.get("timings") or {}
     PROCSTAT["boxed"] = f"settle: pp {pp_n} tok{' whole' if rate is None else ' settled'}; answer {t2.get('predicted_n', 0)} out" + (f" ({PROCSTAT['settle_decode']}, rate for {n_full} incl. the start)" if PROCSTAT.get("settle_decode") else "")
@@ -3271,7 +3276,7 @@ def server_run(build, env, args, path, body, render=None):
             return res, logf
         _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
         if os.environ.get("PERF_SETTLE", "0") not in ("", "0") and not _box:   # PERF_SETTLE=<n>: prompt rate until settled, then a short whole request (settle_request)
-            res = settle_request(path, body, PORT, int(OVR.get("tokens") or 1024), int(os.environ["PERF_SETTLE"])); t_req[1] = time.time()
+            res = settle_request(path, body, PORT, int(OVR.get("tokens") or 1024), int(os.environ["PERF_SETTLE"])); t_req[1] = time.time()   # PERF_SETTLE = phase 2's prompt tokens (the in budget, settle_in_tokens)
             return res, logf
         if os.environ.get("PERF_TWO", "0") not in ("", "0") and not _box:   # PERF_TWO=<s>: slow models in two phases (two_phase_request)
             res = two_phase_request(path, body, float(os.environ["PERF_TWO"]), PORT); t_req[1] = time.time()
