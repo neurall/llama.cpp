@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+lr-6500,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,"-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark -dev CUDA0 --moe sim-vram=7100,sim-ram=6500",
+lr-5000,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,"-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark -dev CUDA0 --moe sim-vram=7100,sim-ram=5000",
+lr-3000,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,"-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark -dev CUDA0 --moe sim-vram=7100,sim-ram=3000",
