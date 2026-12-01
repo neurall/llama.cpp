@@ -26,7 +26,8 @@ void llama_model_minimax_m3::load_arch_hparams(llama_model_loader & ml) {
 
     // BC for MiniMax-M3 GGUFs without indexer_types metadata: leading dense layers have no indexer
     for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
-        hparams.is_indexer_full_impl[il] = il >= hparams.n_layer_dense_lead;
+        // fork: or the file carries that layer's indexer (MiniMax M3.1 Flash: indexer weights on all 60 layers, no indexer_types key; 12 tensors were left over)
+        hparams.is_indexer_full_impl[il] = il >= hparams.n_layer_dense_lead || ml.get_tensor_meta(format("blk.%u.indexer.k_proj.weight", il).c_str()) != nullptr;
     }
     ml.get_key_or_arr(LLM_KV_ATTENTION_INDEXER_TYPES, hparams.is_indexer_full_impl, hparams.n_layer(), false);
 
