@@ -1,4 +1,4 @@
 name,model,n,test,tokens,args,extra
-ink-12k-r1,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,1024,,
-ink-12k-r2,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,1024,,
-ink-12k-r3,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,1024,,
+ink-12k-r1,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
+ink-12k-r2,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
+ink-12k-r3,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,

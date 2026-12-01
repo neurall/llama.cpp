@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ik-paris,ink2m,1,paris,64,-c 4096,
+ik-draft,ink2m,1,paris,64,-c 4096 -md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2,
+ik-draft8,ink2m,1,paris,64,-c 4096 -md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2 -dev CUDA0 --moe sim-vram=7100,
+ik-vk,ink2m,1,paris,64,-c 4096 -dev Vulkan0,

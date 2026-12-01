@@ -1,0 +1,12 @@
+name,model,n,test,tokens,args,extra
+smk-paris,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,,
+smk-draft,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+smk-d-map,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe pool-nomap=0,
+smk-d-nopool,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe rampool=0,
+smk-d-mmap,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --load-mode mmap,
+smk-d-budget,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe pin-budget=8000000000,
+smk-d-none,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --load-mode none,
+smk-d-pin,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --load-mode pin,
+smk-d-forkoff,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --load-mode none --fork off,
+smk-d-d2,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe spec-depth=2,
+smk-d-d2-mmap,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe spec-depth=2 --load-mode mmap,

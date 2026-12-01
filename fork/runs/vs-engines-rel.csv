@@ -24,6 +24,6 @@ qwen38-tetris-2gpu-adamant-mtp,qn_iq4xs,2,tetrisc,1024,,,adamant
 qwen38-tetris-2gpu-adamant-no-mtp,qn_iq4xs,2,tetrisc,1024,,,adamant-plain
 qwen38-tetris-2gpu-strata-e0160,qn_iq4xs,2,tetrisc,1024,,,strata-0.2.21-e0.1.60
 inkling-12k-1gpu-ours-no-draft,ink2m,2,pf12k1k,1024,,--env CUDA_VISIBLE_DEVICES=0,
-inkling-12k-1gpu-ours-draft,ink2m,2,pf12k1k,1024,-md /m/ink/dspark-mainline-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2 --moe spec-depth=2,--env CUDA_VISIBLE_DEVICES=0,
+inkling-12k-1gpu-ours-draft,ink2m,2,pf12k1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2 --moe spec-depth=2,--env CUDA_VISIBLE_DEVICES=0,
 inkling-12k-1gpu-strata-draft,ink2m,2,pf12k1k,1024,,--env CUDA_VISIBLE_DEVICES=0,strata-0.2.20
 inkling-12k-1gpu-strata-no-draft,ink2m,2,pf12k1k,1024,,--env CUDA_VISIBLE_DEVICES=0,strata-0.2.20-plain
