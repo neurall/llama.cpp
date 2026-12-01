@@ -6635,9 +6635,9 @@ def cmd_publish(a):
     # 9-character prefix and any further hex digits
     arch = sorted(f for f in os.listdir(REL_OUT) if "llama-release-b" in f and re.search(rf"-{h}[0-9a-f]*-", f))
     if not arch: sys.exit(f"publish: no archives for {h} in {REL_OUT}")
-    arch = [f for f in arch if "-vulkan-hip-" in f or f.startswith("cudart-")]   # CPU+CUDA-only archives of a build are never published
+    arch = [f for f in arch if ("-hip-" in f and ("-vulkan-" in f) != a.no_vulkan) or f.startswith("cudart-")]   # CPU+CUDA-only archives of a build are never published
     if not any("-ubuntu-" in f and f.startswith("llama-") for f in arch) or not any("-win-" in f and f.startswith("llama-") for f in arch):
-        sys.exit(f"publish: {h} needs both vulkan-hip archives (Linux: build --release, Windows: build --release --machine pc3) in {REL_OUT}; found {arch}")
+        sys.exit(f"publish: {h} needs both (vulkan-)hip archives (Linux: build --release, Windows: build --release --machine pc3) in {REL_OUT}; found {arch}")
     arch += [f for f in os.listdir(REL_OUT) if f.startswith("cudart-llama-bin-win-") and any("-bin-win-cuda-" in x for x in arch)]   # the shared Windows CUDA runtime has no hash in its name: without it every Windows release ran on the CPU (b14965 and before)
     b = re.search(r"llama-release-b(\d+)-", arch[0]).group(1); tag = f"release-b{b}-{h}-{a.name}"
     gh = ["gh", "-R", "neurall/llama.cpp"]
@@ -6758,7 +6758,7 @@ def cmd_build(a):
         ssh = ["ssh", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=120", host]
         with open(log, "w") as lf:
             subprocess.run(["scp", "-q", bundle, f"{host}:C:/Users/o/{ref}.bundle"], stdout=lf, stderr=subprocess.STDOUT, check=True)
-            cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q C:\\Users\\o\\{ref}.bundle {ref} && git checkout -q -f FETCH_HEAD && call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
+            cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q C:\\Users\\o\\{ref}.bundle {ref} && (del /q C:\\Users\\o\\{ref}.bundle) && git checkout -q -f FETCH_HEAD && call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
                    f" && (if not exist N:\\dev\\fork\\build mkdir N:\\dev\\fork\\build) && (if not exist N:\\dev\\fork\\build\\{name} mkdir N:\\dev\\fork\\build\\{name}) && xcopy /q /y /e N:\\dev\\fork\\build\\rel-cuda134-clang\\* N:\\dev\\fork\\build\\{name}\\"
                    f" & (copy /y N:\\dev\\fork\\build\\admit-pin-b12353-10d6c1e5c\\*140*.dll N:\\dev\\fork\\build\\{name}\\ >nul 2>&1) & echo PKG_OK {short}")   # the VC runtime DLLs of an old build, when it is still there: the release zip takes them from the b11214 zip anyway
             _bp = threading.Event(); build_progress(log, _bp, name + " (pc3)")
@@ -13637,7 +13637,7 @@ if __name__ == "__main__":
     ck.add_argument("--cause", default="")
     ck.set_defaults(fn=cmd_check)
     pu = sp.add_parser("publish", help="push the tree's branch to the fork (neurall) + runs.db; with --name the tag and the GitHub release from the REL_OUT archives")
-    pu.add_argument("--tree", default="/p/bw/wt-rel"); pu.add_argument("--name"); pu.add_argument("--notes"); pu.add_argument("--replace", help="old release tag to delete first")
+    pu.add_argument("--tree", default="/p/bw/wt-rel"); pu.add_argument("--name"); pu.add_argument("--notes"); pu.add_argument("--replace", help="old release tag to delete first"); pu.add_argument("--no-vulkan", action="store_true", help="publish the -hip- archives without the Vulkan backend (user 2026-12-01: Vulkan broke on this build)")
     pu.add_argument("--local", action="store_true", help="only build the local branch runs-db (runs.db and fork/hotmaps), push nothing")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")

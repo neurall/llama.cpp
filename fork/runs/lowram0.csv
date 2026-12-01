@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+lr-6500,ink2m,1,paris,64,"-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark -dev CUDA0 --moe sim-vram=7100,sim-ram=6500",
+lr-5000,ink2m,1,paris,64,"-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark -dev CUDA0 --moe sim-vram=7100,sim-ram=5000",
+lr-3000,ink2m,1,paris,64,"-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark -dev CUDA0 --moe sim-vram=7100,sim-ram=3000",
