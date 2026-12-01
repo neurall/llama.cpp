@@ -2435,26 +2435,32 @@ bool llama_model_loader::load_all_data(
                     if (it == wdfd.end()) { const int d = open_direct_fd(file->file_id()); it = wdfd.emplace(file->file_id(), std::make_pair(d, d >= 0 ? file->size() : (size_t) 0)).first; }
                     const int wd = it->second.first;
                     if (wd >= 0) {
-                        const size_t beg = (size_t) weight->offs & ~(direct_align() - 1), pad = (size_t) weight->offs - beg;
-                        const size_t len = (pad + n_size + direct_align() - 1) & ~(direct_align() - 1);
-                        if (n_win_threads > 1 && !check_tensors) {
+                        // only the whole sectors inside the tensor go to the direct reader; the two edges are read buffered, so no byte lands outside the tensor
+                        size_t head = 0, body = 0;
+                        sr_inner_range((size_t) weight->offs, n_size, direct_align(), &head, &body);
+                        const size_t beg = (size_t) weight->offs + head, tail = n_size - head - body;
+                        if (head > 0) { file->seek(weight->offs, SEEK_SET); file->read_raw(cur->data, head); }
+                        if (tail > 0) { file->seek(beg + body, SEEK_SET); file->read_raw((char *) cur->data + head + body, tail); }
+                        char * dst = (char *) cur->data + head;
+                        bool done = body == 0;
+                        if (!done && n_win_threads > 1 && !check_tensors) {
                             constexpr size_t chunk = 64u << 20;
                             {
                                 std::lock_guard<std::mutex> lk(wmtx);
-                                for (size_t o = 0; o < n_size; ) {
-                                    const size_t pos = (size_t) weight->offs + o, cl = std::min((pos / chunk + 1) * chunk - pos, n_size - o);
-                                    const size_t cb = pos & ~(direct_align() - 1), ce = (pos + cl + direct_align() - 1) & ~(direct_align() - 1);
-                                    wq.push_back({ wd, (char *) cur->data + o - (pos - cb), cb, ce - cb, std::min(ce - cb, it->second.second - cb) });
+                                for (size_t o = 0; o < body; ) {
+                                    const size_t pos = beg + o, cl = std::min((pos / chunk + 1) * chunk - pos, body - o);
+                                    wq.push_back({ wd, dst + o, pos, cl, cl });
                                     wpending++;
                                     o += cl;
                                 }
                             }
                             while ((int) wth.size() < n_win_threads) { wth.emplace_back(win_worker); }
                             wcv.notify_all();
-                            size_done += n_size;
-                            continue;
+                            done = true;
+                        } else if (!done) {
+                            done = sr_read(wd, dst, beg, body, body);
                         }
-                        if (sr_read(wd, (char *) cur->data - pad, beg, len, std::min(len, it->second.second - beg))) {
+                        if (done) {
                             if (check_tensors) {
                                 validation_result.emplace_back(std::async(std::launch::async, [cur, n_size] {
                                     return std::make_pair(cur, ggml_validate_row_data(cur->type, cur->data, n_size));

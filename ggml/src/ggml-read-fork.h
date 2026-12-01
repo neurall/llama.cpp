@@ -732,6 +732,14 @@ static inline bool async_read_range(int fd, uint8_t * buf, size_t beg, size_t to
 #endif
 }
 
+// the whole `a`-byte sectors inside the file range [off, off + n): *head bytes lie before them, *body are the sectors, n - head - body follow. A direct read of
+// the sectors AROUND a range writes outside it: into a tensor's destination that overwrote the neighbouring tensor (Windows loader, 2026-12-01: draft guesses lost).
+static inline void sr_inner_range(size_t off, size_t n, size_t a, size_t * head, size_t * body) {
+    *head = (a - off % a) % a;
+    if (*head > n) { *head = n; }
+    *body = (n - *head) / a * a;
+}
+
 // THE read: bytes [beg, beg + total) of fd (4096-aligned beg and total for O_DIRECT) into buf, spaced order: io_uring (LLAMA_MOE_RD_ENGINE=uring) or the async engine, else one read at a time.
 // False: a read failed, nothing usable.
 static inline bool sr_read(int fd, char * buf, size_t beg, size_t total, size_t need) {
