@@ -14,7 +14,12 @@ void llama_lm_window_fork(int n_layer, int & lo, int & hi) {
     const int h = g_lm_win_hi_fork.load();
     hi = h < 0 ? n_layer : std::max(lo, std::min(h, n_layer));
 }
-int llama_lm_window_key_fork() { return g_lm_win_lo_fork.load() * 65536 + (g_lm_win_hi_fork.load() & 0xffff); }
+// the half of a layer-major window's layer the next graph builds (--moe lm-experts=1): 0 the whole layers, 1 the attention half (to the attention's hc
+// combine), 2 the FFN half (the FFN's hc mix, the experts over a super-chunk of the call's tokens, the combine); a builder without it builds whole layers
+static std::atomic<int> g_lm_phase_fork{0};
+void llama_lm_phase_set_fork(int ph) { g_lm_phase_fork.store(ph); }
+int llama_lm_phase_fork() { return g_lm_phase_fork.load(); }
+int llama_lm_window_key_fork() { return g_lm_win_lo_fork.load() * 65536 + (g_lm_win_hi_fork.load() & 0xffff) + (g_lm_phase_fork.load() << 24); }
 #include "llama-router-fork.h"   // llm_router_weights_fork: the router behind a selection the model computed itself
 #include "llama-nextnrows-fork.h"
 #include "llama-passplan-fork.h"

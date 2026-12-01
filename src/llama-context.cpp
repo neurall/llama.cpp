@@ -5820,6 +5820,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
         if (lm_groups.size() < 2) { lm_groups.clear(); }
     }
+    // fork (--moe lm-experts=1, with layer-major on; qwen4exp): every layer in two halves, as a prompt engine that streams a layer's experts once for many
+    // chunks: its attention half chunk by chunk (the memory replays each chunk), then its FFN half over super-chunks of the call's tokens (--moe lm-super=N,
+    // default the whole call), so the experts of the layer go up once per super-chunk whatever the card holds; the head last. lm_phase: 0 whole, 1 attention, 2 FFN
+    static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x && atoi(x) != 0; }();
+    static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
+    std::vector<int> lm_phase;
+    if (lm_exp && model.arch == LLM_ARCH_QWEN4EXP && !lm_groups.empty()) {
+        const uint32_t L = (uint32_t) model.hparams.n_layer();
+        lm_groups.clear();
+        for (uint32_t l = 0; l < L; ++l) { for (int ph : { 1, 2 }) { lm_group g; g.a = l; g.b = l + 1; lm_groups.push_back(g); lm_phase.push_back(ph); } }
+        lm_group h; h.a = L; h.b = L; lm_groups.push_back(h); lm_phase.push_back(0);
+    }
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
     if (cparams.moe_cache && memory && !cparams.ctx_other && n_tokens_all >= 64) { llama_moe_cache_call_lend_fork(sched.get(), (uint32_t) n_tokens_all, n_ubatch_call); }   // fork: the lend kept from the call before comes down to this call's pass
     if (pass_call) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
@@ -5994,15 +6006,47 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (said++ < 4) { LLAMA_LOG_WARN("%s: layer-major: %lld tokens in %zu groups of %d layers, state %.1f MiB\n", __func__, (long long) n_tokens_all, lm_n, lm_size,
                                          lm_state_n * sizeof(float) / 1048576.0); }
     }
-    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_moe_cache_lm_group_fork(-1, -1); } } } lm_reset { lm_n > 1 };   // every return
+    void llama_lm_phase_set_fork(int ph);
+    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); } } } lm_reset { lm_n > 1 };   // every return
     for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
     const bool lm_on = lm_n > 1, lm_last = lm_g + 1 == lm_n;
+    const int  lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
     if (lm_on) {
         ggml_backend_sched_synchronize(sched.get());   // the group before has computed: its blocks may go, its state rows are in host memory
-        if (lm_g > 0 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
+        if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
         llama_lm_window_set_fork((int) lm_groups[lm_g].a, lm_last ? -1 : (int) lm_groups[lm_g].b);
+        llama_lm_phase_set_fork(lm_ph);
         llama_moe_cache_lm_group_fork((int) lm_groups[lm_g].a, (int) lm_groups[lm_g].b);
         n_tokens_prev = 0;
+    }
+    if (lm_ph == 2) {   // the layer's FFN half over super-chunks of the call: no memory (no attention), the state rows in and out in place
+        const uint32_t n_all = (uint32_t) n_tokens_all, S = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : n_all;
+        std::vector<llama_pos> b_pos(S, 0);
+        std::vector<int32_t> b_nsid(S, 1), b_idx(LLAMA_MAX_SEQ, 0);
+        llama_seq_id b_s0 = 0, b_unq[1] = { 0 };
+        std::vector<llama_seq_id *> b_sid(S, &b_s0);
+        std::vector<int8_t> b_out(S, 0);
+        llama_moe_last_pass_fork(false);
+        for (uint32_t s0 = 0; s0 < n_all; s0 += S) {
+            const uint32_t ns = std::min(S, n_all - s0);
+            llama_ubatch ub {};
+            ub.b_equal_seqs = 1; ub.n_tokens = ns; ub.n_seq_tokens = ns; ub.n_seqs = 1; ub.n_seqs_unq = 1; ub.n_pos = 1;
+            ub.embd_state = lm_state_p + (size_t) s0 * (size_t) lm_embd;
+            ub.pos = b_pos.data(); ub.n_seq_id = b_nsid.data(); ub.seq_id = b_sid.data(); ub.seq_id_unq = b_unq; ub.seq_idx = b_idx.data(); ub.output = b_out.data();
+            n_outputs = 0;
+            ggml_status st_b = GGML_STATUS_SUCCESS;
+            const auto * rb = process_ubatch(ub, ctx_type_to_graph_type(cparams.ctx_type), nullptr, st_b);
+            if (!rb) { LLAMA_LOG_ERROR("%s: layer-major: the FFN half of layer %u over %u tokens failed (status %d)\n", __func__, lm_groups[lm_g].a, ns, (int) st_b); return -3; }
+            ggml_tensor * t_st = rb->get_embd();
+            GGML_ASSERT(t_st && t_st->ne[0] == lm_embd && t_st->ne[1] == (int64_t) ns && "layer-major: the FFN half gave no state rows");
+            ggml_backend_t be_st = ggml_backend_sched_get_tensor_backend(sched.get(), t_st);
+            GGML_ASSERT(be_st != nullptr);
+            ggml_backend_tensor_get_async(be_st, t_st, ub.embd_state, 0, ggml_nbytes(t_st));
+            ggml_backend_sched_synchronize(sched.get());   // its rows are the next layer's input; the next super-chunk's graph reuses the buffers
+        }
+        static int said_b = 0;
+        if (said_b++ < 2) { LLAMA_LOG_WARN("%s: layer-major: FFN halves over super-chunks of %u tokens (%u a call)\n", __func__, S, n_all); }
+        continue;
     }
     do {
         const auto & ubatch_m = mctx->get_ubatch();
