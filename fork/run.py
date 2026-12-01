@@ -2946,6 +2946,86 @@ def timed_answer_request(path, body, tg_s, port):
     PROCSTAT["boxed"] = f"pp {pp_done} tok whole; t {n_dec} tok, {tg_s:.1f} s from the first token"
     return {"timings": {"prompt_n": pp_done, "prompt_per_second": pp_rate, "prompt_ms": pp_ms, "predicted_n": n_dec, "predicted_per_second": t_rate, "predicted_ms": (n_dec / t_rate * 1000) if t_rate else 0}, "content": "", "choices": [{"message": {"content": ""}}]}
 
+def settled_rate(samples, tol=0.05, min_dt=0.0):
+    """prompt tokens per second once it has settled: samples = [(time, prompt tokens so far)] polled from the slot; the change points give per-step rates, settled when
+    there are at least 3 steps and the last two are within tol of each other (the first step holds the warm-up); then the rate over those two steps, else None.
+    min_dt: a step spans at least this many seconds (decode: one token a step, a 0.5 s poll sees 0-2 of them)"""
+    v = []
+    for t, n in samples:
+        if n >= 1 and (not v or (n != v[-1][1] and t - v[-1][0] >= min_dt)): v.append((t, n))
+    if len(v) < 4: return None
+    r = [(v[i + 1][1] - v[i][1]) / max(v[i + 1][0] - v[i][0], 1e-3) for i in range(len(v) - 1)]
+    if abs(r[-1] - r[-2]) > tol * max(r[-1], r[-2]): return None
+    return (v[-1][1] - v[-3][1]) / max(v[-1][0] - v[-3][0], 1e-3)
+assert settled_rate([(0, 0), (5, 100), (10, 1100), (15, 2100), (20, 3100)]) == 200.0       # warm-up step ignored, two equal steps
+assert settled_rate([(0, 0), (5, 100), (10, 1100), (15, 2100)]) is None                       # two steps after the first: not yet
+assert settled_rate([(0, 100), (5, 1100), (10, 2100), (15, 2600)]) is None                    # the last step slowed by half: not settled
+assert settled_rate([(0, 0), (1, 0), (2, 0)]) is None
+assert settled_rate([(t * 0.5, int(t * 0.5 * 2)) for t in range(1, 40)], min_dt=3.0) == 2.0   # decode at 2 tokens/s polled every 0.5 s: settled over 3 s windows
+
+def settle_request(path, body, port, short_out):
+    """PERF_SETTLE=<n> (user 2026-12-01: "disconnecting any run after pp/s settles, storing pp, then a short prompt and answer: 64 in 64 out for K3.1, 1k in 1k out for
+    the rest"): phase 1 the whole prompt with one answer token, the slot polled, the client disconnects once the prompt rate has settled (settled_rate; a prompt that
+    ends first gives the server's own timings); phase 2 a short request run whole (n = 64: a 40-token prompt, 64 tokens; else a 1k-token code review, n tokens), its
+    answer stored. The row: phase 1's prompt rate, phase 2's decode rate and answer"""
+    import http.client
+    def slots():
+        try: return json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))
+        except Exception: return None
+    b1 = dict(body); b1["n_predict"] = 1; b1["max_tokens"] = 1
+    box = {}
+    def fire():
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=None); box["c"] = c
+            c.request("POST", path, json.dumps(b1), {"Content-Type": "application/json"}); box["r"] = c.getresponse().read()
+        except BaseException as e: box["e"] = e
+    threading.Thread(target=fire, daemon=True).start(); t0 = time.time(); samples = []; rate = None
+    while "r" not in box and "e" not in box:
+        time.sleep(0.5); sl = slots()
+        if not sl: continue
+        x = next((y for y in sl if y.get("is_processing")), sl[0])
+        samples.append((time.time(), int(x.get("n_prompt_tokens_processed", 0) or 0) + int(x.get("n_prompt_tokens_cache", 0) or 0)))
+        if (rate := settled_rate(samples)) is not None: break
+    if "r" in box and rate is None:
+        t1 = (json.loads(box["r"]).get("timings") or {}); pp_n, pp_rate, pp_ms = t1.get("prompt_n", 0), t1.get("prompt_per_second", 0.0), t1.get("prompt_ms", 0.0)
+    else:
+        try: box["c"].sock.shutdown(2); box["c"].close()
+        except Exception: pass
+        pp_n = samples[-1][1] if samples else 0; pp_rate = rate or 0.0; pp_ms = (samples[-1][0] - t0) * 1000 if samples else 0.0
+    sb = dict(body); sb["n_predict"] = short_out; sb["max_tokens"] = short_out
+    here = os.path.dirname(os.path.abspath(__file__))
+    short = open(os.path.join(here, "prompts", "prompt-photosynthesis.txt")).read().strip() if short_out <= 64 else \
+        "Do a code review of this C++ source: bugs, risks, fixes.\n\n" + open(os.path.join(here, "prompts", "src_1k.cpp")).read()
+    if "messages" in sb: sb["messages"] = [{"role": "user", "content": short}]
+    else: sb["prompt"] = short
+    for _ in range(600):   # the disconnected request leaves the slot at its next step
+        sl = slots()
+        if sl and not any(y.get("is_processing") for y in sl): break
+        time.sleep(0.5)
+    box2 = {}   # the answer too stops once its rate settles (user 2026-12-01: "kill connection after settle in decode too"): no answer text then
+    def fire2():
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=None); box2["c"] = c
+            c.request("POST", path, json.dumps(sb), {"Content-Type": "application/json"}); box2["r"] = c.getresponse().read()
+        except BaseException as e: box2["e"] = e
+    threading.Thread(target=fire2, daemon=True).start(); dsamp = []; drate = None
+    while "r" not in box2 and "e" not in box2:
+        time.sleep(0.5); sl = slots()
+        if not sl: continue
+        x = next((y for y in sl if y.get("is_processing")), sl[0])
+        dsamp.append((time.time(), int(((x.get("next_token") or [{}])[0]).get("n_decoded", 0) or 0)))
+        if (drate := settled_rate(dsamp, min_dt=3.0)) is not None: break
+    if "r" in box2 and drate is None: r2 = json.loads(box2["r"])
+    else:
+        try: box2["c"].sock.shutdown(2); box2["c"].close()
+        except Exception: pass
+        nd = dsamp[-1][1] if dsamp else 0
+        r2 = {"timings": {"prompt_n": 0, "predicted_n": nd, "predicted_per_second": drate or 0.0, "predicted_ms": (nd / drate * 1000) if drate else 0.0}, "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "settled"}]}
+    t2 = r2.get("timings") or {}
+    PROCSTAT["boxed"] = f"settle: pp {pp_n} tok{' whole' if rate is None else ' settled'}; answer {t2.get('prompt_n', 0)} in {t2.get('predicted_n', 0)} out"
+    r2["timings"] = {**t2, "prompt_n": pp_n, "prompt_per_second": pp_rate, "prompt_ms": pp_ms}
+    return r2
+
 def two_phase_request(path, body, tg_s, port):
     """PERF_TWO=<s> (slow models such as K3.1, user 2026-12-01: "slow pp runs in 2 phases"): phase 1 the whole prompt with one answer token (the server's own prompt
     timings, nothing cut); phase 2 a short prompt with a long answer, cut tg_s seconds after its first token (timed_answer_request). The row: phase 1's prompt rate,
@@ -3168,6 +3248,9 @@ def server_run(build, env, args, path, body, render=None):
                       "predicted_per_second": gen / max(wall - pms, 1e-3), "prompt_per_second": pn / max(pms, 1e-3), "prompt_ms": pms * 1000}
             return res, logf
         _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
+        if os.environ.get("PERF_SETTLE", "0") not in ("", "0") and not _box:   # PERF_SETTLE=<n>: prompt rate until settled, then a short whole request (settle_request)
+            res = settle_request(path, body, PORT, int(os.environ["PERF_SETTLE"])); t_req[1] = time.time()
+            return res, logf
         if os.environ.get("PERF_TWO", "0") not in ("", "0") and not _box:   # PERF_TWO=<s>: slow models in two phases (two_phase_request)
             res = two_phase_request(path, body, float(os.environ["PERF_TWO"]), PORT); t_req[1] = time.time()
             return res, logf
@@ -9546,6 +9629,7 @@ def run_list(name, argv):
     ap.add_argument("-sc", "-su", "--stock-first", action="store_true", help="every cell runs on the newest official stock binary first, then on -b (same session, so the gain line compares like with like)")
     ap.add_argument("-day", "--day", action="store_true", help="the day power limits (x4 card 220 W, x16 card 280 W) for the whole run, also at night (the schedule drops to 200 W, the loud card 100 W, from 22:00): same as -pl 220/280")
     ap.add_argument("--status", "-status", action="store_true", help="print the table of the cells run today (the -nrt table: t/s, pp, stock, gains) and the cells still to run; nothing is run, started or touched (the web view calls this)")
+    ap.add_argument("--settle", action="store_true", help="every cell of ours on PC1: the prompt until its rate settles (then disconnected), then a short whole request: 64 in 64 out on slow models, 1k in 1024 out on the rest (PERF_SETTLE); slow cells do it anyway")
     ap.add_argument("-nrt", "--not-today", nargs="?", type=int, const=1, default=0, metavar="DAYS", help="skip cells (and so models) that already have their runs in runs.db from the last DAYS days (default 1 = today); a stock pulled within those days is not replaced by a newer release")
     ap.add_argument("-hw", metavar="TEXT", help="rows of the machine whose hardware line holds TEXT (comma list, all must match), any date: -hw 3700 (the old 128 GiB desktop), -hw 3975 or -hw 256g (now); stock, best runs and gains all from those rows")
     ap.add_argument("-br", "--best-run", action="store_true", help="the best run column in the tables: our best earlier run of the cell (build, prompt, speeds, ms per token, power)")
@@ -9768,9 +9852,9 @@ def run_list(name, argv):
         r["extra"] = (r.get("extra") or "") + f" --env PERF_BOX={ot[0]:.1f},{ot[1]:.1f}"   # no line per cell (user 2026-11-21: "remove these unasked for rows")
     for r in rows:   # slow models in two phases (PERF_TWO, user 2026-12-01: "no point of waiting 30 min for output gen and seeing the same pp/s"): our cell whose answer would
         # take over 5 min at the model's last decode rate runs its whole prompt with one answer token, then a short prompt's answer for 60 s. --env PERF_TWO=0 in a row: the whole request
-        if o.machine != "pc1" or str(r["_b"]).startswith(("stock", "strata")) or re.search(r"PERF_(TWO|BOX|TBOX)=", r.get("extra") or ""): continue   # W10 cells request through w10cell.py: no two-phase there yet
-        ra = ours_rates_any(r["model"])
-        if ra and int(r.get("tokens") or 1024) / ra[1] > 300: r["extra"] = ((r.get("extra") or "") + " --env PERF_TWO=60").strip()
+        if o.machine != "pc1" or str(r["_b"]).startswith(("stock", "strata")) or re.search(r"PERF_(TWO|BOX|TBOX|SETTLE)=", r.get("extra") or ""): continue   # W10 cells request through w10cell.py: not there yet
+        ra = ours_rates_any(r["model"]); slow = bool(ra and int(r.get("tokens") or 1024) / ra[1] > 300)
+        if slow or getattr(o, "settle", False): r["extra"] = ((r.get("extra") or "") + f" --env PERF_SETTLE={64 if slow else 1024}").strip()   # --settle: every cell; slow ones (answer over 5 min) always
     if o.one_server:   # -1s (user 2026-11-21: "each cell in same model be just req"): a kept server serves only a cell with its own arguments, and each test brings its own -c; one -c per model and build, its largest cell's prompt + answer
         def _need(r):
             mt_, mk_ = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""), re.fullmatch(r"pf(\d+)k", str(r.get("test")))
