@@ -57,6 +57,7 @@ extern "C" {
 #include <algorithm>
 #include <atomic>
 #include <cinttypes>
+#include <unordered_set>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -4677,6 +4678,24 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             }
             if (want_key) {
                 dynkey_add(res->get_ctx(), gf, (int) model.hparams.n_layer());
+            }
+            // fork (layer-major): a group of a few layers may hold no attention layer (or no recurrent one); the inputs only those read get no memory, and
+            // their set_input asserts a host buffer (Qwen3.8 layer-major=1..3: "GGML_ASSERT(buffer) failed" at the first pass). They join the graph as leaves
+            // on the CPU backend: host memory, filled and never copied to a card
+            if (lm_key != 0xffff && backend_cpu) {
+                std::unordered_set<const ggml_tensor *> rd;
+                for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                    const ggml_tensor * n = ggml_graph_node(gf, i);
+                    rd.insert(n);
+                    for (int j = 0; j < GGML_MAX_SRC; ++j) { for (const ggml_tensor * x = n->src[j]; x; x = x->view_src) { rd.insert(x); } }
+                    for (const ggml_tensor * x = n->view_src; x; x = x->view_src) { rd.insert(x); }
+                }
+                for (ggml_tensor * t = ggml_get_first_tensor(res->get_ctx()); t; t = ggml_get_next_tensor(res->get_ctx(), t)) {
+                    if ((t->flags & GGML_TENSOR_FLAG_INPUT) && !rd.count(t)) {
+                        ggml_build_forward_expand(gf, t);
+                        ggml_backend_sched_set_tensor_backend(sched.get(), t, backend_cpu);
+                    }
+                }
             }
 
             moe_mirror_offsets();   // fork: --moe mirror-pool: a pass that splits behind the dense split's copies, any other graph over them
