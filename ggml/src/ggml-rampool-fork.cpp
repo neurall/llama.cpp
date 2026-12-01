@@ -652,14 +652,14 @@ void ggml_rampool_fill_fork(void) {
         rp_class & c = p->cls[t.cls];
         // every element of a plain tensor goes through a run: ONE sector-aligned read of the run into the thread's buffer, then a copy per element. Slices that start off
         // the sector grid (IQ3_S: 2-byte offsets) could not go straight into their blocks and went through the bounce buffer one by one (W10 Inkling 0.67 GB/s of 3.03)
-        const bool runs = t.esz > 0 && t.fst == t.esz && t.dfd >= 0;
-        const int64_t skip = runs ? (int64_t) (g_sr_hole / t.esz) : 0;   // the hole a run reads through (rr_hole_bytes)
+        const bool runs = t.esz > 0 && t.dfd >= 0, plain = t.fst == t.esz;   // strided elements (the file holds the other half between them): a run of one each
+        const int64_t skip = runs && plain ? (int64_t) (g_sr_hole / t.esz) : 0;   // the hole a run reads through (rr_hole_bytes)
         for (int64_t e = 0; e < t.n; ) {
             if (t.rec[e].slot < 0) { ++e; continue; }
             if (runs) {
                 int64_t f = e;
                 bool hole = false;
-                for (int64_t g = e + 1; g < t.n && g - f - 1 <= skip; ++g) {
+                for (int64_t g = e + 1; plain && g < t.n && g - f - 1 <= skip; ++g) {
                     if (t.rec[g].slot < 0) { continue; }
                     if ((uint64_t) (g - e + 1) * t.esz + t.pad > cap_run) { break; }
                     hole = hole || g != f + 1;
@@ -667,12 +667,12 @@ void ggml_rampool_fill_fork(void) {
                 }
                 if (runs) {
                     (void) hole;
-                    const uint64_t o0 = t.off + (uint64_t) e * t.esz, o1 = t.off + (uint64_t) (f + 1) * t.esz + (f + 1 < t.n ? t.pad : 0);
+                    const uint64_t o0 = t.off + (uint64_t) e * t.fst, o1 = plain ? t.off + (uint64_t) (f + 1) * t.esz + (f + 1 < t.n ? t.pad : 0) : o0 + t.esz;
                     jobs.push_back({ &t, nullptr, (size_t) (o1 - o0), o0, 0, e, f });
                     for (int64_t g = e; g <= f; ++g) {
                         if (t.rec[g].slot < 0) { continue; }
                         ck_left[ck0[t.cls] + (uint32_t) t.rec[g].slot / c.per_chunk]++;
-                        if (g + 1 >= t.n && t.pad > 0) { memset(c.at((uint32_t) t.rec[g].slot) + t.esz, 0, t.pad); }   // behind the last element zeros
+                        if ((g + 1 >= t.n || !plain) && t.pad > 0) { memset(c.at((uint32_t) t.rec[g].slot) + t.esz, 0, t.pad); }   // behind the last element (and a strided one) zeros
                     }
                     bytes += o1 - o0;
                     e = f + 1;
@@ -729,7 +729,7 @@ void ggml_rampool_fill_fork(void) {
                 done_b.fetch_add(r.n, std::memory_order_relaxed);
                 for (int64_t g = r.e0; g <= r.e1; ++g) {
                     if (t.rec[g].slot < 0) { continue; }
-                    if (ok) { memcpy(c.at((uint32_t) t.rec[g].slot), runbuf + r0 + (size_t) (g - r.e0) * t.esz, t.esz + (g + 1 < t.n ? t.pad : 0)); }
+                    if (ok) { memcpy(c.at((uint32_t) t.rec[g].slot), runbuf + r0 + (size_t) (g - r.e0) * t.esz, t.esz + (g + 1 < t.n && t.fst == t.esz ? t.pad : 0)); }
                     const uint32_t ck = ck0[t.cls] + (uint32_t) t.rec[g].slot / c.per_chunk;
                     if (ck_left[ck].fetch_sub(1) == 1 && g_rp_chunk_done) { g_rp_chunk_done(c.chunks[ck - ck0[t.cls]], p->ud); }
                 }
