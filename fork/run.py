@@ -9749,6 +9749,7 @@ def run_list(name, argv):
     ap.add_argument("--gaps", "-gaps", action="store_true", help="run only what the tables lack on this machine's current hardware (since it changed): a cell of ours with no ok run of any build, a stock cell with no run of its answer length on any stock build; the rest is skipped like -nrt")
     ap.add_argument("-nrts", nargs="?", type=int, const=1, default=None, metavar="DAYS", help="-nrt (skip the cells that already ran in the last DAYS days, default 1; the others run) with the --status table: every skipped cell on one line, its best run on any build, stock gains, sorted from best")
     ap.add_argument("-pin", dest="force_pin", action="store_true", help="force pinned RAM for every cell (-lm pin) instead of the default auto; `-nm` is the mmap counterpart. In a row's args column: -pin")
+    ap.add_argument("--pool", action="store_true", help="mount the 1 GiB huge-page pool per model (on demand only: user 2026-12-01, PC1 sluggish with it; default no mount)")
     ap.add_argument("-nm", "--no-mount", dest="no_pool", nargs="?", const="0", default=None, metavar="GB", help="no mount: leave the huge-page pool as it is, at the start and at the end. With GB (-nm 101) our cells also load mmap and pin at most that many GiB of the model (tensor order), the rest is mapped")
     ap.add_argument("-sa", "--stock-args", metavar="ARGS", help="server arguments for the stock cells only (-s, -sc, -nrt stock gap), both stock arms: -sa '-fitt 20000' leaves 20000 MiB free on every card, a restricted-VRAM stock (the rows keep them in their args column)")
     ap.add_argument("-rh", "--real-hold", action="store_true", help="-sim holds the VRAM for real (vramhog.py) for every cell, ours and stock alike, instead of our server faking the free memory: all arms of a comparison see the same cards")
@@ -10091,7 +10092,7 @@ def run_list(name, argv):
         rows.sort(key=lambda r: (-size(r), r["model"]))   # the same model stays together: one pool, one load
     elif o.asc:
         rows.sort(key=lambda r: (size(r), r["model"]))
-    elif not o.no_pool and not ("simjoe" in argv or o.simjoe):   # simjoe has no pool: the list keeps its order (-sc: stock first)
+    elif o.pool and not o.no_pool and not ("simjoe" in argv or o.simjoe):   # simjoe has no pool: the list keeps its order (-sc: stock first)
         # user 2026-11-15: "reorder gainers so first runs fit biggest pool then unmount for rest". Our cells of models that fit the biggest pool go first, biggest model
         # first (one mount of the biggest pool while RAM is still whole, no remount between models); then stock (it knows no pool) and the models above the pool's limit
         _, _, most = pool_most_gib()
@@ -10133,7 +10134,7 @@ def run_list(name, argv):
     try:
         for r in rows:
             key = (r["model"], r["_b"].startswith("stock"))   # the official stock binary knows no pool: it runs without one (the pool's RAM is its page cache), ours size it per model
-            if key != last_model and not o.no_pool and not o.dry and not nomount_args((r.get("args") or "") + " " + (r.get("extra") or ""))[1]:
+            if key != last_model and o.pool and not o.no_pool and not o.dry and not nomount_args((r.get("args") or "") + " " + (r.get("extra") or ""))[1]:
                 last_model = key; live_clear(); kept_kill_rows(rows)
                 if key[1]:
                     if os.path.ismount("/mnt/huge1g"):
