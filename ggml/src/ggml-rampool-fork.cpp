@@ -608,7 +608,7 @@ void ggml_rampool_fill_fork(void) {
             rp_tin(c, (int32_t) s);
         }
     }
-    struct range { rp_tensor * t; char * dst; size_t n; uint64_t off; uint32_t ck; };
+    struct range { rp_tensor * t; char * dst; size_t n; uint64_t off; uint32_t ck; int64_t e0 = -1, e1 = -1; };   // e0 >= 0: a run read whole into the thread's buffer, its picked elements e0..e1 copied to their blocks
     std::vector<range> jobs;
     uint64_t bytes = 0;
     const size_t piece = std::max<size_t>(p->rq, sr_blk() * (size_t) sr_qd()) / RP_SECTOR * RP_SECTOR;
@@ -616,11 +616,39 @@ void ggml_rampool_fill_fork(void) {
     for (size_t i = 0; i < p->cls.size(); ++i) { ck0[i + 1] = ck0[i] + (uint32_t) p->cls[i].chunks.size(); }
     std::unique_ptr<std::atomic<uint32_t>[]> ck_left(new std::atomic<uint32_t>[ck0.back() + 1]);   // fill jobs not yet done per chunk
     for (uint32_t i = 0; i <= ck0.back(); ++i) { ck_left[i] = 0; }
+    // the heat picks part of each tensor (W10 Qwen3.8: 18.8 of 55.4 GiB), so its picked experts have holes and a range ended at each: one 0.7 MiB read an expert,
+    // 0.89 GB/s of the drive's 3.7. A range with holes of at most one drive block reads through them, up to the run cap, as the readers' runs do (rr_pick_next)
+    const size_t cap_run = rr_run_cap(sr_blk(), sr_qd());
+    size_t pad_max = 0;
+    for (const auto & tp : p->tensors) { pad_max = std::max(pad_max, tp->pad); }
     for (auto & tp : p->tensors) {
         rp_tensor & t = *tp;
         rp_class & c = p->cls[t.cls];
+        const int64_t skip = t.esz > 0 && t.fst == t.esz && t.dfd >= 0 ? (int64_t) (sr_blk() / t.esz) : 0;
         for (int64_t e = 0; e < t.n; ) {
             if (t.rec[e].slot < 0) { ++e; continue; }
+            if (skip > 0) {
+                int64_t f = e;
+                bool hole = false;
+                for (int64_t g = e + 1; g < t.n && g - f - 1 <= skip; ++g) {
+                    if (t.rec[g].slot < 0) { continue; }
+                    if ((uint64_t) (g - e + 1) * t.esz + t.pad > cap_run) { break; }
+                    hole = hole || g != f + 1;
+                    f = g;
+                }
+                if (hole) {
+                    const uint64_t o0 = t.off + (uint64_t) e * t.esz, o1 = t.off + (uint64_t) (f + 1) * t.esz + (f + 1 < t.n ? t.pad : 0);
+                    jobs.push_back({ &t, nullptr, (size_t) (o1 - o0), o0, 0, e, f });
+                    for (int64_t g = e; g <= f; ++g) {
+                        if (t.rec[g].slot < 0) { continue; }
+                        ck_left[ck0[t.cls] + (uint32_t) t.rec[g].slot / c.per_chunk]++;
+                        if (g + 1 >= t.n && t.pad > 0) { memset(c.at((uint32_t) t.rec[g].slot) + t.esz, 0, t.pad); }   // behind the last element zeros
+                    }
+                    bytes += o1 - o0;
+                    e = f + 1;
+                    continue;
+                }
+            }
             int64_t b = e + 1;
             while (t.pad == 0 && t.fst == t.esz && b < t.n && t.rec[b].slot == t.rec[e].slot + (b - e) && (uint32_t) t.rec[b].slot / c.per_chunk == (uint32_t) t.rec[e].slot / c.per_chunk) { ++b; }   // padded blocks: one element per range (file neighbours are esz apart, their blocks esz + pad)
             const size_t pad = b < t.n && t.fst == t.esz ? t.pad : 0;   // the next element's first bytes come along; behind the last element (and for strided elements) zeros
@@ -654,10 +682,26 @@ void ggml_rampool_fill_fork(void) {
         rp_thread_setup();
         const size_t bn = std::max<size_t>(p->rq, RP_SECTOR);
         char * bounce = rp_bounce_new(bn);
+        char * runbuf = nullptr;
         for (;;) {
             const size_t i = next.fetch_add(1);
             if (i >= spaced.size()) { break; }
             const range & r = spaced[i];
+            if (r.e0 >= 0) {   // a run through holes: one read, then each picked element to its block (its pad = the next element's first bytes, read along)
+                rp_tensor & t = *r.t;
+                const rp_class & c = p->cls[t.cls];
+                if (runbuf == nullptr) { runbuf = rp_bounce_new(cap_run + pad_max + 2 * RP_SECTOR); }
+                const bool ok = bounce != nullptr && runbuf != nullptr && r.n <= cap_run + pad_max + 2 * RP_SECTOR && rp_read(p, t.dfd, t.fd, runbuf, r.n, r.off, bounce, bn);
+                if (!ok) { bad++; }
+                done_b.fetch_add(r.n, std::memory_order_relaxed);
+                for (int64_t g = r.e0; g <= r.e1; ++g) {
+                    if (t.rec[g].slot < 0) { continue; }
+                    if (ok) { memcpy(c.at((uint32_t) t.rec[g].slot), runbuf + (size_t) (g - r.e0) * t.esz, t.esz + (g + 1 < t.n ? t.pad : 0)); }
+                    const uint32_t ck = ck0[t.cls] + (uint32_t) t.rec[g].slot / c.per_chunk;
+                    if (ck_left[ck].fetch_sub(1) == 1 && g_rp_chunk_done) { g_rp_chunk_done(c.chunks[ck - ck0[t.cls]], p->ud); }
+                }
+                continue;
+            }
             if (bounce == nullptr || !rp_read(p, r.t->dfd, r.t->fd, r.dst, r.n, r.off, bounce, bn)) { bad++; }
             done_b.fetch_add(r.n, std::memory_order_relaxed);
             if (ck_left[r.ck].fetch_sub(1) == 1 && g_rp_chunk_done) {   // the chunk's last read: a failed one too (a failed fill drops the blocks below, the pin is harmless)
@@ -666,6 +710,7 @@ void ggml_rampool_fill_fork(void) {
             }
         }
         rp_bounce_free(bounce);
+        if (runbuf) { rp_bounce_free(runbuf); }
     };
     std::vector<std::thread> th;
     // the thread count from the fill's own rate (ggml-rampool-tune-fork.h): windows of at least 1 s and 1 GiB, doubled while it reads more than 5% faster
