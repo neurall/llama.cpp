@@ -3347,13 +3347,14 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                                         **({"logprobs": True, "top_logprobs": max(1, int(os.environ.get("RUN_DBG_TOKENS") or 1))} if os.environ.get("RUN_DBG_TOKENS") else {})})   # DeepSeek V4.1 chat answers came back with content "" (everything generated is thinking, 256 of 256 tokens, finish length, no reasoning_content): the parser dropped it; "none" leaves the raw text in content, so every answer is stored and loop-checked (2026-10-26)
             else:
               _np = int(OVR.get("tokens") or os.environ.get("PERF_NPRED", 64 if test == "pf128k" else 256 if test == "fix12k" else 32))
+              _pf_cache = bool(env.get("RUN_CACHE_PROMPT"))   # a row's --env RUN_CACHE_PROMPT=1: the request may reuse a stored prompt state (the SSD KV tier's test; off: every run computes its prompt)
               if OVR.get("chat"):   # --chat: an instruct model gets its chat template (raw cut text: Qwen3.8 stopped after 1 token at 40k, 2026-10-18); /completion keeps the clamp and the loop guard
-                  res, logf = server_run(build, env, args, "/completion", {"n_predict": _np, "cache_prompt": False, **GREEDY},
+                  res, logf = server_run(build, env, args, "/completion", {"n_predict": _np, "cache_prompt": _pf_cache, **GREEDY},
                                          render=[{"role": "user", "content": OVR["chat"] + "\n\n" + ovr_prompt(_pf_text)}])
               else:
                   res, logf = server_run(build, env, args, "/completion",
                                    {"prompt": ovr_prompt(_pf_text), "n_predict": _np,
-                                    "cache_prompt": False, **GREEDY, **(FIXED if test == "fix12k" else {}), **({"n_probs": max(1, int(os.environ.get("RUN_DBG_TOKENS") or 1))} if os.environ.get("RUN_DBG_TOKENS") else {})})
+                                    "cache_prompt": _pf_cache, **GREEDY, **(FIXED if test == "fix12k" else {}), **({"n_probs": max(1, int(os.environ.get("RUN_DBG_TOKENS") or 1))} if os.environ.get("RUN_DBG_TOKENS") else {})})
             t = res["timings"]
             if os.environ.get("RUN_DBG_TOKENS") and res.get("completion_probabilities"):   # debug: the answer's first tokens and their log probabilities: two paths of a prompt pass must give the same first one
                 print("DBG PROBS: " + str([(x.get("id"), round(x.get("logprob", 0.0), 5)) for x in res["completion_probabilities"][:8]]), flush=True)
