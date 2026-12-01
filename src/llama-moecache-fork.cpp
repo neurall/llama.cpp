@@ -8513,9 +8513,38 @@ static void cs_shadow_drop(moe_cache * mc);   // below
 static void cs_drain(moe_cache * mc);         // below: the cards' upload workers have copied every ring job
 static bool cs_worker_has(int link);
 static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<std::mutex> & lk);
+// The graphs of the process's other contexts (a speculative draft: its own scheduler and CUDA streams, no expert cache of its own) read the pool too: the draft's
+// graphs sit in its area and read the target's experts and KV rows. Nothing ordered the target's next pool writes (a lend, the zone, keep-hot moves, uploads into
+// blocks) after them: Qwen3.8 + MTP draft on two cards crashed in the depth-0 round, the fault seen at the draft's next sync on CUDA1, and a sync of the draft after
+// its catch-up graph stopped it 4/4 (2026-11-30). After every graph of such a context an event is recorded on each of its cards' streams; the pool's writers wait for it.
+static std::mutex           g_other_mtx;
+static ggml_backend_event_t g_other_ev[MAX_LINKS] = {};
+static std::atomic<bool>    g_other_wait{false};
+void llama_moe_cache_other_graph_fork(ggml_backend_sched_t sched) {
+    moe_cache * mc = g_cache;
+    if (!mc || !sched) { return; }
+    std::lock_guard<std::mutex> lk(g_other_mtx);
+    for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+        ggml_backend_t be = ggml_backend_sched_get_backend(sched, i);
+        ggml_backend_dev_t dev = ggml_backend_get_device(be);
+        for (int k = 0; k < std::min(mc->n_links, (int) MAX_LINKS); ++k) {
+            if (mc->link_dev[k] != dev) { continue; }
+            if (!g_other_ev[k]) { g_other_ev[k] = ggml_backend_event_new(dev); }
+            if (g_other_ev[k]) { ggml_backend_event_record(g_other_ev[k], be); g_other_wait.store(true, std::memory_order_release); }
+        }
+    }
+}
+// the other contexts' graphs done (link -1: every card, and the flag clears; a worker waits for its own card's only)
+static void other_join(int link = -1) {
+    if (!g_other_wait.load(std::memory_order_acquire)) { return; }
+    std::lock_guard<std::mutex> lk(g_other_mtx);
+    for (int k = 0; k < MAX_LINKS; ++k) { if (g_other_ev[k] && (link < 0 || link == k)) { ggml_backend_event_synchronize(g_other_ev[k]); } }
+    if (link < 0) { g_other_wait.store(false, std::memory_order_release); }
+}
 bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     g_alias_err.clear();
     moe_cache * mc = g_cache;
+    other_join();   // a draft graph still reading the pool finishes before this lend moves anything
     if (mc && g_cs_live.load()) { cs_drain(mc); }   // no ring copy may still be queued for a block this lend or its zone hands out
     if (mc && !mc->shadows.empty() && g_cs_live.load()) {   // the last pass's shadow blocks go back before this graph's lend and zone (cs_shadow_drop)
         std::lock_guard<std::mutex> lk(mc->mtx);
@@ -13249,7 +13278,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     continue;
                 }
                 const int64_t t_gw = ggml_time_us();
-                if (mc->graph_wait.load(std::memory_order_acquire) && mc->graph_ev[ls.link]) { ggml_backend_event_synchronize(mc->graph_ev[ls.link]); }   // a block the running graph may still read
+                if (mc->graph_wait.load(std::memory_order_acquire) && mc->graph_ev[ls.link]) { ggml_backend_event_synchronize(mc->graph_ev[ls.link]); }
+                other_join(ls.link);   // an upload into a block a draft graph may still read   // a block the running graph may still read
                 if (j.wait_ev) { ggml_backend_event_synchronize(j.wait_ev); }   // pool-v2 early refill: the victim's layer has computed
                 if (j.refill && j.bg) { g_rf_gw += ggml_time_us() - t_gw; int64_t z = 0; g_rf_t0.compare_exchange_strong(z, t_gw); }
                 race_stress_sleep();   // --moe race-stress: an upload starts late (a lend or a zone change may happen meanwhile)
@@ -18123,6 +18153,7 @@ void llama_moe_cache_step_fork() {
     if (!mc) {
         return;
     }
+    other_join();   // the step evicts, moves and publishes: a draft graph that reads the pool is done first
     resdump_step(mc);
     { static int ns = 0; if (g_optime_dec_t0 && ++ns % 128 == 0) { optime_report("128 decode steps", ggml_time_us() - g_optime_dec_t0); if (g_cache && g_cache->v2.on) { LLAMA_LOG_WARN("moe-cache: pool-v2: 128 decode steps: %llu swaps admitted by the global coldest fallback, %llu refused\n", (unsigned long long) g_pv2_fallback.exchange(0), (unsigned long long) g_pv2_refused.exchange(0)); } g_optime_dec_t0 = ggml_time_us(); } }
     // dev: LLAMA_STEP_TIME=1 splits the step's time by section (llama-context.cpp logs the whole step)
@@ -21160,6 +21191,7 @@ bool llama_moe_cache_pp_yield_fork(const char * why) {
 }
 
 uint32_t llama_moe_cache_prefill_ubatch_fork(uint32_t n, uint32_t ub_max) {
+    other_join();   // its zone change: a draft graph between two requests may still read the rows
     if (g_cache && n > 0) {   // kv-tail: the prompt's KV is claimed before its passes are planned, so the planner sees what the pool can still lend
         const bool changed = kv_tail_plan(g_cache, n, false, true, 0, false);   // the zone shrinks to this request (a new request) or grows for its prompt
         for (auto & ap : g_cache->alias) { for (auto & sg : ap.segs) { sg.hwm = 0; } }   // the lend's reach is this request's (the micro-batch is fixed per request): placement follows it
