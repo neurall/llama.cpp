@@ -4591,6 +4591,7 @@ void resource_probe(moe_cache * mc, const llama_model & model) {
     for (auto & ls : mc->layers) {
         for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) {
             if (!ggml_backend_buffer_is_host(t->buffer)) { return; }
+            if (llama_loader_noaccess_fork(t->data)) { continue; }   // no file mapping and no pool piece (RAM pool budget 0): a read or DMA of it faults (W10 nvcuda64 crash at ~6.5 GiB free)
             for (int64_t e = 0; e < t->ne[2]; e += 7) {
                 src.push_back({ (const uint8_t *) t->data + (size_t) e*t->nb[2], t->nb[2] });
             }
