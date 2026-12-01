@@ -4609,6 +4609,14 @@ void resource_probe(moe_cache * mc, const llama_model & model) {
         }
         LLAMA_LOG_WARN("moe-cache: resource probe: reads and DMAs from the pool's %zu pinned pieces (%zu slices of %.1f MiB), not from the mapped expert tensors\n", mc->rp_pre.size(), src.size(), n / 1048576.0);
     }
+    std::vector<uint8_t> scratch;   // no mapping and no pool piece (budget 0): RAM or the SSD are the only paths, so the probe measures from its own buffer
+    if (src.empty() && !mc->layers.empty()) {
+        // shortcut: pageable, 256 MiB (past any L3): pinned pieces measured the links a little faster; pin it if the planner's link rate turns out low here
+        const size_t n = mc->layers[0].pub.up_src->nb[2];
+        scratch.assign(256u << 20, 1);
+        for (size_t o = 0; o + n <= scratch.size(); o += n) { src.push_back({ scratch.data() + o, n }); }
+        LLAMA_LOG_WARN("moe-cache: resource probe: no readable expert tensor and no pool piece: reads and DMAs from a 256 MiB buffer of its own\n");
+    }
     if (src.empty()) { return; }
     // one target per link: slot 0 of the first layer on it (empty now; the preload fills it after the probe)
     std::vector<int> link_layer(mc->n_links, -1);
