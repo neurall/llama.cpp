@@ -5917,6 +5917,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 if (take) { lm_groups = p.groups; }
                 LLAMA_LOG_WARN("%s: layer-major auto: %lld tokens, %u chunks: %s %.1f s (%zu groups; drives %.1f, uploads %.1f, compute %.1f s) vs passes %.1f s\n", __func__,
                         (long long) n_tokens_all, k, take ? "taken" : "not taken", t_lm / 1e6, p.groups.size(), p.ssd_us / 1e6, p.link_us / 1e6, p.comp_us / 1e6, t_pass / 1e6);
+                {   // the fit it computed: each group's kind (H2 held with room for the next, H held, S streamed, +R read again from the drives every chunk), layers, bytes
+                    static const char * const kn[3] = { "S", "H", "H2" };
+                    std::string gl;
+                    double S_l = 0.0, M_l = 0.0;
+                    for (const auto & x : in.layers) { S_l = std::max(S_l, x.S); M_l = std::max(M_l, x.M); }
+                    for (const auto & g : p.groups) {
+                        double S = 0.0, M = 0.0;
+                        for (uint32_t l = g.a; l < g.b; ++l) { S += in.layers[l].S; M += in.layers[l].M; }
+                        gl += format(" %s%s[%u-%u) %.2f/%.2f", kn[g.kind], g.reread ? "+R" : "", g.a, g.b, S / 1e9, M / 1e9);
+                    }
+                    const double R = p.groups.empty() || in.cards.empty() ? 0.0 : lm_ring_b(in.cards[(size_t) p.groups[0].card], p.chunk);
+                    LLAMA_LOG_WARN("%s: layer-major fit: chunk %u tokens, ring %.2f GB, RAM hold %.2f GB, largest layer: upload %.2f GB, drives %.2f GB; groups (kind[layers) upload/drives GB):%s\n",
+                            __func__, p.chunk, R / 1e9, in.hold_b / 1e9, S_l / 1e9, M_l / 1e9, gl.c_str());
+                }
             }
         }
         if (lm_groups.size() < 2) { lm_groups.clear(); }
