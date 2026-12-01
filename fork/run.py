@@ -11698,7 +11698,7 @@ def cmd_stop(a):
             protected.add(p)
     roots = {p for p, (argv, _) in procs.items() if p not in protected and (is_driver(p, argv) or is_harness(argv) or is_tool(argv) or (os.path.basename(argv[0]) in ("flock", "timeout") and any(x.endswith("run.py") for x in argv)))}
     if want_pc not in ("", "all", "pc1"):   # a remote stop (-hw w10): only that machine's harnesses and what they started; PC1's own servers stayed roots and a PC1 cell died (2026-12-01, row 39387)
-        roots = {p for p in roots if is_harness(procs[p][0]) or os.path.basename(procs[p][0][0]) in ("flock", "timeout")}
+        roots = {p for p in roots if is_harness(procs[p][0]) or (os.path.basename(procs[p][0][0]) in ("flock", "timeout") and remote_pc(procs[p][0]) == want_pc)}   # a PC1 cell runs as `timeout 5400 python3 run.py bench ...`: the wrapper is not a harness by its argv[0], and it was stopped (row 39421)
     scripts = set()
     for r in roots:   # the scripts above the harness: they would start the next cell
         pid = procs[r][1]
