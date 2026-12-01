@@ -73,6 +73,13 @@ int main() {
         p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 4 * E + E / 2, 1024 * 1024);
         assert(p.size() == 2);                                                           // the hole's bytes count against the cap: 4, 5, 6, 7 (read through), 8 = 5 E > 4.5 E
     }
+    {   // the hole read through: W10 Micron shape 2026-12-01 (1 MiB at 1.52 GB/s, best 3.03 at 16 MiB): about 1 MiB, not the 16 MiB block
+        const size_t M = 1u << 20, h = rr_hole_bytes(M, 1.52, 3.03, 16 * M);
+        assert(h > M * 95 / 100 && h < M * 105 / 100);
+        assert(rr_hole_bytes(M, 3.0, 3.0, 16 * M) == 0);                                 // small requests as fast as big ones: no hole is worth reading
+        assert(rr_hole_bytes(M, 0.1, 3.0, 16 * M) == 16 * M);                            // capped at the pick's block
+        assert(rr_hole_bytes(M, 0.0, 3.0, 16 * M) == 0);                                 // no measurement: no hole
+    }
     printf("test-readruns-fork: ok\n");
     return 0;
 }
