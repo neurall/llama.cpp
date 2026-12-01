@@ -3176,6 +3176,29 @@ def gpu_free_busy(nvsmi):
     return ";".join(f"{r[0]}:{r[1]}" for r in rows), ";".join(f"{r[0]}:{r[2]}" for r in rows)
 
 
+def gpu_busy_text(nvsmi, max_mb=800, max_pct=10):
+    """nvidia-smi --query-gpu=index,memory.used,utilization.gpu csv (noheader, nounits): "" when every card is free, else which one is not ("GPU 0: 3500 MiB used, 40% busy").
+    A desktop uses a few hundred MiB; more, or a busy card, means someone else's work (user 2026-12-02: he used the W10 GPU during a measured list)."""
+    out = []
+    for l in nvsmi.splitlines():
+        q = [x.strip() for x in l.split(",")]
+        if len(q) == 3 and all(x.isdigit() for x in q) and (int(q[1]) > max_mb or int(q[2]) > max_pct):
+            out.append(f"GPU {q[0]}: {q[1]} MiB used, {q[2]}% busy")
+    return "; ".join(out)
+
+
+def require_gpu_free(m, wait=30):
+    """W10: before a cell the GPU holds nothing and does nothing (our own last server needs a moment to go: polled up to `wait` s), else the list EXITS (user 2026-12-02:
+    "add check for vram and gpu usage prior runs on w10 and exit if not free"). W10_GPU_MAX_MB / W10_GPU_MAX_PCT change the limits."""
+    mb, pct = int(os.environ.get("W10_GPU_MAX_MB", 800)), int(os.environ.get("W10_GPU_MAX_PCT", 10))
+    t0 = time.time()
+    while True:
+        busy = gpu_busy_text(remote_sh(m, "nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv,noheader,nounits", 30), mb, pct)
+        if not busy: return
+        if time.time() - t0 >= wait: sys.exit(f"{m['ssh']}: the GPU is not free ({busy}; limits {mb} MiB, {pct}%): the list stops here, nothing is measured beside someone else's GPU work")
+        time.sleep(5)
+
+
 def top_procs_text(procs, n=3):
     """procs: [(name, rss bytes, cpu % or None)]: those busy over 3% first (most CPU), then the biggest in RAM, n of them as "firefox 3.1GB 12%, ..." """
     busy = sorted([p for p in procs if (p[2] or 0) >= 3], key=lambda p: -p[2])[:n]
@@ -10645,6 +10668,7 @@ def _run_list_remote(o, rows, name, m, here, bad):
             cmd += [x for kv in re.findall(r"--env\s+(\S+=\S*)", r.get("extra") or "") for x in ("--env", kv)]   # a list row's --env reaches the machine's server (2026-11-26: GGML_CUDA_STREAMS=0 on W10 was dropped)
             if not o.dry and not m["win"]: live_clear(); push_build(m, r["_b"])   # a build the machine does not have yet goes there first (once)
             if o.dry: print(f"[{name}] {tag} on {o.machine}: {found} {r['test']} -n {r['n'] or 2} args: {args}", flush=True); continue
+            if m["win"]: require_gpu_free(m)
             if r["model"] != shown: shown = r["model"]; live_clear(); print(col("1;94", first_shard(shown)), flush=True)
             try: os.remove(f"{QDIR}/{tag}-{r['test']}.run.out")
             except OSError: pass
@@ -13141,6 +13165,7 @@ def _tool_selftest():
     check(_ns["ram_free_mib"]("MemTotal: 100 kB\nMemAvailable:   8388608 kB\nCmaFree:  1048576 kB\n") == 7168 and _ns["ram_free_mib"]("x") is None, "ram_free_mib: MemAvailable less CmaFree, MiB")
     check(_ns["cpu_busy_pct"]("cpu  100 0 100 700 100 0 0 0 0 0", "cpu  250 0 200 1300 250 0 0 0 0 0") == 25.0, "cpu_busy_pct: 750 of 1000 ticks idle (idle + iowait): 25% busy")
     check(_ns["gpu_free_busy"]("0, 7650, 3\n1, 23900, 0\n") == ("0:7650;1:23900", "0:3;1:0") and _ns["gpu_free_busy"]("") == ("", ""), "gpu_free_busy: per GPU index:value")
+    check(_ns["gpu_busy_text"]("0, 4, 0\n") == "" and _ns["gpu_busy_text"]("0, 3500, 40\n1, 10, 0\n") == "GPU 0: 3500 MiB used, 40% busy" and _ns["gpu_busy_text"]("0, 100, 55\n") == "GPU 0: 100 MiB used, 55% busy" and _ns["gpu_busy_text"]("'nvidia-smi' is not recognized") == "", "gpu_busy_text: free card passes, many MiB or busy percent named, no nvidia-smi passes")
     check(_ns["top_procs_text"]([("a", 2**30, 1.0), ("firefox", 3 * 2**30, 12.0), ("b", 5 * 2**30, 0.0), ("c", 2**20, 0.0)]) == "firefox 3.0GB 12%, b 5.0GB 0%, a 1.0GB 1%", "top_procs_text: busy first, then by RSS")
     _sh = _ns["start_cols_sh"]("MemAvailable: 2097152 kB\n@@\ncpu  0 0 0 0 0 0 0 0\ncpu  50 0 0 50 0 0 0 0\n@@\n0, 100, 7\n@@\n2097152 firefox\n")
     check(_sh == dict(start_ram_free_mib=2048, start_cpu_busy_pct=50.0, start_vram_free_mib="0:100", start_gpu_busy_pct="0:7", start_top_procs="firefox 2.0GB") and _ns["start_cols_sh"]("") .get("start_ram_free_mib") is None, "start_cols_sh: run.sh's start.txt")
