@@ -192,6 +192,8 @@ static int rp_drives(const rp_pool * p) {
 
 // THE WRITER: bytes [off, off + n) of the file into [dst, dst + n). Whole sectors go straight into dst; the sectors a slice shares with its neighbours (the slices of a tensor do not start on
 // sector edges) go through the reader's bounce buffer so nothing is written outside dst. Requests of p->rq bytes each. Without O_DIRECT a plain pread.
+// requests of rp_read by path (the fill line shows them): straight into the block through the async engine, one at a time straight in, through the bounce buffer
+static std::atomic<uint64_t> g_rd_n[3], g_rd_b[3];
 bool rp_read(rp_pool * p, int dfd, int fd, char * dst, size_t n, uint64_t off, char * bounce, size_t bounce_n) {
     if (dfd < 0) {
         for (size_t d = 0; d < n; ) {
@@ -220,6 +222,7 @@ bool rp_read(rp_pool * p, int dfd, int fd, char * dst, size_t n, uint64_t off, c
         // the platform's async engine (ggml-read-fork.h: kernel AIO, io_uring or overlapped I/O, the stored rd_blk_kb / rd_qd shape) for a whole-sector span straight into the block
         // (user 2026-11-08: the pool reads through the one reader wrapper, at the measured shape, not 512 KiB preads); one read at a time only for the sectors shared with a neighbour
         ptrdiff_t r = direct && want > RP_SECTOR ? (sr_read(dfd, d, pos, want, want) ? (ptrdiff_t) want : (ptrdiff_t) -1) : sr_pread1(dfd, direct ? d : bounce, want, pos);
+        { const int k = direct && want > RP_SECTOR ? 0 : direct ? 1 : 2; g_rd_n[k].fetch_add(1, std::memory_order_relaxed); g_rd_b[k].fetch_add(want, std::memory_order_relaxed); }
         if (r < 0 && errno == EINVAL && direct) {   // this file system or device wants more alignment than dma_alignment says: the bounce buffer from now on
             p->memal.store(RP_SECTOR, std::memory_order_relaxed);
             continue;
@@ -762,6 +765,9 @@ void ggml_rampool_fill_fork(void) {
     const size_t pieces = esz_min == SIZE_MAX ? 1 : std::max<size_t>(1, (esz_min + sr_blk() - 1) / sr_blk());
     const int drives = rp_drives(p);
     const int n_rd = std::max({ p->n_threads * drives, p->n_tuned, (int) std::min<size_t>(64, ((size_t) drives * sr_qd() + pieces - 1) / pieces) });
+    GGML_LOG_WARN("rampool: fill requests: %llu straight in (%.2f GiB), %llu one at a time straight in (%.2f GiB), %llu through the %zu KiB bounce buffer (%.2f GiB)\n",
+            (unsigned long long) g_rd_n[0].load(), g_rd_b[0].load() / 1073741824.0, (unsigned long long) g_rd_n[1].load(), g_rd_b[1].load() / 1073741824.0,
+            (unsigned long long) g_rd_n[2].load(), std::max<size_t>(p->rq, RP_SECTOR) >> 10, g_rd_b[2].load() / 1073741824.0);
     GGML_LOG_WARN("rampool: %d readers (slices from %.2f MiB: %zu blocks of %zu KiB each, %d in flight wanted%s)\n", n_rd, esz_min == SIZE_MAX ? 0.0 : esz_min / 1048576.0,
             pieces, sr_blk() >> 10, sr_qd(), drives > 1 ? " on each of two drives" : "");
     {
