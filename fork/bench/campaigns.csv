@@ -14037,3 +14037,4 @@ kv_disk_rel-kc4-read-pf12k1k,2026-12-01 07:09:29,bench /m/ink/Inkling-2-Mini-UD-
 kv_disk_rel-gst-ppl3-ppl,2026-12-01 07:13:06,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds kv_disk_rel variants v test ppl n=2,,
 gate_up_rel5-gst-ppl3-ppl,2026-12-01 07:18:53,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel5 variants v test ppl n=2,,
 gate_up_rel5-gup-ink-32g-pf12k1k,2026-12-01 07:24:10,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel5 variants v test pf12k n=2,,
+layer_major_ssdl-lms-glm-off-pf12k1k,2026-12-01 07:32:43,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds layer_major_ssdl variants v test pf12k n=2,,
