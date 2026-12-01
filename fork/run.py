@@ -3092,7 +3092,7 @@ def settle_request(path, body, port, n_full, n_in=1024):
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=None); box2["c"] = c
             c.request("POST", path, json.dumps(sb), {"Content-Type": "application/json"}); box2["r"] = c.getresponse().read()
         except BaseException as e: box2["e"] = e
-    out_s = float(os.environ.get("PERF_SETTLE_OUT") or 120)   # the answer's time budget (user: "have in and out time budgets"): settled or this many seconds after its first token
+    out_s = float(os.environ.get("PERF_SETTLE_OUT") or 60)   # the answer's time budget (user: "have in and out time budgets"; 60 s, user 2026-12-01: "fixed time budget say 1 minute ... decode"): settled or this many seconds after its first token
     threading.Thread(target=fire2, daemon=True).start(); dsamp = []; drate = None; t_tok = None
     while "r" not in box2 and "e" not in box2:
         time.sleep(0.5); sl = slots()
