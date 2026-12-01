@@ -461,12 +461,12 @@ void rp_reader(rp_pool * p) {
         // O_DIRECT: a buffered read leaves a second copy in the page cache, which then pushes out the slices the pool does not hold (rampool3, GLM 3.5 warm decode 13.0 -> 6.5 t/s)
         const auto pad_of = [&](int64_t e) { return e + 1 < t.n && t.fst == t.esz ? t.pad : (size_t) 0; };   // strided: the file holds the other half there, the block gets zeros   // the next element's first bytes come along; behind the last element zeros
         bool run_ok = false;
-        if (run.size() > 1) {
+        if (t.dfd >= 0) {   // a lone slice too: one sector-aligned read and a copy (off the sector grid it went through the bounce buffer in pieces)
             if (runbuf == nullptr) { runbuf_cap = rr_run_cap(sr_blk(), sr_qd()); runbuf = rp_bounce_new(runbuf_cap + 3 * RP_SECTOR); }
             const uint64_t o0 = t.off + (uint64_t) run.front().e * t.fst, o1 = t.off + (uint64_t) run.back().e * t.fst + t.esz + pad_of(run.back().e);
             const uint64_t beg = o0 / RP_SECTOR * RP_SECTOR, end = (o1 + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;
             run_ok = runbuf != nullptr && end - beg <= runbuf_cap + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (o1 - beg));
-            if (run_ok) { run_off = o0 - beg; }
+            if (run_ok) { run_off = o0 - beg; g_rd_n[0].fetch_add(1, std::memory_order_relaxed); g_rd_b[0].fetch_add(end - beg, std::memory_order_relaxed); }
         }
         for (const rp_job & jj : run) {
         rp_rec & r = t.rec[jj.e];
