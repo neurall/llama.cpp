@@ -48,6 +48,10 @@ bool llama_loader_noaccess_fork(const void * p) {   // declared where used (no h
     for (const auto & r : g_noaccess) { if ((uintptr_t) p >= r.first && (uintptr_t) p < r.second) { return true; } }
     return false;
 }
+void llama_loader_noaccess_add_fork(const void * p, size_t n) {   // the expert cache's own no-access space (split views): one table, one test for every reader
+    std::lock_guard<std::mutex> lk(g_noaccess_mu);
+    g_noaccess.push_back({ (uintptr_t) p, (uintptr_t) p + n });
+}
 static const char * noaccess_name(ggml_backend_buffer_type_t) { return "CPU_NoAccess"; }
 static size_t noaccess_align(ggml_backend_buffer_type_t) { return ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type()); }
 static bool noaccess_is_host(ggml_backend_buffer_type_t) { return true; }

@@ -6,6 +6,7 @@
 #include "../ggml/src/ggml-rampool-fork.h"
 #include "../ggml/src/ggml-rampool-tune-fork.h"   // rp_start_pick, rp_grow_cap, rp_need_now
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
+void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-loader.cpp
 #include "llama-moecache-fork.h"
 #include "llama-cacheskip-fork.h"
 #include "llama-hotship-fork.h"
@@ -11708,11 +11709,13 @@ static std::vector<ggml_backend_buffer_t> g_split_bufs;   // the pinned copies o
 // address space no access is allowed to (a split view's data, gate_up_split_layer): reserved, never backed, a read of it faults
 static void * noaccess_reserve(size_t n) {
 #ifdef _WIN32
-    return VirtualAlloc(nullptr, n, MEM_RESERVE, PAGE_NOACCESS);
+    void * p = VirtualAlloc(nullptr, n, MEM_RESERVE, PAGE_NOACCESS);
 #else
     void * p = mmap(nullptr, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    return p == MAP_FAILED ? nullptr : p;
+    if (p == MAP_FAILED) { p = nullptr; }
 #endif
+    if (p) { llama_loader_noaccess_add_fork(p, n); }
+    return p;
 }
 // No expert byte is read through the file mapping (user 2026-11-30 "ram is precious and remove stupid mmap"): every expert tensor the RAM pool serves that still
 // points into the loader's mapping (CPU_Mapped) gets its file location as a split view has (src_no_host: the pool, else one read from the file, src_expert_ptr) and
