@@ -11,6 +11,7 @@ ggml_tensor * llama_moe_side_take_fork();
 llm_graph_get_rows_fn llama_rs_inplace_getter_fork(llm_graph_input_rs * inp, const llama_ubatch & ub, uint32_t n_rs_seq);
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
 // fork (layer-major prompt, fork/docs/layer-major-prompt.md): a later group's input is the hc-wide residual stream after the group before, from
 // ubatch.embd_state (the decode loop keeps it in host rows). Its own class so the token input is not needed (PLE reads the tokens through its own input).
@@ -541,6 +542,39 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
     GGML_ASSERT(hparams.n_embd_head_v() == hparams.n_embd_head_k());
 
+    // fork (layer-major, --moe lm-experts=1): the FFN half of the window's layer over a super-chunk of the call's tokens: the state rows after the layer's
+    // attention in, the FFN's hc mix, the experts (each streamed once for all these tokens), the combine, the state rows out. No memory, no attention inputs
+    const int lm_phase = llama_lm_phase_fork();
+    if (lm_phase == 2) {
+        int lo = 0, hi = n_layer;
+        llama_lm_window_fork(n_layer, lo, hi);
+        const int il = lo;
+        GGML_ASSERT(il < n_layer && hi == il + 1 && "layer-major: the FFN half runs one layer");
+        const int64_t hc_w = n_embd * hc;
+        auto si = std::make_unique<llm_graph_input_lm_state_fork>(hc_w);
+        si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hc_w, n_tokens);
+        ggml_set_input(si->h);
+        ggml_set_name(si->h, "lm_state_in");
+        ggml_tensor * res_hc = ggml_reshape_3d(ctx0, si->h, n_embd, hc, n_tokens);
+        res->add_input(std::move(si));
+        hc_mix ffn_mix = build_hc_mix(res_hc,
+                model.layers[il].hc_ffn_norm,
+                model.layers[il].hc_ffn_down,
+                model.layers[il].hc_ffn_up,
+                model.layers[il].hc_ffn_inject,
+                model.layers[il].hc_ffn_down_inject,
+                il);
+        ggml_tensor * cur = build_layer_ffn(ffn_mix.cur, il);
+        cb(cur, "ffn_out", il);
+        res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
+        ggml_tensor * st = ggml_reshape_2d(ctx0, res_hc, hc_w, n_tokens);
+        ggml_set_output(st);
+        cb(st, "lm_state_out", -1);
+        res->t_embd = st;
+        ggml_build_forward_expand(gf, st);
+        return;
+    }
+
     auto * inp = build_inp_mem_hybrid();
 
     // qwen4exp always builds llama_memory_hybrid_idx, so this downcast is safe
@@ -590,7 +624,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     }
 
     ggml_tensor * inp_pos     = build_inp_pos();
-    ggml_tensor * inp_out_ids = lm_hi == n_layer ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
 
     // the wide residual starts as hc identical copies of the embedding (a later layer-major group: the state rows)
     ggml_tensor * res_hc = lm_h ? ggml_reshape_3d(ctx0, lm_h, n_embd, hc, n_tokens) : ggml_repeat_4d(ctx0,
@@ -1088,7 +1122,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
             cur = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il);
         }
 
-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+        if (il == n_layer - 1 && lm_phase == 0 && crop_before_nextn(inp_out_ids)) {
             // everything below is per token, so drop the rows that produce no output
             cur = ggml_get_rows(ctx0, cur, inp_out_ids);
             attn_mix.inject = ggml_get_rows(ctx0, attn_mix.inject, inp_out_ids);
@@ -1099,6 +1133,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         }
 
         res_hc = build_hc_combine(res_hc, cur, attn_mix.inject, il);
+        if (lm_phase == 1) { continue; }   // fork (layer-major): the attention half: its FFN half runs over the super-chunk (lm_phase 2)
 
         hc_mix ffn_mix = build_hc_mix(res_hc,
                 model.layers[il].hc_ffn_norm,
@@ -1118,7 +1153,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         cb(res_hc, "l_last", il);
     }
 
-    if (lm_hi < n_layer) {   // fork (layer-major): a group before the last: the hc-wide residual after layer lm_hi - 1 is its output, no head
+    if (lm_hi < n_layer || lm_phase == 1) {   // fork (layer-major): a group before the last (or an attention half): the hc-wide residual is its output, no head
         ggml_tensor * st = ggml_reshape_2d(ctx0, res_hc, hc_w, res_hc->ne[2]);
         ggml_set_output(st);
         cb(st, "lm_state_out", -1);
