@@ -215,7 +215,7 @@ llama_kv_cache::llama_kv_cache(
         for (uint32_t il = 0; il < hparams.n_layer_all && offload; ++il) {
             if (hparams.has_kv(il) && (!filter || filter(il)) && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
         }
-        const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv;
+        const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv && hparams.indexer_block_size == 0;   // MSA: no token-major record (below)
         if (kt && atoi(kt) != 0 && uc && !can) {
             const uint32_t user = (uint32_t) atoi(uc);
             if (user < kv_size) {
