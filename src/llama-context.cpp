@@ -5826,7 +5826,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x && atoi(x) != 0; }();
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
-    if (lm_exp && model.arch == LLM_ARCH_QWEN4EXP && !lm_groups.empty()) {
+    if (lm_exp && (model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_GLM5_NEXT) && !lm_groups.empty()) {
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         lm_groups.clear();
         for (uint32_t l = 0; l < L; ++l) { for (int ph : { 1, 2 }) { lm_group g; g.a = l; g.b = l + 1; lm_groups.push_back(g); lm_phase.push_back(ph); } }
