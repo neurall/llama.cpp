@@ -360,27 +360,33 @@ static std::string g_deferred_dir_fork;
 
 static ggml_backend_reg_t ggml_backend_load_best(const char * name, bool silent, const char * user_search_path);
 
-extern "C" GGML_API void ggml_backend_load_deferred_fork(void);   // common/arg.cpp declares it too (no header edits)
-void ggml_backend_load_deferred_fork(void) {
+static void load_deferred_one_fork(const char * lib) {
     if (!g_deferred_fork) {
         return;
     }
-    g_deferred_fork = false;
 #ifdef NDEBUG
     bool silent = true;
 #else
     bool silent = false;
 #endif
-    const char * dir = g_deferred_has_dir_fork ? g_deferred_dir_fork.c_str() : nullptr;
-    ggml_backend_load_best("hip",    silent, dir);
-    ggml_backend_load_best("vulkan", silent, dir);
+    ggml_backend_load_best(lib, silent, g_deferred_has_dir_fork ? g_deferred_dir_fork.c_str() : nullptr);   // a second load registers nothing
+}
+
+extern "C" GGML_API void ggml_backend_load_deferred_fork(void);   // common/arg.cpp declares it too (no header edits)
+void ggml_backend_load_deferred_fork(void) {
+    load_deferred_one_fork("hip");
+    load_deferred_one_fork("vulkan");
 }
 
 ggml_backend_dev_t ggml_backend_dev_by_name(const char * name) {
     ggml_backend_dev_t dev = dev_by_loaded_name(name);
-    const std::string n = name;
-    if (!dev && g_deferred_fork && (striequals(n.substr(0, 6).c_str(), "vulkan") || striequals(n.substr(0, 4).c_str(), "rocm"))) {
-        ggml_backend_load_deferred_fork();
+    if (!dev) {   // only the backend that was asked for
+        const std::string n = name;
+        if (striequals(n.substr(0, 6).c_str(), "vulkan")) {
+            load_deferred_one_fork("vulkan");
+        } else if (striequals(n.substr(0, 4).c_str(), "rocm")) {
+            load_deferred_one_fork("hip");
+        }
         dev = dev_by_loaded_name(name);
     }
     return dev;
