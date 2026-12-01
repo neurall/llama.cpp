@@ -2762,7 +2762,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         // pageable mapping with one upload worker, Qwen3.8 14k on the 8 GB 4060 at 3-15 i/s, 2026-11-28). ggml-read-fork.h reads these descriptors on both.
         std::vector<int> fd_of(ml.files.size(), -1);
         for (auto & layer : layers) {
-            for (ggml_tensor * t : { layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps }) {
+            for (ggml_tensor * t : { layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_gate_up_exps }) {   // fused gate_up too: its split views read the file (2026-11-30)
                 const auto * w = t ? ml.get_weight(ggml_get_name(t)) : nullptr;
                 if (!w) {
                     continue;

@@ -48,6 +48,19 @@ int main() {
         p = rr_pick_next(0, 4, q.data(), q.size(), 4, E, E, 32u << 20);                  // the window: 4 jobs hold e 5 and no more
         assert(p.size() == 1);
     }
+    {   // the RAM pool reader's run limit: one run fills the drive's measured queue (block x in flight), 4..32 MiB; the old limit was one block, so two 0.7 MiB experts never joined
+        const size_t K = 1024, M = 1024 * 1024;
+        assert(rr_run_cap(1024 * K, 8) == 8 * M);                                       // W10 Micron: 1024K x 8
+        assert(rr_run_cap(256 * K, 32) == 8 * M);                                       // the default shape
+        assert(rr_run_cap(256 * K, 2) == 4 * M);                                        // a shallow queue: at least 4 MiB
+        assert(rr_run_cap(16 * M, 8) == 32 * M);                                        // the landing limit
+        const size_t cap = rr_run_cap(1024 * K, 8);
+        std::vector<rr_cand> q;
+        for (long long e = 5; e < 40; ++e) { for (int t = 0; t < 3; ++t) { q.push_back({ t, e, true }); } }   // up e, gate e, down e, ...
+        const auto p = rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, cap);
+        assert(p.size() >= 8);                                                          // 0.7 MiB experts: at least 9 in one 8 MiB read
+        assert(rr_pick_next(0, 4, q.data(), q.size(), 64, E, E, 1024 * K).empty());      // old cap (one block): no run
+    }
     printf("test-readruns-fork: ok\n");
     return 0;
 }
