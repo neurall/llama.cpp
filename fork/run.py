@@ -3298,7 +3298,9 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             if STOPPED[0]:
                 break
             _wall = round(time.time() - _t0, 1); _start = time.strftime("%F %T", time.localtime(_t0))
-            open(f"/tmp/perf-{build}{LOGTAG}-ppl.log", "w").write(log)   # a failed perplexity run is diagnosable
+            _pl = f"/tmp/perf-{build}{LOGTAG}-ppl.log"
+            if os.path.exists(_pl): os.replace(_pl, _pl[:-4] + ".prev.log")   # run 1 against run 2 of a cell (a warm-state run gave another PPL, 2026-12-01)
+            open(_pl, "w").write(log)   # a failed perplexity run is diagnosable
             if re.findall(r"PPL = ([\d.]+)", log):
                 if v is not None:
                     print(f"stock perplexity ran with -fitt {v}", flush=True)
