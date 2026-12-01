@@ -3085,10 +3085,14 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     pimpl->samplers.resize(cparams.n_seq_max);
     pimpl->samplers_seq_config.resize(cparams.n_seq_max);
 
-    for (int i = 0; i < (int) cparams.n_seq_max; ++i) {
-        pimpl->samplers[i].reset(common_sampler_init(model, params.sampling));
-        pimpl->samplers_seq_config[i] = { i, common_sampler_get(pimpl->samplers[i].get()) };
-    }
+    // fork: a failed context creation leaves the backend samplers initialised; every retry below takes fresh ones (the second init asserted, W10 2026-12-01)
+    auto make_samplers = [&]() {
+        for (int i = 0; i < (int) cparams.n_seq_max; ++i) {
+            pimpl->samplers[i].reset(common_sampler_init(model, params.sampling));
+            pimpl->samplers_seq_config[i] = { i, common_sampler_get(pimpl->samplers[i].get()) };
+        }
+    };
+    make_samplers();
 
     if (params.sampling.backend_sampling) {
         cparams.samplers   = pimpl->samplers_seq_config.data();
@@ -3109,6 +3113,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             const uint32_t bad = cparams.n_ubatch;
             cparams.n_ubatch = bad / 2 / 32 * 32;
             LOG_WRN("%s: context creation failed at ubatch %u, trying %u\n", __func__, bad, cparams.n_ubatch);
+            make_samplers();
             lctx = llama_init_from_model(model, cparams);
         }
     }
@@ -3116,6 +3121,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     // a card near its limit does not have; without it the same graph needs less (and ran faster at low VRAM share in our tests)
     if (lctx == NULL && cparams.op_offload && !params.no_op_offload && !common_gpus_in_use_fork(params)) {   // no GPU in use (none found, -ngl 0, -dev none): as before
         cparams.op_offload = false;
+        make_samplers();
         lctx = llama_init_from_model(model, cparams);
     } else if (lctx == NULL && cparams.op_offload && !params.no_op_offload) {   // fork (user 2026-11-27): no silent move of the host-weight ops to the CPU
         LOG_ERR("%s: context creation failed on the GPU (out of memory): not retrying with the host-weight ops on the CPU (--no-op-offload does that)\n", __func__);
