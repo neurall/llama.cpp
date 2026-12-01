@@ -2224,6 +2224,9 @@ bool llama_model_loader::load_all_data(
     // fork: Windows read pool: the host weights are read by a few threads, each tensor in 64 MiB chunks on the file's 64 MiB grid (as the Linux pool), every chunk by the overlapped
     // reader at the drive's stored shape (2-4 buffered readers reached 2.4-2.9 GB/s against 1.4 for one on the test laptop). LLAMA_LOAD_THREADS=1 keeps the read inside the tensor.
     struct win_job { int fd; char * dst; size_t beg, len, need; };
+    // buffered fd -> (no-buffering fd, file size), for this load only: a program-wide table handed a later file with the same fd number (the draft model's) the
+    // handle of an earlier one, and its weights were read from the wrong file (W10 2026-12-01: 1.5% of draft guesses accepted)
+    struct win_fds_t { std::map<int, std::pair<int, size_t>> m; ~win_fds_t() { for (auto & x : m) { if (x.second.first >= 0) { _close(x.second.first); } } } } wdfd;
     std::deque<win_job> wq; std::mutex wmtx; std::condition_variable wcv; std::vector<std::thread> wth; bool wstop = false; std::atomic<bool> wfail{false};
     std::atomic<size_t> wpending{0};
     int n_win_threads = 3;
@@ -2430,9 +2433,8 @@ bool llama_model_loader::load_all_data(
 #if defined(_WIN32)
                 // fork: Windows has no pool yet, but the universal reader (overlapped, the drive's stored depth/block) works inside one tensor: the experts are hundreds of MB each
                 if (phase_layout) {
-                    static std::map<int, std::pair<int, size_t>> wdfd;   // buffered fd -> (no-buffering fd, file size)
-                    auto it = wdfd.find(file->file_id());
-                    if (it == wdfd.end()) { const int d = open_direct_fd(file->file_id()); it = wdfd.emplace(file->file_id(), std::make_pair(d, d >= 0 ? file->size() : (size_t) 0)).first; }
+                    auto it = wdfd.m.find(file->file_id());
+                    if (it == wdfd.m.end()) { const int d = open_direct_fd(file->file_id()); it = wdfd.m.emplace(file->file_id(), std::make_pair(d, d >= 0 ? file->size() : (size_t) 0)).first; }
                     const int wd = it->second.first;
                     if (wd >= 0) {
                         // only the whole sectors inside the tensor go to the direct reader; the two edges are read buffered, so no byte lands outside the tensor
