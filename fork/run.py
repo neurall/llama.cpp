@@ -3028,6 +3028,23 @@ assert settled_rate([(0, 0), (1, 0), (2, 0)]) is None
 assert settled_rate([(t * 0.5, int(t * 0.5 * 2.2)) for t in range(1, 400)], min_dn=40) is not None   # K3.1-like decode, 2.2 tokens/s polled every 0.5 s: settles over 40-token windows
 assert abs(settled_rate([(t * 0.5, int(t * 0.5 * 2.2)) for t in range(1, 400)], min_dn=40) - 2.2) < 0.1
 
+def pass_est_rate(samples, est, n_all, t0, tol=0.05):
+    """prompt rate of the whole prompt from the engine's in-pass estimate (user 2026-12-01: "let server report time per token every 10s"): once the first pass has
+    ended (progress n1 > 0 at t1: the cold fill is in that time) and the last two estimates, 10 s apart and both taken after t1, agree within tol, the prompt takes
+    (t1 - t0) + (n_all - n1) x the estimate. None: not yet"""
+    v = [(t, n) for t, n in samples if n > 0]
+    if not v or n_all <= 0: return None
+    t1, n1 = v[0]
+    if n1 >= n_all: return None
+    e = [ms for t, ms in est if t > t1]
+    if len(e) < 2 or abs(e[-1] - e[-2]) > tol * max(e[-1], e[-2]): return None
+    return n_all / ((t1 - t0) + (n_all - n1) * e[-1] / 1000.0)
+assert pass_est_rate([(60, 0), (61, 8960)], [(70, 17.0), (80, 17.2)], 13197, 0) is not None                  # pass 1 ended at 61 s, two estimates after it agree
+assert abs(pass_est_rate([(60, 0), (61, 8960)], [(70, 17.0), (80, 17.0)], 13197, 0) - 13197 / (61 + 4237 * 0.017)) < 1e-6
+assert pass_est_rate([(60, 0)], [(10, 17.0), (20, 17.0)], 13197, 0) is None                                    # still in pass 1: no estimate counts
+assert pass_est_rate([(60, 0), (61, 8960)], [(70, 17.0), (80, 20.0)], 13197, 0) is None                        # estimates 18% apart: not settled
+
+
 def ramp_rate(samples, n_full, r_steady):
     """decode rate a whole answer of n_full tokens would show: the measured start (samples [(time, tokens so far)] from the first token: the cache refill after the
     prompt) plus the rest at the settled rate (user 2026-12-01: phase 2 must show the refill's cost; a rate cut at the settle leaves it out)"""
@@ -3062,19 +3079,24 @@ def settle_request(path, body, port, n_full, n_in=1024):
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=None); box["c"] = c
             c.request("POST", path, json.dumps(b1), {"Content-Type": "application/json"}); box["r"] = c.getresponse().read()
         except BaseException as e: box["e"] = e
-    threading.Thread(target=fire, daemon=True).start(); t0 = time.time(); samples = []; rate = None
+    threading.Thread(target=fire, daemon=True).start(); t0 = time.time(); samples = []; rate = None; est = []; n_all = 0
     while "r" not in box and "e" not in box:
         time.sleep(0.5); sl = slots()
         if not sl: continue
         x = next((y for y in sl if y.get("is_processing")), sl[0])
-        samples.append((time.time(), int(x.get("n_prompt_tokens_processed", 0) or 0) + int(x.get("n_prompt_tokens_cache", 0) or 0)))
+        now = time.time(); n_all = int(x.get("n_prompt_tokens", 0) or 0) or n_all
+        samples.append((now, int(x.get("n_prompt_tokens_processed", 0) or 0) + int(x.get("n_prompt_tokens_cache", 0) or 0)))
         if (rate := settled_rate(samples)) is not None: break
+        ms = x.get("prompt_est_ms_per_token")   # the engine's time per token inside a pass (a streamed prompt reports progress only at pass ends)
+        if ms and (not est or now - est[-1][0] >= 10): est.append((now, float(ms)))
+        if (r := pass_est_rate(samples, est, n_all, t0)) is not None: rate = r; PROCSTAT["settle_pp"] = "pass estimate"; break
     if "r" in box and rate is None:
         t1 = (json.loads(box["r"]).get("timings") or {}); pp_n, pp_rate, pp_ms = t1.get("prompt_n", 0), t1.get("prompt_per_second", 0.0), t1.get("prompt_ms", 0.0)
     else:
         try: box["c"].sock.shutdown(2); box["c"].close()
         except Exception: pass
         pp_n = samples[-1][1] if samples else 0; pp_rate = rate or 0.0; pp_ms = (samples[-1][0] - t0) * 1000 if samples else 0.0
+        if PROCSTAT.get("settle_pp") and rate: pp_n = n_all; pp_ms = n_all / rate * 1000   # the pass estimate: the whole prompt's time, not the part seen
     sb = dict(body); sb["n_predict"] = max(n_full, 64); sb["max_tokens"] = sb["n_predict"]
     here = os.path.dirname(os.path.abspath(__file__))
     src = open(os.path.join(here, "prompts", "src_1k.cpp")).read()   # about 1k tokens; n_in from the model's prompt token time (settle_in_tokens), about 4 characters a token
