@@ -5748,6 +5748,46 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pipe_stages), 0))
         : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim, pipe_stages), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
+    static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? 0 : strcmp(x, "auto") == 0 ? -1 : atoi(x); }();
+    std::vector<lm_group> lm_groups;
+    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP;
+    if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_hc0) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
+        const uint32_t L = (uint32_t) model.hparams.n_layer();
+        if (lm_size > 0) {
+            lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
+        } else {
+            lm_in in;
+            const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
+            if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+                in.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
+                // the chunk: the largest at which a layer stays on the card with the next one's uploads beside it (each layer streams once a call), else the call's pass
+                const uint32_t c_max = lm_chunk_max(in);
+                const uint32_t chunk = c_max > 0 ? std::min(c_max, n_ubatch_call) : n_ubatch_call;
+                const uint32_t k = (uint32_t) ((n_tokens_all + chunk - 1) / chunk);
+                lm_plan p;
+                const double t_lm = estimate_layermajor_time(in, k, &p), t_pass = lm_passes_time(in, n_ubatch_call, 0);
+                const bool take = t_lm > 0.0 && (t_pass <= 0.0 || t_lm < t_pass);
+                if (take) { lm_groups = p.groups; n_ubatch_call = p.chunk; }
+                LLAMA_LOG_WARN("%s: layer-major auto: %lld tokens, chunk max %u (a layer held with the next beside it), %u chunks of %u: %s %.1f s (%zu groups; drives %.1f, uploads %.1f, compute %.1f s) vs passes of %u %.1f s\n", __func__,
+                        (long long) n_tokens_all, c_max, k, p.chunk, take ? "taken" : "not taken", t_lm / 1e6, p.groups.size(), p.ssd_us / 1e6, p.link_us / 1e6, p.comp_us / 1e6, n_ubatch_call, t_pass / 1e6);
+                {   // the fit it computed: each group's kind (H2 held with room for the next, H held, S streamed, +R read again from the drives every chunk), layers, bytes
+                    static const char * const kn[3] = { "S", "H", "H2" };
+                    std::string gl;
+                    double S_l = 0.0, M_l = 0.0;
+                    for (const auto & x : in.layers) { S_l = std::max(S_l, x.S); M_l = std::max(M_l, x.M); }
+                    for (const auto & g : p.groups) {
+                        double S = 0.0, M = 0.0;
+                        for (uint32_t l = g.a; l < g.b; ++l) { S += in.layers[l].S; M += in.layers[l].M; }
+                        gl += format(" %s%s[%u-%u) %.2f/%.2f", kn[g.kind], g.reread ? "+R" : "", g.a, g.b, S / 1e9, M / 1e9);
+                    }
+                    const double R = p.groups.empty() || in.cards.empty() ? 0.0 : lm_ring_b(in.cards[(size_t) p.groups[0].card], p.chunk);
+                    LLAMA_LOG_WARN("%s: layer-major fit: chunk %u tokens, ring %.2f GB, RAM hold %.2f GB, largest layer: upload %.2f GB, drives %.2f GB; groups (kind[layers) upload/drives GB):%s\n",
+                            __func__, p.chunk, R / 1e9, in.hold_b / 1e9, S_l / 1e9, M_l / 1e9, gl.c_str());
+                }
+            }
+        }
+        if (lm_groups.size() < 2) { lm_groups.clear(); }
+    }
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
     if (cparams.moe_cache && memory && !cparams.ctx_other && n_tokens_all >= 64) { llama_moe_cache_call_lend_fork(sched.get(), (uint32_t) n_tokens_all, n_ubatch_call); }   // fork: the lend kept from the call before comes down to this call's pass
     if (pass_call) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
@@ -5898,43 +5938,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // between groups is kept in host memory; logits come from the last group only. A model whose builder reads the window (llama_lm_window_fork): OLMoE.
     // --moe layer-major=auto (-1): the planner's groups (lm_in from the cache, estimate_layermajor_time at the context's micro-batch) when its time is below the
     // equal passes' (lm_passes_time) from the same inputs; the pick and both times are logged
-    static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? 0 : strcmp(x, "auto") == 0 ? -1 : atoi(x); }();
-    std::vector<lm_group> lm_groups;
-    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP;
-    if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_hc0) && n_tokens_all > (int64_t) cparams.n_ubatch) {   // the memory says at the first replay whether it can
-        const uint32_t L = (uint32_t) model.hparams.n_layer();
-        if (lm_size > 0) {
-            lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
-        } else {
-            lm_in in;
-            const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
-            if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, cparams.n_ubatch, L, sb, in)) {
-                in.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
-                const uint32_t k = (uint32_t) ((n_tokens_all + cparams.n_ubatch - 1) / cparams.n_ubatch);
-                lm_plan p;
-                const double t_lm = estimate_layermajor_time(in, k, &p), t_pass = lm_passes_time(in, cparams.n_ubatch, 0);
-                const bool take = t_lm > 0.0 && (t_pass <= 0.0 || t_lm < t_pass);
-                if (take) { lm_groups = p.groups; }
-                LLAMA_LOG_WARN("%s: layer-major auto: %lld tokens, %u chunks: %s %.1f s (%zu groups; drives %.1f, uploads %.1f, compute %.1f s) vs passes %.1f s\n", __func__,
-                        (long long) n_tokens_all, k, take ? "taken" : "not taken", t_lm / 1e6, p.groups.size(), p.ssd_us / 1e6, p.link_us / 1e6, p.comp_us / 1e6, t_pass / 1e6);
-                {   // the fit it computed: each group's kind (H2 held with room for the next, H held, S streamed, +R read again from the drives every chunk), layers, bytes
-                    static const char * const kn[3] = { "S", "H", "H2" };
-                    std::string gl;
-                    double S_l = 0.0, M_l = 0.0;
-                    for (const auto & x : in.layers) { S_l = std::max(S_l, x.S); M_l = std::max(M_l, x.M); }
-                    for (const auto & g : p.groups) {
-                        double S = 0.0, M = 0.0;
-                        for (uint32_t l = g.a; l < g.b; ++l) { S += in.layers[l].S; M += in.layers[l].M; }
-                        gl += format(" %s%s[%u-%u) %.2f/%.2f", kn[g.kind], g.reread ? "+R" : "", g.a, g.b, S / 1e9, M / 1e9);
-                    }
-                    const double R = p.groups.empty() || in.cards.empty() ? 0.0 : lm_ring_b(in.cards[(size_t) p.groups[0].card], p.chunk);
-                    LLAMA_LOG_WARN("%s: layer-major fit: chunk %u tokens, ring %.2f GB, RAM hold %.2f GB, largest layer: upload %.2f GB, drives %.2f GB; groups (kind[layers) upload/drives GB):%s\n",
-                            __func__, p.chunk, R / 1e9, in.hold_b / 1e9, S_l / 1e9, M_l / 1e9, gl.c_str());
-                }
-            }
-        }
-        if (lm_groups.size() < 2) { lm_groups.clear(); }
-    }
     const size_t lm_n = lm_groups.empty() ? 1 : lm_groups.size();
     // the state rows in pinned memory of the output card's host type (as buf_output): the group graphs' copies out of the card run async, and set_input reads
     // them without a pageable bounce. One buffer per context, kept between calls and grown to the largest call (host memory only: a grow frees and allocates once)
