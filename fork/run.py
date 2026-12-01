@@ -9686,6 +9686,8 @@ def run_list(name, argv):
         rows = [dict(_ps(p, r), name=r["name"].split("-")[0] + "-" + p) for r in _first.values() for p in o.ps]
     rows = [r for r in rows if not o.skip or not any(x in r["name"] for x in o.skip.split(","))]
     if o.ub:   # the micro-batch sweep: each row once per size
+        if "-ub" in AUTO_FLAGS:   # strip_ctx_ours drops -ub from every cell (full auto): the sweep would run the automatic pass under new names (2026-12-01, lmv-off-ub768)
+            sys.exit("run: -ub is dropped from every cell (AUTO_FLAGS, full auto); sweep a size with an engine knob in the row args instead, e.g. --moe lm-chunk=N")
         _sz = [(x, int(x[:-1]) * 1024 if x.lower().endswith("k") else int(x)) for x in o.ub.split(",") if x]
         rows = [dict(r, name=f"{r['name']}-ub{x.lower()}", args=((r.get("args") or "") + f" -ub {n}").strip()) for r in rows for x, n in _sz]   # -skp: same matching as -onl, rows dropped
     for r in rows:
