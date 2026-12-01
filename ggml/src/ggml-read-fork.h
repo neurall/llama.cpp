@@ -48,6 +48,7 @@ static inline size_t sr_env_kb(const char * name, size_t dflt) {
 }
 // The machine benchmark's picks for this drive (bytes, reads in flight; 0 = not measured, state file [machine] rd_blk_kb / rd_gap_kb / rd_qd). LLAMA_MOE_RD_* (--moe read-blk, read-gap, read-qd) override them.
 inline size_t g_sr_blk = 0, g_sr_gap = (size_t) -1; inline int g_sr_qd = 0;
+inline size_t g_sr_hole = (size_t) 1 << 20;   // the hole the RAM pool's reader reads through (rr_hole_bytes from the measured shape)
 static inline size_t sr_blk() { static const size_t e = sr_env_kb("LLAMA_MOE_RD_BLK_KB", 0); return std::max<size_t>(e ? e : g_sr_blk ? g_sr_blk : (size_t) 256 << 10, 65536); }
 static inline size_t sr_gap() { static const size_t e = sr_env_kb("LLAMA_MOE_RD_GAP_KB", (size_t) -1 >> 10); return e != ((size_t) -1 >> 10) << 10 ? e : g_sr_gap != (size_t) -1 ? g_sr_gap : (size_t) 64 << 10; }
 static inline int    sr_qd()  { static const int e = getenv("LLAMA_MOE_RD_QD") ? atoi(getenv("LLAMA_MOE_RD_QD")) : 0; return e > 0 ? e : g_sr_qd > 0 ? g_sr_qd : 32; }

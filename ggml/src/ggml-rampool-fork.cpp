@@ -55,6 +55,11 @@
 #endif
 #ifdef _WIN32
 #include <malloc.h>   // _aligned_malloc / _aligned_free (rp_bounce_new)
+#include <windows.h>
+#include <winioctl.h>  // IOCTL_STORAGE_QUERY_PROPERTY (rp_request_bytes)
+#include <io.h>
+#include <cwchar>
+#include <cstddef>
 #endif
 
 namespace {
@@ -175,6 +180,23 @@ size_t rp_request_bytes(int fd) {
             if (got == 1 && kb > 0) { return (size_t) kb << 10; }
         }
     }
+#elif defined(_WIN32)
+    // the adapter's largest transfer (IOCTL_STORAGE_QUERY_PROPERTY) of the volume holding the file. 0 here made the bounce buffer one 4 KiB sector: W10 filled
+    // Inkling's pool through 532646 reads of 4 KiB (its IQ3_S slices start on 2-byte offsets, so most go through the bounce buffer), 0.09 GB/s (2026-12-01)
+    const HANDLE h = (HANDLE) _get_osfhandle(fd);
+    wchar_t path[MAX_PATH + 1];
+    const DWORD n = h == INVALID_HANDLE_VALUE ? 0 : GetFinalPathNameByHandleW(h, path, MAX_PATH, VOLUME_NAME_GUID);   // \\?\Volume{...}\dir\file
+    if (n > 4 && n < MAX_PATH) {
+        if (wchar_t * e = wcschr(path + 4, L'\\')) { *e = 0; }
+        const HANDLE v = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (v != INVALID_HANDLE_VALUE) {
+            STORAGE_PROPERTY_QUERY q = {}; q.PropertyId = StorageAdapterProperty; q.QueryType = PropertyStandardQuery;
+            STORAGE_ADAPTER_DESCRIPTOR d = {}; DWORD got = 0;
+            const BOOL ok = DeviceIoControl(v, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &got, nullptr);
+            CloseHandle(v);
+            if (ok && got >= offsetof(STORAGE_ADAPTER_DESCRIPTOR, MaximumPhysicalPages) && d.MaximumTransferLength >= RP_SECTOR) { return d.MaximumTransferLength; }
+        }
+    }
 #else
     (void) fd;
 #endif
@@ -192,6 +214,8 @@ static int rp_drives(const rp_pool * p) {
 
 // THE WRITER: bytes [off, off + n) of the file into [dst, dst + n). Whole sectors go straight into dst; the sectors a slice shares with its neighbours (the slices of a tensor do not start on
 // sector edges) go through the reader's bounce buffer so nothing is written outside dst. Requests of p->rq bytes each. Without O_DIRECT a plain pread.
+// requests of rp_read by path (the fill line shows them): straight into the block through the async engine, one at a time straight in, through the bounce buffer
+static std::atomic<uint64_t> g_rd_n[3], g_rd_b[3];
 bool rp_read(rp_pool * p, int dfd, int fd, char * dst, size_t n, uint64_t off, char * bounce, size_t bounce_n) {
     if (dfd < 0) {
         for (size_t d = 0; d < n; ) {
@@ -220,6 +244,7 @@ bool rp_read(rp_pool * p, int dfd, int fd, char * dst, size_t n, uint64_t off, c
         // the platform's async engine (ggml-read-fork.h: kernel AIO, io_uring or overlapped I/O, the stored rd_blk_kb / rd_qd shape) for a whole-sector span straight into the block
         // (user 2026-11-08: the pool reads through the one reader wrapper, at the measured shape, not 512 KiB preads); one read at a time only for the sectors shared with a neighbour
         ptrdiff_t r = direct && want > RP_SECTOR ? (sr_read(dfd, d, pos, want, want) ? (ptrdiff_t) want : (ptrdiff_t) -1) : sr_pread1(dfd, direct ? d : bounce, want, pos);
+        { const int k = direct && want > RP_SECTOR ? 0 : direct ? 1 : 2; g_rd_n[k].fetch_add(1, std::memory_order_relaxed); g_rd_b[k].fetch_add(want, std::memory_order_relaxed); }
         if (r < 0 && errno == EINVAL && direct) {   // this file system or device wants more alignment than dma_alignment says: the bounce buffer from now on
             p->memal.store(RP_SECTOR, std::memory_order_relaxed);
             continue;
@@ -426,7 +451,7 @@ void rp_reader(rp_pool * p) {
             if (t0.dfd >= 0 && t0.fst == t0.esz && (t0.esz + t0.pad) * 2 <= cap_run) {   // strided elements are not neighbours in the file: one read each
                 std::vector<rr_cand> cand;
                 for (size_t i = 0; i < q.size() && i < 64; ++i) { cand.push_back({ q[i].t->idx, q[i].e, q[i].t == &t0 && t0.rec[q[i].e].state == RP_READING && !t0.rec[q[i].e].claimed }); }
-                const std::vector<size_t> pick = rr_pick_next(t0.idx, j.e, cand.data(), cand.size(), 64, t0.esz, (size_t) (t0.esz + t0.pad), cap_run, sr_blk());   // reads through a hole up to one drive block (the experts RAM holds are not queued)
+                const std::vector<size_t> pick = rr_pick_next(t0.idx, j.e, cand.data(), cand.size(), 64, t0.esz, (size_t) (t0.esz + t0.pad), cap_run, g_sr_hole);   // reads through a hole up to one drive block (the experts RAM holds are not queued)
                 for (size_t k = 0; k < pick.size(); ++k) { t0.rec[q[pick[k]].e].claimed = true; run.push_back(q[pick[k]]); }
                 for (size_t k = pick.size(); k-- > 0; ) { q.erase(q.begin() + (std::ptrdiff_t) pick[k]); }
             }
@@ -436,12 +461,12 @@ void rp_reader(rp_pool * p) {
         // O_DIRECT: a buffered read leaves a second copy in the page cache, which then pushes out the slices the pool does not hold (rampool3, GLM 3.5 warm decode 13.0 -> 6.5 t/s)
         const auto pad_of = [&](int64_t e) { return e + 1 < t.n && t.fst == t.esz ? t.pad : (size_t) 0; };   // strided: the file holds the other half there, the block gets zeros   // the next element's first bytes come along; behind the last element zeros
         bool run_ok = false;
-        if (run.size() > 1) {
+        if (t.dfd >= 0) {   // a lone slice too: one sector-aligned read and a copy (off the sector grid it went through the bounce buffer in pieces)
             if (runbuf == nullptr) { runbuf_cap = rr_run_cap(sr_blk(), sr_qd()); runbuf = rp_bounce_new(runbuf_cap + 3 * RP_SECTOR); }
             const uint64_t o0 = t.off + (uint64_t) run.front().e * t.fst, o1 = t.off + (uint64_t) run.back().e * t.fst + t.esz + pad_of(run.back().e);
             const uint64_t beg = o0 / RP_SECTOR * RP_SECTOR, end = (o1 + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;
             run_ok = runbuf != nullptr && end - beg <= runbuf_cap + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (o1 - beg));
-            if (run_ok) { run_off = o0 - beg; }
+            if (run_ok) { run_off = o0 - beg; g_rd_n[0].fetch_add(1, std::memory_order_relaxed); g_rd_b[0].fetch_add(end - beg, std::memory_order_relaxed); }
         }
         for (const rp_job & jj : run) {
         rp_rec & r = t.rec[jj.e];
@@ -517,6 +542,7 @@ GGML_API void ggml_rampool_add_stride_fork(const void * key, int fd, size_t file
     if (d == p->dfd_of.end()) { d = p->dfd_of.emplace(fd, open_direct_fd(fd)).first; }
     t->dfd = d->second;
     if (p->rq == 0) { p->rq = rp_request_bytes(fd); }
+    if (p->rq == 0) { p->rq = sr_blk(); }   // the device gave no limit: the measured read block
     p->by_key[key] = t.get();
     p->tensors.push_back(std::move(t));
 }
@@ -624,25 +650,29 @@ void ggml_rampool_fill_fork(void) {
     for (auto & tp : p->tensors) {
         rp_tensor & t = *tp;
         rp_class & c = p->cls[t.cls];
-        const int64_t skip = t.esz > 0 && t.fst == t.esz && t.dfd >= 0 ? (int64_t) (sr_blk() / t.esz) : 0;
+        // every element of a plain tensor goes through a run: ONE sector-aligned read of the run into the thread's buffer, then a copy per element. Slices that start off
+        // the sector grid (IQ3_S: 2-byte offsets) could not go straight into their blocks and went through the bounce buffer one by one (W10 Inkling 0.67 GB/s of 3.03)
+        const bool runs = t.esz > 0 && t.dfd >= 0, plain = t.fst == t.esz;   // strided elements (the file holds the other half between them): a run of one each
+        const int64_t skip = runs && plain ? (int64_t) (g_sr_hole / t.esz) : 0;   // the hole a run reads through (rr_hole_bytes)
         for (int64_t e = 0; e < t.n; ) {
             if (t.rec[e].slot < 0) { ++e; continue; }
-            if (skip > 0) {
+            if (runs) {
                 int64_t f = e;
                 bool hole = false;
-                for (int64_t g = e + 1; g < t.n && g - f - 1 <= skip; ++g) {
+                for (int64_t g = e + 1; plain && g < t.n && g - f - 1 <= skip; ++g) {
                     if (t.rec[g].slot < 0) { continue; }
                     if ((uint64_t) (g - e + 1) * t.esz + t.pad > cap_run) { break; }
                     hole = hole || g != f + 1;
                     f = g;
                 }
-                if (hole) {
-                    const uint64_t o0 = t.off + (uint64_t) e * t.esz, o1 = t.off + (uint64_t) (f + 1) * t.esz + (f + 1 < t.n ? t.pad : 0);
+                if (runs) {
+                    (void) hole;
+                    const uint64_t o0 = t.off + (uint64_t) e * t.fst, o1 = plain ? t.off + (uint64_t) (f + 1) * t.esz + (f + 1 < t.n ? t.pad : 0) : o0 + t.esz;
                     jobs.push_back({ &t, nullptr, (size_t) (o1 - o0), o0, 0, e, f });
                     for (int64_t g = e; g <= f; ++g) {
                         if (t.rec[g].slot < 0) { continue; }
                         ck_left[ck0[t.cls] + (uint32_t) t.rec[g].slot / c.per_chunk]++;
-                        if (g + 1 >= t.n && t.pad > 0) { memset(c.at((uint32_t) t.rec[g].slot) + t.esz, 0, t.pad); }   // behind the last element zeros
+                        if ((g + 1 >= t.n || !plain) && t.pad > 0) { memset(c.at((uint32_t) t.rec[g].slot) + t.esz, 0, t.pad); }   // behind the last element (and a strided one) zeros
                     }
                     bytes += o1 - o0;
                     e = f + 1;
@@ -691,12 +721,15 @@ void ggml_rampool_fill_fork(void) {
                 rp_tensor & t = *r.t;
                 const rp_class & c = p->cls[t.cls];
                 if (runbuf == nullptr) { runbuf = rp_bounce_new(cap_run + pad_max + 2 * RP_SECTOR); }
-                const bool ok = bounce != nullptr && runbuf != nullptr && r.n <= cap_run + pad_max + 2 * RP_SECTOR && rp_read(p, t.dfd, t.fd, runbuf, r.n, r.off, bounce, bn);
+                const uint64_t beg = r.off / RP_SECTOR * RP_SECTOR, end = (r.off + r.n + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;   // the run's sectors: one aligned read
+                const bool ok = runbuf != nullptr && end - beg <= cap_run + pad_max + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (r.off + r.n - beg));
+                const size_t r0 = (size_t) (r.off - beg);
+                { g_rd_n[0].fetch_add(1, std::memory_order_relaxed); g_rd_b[0].fetch_add(end - beg, std::memory_order_relaxed); }
                 if (!ok) { bad++; }
                 done_b.fetch_add(r.n, std::memory_order_relaxed);
                 for (int64_t g = r.e0; g <= r.e1; ++g) {
                     if (t.rec[g].slot < 0) { continue; }
-                    if (ok) { memcpy(c.at((uint32_t) t.rec[g].slot), runbuf + (size_t) (g - r.e0) * t.esz, t.esz + (g + 1 < t.n ? t.pad : 0)); }
+                    if (ok) { memcpy(c.at((uint32_t) t.rec[g].slot), runbuf + r0 + (size_t) (g - r.e0) * t.esz, t.esz + (g + 1 < t.n && t.fst == t.esz ? t.pad : 0)); }
                     const uint32_t ck = ck0[t.cls] + (uint32_t) t.rec[g].slot / c.per_chunk;
                     if (ck_left[ck].fetch_sub(1) == 1 && g_rp_chunk_done) { g_rp_chunk_done(c.chunks[ck - ck0[t.cls]], p->ud); }
                 }
@@ -762,6 +795,9 @@ void ggml_rampool_fill_fork(void) {
     const size_t pieces = esz_min == SIZE_MAX ? 1 : std::max<size_t>(1, (esz_min + sr_blk() - 1) / sr_blk());
     const int drives = rp_drives(p);
     const int n_rd = std::max({ p->n_threads * drives, p->n_tuned, (int) std::min<size_t>(64, ((size_t) drives * sr_qd() + pieces - 1) / pieces) });
+    GGML_LOG_WARN("rampool: fill requests: %llu straight in (%.2f GiB), %llu one at a time straight in (%.2f GiB), %llu through the %zu KiB bounce buffer (%.2f GiB)\n",
+            (unsigned long long) g_rd_n[0].load(), g_rd_b[0].load() / 1073741824.0, (unsigned long long) g_rd_n[1].load(), g_rd_b[1].load() / 1073741824.0,
+            (unsigned long long) g_rd_n[2].load(), std::max<size_t>(p->rq, RP_SECTOR) >> 10, g_rd_b[2].load() / 1073741824.0);
     GGML_LOG_WARN("rampool: %d readers (slices from %.2f MiB: %zu blocks of %zu KiB each, %d in flight wanted%s)\n", n_rd, esz_min == SIZE_MAX ? 0.0 : esz_min / 1048576.0,
             pieces, sr_blk() >> 10, sr_qd(), drives > 1 ? " on each of two drives" : "");
     {
@@ -1429,4 +1465,4 @@ GGML_API void ggml_rampool_rows_stats_fork(const void * key, uint64_t * v, doubl
 
 } // extern "C"
 
-void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd) { g_sr_blk = blk; g_sr_gap = gap; g_sr_qd = qd; }
+void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole) { g_sr_blk = blk; g_sr_gap = gap; g_sr_qd = qd; g_sr_hole = hole; }

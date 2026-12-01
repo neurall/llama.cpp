@@ -32,6 +32,15 @@ static inline size_t rr_run_cap(size_t blk, int qd) {
     return q < lo ? lo : q > hi ? hi : q;
 }
 
+// The hole a read goes through instead of a request of its own: reading it costs less than one more request. From the measured shape: a request of b_small bytes at
+// r_small against the best rate r_max has a fixed cost of b_small/r_small - b_small/r_max seconds, in which the drive reads b_small x (r_max/r_small - 1) bytes. At most cap.
+// (W10 Micron 2026-12-01: the hole was one drive block, 16 MiB once the largest block won: 32 MiB read for two 0.49 MiB slices, the pool filled at 0.07 GB/s of 3.03)
+static inline size_t rr_hole_bytes(size_t b_small, double r_small, double r_max, size_t cap) {
+    if (!(r_small > 0.0) || !(r_max > r_small)) { return 0; }
+    const double h = (double) b_small * (r_max / r_small - 1.0);
+    return h >= (double) cap ? cap : (size_t) h;
+}
+
 struct rr_cand { int tensor; long long e; bool free; };
 // gap_bytes: the run reads through a hole of elements not queued (already in RAM, or claimed) of at most this many bytes; their bytes count against cap. 0: a hole ends the run.
 static inline std::vector<size_t> rr_pick_next(int tensor, long long e, const rr_cand * q, size_t n, size_t window, size_t esz, size_t first_bytes, size_t cap, size_t gap_bytes = 0) {

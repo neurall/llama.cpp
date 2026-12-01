@@ -17333,7 +17333,7 @@ static double early_link_gbs(ggml_backend_dev_t d) {
 }
 
 #if defined(SR_HAVE_AIO) || defined(_WIN32)
-// The async engine's best shape on the model's drive: block size, gap and reads in flight (O_DIRECT, about 0.15 s per combination), measured once per drive and kept in [machine] as
+// The async engine's best shape on the model's drive: block size, gap and reads in flight (O_DIRECT, about 0.15 s per combination), measured at every start (written to [machine] for the record only) as
 // rd_blk_kb.<dev>, rd_gap_kb.<dev>, rd_qd.<dev>; every reader starts from them (sr_blk, sr_gap, sr_qd in llama-spaced-read-fork.h). The smallest block within 7% of the best wins, as in
 // read_threads_probe, and ssd_max_gbs.<dev> is lifted when the engine beats the pread probe (user 2026-11-07: "find these vals if not present", "all our uploads as fast as optimal").
 static void rd_shape_bench(const char * path, unsigned long long dev, const std::string & sec) {
@@ -17342,17 +17342,7 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
 #else
     const char * kp = "rd_";
 #endif
-    const std::string kb = format("%sblk_kb.%llu", kp, dev), kg = format("%sgap_kb.%llu", kp, dev), kq = format("%sqd.%llu", kp, dev);
-    std::string b, g, q;
-    if (moe_state_get(sec, kb, b) && moe_state_get(sec, kg, g) && moe_state_get(sec, kq, q) && atoi(b.c_str()) > 0 && atoi(q.c_str()) > 0) {
-        g_sr_blk = (size_t) atol(b.c_str()) << 10; g_sr_gap = (size_t) atol(g.c_str()) << 10; g_sr_qd = atoi(q.c_str()); ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
-        LLAMA_LOG_WARN("moe-cache: machine: SSD reads %s KiB blocks, %s KiB gaps, %s in flight (stored)\n", b.c_str(), g.c_str(), q.c_str());
-        // the drive's stored maximum too: the stream prices its first pass from it until a pass measured its own rate (2026-11-28: on Windows this branch
-        // left it at 0, and the planner read "the SSD at 0.00 GB/s" for every W10 call)
-        std::string mx;
-        if (moe_state_get(sec, format("ssd_max_gbs.%llu", dev), mx) && atof(mx.c_str()) > 0.0 && llama_moe_ssd_max_get_fork() <= 0.0) { llama_moe_ssd_max_fork(atof(mx.c_str())); }
-        return;
-    }
+    const std::string kb = format("%sblk_kb.%llu", kp, dev), kg = format("%sgap_kb.%llu", kp, dev), kq = format("%sqd.%llu", kp, dev), kh = format("%shole_kb.%llu", kp, dev);
     struct one_file { one_file() { g_sr_one_file = true; } ~one_file() { g_sr_one_file = false; } } solo;   // this drive alone, not its copies (--multissd): the values are per drive
     const int dfd = open_direct(path);
     if (dfd < 0) { return; }
@@ -17413,7 +17403,11 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
 #endif
     const combo * pick = nullptr; std::string row;
     for (const combo & c : cs) { if (!pick && c.gbs >= 0.93 * best) { pick = &c; } row += format(" %zuK/%zuK/%d:%.2f", c.blk >> 10, c.gap >> 10, c.qd, c.gbs); }
-    g_sr_blk = pick->blk; g_sr_gap = pick->gap; g_sr_qd = pick->qd; ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
+    const combo * small = pick;   // the smallest gap-free block at the pick's depth: its rate against the best gives the cost of one more request
+    for (const combo & c : cs) { if (c.qd == pick->qd && c.gap == 0 && c.gbs > 0.0 && c.blk < small->blk) { small = &c; } }
+    const size_t hole = rr_hole_bytes(small->blk, small->gbs, best, pick->blk);
+    g_sr_blk = pick->blk; g_sr_gap = pick->gap; g_sr_qd = pick->qd; ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd, hole);
+    LLAMA_LOG_WARN("moe-cache: machine: SSD read hole: %zu KiB read through rather than a request of its own (%zuK at %.2f GB/s against the best %.2f)\n", hole >> 10, small->blk >> 10, small->gbs, best);
     LLAMA_LOG_WARN("moe-cache: machine: SSD read shape GB/s by block/gap/in flight%s -> %zuK/%zuK/%d (the %s within 7%% of the best %.2f GB/s)\n", row.c_str(), pick->blk >> 10, pick->gap >> 10, pick->qd,
 #ifdef _WIN32
         "largest block",
@@ -17421,10 +17415,9 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
         "smallest block",
 #endif
         best);
-    std::vector<std::pair<std::string, std::string>> kv = {{ kb, std::to_string(pick->blk >> 10) }, { kg, std::to_string(pick->gap >> 10) }, { kq, std::to_string(pick->qd) }};
+    std::vector<std::pair<std::string, std::string>> kv = {{ kb, std::to_string(pick->blk >> 10) }, { kg, std::to_string(pick->gap >> 10) }, { kq, std::to_string(pick->qd) }, { kh, std::to_string(hole >> 10) }};
     const std::string km = format("ssd_max_gbs.%llu", dev);
-    std::string mx;
-    if (!moe_state_get(sec, km, mx) || atof(mx.c_str()) < best) { kv.push_back({ km, format("%.3f", best) }); llama_moe_ssd_max_fork(best); }
+    if (llama_moe_ssd_max_get_fork() < best) { kv.push_back({ km, format("%.3f", best) }); llama_moe_ssd_max_fork(best); }   // this start's own maximum, not a stored one
     moe_state_set(sec, kv);
     llama_moe_span_fork("machine benchmark: SSD read shape (block, gap, reads in flight)", s0, llama_moe_span_now_fork(), 0, "SSD probe");
 }
@@ -17522,14 +17515,8 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path) {
         const std::string fkey = format("ssd_fill_pct.%llu", (unsigned long long) st.st_dev);
         struct statvfs fs;
         const int fill = statvfs(model_path, &fs) == 0 && fs.f_blocks > 0 ? (int) (100.0 - 100.0 * (double) fs.f_bavail / (double) fs.f_blocks) : -1;
-        const char * fresh = llama_moe_get_opt("refresh-ssd");   // a file just rewritten reads at another rate: measure again
-        const bool fill_moved = (fresh && atoi(fresh) > 0) || (fill >= 0 && (!moe_state_get(sec, fkey, v) || std::abs(atoi(v.c_str()) - fill) >= 5));
-        if (!fill_moved && moe_state_get(sec, key, v) && atof(v.c_str()) > 0.0 && moe_state_get(sec, format("read_threads.%u", hw), v) && atoi(v.c_str()) > 0) {
-            g_early_rd_threads = atoi(v.c_str());
-            moe_state_get(sec, key, v);
-            llama_moe_ssd_max_fork(atof(v.c_str()));
-            LLAMA_LOG_WARN("moe-cache: machine: SSD maximum %.2f GB/s, %d read threads (stored)\n", atof(v.c_str()), g_early_rd_threads);
-        } else {
+        // measured at every start, never read back (user 2026-12-01: "ssd perf fluctuates with free space etc")
+        {
             const int dfd = open_direct(bench_file.c_str());
             if (dfd >= 0) {
                 std::map<int, int> fds{{ 0, dfd }};
