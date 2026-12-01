@@ -17326,7 +17326,12 @@ static double early_link_gbs(ggml_backend_dev_t d) {
 // rd_blk_kb.<dev>, rd_gap_kb.<dev>, rd_qd.<dev>; every reader starts from them (sr_blk, sr_gap, sr_qd in llama-spaced-read-fork.h). The smallest block within 7% of the best wins, as in
 // read_threads_probe, and ssd_max_gbs.<dev> is lifted when the engine beats the pread probe (user 2026-11-07: "find these vals if not present", "all our uploads as fast as optimal").
 static void rd_shape_bench(const char * path, unsigned long long dev, const std::string & sec) {
-    const std::string kb = format("rd_blk_kb.%llu", dev), kg = format("rd_gap_kb.%llu", dev), kq = format("rd_qd.%llu", dev);
+#ifdef _WIN32
+    const char * kp = "rd2_";   // the tie rule changed (larger block): a shape stored by the old rule is measured again
+#else
+    const char * kp = "rd_";
+#endif
+    const std::string kb = format("%sblk_kb.%llu", kp, dev), kg = format("%sgap_kb.%llu", kp, dev), kq = format("%sqd.%llu", kp, dev);
     std::string b, g, q;
     if (moe_state_get(sec, kb, b) && moe_state_get(sec, kg, g) && moe_state_get(sec, kq, q) && atoi(b.c_str()) > 0 && atoi(q.c_str()) > 0) {
         g_sr_blk = (size_t) atol(b.c_str()) << 10; g_sr_gap = (size_t) atol(g.c_str()) << 10; g_sr_qd = atoi(q.c_str()); ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
@@ -17388,11 +17393,23 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
     double best = 0.0;
     for (const combo & c : cs) { best = std::max(best, c.gbs); }
     if (best <= 0.0) { LLAMA_LOG_WARN("moe-cache: machine: SSD read shape: the async engine failed, the readers keep their defaults\n"); return; }
+#ifdef _WIN32
+    // Windows: at a tie the LARGER block. The 0.15 s probe shows 1024K/8 within 7% of 4096K/2 (3.43-3.62 vs 3.71 GB/s), but under the real stream 1024K reads 1.0 GB/s
+    // and 4096K 2.1 GB/s (W10 Qwen3.8 14k 2026-12-01: start fill 0.99-1.06 vs 2.11 GB/s, a pass 41 vs 31 s, prompt 80-90 vs 103-115 i/s)
+    std::sort(cs.begin(), cs.end(), [](const combo & x, const combo & y) { return x.blk != y.blk ? x.blk > y.blk : x.qd != y.qd ? x.qd < y.qd : x.gap > y.gap; });
+#else
     std::sort(cs.begin(), cs.end(), [](const combo & x, const combo & y) { return x.blk != y.blk ? x.blk < y.blk : x.qd != y.qd ? x.qd < y.qd : x.gap > y.gap; });   // preference at a tie: small block, few in flight, gaps on
+#endif
     const combo * pick = nullptr; std::string row;
     for (const combo & c : cs) { if (!pick && c.gbs >= 0.93 * best) { pick = &c; } row += format(" %zuK/%zuK/%d:%.2f", c.blk >> 10, c.gap >> 10, c.qd, c.gbs); }
     g_sr_blk = pick->blk; g_sr_gap = pick->gap; g_sr_qd = pick->qd; ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd);
-    LLAMA_LOG_WARN("moe-cache: machine: SSD read shape GB/s by block/gap/in flight%s -> %zuK/%zuK/%d (the smallest within 7%% of the best %.2f GB/s)\n", row.c_str(), pick->blk >> 10, pick->gap >> 10, pick->qd, best);
+    LLAMA_LOG_WARN("moe-cache: machine: SSD read shape GB/s by block/gap/in flight%s -> %zuK/%zuK/%d (the %s within 7%% of the best %.2f GB/s)\n", row.c_str(), pick->blk >> 10, pick->gap >> 10, pick->qd,
+#ifdef _WIN32
+        "largest block",
+#else
+        "smallest block",
+#endif
+        best);
     std::vector<std::pair<std::string, std::string>> kv = {{ kb, std::to_string(pick->blk >> 10) }, { kg, std::to_string(pick->gap >> 10) }, { kq, std::to_string(pick->qd) }};
     const std::string km = format("ssd_max_gbs.%llu", dev);
     std::string mx;
