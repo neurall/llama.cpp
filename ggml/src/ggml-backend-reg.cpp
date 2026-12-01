@@ -204,6 +204,17 @@ struct ggml_backend_registry {
         }
     }
 
+    // fork: the CPU backend back to the end, where a load of all puts it (the deferred HIP and Vulkan load after it)
+    void cpu_last_fork() {
+        std::stable_partition(backends.begin(), backends.end(), [](const ggml_backend_reg_entry & e) {
+            for (size_t i = 0; i < ggml_backend_reg_dev_count(e.reg); i++) {
+                if (ggml_backend_dev_type(ggml_backend_reg_dev_get(e.reg, i)) == GGML_BACKEND_DEVICE_TYPE_CPU) { return false; }
+            }
+            return true;
+        });
+        std::stable_partition(devices.begin(), devices.end(), [](ggml_backend_dev_t d) { return ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_CPU; });
+    }
+
     void register_device(ggml_backend_dev_t device) {
         for (auto & dev : devices) {
             if (dev == device) {
@@ -375,6 +386,8 @@ void ggml_backend_load_deferred_fork(void) {
     const char * dir = g_deferred_has_dir_fork ? g_deferred_dir_fork.c_str() : nullptr;
     ggml_backend_load_best("hip",    silent, dir);
     ggml_backend_load_best("vulkan", silent, dir);
+    // the device order of a start without the deferral (suspected, unverified: W10 2026-12-01 Vulkan0 on the 780M lost the device in 2 of 2 starts with CPU before ROCm0/Vulkan0, the stock order passed 3 of 3)
+    get_reg().cpu_last_fork();
 }
 
 ggml_backend_dev_t ggml_backend_dev_by_name(const char * name) {
