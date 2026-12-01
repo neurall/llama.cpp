@@ -3340,14 +3340,14 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             _canary = int(OVR.get("canary") or 0)
             if _canary:
                 _pf_text, _canary_want = canary_text(_pf_text, _canary)
+            _pf_cache = bool(env.get("RUN_CACHE_PROMPT"))   # a row's --env RUN_CACHE_PROMPT=1: the request may reuse a stored prompt state (the SSD KV tier's test; off: every run computes its prompt)
             if OVR.get("prefix") or _canary:   # an instruction (12kin_1kout_code_review): an instruct model needs its chat template or a long answer loops, so it goes through the chat endpoint
                 res, logf = server_run(build, env, args, "/v1/chat/completions",
-                                       {"messages": [{"role": "user", "content": _pf_text}], "max_tokens": int(OVR.get("tokens") or 1024), **GREEDY, "cache_prompt": False,
+                                       {"messages": [{"role": "user", "content": _pf_text}], "max_tokens": int(OVR.get("tokens") or 1024), **GREEDY, "cache_prompt": _pf_cache,
                                         "reasoning_format": "none", **({"chat_template_kwargs": {"enable_thinking": False}} if OVR.get("nothink") else {}),
                                         **({"logprobs": True, "top_logprobs": max(1, int(os.environ.get("RUN_DBG_TOKENS") or 1))} if os.environ.get("RUN_DBG_TOKENS") else {})})   # DeepSeek V4.1 chat answers came back with content "" (everything generated is thinking, 256 of 256 tokens, finish length, no reasoning_content): the parser dropped it; "none" leaves the raw text in content, so every answer is stored and loop-checked (2026-10-26)
             else:
               _np = int(OVR.get("tokens") or os.environ.get("PERF_NPRED", 64 if test == "pf128k" else 256 if test == "fix12k" else 32))
-              _pf_cache = bool(env.get("RUN_CACHE_PROMPT"))   # a row's --env RUN_CACHE_PROMPT=1: the request may reuse a stored prompt state (the SSD KV tier's test; off: every run computes its prompt)
               if OVR.get("chat"):   # --chat: an instruct model gets its chat template (raw cut text: Qwen3.8 stopped after 1 token at 40k, 2026-10-18); /completion keeps the clamp and the loop guard
                   res, logf = server_run(build, env, args, "/completion", {"n_predict": _np, "cache_prompt": _pf_cache, **GREEDY},
                                          render=[{"role": "user", "content": OVR["chat"] + "\n\n" + ovr_prompt(_pf_text)}])
