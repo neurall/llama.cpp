@@ -93,16 +93,23 @@ static inline int open_direct(const char * path) {
 #endif
 }
 
-// the already open file `fd` once more, past the page cache (the loader and the cache have the file only as a descriptor)
-static inline int open_direct_fd(int fd) {
-#if defined(_WIN32)
+#ifdef _WIN32
+// the file behind `fd` as a new file object, so its reads do not move the file pointer of `fd` (_dup shares that pointer with the loader's FILE*)
+static inline int reopen_fd(int fd, DWORD flags) {
     const HANDLE h0 = (HANDLE) _get_osfhandle(fd);
     if (h0 == INVALID_HANDLE_VALUE) { return -1; }
-    const HANDLE h = ReOpenFile(h0, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED);
+    const HANDLE h = ReOpenFile(h0, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, flags);
     if (h == INVALID_HANDLE_VALUE) { return -1; }
     const int d = _open_osfhandle((intptr_t) h, _O_RDONLY);
     if (d < 0) { CloseHandle(h); }
     return d;
+}
+#endif
+
+// the already open file `fd` once more, past the page cache (the loader and the cache have the file only as a descriptor)
+static inline int open_direct_fd(int fd) {
+#if defined(_WIN32)
+    return reopen_fd(fd, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED);
 #elif defined(__linux__)
     return open(("/proc/self/fd/" + std::to_string(fd)).c_str(), O_RDONLY | O_DIRECT);
 #else

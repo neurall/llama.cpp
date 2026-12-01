@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #include <io.h>   // _dup, _close (the expert tensors' file descriptors)
+#include "../ggml/src/ggml-read-fork.h"   // reopen_fd
 #endif
 
 bool g_async_load_fork = false;   // fork: this process loads its weights on a thread (the VRAM need is kept apart, llama-moecache-fork.cpp)
@@ -2769,7 +2770,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 }
                 if (fd_of[w->idx] < 0) {
 #ifdef _WIN32
-                    fd_of[w->idx] = _dup(ml.files[w->idx]->file_id());
+                    // an own file object: positioned reads move the file pointer of a handle shared with the loader's FILE*
+                    fd_of[w->idx] = reopen_fd(ml.files[w->idx]->file_id(), FILE_FLAG_OVERLAPPED);
+                    if (fd_of[w->idx] < 0) {
+                        fd_of[w->idx] = _dup(ml.files[w->idx]->file_id());
+                    }
 #else
                     fd_of[w->idx] = dup(ml.files[w->idx]->file_id());
 #endif
