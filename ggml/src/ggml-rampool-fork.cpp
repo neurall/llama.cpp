@@ -1173,7 +1173,7 @@ void ggml_rampool_stats_fork(struct ggml_rampool_stats * s, bool reset) {
 }
 
 // bytes read from the file on demand for the tensor of this key (the per-layer SSD line of llama-moecache-fork.cpp); reset: start counting again
-uint64_t ggml_rampool_key_read_fork(const void * key, bool reset) {
+GGML_API uint64_t ggml_rampool_key_read_fork(const void * key, bool reset) {
     rp_pool * p = g_rp;
     if (p == nullptr) { return 0; }
     std::lock_guard<std::mutex> lk(p->mu);
