@@ -7622,3 +7622,7 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-01 05:00:19,gate_up_rel3 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5769
 2026-12-01 05:02:41,gate_up_rel3 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,10.9143
 2026-12-01 05:02:41,gate_up_rel3 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,11.0247
+2026-12-01 05:24:59,gate_up_rel3 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,1.3921
+2026-12-01 05:24:59,gate_up_rel3 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,1.5899
+2026-12-01 05:27:20,gate_up_rel3 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,1,10.5338
+2026-12-01 05:27:20,gate_up_rel3 -np 1 --moe sim-vram=7154,Inkling-2-Mini-UD-IQ4_XS.gguf,ppl,2,10.1714
