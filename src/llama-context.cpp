@@ -7139,6 +7139,10 @@ ggml_status llama_context::graph_compute(
     static const bool st_on_g = getenv("LLAMA_STEP_TIME") != nullptr;
     if (st_on_g && g_st_submit == 0) { g_st_submit = ggml_time_us(); }
     auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
+    if (!cparams.moe_cache) {   // fork: a context without the expert cache (a draft) whose graph reads its pool: the pool's writers wait for it
+        extern void llama_moe_cache_other_graph_fork(ggml_backend_sched_t sched);
+        llama_moe_cache_other_graph_fork(sched.get());
+    }
     if (st_on_g) { g_st_back = ggml_time_us(); }
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);

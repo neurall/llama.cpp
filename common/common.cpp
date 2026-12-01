@@ -2979,6 +2979,9 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     if (params.load_pinned_auto) {
         LOG_INF("%s: weights pinned (swapped %.1f GiB while loading, %.1f GiB RAM left)\n", __func__,
             swapped / 1073741824.0, avail / 1073741824.0);
+    } else if (params.load_pin_budget > 0 && llama_moe_get_opt("pool-nomap")) {
+        LOG_INF("%s: no mmap: the other weights read into host buffers (up to %.1f GiB pinned), the experts read from the file by the RAM pool (hottest first)\n", __func__,
+            params.load_pin_budget / 1073741824.0);
     } else if (params.load_pin_budget > 0) {
         LOG_INF("%s: weights pinned as far as they reach: the model does not fit pinned RAM, up to %.1f GiB pinned (in tensor order), the rest mapped (mmap / page cache)\n", __func__,
             params.load_pin_budget / 1073741824.0);

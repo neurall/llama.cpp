@@ -25,6 +25,13 @@ static inline std::vector<rr_run> rr_build_runs(const size_t * off, const size_t
 // The RAM pool's reader holds element e of a tensor and takes its neighbours along: of the next `window` queued jobs q[0..], those of the same tensor at e + 1, e + 2, ...
 // in turn (the queue interleaves a layer's tensors: up e, gate e, down e, up e + 1), that still wait for a read (free), while the run stays within cap bytes
 // (first_bytes the run so far, esz added per element). Returns their queue indices, ascending. A gap in e ends the run.
+// One run's byte limit: the drive's measured queue (blk bytes x qd in flight, ggml-read-fork.h sr_blk/sr_qd), so one read keeps the drive busy, at least 4 MiB,
+// at most 32 MiB (the landing limit). Used by cstream's batch reads and the RAM pool's readers.
+static inline size_t rr_run_cap(size_t blk, int qd) {
+    const size_t q = blk * (size_t) (qd > 0 ? qd : 1), lo = (size_t) 4 << 20, hi = (size_t) 32 << 20;
+    return q < lo ? lo : q > hi ? hi : q;
+}
+
 struct rr_cand { int tensor; long long e; bool free; };
 static inline std::vector<size_t> rr_pick_next(int tensor, long long e, const rr_cand * q, size_t n, size_t window, size_t esz, size_t first_bytes, size_t cap) {
     std::vector<size_t> r;

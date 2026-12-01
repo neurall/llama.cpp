@@ -75,6 +75,7 @@ struct rp_tensor {
     const void * key  = nullptr;
     int          fd   = -1, dfd = -1;   // the file; the same file opened O_DIRECT, -1: not possible here
     size_t       off  = 0, esz = 0;     // where element 0 lies, element bytes
+    size_t       fst  = 0;              // file bytes from one element to the next: esz, or more for a half of a fused tensor (its other half lies between)
     size_t       pad  = 0;              // bytes a kernel reads past an element: its block is esz + pad and carries them (the next element's; zeros behind the last)
     int64_t      n    = 0;
     int          cls  = 0;
@@ -402,7 +403,7 @@ void rp_reader(rp_pool * p) {
     const size_t bn = std::max<size_t>(p->rq, RP_SECTOR);
     char * bounce = rp_bounce_new(bn);
     char * runbuf = nullptr;
-    size_t run_off = 0;
+    size_t run_off = 0, runbuf_cap = 0;   // runbuf holds runbuf_cap + 3 sectors (the shape it was made for)
     std::vector<rp_job> run;
     for (;;) {
         rp_job j;
@@ -421,9 +422,9 @@ void rp_reader(rp_pool * p) {
             // neighbours of this element queued within the next 64 jobs (the queue interleaves a layer's tensors: e of up, gate, down, then e + 1): ONE read of the run into the
             // reader's buffer, then a copy to each block, instead of one 0.7 MiB read each (W10 4060: 0.6 GB/s; the drive does 2.0 at 4 MiB blocks, 8 in flight)
             run.assign(1, j);
-            const size_t cap_run = sr_blk();
+            const size_t cap_run = rr_run_cap(sr_blk(), sr_qd());   // one run fills the drive's measured queue (was one block: 0.7 MiB experts never joined, W10 filled at 0.89 GB/s of 3.7)
             rp_tensor & t0 = *j.t;
-            if (t0.dfd >= 0 && (t0.esz + t0.pad) * 2 <= cap_run) {
+            if (t0.dfd >= 0 && t0.fst == t0.esz && (t0.esz + t0.pad) * 2 <= cap_run) {   // strided elements are not neighbours in the file: one read each
                 std::vector<rr_cand> cand;
                 for (size_t i = 0; i < q.size() && i < 64; ++i) { cand.push_back({ q[i].t->idx, q[i].e, q[i].t == &t0 && t0.rec[q[i].e].state == RP_READING && !t0.rec[q[i].e].claimed }); }
                 const std::vector<size_t> pick = rr_pick_next(t0.idx, j.e, cand.data(), cand.size(), 64, t0.esz, (size_t) (t0.esz + t0.pad), cap_run);
@@ -434,13 +435,13 @@ void rp_reader(rp_pool * p) {
         rp_tensor & t = *j.t;
         rp_class & c = p->cls[t.cls];
         // O_DIRECT: a buffered read leaves a second copy in the page cache, which then pushes out the slices the pool does not hold (rampool3, GLM 3.5 warm decode 13.0 -> 6.5 t/s)
-        const auto pad_of = [&](int64_t e) { return e + 1 < t.n ? t.pad : (size_t) 0; };   // the next element's first bytes come along; behind the last element zeros
+        const auto pad_of = [&](int64_t e) { return e + 1 < t.n && t.fst == t.esz ? t.pad : (size_t) 0; };   // strided: the file holds the other half there, the block gets zeros   // the next element's first bytes come along; behind the last element zeros
         bool run_ok = false;
         if (run.size() > 1) {
-            if (runbuf == nullptr) { runbuf = rp_bounce_new(sr_blk() + 3 * RP_SECTOR); }
-            const uint64_t o0 = t.off + (uint64_t) run.front().e * t.esz, o1 = t.off + (uint64_t) run.back().e * t.esz + t.esz + pad_of(run.back().e);
+            if (runbuf == nullptr) { runbuf_cap = rr_run_cap(sr_blk(), sr_qd()); runbuf = rp_bounce_new(runbuf_cap + 3 * RP_SECTOR); }
+            const uint64_t o0 = t.off + (uint64_t) run.front().e * t.fst, o1 = t.off + (uint64_t) run.back().e * t.fst + t.esz + pad_of(run.back().e);
             const uint64_t beg = o0 / RP_SECTOR * RP_SECTOR, end = (o1 + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;
-            run_ok = runbuf != nullptr && end - beg <= sr_blk() + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (o1 - beg));
+            run_ok = runbuf != nullptr && end - beg <= runbuf_cap + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (o1 - beg));
             if (run_ok) { run_off = o0 - beg; }
         }
         for (const rp_job & jj : run) {
@@ -450,7 +451,7 @@ void rp_reader(rp_pool * p) {
         if (t.pad > pad) { memset(dst + t.esz, 0, t.pad); }
         bool ok;
         if (run_ok) { memcpy(dst, runbuf + run_off + (size_t) (jj.e - run.front().e) * t.esz, t.esz + pad); ok = true; }
-        else { ok = bounce != nullptr && rp_read(p, t.dfd, t.fd, dst, t.esz + pad, t.off + (uint64_t) jj.e * t.esz, bounce, bn); }
+        else { ok = bounce != nullptr && rp_read(p, t.dfd, t.fd, dst, t.esz + pad, t.off + (uint64_t) jj.e * t.fst, bounce, bn); }
         {
             std::lock_guard<std::mutex> lk(p->mu);
             if (ok) {
@@ -476,7 +477,7 @@ void rp_reader(rp_pool * p) {
                     }
                 }
             } else {
-                GGML_LOG_WARN("rampool: a read of %zu bytes at %llu failed: %s\n", t.esz, (unsigned long long) (t.off + (uint64_t) jj.e * t.esz), strerror(errno));
+                GGML_LOG_WARN("rampool: a read of %zu bytes at %llu failed: %s\n", t.esz, (unsigned long long) (t.off + (uint64_t) jj.e * t.fst), strerror(errno));
                 c.owner[r.slot] = rp_owner();
                 c.free.push_back((uint32_t) r.slot);
                 r.slot  = -1;
@@ -494,11 +495,13 @@ void rp_reader(rp_pool * p) {
 
 extern "C" {
 
-void ggml_rampool_add_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t pad, int32_t kind) {
+// as ggml_rampool_add_fork, element e at file_off + e * fst (fst >= esz): a half of a fused tensor, whose other half lies between (Inkling 2's gate_up experts,
+// [gate | up] per expert in the file). Declared where it is called (llama-moecache-fork.cpp, test-rampool-fork.cpp), no header edit
+GGML_API void ggml_rampool_add_stride_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t fst, size_t pad, int32_t kind) {
     if (g_rp == nullptr) { g_rp = new rp_pool(); }
     rp_pool * p = g_rp;
     auto t = std::make_unique<rp_tensor>();
-    t->key = key; t->fd = fd; t->off = file_off; t->n = n; t->esz = esz; t->pad = pad; t->idx = (int32_t) p->tensors.size();
+    t->key = key; t->fd = fd; t->off = file_off; t->n = n; t->esz = esz; t->fst = std::max(fst, esz); t->pad = pad; t->idx = (int32_t) p->tensors.size();
     t->rec.resize((size_t) n);
     t->ptr.reset(new std::atomic<const char *>[(size_t) n]);
     for (int64_t e = 0; e < n; ++e) { t->ptr[e].store(nullptr, std::memory_order_relaxed); }
@@ -518,6 +521,10 @@ void ggml_rampool_add_fork(const void * key, int fd, size_t file_off, int64_t n,
     if (p->rq == 0) { p->rq = rp_request_bytes(fd); }
     p->by_key[key] = t.get();
     p->tensors.push_back(std::move(t));
+}
+
+void ggml_rampool_add_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t pad, int32_t kind) {
+    ggml_rampool_add_stride_fork(key, fd, file_off, n, esz, esz, pad, kind);
 }
 
 bool ggml_rampool_open_fork(size_t bytes, ggml_rampool_alloc_t alloc, ggml_rampool_heat_t heat, void * ud, int n_threads) {
@@ -617,9 +624,9 @@ void ggml_rampool_fill_fork(void) {
         for (int64_t e = 0; e < t.n; ) {
             if (t.rec[e].slot < 0) { ++e; continue; }
             int64_t b = e + 1;
-            while (t.pad == 0 && b < t.n && t.rec[b].slot == t.rec[e].slot + (b - e) && (uint32_t) t.rec[b].slot / c.per_chunk == (uint32_t) t.rec[e].slot / c.per_chunk) { ++b; }   // padded blocks: one element per range (file neighbours are esz apart, their blocks esz + pad)
-            const size_t pad = b < t.n ? t.pad : 0;   // the next element's first bytes come along; behind the last element zeros
-            uint64_t off = t.off + (uint64_t) e * t.esz, end = t.off + (uint64_t) b * t.esz + pad;
+            while (t.pad == 0 && t.fst == t.esz && b < t.n && t.rec[b].slot == t.rec[e].slot + (b - e) && (uint32_t) t.rec[b].slot / c.per_chunk == (uint32_t) t.rec[e].slot / c.per_chunk) { ++b; }   // padded blocks: one element per range (file neighbours are esz apart, their blocks esz + pad)
+            const size_t pad = b < t.n && t.fst == t.esz ? t.pad : 0;   // the next element's first bytes come along; behind the last element (and for strided elements) zeros
+            uint64_t off = t.off + (uint64_t) e * t.fst, end = t.off + (uint64_t) (b - 1) * t.fst + t.esz + pad;
             char * dst = c.at((uint32_t) t.rec[e].slot);
             const uint32_t ck = ck0[t.cls] + (uint32_t) t.rec[e].slot / c.per_chunk;   // a range never crosses a chunk (the run above stops at its edge)
             if (t.pad > pad) { memset(dst + t.esz, 0, t.pad); }
@@ -630,7 +637,7 @@ void ggml_rampool_fill_fork(void) {
                 dst += (size_t) (cut - off);
                 off = cut;
             }
-            bytes += end - (t.off + (uint64_t) e * t.esz);
+            bytes += end - (t.off + (uint64_t) e * t.fst);
             e = b;
         }
     }

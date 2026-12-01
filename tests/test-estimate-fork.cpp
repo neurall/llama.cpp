@@ -802,6 +802,15 @@ int main() {
         check("6912 tokens at the start size 2048: passes of 1728", ppx_equal_pass(6912, 2048, 0) == 1728);
         check("1500 tokens at the start size 2048: one pass", ppx_equal_pass(1500, 2048, 0) == 2048);
     }
+    {   // the SSD read benchmarks open one file: a split model's first shard can be metadata only (Qwen3.8 on W10: 10.9 MB), under the benchmark's 1 GiB,
+        // and the readers kept 256 KiB x 32 (0.48 GB/s against 0.82 at 4096 KiB x 8, 2026-11-30)
+        const std::map<std::string, long long> f = {{"d/q-00001-of-00003.gguf", 10946624}, {"d/q-00002-of-00003.gguf", 49835229856LL}, {"d/q-00003-of-00003.gguf", 43836407744LL}, {"d/one.gguf", 5}};
+        auto size = [&](const std::string & p) -> long long { auto it = f.find(p); return it == f.end() ? -1 : it->second; };
+        check("split model: the largest shard", ppx_bench_file("d/q-00001-of-00003.gguf", size) == "d/q-00002-of-00003.gguf");
+        check("split model given a later shard: the largest", ppx_bench_file("d/q-00003-of-00003.gguf", size) == "d/q-00002-of-00003.gguf");
+        check("one file: itself", ppx_bench_file("d/one.gguf", size) == "d/one.gguf");
+        check("shards not found: the path given", ppx_bench_file("x/m-00001-of-00002.gguf", size) == "x/m-00001-of-00002.gguf");
+    }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }
