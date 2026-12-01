@@ -3168,7 +3168,7 @@ def server_run(build, env, args, path, body, render=None):
                       "predicted_per_second": gen / max(wall - pms, 1e-3), "prompt_per_second": pn / max(pms, 1e-3), "prompt_ms": pms * 1000}
             return res, logf
         _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
-        if os.environ.get("PERF_TWO") and not _box:   # PERF_TWO=<s>: slow models in two phases (two_phase_request)
+        if os.environ.get("PERF_TWO", "0") not in ("", "0") and not _box:   # PERF_TWO=<s>: slow models in two phases (two_phase_request)
             res = two_phase_request(path, body, float(os.environ["PERF_TWO"]), PORT); t_req[1] = time.time()
             return res, logf
         if os.environ.get("PERF_TBOX") and not _box:   # PERF_TBOX=<s>: the whole prompt, the answer stopped s seconds after its first token (-ps 2p10s)
@@ -9766,6 +9766,11 @@ def run_list(name, argv):
                 r["extra"] = " ".join((ex + f" --env PERF_PMARK=b{n}-o{m} --tokens {m}").split()); r["tokens"] = str(m)
                 continue
         r["extra"] = (r.get("extra") or "") + f" --env PERF_BOX={ot[0]:.1f},{ot[1]:.1f}"   # no line per cell (user 2026-11-21: "remove these unasked for rows")
+    for r in rows:   # slow models in two phases (PERF_TWO, user 2026-12-01: "no point of waiting 30 min for output gen and seeing the same pp/s"): our cell whose answer would
+        # take over 5 min at the model's last decode rate runs its whole prompt with one answer token, then a short prompt's answer for 60 s. --env PERF_TWO=0 in a row: the whole request
+        if o.machine != "pc1" or str(r["_b"]).startswith(("stock", "strata")) or re.search(r"PERF_(TWO|BOX|TBOX)=", r.get("extra") or ""): continue   # W10 cells request through w10cell.py: no two-phase there yet
+        ra = ours_rates_any(r["model"])
+        if ra and int(r.get("tokens") or 1024) / ra[1] > 300: r["extra"] = ((r.get("extra") or "") + " --env PERF_TWO=60").strip()
     if o.one_server:   # -1s (user 2026-11-21: "each cell in same model be just req"): a kept server serves only a cell with its own arguments, and each test brings its own -c; one -c per model and build, its largest cell's prompt + answer
         def _need(r):
             mt_, mk_ = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""), re.fullmatch(r"pf(\d+)k", str(r.get("test")))
