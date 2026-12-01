@@ -19977,6 +19977,34 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
 // free_b: the lend the pool can give at the cells the call ends at (kvz_lend_potential, as the pass cap) and the ring behind the floor, less the draft's and the
 // mirror's reserves; hold_b: the RAM pool's free and probation bytes. graph_us is the caller's (measured per prompt graph in llama-context.cpp).
 extern "C" void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob);   // ggml-rampool-fork.cpp: the kept and probation bytes
+// layer-major lm-experts: the super-chunk of the FFN halves, computed from the room as a prompt engine sizes its activations against free VRAM: the ring at the
+// most chunks every card's floor allows (each entry one more pass over the super-chunk's tokens, the floor one entry from the tail), then per card the lend
+// the pool can give with the KV zone of the call's cells in place (kvz_lend_potential), less the lend line's fixed part, over the FFN half's bytes per token.
+// 0: no cache (the caller keeps the whole call)
+uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok) {
+    moe_cache * mc = g_cache;
+    if (!mc || mc->alias.empty() || n == 0 || bytes_tok <= 0.0) { return 0; }
+    int N = cs_forced();
+    if (N <= 0) { for (int c : cs_cand) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; } } }
+    if (N > 0) { cs_apply(mc, N); }
+    double room = -1.0;
+    for (const auto & a : mc->alias) {
+        size_t pad = 1, cmx = 0, cells = cells_end;
+        for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); cmx = std::max(cmx, r.cells_max); cells = std::max(cells, r.rows ? r.rows() : 0); } }
+        double la = 0.0, lb = 0.0;
+        ppx_lend_line(need_pts(a, cells), la, lb);
+        const double r = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad, cmx)) - std::max(0.0, la);
+        room = room < 0.0 ? r : std::min(room, r);
+    }
+    const uint32_t S = room <= 0.0 ? 256u : (uint32_t) std::max(256.0, std::min((double) n, std::floor(room / bytes_tok)));
+    static int said = 0;
+    if (said++ < 4) {
+        LLAMA_LOG_WARN("moe-cache: layer-major super-chunk: %u of %u tokens (room %.0f MiB with the ring at %d chunks a layer, %.3f MiB a token of the FFN half)\n",
+                S, n, room / 1048576.0, N, bytes_tok / 1048576.0);
+    }
+    return S;
+}
+
 bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uint32_t n_layer, double state_b, lm_in & in) {
     moe_cache * mc = g_cache;
     if (!mc || mc->alias.empty() || n == 0 || n_layer == 0) { return false; }
