@@ -650,10 +650,13 @@ void ggml_rampool_fill_fork(void) {
     for (auto & tp : p->tensors) {
         rp_tensor & t = *tp;
         rp_class & c = p->cls[t.cls];
-        const int64_t skip = t.esz > 0 && t.fst == t.esz && t.dfd >= 0 ? (int64_t) (sr_blk() / t.esz) : 0;
+        // every element of a plain tensor goes through a run: ONE sector-aligned read of the run into the thread's buffer, then a copy per element. Slices that start off
+        // the sector grid (IQ3_S: 2-byte offsets) could not go straight into their blocks and went through the bounce buffer one by one (W10 Inkling 0.67 GB/s of 3.03)
+        const bool runs = t.esz > 0 && t.fst == t.esz && t.dfd >= 0;
+        const int64_t skip = runs ? (int64_t) (g_sr_hole / t.esz) : 0;   // the hole a run reads through (rr_hole_bytes)
         for (int64_t e = 0; e < t.n; ) {
             if (t.rec[e].slot < 0) { ++e; continue; }
-            if (skip > 0) {
+            if (runs) {
                 int64_t f = e;
                 bool hole = false;
                 for (int64_t g = e + 1; g < t.n && g - f - 1 <= skip; ++g) {
@@ -662,7 +665,8 @@ void ggml_rampool_fill_fork(void) {
                     hole = hole || g != f + 1;
                     f = g;
                 }
-                if (hole) {
+                if (runs) {
+                    (void) hole;
                     const uint64_t o0 = t.off + (uint64_t) e * t.esz, o1 = t.off + (uint64_t) (f + 1) * t.esz + (f + 1 < t.n ? t.pad : 0);
                     jobs.push_back({ &t, nullptr, (size_t) (o1 - o0), o0, 0, e, f });
                     for (int64_t g = e; g <= f; ++g) {
@@ -717,12 +721,15 @@ void ggml_rampool_fill_fork(void) {
                 rp_tensor & t = *r.t;
                 const rp_class & c = p->cls[t.cls];
                 if (runbuf == nullptr) { runbuf = rp_bounce_new(cap_run + pad_max + 2 * RP_SECTOR); }
-                const bool ok = bounce != nullptr && runbuf != nullptr && r.n <= cap_run + pad_max + 2 * RP_SECTOR && rp_read(p, t.dfd, t.fd, runbuf, r.n, r.off, bounce, bn);
+                const uint64_t beg = r.off / RP_SECTOR * RP_SECTOR, end = (r.off + r.n + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;   // the run's sectors: one aligned read
+                const bool ok = runbuf != nullptr && end - beg <= cap_run + pad_max + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (r.off + r.n - beg));
+                const size_t r0 = (size_t) (r.off - beg);
+                { g_rd_n[0].fetch_add(1, std::memory_order_relaxed); g_rd_b[0].fetch_add(end - beg, std::memory_order_relaxed); }
                 if (!ok) { bad++; }
                 done_b.fetch_add(r.n, std::memory_order_relaxed);
                 for (int64_t g = r.e0; g <= r.e1; ++g) {
                     if (t.rec[g].slot < 0) { continue; }
-                    if (ok) { memcpy(c.at((uint32_t) t.rec[g].slot), runbuf + (size_t) (g - r.e0) * t.esz, t.esz + (g + 1 < t.n ? t.pad : 0)); }
+                    if (ok) { memcpy(c.at((uint32_t) t.rec[g].slot), runbuf + r0 + (size_t) (g - r.e0) * t.esz, t.esz + (g + 1 < t.n ? t.pad : 0)); }
                     const uint32_t ck = ck0[t.cls] + (uint32_t) t.rec[g].slot / c.per_chunk;
                     if (ck_left[ck].fetch_sub(1) == 1 && g_rp_chunk_done) { g_rp_chunk_done(c.chunks[ck - ck0[t.cls]], p->ud); }
                 }
