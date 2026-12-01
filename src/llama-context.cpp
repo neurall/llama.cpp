@@ -5793,15 +5793,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
                 in.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
                 // the chunk: the largest at which a layer stays on the card with the next one's uploads beside it (each layer streams once a call), else the call's pass
-                const uint32_t c_max = lm_chunk_max(in);
+                const uint32_t c_max2 = lm_chunk_max(in), c_max = c_max2 > 0 ? c_max2 : lm_chunk_max(in, 1);   // a layer with the next beside it, else alone
                 const uint32_t chunk = c_max > 0 ? std::min(c_max, n_ubatch_call) : n_ubatch_call;
                 const uint32_t k = (uint32_t) ((n_tokens_all + chunk - 1) / chunk);
                 lm_plan p;
                 const double t_lm = estimate_layermajor_time(in, k, &p), t_pass = lm_passes_time(in, n_ubatch_call, 0);
                 const bool take = t_lm > 0.0 && (t_pass <= 0.0 || t_lm < t_pass);
                 if (take) { lm_groups = p.groups; n_ubatch_call = p.chunk; }
-                LLAMA_LOG_WARN("%s: layer-major auto: %lld tokens, chunk max %u (a layer held with the next beside it), %u chunks of %u: %s %.1f s (%zu groups; drives %.1f, uploads %.1f, compute %.1f s) vs passes of %u %.1f s\n", __func__,
-                        (long long) n_tokens_all, c_max, k, p.chunk, take ? "taken" : "not taken", t_lm / 1e6, p.groups.size(), p.ssd_us / 1e6, p.link_us / 1e6, p.comp_us / 1e6, n_ubatch_call, t_pass / 1e6);
+                LLAMA_LOG_WARN("%s: layer-major auto: %lld tokens, chunk max %u (a layer held %s), %u chunks of %u: %s %.1f s (%zu groups; drives %.1f, uploads %.1f, compute %.1f s) vs passes of %u %.1f s\n", __func__,
+                        (long long) n_tokens_all, c_max, c_max2 > 0 ? "with the next beside it" : "alone", k, p.chunk, take ? "taken" : "not taken", t_lm / 1e6, p.groups.size(), p.ssd_us / 1e6, p.link_us / 1e6, p.comp_us / 1e6, n_ubatch_call, t_pass / 1e6);
                 {   // the fit it computed: each group's kind (H2 held with room for the next, H held, S streamed, +R read again from the drives every chunk), layers, bytes
                     static const char * const kn[3] = { "S", "H", "H2" };
                     std::string gl;
