@@ -10454,7 +10454,7 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
     // shortcut: a piece that fails ends the run of pieces after it too (the prefix that got a buffer stays), a refused pin falls back to pageable inside the allocator as before.
     const char * ptv = moe_opt("pin-threads");
     const int nthr = std::max(1, std::min(16, ptv ? atoi(ptv) : 4));
-    const size_t n_want = want / RP_PIECE;
+    const size_t n_want = (want + RP_PIECE - 1) / RP_PIECE;   // up: a budget under one piece pinned nothing before the sizing and the later pin crashed nvcuda64
     std::vector<ggml_backend_buffer_t> got_b(n_want, nullptr);
     std::atomic<size_t> next{0};
     std::atomic<bool> stop{false};
