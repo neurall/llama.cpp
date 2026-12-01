@@ -215,7 +215,7 @@ llama_kv_cache::llama_kv_cache(
         for (uint32_t il = 0; il < hparams.n_layer_all && offload; ++il) {
             if (hparams.has_kv(il) && (!filter || filter(il)) && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
         }
-        const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv;
+        const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv && hparams.indexer_block_size == 0;   // MSA: no token-major record (below)
         if (kt && atoi(kt) != 0 && uc && !can) {
             const uint32_t user = (uint32_t) atoi(uc);
             if (user < kv_size) {
@@ -301,10 +301,12 @@ llama_kv_cache::llama_kv_cache(
     // experts and grows toward them (fork/docs/kv-grow.md). A sparse-attention indexer (GLM5-Next, DeepSeek 3.2, Qwen4Exp) addresses its K rows by CELL number
     // (k-pool gathers and scatters, mask columns): with reversed rows those reads were wrong and GLM answered '!!!!' (2026-10-17), so reversed rows are refused there.
     const bool   rev_req = tm_base && atoi(o_tm) == 2 && !tail_req;
-    const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0);
+    // MiniMax block-sparse attention (MSA, indexer_block_size > 0) reads K/V and its indexer keys through its own position<->cell maps: the token-major record's
+    // strided rows gave garbage from the first token (MiniMax M3.1 Flash 2026-12-01, kv-token-major=0 and kv-tail=0 both answered right), so it keeps the old layout
+    const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0) && hparams.indexer_block_size == 0;
     kv_rev = tm_on && rev_req;
     if (o_tm && atoi(o_tm) != 0 && !tm_on) {
-        LLAMA_LOG_WARN("%s: kv-token-major needs K and V of the same float type, one stream, flash attention, no shared cells and no sparse-attention indexer: old layout\n", __func__);
+        LLAMA_LOG_WARN("%s: kv-token-major needs K and V of the same float type, one stream, flash attention, no shared cells, no reversed rows with a sparse-attention indexer, no block-sparse attention (MSA): old layout\n", __func__);
     }
     // the record's row: tm_layout_fork (K and V of each layer at a multiple of its type's unit; quantized rows whole blocks). The descriptor stays with the
     // pool's callbacks below: a tier change lays the same layers out again with other types (qkv-ram-fallback, in place).
