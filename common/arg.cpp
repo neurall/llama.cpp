@@ -228,6 +228,9 @@ std::vector<std::string> common_arg::get_env() const {
     return result;
 }
 
+// fork: ggml-backend-reg.cpp, loads the HIP and Vulkan backends left out beside CUDA (declared here, no header edits)
+extern "C" GGML_API void ggml_backend_load_deferred_fork(void);
+
 //
 // utils
 //
@@ -1170,6 +1173,7 @@ void common_print_available_devices() {
     std::vector<ggml_backend_dev_t> devices;
 
     ggml_backend_load_all();
+    ggml_backend_load_deferred_fork();   // fork: the list shows every backend
 
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         auto * dev = ggml_backend_dev_get(i);
