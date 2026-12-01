@@ -12200,6 +12200,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     return false;
                 }
                 ggml_backend_buffer_clear(tbuf, 0);
+                // the host scales are read by the async load (LLAMA_ASYNC_LOAD): copied before their read landed, the card held unread bytes for the whole run
+                // (Inkling 2 Mini: a start with a stored state reached here 1.8 s before the read ended, PPL 10.2 against 1.59, 2026-12-01; a cold start waited only
+                // by chance, in the thread probe). shortcut: waits for the whole load, not only the scales' buffer
+                if (!scl.empty()) { llama_model_wait_loaded_fork(&model); }
                 for (const auto & q : scl) {
                     std::vector<float> v(ggml_nelements(q.first));
                     ggml_backend_tensor_get(q.first, v.data(), 0, ggml_nbytes(q.first));
