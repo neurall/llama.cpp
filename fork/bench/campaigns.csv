@@ -13979,3 +13979,7 @@ kv_disk_v1-kc-off-a-pf12k1k,2026-12-01 01:26:57,bench /m/ink/Inkling-2-Mini-UD-I
 kv_disk_v1-kc-off-b-pf12k1k,2026-12-01 01:33:54,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds kv_disk_v1 variants v test pf12k n=2,,
 kv_disk_v1-kc-on-a-pf12k1k,2026-12-01 01:40:53,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds kv_disk_v1 variants v test pf12k n=2,,
 kv_disk_v1-kc-on-b-pf12k1k,2026-12-01 01:47:51,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds kv_disk_v1 variants v test pf12k n=2,,
+gate_up_class2-gup-q38-ppl-ppl,2026-12-01 01:55:07,bench /m/q/1/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf builds gate_up_class2 variants v test ppl n=2,,
+gate_up_class2-gup-ink-ppl-ppl,2026-12-01 02:00:41,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_class2 variants v test ppl n=2,,
+gate_up_class2-gup-ink-16g-pf12k1k,2026-12-01 02:01:34,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_class2 variants v test pf12k n=2,,
+gate_up_class2-gup-ink-32g-pf12k1k,2026-12-01 02:02:32,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_class2 variants v test pf12k n=2,,

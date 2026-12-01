@@ -3284,7 +3284,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             _ss = start_state()
             _t0 = time.time()
             try:
-                r = subprocess.run([os.path.join(HERE, build, "llama-perplexity"), "-m", MODEL] + a2,
+                r = subprocess.run(WRAP + [os.path.join(HERE, build, "llama-perplexity"), "-m", MODEL] + a2,   # --wrap: a debugger or profiler in front, as for the server
                                    capture_output=True, text=True, env=env, preexec_fn=_die_with_parent)
             except RunStopped:   # run.py stop: subprocess.run killed the child; the row is stored below (ok=0, note), then the process exits
                 r = subprocess.CompletedProcess([], 143, "", "stopped by run.py stop")
