@@ -5750,7 +5750,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? 0 : strcmp(x, "auto") == 0 ? -1 : atoi(x); }();
     std::vector<lm_group> lm_groups;
-    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP;
+    // GLM5-Next: a shared-indexer layer reads the selection of the full-indexer layer before it, which a group's start would not have; such a model runs no
+    // layer-major (shortcut: refused whole, cut groups only before full-indexer layers if one ships)
+    const bool lm_glm_ok = [&] {   // per call: the context of a draft model of another arch decodes too
+        if (model.arch != LLM_ARCH_GLM5_NEXT) { return false; }
+        for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
+        return true;
+    }();
+    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || lm_glm_ok;
     if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_hc0) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
@@ -5943,7 +5950,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // them without a pageable bounce. One buffer per context, kept between calls and grown to the largest call (host memory only: a grow frees and allocates once)
     float * lm_state_p = nullptr;
     size_t  lm_state_n = 0;
-    const bool lm_hc = model.arch == LLM_ARCH_QWEN4EXP;   // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state
+    const bool lm_hc = lm_hc0;   // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state
     const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc ? (int64_t) model.hparams.dsv4_hc_mult : 1);
     if (lm_n > 1) {
         lm_state_n = (size_t) n_tokens_all * (size_t) lm_embd;
