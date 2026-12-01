@@ -14413,6 +14413,12 @@ static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32
         if (lo.is_stream[x] || (lo.slot_in_flight[x] && !(late && poolx_late_yields(false, q, p)))) { return false; }
         const int32_t e = lo.slot_expert[x];
         if (e < 0) { return true; }
+        if (q < 0 && lm_done_layer(lo.pub.il)) { return true; }   // layer-major: a group the call finished (POOLX_TIER_LM_DONE)
+        if (q < 0 && lm_later_layer(lo.pub.il) && (force || !pinned(mc, lo, e))) {   // layer-major: a later group's expert, like a layer still to come, furthest first
+            const int32_t lq = (int32_t) mc->cs_order.size() + lo.pub.il;   // past every entry of this graph: the nearest use counts (as below)
+            fut_q = fut_q < 0 ? lq : std::min(fut_q, lq);
+            return true;
+        }
         if (q < 0 || (!force && pinned(mc, lo, e))) { return false; }
         if ((size_t) q < mc->cs_done[lo.link]) {
             dq = std::max(dq, q);
