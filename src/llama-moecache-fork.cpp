@@ -20221,14 +20221,17 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
 // mirror's reserves; hold_b: the RAM pool's free and probation bytes. graph_us is the caller's (measured per prompt graph in llama-context.cpp).
 extern "C" void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob);   // ggml-rampool-fork.cpp: the kept and probation bytes
 // layer-major lm-experts: the super-chunk of the FFN halves, computed from the room as a prompt engine sizes its activations against free VRAM: the ring at the
-// most chunks every card's floor allows (each entry one more pass over the super-chunk's tokens, the floor one entry from the tail), then per card the lend
+// fewest chunks every card's floor allows (each entry one more pass over the super-chunk's tokens, the floor one entry from the tail), then per card the lend
 // the pool can give with the KV zone of the call's cells in place (kvz_lend_potential), less the lend line's fixed part, over the FFN half's bytes per token.
 // 0: no cache (the caller keeps the whole call)
 uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok) {
     moe_cache * mc = g_cache;
     if (!mc || mc->alias.empty() || n == 0 || bytes_tok <= 0.0) { return 0; }
     int N = cs_forced();
-    if (N <= 0) { for (int c : cs_cand) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; } } }
+    // the FEWEST chunks a layer every card's floor allows (1 when a layer fits): the floor then holds the whole layer for all super-chunks and the lend room is what
+    // is left beside it. The most chunks (8) streamed the layer anew for every super-chunk (1.04 GB each) and let the lend take the blocks the layer needed
+    // (Qwen3.8 sim-vram 8192, 2026-12-01: "layer 16 finds too few blocks ... 8 free, 600 lent", row 39383)
+    if (N <= 0) { for (int c : cs_cand) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; break; } } }
     if (N > 0) { cs_apply(mc, N); }
     double room = -1.0;
     for (const auto & a : mc->alias) {
