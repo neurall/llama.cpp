@@ -6,3 +6,6 @@ lmv-g3,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=3",--env CUDA_VISI
 lmv-g2,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=2",--env CUDA_VISIBLE_DEVICES=0
 lmv-g1,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1",--env CUDA_VISIBLE_DEVICES=0
 lmv-l1,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1",--env CUDA_VISIBLE_DEVICES=0
+lmv-l1c768,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-chunk=768",--env CUDA_VISIBLE_DEVICES=0
+lmv-l1c1536,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-chunk=1536",--env CUDA_VISIBLE_DEVICES=0
+lmv-l1c3072,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-chunk=3072",--env CUDA_VISIBLE_DEVICES=0
