@@ -1586,6 +1586,12 @@ def night_early(now=None):
     return st <= t < end
 
 
+def is_night(now=None):
+    """night 20:00-09:00 (NIGHT_START_H, NIGHT_END_H) or the `run.py night` flag"""
+    h = time.localtime(now).tm_hour
+    return h >= NIGHT_START_H or h < NIGHT_END_H or night_early(now)
+
+
 def power_schedule(now=None):
     """the power limits for the time of day: day 09:00-20:00, night 20:00-09:00 (NIGHT_START_H, NIGHT_END_H) (the loud card lower still, NIGHT_LOUD_W)."""
     if "/" in os.environ.get("PERF_POWER", ""):   # run run -pl 220/280: a forced pair for the whole run, day or night
@@ -6216,8 +6222,7 @@ def build_jobs():
         avail = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable:")) / 2**20
     except Exception:
         avail = 24.0
-    h = time.localtime().tm_hour
-    if h >= NIGHT_START_H or h < NIGHT_END_H or night_early():
+    if is_night():
         return 4   # user 2026-11-26 20:50 "builds 4t max" at night (8 from 2026-11-25 was too loud)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
 
@@ -6673,6 +6678,10 @@ def cmd_build(a):
     if os.path.dirname(os.path.abspath(dst)) == os.path.abspath(DEVBUILDS):   # devbuilds/latest -> this build (atomic): queued cells that name "latest" pick it up without a reschedule
         lnk = os.path.join(DEVBUILDS, ".latest.tmp"); os.path.lexists(lnk) and os.remove(lnk); os.symlink(name, lnk); os.replace(lnk, os.path.join(DEVBUILDS, "latest"))
     if a.tree: set_latest_link(a.tree)
+    if not a.no_regress and is_night():
+        # night rule (user 2026-11-28): nothing on the loud Dell at night; the regress list runs on both cards
+        print(f"build {name}: regress skipped at night (both cards); run it after 09:00: python3 run.py run regress -b {name} -nrt", flush=True)
+        sys.exit(0)
     if not a.no_regress:
         # the regress is the list fork/runs/regress.csv through `run run` (visible in `run.py run`, rows in the run db); the verdict reads those rows
         r = subprocess.run([sys.executable, os.path.abspath(__file__), "run", "regress", "-b", name, "-nrt"])
