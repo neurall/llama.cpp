@@ -353,40 +353,35 @@ static ggml_backend_dev_t dev_by_loaded_name(const char * name) {
 }
 
 // fork: with a CUDA device the HIP and Vulkan libraries stay unloaded: they cost RAM, and their devices (the same cards again) were counted as free VRAM,
-// which took RAM from the experts (W10 Inkling 8 GB 2026-12-01: 43.4 GiB "free VRAM" on a 8 GiB card, 3.1 of 14.7 GiB pinned). Asking for one of their devices loads them.
+// which took RAM from the experts (W10 Inkling 8 GB 2026-12-01: 43.4 GiB "free VRAM" on a 8 GiB card, 3.1 of 14.7 GiB pinned). Asking for one of their devices loads both:
+// Vulkan on the AMD 780M hits a GPU page fault and loses the device when the HIP runtime is not loaded (W10 2026-12-01, also with the older build).
 static bool g_deferred_fork = false;
 static bool g_deferred_has_dir_fork = false;
 static std::string g_deferred_dir_fork;
 
 static ggml_backend_reg_t ggml_backend_load_best(const char * name, bool silent, const char * user_search_path);
 
-static void load_deferred_one_fork(const char * lib) {
+extern "C" GGML_API void ggml_backend_load_deferred_fork(void);   // common/arg.cpp declares it too (no header edits)
+void ggml_backend_load_deferred_fork(void) {
     if (!g_deferred_fork) {
         return;
     }
+    g_deferred_fork = false;
 #ifdef NDEBUG
     bool silent = true;
 #else
     bool silent = false;
 #endif
-    ggml_backend_load_best(lib, silent, g_deferred_has_dir_fork ? g_deferred_dir_fork.c_str() : nullptr);   // a second load registers nothing
-}
-
-extern "C" GGML_API void ggml_backend_load_deferred_fork(void);   // common/arg.cpp declares it too (no header edits)
-void ggml_backend_load_deferred_fork(void) {
-    load_deferred_one_fork("hip");
-    load_deferred_one_fork("vulkan");
+    const char * dir = g_deferred_has_dir_fork ? g_deferred_dir_fork.c_str() : nullptr;
+    ggml_backend_load_best("hip",    silent, dir);
+    ggml_backend_load_best("vulkan", silent, dir);
 }
 
 ggml_backend_dev_t ggml_backend_dev_by_name(const char * name) {
     ggml_backend_dev_t dev = dev_by_loaded_name(name);
-    if (!dev) {   // only the backend that was asked for
-        const std::string n = name;
-        if (striequals(n.substr(0, 6).c_str(), "vulkan")) {
-            load_deferred_one_fork("vulkan");
-        } else if (striequals(n.substr(0, 4).c_str(), "rocm")) {
-            load_deferred_one_fork("hip");
-        }
+    const std::string n = name;
+    if (!dev && g_deferred_fork && (striequals(n.substr(0, 6).c_str(), "vulkan") || striequals(n.substr(0, 4).c_str(), "rocm"))) {
+        ggml_backend_load_deferred_fork();
         dev = dev_by_loaded_name(name);
     }
     return dev;
