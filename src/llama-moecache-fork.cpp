@@ -501,6 +501,7 @@ struct moe_cache {
     int  pf_count_experts = 0;
     std::map<const ggml_tensor *, size_t> by_up_src;
     std::map<const ggml_tensor *, std::pair<size_t, int>> by_src; // host weight -> (layer, 0 up / 1 gate / 2 down)
+    std::unique_ptr<std::atomic<uint64_t>[]> ssd_lb;   // per cache layer: bytes this cache read from the SSD itself (O_DIRECT, not through the RAM pool) since the last request line
 
     // big-batch prefill: experts served device-to-device from the cache vs over PCIe
     uint64_t n_src_hit   = 0;
@@ -3053,6 +3054,13 @@ static bool layer_src_ready(moe_cache * mc, size_t li) {
         }
     }
     return mc->layers[li].src_ready;
+}
+
+// a read this cache made from the SSD itself for weight w (O_DIRECT into a pinned slot, not through the RAM pool): counted on w's layer for the per-layer line (ssd_layer_log)
+static void ssd_note(moe_cache * mc, const ggml_tensor * w, uint64_t n) {
+    if (!mc || !mc->ssd_lb || !w) { return; }
+    const auto it = mc->by_src.find(w);
+    if (it != mc->by_src.end()) { mc->ssd_lb[it->second.first].fetch_add(n, std::memory_order_relaxed); }
 }
 
 int parse_layer_from_name(const char * name) {
@@ -10512,6 +10520,27 @@ static void rp_log(const char * when) {
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }
 
+extern "C" GGML_API uint64_t ggml_rampool_key_read_fork(const void * key, bool reset);   // ggml-rampool-fork.cpp, no header edit
+// bytes read from the SSD per layer since the last line (the RAM pool's reads of the layer's tensors and this cache's own O_DIRECT reads), per request and at exit:
+// a mode that reads each layer's experts once a prompt (layer-major) should show its layers' bytes drop by the passes it saves
+static void ssd_layer_log(const char * when) {
+    moe_cache * mc = g_cache;
+    if (!mc || !mc->ssd_lb) { return; }
+    std::string by;
+    uint64_t tot = 0;
+    for (size_t li = 0; li < mc->layers.size(); ++li) {
+        const layer_state & ls = mc->layers[li];
+        uint64_t b = mc->ssd_lb[li].exchange(0, std::memory_order_relaxed);
+        for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) { if (t) { b += ggml_rampool_key_read_fork(t, true); } }
+        tot += b;
+        by += format(" L%d %.0f", ls.pub.il, b / 1048576.0);
+    }
+    if (tot == 0) { return; }
+    const std::string line = format("%s: %.2f GiB from the SSD; MiB by layer:%s", when, tot / 1073741824.0, by.c_str());
+    llama_moe_stats_log_fork("SSDL", line.c_str());
+    LLAMA_LOG_WARN("moe-cache: SSD read by layer, %s\n", line.c_str());
+}
+
 static void rp_resize(moe_cache * mc);   // below, by the VRAM watch it reads
 static void pp_pred_log(moe_cache * mc);   // below, by the prompt chain
 static std::atomic<int32_t> g_tail_next{0};   // the server's next prompt call is the checkpoint's tail of this many tokens (llama_moe_prompt_tail_fork)
@@ -10560,6 +10589,7 @@ void llama_moe_request_end_fork(void) {
     llama_moe_stats_log_fork("REQ", "end");
     rp_best_note(g_cache);   // before rp_log resets the pool's counters
     rp_log("request");
+    ssd_layer_log("request");
     {
         uint64_t vn = 0, vb = 0;   // device buffers allocated outside the block pool since it took the cards (vram guard, ggml-backend.cpp)
         ggml_backend_vram_guard_stats_fork(&vn, &vb);
@@ -13155,6 +13185,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         const bool past_in_file = pb > 0 && j.expert + 1 < srcs[k]->ne[2];
                         const size_t off = ls.src_offs[k] + (size_t) j.expert*sz;
                         if (const char * got = read_direct(ls.src_dfd[k], rd_ptr, mc->rd_size - 4096, off, sz + (past_in_file ? pb : 0))) {
+                            ssd_note(mc, srcs[k], sz + (past_in_file ? pb : 0));
                             const int64_t dr = ggml_time_us() - tr;
                             t_read += dr;
                             ggml_backend_tensor_set(dsts[k], got, slot_off(dsts[k], ls, j.slot), sz);
@@ -13333,6 +13364,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
 #endif
         resource_probe(mc, model);
         numa_probe(mc);
+        mc->ssd_lb.reset(new std::atomic<uint64_t>[mc->layers.size()]());   // before the boot fill: its uploads are the first reads
         if (const size_t n = profile_preload(mc, model)) {
             LLAMA_LOG_WARN("moe-cache: preloading %zu experts (%s)\n", n, mc->profile_ready.load() ? "usage profile, then the unseen ones" : "no usage profile: every expert that fits, in id order");
         } else {
@@ -13654,6 +13686,7 @@ static const char * jit_direct_src(moe_cache * mc, ggml_backend_t be, const ggml
     if (!p) { mc->jit_map_n++; return nullptr; }
     const int64_t dt = ggml_time_us() - t0;
     mc->jit_rd_n++; mc->jit_rd_b += n; mc->jit_rd_us += (uint64_t) dt;
+    ssd_note(mc, w, n);
     if (dt > 0) { const double g = (double) n / (double) dt / 1e3; mc->jit_rd_gbs = mc->jit_rd_gbs > 0 ? 0.9 * mc->jit_rd_gbs + 0.1 * g : g; }
     s.be = be;
     return (const char *) p;
@@ -15745,6 +15778,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
                             const int64_t dt = ggml_time_us() - t0;
                             std::lock_guard<std::mutex> sl2(mc->jit_mu);
                             mc->jit_rd_n += R.count; mc->jit_rd_b += R.end - R.beg; mc->jit_rd_us += (uint64_t) dt;
+                            ssd_note(mc, srcs[k], R.end - R.beg);
                             if (dt > 0) { const double g = (double) (R.end - R.beg) / (double) dt / 1e3; mc->jit_rd_gbs = mc->jit_rd_gbs > 0 ? 0.9 * mc->jit_rd_gbs + 0.1 * g : g; }
                             b.got[(size_t) srn] = ab; b.slot[(size_t) srn] = sl;
                         } else { sl->busy = false; b.bad[(size_t) srn] = 1; }   // failed: its slices go the old way below
@@ -21434,6 +21468,7 @@ void llama_moe_cache_free_fork() {
     if (mc->stats_thr.joinable()) { mc->stats_thr.join(); }
     if (mc->rp_on) {   // the readers stop before their chunks go; the CPU kernels go back to the weights' own pointers
         rp_log("exit");
+        ssd_layer_log("exit");
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(nullptr); }
         while (g_rp_growing.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }   // a grow between requests still pinning (rp_resize)
         ggml_rampool_close_fork();
