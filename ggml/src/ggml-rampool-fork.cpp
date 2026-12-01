@@ -55,6 +55,11 @@
 #endif
 #ifdef _WIN32
 #include <malloc.h>   // _aligned_malloc / _aligned_free (rp_bounce_new)
+#include <windows.h>
+#include <winioctl.h>  // IOCTL_STORAGE_QUERY_PROPERTY (rp_request_bytes)
+#include <io.h>
+#include <cwchar>
+#include <cstddef>
 #endif
 
 namespace {
@@ -173,6 +178,23 @@ size_t rp_request_bytes(int fd) {
             const int got = fscanf(f, "%lu", &kb);
             fclose(f);
             if (got == 1 && kb > 0) { return (size_t) kb << 10; }
+        }
+    }
+#elif defined(_WIN32)
+    // the adapter's largest transfer (IOCTL_STORAGE_QUERY_PROPERTY) of the volume holding the file. 0 here made the bounce buffer one 4 KiB sector: W10 filled
+    // Inkling's pool through 532646 reads of 4 KiB (its IQ3_S slices start on 2-byte offsets, so most go through the bounce buffer), 0.09 GB/s (2026-12-01)
+    const HANDLE h = (HANDLE) _get_osfhandle(fd);
+    wchar_t path[MAX_PATH + 1];
+    const DWORD n = h == INVALID_HANDLE_VALUE ? 0 : GetFinalPathNameByHandleW(h, path, MAX_PATH, VOLUME_NAME_GUID);   // \\?\Volume{...}\dir\file
+    if (n > 4 && n < MAX_PATH) {
+        if (wchar_t * e = wcschr(path + 4, L'\\')) { *e = 0; }
+        const HANDLE v = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (v != INVALID_HANDLE_VALUE) {
+            STORAGE_PROPERTY_QUERY q = {}; q.PropertyId = StorageAdapterProperty; q.QueryType = PropertyStandardQuery;
+            STORAGE_ADAPTER_DESCRIPTOR d = {}; DWORD got = 0;
+            const BOOL ok = DeviceIoControl(v, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &got, nullptr);
+            CloseHandle(v);
+            if (ok && got >= offsetof(STORAGE_ADAPTER_DESCRIPTOR, MaximumPhysicalPages) && d.MaximumTransferLength >= RP_SECTOR) { return d.MaximumTransferLength; }
         }
     }
 #else
@@ -520,6 +542,7 @@ GGML_API void ggml_rampool_add_stride_fork(const void * key, int fd, size_t file
     if (d == p->dfd_of.end()) { d = p->dfd_of.emplace(fd, open_direct_fd(fd)).first; }
     t->dfd = d->second;
     if (p->rq == 0) { p->rq = rp_request_bytes(fd); }
+    if (p->rq == 0) { p->rq = sr_blk(); }   // the device gave no limit: the measured read block
     p->by_key[key] = t.get();
     p->tensors.push_back(std::move(t));
 }
