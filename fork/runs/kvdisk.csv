@@ -6,5 +6,5 @@ kd-on-b,ink2m,1,pf12k,64,"--moe kv-disk-dir=/p/bw/data/kvdtest",--env CUDA_VISIB
 kd-on-trc,ink2m,1,pf12k,64,"--moe kv-disk-dir=/p/bw/data/kvdtest -lv 4",--env CUDA_VISIBLE_DEVICES=0
 kc-off-a,ink2m,1,12k1k,1024,"--moe kv-disk=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_CACHE_PROMPT=1
 kc-off-b,ink2m,1,12k1k,1024,"--moe kv-disk=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_CACHE_PROMPT=1
-kc-on-a,ink2m,1,12k1k,1024,"--moe kv-disk-dir=/p/bw/data/kvdtest2",--env CUDA_VISIBLE_DEVICES=0 --env RUN_CACHE_PROMPT=1
-kc-on-b,ink2m,1,12k1k,1024,"--moe kv-disk-dir=/p/bw/data/kvdtest2",--env CUDA_VISIBLE_DEVICES=0 --env RUN_CACHE_PROMPT=1
+kc-on-a,ink2m,1,12k1k,1024,"--moe kv-disk-dir=/p/bw/data/kvdtest3",--env CUDA_VISIBLE_DEVICES=0 --env RUN_CACHE_PROMPT=1
+kc-on-b,ink2m,1,12k1k,1024,"--moe kv-disk-dir=/p/bw/data/kvdtest3",--env CUDA_VISIBLE_DEVICES=0 --env RUN_CACHE_PROMPT=1
