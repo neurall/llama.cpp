@@ -15818,7 +15818,7 @@ struct bat_slot { ggml_backend_buffer_t buf = nullptr; ggml_backend_event_t ev =
 static std::vector<bat_slot> g_bat[MAX_LINKS];
 static size_t                g_bat_cap[MAX_LINKS];
 static bool                  g_bat_off[MAX_LINKS];
-static size_t bat_max_run() { return std::min<size_t>(std::max<size_t>(sr_blk() * (size_t) sr_qd(), (size_t) 4 << 20), (size_t) 32 << 20); }
+static size_t bat_max_run() { return rr_run_cap(sr_blk(), sr_qd()); }
 static bat_slot * bat_take(int link, ggml_backend_t be, size_t need) {   // a free slot with room for need bytes (4 KiB grid slack included), nullptr: read the old way
     if (g_bat_off[link]) { return nullptr; }
     auto & ring = g_bat[link];

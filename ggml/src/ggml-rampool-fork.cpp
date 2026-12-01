@@ -402,7 +402,7 @@ void rp_reader(rp_pool * p) {
     const size_t bn = std::max<size_t>(p->rq, RP_SECTOR);
     char * bounce = rp_bounce_new(bn);
     char * runbuf = nullptr;
-    size_t run_off = 0;
+    size_t run_off = 0, runbuf_cap = 0;   // runbuf holds runbuf_cap + 3 sectors (the shape it was made for)
     std::vector<rp_job> run;
     for (;;) {
         rp_job j;
@@ -421,7 +421,7 @@ void rp_reader(rp_pool * p) {
             // neighbours of this element queued within the next 64 jobs (the queue interleaves a layer's tensors: e of up, gate, down, then e + 1): ONE read of the run into the
             // reader's buffer, then a copy to each block, instead of one 0.7 MiB read each (W10 4060: 0.6 GB/s; the drive does 2.0 at 4 MiB blocks, 8 in flight)
             run.assign(1, j);
-            const size_t cap_run = sr_blk();
+            const size_t cap_run = rr_run_cap(sr_blk(), sr_qd());   // one run fills the drive's measured queue (was one block: 0.7 MiB experts never joined, W10 filled at 0.89 GB/s of 3.7)
             rp_tensor & t0 = *j.t;
             if (t0.dfd >= 0 && t0.fst == t0.esz && (t0.esz + t0.pad) * 2 <= cap_run) {   // strided elements are not neighbours in the file: one read each
                 std::vector<rr_cand> cand;
@@ -437,10 +437,10 @@ void rp_reader(rp_pool * p) {
         const auto pad_of = [&](int64_t e) { return e + 1 < t.n && t.fst == t.esz ? t.pad : (size_t) 0; };   // strided: the file holds the other half there, the block gets zeros   // the next element's first bytes come along; behind the last element zeros
         bool run_ok = false;
         if (run.size() > 1) {
-            if (runbuf == nullptr) { runbuf = rp_bounce_new(sr_blk() + 3 * RP_SECTOR); }
+            if (runbuf == nullptr) { runbuf_cap = rr_run_cap(sr_blk(), sr_qd()); runbuf = rp_bounce_new(runbuf_cap + 3 * RP_SECTOR); }
             const uint64_t o0 = t.off + (uint64_t) run.front().e * t.fst, o1 = t.off + (uint64_t) run.back().e * t.fst + t.esz + pad_of(run.back().e);
             const uint64_t beg = o0 / RP_SECTOR * RP_SECTOR, end = (o1 + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;
-            run_ok = runbuf != nullptr && end - beg <= sr_blk() + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (o1 - beg));
+            run_ok = runbuf != nullptr && end - beg <= runbuf_cap + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (o1 - beg));
             if (run_ok) { run_off = o0 - beg; }
         }
         for (const rp_job & jj : run) {
