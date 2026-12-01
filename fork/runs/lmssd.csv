@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+lms-glm-off,glm35,2,pf12k1k,64,"--moe sim-ram=32768,layer-major=0",--env CUDA_VISIBLE_DEVICES=0
+lms-glm-g12,glm35,2,pf12k1k,64,"--moe sim-ram=32768,layer-major=12",--env CUDA_VISIBLE_DEVICES=0
+lms-glm-auto,glm35,2,pf12k1k,64,"--moe sim-ram=32768,layer-major=auto",--env CUDA_VISIBLE_DEVICES=0
+lms-k31-off,k31,2,pf12k1k,64,--moe layer-major=0,
+lms-k31-g12,k31,2,pf12k1k,64,--moe layer-major=12,
+lms-k31-auto,k31,2,pf12k1k,64,--moe layer-major=auto,
