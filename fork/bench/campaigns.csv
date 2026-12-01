@@ -14015,3 +14015,5 @@ gate_up_rel3-rg-mimo-ppl,2026-12-01 04:49:22,bench /m/m/3/MiMo-V2.6-Flash-RL-GSQ
 gate_up_rel3-rg-qni4-ppl,2026-12-01 04:56:03,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds gate_up_rel3 variants v test ppl n=2,,
 gate_up_rel3-gup-ink-ppl-ppl,2026-12-01 05:00:13,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel3 variants v test ppl n=2,,
 gate_up_rel3-gup-ink-16g-pf12k1k,2026-12-01 05:05:17,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel3 variants v test pf12k n=2,,
+gate_up_rel3-gup-ink-32g-pf12k1k,2026-12-01 05:11:04,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel3 variants v test pf12k n=2,,
+gate_up_rel3-gst-ppl3-ppl,2026-12-01 05:24:53,bench /m/ink/Inkling-2-Mini-UD-IQ4_XS.gguf builds gate_up_rel3 variants v test ppl n=2,,
