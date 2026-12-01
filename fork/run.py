@@ -2946,13 +2946,14 @@ def timed_answer_request(path, body, tg_s, port):
     PROCSTAT["boxed"] = f"pp {pp_done} tok whole; t {n_dec} tok, {tg_s:.1f} s from the first token"
     return {"timings": {"prompt_n": pp_done, "prompt_per_second": pp_rate, "prompt_ms": pp_ms, "predicted_n": n_dec, "predicted_per_second": t_rate, "predicted_ms": (n_dec / t_rate * 1000) if t_rate else 0}, "content": "", "choices": [{"message": {"content": ""}}]}
 
-def settled_rate(samples, tol=0.05, min_dt=0.0):
+def settled_rate(samples, tol=0.05, min_dn=0):
     """prompt tokens per second once it has settled: samples = [(time, prompt tokens so far)] polled from the slot; the change points give per-step rates, settled when
     there are at least 3 steps and the last two are within tol of each other (the first step holds the warm-up); then the rate over those two steps, else None.
-    min_dt: a step spans at least this many seconds (decode: one token a step, a 0.5 s poll sees 0-2 of them)"""
+    min_dn: a step spans at least this many tokens (decode: a 0.5 s poll is off by a token, so a window of 40 tokens is within 2.5% whatever the token time; user
+    2026-12-01 "mind token times": 3 s windows were 7 tokens on K3.1 at 450 ms a token, 14% noise, never settled)"""
     v = []
     for t, n in samples:
-        if n >= 1 and (not v or (n != v[-1][1] and t - v[-1][0] >= min_dt)): v.append((t, n))
+        if n >= 1 and (not v or (n != v[-1][1] and n - v[-1][1] >= min_dn)): v.append((t, n))
     if len(v) < 4: return None
     r = [(v[i + 1][1] - v[i][1]) / max(v[i + 1][0] - v[i][0], 1e-3) for i in range(len(v) - 1)]
     if abs(r[-1] - r[-2]) > tol * max(r[-1], r[-2]): return None
@@ -2961,7 +2962,8 @@ assert settled_rate([(0, 0), (5, 100), (10, 1100), (15, 2100), (20, 3100)]) == 2
 assert settled_rate([(0, 0), (5, 100), (10, 1100), (15, 2100)]) is None                       # two steps after the first: not yet
 assert settled_rate([(0, 100), (5, 1100), (10, 2100), (15, 2600)]) is None                    # the last step slowed by half: not settled
 assert settled_rate([(0, 0), (1, 0), (2, 0)]) is None
-assert settled_rate([(t * 0.5, int(t * 0.5 * 2)) for t in range(1, 40)], min_dt=3.0) == 2.0   # decode at 2 tokens/s polled every 0.5 s: settled over 3 s windows
+assert settled_rate([(t * 0.5, int(t * 0.5 * 2.2)) for t in range(1, 400)], min_dn=40) is not None   # K3.1-like decode, 2.2 tokens/s polled every 0.5 s: settles over 40-token windows
+assert abs(settled_rate([(t * 0.5, int(t * 0.5 * 2.2)) for t in range(1, 400)], min_dn=40) - 2.2) < 0.1
 
 def ramp_rate(samples, n_full, r_steady):
     """decode rate a whole answer of n_full tokens would show: the measured start (samples [(time, tokens so far)] from the first token: the cache refill after the
@@ -3025,7 +3027,7 @@ def settle_request(path, body, port, n_full, short_in=False):
         if not sl: continue
         x = next((y for y in sl if y.get("is_processing")), sl[0])
         dsamp.append((time.time(), int(((x.get("next_token") or [{}])[0]).get("n_decoded", 0) or 0)))
-        if (drate := settled_rate(dsamp, min_dt=3.0)) is not None: break
+        if (drate := settled_rate(dsamp, min_dn=40)) is not None: break
     if "r" in box2 and drate is None: r2 = json.loads(box2["r"])
     else:
         try: box2["c"].sock.shutdown(2); box2["c"].close()
