@@ -11737,7 +11737,7 @@ static void rp_leave_mapping(moe_cache * mc) {
     }
     if (n > 0) { LLAMA_LOG_WARN("moe-cache: rampool: %zu expert tensors (%.1f GiB) left the file mapping: read only by the pool or from the file\n", n, bytes / 1073741824.0); }
     // no pool (its budget 0 at low RAM): the CPU kernels still must not read the no-access space; the hook sends them to the file read (src_expert_ptr)
-    if (n > 0 && !mc->rp_on) {
+    if (!mc->rp_on && (n > 0 || moe_opt("pool-nomap"))) {   // tensors the loader left without a mapping already carry their file location (n counts only the ones moved here)
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(rp_cpu_ptr); }
     }
 }
