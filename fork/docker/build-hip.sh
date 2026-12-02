@@ -4,7 +4,9 @@
 set -e
 W=$1; B=$W/build-linux-hip
 T="gfx1030;gfx1031;gfx1032;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201"
-R=/opt/rocm-10.1; export ROCM_PATH=$R HIP_PATH=$R PATH=$R/bin:$R/lib/llvm/bin:$PATH
+R=/opt/rocm-10.1; export ROCM_PATH=$R HIP_PATH=$R PATH=/opt/ccache:$R/bin:$R/lib/llvm/bin:$PATH
+# ccache 4.9.1 from /opt/ccache (3.7.7 of the image cannot cache HIP sources), its own cache dir: 3.x and 4.x entries do not mix
+export CCACHE_DIR=/ccache/hip4; ccache --version | head -1
 G="--gcc-install-dir=/opt/rh/gcc-toolset-13/root/usr/lib/gcc/x86_64-redhat-linux/13"
 SLD="-static-libstdc++ -static-libgcc"
 cmake -S $W -B $B -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$R/lib/llvm/bin/clang -DCMAKE_CXX_COMPILER=$R/lib/llvm/bin/clang++ \
@@ -14,4 +16,5 @@ cmake -S $W -B $B -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPI
   -DBUILD_SHARED_LIBS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
   -DCMAKE_SHARED_LINKER_FLAGS="$SLD" -DCMAKE_MODULE_LINKER_FLAGS="$SLD" > $B.cfg.log 2>&1 || { tail -20 $B.cfg.log; exit 1; }
 cmake --build $B -j ${JOBS:-$(nproc)} --target ggml-hip
+ccache -s | grep -E "Hits|Misses|Uncacheable|Unsupported"
 ls -la $B/bin/libggml-hip.so && objdump -T $B/bin/libggml-hip.so | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 && echo HIPMOD_OK
