@@ -3100,8 +3100,12 @@ def settle_request(path, body, port, n_full, n_in=1024):
         ms = x.get("prompt_est_ms_per_token")   # the engine's time per token inside a pass (a streamed prompt reports progress only at pass ends)
         if ms and (not est or now - est[-1][0] >= 10): est.append((now, float(ms)))
         if (r := pass_est_rate(samples, est, n_all, t0)) is not None: rate = r; PROCSTAT["settle_pp"] = "pass estimate"; break
+    if "e" in box and rate is None:   # the prompt request failed (K3.1 2026-12-02: the server stopped mid-prompt): no row, not 0 tokens fed on to phase 2 and the guard
+        raise RuntimeError(f"settle: the prompt request failed after {time.time() - t0:.0f} s: {box['e']!r}")
     if "r" in box and rate is None:
-        t1 = (json.loads(box["r"]).get("timings") or {}); pp_n, pp_rate, pp_ms = t1.get("prompt_n", 0), t1.get("prompt_per_second", 0.0), t1.get("prompt_ms", 0.0)
+        t1 = json.loads(box["r"]).get("timings")
+        if not t1: raise RuntimeError(f"settle: the prompt request answered no timings: {box['r'][:300]!r}")
+        pp_n, pp_rate, pp_ms = t1.get("prompt_n", 0), t1.get("prompt_per_second", 0.0), t1.get("prompt_ms", 0.0)
     else:
         try: box["c"].sock.shutdown(2); box["c"].close()
         except Exception: pass
@@ -3135,7 +3139,10 @@ def settle_request(path, body, port, n_full, n_in=1024):
         if nd_ >= 1 and t_tok is None: t_tok = now
         if (drate := settled_rate(dsamp, min_dn=40)) is not None: break
         if t_tok and now - t_tok >= out_s: drate = box_rate(dsamp); PROCSTAT["settle_budget"] = 1; break   # not settled in the budget: the whole answer's average (the start included)
-    if "r" in box2 and drate is None: r2 = json.loads(box2["r"])
+    if "e" in box2 and drate is None: raise RuntimeError(f"settle: the answer request failed: {box2['e']!r}")
+    if "r" in box2 and drate is None:
+        r2 = json.loads(box2["r"])
+        if not r2.get("timings"): raise RuntimeError(f"settle: the answer request answered no timings: {box2['r'][:300]!r}")
     else:
         try: box2["c"].sock.shutdown(2); box2["c"].close()
         except Exception: pass
@@ -3145,7 +3152,7 @@ def settle_request(path, body, port, n_full, n_in=1024):
         r2 = {"timings": {"prompt_n": 0, "predicted_n": nd, "predicted_per_second": rr, "predicted_ms": (n_full / rr * 1000) if rr else 0.0}, "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "settled"}]}
     t2 = r2.get("timings") or {}
     PROCSTAT["boxed"] = f"settle: pp {pp_n} tok{' whole' if rate is None else ' settled'}; answer {t2.get('predicted_n', 0)} out" + (f" ({PROCSTAT['settle_decode']}, rate for {n_full} incl. the start)" if PROCSTAT.get("settle_decode") else "")
-    r2["timings"] = {**t2, "prompt_n": pp_n, "prompt_per_second": pp_rate, "prompt_ms": pp_ms}
+    r2["timings"] = {**t2, "prompt_n": pp_n, "prompt_per_second": pp_rate, "prompt_ms": pp_ms, "prompt_cut": rate is not None}   # prompt_cut: pp_n is the part seen when the rate settled
     return r2
 
 def two_phase_request(path, body, tg_s, port):
@@ -3680,7 +3687,11 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 print("DBG CACHE SWITCH: " + "; ".join(_sw), flush=True)
                 _cs_note = "cache switch: " + "; ".join(_sw)
             _want = os.environ.get("PERF_PTOK")
-            if _want and os.environ.get("PERF_BOX", "off") == "off" and not __import__("runcheck").prompt_len_ok(_want, t["prompt_n"]):   # a best-prompt cell must feed exactly its stored length: a different one measures another prompt (a pass more or less)
+            _clk = any(os.environ.get(k, "0") not in ("", "0") for k in ("PERF_SETTLE", "PERF_TWO"))   # measured by the clock: a cut settle row counts only the part seen (runcheck.prompt_feed_fault)
+            _ff = __import__("runcheck").prompt_feed_fault(_want, t["prompt_n"], t.get("prompt_per_second"), _clk, t.get("prompt_cut")) if _want and os.environ.get("PERF_BOX", "off") == "off" else None
+            if _ff == "no prompt rate":
+                raise RuntimeError(f"NO PROMPT RATE: the clocked request measured {t['prompt_n']} prompt tokens at {t.get('prompt_per_second')} t/s: no row")
+            if _ff:   # a best-prompt cell must feed exactly its stored length: a different one measures another prompt (a pass more or less)
                 raise SystemExit(f"PROMPT LENGTH MISMATCH: the cell asked for {_want} prompt tokens, the server counted {t['prompt_n']}: stop, fix the feed, run again")
             row = {"tps": t["predicted_per_second"], "pp_tps": t["prompt_per_second"], "n_gen": t["predicted_n"], "bestpp": bestpp_run(t),
                    "note": (f"boxed: {PROCSTAT['boxed']} " if PROCSTAT.get("boxed") else "") + (f"bp2={os.environ.get('PERF_PNAME') or os.environ.get('PERF_PMARK')} " if os.environ.get("PERF_PNAME") or os.environ.get("PERF_PMARK") else "") + f"prompt_n={t['prompt_n']} prompt_s={t['prompt_ms']/1e3:.1f} {row_layout(logf)}".rstrip() + (f" first_pp={PROCSTAT['rep_first_pp']:.1f}" if PROCSTAT.get("rep_first_pp") else "") + (f" clamped={PROCSTAT['clamped']}" if PROCSTAT.get("clamped") else "")}
