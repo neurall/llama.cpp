@@ -1723,7 +1723,7 @@ static bool rp_pre_on() { static const bool on = [] { const char * v = moe_opt("
 static std::atomic<int64_t> g_rf_n{0}, g_rf_b{0}, g_rf_busy{0}, g_rf_gw{0}, g_rf_t0{0}, g_rf_t1{0}, g_rf_lk{0}, g_rf_cv{0}, g_rf_pk{0}, g_rf_post{0}, g_rf_on{0}, g_rf_ob{0}, g_rf_sk{0}, g_rf_os{0}, g_rf_ou{0}, g_rf_or{0}, g_rf_og{0}, g_rf_orp{0}, g_rf_opin{0}, g_rf_ord{0}, g_rf_rrd{0}, g_rf_obb{0}, g_rf_osy{0}, g_rf_rsy{0}, g_rf_obn{0}, g_rf_obs{0}, g_rf_rbn{0}, g_rf_rbs{0}, g_rf_nb{0}, g_rf_nbj{0};
 static thread_local bool t_rp_fill = false;   // a preheat's reads ahead are being queued: the admission lets each take a resident's block (rp_admit)
 static double rp_next(const moe_cache * mc, const layer_state & ls, int32_t e) { return vis_next(mc, ls, e); }
-static bool lm_cur_layer(int il);   // layer-major: the layer of the group the call runs now (defined beside g_lm_lo)
+bool llama_lm_cur_layer_fork(int il);   // layer-major: the layer of the group the call runs now (defined beside g_lm_lo)
 static double rp_heat(const void * key, int64_t e, void * ud) {   // a pool reader's thread, the pool's lock held: never takes mc->mtx (racy reads of plain ints)
     const moe_cache * mc = (const moe_cache *) ud;
     const auto it = mc->by_src.find((const ggml_tensor *) key);
@@ -1735,7 +1735,7 @@ static double rp_heat(const void * key, int64_t e, void * ud) {   // a pool read
     // pool). Without eviction the fill ranks card-held experts by heat too: a hot one left out would never come back (rampool3: 17 GiB of card-held slices out of the pool).
     if (mc->rp_evict && mc->rp_filling && (ls.expert_slot[e] >= 0 || ls.queued[e])) { return HUGE_VAL; }
     // layer-major: the running group's experts come back with its next super-chunk: the last a pool reader may evict (each layer read from the SSD once a prompt)
-    if (lm_cur_layer(ls.pub.il)) { return -1.0; }
+    if (llama_lm_cur_layer_fork(ls.pub.il)) { return -1.0; }
     if (mc->rp_filling && mc->fill_layers) { return (double) ls.pub.il * 1e6 + (double) e; }   // --moe fill=layers: whole layers from model layer 0 on (mc->layers runs per card group), after what the cards took
     return rp_next(mc, ls, (int32_t) e);
 }
@@ -1747,7 +1747,7 @@ static bool rp_admit(const void * key, int64_t e, double victim, void * ud) {
     const moe_cache * mc = (const moe_cache *) ud;
     const auto it = mc->by_src.find((const ggml_tensor *) key);
     if (it == mc->by_src.end()) { return true; }
-    if (lm_cur_layer(mc->layers[it->second.first].pub.il)) { return true; }   // layer-major: read again by the group's next super-chunk (W10: layer 2 read 15.6 GiB, 13x)
+    if (llama_lm_cur_layer_fork(mc->layers[it->second.first].pub.il)) { return true; }   // layer-major: read again by the group's next super-chunk (W10: layer 2 read 15.6 GiB, 13x)
     if (t_rp_fill) { return true; }   // a preheat fills: the sampled coldest resident goes (its own reads are stamped, not evictable while it fills)
     const layer_state & ls = mc->layers[it->second.first];
     return (double) ls.win_count[e] >= knobs().admit && rp_next(mc, ls, (int32_t) e) < victim;
@@ -11895,7 +11895,7 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
 static std::atomic<int> g_lm_lo{-1}, g_lm_hi{-1};
 static bool lm_done_layer(int il) { const int lo = g_lm_lo.load(std::memory_order_relaxed); return lo > 0 && il >= 0 && il < lo; }
 // a layer of a group the call runs later: outside this graph now, read again at its group's turn (a costly block, tier 4: its expert goes up again then)
-static bool lm_cur_layer(int il) { const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed); return lo >= 0 && hi > lo && il >= lo && il < hi; }
+bool llama_lm_cur_layer_fork(int il) { const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed); return lo >= 0 && hi > lo && il >= lo && il < hi; }
 static bool lm_later_layer(int il) { const int hi = g_lm_hi.load(std::memory_order_relaxed); return hi > 0 && il >= hi; }
 
 // layer-major: the group the call runs from now on, layers [il_lo, il_hi); (-1, -1) at the call's end. The caller synchronizes the card at a group's start, so the
