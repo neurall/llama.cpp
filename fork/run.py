@@ -8361,12 +8361,20 @@ def same_cell_config(args_a, gpus_a, args_b, gpus_b):
     prompt regression"""
     md = lambda a: (re.search(r"(?:^|\s)-md\s+(\S+)", a or "") or [None, None])[1]
     g = lambda x: str(x or "").split(",")[0].strip()
-    return md(args_a) == md(args_b) and (not g(gpus_a) or not g(gpus_b) or g(gpus_a) == g(gpus_b))
+    return md(args_a) == md(args_b) and sim_cfg(args_a) == sim_cfg(args_b) and (not g(gpus_a) or not g(gpus_b) or g(gpus_a) == g(gpus_b))
+
+
+def sim_cfg(args):
+    """a run's simulated memory and fork switch (user 2026-12-02: cells restricted with --moe sim-vram/sim-ram, their stock-like baseline --fork off with the same limits):
+    rows of another limit or of the fork off never stand under a cell"""
+    return tuple(sorted(re.findall(r"sim-(?:vram|ram)=\d+", args or ""))), bool(re.search(r"--fork\s+off", args or ""))
 
 
 assert same_cell_config("-md /a.gguf --spec-type draft-mtp", "1,1", "-np 1 -md /a.gguf --spec-type draft-mtp", "1,1")
 assert not same_cell_config("-md /a.gguf", "1,1", "-np 1", "1,1") and not same_cell_config("", "1,1", "-np 1 -md /a.gguf", "1,1")
 assert not same_cell_config("", "1,1", "-np 1", "2,1") and same_cell_config("", "", "-np 1", "2,1") and not same_cell_config("-md /a", "", "-md /b", "")
+assert not same_cell_config("--moe sim-vram=8192,sim-ram=31744", "", "-np 1", "") and same_cell_config("--moe sim-vram=8192,sim-ram=31744", "", "-np 1 --moe sim-ram=31744,sim-vram=8192", "")
+assert not same_cell_config("--fork off --moe sim-vram=8192", "", "--moe sim-vram=8192", "") and sim_cfg("-np 1") == ((), False)
 
 
 def older_gainers(model, test, cur_bno, st, gm, limit=2, min_bno=None, gen=None, args=None, gpus=None):
@@ -8424,7 +8432,7 @@ def best_gainer(model, test, all_hw=True, gen=None, args=None, gpus=None, min_bn
             if all_hw: RELAX_STOCK[0] = lvl > 0; RELAX_LVL[0] = lvl
             for hf in eras:
                 HWF[0] = hf
-                r = stock_row((model, test), [])
+                r = stock_row((model, test), [], args=args)
                 if not r or not r[0]: continue
                 st = dict(t=float(r[0]), p=float(r[1]) if r[1] else None)
                 g = older_gainers(model, test, 10**9, st, 0.0, limit=1, min_bno=min_bno, gen=gen, args=args, gpus=gpus)   # gen: the answer length the cell asks (a 64-token answer is no 1k cell); args, gpus: its configuration
@@ -8813,7 +8821,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
             if x.get("section") == "queued": x["section"] = None
     for x, r_ in zip(body, recs):   # `run status`: every cell's line is its best gainer over all builds and the machine's hardware states, each against its own stock (best_gainer); -nrts: of this state
         if not x.get("stfmt") or x.get("section") == "running" or not r_.get("model"): continue
-        bg = best_gainer(r_["model"], r_["test"], all_hw=bool(x.get("section")), gen=r_.get("asked") or None, args=r_.get("args"), gpus=None if STATUS_MIN_BNO[0] else x.get("g"), min_bno=STATUS_MIN_BNO[0])
+        bg = best_gainer(r_["model"], r_["test"], all_hw=bool(x.get("section")), gen=r_.get("asked") or None, args=r_.get("args") or "", gpus=None if STATUS_MIN_BNO[0] else x.get("g"), min_bno=STATUS_MIN_BNO[0])
         if bg and (x.get("section") or not x["t"] or bg["gm"] >= (x["gm"] or 0)):   # status: the best gainer always (its search holds the line's own build)
             x.update(t=f(bg["t"], 2), p=f(bg["p"], 1), gt=f(bg["gt"], 2), gp=f(bg["gp"], 2), gtv=bg["gt"], gpv=bg["gp"], gm=bg["gm"], st=f(bg["st"], 2), sp=f(bg["sp"], 1) if bg["sp"] else "",
                      bt=f"b{bg['bno']} vs b{bg['sb']}", bts=f"b{bg['bno']} vs b{bg['sb']}", id=str(bg["rid"]), sid=str(bg["sid"] or ""), ppl=ppl_pair(r_["model"], bg["bno"]),
@@ -8918,7 +8926,7 @@ def own_build_no(build):
     except Exception: return "?"
 
 
-def stock_row(peek, res, build=None):
+def stock_row(peek, res, build=None, args=None):
     """the stock run a cell is compared with (stock_gain): (t/s, pp, build, build number, start, rowid), None when there is none"""
     import sqlite3
     r = None
@@ -8940,9 +8948,10 @@ def stock_row(peek, res, build=None):
         if build and str(build).startswith("stock"): rs = [x for x in rs if abs(float(x[0]) - tm) > 0.002 * tm][:1]   # a stock cell is compared with the previous stock run (this run is already in the table)
         if not (build and str(build).startswith("stock")) and any(x[1] for x in rs):   # a clock-cut stock row whose prompt never settled (no pp) does not replace an older one that has both rates (K3.1, DeepSeek lost their prompt gain, 2026-12-02)
             rs = [x for x in rs if x[1]]
-        if not (build and str(build).startswith("stock")) and not any(x[1] for x in rs):   # stock never ran this prompt (cannot load the model, or --fit cut its context to 4096): our build with --fork off is the baseline (user 2026-12-02)
-            _fo = c.execute("select tps, pp, build, bno, start_ts, rowid from runs where model=? and test=? and build not like 'stock%' and coalesce(args,'') like '%--fork off%' and cast(ok as integer)=1 and tps is not null and pp > 0" + HWF[0] + " order by ts desc", qa).fetchall()
-            if _fo: rs = _fo
+        _sim = sim_cfg(args)[0]   # a cell with simulated memory (--moe sim-vram/sim-ram): stock cannot be restricted, its baseline is our --fork off with the same limits
+        if not (build and str(build).startswith("stock")) and (_sim or not any(x[1] for x in rs)):   # or stock never ran this prompt (cannot load the model, or --fit cut its context to 4096): our build with --fork off is the baseline (user 2026-12-02)
+            _fo = [x[:6] for x in c.execute("select tps, pp, build, bno, start_ts, rowid, args from runs where model=? and test=? and build not like 'stock%' and coalesce(args,'') like '%--fork off%' and cast(ok as integer)=1 and tps is not null and pp > 0" + HWF[0] + " order by ts desc", qa).fetchall() if sim_cfg(x[6])[0] == _sim]
+            if _fo or _sim: rs = _fo
         if not (build and str(build).startswith("stock")) and rs:   # a full stock run beats a clock-cut one (settle: the prompt rate of its first part, decode on a short prompt: Inkling 1617 i/s cut, 803 whole)
             _bx = {i_ for (i_,) in c.execute("select rowid from runs where rowid in (%s) and " % ",".join(str(int(x[5])) for x in rs) + __import__("runcheck").BOXED_SQL)}
             if any(x[5] not in _bx for x in rs): rs = [x for x in rs if x[5] not in _bx]
@@ -10149,6 +10158,10 @@ def run_list(name, argv):
             # "--moe K=V" as on a server line is K=V: the bare --moe word left in broke the server line (-np 1 --moe -lm mmap ..., 2026-10-27)
             words = [w for w in argv_of(o.cell_args) if w != "--moe" and not (stock and re.fullmatch(r"[\w-]+=\S*", w))]
             r["args"] = ((r.get("args") or "") + " " + shlex.join("moe:" + w if not stock and re.fullmatch(r"[\w-]+=\S*", w) else w for w in words)).strip()   # a bare key=value is a --moe key (-a "split-experts=0")
+    _nost = [r for r in rows if (r["_b"].startswith("stock") and any(sim_cfg(r.get("args")))) or (not r["_b"].startswith("stock") and r["name"].endswith("-sfull"))]   # stock cannot restrict its memory or switch a fork off (the -off cell is the baseline); a -sfull cell is stock's only
+    if _nost:
+        print(col(33, f"{len(_nost)} stock cell(s) not run: {', '.join(sorted({r['name'] for r in _nost}))} restrict memory (--moe sim-vram/sim-ram) or run --fork off; their baseline is the -off cell"), flush=True)
+        rows = [r for r in rows if r not in _nost]
     for r in rows:   # -draft N: our cells of a model with a draft file in models.ini
         d = (fcfg.models_ini() or {}).get(model_alias(r["model"]) or "", {}).get("draft") if o.draft and not r["_b"].startswith("stock") and "-md" not in shlex.split(r.get("args") or "") else None   # a row that names its own draft keeps it
         if d:
