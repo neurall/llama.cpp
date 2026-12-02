@@ -107,7 +107,10 @@ static inline size_t poolx_ring_retire(size_t in_flight, size_t depth) { return 
 // other cheap block and only for the entry needed now, so a prompt leaves decode its hot experts (Qwen3.8 IQ4_XS 12k, 2026-11-15: staging=0 refilled 24-26 GB
 // after the prompt against staged's 14-15 GB, decode 45.8 against 49.95 t/s)
 static inline bool poolx_ring_costly(int tier) { return tier == 4 || tier == 6 || tier == 9 || tier == 10; }
-static inline int  poolx_ring_rank(int tier) { static const int r[11] = { 0, 1, 2, 4, 8, 3, 9, 10, 5, 6, 7 }; return tier >= 0 && tier < 11 ? r[tier] : 11; }
+// 11 (layer-major prompt, fork/docs/layer-major-prompt.md): a cached expert of a group the call has finished (outside this graph, never read again in the call):
+// taken right after free and empty blocks, before the current group's own computed blocks, which its next pass reads again ("evict processed only")
+enum { POOLX_TIER_LM_DONE = 11 };
+static inline int  poolx_ring_rank(int tier) { static const int r[12] = { 0, 1, 3, 5, 9, 4, 10, 11, 6, 7, 8, 2 }; return tier >= 0 && tier < 12 ? r[tier] : 12; }
 // The refill after a prompt in two parts (user 2026-11-15): part 1 = the experts the next tokens most likely use, the ones the cache misses among a layer's
 // top k by decode score (k: the model's experts per token), at normal priority, so the step after waits for them; part 2 = every other missed expert with a
 // score, in the background behind decode's own misses. All at normal priority made a 121-token answer wait 0.9 s for 24 GB (Qwen3.8 IQ4_XS 11k: 34.0

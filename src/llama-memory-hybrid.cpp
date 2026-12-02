@@ -268,6 +268,14 @@ bool llama_memory_hybrid_context::apply() {
     return res;
 }
 
+bool llama_memory_hybrid_context::replay_fork(uint32_t i) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || !ctx_attn->replay_fork(i) || !ctx_recr->replay_fork(i)) {
+        return false;
+    }
+    i_next = i;
+    return true;
+}
+
 llama_memory_status llama_memory_hybrid_context::get_status() const {
     return status;
 }

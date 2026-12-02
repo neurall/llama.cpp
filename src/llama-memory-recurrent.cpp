@@ -1446,8 +1446,29 @@ bool llama_memory_recurrent_context::apply() {
         return true;
     }
 
+    if (i_next < views_fork.size() && views_fork[i_next].set) {   // fork: a replayed ubatch (layer-major) gets its first view back
+        const auto & v = views_fork[i_next];
+        mem->head = v.head; mem->n = v.n; mem->rs_z = v.rs_z;
+        for (uint32_t j = 0; j < v.n; ++j) { mem->cells[v.head + j].src0 = v.src0[j]; mem->cells[v.head + j].rs_rep = v.rs_rep[j]; }
+        return true;
+    }
+
     mem->find_slot(ubatches[i_next]);
 
+    if (views_fork.size() < ubatches.size()) { views_fork.resize(ubatches.size()); }
+    auto & v = views_fork[i_next];
+    v.set = true; v.head = mem->head; v.n = mem->n; v.rs_z = mem->rs_z;
+    v.src0.resize(v.n); v.rs_rep.resize(v.n);
+    for (uint32_t j = 0; j < v.n; ++j) { v.src0[j] = mem->cells[v.head + j].src0; v.rs_rep[j] = mem->cells[v.head + j].rs_rep; }
+
+    return true;
+}
+
+bool llama_memory_recurrent_context::replay_fork(uint32_t i) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || mem->n_rs_seq != 0 || i >= views_fork.size() || !views_fork[i].set) {
+        return false;
+    }
+    i_next = i;
     return true;
 }
 
