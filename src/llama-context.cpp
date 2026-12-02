@@ -6035,6 +6035,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 LLAMA_LOG_WARN("%s: layer-major: before the compute (build, alloc, inputs): attention halves %.1f s over %lld graphs, FFN halves %.1f s over %lld graphs\n", __func__,
                         g_lm_prep_us[1] / 1e6, (long long) g_lm_ub_n[1], g_lm_prep_us[2] / 1e6, (long long) g_lm_ub_n[2]);
                 int64_t rs[4]; ggml_backend_sched_realloc_stats_fork(rs, true);
+                void llama_moe_cache_hook_stats_fork(int64_t out[3], bool reset);
+                int64_t hs[3]; llama_moe_cache_hook_stats_fork(hs, true);
+                LLAMA_LOG_WARN("%s: layer-major: stream hooks this call: %lld, %.2f s in them, %.2f s of it planning\n", __func__, (long long) hs[0], hs[1] / 1e6, hs[2] / 1e6);
                 LLAMA_LOG_WARN("%s: layer-major: this call built graphs in %.2f s, allocated them in %.2f s (%lld allocations); %lld reallocations: %.2f s waiting for the backends, %.2f s re-planning; %lld placed by a kept plan\n", __func__,
                         g_lm_bld_us[0] / 1e6, g_lm_bld_us[1] / 1e6, (long long) g_lm_bld_us[2], (long long) rs[0], rs[1] / 1e6, rs[2] / 1e6, (long long) rs[3]);
                 for (int h = 1; h < 3; ++h) {   // the steps between process_ubatch's marks (g_st_m 0..7: entry, apply+tail, graph, alloc, inputs, set_inputs, ...)
