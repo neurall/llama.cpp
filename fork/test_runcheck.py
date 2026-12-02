@@ -50,4 +50,12 @@ assert rc.prompt_feed_fault(12562, 12562, 300.0, False, False) is None and rc.pr
 # stock cells are boxed only for Kimi K3.1 (user 2026-12-02); a whole stock cell gets -c for its prompt + answer
 assert rc.stock_boxed("k31") and not rc.stock_boxed("mm31") and not rc.stock_boxed(None) and not rc.stock_boxed("ernie55")
 assert rc.stock_full_ctx(12562, 1024) == 14336 and rc.stock_full_ctx(1024, 1024) == 3072 and rc.stock_full_ctx(None, 1024) is None and rc.stock_full_ctx(0, 1024) is None
+# the table suffix of a cut run, from the stored note: settle cut once settled -stl, other cuts -cut, a whole run none
+assert rc.cut_suffix("boxed: settle: pp 8448 tok settled; answer 64 out (settled 2.20/s after 64 tok, rate for 1024 incl. the start) prompt_n=8448") == "-stl"
+assert rc.cut_suffix("boxed: settle: pp 12562 tok whole; answer 1024 out prompt_n=12562") == ""
+assert rc.cut_suffix("boxed: settle: pp 12562 tok whole; answer 300 out (out budget 60 s, average 5.00/s over 300 tok, rate for 1024 incl. the start)") == "-cut"
+assert rc.cut_suffix("short: 705 of 1024 tokens | boxed: pp 0 tok, 8.5 s from the first token; t 40 tok, 9.0 s") == "-cut"
+assert rc.cut_suffix("boxed: two-phase: pp 12562 tok whole; t 30 tok, 60 s from a short prompt") == "-cut"
+assert rc.cut_suffix("bp2=b14k1k prompt_n=12562 prompt_s=40.1") == "" and rc.cut_suffix(None) == ""
+assert rc.cut_suffix_of(["prompt_n=1", "boxed: pp 3 tok, 1.0 s"]) == "-cut" and rc.cut_suffix_of([None, "boxed: settle: pp 9 tok settled; answer 1 out"]) == "-stl" and rc.cut_suffix_of([None, ""]) == ""
 print("runcheck: all passed")

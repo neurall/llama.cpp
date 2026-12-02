@@ -1,7 +1,7 @@
 """The rows nobody may pass over (2026-11-30: 11 rows with no answer stayed ok, the quality judge had written no verdict, and the answers went unread).
 flags() says why a row needs a look; report() prints every row of a list with the end of its answer; a flagged row stays open until `run.py check --ack ID --cause ..`
 records why, and `run.py publish --name` refuses while a row of the day is open."""
-import os, sqlite3, time
+import os, re, sqlite3, time
 
 LOOP_UNIQ4 = 0.7   # below it an answer repeats itself (this day's good rows: 0.8-1.0, its loops: 0.58-0.67)
 
@@ -149,3 +149,21 @@ def stock_full_ctx(prompt_tokens, answer_tokens):
     """-c of a whole stock request: prompt + answer + 256 (the chat template's tokens) rounded up to 1024 (stock's --fit cut big models to 4096 and refused a 13k prompt); None when the prompt length is unknown"""
     p, a = num(prompt_tokens), num(answer_tokens) or 0
     return -(-int(p + a + 256) // 1024) * 1024 if p and p > 0 else None
+
+
+def cut_suffix(note):
+    """the suffix a table puts on a cell name whose numbers come from a cut run (user 2026-12-02), from the row's stored note: "-stl" a settle run whose prompt was
+    disconnected once its rate settled ("settle: pp N tok settled"); "-cut" any other cut (stock time box, two-phase or timed answer, a settle answer stopped when
+    settled or at its budget); "" a run that ran whole (a settle whose prompt and answer both ran whole too)"""
+    n = str(note or "")
+    if "boxed: " not in n: return ""
+    if "settle: pp " in n:
+        if re.search(r"settle: pp \d+ tok settled", n): return "-stl"
+        return "-cut" if re.search(r"\((settled [\d.]+/s|out budget)", n) else ""
+    return "-cut"
+
+
+def cut_suffix_of(notes):
+    """one suffix for a table line that shows several rows (ours and stock): -stl before -cut before none"""
+    s = {cut_suffix(n) for n in notes}
+    return "-stl" if "-stl" in s else "-cut" if "-cut" in s else ""

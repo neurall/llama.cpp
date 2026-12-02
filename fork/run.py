@@ -8723,6 +8723,16 @@ def loop_flag(rid):
         return False
 
 
+def cut_tag(*ids):
+    """-stl / -cut / "" on a table's cell name when its shown numbers come from a cut run (runcheck.cut_suffix, from the stored notes: old rows too); display only"""
+    import sqlite3
+    try:
+        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        notes = [(c.execute("select note from runs where rowid=?", (i,)).fetchone() or [None])[0] for i in ids if i]
+    except sqlite3.Error: return ""
+    return __import__("runcheck").cut_suffix_of(notes)
+
+
 def out_len(ours_id, stock_id):
     """`843/345`: tokens of the answer of our run / of the stock run (runs.db n_gen); the asked length is in the prompt column"""
     import sqlite3
@@ -8792,7 +8802,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         elif r.get("stock_row") and res:   # a stock cell and none of ours yet: the stock numbers in the stock columns, ours empty
             st = dict(t=t, p=p, ob="", od="", sb=r.get("sbno") or "?", sd=r.get("sdate") or "", sid=r.get("rid")); t = p = None; rid_show = None
         gt = t / st["t"] if st and t else None; gp = p / st["p"] if st and p and st["p"] else None
-        body.append(dict(name=r["name"], xfer=r.get("xfer") or "", id=str(rid_show or ""), sid=str(st.get("sid") or "") if st else "", prompt=r.get("prompt") or "", out=out_len(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), time=f"{int(el // 60)}:{int(el % 60):02d}" + (f" {min(99, int(100 * el / r['exp']))}%" if el is not None and r.get("exp") else "") if el is not None else f"~{int(r['est'] // 60)}:{int(r['est'] % 60):02d}" if r.get("est") else "", load=r["lt"].split(" p ")[0].replace("l ", ""), fail=bool(r["rc"]), loop=loop_flag(rid_show), t=f(t, 2), p=f(p, 1), g=gpus_used(rid_show),
+        body.append(dict(name=r["name"] + cut_tag(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), xfer=r.get("xfer") or "", id=str(rid_show or ""), sid=str(st.get("sid") or "") if st else "", prompt=r.get("prompt") or "", out=out_len(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), time=f"{int(el // 60)}:{int(el % 60):02d}" + (f" {min(99, int(100 * el / r['exp']))}%" if el is not None and r.get("exp") else "") if el is not None else f"~{int(r['est'] // 60)}:{int(r['est'] % 60):02d}" if r.get("est") else "", load=r["lt"].split(" p ")[0].replace("l ", ""), fail=bool(r["rc"]), loop=loop_flag(rid_show), t=f(t, 2), p=f(p, 1), g=gpus_used(rid_show),
                          st=f(st["t"], 2) if st else "", sp=f(st["p"], 1) if st and st["p"] else "", gt=f(gt, 2), gp=f(gp, 2), gtv=gt, gpv=gp, ppl=(ppl_pair(r.get("model"), st.get("ob")) if st and st.get("ob") else ""), nost=(not st and not r["stock_row"])))
         pn_, og_, _pl = run_tokens(rid_show) if rid_show and t and p and not r.get("ref") and not r.get("stock_row") else (None, None, "")
         bb = best_by_time(r.get("model"), r.get("build"), (pn_, og_) if pn_ and og_ else None) if not r.get("ref") and not r.get("stock_row") and res else None   # this run against the best earlier run of ours, both timed at this run's token mix
