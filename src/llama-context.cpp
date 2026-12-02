@@ -4497,6 +4497,7 @@ struct st_piece {
 };
 void     llama_kv_decode_pad_set_fork(uint32_t pad);   // llama-kv-cache.cpp (declared here, no header edit)
 uint32_t llama_kv_decode_pad_get_fork(void);
+static int64_t g_lm_prep_us[3] = {}, g_lm_ub_n[3] = {};   // layer-major: process_ubatch time before the compute, and graphs, per half (said at the call's head)
 static int64_t g_st_m[8] = {0}, g_st_ms[8] = {0};   // dev: marks inside process_ubatch (entry, after apply+tail, graph decided, reuse/build done, inputs set, freeze/verify done)
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
     llama_kv_cache_set_mask_threads_fork(ubatch.n_tokens > 1 ? (int) cparams.n_threads_batch : (int) cparams.n_threads);   // the mask fill follows the compute threads
@@ -4819,7 +4820,9 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
         }
     }
     if (cparams.moe_cache) { llama_moe_cache_verify_fork(sched.get(), (int32_t) ubatch.n_tokens); }   // --moe verify: the cached experts against the host's copy
-g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }
+    { int llama_lm_phase_fork(); const int ph = llama_lm_phase_fork(); if (ph >= 0 && ph < 3) { g_lm_prep_us[ph] += g_st_m[7] - g_st_m[0]; g_lm_ub_n[ph]++; } }   // layer-major: graph build, alloc and inputs per half
+    const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
@@ -6022,11 +6025,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const int64_t up = llama_moe_cache_up_bytes_fork();
             static int64_t t_mark = 0, t_ph[3] = {};   // wall time of each half (group start to the next group's start)
             const int64_t tn = ggml_time_us();
-            if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; t_ph[0] = t_ph[1] = t_ph[2] = 0; } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; t_ph[lm_phase[lm_g - 1]] += tn - t_mark; }
+            if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; t_ph[0] = t_ph[1] = t_ph[2] = 0; for (int q = 0; q < 3; ++q) { g_lm_prep_us[q] = 0; g_lm_ub_n[q] = 0; } } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; t_ph[lm_phase[lm_g - 1]] += tn - t_mark; }
             up_mark = up; t_mark = tn;
             if (lm_last && said_up++ < 8) {
                 LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB in %.1f s, FFN halves %.2f GB in %.1f s\n", __func__,
                         up_ph[1] / 1e9, t_ph[1] / 1e6, up_ph[2] / 1e9, t_ph[2] / 1e6);
+                LLAMA_LOG_WARN("%s: layer-major: before the compute (build, alloc, inputs): attention halves %.1f s over %lld graphs, FFN halves %.1f s over %lld graphs\n", __func__,
+                        g_lm_prep_us[1] / 1e6, (long long) g_lm_ub_n[1], g_lm_prep_us[2] / 1e6, (long long) g_lm_ub_n[2]);
                 void llama_moe_cache_ssd_log_fork(const char * when);
                 llama_moe_cache_ssd_log_fork("layer-major call");
             }
@@ -6052,9 +6057,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             // sub-chunks in the graph (--moe lm-sub, the model's FFN half): a token costs its state rows (the input's device copy and the copy written in place),
             // one sub-chunk costs the experts' rows
             static const uint32_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (uint32_t) atoi(e) : 512u; }();
-            const double b_tok = 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd;
+            // (only qwen4exp builds the loop; other builders keep their whole rows a token)
+            const bool sub_on = model.arch == LLM_ARCH_QWEN4EXP && n_all > lm_sub;
+            const double b_tok = sub_on ? 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd : b_full;
             uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
-            const uint32_t S_room = lm_super_opt > 0 ? 0 : llama_moe_cache_lm_super_fork(n_all, 0, b_tok, b_full * (double) lm_sub);
+            const uint32_t S_room = lm_super_opt > 0 ? 0 : llama_moe_cache_lm_super_fork(n_all, 0, b_tok, sub_on ? b_full * (double) lm_sub : 0.0);
             lm_S_call = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : S_room > 0 ? S_room : n_all;
             lm_S_n = n_tokens_all;
         }
