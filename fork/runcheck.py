@@ -137,14 +137,6 @@ def prompt_feed_fault(want, got, rate, clocked, cut):
     return None if prompt_len_ok(want, got) else "feed"
 
 
-BOX_MODELS = ("k31",)   # user 2026-12-02 "disable boxed runs do it only for k31": a whole stock request of Kimi K3.1 takes about an hour
-
-
-def stock_boxed(alias):
-    """a stock cell of this model (models.ini alias) is measured by the clock (PERF_BOX); every other model's stock cell runs its whole prompt and answer"""
-    return alias in BOX_MODELS
-
-
 def stock_full_ctx(prompt_tokens, answer_tokens):
     """-c of a whole stock request: prompt + answer + 256 (the chat template's tokens) rounded up to 1024 (stock's --fit cut big models to 4096 and refused a 13k prompt); None when the prompt length is unknown"""
     p, a = num(prompt_tokens), num(answer_tokens) or 0
@@ -168,3 +160,21 @@ def cut_suffix_of(notes):
     """one suffix for a table line that shows several rows (ours and stock): -stl before -cut before none"""
     s = {cut_suffix(n) for n in notes}
     return "-stl" if "-stl" in s else "-cut" if "-cut" in s else ""
+
+
+CUT_SFX_SQL = ("(case when coalesce(note,'') glob '*bp2=b[0-9]*-o[0-9]*' then '-cut' when coalesce(note,'') not like '%boxed: %' then '' "
+               "when note like '%settle: pp %' then (case when note glob '*settle: pp [0-9]* tok settled*' then '-stl' "
+               "when note like '%(settled %' or note like '%(out budget%' then '-cut' else '' end) else '-cut' end)")   # cut_suffix in SQL
+
+
+def cut_show(spec):
+    """the cut suffixes a table or a lookup takes rows of (user 2026-12-02: "cut or stl switch and optional on demand not default, so we dont have chaos comparing
+    apples to apples"): spec = PERF_SHOW_CUT ("", "cut", "stl", "cut,stl"); whole rows always"""
+    w = {x.strip() for x in str(spec or "").split(",")}
+    return {""} | {"-" + x for x in ("cut", "stl") if x in w}
+
+
+def cut_sql(spec):
+    """the SQL condition (with its leading " and ") that keeps only the rows cut_show(spec) takes; "" when every row is taken"""
+    sh = cut_show(spec)
+    return "" if sh >= {"", "-cut", "-stl"} else " and " + CUT_SFX_SQL + " in (" + ",".join("'%s'" % x for x in sorted(sh)) + ")"

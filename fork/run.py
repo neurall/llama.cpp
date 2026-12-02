@@ -2476,10 +2476,15 @@ def stock_arm_sql():
     return " and coalesce(args,'') like '%moe-cache-mib%'" if os.environ.get("STOCK_MOE") else " and coalesce(args,'') not like '%moe-cache-mib%'"
 
 
+def cut_rows_sql():
+    """" and <cond>": only whole rows unless the run asked for -cut / -stl rows (PERF_SHOW_CUT, runcheck.cut_sql: apples to apples by default)"""
+    return __import__("runcheck").cut_sql(os.environ.get("PERF_SHOW_CUT", ""))
+
+
 def stock_cell_sql(gen):
     """the query of `run LIST -nrt` for a stock row of a cell (model, test) on this machine's current hardware (HWF[0]: the date scope, one request at a time) whose answer length is within half and double of gen"""
     return ("select 1 from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1 and tps is not null and coalesce(env,'') not like '%warmpass%'"
-            + stock_arm_sql() + HWF[0] + stock_gen_sql(gen) + " limit 1")
+            + stock_arm_sql() + HWF[0] + stock_gen_sql(gen) + cut_rows_sql() + " limit 1")
 
 
 def stock_gen_sql(gen):
@@ -8589,7 +8594,7 @@ def best_by_time(model, build, mix=None, args=None):
     if not model or not build: return None
     try:
         c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
-        rows = c.execute("select tps, pp, build, n_gen, note, pl, bno, rowid, args from runs where model=? and build not like 'stock%' and build not like 'strata%' and build!=? and cast(ok as integer)=1 and tps is not null and pp is not null and note like '%prompt_n=%'" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'"
+        rows = c.execute("select tps, pp, build, n_gen, note, pl, bno, rowid, args from runs where model=? and build not like 'stock%' and build not like 'strata%' and build!=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and pp is not null and note like '%prompt_n=%'" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'"
                          " and not (coalesce(out_chars,'') != '' and coalesce(n_gen,0) > 0 and cast(out_chars as integer) * 2 < n_gen)", (os.path.basename(model), str(build))).fetchall()
     except sqlite3.Error: return None
     best = None
@@ -8646,9 +8651,9 @@ def ours_reference(model, test):
     import sqlite3
     c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); mo = os.path.basename(model); t = ALIASES.get(test, test); gen = ALIAS_TOKENS.get(test)
     w = " and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else ""
-    o = c.execute("select build, max(ts) from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + "" + w + " group by build order by max(ts) desc limit 1", (mo, t)).fetchone()
+    o = c.execute("select build, max(ts) from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + HWF[0] + "" + w + " group by build order by max(ts) desc limit 1", (mo, t)).fetchone()
     if not o: return None
-    v = c.execute("select tps, pp, bno, start_ts, rowid from runs where model=? and test=? and build=? and cast(ok as integer)=1 and tps is not null and ts >= datetime(?, '-30 minutes')" + HWF[0] + "" + w + " order by ts", (mo, t, o[0], o[1])).fetchall()   # the newest session only: an older run of other settings (a longer prompt, a short answer) is not the reference
+    v = c.execute("select tps, pp, bno, start_ts, rowid from runs where model=? and test=? and build=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and ts >= datetime(?, '-30 minutes')" + HWF[0] + "" + w + " order by ts", (mo, t, o[0], o[1])).fetchall()   # the newest session only: an older run of other settings (a longer prompt, a short answer) is not the reference
     return dict(t=max(x[0] for x in v), p=max(x[1] for x in v if x[1]) if any(x[1] for x in v) else None, id=v[-1][4], bno=int(v[-1][2]) if v[-1][2] else "?", date=str(v[-1][3] or o[1])[:10])
 
 
@@ -8656,10 +8661,10 @@ def known_gain(model, test):
     """overall gain (geometric mean of decode and prompt gain) of the newest build of ours over the newest official stock row, both from runs.db; 0 when either is missing"""
     import sqlite3
     c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); mo = os.path.basename(model); t = ALIASES.get(test, test); gen = ALIAS_TOKENS.get(test)
-    ours = c.execute("select build, max(ts) from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + " group by build order by max(ts) desc limit 1", (mo, t)).fetchone()
+    ours = c.execute("select build, max(ts) from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + HWF[0] + " group by build order by max(ts) desc limit 1", (mo, t)).fetchone()
     if not ours: return 0
-    v = c.execute("select tps, pp from runs where model=? and test=? and build=? and cast(ok as integer)=1 and tps is not null" + HWF[0] + "" + (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else ""), (mo, t, ours[0])).fetchall() or c.execute("select tps, pp from runs where model=? and test=? and build=? and cast(ok as integer)=1 and tps is not null" + HWF[0] + "", (mo, t, ours[0])).fetchall()
-    st = c.execute("select tps, pp from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1 and tps is not null" + stock_arm_sql() + HWF[0] + stock_gen_sql(gen) + " order by ts desc limit 1", (mo, t)).fetchone()
+    v = c.execute("select tps, pp from runs where model=? and test=? and build=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + HWF[0] + "" + (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else ""), (mo, t, ours[0])).fetchall() or c.execute("select tps, pp from runs where model=? and test=? and build=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + HWF[0] + "", (mo, t, ours[0])).fetchall()
+    st = c.execute("select tps, pp from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + stock_arm_sql() + HWF[0] + stock_gen_sql(gen) + " order by ts desc limit 1", (mo, t)).fetchone()
     if not v or not st or not st[0]: return 0
     ti = TEST_IN.get(test) or TEST_IN.get(t) or ""
     gs = [statistics.median(x[0] for x in v) / st[0]] + ([statistics.median(x[1] for x in v if x[1]) / st[1]] if st[1] and any(x[1] for x in v) else [])
@@ -8771,7 +8776,7 @@ def run_id(campaign):
     """runs.db rowid of the newest ok run of a campaign (the id of `run out ID`), None when there is none"""
     import sqlite3
     try:
-        r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select rowid from runs where campaign=? and cast(ok as integer)=1 order by ts desc, rowid desc limit 1", (campaign,)).fetchone()
+        r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select rowid from runs where campaign=? and cast(ok as integer)=1" + cut_rows_sql() + " order by ts desc, rowid desc limit 1", (campaign,)).fetchone()
         return r[0] if r else None
     except sqlite3.Error: return None
 
@@ -8961,7 +8966,7 @@ def stock_row(peek, res, build=None, args=None):
     try:   # rows are stored under the test the alias resolves to (pf12k1k is pf12k with a 1024-token answer): the newest stock row with about that answer length; a stock run with a short answer (64 tokens) is not a comparison for a 1k answer, so there is none then
         gen = ALIAS_TOKENS.get(peek[1]); tst = ALIASES.get(peek[1], peek[1])
         c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
-        q = "select tps, pp, build, bno, start_ts, rowid from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1 and tps is not null" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'{G} order by start_ts desc limit 12"
+        q = "select tps, pp, build, bno, start_ts, rowid from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1 and tps is not null" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'{G}" + cut_rows_sql() + " order by start_ts desc limit 12"
         qa = (os.path.basename(peek[0]), tst)
         hwf_x = re.sub(r" and ts >= '[^']*'", "", HWF[0]) if RELAX_ERA[0] else HWF[0]   # the relaxed lookups below: before the machine change too, unless each state counts alone
         rs = c.execute(q.replace("{G}", stock_gen_sql(gen)), qa).fetchall()
@@ -8970,7 +8975,7 @@ def stock_row(peek, res, build=None, args=None):
         if not rs and RELAX_STOCK[0] and RELAX_LVL[0] >= 1 and gen:   # no stock run of about this answer length: a shorter one, stopped by the clock (stock K3.1: 357 tokens at 0.31 t/s; its decode rate stands, user 2026-11-21)
             rs = c.execute(q.replace(HWF[0], hwf_x).replace("{G}", ""), qa).fetchall()
         if not rs and RELAX_STOCK[0] and RELAX_LVL[0] >= 2:   # shortcut: no stock run on this test at all (K3.1 edit4c, tetrisc): the model's newest stock decode rate on another test, of about this answer length when there is one; no stock prompt rate (another prompt). A stock run of this test replaces it (user 2026-11-21: k31 rows with values, sorted)
-            fb = lambda g: [(t_, None, b_, n_, ts_, id_) for t_, b_, n_, ts_, id_ in c.execute("select tps, build, bno, start_ts, rowid from runs where model=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1 and tps is not null" + hwf_x + " and coalesce(env,'') not like '%warmpass%'" + g + " order by start_ts desc limit 8", (qa[0],)).fetchall()]
+            fb = lambda g: [(t_, None, b_, n_, ts_, id_) for t_, b_, n_, ts_, id_ in c.execute("select tps, build, bno, start_ts, rowid from runs where model=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + hwf_x + " and coalesce(env,'') not like '%warmpass%'" + g + " order by start_ts desc limit 8", (qa[0],)).fetchall()]
             rs = (gen and fb(" and n_gen between %d and %d" % (gen // 2, gen * 2))) or fb("")
         tm = max(x[0] for x in res) if res else 0
         if build and str(build).startswith("stock"): rs = [x for x in rs if abs(float(x[0]) - tm) > 0.002 * tm][:1]   # a stock cell is compared with the previous stock run (this run is already in the table)
@@ -8978,7 +8983,7 @@ def stock_row(peek, res, build=None, args=None):
             rs = [x for x in rs if x[1]]
         _sim = sim_cfg(args)[0]   # a cell with simulated memory (--moe sim-vram/sim-ram): stock cannot be restricted, its baseline is our --fork off with the same limits
         if not (build and str(build).startswith("stock")) and (_sim or not any(x[1] for x in rs)):   # or stock never ran this prompt (cannot load the model, or --fit cut its context to 4096): our build with --fork off is the baseline (user 2026-12-02)
-            _fo = [x[:6] for x in c.execute("select tps, pp, build, bno, start_ts, rowid, args from runs where model=? and test=? and build not like 'stock%' and coalesce(args,'') like '%--fork off%' and cast(ok as integer)=1 and tps is not null and pp > 0" + HWF[0] + " order by ts desc", qa).fetchall() if sim_cfg(x[6])[0] == _sim]
+            _fo = [x[:6] for x in c.execute("select tps, pp, build, bno, start_ts, rowid, args from runs where model=? and test=? and build not like 'stock%' and coalesce(args,'') like '%--fork off%' and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and pp > 0" + HWF[0] + " order by ts desc", qa).fetchall() if sim_cfg(x[6])[0] == _sim]
             if _fo or _sim: rs = _fo
         if not (build and str(build).startswith("stock")) and rs:   # a full stock run beats a clock-cut one (settle: the prompt rate of its first part, decode on a short prompt: Inkling 1617 i/s cut, 803 whole)
             _bx = {i_ for (i_,) in c.execute("select rowid from runs where rowid in (%s) and " % ",".join(str(int(x[5])) for x in rs) + __import__("runcheck").BOXED_SQL)}
@@ -9449,11 +9454,11 @@ def last_run_rec(r, HW):
         c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         top = None
         for use_gen, use_hw in ((True, True), (False, True)) + (() if HW_TEXT[0] else ((False, False),)):   # -hw: never another hardware line
-            q = "select campaign, rowid, bno, start_ts from runs where model=? and test=? and build " + ("like 'stock-b%-official'" if stock else "not like 'stock%' and build not like 'strata%'") + " and cast(ok as integer)=1 and tps is not null and coalesce(env,'') not like '%warmpass%'" + ((HWF[0] if HW_TEXT[0] else " and hw=?") if use_hw else "") + (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen and use_gen else "") + " order by start_ts desc limit 1"
+            q = "select campaign, rowid, bno, start_ts from runs where model=? and test=? and build " + ("like 'stock-b%-official'" if stock else "not like 'stock%' and build not like 'strata%'") + " and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and coalesce(env,'') not like '%warmpass%'" + ((HWF[0] if HW_TEXT[0] else " and hw=?") if use_hw else "") + (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen and use_gen else "") + " order by start_ts desc limit 1"
             top = c.execute(q, (os.path.basename(r["model"]), ALIASES.get(r["test"], r["test"])) + ((HW,) if use_hw and not HW_TEXT[0] else ())).fetchone()
             if top: break
         if not top: return {}
-        res = [(float(t), float(p or 0)) for t, p in c.execute("select tps, pp from runs where campaign=? and cast(ok as integer)=1 and tps is not null order by ts", (top[0],))]
+        res = [(float(t), float(p or 0)) for t, p in c.execute("select tps, pp from runs where campaign=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null order by ts", (top[0],))]
     except sqlite3.Error: return {}
     if stock: return dict(res=res, rid=top[1], st=None, lt=run_times(top[1])[1], sbno=str(top[2] or ""), sdate=str(top[3])[:10])   # the stock numbers in the stock columns, ours empty
     STOCK_REC[0] = None
@@ -9843,7 +9848,8 @@ def run_list(name, argv):
     ap.add_argument("-sc", "-su", "--stock-first", action="store_true", help="every cell runs on the newest official stock binary first, then on -b (same session, so the gain line compares like with like)")
     ap.add_argument("-day", "--day", action="store_true", help="the day power limits (x4 card 220 W, x16 card 280 W) for the whole run, also at night (the schedule drops to 200 W, the loud card 100 W, from 22:00): same as -pl 220/280")
     ap.add_argument("--status", "-status", action="store_true", help="print the table of the cells run today (the -nrt table: t/s, pp, stock, gains) and the cells still to run; nothing is run, started or touched (the web view calls this)")
-    ap.add_argument("--settle", action="store_true", help="every cell of ours on PC1: the prompt until its rate settles (then disconnected), then a short whole request: 64 in 64 out on slow models, 1k in 1024 out on the rest (PERF_SETTLE); slow cells do it anyway")
+    ap.add_argument("-stl", "--settle", dest="settle", action="store_true", help="every cell of ours on PC1: the prompt until its rate settles (then disconnected), then a short whole request: 64 in 64 out on slow models, 1k in 1024 out on the rest (PERF_SETTLE); the tables show settle-cut rows too (-stl). Off by default: every cell runs whole")
+    ap.add_argument("-cut", dest="cut", action="store_true", help="cut runs on demand: every stock cell measured by the clock (PERF_BOX: our prompt and answer times), a slow cell of ours (answer over 5 min) in two phases (PERF_TWO); the tables show cut rows too (-cut). Off by default: every cell runs whole and the tables show only whole rows")
     ap.add_argument("-nrt", "--not-today", nargs="?", type=int, const=1, default=0, metavar="DAYS", help="skip cells (and so models) that already have their runs in runs.db from the last DAYS days (default 1 = today); a stock pulled within those days is not replaced by a newer release")
     ap.add_argument("-hw", metavar="TEXT", help="rows of the machine whose hardware line holds TEXT (comma list, all must match), any date: -hw 3700 (the old 128 GiB desktop), -hw 3975 or -hw 256g (now); stock, best runs and gains all from those rows")
     ap.add_argument("-br", "--best-run", action="store_true", help="the best run column in the tables: our best earlier run of the cell (build, prompt, speeds, ms per token, power)")
@@ -10023,6 +10029,7 @@ def run_list(name, argv):
     if o.stock_args or o.hog_gpu: os.environ["STOCK_RES"] = "1"   # restricted stock: its rows and labels are their own
     if o.stock_opt_moe: o.stock_opt = True; o.stock_moe = o.stock_moe or o.stock_opt_moe
     if o.stock_opt: os.environ["PERF_STOCK_C"] = "1"   # -so: the stock cells keep their -c (strip_ctx_ours)
+    os.environ["PERF_SHOW_CUT"] = ",".join(k for k, f in (("cut", getattr(o, "cut", False) or bool(o.stock_clip)), ("stl", getattr(o, "settle", False))) if f)   # the rows tables and lookups take (cut_rows_sql); the cells inherit it
     if o.stock_moe: os.environ["STOCK_MOE"] = o.stock_moe   # the cell processes read it (run_one)
     if o.not_today and not o.stock and not sb and not o.no_stock_gap and not name.endswith("onepass"): sb = stock_latest(o.dry)   # (not for the one-pass lists: they measure our best prompt size, stock cells there cost hours and compare nothing)   # -nrt also runs the stock cell of a row that has no stock run of its answer length yet (gap filling)
     def stock_missing(r):
@@ -10065,13 +10072,14 @@ def run_list(name, argv):
                 ex = re.sub(r"PERF_PTOK=\d+", f"PERF_PTOK={n}", ex) if mt else ex + (f" --clamp {n}" if n < ptok else "")
                 r["extra"] = " ".join((ex + f" --env PERF_PMARK=b{n}-o{m} --tokens {m}").split()); r["tokens"] = str(m)
                 continue
-        if not __import__("runcheck").stock_boxed(model_alias(r["model"])): continue   # the box only for K3.1 (user 2026-12-02 "disable boxed runs do it only for k31"): every other stock cell runs whole
+        if not getattr(o, "cut", False): continue   # -cut only (user 2026-12-02: "cut or stl switch and optional on demand not default"): by default every stock cell runs whole
         r["extra"] = (r.get("extra") or "") + f" --env PERF_BOX={ot[0]:.1f},{ot[1]:.1f}"   # no line per cell (user 2026-11-21: "remove these unasked for rows")
     for r in rows:   # slow models in two phases (PERF_TWO, user 2026-12-01: "no point of waiting 30 min for output gen and seeing the same pp/s"): our cell whose answer would
         # take over 5 min at the model's last decode rate runs its whole prompt with one answer token, then a short prompt's answer for 60 s. --env PERF_TWO=0 in a row: the whole request
         if o.machine != "pc1" or str(r["_b"]).startswith(("stock", "strata")) or re.search(r"PERF_(TWO|BOX|TBOX|SETTLE)=", r.get("extra") or ""): continue   # W10 cells request through w10cell.py: not there yet
         ra = ours_rates_any(r["model"]); slow = bool(ra and int(r.get("tokens") or 1024) / ra[1] > 300)
-        if slow or getattr(o, "settle", False): r["extra"] = ((r.get("extra") or "") + f" --env PERF_SETTLE={settle_in_tokens(ra)}").strip()   # --settle: every cell; slow ones (answer over 5 min) always
+        if getattr(o, "settle", False): r["extra"] = ((r.get("extra") or "") + f" --env PERF_SETTLE={settle_in_tokens(ra)}").strip()   # -stl / --settle: every cell; nothing by default (whole runs, user 2026-12-02)
+        elif slow and getattr(o, "cut", False): r["extra"] = ((r.get("extra") or "") + " --env PERF_TWO=60").strip()   # -cut: a slow cell (answer over 5 min) in two phases
     if o.one_server:   # -1s (user 2026-11-21: "each cell in same model be just req"): a kept server serves only a cell with its own arguments, and each test brings its own -c; one -c per model and build, its largest cell's prompt + answer
         def _need(r):
             mt_, mk_ = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""), re.fullmatch(r"pf(\d+)k", str(r.get("test")))
@@ -10102,7 +10110,7 @@ def run_list(name, argv):
         cur = {n for n in map(_bno, BUILDS) if n}   # the build numbers under test (one per -b build)
         try:
             for c, t, p, bn, nt in sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute(
-                    "select campaign, tps, pp, bno, note from runs where cast(ok as integer)=1 and tps is not null and date(coalesce(start_ts, ts))>=date('now','localtime','-%d days') and coalesce(env,'') not like '%%warmpass%%'" % (o.not_today - 1) + (HWF[0] if HW_TEXT[0] or o.gaps else " and hw='%s'" % (row_hw() if os.environ.get("RUN_SIMJOE") else HW)) + " order by ts"):   # -hw: the rows of that hardware line; --gaps: of the current hardware   # simjoe rows are stored under pc1joe...: -nrt must look there
+                    "select campaign, tps, pp, bno, note from runs where cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and date(coalesce(start_ts, ts))>=date('now','localtime','-%d days') and coalesce(env,'') not like '%%warmpass%%'" % (o.not_today - 1) + (HWF[0] if HW_TEXT[0] or o.gaps else " and hw='%s'" % (row_hw() if os.environ.get("RUN_SIMJOE") else HW)) + " order by ts"):   # -hw: the rows of that hardware line; --gaps: of the current hardware   # simjoe rows are stored under pc1joe...: -nrt must look there
                 if cur and not o.gaps and not str(c).startswith("stock") and int(bn or 0) not in cur: continue   # --gaps: a run of any build fills the cell
                 done.setdefault(c, []).append((float(t), float(p or 0))); donepn.setdefault(c, []).append((re.search(r"bp2=(\S+)", nt or "") or [None, None])[1])
         except sqlite3.Error as e: print(f"-nrt: runs.db: {e}", flush=True)
