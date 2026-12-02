@@ -17,6 +17,7 @@
 #include "ggml-sched-reset-fork.h"
 #include "ggml-bell-fork.h"
 #include "ggml-span-fork.h"
+#include "ggml-fence-ledger-fork.h"
 #include "ggml-impl.h"
 
 #include <assert.h>
@@ -29,6 +30,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <map>
+#include <set>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -2062,6 +2064,13 @@ struct ggml_backend_sched {
     uint32_t xcopy_src;                                      // fork: the same, source cards only (the stamp behind a card's hand-off, see ggml_sched_chain_stat)
     uint32_t h2d_pending;                                    // fork: bit b = an upload from the CPU's graph memory is queued on backend b's stream and may not have run yet (ggml_backend_sched_copy_input); the next CPU split waits for it
     uint32_t ev_waited;                                      // fork: bit b = this graph has host-waited for events[b][cur_copy] (pipeline): the user inputs of b's later splits go in without a wait (ggml_backend_sched_first_wait)
+    // fork: the fence ledger (ggml-fence-ledger-fork.h): this scheduler's placement per backend (ggml_backend_sched_set_external_buffer) and the event behind
+    // its last graph there; fl_claimed: the backends this graph claimed (their fence is recorded at its end)
+    ggml_backend_buffer_t fl_buf[GGML_SCHED_MAX_BACKENDS];
+    size_t                fl_off[GGML_SCHED_MAX_BACKENDS];
+    size_t                fl_cap[GGML_SCHED_MAX_BACKENDS];
+    ggml_backend_event_t  fl_ev[GGML_SCHED_MAX_BACKENDS];
+    uint32_t              fl_claimed;
     struct ggml_tensor ** graph_inputs;
     int n_graph_inputs;
     int graph_inputs_capacity;
@@ -5563,9 +5572,25 @@ ggml_backend_sched_t ggml_backend_sched_new(
     return sched;
 }
 
+// fork: the fence ledger of every scheduler in the process (ggml_backend_sched_fence_claim)
+static std::mutex   g_fl_mu;
+static fence_ledger g_fl;
+static int64_t      g_fl_waits = 0, g_fl_host = 0, g_fl_host_us = 0;   // guarded by g_fl_mu
+
 void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     if (sched == NULL) {
         return;
+    }
+    // fork: the fence ledger: this scheduler's graphs end before the ledger forgets its ranges (another scheduler may place its graph there next)
+    for (int b = 0; b < sched->n_backends; b++) {
+        if (sched->fl_ev[b] != NULL) { ggml_backend_event_synchronize(sched->fl_ev[b]); }
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_fl_mu);
+        g_fl.release(sched);
+    }
+    for (int b = 0; b < sched->n_backends; b++) {
+        if (sched->fl_ev[b] != NULL) { ggml_backend_event_free(sched->fl_ev[b]); sched->fl_ev[b] = NULL; }
     }
     for (int b = 0; b < sched->n_backends; b++) {
         for (int c = 0; c < sched->n_copies; c++) {
@@ -5733,6 +5758,10 @@ void ggml_backend_sched_set_prefetch_region(ggml_backend_sched_t sched, ggml_bac
 void ggml_backend_sched_set_external_buffer(ggml_backend_sched_t sched, ggml_backend_t backend, ggml_backend_buffer_t buffer, size_t offset, size_t capacity) {
     for (int i = 0; i < sched->n_backends; i++) {
         if (sched->backends[i] == backend) {
+            // the fence ledger claims this range at each graph (ggml_backend_sched_fence_claim); the old range stays recorded as this scheduler's until another takes it
+            sched->fl_buf[i] = buffer;
+            sched->fl_off[i] = buffer ? offset : 0;
+            sched->fl_cap[i] = buffer ? capacity : 0;
             ggml_gallocr_set_external_buffer(sched->galloc, i, buffer, offset, capacity);
             return;
         }
@@ -5830,6 +5859,85 @@ enum ggml_status ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, st
     return err;
 }
 
+// fork: the fence ledger (ggml-fence-ledger-fork.h). Each scheduler's external placement on a card is a range of the card's pool; a graph claims it before its
+// first write there and records its fence (an event on the card's stream) behind its last work there. Where another scheduler's graph used the bytes last,
+// this graph waits for that one's fence first: on the host when this scheduler copies user inputs on the host (the micro-batch pipeline, n_copies > 1: the
+// copy runs outside the card's stream), else on the streams of all its GPU backends (a cross-card copy into this card runs on the source card's stream). A
+// scheduler that only reuses its own bytes never waits (its own stream order and copy events order its graphs). GGML_SCHED_FENCE=0: off (A/B).
+// shortcut: inputs pinned to a GPU backend and written by set_input before the graph would be written before the claim; none are today (inputs live on the CPU)
+
+static bool ggml_backend_sched_fence_on(void) {
+    static const bool on = !(getenv("GGML_SCHED_FENCE") != NULL && atoi(getenv("GGML_SCHED_FENCE")) == 0);
+    return on;
+}
+
+static void ggml_backend_sched_fence_claim(ggml_backend_sched_t sched) {
+    if (!ggml_backend_sched_fence_on()) { return; }
+    std::vector<std::pair<int, fence_ledger::hit>> todo;
+    {
+        std::lock_guard<std::mutex> lk(g_fl_mu);
+        std::vector<fence_ledger::hit> w;
+        for (int b = 0; b < sched->n_backends; b++) {
+            ggml_backend_buffer_t buf = sched->fl_buf[b];
+            if (buf == NULL || sched->fl_cap[b] == 0) { continue; }
+            if (sched->fl_ev[b] == NULL) {
+                sched->fl_ev[b] = ggml_backend_event_new(ggml_backend_get_device(sched->backends[b]));
+                if (sched->fl_ev[b] != NULL) { ggml_backend_event_record(sched->fl_ev[b], sched->backends[b]); }   // recorded once before anyone can wait for it
+            }
+            const uintptr_t lo = (uintptr_t) ggml_backend_buffer_get_base(buf) + sched->fl_off[b];
+            w.clear();
+            g_fl.claim(ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf)), lo, lo + sched->fl_cap[b], sched,
+                       { (void *) sched->fl_ev[b], (void *) sched->backends[b] }, w);
+            for (const fence_ledger::hit & h : w) { todo.push_back({ b, h }); }
+            sched->fl_claimed |= 1u << b;
+        }
+    }
+    if (todo.empty()) { return; }
+    const bool host_side = sched->n_copies > 1;
+    for (const auto & bh : todo) {
+        const int b = bh.first;
+        const fence_ledger::hit & h = bh.second;
+        ggml_backend_event_t ev = (ggml_backend_event_t) h.f.ev;
+        // a stream wait needs the event's own backend kind on every GPU backend of this scheduler; otherwise (and for host copies) the host waits
+        bool same_kind = ev != NULL;
+        for (int g = 0; same_kind && g < sched->n_backends; g++) {
+            ggml_backend_dev_t gd = ggml_backend_get_device(sched->backends[g]);
+            if (ggml_backend_dev_type(gd) != GGML_BACKEND_DEVICE_TYPE_CPU && ggml_backend_dev_backend_reg(gd) != ggml_backend_dev_backend_reg(ev->device)) { same_kind = false; }
+        }
+        const int64_t t0 = ggml_time_us();
+        bool on_host = true;
+        if (ev == NULL) {
+            ggml_backend_synchronize((ggml_backend_t) h.f.be);
+        } else if (host_side || !same_kind) {
+            ggml_backend_event_synchronize(ev);
+        } else {
+            for (int g = 0; g < sched->n_backends; g++) {
+                if (ggml_backend_dev_type(ggml_backend_get_device(sched->backends[g])) != GGML_BACKEND_DEVICE_TYPE_CPU) { ggml_backend_event_wait(sched->backends[g], ev); }
+            }
+            on_host = false;
+        }
+        const int64_t dt = ggml_time_us() - t0;
+        std::lock_guard<std::mutex> lk(g_fl_mu);
+        g_fl_waits++;
+        if (on_host) { g_fl_host++; g_fl_host_us += dt; }
+        static std::set<std::pair<const void *, const void *>> logged;
+        if (logged.insert({ (const void *) sched, h.owner }).second || (g_fl_waits & 1023) == 0) {
+            GGML_LOG_WARN("fence ledger: a graph of scheduler %p on %s starts on %.1f MiB that scheduler %p's last graph used (from %.1f MiB of the pool): "
+                    "waits for its fence %s (%lld us); %lld such waits so far, %lld on the host (%.1f ms)\n",
+                    (const void *) sched, ggml_backend_name(sched->backends[b]), (h.hi - h.lo) / 1048576.0, h.owner,
+                    (h.lo - (uintptr_t) ggml_backend_buffer_get_base(sched->fl_buf[b])) / 1048576.0, on_host ? "on the host" : "on its streams",
+                    (long long) dt, (long long) g_fl_waits, (long long) g_fl_host, g_fl_host_us / 1000.0);
+        }
+    }
+}
+
+static void ggml_backend_sched_fence_record(ggml_backend_sched_t sched) {
+    for (int b = 0; b < sched->n_backends; b++) {
+        if ((sched->fl_claimed >> b & 1) && sched->fl_ev[b] != NULL) { ggml_backend_event_record(sched->fl_ev[b], sched->backends[b]); }
+    }
+    sched->fl_claimed = 0;
+}
+
 enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sched, struct ggml_cgraph * graph) {
     GGML_ASSERT(sched);
     if (!sched->is_reset && !sched->is_alloc) {
@@ -5842,7 +5950,10 @@ enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sch
         }
     }
 
-    return ggml_backend_sched_compute_splits(sched);
+    ggml_backend_sched_fence_claim(sched);   // before the graph's first write into its placement: another scheduler's last graph there ends first
+    const enum ggml_status st = ggml_backend_sched_compute_splits(sched);
+    ggml_backend_sched_fence_record(sched);  // every return of the split loop: what it queued is behind this fence
+    return st;
 }
 
 void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {

@@ -230,6 +230,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
         llama_build_and_test(test-cpuplan-fork.cpp)      # the CPU plan of a decode layer's host steps: no thread team when nothing is computed (ggml-cpu.c)
     endif()
     llama_build_and_test(test-bell-fork.cpp)             # the decode bell: card and host meet once per MoE layer without a driver call (ggml/src/ggml-bell-fork.h), no GPU
+    llama_build_and_test(test-fence-ledger-fork.cpp)     # the fence ledger: a graph waits for another scheduler's last graph on bytes they share (ggml/src/ggml-fence-ledger-fork.h), no GPU
+    llama_build_and_test(test-sched-fence-fork.cpp)      # the 2-card MTP crash without a model: B's host-copied input over A's running graph in one buffer (needs a GPU, skips without)
     llama_build_and_test(test-bellwait-fork.cpp)         # the host's wait for a bell ends when the graph's launch failed (src/llama-bellwait-fork.h), no GPU
     llama_build_and_test(test-oomretry-fork.cpp)         # a kernel-load guard trip is run again also with CUDA's room at its most (src/llama-oomretry-fork.h), no GPU
     llama_build_and_test(test-bell-ops-fork.cpp)         # the bell's two ops on the CPU backend and every GPU found (ggml_moe_bell, ggml_moe_rows)
