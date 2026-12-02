@@ -27,3 +27,7 @@ mimo-i-off,mimo,2,pfbest1k,1024,--fork off,
 qni3-i-off,qwen38,2,pfbest1k,1024,--fork off,
 glm-i-off,glm,2,pfbest1k,1024,--fork off,
 glm35-i-off,glm35,2,pfbest1k,1024,--fork off,
+ink2m-i-8g,ink2m,2,pfbest1k,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
+ink2m-i-8g-off,ink2m,2,pfbest1k,1024,"--fork off --moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
+qwen36-i-8g,qwen36,2,pfbest1k,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
+qwen36-i-8g-off,qwen36,2,pfbest1k,1024,"--fork off --moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
