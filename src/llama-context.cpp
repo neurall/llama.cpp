@@ -6034,7 +6034,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         up_ph[1] / 1e9, t_ph[1] / 1e6, up_ph[2] / 1e9, t_ph[2] / 1e6);
                 LLAMA_LOG_WARN("%s: layer-major: before the compute (build, alloc, inputs): attention halves %.1f s over %lld graphs, FFN halves %.1f s over %lld graphs\n", __func__,
                         g_lm_prep_us[1] / 1e6, (long long) g_lm_ub_n[1], g_lm_prep_us[2] / 1e6, (long long) g_lm_ub_n[2]);
-                LLAMA_LOG_WARN("%s: layer-major: this call built graphs in %.2f s, allocated them in %.2f s (%lld allocations)\n", __func__, g_lm_bld_us[0] / 1e6, g_lm_bld_us[1] / 1e6, (long long) g_lm_bld_us[2]);
+                void ggml_backend_sched_realloc_stats_fork(int64_t out[3], bool reset);
+                int64_t rs[3]; ggml_backend_sched_realloc_stats_fork(rs, true);
+                LLAMA_LOG_WARN("%s: layer-major: this call built graphs in %.2f s, allocated them in %.2f s (%lld allocations); %lld reallocations: %.2f s waiting for the backends, %.2f s re-planning\n", __func__,
+                        g_lm_bld_us[0] / 1e6, g_lm_bld_us[1] / 1e6, (long long) g_lm_bld_us[2], (long long) rs[0], rs[1] / 1e6, rs[2] / 1e6);
                 for (int h = 1; h < 3; ++h) {   // the steps between process_ubatch's marks (g_st_m 0..7: entry, apply+tail, graph, alloc, inputs, set_inputs, ...)
                     LLAMA_LOG_WARN("%s: layer-major: %s halves, s between marks 0-1 %.2f 1-2 %.2f 2-3 %.2f 3-4 %.2f 4-5 %.2f 5-6 %.2f 6-7 %.2f\n", __func__, h == 1 ? "attention" : "FFN",
                             g_lm_step_us[h][0] / 1e6, g_lm_step_us[h][1] / 1e6, g_lm_step_us[h][2] / 1e6, g_lm_step_us[h][3] / 1e6, g_lm_step_us[h][4] / 1e6, g_lm_step_us[h][5] / 1e6, g_lm_step_us[h][6] / 1e6);
