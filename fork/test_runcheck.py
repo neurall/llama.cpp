@@ -37,4 +37,7 @@ _c = sqlite3.connect(":memory:"); _c.execute("create table runs(note text)")
 for _n in ("boxed: pp 0 tok", "short: 705 of 1024 tokens | boxed: pp 0 tok", "no answer: 0 of 1024 tokens | boxed: pp 0 tok", "short: 705 of 1024 tokens", "bp2=b12k1k-mimo prompt_n=1", None):
     _c.execute("insert into runs values (?)", (_n,))
 assert [r[0] for r in _c.execute("select note from runs where " + rc.BOXED_SQL)] == ["boxed: pp 0 tok", "short: 705 of 1024 tokens | boxed: pp 0 tok", "no answer: 0 of 1024 tokens | boxed: pp 0 tok"]
+# a best-prompt cell feeds its stored length within a few tokens (the chat template's own tokens: ERNIE counted 12588 for 12587); a pass more or a cached prompt (0) is still refused
+assert rc.prompt_len_ok(12587, 12588) and rc.prompt_len_ok(12587, 12587) and rc.prompt_len_ok(12587, 12590)
+assert not rc.prompt_len_ok(12587, 12600) and not rc.prompt_len_ok(12562, 0) and not rc.prompt_len_ok(12562, 13074) and not rc.prompt_len_ok(12562, None)
 print("runcheck: all passed")
