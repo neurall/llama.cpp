@@ -895,6 +895,8 @@ llama_context::llama_context(
         // --moe pipe-stock=1 (research): the stock micro-batch pipeline across the cards although the experts are host-resident (tensor overrides). A prompt of several
         // micro-batches (-b > -ub) then has card 1 work on micro-batch k+1 while card 2 works on k: the overlap the single-pass traces lack.
         bool pipeline_parallel = pipe_stock_ok && (!model.has_tensor_overrides() || pipe_stock_opt_fork() == 1);
+        const bool draft_ctx = cparams.ctx_other != nullptr && !cparams.moe_cache;   // a draft: no pipeline (llama_pipe_ctx_on)
+        pipeline_parallel = llama_pipe_ctx_on(pipeline_parallel, draft_ctx);
 
         // pipeline parallelism requires support for async compute and events in all devices
         if (pipe_stock_ok) {
@@ -918,9 +920,9 @@ llama_context::llama_context(
         }
 
         // why the micro-batch pipeline is on or off: the conditions above, one line (a layer layout of the fork may not meet the stock ones)
-        LLAMA_LOG_WARN("%s: pipeline parallelism %s (devices %d, gpu layers %d of %d, split mode %d, offload_kqv %d, tensor overrides %d, pipe-stock %d, moe cache slots %d)\n", __func__,
+        LLAMA_LOG_WARN("%s: pipeline parallelism %s (devices %d, gpu layers %d of %d, split mode %d, offload_kqv %d, tensor overrides %d, pipe-stock %d, moe cache slots %d, draft %d)\n", __func__,
                 pipeline_parallel ? "on" : "off", (int) model.n_devices(), (int) model.n_gpu_layers(), (int) model.hparams.n_layer_all, (int) model.split_mode(),
-                (int) cparams.offload_kqv, (int) model.has_tensor_overrides(), llama_moe_get_opt("pipe-stock") ? atoi(llama_moe_get_opt("pipe-stock")) : 0, (int) cparams.moe_cache_size);
+                (int) cparams.offload_kqv, (int) model.has_tensor_overrides(), llama_moe_get_opt("pipe-stock") ? atoi(llama_moe_get_opt("pipe-stock")) : 0, (int) cparams.moe_cache_size, (int) draft_ctx);
         // fork: on the expert cache path the pipeline is decided at the cache's start (llama-pipe-fork.h: every expert on its layer's card, room for the whole
         // context), and only then turned on. Until then the graph reads the host expert weights, and the pipeline's input copies made them four copies: Qwen3.6
         // two cards asked for 45505 MiB on CUDA0, the reserve failed and the context ran without the pipeline (q5h/relfix_hy4_place-q36r-12k-cache-split-pipe
