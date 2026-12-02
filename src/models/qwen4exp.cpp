@@ -555,6 +555,30 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hc_w, n_tokens);
         ggml_set_input(si->h);
         ggml_set_name(si->h, "lm_state_in");
+        // sub-chunks inside the one graph (--moe lm-sub, default 512 tokens): the experts' intermediates (f32 gate, up, activation, down rows of the k experts,
+        // 0.3 MiB a token) exist for one sub-chunk at a time, the allocator reuses them for the next; only the state rows grow with the super-chunk, so it can
+        // cover the call and each expert is uploaded once a layer (as Strata's walk: its rows parked, the experts run once over all of them). The state is a copy
+        // on the device, each sub-chunk reads its rows and writes the result back in place
+        static const int64_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 512; }();
+        if (n_tokens > lm_sub) {
+            ggml_tensor * x = ggml_dup(ctx0, si->h);
+            res->add_input(std::move(si));
+            ggml_build_forward_expand(gf, x);
+            for (int64_t t0 = 0; t0 < n_tokens; t0 += lm_sub) {
+                const int64_t nt = std::min<int64_t>(lm_sub, n_tokens - t0);
+                ggml_tensor * xv = ggml_view_2d(ctx0, x, hc_w, nt, x->nb[1], (size_t) t0 * x->nb[1]);
+                ggml_tensor * rh = ggml_reshape_3d(ctx0, xv, n_embd, hc, nt);
+                hc_mix m = build_hc_mix(rh, model.layers[il].hc_ffn_norm, model.layers[il].hc_ffn_down, model.layers[il].hc_ffn_up,
+                        model.layers[il].hc_ffn_inject, model.layers[il].hc_ffn_down_inject, il);
+                ggml_tensor * c = build_layer_ffn(m.cur, il);
+                rh = build_hc_combine(rh, c, m.inject, il);
+                ggml_build_forward_expand(gf, ggml_cpy(ctx0, ggml_reshape_2d(ctx0, rh, hc_w, nt), xv));
+            }
+            ggml_set_output(x);
+            cb(x, "lm_state_out", -1);
+            res->t_embd = x;
+            return;
+        }
         ggml_tensor * res_hc = ggml_reshape_3d(ctx0, si->h, n_embd, hc, n_tokens);
         res->add_input(std::move(si));
         hc_mix ffn_mix = build_hc_mix(res_hc,

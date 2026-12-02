@@ -20252,7 +20252,7 @@ extern "C" void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob);   // gg
 // fewest chunks every card's floor allows (each entry one more pass over the super-chunk's tokens, the floor one entry from the tail), then per card the lend
 // the pool can give with the KV zone of the call's cells in place (kvz_lend_potential), less the lend line's fixed part, over the FFN half's bytes per token.
 // 0: no cache (the caller keeps the whole call)
-uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok) {
+uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed) {
     moe_cache * mc = g_cache;
     if (!mc || mc->alias.empty() || n == 0 || bytes_tok <= 0.0) { return 0; }
     // the FEWEST chunks a layer every card's floor allows (1 when a layer fits): the floor then holds the whole layer for all super-chunks, each expert is
@@ -20277,7 +20277,8 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
         // own (its CUDA scratch, 29 MiB at 1011 tokens on PC1), not the prompt graph's intercept: both cut W10's room to 239 MiB, 754-token super-chunks,
         // 1030-1130 GB uploaded a prompt (80-90 s of the 145-165 s call)
         const double pot = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad, cmx));
-        const double fix = hold ? std::max(0.0, la) + entry * (double) std::max(0, N - 1) : (double) (64u << 20);
+        // the FFN half's sub-chunks (qwen4exp: --moe lm-sub) cost `fixed` beside the state rows; held, the layer's other entries stay out of the lend as well
+        const double fix = fixed + (double) (64u << 20) + (hold ? entry * (double) std::max(0, N - 1) : 0.0);
         const double r = pot - fix;
         static int said_r = 0;
         if (said_r++ < 4) { LLAMA_LOG_WARN("moe-cache: layer-major room: lend potential %.0f MiB, prompt-graph intercept %.0f MiB, ring entry %.0f MiB x %d, taken off %.0f MiB\n",
