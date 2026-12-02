@@ -135,3 +135,17 @@ def prompt_feed_fault(want, got, rate, clocked, cut):
         w = num(want)
         return None if w and g <= w + max(4, w // 4000) else "feed"
     return None if prompt_len_ok(want, got) else "feed"
+
+
+BOX_MODELS = ("k31",)   # user 2026-12-02 "disable boxed runs do it only for k31": a whole stock request of Kimi K3.1 takes about an hour
+
+
+def stock_boxed(alias):
+    """a stock cell of this model (models.ini alias) is measured by the clock (PERF_BOX); every other model's stock cell runs its whole prompt and answer"""
+    return alias in BOX_MODELS
+
+
+def stock_full_ctx(prompt_tokens, answer_tokens):
+    """-c of a whole stock request: prompt + answer + 256 (the chat template's tokens) rounded up to 1024 (stock's --fit cut big models to 4096 and refused a 13k prompt); None when the prompt length is unknown"""
+    p, a = num(prompt_tokens), num(answer_tokens) or 0
+    return -(-int(p + a + 256) // 1024) * 1024 if p and p > 0 else None

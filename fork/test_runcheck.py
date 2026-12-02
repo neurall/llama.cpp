@@ -47,4 +47,7 @@ assert rc.prompt_feed_fault(12562, 0, 0.0, True, False) == "no prompt rate" and 
 assert rc.prompt_feed_fault(12562, 8448, 0.0, True, True) == "no prompt rate" and rc.prompt_feed_fault(12562, 13074, 21.5, True, True) == "feed"
 assert rc.prompt_feed_fault(12562, 12563, 21.5, True, False) is None and rc.prompt_feed_fault(12562, 8448, 21.5, True, False) == "feed"
 assert rc.prompt_feed_fault(12562, 12562, 300.0, False, False) is None and rc.prompt_feed_fault(12562, 0, 0.0, False, False) == "feed" and rc.prompt_feed_fault(12587, 12600, 9.0, False, False) == "feed"
+# stock cells are boxed only for Kimi K3.1 (user 2026-12-02); a whole stock cell gets -c for its prompt + answer
+assert rc.stock_boxed("k31") and not rc.stock_boxed("mm31") and not rc.stock_boxed(None) and not rc.stock_boxed("ernie55")
+assert rc.stock_full_ctx(12562, 1024) == 14336 and rc.stock_full_ctx(1024, 1024) == 3072 and rc.stock_full_ctx(None, 1024) is None and rc.stock_full_ctx(0, 1024) is None
 print("runcheck: all passed")
