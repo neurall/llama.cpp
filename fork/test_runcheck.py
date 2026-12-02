@@ -32,4 +32,9 @@ assert rc.box_ok("boxed: pp 0 tok, 8.4 s from the first token; t 0 tok bp2=b14k1
 assert rc.box_ok("short: 705 of 1024 tokens | boxed: pp 0 tok, 8.5 s", "31.0")
 assert not rc.box_ok("boxed: pp 0 tok", 0.0) and not rc.box_ok("boxed: pp 0 tok", None)
 assert not rc.box_ok("short: 705 of 1024 tokens", 31.0) and not rc.box_ok("", 31.0) and not rc.box_ok(None, 31.0)
+# the SQL for a boxed note matches it behind a "short: ..." or "no answer: ..." prefix too (stock_row took only a prefix: recovered rows were skipped, 2026-12-02)
+_c = sqlite3.connect(":memory:"); _c.execute("create table runs(note text)")
+for _n in ("boxed: pp 0 tok", "short: 705 of 1024 tokens | boxed: pp 0 tok", "no answer: 0 of 1024 tokens | boxed: pp 0 tok", "short: 705 of 1024 tokens", "bp2=b12k1k-mimo prompt_n=1", None):
+    _c.execute("insert into runs values (?)", (_n,))
+assert [r[0] for r in _c.execute("select note from runs where " + rc.BOXED_SQL)] == ["boxed: pp 0 tok", "short: 705 of 1024 tokens | boxed: pp 0 tok", "no answer: 0 of 1024 tokens | boxed: pp 0 tok"]
 print("runcheck: all passed")

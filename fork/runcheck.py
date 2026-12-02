@@ -111,3 +111,6 @@ def box_ok(note, tps):
     stored failed (ok=0) with a real decode rate, and stock_row (ok=1 only) never saw it."""
     t = num(tps)
     return "boxed: " in str(note or "") and t is not None and t > 0
+
+
+BOXED_SQL = "coalesce(note,'') like '%boxed: %'"   # a row measured by the clock, behind any "short: ..." / "no answer: ..." prefix of its note (box_ok)
