@@ -9414,10 +9414,14 @@ def cmd_onepass(a):
     import sqlite3
     c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
     b = resolve_build(a.build) if a.build != "latest" else a.build
-    rows = c.execute("select campaign, model, test, pf_passes, pf_pass, pp, note, ts, tps, n_gen from runs where campaign like ? and cast(ok as integer)=1 and pp is not null order by ts", (f"{b}-%-p%-pf%k1k",)).fetchall()
+    rows = c.execute("select campaign, model, test, pf_passes, pf_pass, pp, note, ts, tps, n_gen, pl from runs where campaign like ? and cast(ok as integer)=1 and pp is not null order by ts", (f"{b}-%-p%-pf%k1k",)).fetchall()
     cells = {}
     seen_all = {}   # model -> {prompt tokens: (answer tokens, prompt t/s, decode t/s)}: the last (warm) run of every size, any pass count
-    for camp, model, test, ps, pt, pp, note, ts, tps, n_gen in rows:
+    import runcheck
+    n_cap = sum(1 for r in rows if runcheck.cap_row(r[10], POWER_DAY))   # rows under the night power cap: their speeds are no best (runcheck.cap_row)
+    if n_cap: print(col(33, f"onepass: {n_cap} of {len(rows)} rows ran under the night power cap (pl below {POWER_DAY}): left out"), flush=True)
+    for camp, model, test, ps, pt, pp, note, ts, tps, n_gen, pl in rows:
+        if runcheck.cap_row(pl, POWER_DAY): continue
         m = re.search(r"-p(\d+)-pf\d+k1k$", camp)
         if not m: continue
         nt = re.search(r"prompt_n=(\d+)", note or "")
