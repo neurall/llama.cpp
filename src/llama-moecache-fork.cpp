@@ -20245,12 +20245,10 @@ extern "C" void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob);   // gg
 uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok) {
     moe_cache * mc = g_cache;
     if (!mc || mc->alias.empty() || n == 0 || bytes_tok <= 0.0) { return 0; }
-    int N = cs_forced();
-    // the FEWEST chunks a layer every card's floor allows (1 when a layer fits): the floor then holds the whole layer for all super-chunks and the lend room is what
-    // is left beside it. The most chunks (8) streamed the layer anew for every super-chunk (1.04 GB each) and let the lend take the blocks the layer needed
-    // (Qwen3.8 sim-vram 8192, 2026-12-01: "layer 16 finds too few blocks ... 8 free, 600 lent", row 39383)
-    if (N <= 0) { for (int c : cs_cand) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; break; } } }
-    if (N > 0) { cs_apply(mc, N); }
+    // the ring stays at the call's chunks (cs_pick): holding the whole layer (1 chunk) took the room the FFN half needs, so its super-chunks were refused and
+    // halved to 423 tokens (37 graphs a layer, 158-217 i/s), while the call's ring at lm-super=4096 was never refused, 561 i/s, and still uploaded each
+    // expert about once a prompt: 37 GB against 198 GB without layer-major (Qwen3.8 14k, sim-vram 8192, PC1, 2026-12-02)
+    const int N = g_cs_n.load();
     double room = -1.0;
     for (const auto & a : mc->alias) {
         size_t pad = 1, cmx = 0, cells = cells_end;
