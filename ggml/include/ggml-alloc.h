@@ -61,6 +61,10 @@ GGML_API void ggml_gallocr_reserve_n_size(
     const int * node_buffer_ids,
     const int * leaf_buffer_ids,
     size_t * sizes);
+// fork: plans kept per graph shape: store after a reserve, load (true: placed as before, no planning) before planning again
+GGML_API void ggml_gallocr_plan_store_fork(ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids);
+GGML_API bool ggml_gallocr_plan_load_fork (ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids);
+
 GGML_API bool ggml_gallocr_reserve_n(
     ggml_gallocr_t galloc,
     struct ggml_cgraph * graph,

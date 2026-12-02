@@ -2990,8 +2990,8 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
 }
 
 // fork: reallocations of the scheduler's graphs (count, us waiting for the backends, us re-planning), read by llama-context's layer-major line
-static int64_t g_sched_realloc_fork[3] = {};
-void ggml_backend_sched_realloc_stats_fork(int64_t out[3], bool reset) { for (int i = 0; i < 3; ++i) { out[i] = g_sched_realloc_fork[i]; if (reset) { g_sched_realloc_fork[i] = 0; } } }
+static int64_t g_sched_realloc_fork[4] = {};   // + [3] graphs placed by a kept plan
+void ggml_backend_sched_realloc_stats_fork(int64_t out[4], bool reset) { for (int i = 0; i < 4; ++i) { out[i] = g_sched_realloc_fork[i]; if (reset) { g_sched_realloc_fork[i] = 0; } } }
 
 static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
     bool backend_ids_changed = false;
@@ -3014,6 +3014,12 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
 
     // allocate graph
     if (backend_ids_changed || !ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
+        // fork: a graph of a shape planned before is placed by that plan: no synchronisation, no planning (GGML_GALLOC_PLANS=0: off)
+        if (ggml_gallocr_plan_load_fork(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids) &&
+            ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
+            g_sched_realloc_fork[3]++;
+            return true;
+        }
 #ifndef NDEBUG
         GGML_LOG_DEBUG("%s: failed to allocate graph, reserving (backend_ids_changed = %d)\n", __func__, backend_ids_changed);
 #endif
@@ -3049,6 +3055,7 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
             return false;
         }
         g_sched_realloc_fork[0]++; g_sched_realloc_fork[1] += t_s1 - t_s0; g_sched_realloc_fork[2] += ggml_time_us() - t_s1;
+        ggml_gallocr_plan_store_fork(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids);
         if (!ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
             GGML_LOG_ERROR("%s: failed to allocate graph\n", __func__);
             return false;

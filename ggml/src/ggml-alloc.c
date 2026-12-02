@@ -559,6 +559,24 @@ struct ggml_gallocr {
     int n_held, held_head, held_cap;
     int spread;    // the window of the graph being planned, in nodes (0: bytes go back at once, as stock)
     int node_i;    // the node being planned
+
+    // fork: plans kept per graph shape (ggml_gallocr_plan_load_fork / _store_fork)
+    struct galloc_plan * plans;
+    int n_plans;
+    uint64_t plan_clock;
+};
+
+// fork: a plan made for a graph of one shape (its ops, types, shapes, views, flags, op params and the backend of each tensor), kept so a graph of that shape
+// is placed again without planning: layer-major prompts alternate attention halves (two layer types) and FFN halves, every switch re-planned and the scheduler
+// synchronised all backends first (PC1 Qwen3.8 15.5k: 337 allocations a call, 15.3 s, 45 ms each). Strata carves its buffers once a session; this keeps the
+// plans and checks the buffers still hold them
+#define GALLOC_PLANS_MAX 16
+struct galloc_plan {
+    uint64_t sig, used;
+    int n_nodes, n_leafs;
+    struct node_alloc * na;
+    struct leaf_alloc * la;
+    size_t * need;   // [n_buffers * GGML_VBUFFER_MAX_CHUNKS] the end of the furthest tensor per buffer and chunk
 };
 
 // fork: a decode graph runs on several streams of a card at once (ggml-streams-fork.h), and two launches that touch the same memory keep their graph
@@ -766,6 +784,8 @@ void ggml_gallocr_free(ggml_gallocr_t galloc) {
 
     free(galloc->peak);
     free(galloc->held);
+    for (int i = 0; i < galloc->n_plans; i++) { free(galloc->plans[i].na); free(galloc->plans[i].la); free(galloc->plans[i].need); }
+    free(galloc->plans);
 
     for (int i = 0; i < galloc->n_buffers; i++) {
         if (galloc->buffers != NULL) {
@@ -1308,6 +1328,114 @@ bool ggml_gallocr_reserve_n(ggml_gallocr_t galloc, struct ggml_cgraph * graph, c
 
 bool ggml_gallocr_reserve(ggml_gallocr_t galloc, struct ggml_cgraph *graph) {
     return ggml_gallocr_reserve_n(galloc, graph, NULL, NULL);
+}
+
+static uint64_t galloc_mix(uint64_t h, uint64_t v) { return (h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2))) * 0x100000001b3ULL; }
+
+static uint64_t galloc_tensor_sig(const struct ggml_tensor * t) {
+    uint64_t h = galloc_mix((uint64_t) t->op, (uint64_t) t->type);
+    for (int k = 0; k < GGML_MAX_DIMS; k++) { h = galloc_mix(h, (uint64_t) t->ne[k]); h = galloc_mix(h, (uint64_t) t->nb[k]); }
+    h = galloc_mix(h, (uint64_t) t->flags);
+    h = galloc_mix(h, (uint64_t) t->view_offs);
+    h = galloc_mix(h, (uint64_t) ((t->view_src != NULL) | ((t->data != NULL) << 1)));
+    for (size_t k = 0; k < GGML_MAX_OP_PARAMS / sizeof(int32_t); k++) { h = galloc_mix(h, (uint64_t) (uint32_t) t->op_params[k]); }
+    return h;
+}
+
+static uint64_t galloc_graph_sig(const struct ggml_cgraph * graph, const int * node_ids, const int * leaf_ids) {
+    uint64_t h = galloc_mix((uint64_t) graph->n_nodes, (uint64_t) graph->n_leafs);
+    for (int i = 0; i < graph->n_nodes; i++) {
+        const struct ggml_tensor * n = graph->nodes[i];
+        h = galloc_mix(h, galloc_tensor_sig(n));
+        h = galloc_mix(h, node_ids ? (uint64_t) node_ids[i] : 0);
+        for (int j = 0; j < GGML_MAX_SRC; j++) { h = galloc_mix(h, n->src[j] ? galloc_tensor_sig(n->src[j]) : 0); }
+    }
+    for (int i = 0; i < graph->n_leafs; i++) {
+        h = galloc_mix(h, galloc_tensor_sig(graph->leafs[i]));
+        h = galloc_mix(h, leaf_ids ? (uint64_t) leaf_ids[i] : 0);
+    }
+    return h;
+}
+
+static bool galloc_plans_on(void) {
+    static int on = -1;
+    if (on < 0) { const char * e = getenv("GGML_GALLOC_PLANS"); on = !(e != NULL && atoi(e) == 0); }
+    return on != 0;
+}
+
+static void galloc_need_add(size_t * need, const struct tensor_alloc * ta) {
+    if (ta->buffer_id < 0 || ta->addr.offset == SIZE_MAX || ta->size_max == 0 || ta->addr.chunk < 0 || ta->addr.chunk >= GGML_VBUFFER_MAX_CHUNKS) { return; }
+    size_t * e = &need[ta->buffer_id * GGML_VBUFFER_MAX_CHUNKS + ta->addr.chunk];
+    if (ta->addr.offset + ta->size_max > *e) { *e = ta->addr.offset + ta->size_max; }
+}
+
+void ggml_gallocr_plan_store_fork(ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_ids, const int * leaf_ids) {
+    if (!galloc_plans_on() || galloc->n_nodes != graph->n_nodes || galloc->n_leafs != graph->n_leafs) { return; }
+    const uint64_t sig = galloc_graph_sig(graph, node_ids, leaf_ids);
+    if (galloc->plans == NULL) { galloc->plans = (struct galloc_plan *) calloc(GALLOC_PLANS_MAX, sizeof(struct galloc_plan)); GGML_ASSERT(galloc->plans != NULL); }
+    int k = -1;
+    for (int i = 0; i < galloc->n_plans; i++) { if (galloc->plans[i].sig == sig) { k = i; } }
+    if (k < 0 && galloc->n_plans < GALLOC_PLANS_MAX) { k = galloc->n_plans++; }
+    if (k < 0) { k = 0; for (int i = 1; i < galloc->n_plans; i++) { if (galloc->plans[i].used < galloc->plans[k].used) { k = i; } } }
+    struct galloc_plan * p = &galloc->plans[k];
+    free(p->na); free(p->la); free(p->need);
+    p->sig = sig; p->used = ++galloc->plan_clock; p->n_nodes = graph->n_nodes; p->n_leafs = graph->n_leafs;
+    p->na   = (struct node_alloc *) malloc(sizeof(struct node_alloc) * (size_t) (p->n_nodes > 0 ? p->n_nodes : 1));
+    p->la   = (struct leaf_alloc *) malloc(sizeof(struct leaf_alloc) * (size_t) (p->n_leafs > 0 ? p->n_leafs : 1));
+    p->need = (size_t *) calloc((size_t) galloc->n_buffers * GGML_VBUFFER_MAX_CHUNKS, sizeof(size_t));
+    GGML_ASSERT(p->na && p->la && p->need);
+    memcpy(p->na, galloc->node_allocs, sizeof(struct node_alloc) * (size_t) p->n_nodes);
+    memcpy(p->la, galloc->leaf_allocs, sizeof(struct leaf_alloc) * (size_t) p->n_leafs);
+    for (int i = 0; i < p->n_nodes; i++) { galloc_need_add(p->need, &p->na[i].dst); for (int j = 0; j < GGML_MAX_SRC; j++) { galloc_need_add(p->need, &p->na[i].src[j]); } }
+    for (int i = 0; i < p->n_leafs; i++) { galloc_need_add(p->need, &p->la[i].leaf); }
+}
+
+bool ggml_gallocr_plan_load_fork(ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_ids, const int * leaf_ids) {
+    if (!galloc_plans_on() || galloc->n_plans == 0) { return false; }
+    const uint64_t sig = galloc_graph_sig(graph, node_ids, leaf_ids);
+    struct galloc_plan * p = NULL;
+    for (int i = 0; i < galloc->n_plans; i++) {
+        if (galloc->plans[i].sig == sig && galloc->plans[i].n_nodes == graph->n_nodes && galloc->plans[i].n_leafs == graph->n_leafs) { p = &galloc->plans[i]; }
+    }
+    if (p == NULL) { return false; }
+    // the buffers must hold the plan as they are now: an external one (a lend) is set up again as reserve does it
+    for (int b = 0; b < galloc->n_buffers; b++) {
+        const size_t * need = &p->need[b * GGML_VBUFFER_MAX_CHUNKS];
+        bool used = false;
+        for (int c = 0; c < GGML_VBUFFER_MAX_CHUNKS; c++) { used = used || need[c] > 0; }
+        if (!used) { continue; }
+        if (galloc->buffers[b] == NULL) {
+            if (galloc->ext_buf[b] == NULL) { return false; }
+            for (int c = 1; c < GGML_VBUFFER_MAX_CHUNKS; c++) { if (need[c] > 0) { return false; } }
+            if (need[0] > galloc->ext_cap[b]) { return false; }
+            struct vbuffer * vb = (struct vbuffer *) calloc(1, sizeof(struct vbuffer));
+            GGML_ASSERT(vb != NULL);
+            vb->chunks[0] = galloc->ext_buf[b];
+            vb->offset    = galloc->ext_off[b];
+            vb->capacity  = galloc->ext_cap[b];
+            galloc->buffers[b] = vb;
+        }
+        for (int c = 0; c < GGML_VBUFFER_MAX_CHUNKS; c++) {
+            if (need[c] > 0 && need[c] > ggml_vbuffer_chunk_size(galloc->buffers[b], c)) { return false; }
+        }
+    }
+    if (galloc->n_nodes < p->n_nodes) {
+        free(galloc->node_allocs);
+        galloc->node_allocs = (struct node_alloc *) calloc((size_t) p->n_nodes, sizeof(struct node_alloc));
+        GGML_ASSERT(galloc->node_allocs != NULL);
+    }
+    if (galloc->n_leafs < p->n_leafs) {
+        free(galloc->leaf_allocs);
+        galloc->leaf_allocs = (struct leaf_alloc *) calloc((size_t) p->n_leafs, sizeof(struct leaf_alloc));
+        GGML_ASSERT(galloc->leaf_allocs != NULL);
+    }
+    memcpy(galloc->node_allocs, p->na, sizeof(struct node_alloc) * (size_t) p->n_nodes);
+    memcpy(galloc->leaf_allocs, p->la, sizeof(struct leaf_alloc) * (size_t) p->n_leafs);
+    galloc->n_nodes = p->n_nodes;
+    galloc->n_leafs = p->n_leafs;
+    for (int i = 0; i < galloc->n_buffers; i++) { galloc->peak[i] = SIZE_MAX; }
+    p->used = ++galloc->plan_clock;
+    return true;
 }
 
 static void ggml_gallocr_init_tensor(ggml_gallocr_t galloc, struct ggml_tensor * tensor, struct tensor_alloc * tensor_alloc) {
