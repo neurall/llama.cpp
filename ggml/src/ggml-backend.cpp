@@ -6079,6 +6079,12 @@ enum ggml_status ggml_backend_tensor_alloc(ggml_backend_buffer_t buffer, struct 
     GGML_ASSERT(tensor->data == NULL);
     GGML_ASSERT(tensor->view_src == NULL);
     GGML_ASSERT(addr >= ggml_backend_buffer_get_base(buffer));
+    if (!ggml_backend_buffer_is_meta(buffer) && (char *) addr + ggml_backend_buffer_get_alloc_size(buffer, tensor) > (char *) ggml_backend_buffer_get_base(buffer) + ggml_backend_buffer_get_size(buffer)) {
+        // fork: name what is placed past the end (layer-major FFN half on W10, 2026-12-02)
+        GGML_LOG_ERROR("%s: tensor '%s' (op %s, %zu bytes) at offset %zu of buffer %s (%zu bytes): ends %zu bytes past it\n", __func__, tensor->name, ggml_op_name(tensor->op),
+            ggml_backend_buffer_get_alloc_size(buffer, tensor), (size_t) ((char *) addr - (char *) ggml_backend_buffer_get_base(buffer)), ggml_backend_buffer_name(buffer),
+            ggml_backend_buffer_get_size(buffer), (size_t) ((char *) addr + ggml_backend_buffer_get_alloc_size(buffer, tensor) - (char *) ggml_backend_buffer_get_base(buffer)) - ggml_backend_buffer_get_size(buffer));
+    }
     GGML_ASSERT(ggml_backend_buffer_is_meta(buffer) ||
         (char *) addr + ggml_backend_buffer_get_alloc_size(buffer, tensor) <=
         (char *) ggml_backend_buffer_get_base(buffer) + ggml_backend_buffer_get_size(buffer));
