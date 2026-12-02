@@ -18,6 +18,7 @@ mm31-i,mm31,2,pfbest1k,1024,,
 ernie55-i,ernie55,2,pfbest1k,1024,,
 qwen36-i,qwen36,2,pfbest1k,1024,,
 mm31-i-off,mm31,2,pfbest1k,1024,--fork off,
+mm31-i-sfull,mm31,2,pfbest1k,1024,,--env PERF_BOX=off
 ernie55-i-off,ernie55,2,pfbest1k,1024,--fork off,
 hy4-i-off,hy4,2,pfbest1k,1024,--fork off,
 ink2m-i-sfull,ink2m,2,pfbest1k,1024,,--env PERF_BOX=off
