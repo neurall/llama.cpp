@@ -6045,9 +6045,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317
             const auto & hp = model.hparams;
             const double hcm = hp.dsv4_hc_mult > 0 ? (double) hp.dsv4_hc_mult : 1.0;
-            const double b_tok = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + 3.0 * hcm * (double) hp.n_embd);
-            uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok);
-            const uint32_t S_room = lm_super_opt > 0 ? 0 : llama_moe_cache_lm_super_fork(n_all, 0, b_tok);
+            const double b_full = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + 3.0 * hcm * (double) hp.n_embd);
+            // sub-chunks in the graph (--moe lm-sub, the model's FFN half): a token costs its state rows (the input's device copy and the copy written in place),
+            // one sub-chunk costs the experts' rows
+            static const uint32_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (uint32_t) atoi(e) : 512u; }();
+            const double b_tok = 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd;
+            uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
+            const uint32_t S_room = lm_super_opt > 0 ? 0 : llama_moe_cache_lm_super_fork(n_all, 0, b_tok, b_full * (double) lm_sub);
             lm_S_call = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : S_room > 0 ? S_room : n_all;
             lm_S_n = n_tokens_all;
         }
