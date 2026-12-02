@@ -36,7 +36,8 @@ static inline bool llama_pipe_on(const llama_pipe_in & p) { return llama_pipe_wh
 // copies overwrote bytes the previous shape's graph still read on the card: Qwen3.8 + MTP draft on 2 x 3090 at 100 W, the catch-up's KV row write read f32
 // data as its row index (k_set_rows "Out of range Address" on card 1, 2026-12-02; per-shape schedulers since 11-29). Without the pipeline a scheduler's
 // inputs go up on the card's own stream, behind every graph queued there before.
-static inline bool llama_pipe_ctx_on(bool stock_on, bool draft_ctx) { return stock_on && !draft_ctx; }
+// --moe draft-pipe=1 (research): a draft takes the stock answer again, to test the scheduler's fence ledger (ggml-fence-ledger-fork.h) on the old trigger
+static inline bool llama_pipe_ctx_on(bool stock_on, bool draft_ctx, int draft_opt = -1) { return stock_on && (!draft_ctx || draft_opt == 1); }
 
 // The prompt paths while the pipeline runs: layer parallel computes each layer's experts on the layer's own card from its blocks, with no host step. The other
 // paths copy layers to another card (the stream, the mix, the predictions' arms) or read each layer's picks back to the host (the prompt chain's uploads, the

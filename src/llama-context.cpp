@@ -896,7 +896,7 @@ llama_context::llama_context(
         // micro-batches (-b > -ub) then has card 1 work on micro-batch k+1 while card 2 works on k: the overlap the single-pass traces lack.
         bool pipeline_parallel = pipe_stock_ok && (!model.has_tensor_overrides() || pipe_stock_opt_fork() == 1);
         const bool draft_ctx = cparams.ctx_other != nullptr && !cparams.moe_cache;   // a draft: no pipeline (llama_pipe_ctx_on)
-        pipeline_parallel = llama_pipe_ctx_on(pipeline_parallel, draft_ctx);
+        pipeline_parallel = llama_pipe_ctx_on(pipeline_parallel, draft_ctx, [] { const char * e = llama_moe_get_opt("draft-pipe"); return e ? atoi(e) : -1; }());
 
         // pipeline parallelism requires support for async compute and events in all devices
         if (pipe_stock_ok) {
