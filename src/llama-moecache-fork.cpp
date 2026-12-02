@@ -20255,7 +20255,10 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
         for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); cmx = std::max(cmx, r.cells_max); cells = std::max(cells, r.rows ? r.rows() : 0); } }
         double la = 0.0, lb = 0.0;
         ppx_lend_line(need_pts(a, cells), la, lb);
-        const double r = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad, cmx)) - std::max(0.0, la);
+        // the layer's other N-1 entries live in cache blocks in front of the floor: a lend over them evicts the layer and every super-chunk streams it again
+        // (6767-token super-chunks at 2 chunks a layer: 150 GB uploaded a prompt against 33.5 GB at 4377, Qwen3.8 14k sim-vram 8192, 2026-12-02)
+        const double entry = a.tail_end > a.floor_end ? (double) (a.tail_end - a.floor_end) : 0.0;
+        const double r = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad, cmx)) - std::max(0.0, la) - entry * (double) std::max(0, N - 1);
         room = room < 0.0 ? r : std::min(room, r);
     }
     const uint32_t S = room <= 0.0 ? 256u : (uint32_t) std::max(256.0, std::min((double) n, std::floor(room / bytes_tok)));
