@@ -2941,14 +2941,21 @@ def timeboxed_request(path, body, pp_s, tg_s, port):
     def cancel(box):   # disconnect: the server drops the request when it next looks at the socket; nothing is waited for
         try: box["c"].sock.shutdown(2); box["c"].close()
         except Exception: pass
+    def prog():   # a stock build with the measurement patch (GET /progress, ~/lc branch stock_progress): tokens computed so far, inside a batch too, answered at once
+        try: return float(json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/progress", timeout=5))["tokens"])
+        except Exception: return None
     def seen(box):
         sl = slots()
         if not sl: return None
         x = next((y for y in sl if y.get("is_processing")), sl[0])
         return int(x.get("n_prompt_tokens_processed", 0) or 0) + int(x.get("n_prompt_tokens_cache", 0) or 0), int(((x.get("next_token") or [{}])[0]).get("n_decoded", 0) or 0)
+    p0 = prog()   # /slots answers only between batches (a 2048-token batch at 1 t/s: 34 min): with /progress the prompt is sampled inside a batch
+    if p0 is not None: PROCSTAT["boxed_progress"] = 1
     box = {}; threading.Thread(target=fire, args=(body, box), daemon=True).start(); t0 = time.time(); pp_samples = []; t_first = n_first = None
     while "r" not in box and "e" not in box:
-        time.sleep(0.5); v = seen(box); now = time.time()
+        time.sleep(0.5); now = time.time()
+        if p0 is not None: p_ = prog(); v = (int(p_ - p0), 0) if p_ is not None else None
+        else: v = seen(box)
         if v: pp_samples.append((now, v[0]))
         if v and v[0] >= 1 and t_first is None: t_first, n_first = now, v[0]   # the timer starts at the first received prompt token
         if t_first is None:
@@ -2972,7 +2979,7 @@ def timeboxed_request(path, body, pp_s, tg_s, port):
         if not tstart and now - t1 >= 8 * pp_s + 8 * tg_s + 1800: break
     t_rate = box_rate(t_samples); n_dec = t_samples[-1][1] if t_samples else 0
     cancel(box2)
-    PROCSTAT["boxed"] = f"pp {pp_done} tok, {pp_s:.1f} s from the first token" + (" (first batch only)" if PROCSTAT.get("boxed_first_batch") else "") + f"; t {n_dec} tok, {tg_s:.1f} s from the first token"
+    PROCSTAT["boxed"] = f"pp {pp_done} tok, {pp_s:.1f} s from the first token" + (" (first batch only)" if PROCSTAT.get("boxed_first_batch") else "") + (" (in-batch progress)" if PROCSTAT.get("boxed_progress") else "") + f"; t {n_dec} tok, {tg_s:.1f} s from the first token"
     return {"timings": {"prompt_n": pp_done, "prompt_per_second": pp_rate, "prompt_ms": pp_el * 1000, "predicted_n": n_dec, "predicted_per_second": t_rate, "predicted_ms": (n_dec / t_rate * 1000) if t_rate else 0}, "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "box"}]}
 
 
