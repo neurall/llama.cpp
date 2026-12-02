@@ -1813,9 +1813,11 @@ def strip_ctx_ours(build, args, quiet=False):
     """our builds size their context themselves: any -c / --ctx-size in their arguments is dropped (user, many times, last 2026-11-30: "our runs shall not
     have any -c", "and for other forks dont set it either"). args: a list or a string, returned in the same form; the dropped words are printed"""
     if CTX_OK_BUILDS and str(build).startswith(CTX_OK_BUILDS): return args
+    keep_c = str(build).startswith("stock") and os.environ.get("PERF_STOCK_C") == "1"   # -so (user 2026-12-02 "give stock -c for those cells"): --fit cut big models' context to 4096 and stock refused the 12k prompt
     w = shlex.split(args) if isinstance(args, str) else list(args)
     out, gone, i = [], [], 0
     while i < len(w):
+        if keep_c and w[i] in ("-c", "--ctx-size") and i + 1 < len(w): out += w[i:i + 2]; i += 2; continue
         if w[i] in AUTO_FLAGS and i + 1 < len(w): gone += w[i:i + 2]; i += 2; continue
         if w[i].split("=", 1)[0] in AUTO_FLAGS and "=" in w[i]: gone.append(w[i]); i += 1; continue
         out.append(w[i]); i += 1
@@ -9994,6 +9996,7 @@ def run_list(name, argv):
     sb = stock_latest(o.dry) if o.stock_first and not o.stock else None
     if o.stock_args or o.hog_gpu: os.environ["STOCK_RES"] = "1"   # restricted stock: its rows and labels are their own
     if o.stock_opt_moe: o.stock_opt = True; o.stock_moe = o.stock_moe or o.stock_opt_moe
+    if o.stock_opt: os.environ["PERF_STOCK_C"] = "1"   # -so: the stock cells keep their -c (strip_ctx_ours)
     if o.stock_moe: os.environ["STOCK_MOE"] = o.stock_moe   # the cell processes read it (run_one)
     if o.not_today and not o.stock and not sb and not o.no_stock_gap and not name.endswith("onepass"): sb = stock_latest(o.dry)   # (not for the one-pass lists: they measure our best prompt size, stock cells there cost hours and compare nothing)   # -nrt also runs the stock cell of a row that has no stock run of its answer length yet (gap filling)
     def stock_missing(r):
