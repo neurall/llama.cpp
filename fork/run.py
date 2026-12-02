@@ -3694,7 +3694,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 row["md5"] = hashlib.md5(res["content"].encode()).hexdigest()[:8]
             row.update(PROCSTAT)   # load time, rss, GPU log and power of the request window (--gpulog)
             row.update(cache_stats(open(logf).read()))
-            row.update(ok=1 if row.get("pp_tps") else 0, args=" ".join(args))
+            row.update(ok=1 if row.get("pp_tps") or __import__("runcheck").box_ok(row.get("note"), row.get("tps")) else 0, args=" ".join(args))   # a boxed row without a prompt rate keeps its measured decode (runcheck.box_ok)
             if _canary:   # exact answer check: a wrong code means the prompt was computed wrong (or the model cannot recall it: compare with a stock or one-card row)
                 _got = canary_score(row["output"], _canary_want)
                 row["note"] = f"canary {_got}/{len(_canary_want)} | " + str(row.get("note") or "")
@@ -4719,7 +4719,7 @@ def store(row, build, test, rec, note, hw, vstr):
             d.update(decisions(txt[pos:]))
             row.update({k: v for k, v in d.items() if k.startswith("pf_") or k in ("layout", "placement", "ubatch_max")})
             if not d.get("pf_mode"): row["pf_mode"] = "no-decision"
-    if no_answer(row.get("n_gen"), int(OVR.get("tokens") or 0)) and row.get("ok", 1):
+    if no_answer(row.get("n_gen"), int(OVR.get("tokens") or 0)) and row.get("ok", 1) and not __import__("runcheck").box_ok(row.get("note"), row.get("tps")):   # a boxed row is cut by design
         row["ok"] = 0; row["note"] = (f"no answer: {row.get('n_gen'):.0f} of {OVR.get('tokens')} tokens | " + str(row.get("note") or ""))[:400]
     elif (_sn := __import__("runcheck").short_note(row.get("n_gen"), int(OVR.get("tokens") or 0))) and "short: " not in str(row.get("note") or ""):
         row["note"] = (_sn + " | " + str(row.get("note") or ""))[:400]

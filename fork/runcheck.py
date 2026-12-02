@@ -103,3 +103,11 @@ def cap_row(pl, day):
     except ValueError:
         return False
     return bool(w) and min(w) < min(day)
+
+
+def box_ok(note, tps):
+    """a row measured by the clock (note "boxed: ...": PERF_BOX / PERF_SETTLE, cut by design, no answer text) is a good row when its decode rate was measured: its prompt rate may be
+    missing (the prompt did not settle in its budget) and its answer is short or empty. Until 2026-12-02 ok needed a prompt rate and an answer: every boxed stock row of gainers2 was
+    stored failed (ok=0) with a real decode rate, and stock_row (ok=1 only) never saw it."""
+    t = num(tps)
+    return "boxed: " in str(note or "") and t is not None and t > 0

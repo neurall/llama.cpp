@@ -27,4 +27,9 @@ assert rc.flags({"ok": "1", "note": "boxed: pp 19 tok whole | short: 972 of 1024
 assert rc.flags({"ok": "0", "note": "boxed: pp 19 tok", "n_gen": 0, "out_chars": "0"})
 assert rc.cap_row("100+100", (280, 280)) and rc.cap_row("200+100", (280, 280)) and rc.cap_row("200/100", (280, 280))
 assert not rc.cap_row("280+280", (280, 280)) and not rc.cap_row(None, (280, 280)) and not rc.cap_row("", (280, 280)) and not rc.cap_row("x", (280, 280))
+# a boxed row (measured by the clock, cut by design) is a good row when its decode rate was measured, with or without a prompt rate or answer text
+assert rc.box_ok("boxed: pp 0 tok, 8.4 s from the first token; t 0 tok bp2=b14k1k-qwen36 prompt_n=0", 162.1)
+assert rc.box_ok("short: 705 of 1024 tokens | boxed: pp 0 tok, 8.5 s", "31.0")
+assert not rc.box_ok("boxed: pp 0 tok", 0.0) and not rc.box_ok("boxed: pp 0 tok", None)
+assert not rc.box_ok("short: 705 of 1024 tokens", 31.0) and not rc.box_ok("", 31.0) and not rc.box_ok(None, 31.0)
 print("runcheck: all passed")
