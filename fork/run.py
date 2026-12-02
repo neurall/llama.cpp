@@ -6509,6 +6509,7 @@ def _build_stock(a):
     print(f"stock build: OK -> {D} (also {lnk})", flush=True)
 
 
+CCACHE_NEW = os.environ.get("PERF_CCACHE_NEW", "/p/bw/tools/ccache-4.9.1")   # ccache 4.9.1 (static enough for el8): the image's 3.7.7 does not know HIP sources ("Unsupported source language": every HIP file compiled in full, 2026-12-02)
 ROCM_LINUX = os.environ.get("PERF_ROCM_LINUX", "/p/bw/tools/rocm-10.1/install")   # TheRock ROCm 10.1 gfx110X-all tarball tree: the HIP module of the Linux release is built against it
 
 
@@ -6518,10 +6519,10 @@ def _linux_modules(W, log):
     gitc = _git(W, "rev-parse", "--path-format=absolute", "--git-common-dir")
     base = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache", "-e", "CCACHE_MAXSIZE=100G",
             "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}", "-v", f"{gitc}:{gitc}:ro",
-            "-v", os.path.join(W, "fork", "docker") + ":/s:ro", "-e", f"JOBS={build_jobs()}"]   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
+            "-v", os.path.dirname(os.path.abspath(__file__)) + "/docker:/s:ro", "-e", f"JOBS={build_jobs()}"]   # the harness's own scripts (the tree's may be older)   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
     out = []
     for img, mnt, script, lib in (("llama-rel-el8-vk", ["-v", "/lib/x86_64-linux-gnu:/hostlib:ro"], "build-vk.sh", "build-linux-vk/bin/libggml-vulkan.so"),
-                                  ("llama-rel-el8-hip", ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"], "build-hip.sh", "build-linux-hip/bin/libggml-hip.so")):
+                                  ("llama-rel-el8-hip", ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro", "-v", f"{CCACHE_NEW}:/opt/ccache:ro"], "build-hip.sh", "build-linux-hip/bin/libggml-hip.so")):
         t0 = time.time()
         with open(log, "a") as lf:
             rc = subprocess.run(base + mnt + ["--entrypoint", "/bin/bash", img, f"/s/{script}", W], stdout=lf, stderr=subprocess.STDOUT).returncode
