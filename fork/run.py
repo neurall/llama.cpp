@@ -10055,6 +10055,7 @@ def run_list(name, argv):
                 ex = re.sub(r"PERF_PTOK=\d+", f"PERF_PTOK={n}", ex) if mt else ex + (f" --clamp {n}" if n < ptok else "")
                 r["extra"] = " ".join((ex + f" --env PERF_PMARK=b{n}-o{m} --tokens {m}").split()); r["tokens"] = str(m)
                 continue
+        if not __import__("runcheck").stock_boxed(model_alias(r["model"])): continue   # the box only for K3.1 (user 2026-12-02 "disable boxed runs do it only for k31"): every other stock cell runs whole
         r["extra"] = (r.get("extra") or "") + f" --env PERF_BOX={ot[0]:.1f},{ot[1]:.1f}"   # no line per cell (user 2026-11-21: "remove these unasked for rows")
     for r in rows:   # slow models in two phases (PERF_TWO, user 2026-12-01: "no point of waiting 30 min for output gen and seeing the same pp/s"): our cell whose answer would
         # take over 5 min at the model's last decode rate runs its whole prompt with one answer token, then a short prompt's answer for 60 s. --env PERF_TWO=0 in a row: the whole request
@@ -10249,13 +10250,16 @@ def run_list(name, argv):
             if r["model"] != shown and not o.dry: shown = r["model"]; live_clear(); print(col("1;94", first_shard(shown)), flush=True)   # after the pool line: which model the next cells run
             _isst = str(r["_b"]).startswith("stock")
             _soc = ""
-            if _isst and o.stock_opt:   # the context a user would set for this prompt and answer
+            _whole = _isst and ("PERF_BOX" not in (r.get("extra") or "") or "PERF_BOX=off" in (r.get("extra") or ""))   # a stock cell that runs its whole request
+            if _isst and (o.stock_opt or _whole):   # the context a user would set for this prompt and answer (a whole cell too: --fit cut big models to 4096 and stock refused a 13k prompt)
                 _m = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""); _pt = int(_m.group(1)) if _m else int(TEST_IN.get(r["test"]) or 0)
-                _soc = f" -c {-(-(_pt + int(r.get('tokens') or 0)) // 1024) * 1024}"
+                _sc = __import__("runcheck").stock_full_ctx(_pt, r.get("tokens") or 0)
+                _soc = f" -c {_sc}" if _sc else ""
             tag = f"{r['_b']}{'-moe' if o.stock_moe else ''}{'-so' if o.stock_opt else ''}{'-res' if (o.stock_args or o.hog_gpu) else ''}-{r['name']}" if _isst and (o.stock_moe or o.stock_opt or o.stock_args or o.hog_gpu) else f"{r['_b']}-{r['name']}"
             # a boxed stock cell gets -b 512 (not PERF_BOX=off: drift's stock cells ran 512-token passes whatever -ub said, 2026-11-29): progress after every 512 tokens, so the box can stop its prompt (a 2048-token batch reports only at its end: K3.1 about 23 min)
             cmd = [sys.executable, os.path.abspath(__file__), "cell", tag, r["model"], r["_b"], r["n"] or "1", r["test"], ((" " + r["args"]) if r.get("args") else "") + (((" " + o.stock_args) if o.stock_args else "") + (" -b 512" if _isst and "PERF_BOX" in (r.get("extra") or "") and "PERF_BOX=off" not in (r.get("extra") or "") and not re.search(r"(^|\s)(-b|--batch-size)\s", f" {o.stock_args or ''} {r.get('args') or ''}") else "") + (stock_moe_args(o.stock_moe) if o.stock_moe else "") + _soc if _isst else "")] + (["--warm"] if o.warm else []) + ([] if o.kill else ["--keep-server"]) + (["--clean-state"] if o.clean_state else []) + (["--ledger"] if o.ledger else [])
             cmd += (["--tokens", r["tokens"]] if r.get("tokens") else []) + shlex.split(r.get("extra") or "")
+            if _soc and not o.stock_opt: cmd += ["--env", "PERF_STOCK_C=1"]   # the cell keeps that -c (strip_ctx_ours drops -c unless PERF_STOCK_C=1)
             if o.best_state and not _isst and not o.clean_state:   # -bst: the learned state the fastest run of this model and prompt started from (user 2026-11-21: best runs must repeat for gainers)
                 bs = best_state_snap(r["model"], r["test"], r["name"])
                 if bs:
