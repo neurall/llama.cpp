@@ -2517,7 +2517,23 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
             causal_attn = swa_type != LLAMA_SWA_TYPE_NONE;
         }
 
-        //const int64_t t_start = ggml_time_us();
+        // fork (layer-major): the attention half of every layer runs the same chunks over the same cells, so a chunk's mask is the same for all layers:
+        // filled once a chunk, copied for the other layers (W10 Qwen3.8 14k: 144 attention graphs spent 23.9 s before their compute, the mask 126 MB each)
+        int llama_lm_phase_fork();
+        struct mask_memo { const void * kv; int64_t ne0, ne1, ne3; llama_pos p0, p1; uint32_t nt, k0; int type, causal; std::vector<int32_t> rows; std::vector<uint8_t> data; };
+        static std::vector<mask_memo> memo;
+        const bool lm = llama_lm_phase_fork() == 1;
+        if (!lm) { memo.clear(); }
+        const size_t nb = ggml_nbytes(dst);
+        mask_memo key { this, dst->ne[0], dst->ne[1], dst->ne[3], ubatch->pos ? ubatch->pos[0] : -1, ubatch->pos ? ubatch->pos[n_tokens - 1] : -1, n_tokens, k0, (int) dst->type, (int) causal_attn, {}, {} };
+        if (rows) { key.rows.assign(rows, rows + attn_mask.rows->ne[0] * attn_mask.rows->ne[1]); }
+        auto same = [&](const mask_memo & m) {
+            return m.kv == key.kv && m.ne0 == key.ne0 && m.ne1 == key.ne1 && m.ne3 == key.ne3 && m.p0 == key.p0 && m.p1 == key.p1 && m.nt == key.nt && m.k0 == key.k0 &&
+                   m.type == key.type && m.causal == key.causal && m.rows == key.rows && m.data.size() == nb;
+        };
+        if (lm) {
+            for (const auto & m : memo) { if (same(m)) { memcpy(dst->data, m.data.data(), nb); return; } }
+        }
 
         const args_set_input_attn_mask args = {
             /*.hparams          =*/ hparams,
@@ -2548,9 +2564,11 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
             }
         }
 
-        //const int64_t t_end = ggml_time_us();
-
-        //LLAMA_LOG_ERROR("%s: kq mask time: %0.3f ms\n", __func__, (t_end - t_start)/1000.0);
+        if (lm) {   // shortcut: kept for the call (a few chunks, 126 MB each on W10); a call of many chunks keeps the last 8
+            if (memo.size() >= 8) { memo.erase(memo.begin()); }
+            key.data.assign((const uint8_t *) dst->data, (const uint8_t *) dst->data + nb);
+            memo.push_back(std::move(key));
+        }
     }
 }
 
