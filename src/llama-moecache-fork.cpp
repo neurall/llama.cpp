@@ -153,6 +153,7 @@ bool        llama_moe_log_profile_fork(const char * name);                    //
 
 LLAMA_API void llama_model_wait_loaded_fork(const struct llama_model * m);
 
+bool llama_lm_cur_layer_fork(int il);   // layer-major: the layer of the group the call runs now (defined beside g_lm_lo) -- outside the anonymous namespace: its definition is
 namespace {
 
 // --moe log=c (LLAMA_MOE_CACHE_TRACE=<prefix> moves the files): TRACE=<steps> (ctl file or env) records that many decode steps, after
@@ -1723,7 +1724,6 @@ static bool rp_pre_on() { static const bool on = [] { const char * v = moe_opt("
 static std::atomic<int64_t> g_rf_n{0}, g_rf_b{0}, g_rf_busy{0}, g_rf_gw{0}, g_rf_t0{0}, g_rf_t1{0}, g_rf_lk{0}, g_rf_cv{0}, g_rf_pk{0}, g_rf_post{0}, g_rf_on{0}, g_rf_ob{0}, g_rf_sk{0}, g_rf_os{0}, g_rf_ou{0}, g_rf_or{0}, g_rf_og{0}, g_rf_orp{0}, g_rf_opin{0}, g_rf_ord{0}, g_rf_rrd{0}, g_rf_obb{0}, g_rf_osy{0}, g_rf_rsy{0}, g_rf_obn{0}, g_rf_obs{0}, g_rf_rbn{0}, g_rf_rbs{0}, g_rf_nb{0}, g_rf_nbj{0};
 static thread_local bool t_rp_fill = false;   // a preheat's reads ahead are being queued: the admission lets each take a resident's block (rp_admit)
 static double rp_next(const moe_cache * mc, const layer_state & ls, int32_t e) { return vis_next(mc, ls, e); }
-bool llama_lm_cur_layer_fork(int il);   // layer-major: the layer of the group the call runs now (defined beside g_lm_lo)
 static double rp_heat(const void * key, int64_t e, void * ud) {   // a pool reader's thread, the pool's lock held: never takes mc->mtx (racy reads of plain ints)
     const moe_cache * mc = (const moe_cache *) ud;
     const auto it = mc->by_src.find((const ggml_tensor *) key);
