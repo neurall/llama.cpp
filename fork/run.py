@@ -6516,6 +6516,10 @@ def _build_stock(a):
     lnk = os.path.join(DEVBUILDS, os.path.basename(D))
     if not os.path.lexists(lnk):
         os.symlink(D, lnk)
+    if getattr(a, "name", None):   # a named stock variant (e.g. stock-bprs-prog: upstream + open model PRs + the /progress patch): its runs count as stock (stock-b%-prog)
+        nl = os.path.join(DEVBUILDS, a.name)
+        if os.path.lexists(nl): os.remove(nl)
+        os.symlink(D, nl); lnk += f", {nl}"
     print(f"stock build: OK -> {D} (also {lnk})", flush=True)
 
 
