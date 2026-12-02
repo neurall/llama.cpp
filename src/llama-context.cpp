@@ -4497,7 +4497,7 @@ struct st_piece {
 };
 void     llama_kv_decode_pad_set_fork(uint32_t pad);   // llama-kv-cache.cpp (declared here, no header edit)
 uint32_t llama_kv_decode_pad_get_fork(void);
-static int64_t g_lm_prep_us[3] = {}, g_lm_ub_n[3] = {}, g_lm_step_us[3][7] = {};   // layer-major: process_ubatch time before the compute, and graphs, per half (said at the call's head)
+static int64_t g_lm_prep_us[3] = {}, g_lm_ub_n[3] = {}, g_lm_step_us[3][7] = {}, g_lm_bld_us[3] = {};   // + build_graph, alloc_graph, allocs (all phases)   // layer-major: process_ubatch time before the compute, and graphs, per half (said at the call's head)
 static int64_t g_st_m[8] = {0}, g_st_ms[8] = {0};   // dev: marks inside process_ubatch (entry, after apply+tail, graph decided, reuse/build done, inputs set, freeze/verify done)
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
     llama_kv_cache_set_mask_threads_fork(ubatch.n_tokens > 1 ? (int) cparams.n_threads_batch : (int) cparams.n_threads);   // the mask fill follows the compute threads
@@ -4668,7 +4668,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             // fork: the bells' host chains are the expert cache context's (one per process, global). A draft's graph build cleared them; the target then reused
             // its graph and rang bells with no chain: "a bell in the graph has no host chain" (Qwen3.8 + MTP draft once its prompt catch-up ran, 2026-11-26)
             if (cparams.moe_cache) { llama_moe_cache_bell_begin_fork(); }
-            { GGML_EV_SCOPE(GGML_EV_DECODE, "build_graph", (int64_t) ubatch.n_tokens); gf = model.build_graph(gparams); }
+            { GGML_EV_SCOPE(GGML_EV_DECODE, "build_graph", (int64_t) ubatch.n_tokens); const int64_t tb0 = ggml_time_us(); gf = model.build_graph(gparams); g_lm_bld_us[0] += ggml_time_us() - tb0; }
             if (cparams.moe_cache) { llama_moe_cache_bell_expand_fork(gf); }   // --moe bell=1: the bells' host chains go behind everything else
             llama_moe_cache_graph_built_fork(dslot ? (const void *) dslot : this, cparams.ctx_other && !cparams.moe_cache);
 
@@ -4706,7 +4706,9 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             static const bool dbg_rb = getenv("LLAMA_REBUILD_DEBUG") != nullptr;   // squeeze repro (Qwen3.6, 4.7 GiB): which build of the graph the inputs belong to
             if (dbg_rb) { LLAMA_LOG_WARN("%s: graph build attempt %d: %d tokens, %d nodes, %d splits so far\n", __func__, attempt, (int) ubatch.n_tokens, ggml_graph_n_nodes(gf), ggml_backend_sched_get_n_splits(sched.get())); }
             const uint64_t ev_a0 = GGML_EV_ON(GGML_EV_DECODE) ? ggml_evlog_now() : 0;
+            const int64_t ta0 = ggml_time_us();
             const bool ev_alloc_ok = ggml_backend_sched_alloc_graph(sched.get(), gf);
+            g_lm_bld_us[1] += ggml_time_us() - ta0; g_lm_bld_us[2]++;
             if (ev_a0) { ggml_evlog_rec(GGML_EV_DECODE, "alloc_graph", ev_a0, ggml_evlog_now(), ggml_graph_n_nodes(gf), 0); }
             if (ev_alloc_ok) {
                 // fork: --moe alias=1 lends the pool blocks this graph's tensors reach to it; when the graph reached into the KV zone (kv-tail), the zone moved behind
@@ -6025,13 +6027,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const int64_t up = llama_moe_cache_up_bytes_fork();
             static int64_t t_mark = 0, t_ph[3] = {};   // wall time of each half (group start to the next group's start)
             const int64_t tn = ggml_time_us();
-            if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; t_ph[0] = t_ph[1] = t_ph[2] = 0; for (int q = 0; q < 3; ++q) { g_lm_prep_us[q] = 0; g_lm_ub_n[q] = 0; for (int w = 0; w < 7; ++w) { g_lm_step_us[q][w] = 0; } } } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; t_ph[lm_phase[lm_g - 1]] += tn - t_mark; }
+            if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; t_ph[0] = t_ph[1] = t_ph[2] = 0; for (int q = 0; q < 3; ++q) { g_lm_bld_us[q] = 0; g_lm_prep_us[q] = 0; g_lm_ub_n[q] = 0; for (int w = 0; w < 7; ++w) { g_lm_step_us[q][w] = 0; } } } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; t_ph[lm_phase[lm_g - 1]] += tn - t_mark; }
             up_mark = up; t_mark = tn;
             if (lm_last && said_up++ < 8) {
                 LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB in %.1f s, FFN halves %.2f GB in %.1f s\n", __func__,
                         up_ph[1] / 1e9, t_ph[1] / 1e6, up_ph[2] / 1e9, t_ph[2] / 1e6);
                 LLAMA_LOG_WARN("%s: layer-major: before the compute (build, alloc, inputs): attention halves %.1f s over %lld graphs, FFN halves %.1f s over %lld graphs\n", __func__,
                         g_lm_prep_us[1] / 1e6, (long long) g_lm_ub_n[1], g_lm_prep_us[2] / 1e6, (long long) g_lm_ub_n[2]);
+                LLAMA_LOG_WARN("%s: layer-major: this call built graphs in %.2f s, allocated them in %.2f s (%lld allocations)\n", __func__, g_lm_bld_us[0] / 1e6, g_lm_bld_us[1] / 1e6, (long long) g_lm_bld_us[2]);
                 for (int h = 1; h < 3; ++h) {   // the steps between process_ubatch's marks (g_st_m 0..7: entry, apply+tail, graph, alloc, inputs, set_inputs, ...)
                     LLAMA_LOG_WARN("%s: layer-major: %s halves, s between marks 0-1 %.2f 1-2 %.2f 2-3 %.2f 3-4 %.2f 4-5 %.2f 5-6 %.2f 6-7 %.2f\n", __func__, h == 1 ? "attention" : "FFN",
                             g_lm_step_us[h][0] / 1e6, g_lm_step_us[h][1] / 1e6, g_lm_step_us[h][2] / 1e6, g_lm_step_us[h][3] / 1e6, g_lm_step_us[h][4] / 1e6, g_lm_step_us[h][5] / 1e6, g_lm_step_us[h][6] / 1e6);
