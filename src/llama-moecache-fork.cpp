@@ -10716,6 +10716,9 @@ static void rp_best_note(moe_cache * mc) {
     rp_heat_save(mc);
 }
 
+// layer-major: what the call read from the SSD by layer (a layer read once a prompt shows its expert bytes, less what the RAM pool held)
+void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
+
 void llama_moe_request_end_fork(void) {
     llama_moe_stats_log_fork("REQ", "end");
     rp_best_note(g_cache);   // before rp_log resets the pool's counters
