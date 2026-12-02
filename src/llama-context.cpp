@@ -6020,10 +6020,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             static int64_t up_mark = 0, up_ph[3] = {};
             static int said_up = 0;
             const int64_t up = llama_moe_cache_up_bytes_fork();
-            if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; }
-            up_mark = up;
+            static int64_t t_mark = 0, t_ph[3] = {};   // wall time of each half (group start to the next group's start)
+            const int64_t tn = ggml_time_us();
+            if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; t_ph[0] = t_ph[1] = t_ph[2] = 0; } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; t_ph[lm_phase[lm_g - 1]] += tn - t_mark; }
+            up_mark = up; t_mark = tn;
             if (lm_last && said_up++ < 8) {
-                LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB, FFN halves %.2f GB\n", __func__, up_ph[1] / 1e9, up_ph[2] / 1e9);
+                LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB in %.1f s, FFN halves %.2f GB in %.1f s\n", __func__,
+                        up_ph[1] / 1e9, t_ph[1] / 1e6, up_ph[2] / 1e9, t_ph[2] / 1e6);
                 void llama_moe_cache_ssd_log_fork(const char * when);
                 llama_moe_cache_ssd_log_fork("layer-major call");
             }
