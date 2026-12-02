@@ -615,6 +615,7 @@ struct moe_cache {
     int                      cs_req_pick = 0;   // the chunk count picked for the request in flight (llama_moe_request_pass_fork), 0 none
     size_t                   cs_hooked[MAX_LINKS] = {};   // 1 + the position of the card's last entry whose split met its hook (its kernels are queued by the card's next split)
     uint32_t                 cs_pass = 0;
+    std::vector<uint32_t>    cs_planned;   // fork (layer-major FFN half): per pass position, 1 + the pass whose hook planned it (--moe lm-plan-once)
     ggml_backend_event_t     cs_start_ev[MAX_LINKS] = {};
     bool                     cs_started[MAX_LINKS]  = {};
     size_t                   cs_waited[MAX_LINKS]   = {};
@@ -16475,7 +16476,17 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {  
             pv2_early_refill(mc, k);
         }
         if (ggml_backend_get_device(cbe) == mc->link_dev[k]) { mc->cs_hooked[k] = p + 1; mc->cs_hook_us[k] = ggml_time_us(); }
-        if (g_cs_k_pass > 0.0) {
+        // fork (layer-major FFN half, --moe lm-plan-once, default on): its sub-chunks hook each entry again in the same pass (W10 Qwen3.8 at 512-token
+        // sub-chunks: 162 hooks a layer, each planning over the class's blocks); the first hook plans the entry's whole range, the later ones only wait for
+        // it. The pass is this layer alone, so no other entry takes its blocks before the pass ends
+        int llama_lm_phase_fork();
+        static const bool plan_once = [] { const char * e = moe_opt("lm-plan-once"); return !e || atoi(e) != 0; }();
+        const bool lm_ffn = plan_once && llama_lm_phase_fork() == 2;
+        if (lm_ffn && mc->cs_planned.size() <= p) { mc->cs_planned.resize(p + 1, 0); }
+        if (lm_ffn && mc->cs_planned[p] == mc->cs_pass + 1) {
+            // planned by this pass's first hook: nothing to plan
+        } else if (g_cs_k_pass > 0.0) {
+            if (lm_ffn) { mc->cs_planned[p] = mc->cs_pass + 1; used = nullptr; }
             // the late fix: what this entry's tokens use and no block holds yet (its whole range when its ids are not back). An entry of this card whose hook
             // never came is planned whole first, as the stream would have.
             size_t & nx = mc->cs_next[k];
