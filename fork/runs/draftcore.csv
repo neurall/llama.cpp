@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+dr-core,qn_iq4xs,2,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,"--env CUDA_ENABLE_COREDUMP_ON_EXCEPTION=1 --env CUDA_COREDUMP_FILE=/p/bw/data/cores/dr-core-%h-%p --env CUDA_COREDUMP_GENERATION_FLAGS=skip_global_memory,skip_shared_memory,skip_local_memory,skip_constbank_memory,skip_nonrelocated_elf_images"
