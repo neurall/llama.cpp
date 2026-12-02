@@ -156,6 +156,7 @@ def cut_suffix(note):
     disconnected once its rate settled ("settle: pp N tok settled"); "-cut" any other cut (stock time box, two-phase or timed answer, a settle answer stopped when
     settled or at its budget); "" a run that ran whole (a settle whose prompt and answer both ran whole too)"""
     n = str(note or "")
+    if re.search(r"bp2=b\d+-o\d+", n): return "-cut"   # -scl: a clipped request (stock_scaled_request), shorter prompt and answer than the cell's
     if "boxed: " not in n: return ""
     if "settle: pp " in n:
         if re.search(r"settle: pp \d+ tok settled", n): return "-stl"

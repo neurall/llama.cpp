@@ -58,4 +58,5 @@ assert rc.cut_suffix("short: 705 of 1024 tokens | boxed: pp 0 tok, 8.5 s from th
 assert rc.cut_suffix("boxed: two-phase: pp 12562 tok whole; t 30 tok, 60 s from a short prompt") == "-cut"
 assert rc.cut_suffix("bp2=b14k1k prompt_n=12562 prompt_s=40.1") == "" and rc.cut_suffix(None) == ""
 assert rc.cut_suffix_of(["prompt_n=1", "boxed: pp 3 tok, 1.0 s"]) == "-cut" and rc.cut_suffix_of([None, "boxed: settle: pp 9 tok settled; answer 1 out"]) == "-stl" and rc.cut_suffix_of([None, ""]) == ""
+assert rc.cut_suffix("bp2=b1168-o357 prompt_n=1168 prompt_s=800.7") == "-cut" and rc.cut_suffix("bp2=b13k1k-k31 prompt_n=12562 prompt_s=146.1") == ""   # clipped (-scl) is cut, a named best prompt is not
 print("runcheck: all passed")
