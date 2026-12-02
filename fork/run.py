@@ -2485,7 +2485,7 @@ def stock_gen_sql(gen):
     not shall measure just discrepancy of output after clipping")"""
     if not gen: return ""
     want = "(case when json_valid(env) then cast(json_extract(env, '$.tokens') as integer) end)"
-    return (" and (n_gen between %d and %d or coalesce(note,'') like 'boxed:%%' or (coalesce(note,'') glob 'bp2=b[0-9]*-o[0-9]*' and n_gen between %s / 2 and %s * 2))"
+    return ((" and (n_gen between %d and %d or " + __import__("runcheck").BOXED_SQL.replace("%", "%%") + " or (coalesce(note,'') glob 'bp2=b[0-9]*-o[0-9]*' and n_gen between %s / 2 and %s * 2))")
             % (gen // 2, gen * 2, want, want))
 
 
