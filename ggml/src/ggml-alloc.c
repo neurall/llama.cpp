@@ -1408,6 +1408,14 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
         }
     }
 
+    // fork: a leaf read only through views (the KQ mask) is no node's src of its own: one grown since the plan was placed in its old slot, past the buffer
+    // (layer-major on W10: attn_inp_kq_mask 120 MiB at 198 MiB of a 312 MiB CUDA_Host buffer, 2026-12-02)
+    for (int i = 0; i < graph->n_leafs && i < galloc->n_leafs; i++) {
+        if (!ggml_gallocr_node_needs_realloc(galloc, graph->leafs[i], &galloc->leaf_allocs[i].leaf)) {
+            return true;
+        }
+    }
+
     if (size_plan > 64*1024*1024 && size_now < size_plan / 4 * 3) {
         return true;
     }
