@@ -20273,7 +20273,15 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
         // the layer's other N-1 entries live in cache blocks in front of the floor: a lend over them evicts the layer and every super-chunk streams it again
         // (6767-token super-chunks at 2 chunks a layer: 150 GB uploaded a prompt against 33.5 GB at 4377, Qwen3.8 14k sim-vram 8192, 2026-12-02)
         const double entry = a.tail_end > a.floor_end ? (double) (a.tail_end - a.floor_end) : 0.0;
-        const double r = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad, cmx)) - std::max(0.0, la) - entry * (double) std::max(0, N - 1);
+        // not held (lm-hold=0): the layer comes again for every super-chunk anyway, so its other entries are not kept out of the lend; the fixed part is the FFN half's
+        // own (its CUDA scratch, 29 MiB at 1011 tokens on PC1), not the prompt graph's intercept: both cut W10's room to 239 MiB, 754-token super-chunks,
+        // 1030-1130 GB uploaded a prompt (80-90 s of the 145-165 s call)
+        const double pot = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad, cmx));
+        const double fix = hold ? std::max(0.0, la) + entry * (double) std::max(0, N - 1) : (double) (64u << 20);
+        const double r = pot - fix;
+        static int said_r = 0;
+        if (said_r++ < 4) { LLAMA_LOG_WARN("moe-cache: layer-major room: lend potential %.0f MiB, prompt-graph intercept %.0f MiB, ring entry %.0f MiB x %d, taken off %.0f MiB\n",
+                                           pot / 1048576.0, la / 1048576.0, entry / 1048576.0, N, fix / 1048576.0); }
         room = room < 0.0 ? r : std::min(room, r);
     }
     const uint32_t S = room <= 0.0 ? 256u : (uint32_t) std::max(256.0, std::min((double) n, std::floor(room / bytes_tok)));
