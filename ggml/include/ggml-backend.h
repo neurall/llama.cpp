@@ -410,6 +410,8 @@ extern "C" {
     GGML_API void                 ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
 
     // Allocate and compute graph on the backend scheduler
+    // fork: reallocations of all schedulers: count, us waiting for the backends, us re-planning, graphs placed by a kept plan (reset: zero them after)
+    GGML_API void                 ggml_backend_sched_realloc_stats_fork(int64_t out[4], bool reset);
     GGML_API bool                 ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph); // returns success
     GGML_API enum ggml_status     ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
     GGML_API enum ggml_status     ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
