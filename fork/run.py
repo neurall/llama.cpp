@@ -8556,18 +8556,20 @@ def run_tokens(rid):
     return (int(m[1]) if m else None), (int(r[1]) if r[1] else None), str(r[2] or "")
 
 
-def best_by_time(model, build, mix=None):
+def best_by_time(model, build, mix=None, args=None):
     """the best earlier run of ours of this model on this machine by time per token (total_time: prompt and decode token times weighted by their token counts, so any prompt length compares), any build but `build`:
     dict(bno, pn, out, pp, t, ms_pp, ms_t, tt (ms/token), pl) or None. One run per build counts as its median-by-time run"""
     import sqlite3
     if not model or not build: return None
     try:
         c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
-        rows = c.execute("select tps, pp, build, n_gen, note, pl, bno, rowid from runs where model=? and build not like 'stock%' and build not like 'strata%' and build!=? and cast(ok as integer)=1 and tps is not null and pp is not null and note like '%prompt_n=%'" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'"
+        rows = c.execute("select tps, pp, build, n_gen, note, pl, bno, rowid, args from runs where model=? and build not like 'stock%' and build not like 'strata%' and build!=? and cast(ok as integer)=1 and tps is not null and pp is not null and note like '%prompt_n=%'" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'"
                          " and not (coalesce(out_chars,'') != '' and coalesce(n_gen,0) > 0 and cast(out_chars as integer) * 2 < n_gen)", (os.path.basename(model), str(build))).fetchall()
     except sqlite3.Error: return None
     best = None
-    for t_, p_, b_, g_, nt, pl, bn, rid in rows:
+    _cfg = lambda a: (tuple(sorted(re.findall(r"sim-(?:vram|ram)=\d+", a or ""))), bool(re.search(r"--spec-type|(?:^|\s)-md\s", a or "")))   # the same configuration only: simulated memory, a draft (args given)
+    for t_, p_, b_, g_, nt, pl, bn, rid, a_ in rows:
+        if args is not None and _cfg(a_) != _cfg(args): continue   # q27: a simulated 8 GB run (sim-vram=7154, 7 o/s) was "the best" of a full-card run: vs best 9.91 (2026-12-02)
         m = re.search(r"prompt_n=(\d+)", nt or "")
         if not (m and g_ and t_ and p_): continue
         # like with like (user 2026-11-18: "compare 1k out to 1k out. you compared to 64 out", "12k/64 is noisy"): the earlier run answered about as many tokens
@@ -8817,7 +8819,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
                      bt=f"b{bg['bno']} vs b{bg['sb']}", bts=f"b{bg['bno']} vs b{bg['sb']}", id=str(bg["rid"]), sid=str(bg["sid"] or ""), ppl=ppl_pair(r_["model"], bg["bno"]),
                      out=out_len(bg["rid"], bg["sid"]), g=gpus_used(bg["rid"]), hw=bg["hw"], keeptail=True, vt="", vtv=None, **tl(bg["rid"]))
             pn_, og_, _pl = run_tokens(bg["rid"])   # vs best (user 2026-12-02: shown by default): this run's time per token against the best run of ours of an earlier build
-            try: _bb = best_by_time(r_["model"], __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select build from runs where rowid=?", (bg["rid"],)).fetchone()[0], (pn_, og_) if pn_ and og_ else None)
+            try: _bb_row = __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select build, coalesce(args,'') from runs where rowid=?", (bg["rid"],)).fetchone(); _bb = best_by_time(r_["model"], _bb_row[0], (pn_, og_) if pn_ and og_ else None, args=_bb_row[1])
             except Exception: _bb = None
             if _bb and pn_ and og_ and bg["t"]:
                 x["vtv"] = _bb["tt"] / (total_time(pn_, (og_, bg["p"], bg["t"])) * 1000); x["vt"] = f(x["vtv"], 2); x["vp"] = best_run_text(_bb)
