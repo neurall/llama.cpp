@@ -114,3 +114,10 @@ def box_ok(note, tps):
 
 
 BOXED_SQL = "coalesce(note,'') like '%boxed: %'"   # a row measured by the clock, behind any "short: ..." / "no answer: ..." prefix of its note (box_ok)
+
+
+def prompt_len_ok(want, got):
+    """a best-prompt cell must feed its stored length (PERF_PTOK): within a few tokens, the chat template's own (ERNIE 5.5 counted 12588 for 12587, 2026-12-02: the cell stopped, no row);
+    a pass more (512 tokens) or a prompt answered from the cache (counted 0) is another prompt"""
+    w, g = num(want), num(got)
+    return w is not None and g is not None and w > 0 and abs(g - w) <= max(4, w // 4000)
