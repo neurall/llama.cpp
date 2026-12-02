@@ -6024,6 +6024,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             up_mark = up;
             if (lm_last && said_up++ < 8) {
                 LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB, FFN halves %.2f GB\n", __func__, up_ph[1] / 1e9, up_ph[2] / 1e9);
+                void llama_moe_cache_ssd_log_fork(const char * when);
+                llama_moe_cache_ssd_log_fork("layer-major call");
             }
         }
         if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
