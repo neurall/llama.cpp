@@ -153,7 +153,7 @@ bool        llama_moe_log_profile_fork(const char * name);                    //
 
 LLAMA_API void llama_model_wait_loaded_fork(const struct llama_model * m);
 
-bool llama_lm_cur_layer_fork(int il);   // layer-major: the layer of the group the call runs now (defined beside g_lm_lo) -- outside the anonymous namespace: its definition is
+bool llama_lm_cur_layer_fork(int il);   // layer-major: the layer of the group the call runs now (defined beside g_lm_lo) (outside the anonymous namespace, as its definition)
 namespace {
 
 // --moe log=c (LLAMA_MOE_CACHE_TRACE=<prefix> moves the files): TRACE=<steps> (ctl file or env) records that many decode steps, after
