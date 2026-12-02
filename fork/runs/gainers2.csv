@@ -17,17 +17,12 @@ q27mtp-i-draft,q27_mtp,2,pfbest1k,1024,-md /m/q/5/mtp-Qwen3.8-27B-Q4_0.gguf --sp
 mm31-i,mm31,2,pfbest1k,1024,,
 ernie55-i,ernie55,2,pfbest1k,1024,,
 qwen36-i,qwen36,2,pfbest1k,1024,,
-mm31-i-off,mm31,2,pfbest1k,1024,--fork off,
 mm31-i-sfull,mm31,2,pfbest1k,1024,,--env PERF_BOX=off
-ernie55-i-off,ernie55,2,pfbest1k,1024,--fork off,
-hy4-i-off,hy4,2,pfbest1k,1024,--fork off,
 ink2m-i-sfull,ink2m,2,pfbest1k,1024,,--env PERF_BOX=off
 q27mtp-i-sfull,q27_mtp,2,pfbest1k,1024,,--env PERF_BOX=off
 qwen36-i-sfull,qwen36,2,pfbest1k,1024,,--env PERF_BOX=off
 ink2m-i-8g,ink2m,2,pfbest1k,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
-ink2m-i-8g-off,ink2m,2,pfbest1k,1024,"--fork off --moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
 qwen36-i-8g,qwen36,2,pfbest1k,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
-qwen36-i-8g-off,qwen36,2,pfbest1k,1024,"--fork off --moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
 mimo-i-sfull,mimo,2,pfbest1k,1024,,--env PERF_BOX=off
 qni3-i-sfull,qwen38,2,pfbest1k,1024,,--env PERF_BOX=off
 glm-i-sfull,glm,2,pfbest1k,1024,,--env PERF_BOX=off
