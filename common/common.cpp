@@ -2602,6 +2602,9 @@ static void common_moe_cache_auto_impl(common_params & params) {
         if (params.n_ctx > 0) {
             params.n_batch = std::min<uint32_t>(params.n_batch, std::max<uint32_t>(params.n_ctx, ub));
         }
+        if (const char * lm = llama_moe_get_opt("layer-major"); lm && strcmp(lm, "0") != 0) {
+            params.n_batch = std::max<uint32_t>(params.n_batch, params.n_ctx > 0 ? (uint32_t) params.n_ctx : 65536u);   // shortcut: 64k without a context size, a longer prompt takes two calls
+        }
         if (const char * cap = getenv("LLAMA_FORK_UB_CAP")) {   // set by moe_auto_abort_cb: the previous start of this process ran out of memory at this size
             ub = std::max<uint32_t>(128, std::min<uint32_t>(ub, (uint32_t) atoi(cap)));
             params.n_batch = std::min<uint32_t>(params.n_batch, std::max<uint32_t>(2 * ub, 512));
