@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+dr-streams0,qn_iq4xs,3,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env GGML_CUDA_STREAMS=0
+dr-drain1,qn_iq4xs,3,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env GGML_SCHED_DRAIN=1
+dr-h2dsync,qn_iq4xs,3,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env GGML_SCHED_H2D_ASYNC=0
