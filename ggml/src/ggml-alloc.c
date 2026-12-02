@@ -727,6 +727,17 @@ void ggml_gallocr_set_external_buffer(ggml_gallocr_t galloc, int buffer_id, ggml
     if (twin < 0) { const char * e = getenv("GGML_GALLOC_TWIN"); twin = !(e != NULL && atoi(e) == 0); }
     galloc->ext_buf[buffer_id] = buffer ? (twin ? &galloc->ext_twin[buffer_id] : buffer) : NULL;
     galloc->ext_off[buffer_id] = offset;
+    // fork: never past the buffer's end: a lend whose capacity reached beyond the pool placed a layer-major FFN half outside it (ggml_backend_tensor_alloc assert,
+    // W10 4060, Qwen3.8 --moe lm-hold=0, 2026-12-02); clamped, a graph that does not fit is refused at reserve
+    if (buffer != NULL) {
+        const size_t bsz = ggml_backend_buffer_get_size(buffer);
+        const size_t lim = offset < bsz ? bsz - offset : 0;
+        if (capacity > lim) {
+            GGML_LOG_WARN("%s: external buffer %d: capacity %.1f MiB at offset %.1f MiB passes the buffer's end (%.1f MiB): clamped to %.1f MiB\n", __func__, buffer_id,
+                capacity / 1048576.0, offset / 1048576.0, bsz / 1048576.0, lim / 1048576.0);
+            capacity = lim;
+        }
+    }
     galloc->ext_cap[buffer_id] = buffer ? capacity : 0;
     // The external buffer is one chunk: the graph is planned as one up to its capacity. The buffer type's own limit (Vulkan: its 1 GiB suballocation block)
     // cut a 1.6 GiB graph in two chunks, refused at reserve (OLMoE at 32k cells, 2026-11-17); cleared, the type's own limit applies again.
