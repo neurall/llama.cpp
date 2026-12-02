@@ -40,4 +40,11 @@ assert [r[0] for r in _c.execute("select note from runs where " + rc.BOXED_SQL)]
 # a best-prompt cell feeds its stored length within a few tokens (the chat template's own tokens: ERNIE counted 12588 for 12587); a pass more or a cached prompt (0) is still refused
 assert rc.prompt_len_ok(12587, 12588) and rc.prompt_len_ok(12587, 12587) and rc.prompt_len_ok(12587, 12590)
 assert not rc.prompt_len_ok(12587, 12600) and not rc.prompt_len_ok(12562, 0) and not rc.prompt_len_ok(12562, 13074) and not rc.prompt_len_ok(12562, None)
+# a settle row cut once its prompt rate settled counts only the part seen (8448 of 12562): no feed error; a clocked request with no prompt measured is "no prompt rate"
+# (K3.1 2026-12-02: the server stopped answering, settle returned 0 tokens and the guard called it a feed error); a cut past the asked length and a plain mismatch stay feed errors
+assert not rc.prompt_len_ok(12562, 8448) and rc.prompt_feed_fault(12562, 8448, 21.5, True, True) is None
+assert rc.prompt_feed_fault(12562, 0, 0.0, True, False) == "no prompt rate" and rc.prompt_feed_fault(12562, 0, 0.0, True, True) == "no prompt rate"
+assert rc.prompt_feed_fault(12562, 8448, 0.0, True, True) == "no prompt rate" and rc.prompt_feed_fault(12562, 13074, 21.5, True, True) == "feed"
+assert rc.prompt_feed_fault(12562, 12563, 21.5, True, False) is None and rc.prompt_feed_fault(12562, 8448, 21.5, True, False) == "feed"
+assert rc.prompt_feed_fault(12562, 12562, 300.0, False, False) is None and rc.prompt_feed_fault(12562, 0, 0.0, False, False) == "feed" and rc.prompt_feed_fault(12587, 12600, 9.0, False, False) == "feed"
 print("runcheck: all passed")

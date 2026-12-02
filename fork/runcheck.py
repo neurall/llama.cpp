@@ -121,3 +121,17 @@ def prompt_len_ok(want, got):
     a pass more (512 tokens) or a prompt answered from the cache (counted 0) is another prompt"""
     w, g = num(want), num(got)
     return w is not None and g is not None and w > 0 and abs(g - w) <= max(4, w // 4000)
+
+
+def prompt_feed_fault(want, got, rate, clocked, cut):
+    """the fault of a best-prompt cell's prompt (PERF_PTOK = want), None when it is fine. clocked: a two-phase or settle request (PERF_TWO / PERF_SETTLE); cut: the
+    settle disconnected the prompt once its rate settled, so got is the part seen so far. A clocked request that measured no prompt (0 tokens or no rate: the server
+    stopped answering, K3.1 2026-12-02 'counted 0') is "no prompt rate", no row; a cut one is a feed error only past the asked length (shortcut: a short feed is not
+    caught on a cut row, /slots counts only the tokens batched so far; upgrade when the server reports the task's whole length); else the whole length (prompt_len_ok)"""
+    g, r = num(got), num(rate)
+    if clocked and (not g or g <= 0 or not r or r <= 0):
+        return "no prompt rate"
+    if cut:
+        w = num(want)
+        return None if w and g <= w + max(4, w // 4000) else "feed"
+    return None if prompt_len_ok(want, got) else "feed"
