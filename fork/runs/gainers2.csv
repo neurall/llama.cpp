@@ -14,3 +14,6 @@ ds-i-draft,ds,2,pfbest1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dfla
 ink2m-i-draft,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
 hy4-i-draft,hy4,2,pfbest1k,1024,--spec-type draft-mtp,
 q27mtp-i-draft,q27_mtp,2,pfbest1k,1024,-md /m/q/5/mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp,
+mm31-i,mm31,2,pfbest1k,1024,,
+ernie55-i,ernie55,2,pfbest1k,1024,,
+qwen36-i,qwen36,2,pfbest1k,1024,,
