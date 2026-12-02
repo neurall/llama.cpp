@@ -6521,6 +6521,17 @@ def _linux_modules(W, log):
             "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}", "-v", f"{gitc}:{gitc}:ro",
             "-v", os.path.dirname(os.path.abspath(__file__)) + "/docker:/s:ro", "-e", f"JOBS={build_jobs()}"]   # the harness's own scripts (the tree's may be older)   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
     out = []
+    # PERF_REUSE_MODULES=DIR@COMMIT: the Vulkan and HIP modules built from COMMIT (libggml-vulkan.so, libggml-hip.so in DIR) are reused when ggml/ and the build files are
+    # byte-identical between COMMIT and this tree's HEAD: the modules hold nothing else (2026-12-02: HIP at night is 1-2 h cold, the fix commit changed one src/ file)
+    ru = os.environ.get("PERF_REUSE_MODULES")
+    if ru:
+        d, _, rc_ = ru.partition("@")
+        same = subprocess.run(["git", "-C", W, "diff", "--quiet", rc_, "HEAD", "--", "ggml", "CMakeLists.txt", "cmake"]).returncode == 0
+        mods = [os.path.join(d, n) for n in ("libggml-vulkan.so", "libggml-hip.so")]
+        if not same or not all(os.path.exists(m) for m in mods):
+            sys.exit(f"release: PERF_REUSE_MODULES={ru}: ggml/ differs from that commit or a module is missing: no reuse")
+        print(f"release: Vulkan and HIP modules reused from {rc_[:10]} (ggml/ identical)", flush=True)
+        return mods
     for img, mnt, script, lib in (("llama-rel-el8-vk", ["-v", "/lib/x86_64-linux-gnu:/hostlib:ro"], "build-vk.sh", "build-linux-vk/bin/libggml-vulkan.so"),
                                   ("llama-rel-el8-hip", ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro", "-v", f"{CCACHE_NEW}:/opt/ccache:ro"], "build-hip.sh", "build-linux-hip/bin/libggml-hip.so")):
         t0 = time.time()
