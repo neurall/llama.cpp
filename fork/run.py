@@ -10160,7 +10160,7 @@ def run_list(name, argv):
             r["args"] = ((r.get("args") or "") + " " + shlex.join("moe:" + w if not stock and re.fullmatch(r"[\w-]+=\S*", w) else w for w in words)).strip()   # a bare key=value is a --moe key (-a "split-experts=0")
     _nost = [r for r in rows if (r["_b"].startswith("stock") and any(sim_cfg(r.get("args")))) or (not r["_b"].startswith("stock") and r["name"].endswith("-sfull"))]   # stock cannot restrict its memory or switch a fork off (the -off cell is the baseline); a -sfull cell is stock's only
     if _nost:
-        print(col(33, f"{len(_nost)} stock cell(s) not run: {', '.join(sorted({r['name'] for r in _nost}))} restrict memory (--moe sim-vram/sim-ram) or run --fork off; their baseline is the -off cell"), flush=True)
+        print(col(33, f"{len(_nost)} cell(s) not run: " + ", ".join(sorted({r['_b'] + '-' + r['name'] for r in _nost})) + " (stock cannot restrict memory or run --fork off: the -off cell is the baseline; a -sfull cell is stock's only)"), flush=True)
         rows = [r for r in rows if r not in _nost]
     for r in rows:   # -draft N: our cells of a model with a draft file in models.ini
         d = (fcfg.models_ini() or {}).get(model_alias(r["model"]) or "", {}).get("draft") if o.draft and not r["_b"].startswith("stock") and "-md" not in shlex.split(r.get("args") or "") else None   # a row that names its own draft keeps it
