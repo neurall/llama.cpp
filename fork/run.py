@@ -8921,6 +8921,8 @@ def stock_row(peek, res, build=None):
             rs = (gen and fb(" and n_gen between %d and %d" % (gen // 2, gen * 2))) or fb("")
         tm = max(x[0] for x in res) if res else 0
         if build and str(build).startswith("stock"): rs = [x for x in rs if abs(float(x[0]) - tm) > 0.002 * tm][:1]   # a stock cell is compared with the previous stock run (this run is already in the table)
+        if not (build and str(build).startswith("stock")) and any(x[1] for x in rs):   # a clock-cut stock row whose prompt never settled (no pp) does not replace an older one that has both rates (K3.1, DeepSeek lost their prompt gain, 2026-12-02)
+            rs = [x for x in rs if x[1]]
         r = rs[0] if rs else None
         if r and not (build and str(build).startswith("stock")):   # ours against stock: the best run of the newest stock build, like the best run of ours
             same = [x for x in rs if x[2] == r[2]]
