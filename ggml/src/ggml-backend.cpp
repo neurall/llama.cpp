@@ -2989,6 +2989,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     }
 }
 
+// fork: reallocations of the scheduler's graphs (count, us waiting for the backends, us re-planning), read by llama-context's layer-major line
+static int64_t g_sched_realloc_fork[3] = {};
+void ggml_backend_sched_realloc_stats_fork(int64_t out[3], bool reset) { for (int i = 0; i < 3; ++i) { out[i] = g_sched_realloc_fork[i]; if (reset) { g_sched_realloc_fork[i] = 0; } } }
+
 static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
     bool backend_ids_changed = false;
     for (int i = 0; i < sched->graph.n_nodes; i++) {
@@ -3034,14 +3038,17 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
 
         // the re-allocation may cause the split inputs to be moved to a different address
         // synchronize without ggml_backend_sched_synchronize to avoid changing cur_copy
+        const int64_t t_s0 = ggml_time_us();
         for (int i = 0; i < sched->n_backends; i++) {
             ggml_backend_synchronize(sched->backends[i]);
         }
+        const int64_t t_s1 = ggml_time_us();
 
         if (!ggml_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids)) {
             GGML_LOG_ERROR("%s: failed to reserve graph buffers\n", __func__);
             return false;
         }
+        g_sched_realloc_fork[0]++; g_sched_realloc_fork[1] += t_s1 - t_s0; g_sched_realloc_fork[2] += ggml_time_us() - t_s1;
         if (!ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
             GGML_LOG_ERROR("%s: failed to allocate graph\n", __func__);
             return false;
