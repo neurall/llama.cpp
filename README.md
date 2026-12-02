@@ -45,6 +45,8 @@ One row per model and machine: our best valid run against the official stock bin
 - **Wins:** MoE models that do not fit in VRAM. The less of the model fits, the bigger the gain, down to models larger than RAM (Kimi K3.1, DeepSeek), which run partly from the SSD.
 - **Same as stock:** models that fit in VRAM, and dense models.
 - **8 GB cards:** Qwen3.8 Flash Next and Inkling 2 Mini run on 8 GB GPUs from b17211 (on b17220 both failed there).
+- **Little free RAM (Windows laptops):** the RAM pool fills at the SSD's speed (Inkling 2 Mini on a 31 GiB laptop with 12 GB left for the pool: 5.2 GiB in 3.4 s, decode 20-28 o/s; before: 65 s and 5-6 o/s). Needs the release after b17488.
+- **MiniMax M3.1 Flash** (block-sparse attention with indexers) loads and answers right; stock llama.cpp has no support for it yet (upstream PR #33111 is still open).
 
 <img src="fork/docs/img/vram-layout.svg" alt="One VRAM buffer per GPU: compute graph, KV and expert cache share it" width="100%">
 
