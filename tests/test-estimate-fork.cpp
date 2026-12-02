@@ -784,6 +784,8 @@ int main() {
         // previous shape's graph (2-card MTP crash 2026-12-02); the old rule took the stock answer for every context
         check("a draft context: off even where the stock rule says on", !llama_pipe_ctx_on(true, true));
         check("the target: the stock answer", llama_pipe_ctx_on(true, false) && !llama_pipe_ctx_on(false, false));
+        check("--moe draft-pipe=1: a draft takes the stock answer (research)", llama_pipe_ctx_on(true, true, 1) && !llama_pipe_ctx_on(false, true, 1));
+        check("--moe draft-pipe=0: off", !llama_pipe_ctx_on(true, true, 0));
         q = p; q.opt = 0;
         check("--moe pipe-stock=0: off", !llama_pipe_on(q));
         q = p; q.opt = 1; q.at_home = 0; q.cards_short = 1;
