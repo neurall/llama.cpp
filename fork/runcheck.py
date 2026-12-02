@@ -93,3 +93,13 @@ def ack(db, ids, cause):
 
 def pending(db, since):
     return [(d, f) for d, f, cause in open_rows(db, since) if f and not cause]
+
+
+def cap_row(pl, day):
+    """a row measured below the day power limits (its `pl`, e.g. '100+100' or '200/100', against day = POWER_DAY): its speeds are night-cap speeds,
+    no best to store (onepass --write wrote qwen36's 48g bestpp from a 100 W row: 9018 -> 1634 prompt t/s, 2026-12-02). Unknown power: not a cap row."""
+    try:
+        w = [int(x) for x in str(pl or "").replace("/", "+").split("+") if x.strip()]
+    except ValueError:
+        return False
+    return bool(w) and min(w) < min(day)

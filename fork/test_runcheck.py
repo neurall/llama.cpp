@@ -25,4 +25,6 @@ assert any(f.startswith("judge:") for f in rc.flags({"ok": "1", "judge": "nonsen
 assert not any(f.startswith("judge:") for f in rc.flags({"ok": "1", "judge": "good 4: fine", "n_gen": 2, "out_chars": "20", "uniq4": 1}))
 assert rc.flags({"ok": "1", "note": "boxed: pp 19 tok whole | short: 972 of 1024 tokens", "n_gen": 972, "out_chars": "0"}) == []
 assert rc.flags({"ok": "0", "note": "boxed: pp 19 tok", "n_gen": 0, "out_chars": "0"})
+assert rc.cap_row("100+100", (280, 280)) and rc.cap_row("200+100", (280, 280)) and rc.cap_row("200/100", (280, 280))
+assert not rc.cap_row("280+280", (280, 280)) and not rc.cap_row(None, (280, 280)) and not rc.cap_row("", (280, 280)) and not rc.cap_row("x", (280, 280))
 print("runcheck: all passed")
