@@ -32,6 +32,13 @@ static inline size_t rr_run_cap(size_t blk, int qd) {
     return q < lo ? lo : q > hi ? hi : q;
 }
 
+// At pool 0 (no RAM pool, low RAM) the CPU kernels must get their expert bytes through the expert-pointer hook whenever an expert tensor has no host bytes:
+// `moved` tensors that left the file mapping just now, `with_loc` tensors that already carry a file location (the loader gave them no mapping at all: W10 Inkling
+// sim-ram=3000, 2026-12-02, with `moved` alone the hook stayed off and the CPU dot read no-access memory), or the --moe pool-nomap switch.
+static inline bool rr_cpu_hook_wanted(bool pool_on, size_t moved, size_t with_loc, bool force) {
+    return !pool_on && (moved > 0 || with_loc > 0 || force);
+}
+
 // The hole a read goes through instead of a request of its own: reading it costs less than one more request. From the measured shape: a request of b_small bytes at
 // r_small against the best rate r_max has a fixed cost of b_small/r_small - b_small/r_max seconds, in which the drive reads b_small x (r_max/r_small - 1) bytes. At most cap.
 // (W10 Micron 2026-12-01: the hole was one drive block, 16 MiB once the largest block won: 32 MiB read for two 0.49 MiB slices, the pool filled at 0.07 GB/s of 3.03)

@@ -80,6 +80,13 @@ int main() {
         assert(rr_hole_bytes(M, 0.1, 3.0, 16 * M) == 16 * M);                            // capped at the pick's block
         assert(rr_hole_bytes(M, 0.0, 3.0, 16 * M) == 0);                                 // no measurement: no hole
     }
+    {   // the pool-0 CPU hook: tensors that already carry a file location need it too (the old rule counted only the moved ones and left the hook off: access violation at sim-ram 3000)
+        assert(!rr_cpu_hook_wanted(false, 0, 0, false));   // nothing without host bytes: kernels read their own pointers
+        assert(rr_cpu_hook_wanted(false, 5, 0, false));    // moved out of the mapping just now
+        assert(rr_cpu_hook_wanted(false, 0, 72, false));   // the loader left them unmapped already (the W10 case)
+        assert(rr_cpu_hook_wanted(false, 0, 0, true));     // --moe pool-nomap=1
+        assert(!rr_cpu_hook_wanted(true, 72, 72, true));   // a pool serves them: its own hook
+    }
     printf("test-readruns-fork: ok\n");
     return 0;
 }
