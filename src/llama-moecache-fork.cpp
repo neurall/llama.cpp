@@ -9855,6 +9855,7 @@ static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
     const size_t lo = room_edge_down(ap, ap.room_vsz - u);
     size_t nt = 0, ng = 0, ne = 0;
     kv_blocks_apply(mc, ap, lo, ap.tail_real, false, true, nt, ng, ne, POOLX_ROOM);
+    if (lo != ap.room_lo) { g_lend_epoch++; }   // the room's chunks past lo are unmapped now: a graph built before may have its tensors there, it is built again (2-card MTP draft: a reused draft graph wrote into unmapped room chunks, k_set_rows "Out of range Address" on card 1, 2026-12-02)
     ap.room_lo = ap.room_lo_want = lo;
     poolx_gate_publish(ap.gate, ap);
     LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: %.0f -> %.0f MiB of the pool's tail (%zu blocks back to the cache), %.0f MiB of VRAM still CUDA's\n",
