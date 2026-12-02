@@ -11721,11 +11721,12 @@ static void * noaccess_reserve(size_t n) {
 // points into the loader's mapping (CPU_Mapped) gets its file location as a split view has (src_no_host: the pool, else one read from the file, src_expert_ptr) and
 // no-access address space as its data, so a reader left on src->data faults at once on every OS instead of paging the SSD into the page cache.
 static void rp_leave_mapping(moe_cache * mc) {
-    size_t n = 0, bytes = 0;
+    size_t n = 0, bytes = 0, nloc = 0;   // nloc: expert tensors that already carry a file location (no host bytes): the CPU kernels must reach them through the hook too
     for (auto & ls : mc->layers) {
         ggml_tensor * ts[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
         for (int k = 0; k < 3; ++k) {
             ggml_tensor * t = ts[k];
+            if (t && src_no_host(t)) { ++nloc; }
             const bool na0 = t && t->data && llama_loader_noaccess_fork(t->data);   // the loader gave it no-access space already (no mapping at all)
             if (!t || (!ls.rp_tab[k] && !na0) || ls.src_fd[k] < 0 || src_no_host(t) || !t->buffer || (!na0 && strcmp(ggml_backend_buffer_name(t->buffer), "CPU_Mapped") != 0)) { continue; }
             void * na = na0 ? t->data : noaccess_reserve(ggml_nbytes(t));
@@ -11737,7 +11738,9 @@ static void rp_leave_mapping(moe_cache * mc) {
     }
     if (n > 0) { LLAMA_LOG_WARN("moe-cache: rampool: %zu expert tensors (%.1f GiB) left the file mapping: read only by the pool or from the file\n", n, bytes / 1073741824.0); }
     // no pool (its budget 0 at low RAM): the CPU kernels still must not read the no-access space; the hook sends them to the file read (src_expert_ptr)
-    if (!mc->rp_on && (n > 0 || moe_opt("pool-nomap"))) {   // tensors the loader left without a mapping already carry their file location (n counts only the ones moved here)
+    // (W10 Inkling GSQ-RCO-IQ3_S, --moe sim-ram=3000 with or without a draft, 2026-12-02: the loader had left every expert tensor without a mapping, n was 0, the hook stayed off and the
+    // CPU's IQ3_S dot read the no-access space: access violation in request 1 on b17488 and the candidate alike; --moe pool-nomap=1, which forces the hook, passed)
+    if (!mc->rp_on && (n > 0 || nloc > 0 || moe_opt("pool-nomap"))) {
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(rp_cpu_ptr); }
     }
 }
