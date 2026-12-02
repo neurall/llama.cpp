@@ -11740,7 +11740,7 @@ static void rp_leave_mapping(moe_cache * mc) {
     // no pool (its budget 0 at low RAM): the CPU kernels still must not read the no-access space; the hook sends them to the file read (src_expert_ptr)
     // (W10 Inkling GSQ-RCO-IQ3_S, --moe sim-ram=3000 with or without a draft, 2026-12-02: the loader had left every expert tensor without a mapping, n was 0, the hook stayed off and the
     // CPU's IQ3_S dot read the no-access space: access violation in request 1 on b17488 and the candidate alike; --moe pool-nomap=1, which forces the hook, passed)
-    if (!mc->rp_on && (n > 0 || nloc > 0 || moe_opt("pool-nomap"))) {
+    if (rr_cpu_hook_wanted(mc->rp_on, n, nloc, moe_opt("pool-nomap") != nullptr)) {
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(rp_cpu_ptr); }
     }
 }
