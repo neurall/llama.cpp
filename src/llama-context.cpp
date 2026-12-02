@@ -1,5 +1,10 @@
 #include "../ggml/src/ggml-evlog-fork.h"
 #include "llama-context.h"
+#include "llama-layermajor-fork.h"
+
+void llama_lm_window_set_fork(int lo, int hi);            // fork: layer-major (llama-graph.cpp)
+bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uint32_t n_layer, double state_b, lm_in & in);   // fork: layer-major planner inputs (llama-moecache-fork.cpp)
+void llama_moe_cache_lm_group_fork(int il_lo, int il_hi);  // fork: layer-major (llama-moecache-fork.cpp)
 #include "llama-oomretry-fork.h"
 #include "llama-nextnrows-fork.h"
 #include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork (C linkage, exported)
@@ -52,6 +57,7 @@ extern "C" {
 #include <algorithm>
 #include <atomic>
 #include <cinttypes>
+#include <unordered_set>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -134,6 +140,9 @@ LLAMA_API void llama_kv_fit_out_fork(uint32_t n_out) { g_request_out_fork = n_ou
 static uint32_t g_request_tokens_fork = 0;   // the cells the current request ends at (server), 0: unknown
 static thread_local uint32_t g_pass_cap_fork = 0;       // decode() runs the rest of a call after the pool refused one of its passes: its passes take at most this many tokens
 void llama_memory_recurrent_no_compute_fork(bool on);    // llama-memory-recurrent.cpp: the next seq_rm takes back a pass whose graph never ran
+// layer-major's graph_us: a prompt graph's host cost (build, placement, inputs, up to its compute) measured in process_ubatch, a running mean of the last ~8
+static std::atomic<double> g_lm_graph_us{0.0};
+static void lm_graph_us_add(double us) { const double o = g_lm_graph_us.load(std::memory_order_relaxed); g_lm_graph_us.store(o > 0.0 ? o + (us - o) / 8.0 : us, std::memory_order_relaxed); }
 static thread_local bool g_split_sub = false;          // decode() runs one pass of a call sized pass by pass (--moe split-pass=1)
 bool llama_dsplit_in_pass_loop_fork() { return g_split_sub; }   // llama-graph.cpp ds_plan: the pass was sized for all cards by the loop below (graph built on this thread)
 void llama_moe_prompt_progress_fork(uint32_t done);
@@ -1205,7 +1214,12 @@ static void draft_park_drop(const void * ctx, bool all) {
     for (auto & [k, s] : it->second.slots) { if (k != it->second.cur) { s.active = false; s.sched.reset(); } }
 }
 
+// layer-major: each context's pinned state rows (decode), freed with the context
+static std::mutex lm_buf_mtx;
+static std::unordered_map<const llama_context *, ggml_backend_buffer_ptr> lm_bufs;
+
 llama_context::~llama_context() {
+    { std::lock_guard<std::mutex> lk(lm_buf_mtx); lm_bufs.erase(this); }
     llama_tokheat_dump_fork();   // --moe tokheat=DIR: whatever the last request left
     if (g_lt.ctx == this) { g_lt.ctx = nullptr; }   // research trace (log=l, log=x): the callback state must not point at a freed context
     if (moe_embsnap_enabled()) {   // research (--moe log=e): at exit only, the last layer embedding of the last token of the last graph; nothing is read while running
@@ -4602,7 +4616,10 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const bool ctl_changed = ubatch.n_tokens >= 32 && llama_split_ctl_poll_fork((int64_t) model.hparams.n_expert, (int64_t) model.hparams.n_embd);
     const int64_t t_graph0 = ggml_time_us(); g_st_m[2] = ggml_time_us();
     bool graph_rebuilt = false;
-    bool reuse = [&] { st_piece sp(4); return !graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams) && llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : this, cparams.ctx_other && !cparams.moe_cache) && !ds_changed && !ctl_changed; }();
+    int llama_lm_window_key_fork();
+    static int lm_key_built = INT32_MIN;   // fork (layer-major): a graph of another layer window is no reuse
+    const int lm_key = llama_lm_window_key_fork();
+    bool reuse = [&] { st_piece sp(4); return !graph_reuse_disable && lm_key == lm_key_built && gf_res_prev_active == res && res->can_reuse(gparams) && llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : this, cparams.ctx_other && !cparams.moe_cache) && !ds_changed && !ctl_changed; }();
     // fork (--moe dynhot): the pass that ends a prompt (its last token has the output) copies the key rows out; a reused graph without the copies is built again
     const bool want_key = cparams.moe_cache_started && !cparams.ctx_other && ubatch.output != nullptr && ubatch.output[ubatch.n_tokens - 1] &&
                           llama_moe_topic_key_wanted_fork();
@@ -4663,6 +4680,24 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             }
             if (want_key) {
                 dynkey_add(res->get_ctx(), gf, (int) model.hparams.n_layer());
+            }
+            // fork (layer-major): a group of a few layers may hold no attention layer (or no recurrent one); the inputs only those read get no memory, and
+            // their set_input asserts a host buffer (Qwen3.8 layer-major=1..3: "GGML_ASSERT(buffer) failed" at the first pass). They join the graph as leaves
+            // on the CPU backend: host memory, filled and never copied to a card
+            if (lm_key != 0xffff && backend_cpu) {
+                std::unordered_set<const ggml_tensor *> rd;
+                for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                    const ggml_tensor * n = ggml_graph_node(gf, i);
+                    rd.insert(n);
+                    for (int j = 0; j < GGML_MAX_SRC; ++j) { for (const ggml_tensor * x = n->src[j]; x; x = x->view_src) { rd.insert(x); } }
+                    for (const ggml_tensor * x = n->view_src; x; x = x->view_src) { rd.insert(x); }
+                }
+                for (ggml_tensor * t = ggml_get_first_tensor(res->get_ctx()); t; t = ggml_get_next_tensor(res->get_ctx(), t)) {
+                    if ((t->flags & GGML_TENSOR_FLAG_INPUT) && !rd.count(t)) {
+                        ggml_build_forward_expand(gf, t);
+                        ggml_backend_sched_set_tensor_backend(sched.get(), t, backend_cpu);
+                    }
+                }
             }
 
             moe_mirror_offsets();   // fork: --moe mirror-pool: a pass that splits behind the dense split's copies, any other graph over them
@@ -4737,6 +4772,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
 
         gf_res_prev_active = res;
         graph_rebuilt = true;
+        lm_key_built = lm_key;
     }
     if (graph_rebuilt && ubatch.n_tokens >= 32) {
         // what a rebuild costs a pass (the share controller pays it every time it moves a count): LLAMA_SPLIT_CTL_DEBUG=1 prints it
@@ -4783,7 +4819,7 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
         }
     }
     if (cparams.moe_cache) { llama_moe_cache_verify_fork(sched.get(), (int32_t) ubatch.n_tokens); }   // --moe verify: the cached experts against the host's copy
-g_st_m[7] = ggml_time_us();     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
@@ -5733,6 +5769,71 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pipe_stages), 0))
         : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim, pipe_stages), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
+    // --moe lm-chunk=N (an experiment's knob beside a fixed --moe layer-major=N): the call's chunks at most N tokens, equal; the ubatch sweep of a layer-major row
+    static const uint32_t lm_chunk_opt = [] { const char * x = llama_moe_get_opt("lm-chunk"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
+    if (lm_chunk_opt > 0 && n_tokens_all > (int64_t) lm_chunk_opt && n_ubatch_call > lm_chunk_opt) {
+        const uint32_t k = (uint32_t) ((n_tokens_all + lm_chunk_opt - 1) / lm_chunk_opt);
+        n_ubatch_call = (uint32_t) ((n_tokens_all + k - 1) / k);
+    }
+    static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? 0 : strcmp(x, "auto") == 0 ? -1 : atoi(x); }();
+    std::vector<lm_group> lm_groups;
+    // GLM5-Next: a shared-indexer layer reads the selection of the full-indexer layer before it, which a group's start would not have; such a model runs no
+    // layer-major (shortcut: refused whole, cut groups only before full-indexer layers if one ships)
+    const bool lm_glm_ok = [&] {   // per call: the context of a draft model of another arch decodes too
+        if (model.arch != LLM_ARCH_GLM5_NEXT) { return false; }
+        for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
+        return true;
+    }();
+    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || lm_glm_ok;
+    if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_hc0) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
+        const uint32_t L = (uint32_t) model.hparams.n_layer();
+        if (lm_size > 0) {
+            lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
+        } else {
+            lm_in in;
+            const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
+            if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+                in.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
+                // the chunk: the largest at which a layer stays on the card with the next one's uploads beside it (each layer streams once a call), else the call's pass
+                const uint32_t c_max2 = lm_chunk_max(in), c_max = c_max2 > 0 ? c_max2 : lm_chunk_max(in, 1);   // a layer with the next beside it, else alone
+                const uint32_t chunk = c_max > 0 ? std::min(c_max, n_ubatch_call) : n_ubatch_call;
+                const uint32_t k = (uint32_t) ((n_tokens_all + chunk - 1) / chunk);
+                lm_plan p;
+                const double t_lm = estimate_layermajor_time(in, k, &p), t_pass = lm_passes_time(in, n_ubatch_call, 0);
+                const bool take = t_lm > 0.0 && (t_pass <= 0.0 || t_lm < t_pass);
+                if (take) { lm_groups = p.groups; n_ubatch_call = p.chunk; }
+                LLAMA_LOG_WARN("%s: layer-major auto: %lld tokens, chunk max %u (a layer held %s), %u chunks of %u: %s %.1f s (%zu groups; drives %.1f, uploads %.1f, compute %.1f s) vs passes of %u %.1f s\n", __func__,
+                        (long long) n_tokens_all, c_max, c_max2 > 0 ? "with the next beside it" : "alone", k, p.chunk, take ? "taken" : "not taken", t_lm / 1e6, p.groups.size(), p.ssd_us / 1e6, p.link_us / 1e6, p.comp_us / 1e6, n_ubatch_call, t_pass / 1e6);
+                {   // the fit it computed: each group's kind (H2 held with room for the next, H held, S streamed, +R read again from the drives every chunk), layers, bytes
+                    static const char * const kn[3] = { "S", "H", "H2" };
+                    std::string gl;
+                    double S_l = 0.0, M_l = 0.0;
+                    for (const auto & x : in.layers) { S_l = std::max(S_l, x.S); M_l = std::max(M_l, x.M); }
+                    for (const auto & g : p.groups) {
+                        double S = 0.0, M = 0.0;
+                        for (uint32_t l = g.a; l < g.b; ++l) { S += in.layers[l].S; M += in.layers[l].M; }
+                        gl += format(" %s%s[%u-%u) %.2f/%.2f", kn[g.kind], g.reread ? "+R" : "", g.a, g.b, S / 1e9, M / 1e9);
+                    }
+                    const double R = p.groups.empty() || in.cards.empty() ? 0.0 : lm_ring_b(in.cards[(size_t) p.groups[0].card], p.chunk);
+                    LLAMA_LOG_WARN("%s: layer-major fit: chunk %u tokens, ring %.2f GB, RAM hold %.2f GB, largest layer: upload %.2f GB, drives %.2f GB; groups (kind[layers) upload/drives GB):%s\n",
+                            __func__, p.chunk, R / 1e9, in.hold_b / 1e9, S_l / 1e9, M_l / 1e9, gl.c_str());
+                }
+            }
+        }
+        if (lm_groups.size() < 2) { lm_groups.clear(); }
+    }
+    // fork (--moe lm-experts=1, with layer-major on; qwen4exp): every layer in two halves, as a prompt engine that streams a layer's experts once for many
+    // chunks: its attention half chunk by chunk (the memory replays each chunk), then its FFN half over super-chunks of the call's tokens (--moe lm-super=N,
+    // default the whole call), so the experts of the layer go up once per super-chunk whatever the card holds; the head last. lm_phase: 0 whole, 1 attention, 2 FFN
+    static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x && atoi(x) != 0; }();
+    static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
+    std::vector<int> lm_phase;
+    if (lm_exp && (model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_GLM5_NEXT) && !lm_groups.empty()) {
+        const uint32_t L = (uint32_t) model.hparams.n_layer();
+        lm_groups.clear();
+        for (uint32_t l = 0; l < L; ++l) { for (int ph : { 1, 2 }) { lm_group g; g.a = l; g.b = l + 1; lm_groups.push_back(g); lm_phase.push_back(ph); } }
+        lm_group h; h.a = L; h.b = L; lm_groups.push_back(h); lm_phase.push_back(0);
+    }
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
     if (cparams.moe_cache && memory && !cparams.ctx_other && n_tokens_all >= 64) { llama_moe_cache_call_lend_fork(sched.get(), (uint32_t) n_tokens_all, n_ubatch_call); }   // fork: the lend kept from the call before comes down to this call's pass
     if (pass_call) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
@@ -5878,9 +5979,111 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         ggml_backend_event_wait(h_nextn_backend, ev_h_nextn_read.get());
     }
 
+    // fork (layer-major prompt, --moe layer-major=N, fork/docs/layer-major-prompt.md): the call's passes run group by group, N layers a group, every pass through
+    // one group before the next starts, so each expert streams once per call. The memory replays each pass's first view (replay_fork); the residual stream
+    // between groups is kept in host memory; logits come from the last group only. A model whose builder reads the window (llama_lm_window_fork): OLMoE.
+    // --moe layer-major=auto (-1): the planner's groups (lm_in from the cache, estimate_layermajor_time at the context's micro-batch) when its time is below the
+    // equal passes' (lm_passes_time) from the same inputs; the pick and both times are logged
+    const size_t lm_n = lm_groups.empty() ? 1 : lm_groups.size();
+    // the state rows in pinned memory of the output card's host type (as buf_output): the group graphs' copies out of the card run async, and set_input reads
+    // them without a pageable bounce. One buffer per context, kept between calls and grown to the largest call (host memory only: a grow frees and allocates once)
+    float * lm_state_p = nullptr;
+    size_t  lm_state_n = 0;
+    const bool lm_hc = lm_hc0;   // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state
+    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc ? (int64_t) model.hparams.dsv4_hc_mult : 1);
+    if (lm_n > 1) {
+        lm_state_n = (size_t) n_tokens_all * (size_t) lm_embd;
+        std::lock_guard<std::mutex> lk(lm_buf_mtx);
+        auto & lb = lm_bufs[this];
+        if (!lb || ggml_backend_buffer_get_size(lb.get()) < lm_state_n * sizeof(float)) {
+            lb.reset();
+            ggml_backend_dev_t od = model.dev_output();
+            ggml_backend_buffer_type_t hb = od ? ggml_backend_dev_host_buffer_type(od) : nullptr;
+            lb.reset(ggml_backend_buft_alloc_buffer(hb ? hb : ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float)));
+            if (!lb && hb) { lb.reset(ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float))); }   // no pinned memory left: pageable
+            GGML_ASSERT(lb && "layer-major: no host memory for the state rows");
+        }
+        lm_state_p = (float *) ggml_backend_buffer_get_base(lb.get());
+        static int said = 0;
+        if (said++ < 4) { LLAMA_LOG_WARN("%s: layer-major: %lld tokens in %zu groups of %d layers, state %.1f MiB\n", __func__, (long long) n_tokens_all, lm_n, lm_size,
+                                         lm_state_n * sizeof(float) / 1048576.0); }
+    }
+    void llama_lm_phase_set_fork(int ph);
+    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); } } } lm_reset { lm_n > 1 };   // every return
+    for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
+    const bool lm_on = lm_n > 1, lm_last = lm_g + 1 == lm_n;
+    const int  lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
+    if (lm_on) {
+        ggml_backend_sched_synchronize(sched.get());   // the group before has computed: its blocks may go, its state rows are in host memory
+        if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
+        llama_lm_window_set_fork((int) lm_groups[lm_g].a, lm_last ? -1 : (int) lm_groups[lm_g].b);
+        llama_lm_phase_set_fork(lm_ph);
+        llama_moe_cache_lm_group_fork((int) lm_groups[lm_g].a, (int) lm_groups[lm_g].b);
+        n_tokens_prev = 0;
+    }
+    if (lm_ph == 2) {   // the layer's FFN half over super-chunks of the call: no memory (no attention), the state rows in and out in place
+        // the super-chunk: --moe lm-super, else the whole call; a graph the pool refuses (its MUL_MAT_ID rows grow with the tokens) halves it for the rest of the
+        // call (shortcut: halving, not the FFN half's own lend line; compute S from that line once it is measured)
+        static uint32_t lm_S_call = 0;
+        static int64_t  lm_S_n    = -1;
+        const uint32_t n_all = (uint32_t) n_tokens_all;
+        if (lm_S_n != n_tokens_all || lm_g == 1) {
+            // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the hc-wide state in and out and the mix), 10% over:
+            // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317
+            const auto & hp = model.hparams;
+            const double hcm = hp.dsv4_hc_mult > 0 ? (double) hp.dsv4_hc_mult : 1.0;
+            const double b_tok = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + 3.0 * hcm * (double) hp.n_embd);
+            uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok);
+            const uint32_t S_room = lm_super_opt > 0 ? 0 : llama_moe_cache_lm_super_fork(n_all, 0, b_tok);
+            lm_S_call = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : S_room > 0 ? S_room : n_all;
+            lm_S_n = n_tokens_all;
+        }
+        uint32_t S = lm_S_call;
+        std::vector<llama_pos> b_pos(n_all, 0);
+        std::vector<int32_t> b_nsid(n_all, 1), b_idx(LLAMA_MAX_SEQ, 0);
+        llama_seq_id b_s0 = 0, b_unq[1] = { 0 };
+        std::vector<llama_seq_id *> b_sid(n_all, &b_s0);
+        std::vector<int8_t> b_out(n_all, 0);
+        llama_moe_last_pass_fork(false);
+        for (uint32_t s0 = 0; s0 < n_all; ) {
+            const uint32_t ns = std::min(S, n_all - s0);
+            llama_ubatch ub {};
+            ub.b_equal_seqs = 1; ub.n_tokens = ns; ub.n_seq_tokens = ns; ub.n_seqs = 1; ub.n_seqs_unq = 1; ub.n_pos = 1;
+            ub.embd_state = lm_state_p + (size_t) s0 * (size_t) lm_embd;
+            ub.pos = b_pos.data(); ub.n_seq_id = b_nsid.data(); ub.seq_id = b_sid.data(); ub.seq_id_unq = b_unq; ub.seq_idx = b_idx.data(); ub.output = b_out.data();
+            n_outputs = 0;
+            ggml_status st_b = GGML_STATUS_SUCCESS;
+            const auto * rb = process_ubatch(ub, ctx_type_to_graph_type(cparams.ctx_type), nullptr, st_b);
+            if (!rb && st_b != GGML_STATUS_SUCCESS && st_b != GGML_STATUS_ABORTED && S > 256) {   // the pool refused it (its lend, or the KV zone behind it)
+                S = std::max<uint32_t>(256, S / 2);
+                lm_S_call = S;
+                LLAMA_LOG_WARN("%s: layer-major: the FFN half of layer %u over %u tokens did not fit: super-chunks of %u from now on\n", __func__, lm_groups[lm_g].a, ns, S);
+                continue;
+            }
+            if (!rb) { LLAMA_LOG_ERROR("%s: layer-major: the FFN half of layer %u over %u tokens failed (status %d)\n", __func__, lm_groups[lm_g].a, ns, (int) st_b); return -3; }
+            ggml_tensor * t_st = rb->get_embd();
+            GGML_ASSERT(t_st && t_st->ne[0] == lm_embd && t_st->ne[1] == (int64_t) ns && "layer-major: the FFN half gave no state rows");
+            ggml_backend_t be_st = ggml_backend_sched_get_tensor_backend(sched.get(), t_st);
+            GGML_ASSERT(be_st != nullptr);
+            ggml_backend_tensor_get_async(be_st, t_st, ub.embd_state, 0, ggml_nbytes(t_st));
+            ggml_backend_sched_synchronize(sched.get());   // its rows are the next layer's input; the next super-chunk's graph reuses the buffers
+            s0 += ns;
+        }
+        static int said_b = 0;
+        if (said_b++ < 4) { LLAMA_LOG_WARN("%s: layer-major: FFN half of layer %u over super-chunks of %u tokens (%u a call)\n", __func__, lm_groups[lm_g].a, S, n_all); }
+        continue;
+    }
     do {
-        const auto & ubatch = mctx->get_ubatch();
-        llama_moe_last_pass_fork(!g_split_sub && (int64_t) n_tokens_prev + (int64_t) ubatch.n_tokens >= (int64_t) n_tokens_all);
+        const auto & ubatch_m = mctx->get_ubatch();
+        llama_ubatch lm_ub;   // a later group's pass: the same tokens, the residual stream rows as its input
+        if (lm_on && lm_g > 0) {
+            lm_ub = ubatch_m;
+            float * st = lm_state_p + (size_t) n_tokens_prev * (size_t) lm_embd;
+            if (lm_hc) { lm_ub.embd_state = st; }
+            else       { lm_ub.token = nullptr; lm_ub.embd = st; }
+        }
+        const auto & ubatch = lm_on && lm_g > 0 ? lm_ub : ubatch_m;
+        llama_moe_last_pass_fork(!g_split_sub && (!lm_on || lm_last) && (int64_t) n_tokens_prev + (int64_t) ubatch.n_tokens >= (int64_t) n_tokens_all);
 
         // count the outputs in this ubatch
         {
@@ -6088,6 +6291,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         //    ggml_graph_dump_dot(gf, NULL, "llama.dot");
         //}
 
+        if (lm_on && !lm_last) {   // a group before the last: its output rows go to the state, nothing else is extracted
+            ggml_tensor * t_st = res->get_embd();
+            GGML_ASSERT(t_st && t_st->ne[0] == lm_embd && t_st->ne[1] == (int64_t) ubatch.n_tokens && t_st->type == GGML_TYPE_F32 && "layer-major: the group's graph gave no state rows");
+            ggml_backend_t be_st = ggml_backend_sched_get_tensor_backend(sched.get(), t_st);
+            GGML_ASSERT(be_st != nullptr);
+            ggml_backend_tensor_get_async(be_st, t_st, lm_state_p + (size_t) n_tokens_prev * (size_t) lm_embd, 0, ggml_nbytes(t_st));
+            n_tokens_prev += ubatch.n_tokens;
+            continue;
+        }
+
         auto * t_logits  = res->get_logits();
         auto * t_embd    = cparams.embeddings       ? res->get_embd()     : nullptr;
         auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn()  : nullptr;
@@ -6244,8 +6457,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
-        if (pass_call) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }
+        if (pass_call && !lm_on) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }   // layer-major: no per-pass learning from group graphs
     } while (mctx->next());
+    }   // layer-major groups
 
     if (layer_inp_dev && ev_layer_inp_written) {
         ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);

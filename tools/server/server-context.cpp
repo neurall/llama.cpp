@@ -4876,7 +4876,11 @@ private:
                             // 3 GiB free per card, 2026-10-22). The calls are planned into equal passes each (llama_moe_cache_prefill_ubatch_fork).
                             // A prompt of two passes is cut in two equal halves: a pass costs at least its expert uploads whatever its tokens (GLM 3.0 12.4k: 2268 + 10144 tokens, the 2268-token pass 4.0-4.9 s of 14-15 s)
                             const int n_todo = slot.task->n_tokens() - slot.stats.n_prompt_cached;
-                            const int checkpoint_offsets[] = {4 + (n_pass_plan > 0 ? n_pass_plan : n_todo > 4 + n_ubatch && n_todo <= 4 + 2 * n_ubatch ? (n_todo - 4) / 2 : n_ubatch), 4};
+                            // fork (--moe layer-major): every call streams each layer's experts once, so the checkpoint one pass before the tail would cost a whole
+                            // stream more (Qwen3.8 15.5k: calls of 12544 + 2999 + 4); only the 4-token tail's checkpoint stays
+                            static const bool lm_on = [] { const char * e = llama_moe_get_opt("layer-major"); return e && strcmp(e, "0") != 0; }();
+                            const int pass_off = 4 + (n_pass_plan > 0 ? n_pass_plan : n_todo > 4 + n_ubatch && n_todo <= 4 + 2 * n_ubatch ? (n_todo - 4) / 2 : n_ubatch);
+                            const int checkpoint_offsets[] = {lm_on ? 4 : pass_off, 4};
 
                             bool should_break = false;
                             for (int offset : checkpoint_offsets) {

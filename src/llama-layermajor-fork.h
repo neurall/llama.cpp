@@ -1,6 +1,7 @@
 // Layer-major prompt (fork/docs/layer-major-prompt.md, --moe layer-major): a prompt call's tokens in k equal chunks run group by group, every chunk through a group
 // of consecutive layers before the next group starts, so the experts come from the drives once per call instead of once per pass. The plan (the groups, the chunk
-// count) and its time, priced beside today's equal passes with their own formulas (llama-passplan-fork.h). Pure functions: tests/test-layermajor-fork.cpp.
+// count) and its time, priced beside today's equal passes with their own formulas (llama-passplan-fork.h); the (group, pass) run order the prompt loop walks
+// (lm_run_order). Pure functions: tests/test-layermajor-fork.cpp.
 #pragma once
 #include "llama-passplan-fork.h"
 
@@ -52,6 +53,25 @@ struct lm_plan {
 
 // what a card's ring holds beside a graph of `chunk` tokens (<= 0: the graph does not fit)
 static inline double lm_ring_b(const lm_card & c, uint32_t chunk) { return c.free_b - (c.lend_a + c.lend_b * (double) chunk); }
+
+// The largest chunk at which every layer stays on its card for all chunks with the next layer's uploads beside it (LM_HELD2 for one layer): per card
+// (free_b - lend_a - 2 x its largest layer) / lend_b, the least over the cards, at most the cap and the call. Each layer then streams once a call whatever the
+// chunk count. 0: some card cannot hold a layer and the next at any chunk. layers = 1: a layer alone (LM_HELD: the next layer's uploads wait for its last chunk,
+// still once a call), the fallback when a layer and the next fit at no chunk.
+static inline uint32_t lm_chunk_max(const lm_in & in, int layers = 2) {
+    double best = in.cap > 0 ? (double) in.cap : (double) in.n;
+    if (in.n > 0) { best = std::min(best, (double) in.n); }
+    for (size_t k = 0; k < in.cards.size(); ++k) {
+        double S = 0.0;
+        for (const auto & x : in.layers) { if (x.card == (int) k) { S = std::max(S, x.S); } }
+        if (S <= 0.0) { continue; }
+        const lm_card & c = in.cards[k];
+        const double room = c.free_b - c.lend_a - (double) layers * S;
+        if (room < 0.0) { return 0; }
+        if (c.lend_b > 0.0) { best = std::min(best, std::floor(room / c.lend_b)); }
+    }
+    return best < 1.0 ? 0u : (uint32_t) best;
+}
 
 // The groups at chunk size `chunk`, consecutive layers of one card; a layer without bytes to stream joins the group it falls in. The first layer with experts
 // decides the kind: held while the group fits the ring (HELD2 while twice it does, so the next group's uploads fit beside it), streamed when one layer is larger
@@ -180,4 +200,59 @@ template <class V, class F> static inline V lm_view_apply(lm_views<V> & vs, size
     const V x = apply_now();
     vs.put(i, x);
     return x;
+}
+
+// ---- the run order of a call: the (group, pass) steps the prompt loop walks, and the hidden-state rows each step reads and writes ----
+// Groups of `size` consecutive layers (the last one shorter), cut where `card` changes: a group never spans two cards (card: each layer's card, empty: one card).
+// Empty: size 0, no layers, or card does not give every layer one.
+static inline std::vector<lm_group> lm_fixed_groups(uint32_t n_layer, uint32_t size, const std::vector<int> & card = {}) {
+    std::vector<lm_group> out;
+    if (size == 0 || n_layer == 0 || (!card.empty() && card.size() != n_layer)) { return out; }
+    auto card_of = [&](uint32_t l) { return card.empty() ? 0 : card[l]; };
+    for (uint32_t a = 0; a < n_layer; ) {
+        uint32_t b = a + 1;
+        while (b < n_layer && b - a < size && card_of(b) == card_of(a)) { ++b; }
+        lm_group g;
+        g.a = a; g.b = b; g.card = card_of(a);
+        out.push_back(g);
+        a = b;
+    }
+    return out;
+}
+
+struct lm_step {
+    uint32_t g = 0, c = 0;      // group, pass
+    uint32_t a = 0, b = 0;      // its layers [a, b)
+    uint32_t t0 = 0, n = 0;     // the pass's tokens [t0, t0 + n) of the call: the rows of the hidden state it reads (state_in) and writes (state_out)
+    bool replay    = false;     // the memory goes back to the pass's view of its first apply (replay_fork): the first pass of every group after the first
+    bool state_in  = false;     // input: its rows of the residual stream, written by the group before; else the token embeddings
+    bool state_out = false;     // output: the residual stream after layer b - 1 into its rows; else the logits (the head runs in the last group only)
+    uint32_t n_out = 0;         // the last group: the pass's tokens with logits, the only rows the head computes; 0 in every group before it
+};
+// The steps of a call: group by group, every pass of a group before the next group starts, the passes in token order within a group (a layer's KV and recurrent
+// state take its passes in order). groups: consecutive from layer 0 (lm_fixed_groups, lm_groups); passes: the tokens of each pass, outputs: the tokens with logits
+// in each pass. One pass, or one group: today's order, one step per pass through every layer, no hidden state between steps. Empty: groups not consecutive from 0,
+// no pass, a pass without tokens or with more outputs than tokens, or not one output count per pass.
+static inline std::vector<lm_step> lm_run_order(const std::vector<lm_group> & groups, const std::vector<uint32_t> & passes, const std::vector<uint32_t> & outputs) {
+    std::vector<lm_step> out;
+    if (groups.empty() || groups[0].a != 0 || passes.empty() || outputs.size() != passes.size()) { return out; }
+    for (size_t i = 0; i < groups.size(); ++i) { if (groups[i].a >= groups[i].b || (i > 0 && groups[i].a != groups[i - 1].b)) { return out; } }
+    for (size_t c = 0; c < passes.size(); ++c) { if (passes[c] == 0 || outputs[c] > passes[c]) { return out; } }
+    const size_t G = passes.size() == 1 ? 1 : groups.size();   // one pass: one graph of every layer, as today (more graphs and the state's copies would only cost)
+    for (size_t g = 0; g < G; ++g) {
+        uint32_t t0 = 0;
+        for (size_t c = 0; c < passes.size(); ++c) {
+            lm_step s;
+            s.g = (uint32_t) g; s.c = (uint32_t) c;
+            s.a = G == 1 ? 0 : groups[g].a; s.b = G == 1 ? groups.back().b : groups[g].b;
+            s.t0 = t0; s.n = passes[c];
+            s.replay    = g > 0 && c == 0;
+            s.state_in  = g > 0;
+            s.state_out = g + 1 < G;
+            s.n_out     = g + 1 == G ? outputs[c] : 0;
+            out.push_back(s);
+            t0 += passes[c];
+        }
+    }
+    return out;
 }

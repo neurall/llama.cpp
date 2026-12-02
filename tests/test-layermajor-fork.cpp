@@ -5,6 +5,7 @@
 //   pick     lm_pick                   : the chunk count with the least time (the fewest chunks within 1%)
 //   passes   lm_passes_time            : today's equal passes from the same inputs (ppx_stream_us, ppx_stream_pass_us)
 //   replay   lm_views, lm_view_apply   : a memory context's view of each chunk from its first apply, given back to the later groups without applying it again
+//   order    lm_fixed_groups, lm_run_order : the (group, pass) steps of a call and the hidden-state rows each reads and writes
 // Numbers: Kimi K3.1 IQ1_S on PC1 (2 x 24 GiB, one drive; server logs of 2026-11-20), OLMoE-1B-7B Q4_K_M (its tensors) on the restricted machine of the first engine row.
 //
 // build: cmake --build <dir> --target test-layermajor-fork;  or alone: clang++ -std=c++17 -O1 tests/test-layermajor-fork.cpp -o /tmp/t && /tmp/t
@@ -240,11 +241,174 @@ static void test_replay() {
     check("views go in only for the next ubatch (applies come in order)", !vs.put(5, { 1, 1 }) && !vs.put(1, { 1, 1 }) && vs.at(1)->first == 512 && vs.put(3, { 1024, 0 }));
 }
 
+// What makes an order the passes' math in another order ("" when it holds): every layer takes every pass once and its passes in token order (its KV and recurrent
+// state), a step's rows are its pass's, a step reads the residual stream of its rows exactly where the step before it on those rows left it (the group before, at
+// this group's first layer), it writes them unless it ends at the last layer, and only steps through the last layer make logits.
+static std::string order_broken(const std::vector<lm_step> & st, uint32_t n_layer, const std::vector<uint32_t> & passes) {
+    std::vector<uint32_t> next(n_layer, 0), t0;      // per layer the pass it takes next; per pass its first token in the call
+    std::vector<uint32_t> at(passes.size(), 0);      // per pass the layer its stored residual stream stands at (0: nothing stored)
+    for (uint32_t t = 0, c = 0; c < passes.size(); t += passes[c++]) { t0.push_back(t); }
+    for (size_t i = 0; i < st.size(); ++i) {
+        const lm_step & s = st[i];
+        if (s.c >= passes.size() || s.a >= s.b || s.b > n_layer) { return fmt("step %zu: pass %u, layers [%u, %u)", i, s.c, s.a, s.b); }
+        if (s.t0 != t0[s.c] || s.n != passes[s.c]) { return fmt("step %zu: rows [%u, +%u), the pass has [%u, +%u)", i, s.t0, s.n, t0[s.c], passes[s.c]); }
+        if (s.state_in != (s.a > 0) || (s.state_in && at[s.c] != s.a)) { return fmt("step %zu: layer %u reads the state of pass %u at layer %u", i, s.a, s.c, at[s.c]); }
+        if (s.state_out != (s.b < n_layer)) { return fmt("step %zu: ends at layer %u, state out %d", i, s.b, (int) s.state_out); }
+        if (s.n_out > 0 && s.b != n_layer) { return fmt("step %zu: logits after layer %u", i, s.b - 1); }
+        for (uint32_t l = s.a; l < s.b; ++l) {
+            if (next[l] != s.c) { return fmt("step %zu: layer %u takes pass %u, its next is %u", i, l, s.c, next[l]); }
+            next[l]++;
+        }
+        at[s.c] = s.state_out ? s.b : 0;
+    }
+    for (uint32_t l = 0; l < n_layer; ++l) { if (next[l] != passes.size()) { return fmt("layer %u took %u of %zu passes", l, next[l], passes.size()); } }
+    return "";
+}
+
+static void test_order() {
+    printf("Testing the run order of a call:\n");
+    const std::vector<uint32_t> p13 = { 4224, 4224, 4110 }, o13 = { 0, 0, 1 };   // a 12558-token prompt in 3 passes, the logits of its last token
+    {
+        const auto st = lm_run_order(lm_fixed_groups(16, 1), { 4224 }, { 1 });
+        check("one pass: one step through every layer, its logits, no hidden state (today's order)",
+              st.size() == 1 && st[0].a == 0 && st[0].b == 16 && !st[0].state_in && !st[0].state_out && !st[0].replay && st[0].n_out == 1);
+    }
+    for (const uint32_t size : { 16u, 100u }) {
+        const auto st = lm_run_order(lm_fixed_groups(16, size), p13, o13);
+        bool today = st.size() == 3;
+        for (size_t c = 0; today && c < 3; ++c) { today = st[c].c == c && st[c].a == 0 && st[c].b == 16 && !st[c].state_in && !st[c].state_out && !st[c].replay && st[c].n_out == o13[c]; }
+        check(fmt("groups of %u of 16 layers: one group, today's order (pass by pass through every layer, no replay)", size).c_str(), today && order_broken(st, 16, p13).empty());
+    }
+    {   // the checker itself names what breaks
+        const std::vector<uint32_t> p = { 100, 100 }, o = { 0, 1 };
+        const auto st = lm_run_order(lm_fixed_groups(4, 2), p, o);   // (0, 0) (0, 1) (1, 0) (1, 1)
+        auto pass_swap = st;  std::swap(pass_swap[0], pass_swap[1]);
+        auto read_early = st; std::rotate(read_early.begin(), read_early.begin() + 2, read_early.end());   // (1, 0) (1, 1) (0, 0) (0, 1)
+        auto head_early = st; head_early[0].n_out = 1;
+        auto missing = st;    missing.pop_back();
+        check("the checker names each broken order: a layer's passes swapped, a state read before it is written, logits before the last layer, a pass left out",
+              st.size() == 4 && order_broken(st, 4, p).empty() && !order_broken(pass_swap, 4, p).empty() && !order_broken(read_early, 4, p).empty() &&
+              !order_broken(head_early, 4, p).empty() && !order_broken(missing, 4, p).empty());
+    }
+    {   // OLMoE, 16 layers one by one, an 8192-token prompt in 4 passes
+        const std::vector<uint32_t> p = { 2048, 2048, 2048, 2048 }, o = { 0, 0, 0, 1 };
+        const auto st = lm_run_order(lm_fixed_groups(16, 1), p, o);
+        int n_replay = 0, n_in = 0, n_out = 0, logits = 0;
+        bool gmajor = st.size() == 64;
+        for (size_t i = 0; i < st.size(); ++i) {
+            const lm_step & s = st[i];
+            gmajor = gmajor && s.g == i / 4 && s.c == i % 4 && s.a == s.g && s.b == s.g + 1 && s.t0 == 2048 * s.c;
+            n_replay += s.replay; n_in += s.state_in; n_out += s.state_out; logits += (int) s.n_out;
+            if (s.replay && !(s.g > 0 && s.c == 0)) { gmajor = false; }
+        }
+        const std::string why = order_broken(st, 16, p);
+        check("OLMoE, 4 passes, groups of one layer: 64 steps, every pass of a layer before the next layer, rows [2048 c, +2048)", gmajor && why.empty(), why);
+        check("the memory goes back to pass 0 at every group after the first (15 replays); 60 steps read the state, 60 write it",
+              n_replay == 15 && n_in == 60 && n_out == 60, fmt("%d replays, %d in, %d out", n_replay, n_in, n_out));
+        check("the last group makes the logits of the one token that has them, in its last pass only", logits == 1 && st.back().n_out == 1 && st.back().g == 15 && st.back().c == 3);
+    }
+    {
+        const auto gs = lm_fixed_groups(16, 5);
+        check("groups of 5 of 16 layers: [0, 5) [5, 10) [10, 15) [15, 16)", gs.size() == 4 && gs[1].a == 5 && gs[2].b == 15 && gs[3].a == 15 && gs[3].b == 16);
+        const std::vector<uint32_t> p = { 300, 300, 100 }, o = { 2, 0, 3 };   // outputs in several passes (a batch, not a prompt)
+        const auto st = lm_run_order(gs, p, o);
+        uint32_t early = 0, last = 0;
+        for (const auto & s : st) { (s.g + 1 == gs.size() ? last : early) += s.n_out; }
+        check("outputs in several passes: only the last group's steps make logits, each pass its own (2 + 0 + 3), none before",
+              early == 0 && last == 5 && st.size() == 12 && order_broken(st, 16, p).empty());
+    }
+    {   // Kimi K3.1: layers 0-46 on CUDA0, 47-92 on CUDA1
+        std::vector<int> card(93);
+        for (int l = 0; l < 93; ++l) { card[(size_t) l] = l <= 46 ? 0 : 1; }
+        const auto g50 = lm_fixed_groups(93, 50, card);
+        check("K3.1, groups of 50: cut at the cards' edge, [0, 47) on CUDA0 and [47, 93) on CUDA1",
+              g50.size() == 2 && g50[0].b == 47 && g50[0].card == 0 && g50[1].a == 47 && g50[1].card == 1);
+        const auto g10 = lm_fixed_groups(93, 10, card);
+        bool one_card = g10.size() == 10;
+        for (const auto & g : g10) { for (uint32_t l = g.a; l < g.b; ++l) { one_card = one_card && card[l] == g.card; } }
+        check("K3.1, groups of 10: 5 a card ([40, 47) and [87, 93) shorter), none spans the cards", one_card && g10[4].a == 40 && g10[4].b == 47 && g10[9].a == 87,
+              fmt("%zu groups", g10.size()));
+        const auto st = lm_run_order(g10, p13, o13);
+        check("K3.1 13k, 3 passes, groups of 10: 30 steps in order", st.size() == 30 && order_broken(st, 93, p13).empty(), order_broken(st, 93, p13));
+    }
+    {   // the cost model's groups (lm_groups) drive the same order
+        const lm_in in = olmoe(8192, 1.0, 0.8);
+        std::vector<lm_group> gs;
+        lm_groups(in, 2048, gs);
+        const std::vector<uint32_t> p = { 2048, 2048, 2048, 2048 }, o = { 0, 0, 0, 1 };
+        const auto st = lm_run_order(gs, p, o);
+        check("the groups of lm_groups (OLMoE 0.8 GiB pool: 6 streamed groups) give a valid order", gs.size() == 6 && st.size() == 24 && order_broken(st, 16, p).empty());
+    }
+    {
+        int bad = 0;
+        size_t n_cases = 0;
+        for (uint32_t L = 1; L <= 12; ++L) {
+            for (uint32_t size = 1; size <= L + 1; ++size) {
+                for (uint32_t P = 1; P <= 4; ++P) {
+                    std::vector<uint32_t> p, o(P, 0);
+                    for (uint32_t c = 0; c < P; ++c) { p.push_back(64 + 32 * ((c * 7 + L) % 5)); }
+                    o[P - 1] = 1;
+                    const auto gs = lm_fixed_groups(L, size);
+                    const auto st = lm_run_order(gs, p, o);
+                    const size_t want = P == 1 ? 1 : gs.size() * P;
+                    bad += st.size() != want || !order_broken(st, L, p).empty();
+                    n_cases++;
+                }
+            }
+        }
+        check(fmt("every layer count 1-12, group size 1 to layers + 1, 1-4 passes (%zu calls): the order holds, one step per group and pass", n_cases).c_str(), bad == 0,
+              fmt("%d broken", bad));
+    }
+    {
+        lm_group hole; hole.a = 0; hole.b = 4;
+        lm_group far; far.a = 5; far.b = 8;
+        check("refused (empty): group size 0, no layers, a card list of another length",
+              lm_fixed_groups(16, 0).empty() && lm_fixed_groups(0, 1).empty() && lm_fixed_groups(16, 1, std::vector<int>(15, 0)).empty());
+        const auto gs = lm_fixed_groups(16, 4);
+        check("refused (empty): no pass, a pass of 0 tokens, more outputs than tokens, not one output count per pass, groups with a hole",
+              lm_run_order(gs, {}, {}).empty() && lm_run_order(gs, { 100, 0 }, { 0, 0 }).empty() && lm_run_order(gs, { 100, 2 }, { 0, 3 }).empty() &&
+              lm_run_order(gs, { 100, 100 }, { 1 }).empty() && lm_run_order({ hole, far }, { 100, 100 }, { 0, 1 }).empty() && lm_run_order({}, { 100 }, { 1 }).empty());
+    }
+}
+
+static void test_chunk_max() {
+    printf("Testing the largest chunk beside a held layer and the next one's uploads:\n");
+    {   // OLMoE, 1.2 GiB pool, 0.3 MiB a token: (1228.8 - 2 x 249) / 0.3 = 2436 tokens
+        lm_in in = olmoe(8192);
+        in.cap = 0;
+        const uint32_t c = lm_chunk_max(in);
+        check("OLMoE 1.2 GiB, no cap: 2435-2436 tokens", c >= 2435 && c <= 2436, fmt("%u", c));
+        std::vector<lm_group> gs;
+        check("OLMoE: at that chunk every layer is HELD2, one past it the first is not", lm_groups(in, c, gs) && count_kind(gs, LM_HELD2) == (int) gs.size() &&
+              lm_groups(in, c + 1, gs) && gs[0].kind != LM_HELD2);
+    }
+    {   // 0.9 GiB pool: (921.6 - 498) / 0.3 = 1412; capped by the 1024 cap
+        lm_in in = olmoe(8192, 1.0, 0.9);
+        check("OLMoE 0.9 GiB: 1411-1412 tokens", lm_chunk_max(in) >= 1411 && lm_chunk_max(in) <= 1412, fmt("%u", lm_chunk_max(in)));
+        in.cap = 1024;
+        check("OLMoE 0.9 GiB, cap 1024: 1024", lm_chunk_max(in) == 1024);
+    }
+    {   // K3.1: a layer (5.52 GiB) is larger than half the pool: no chunk holds it
+        check("K3.1: 0 (a layer and the next do not fit at any chunk)", lm_chunk_max(k31(12558, 5814.0)) == 0);
+        check("K3.1, one layer alone: 0 too (5.52 GiB > the pool)", lm_chunk_max(k31(12558, 5814.0), 1) == 0);
+    }
+    {   // OLMoE 0.9 GiB, one layer alone: (921.6 - 249) / 0.3 = 2242, and at that chunk every layer is HELD
+        lm_in in = olmoe(8192, 1.0, 0.9);
+        in.cap = 0;
+        const uint32_t c = lm_chunk_max(in, 1);
+        std::vector<lm_group> gs;
+        check("OLMoE 0.9 GiB, one layer alone: 2241-2242 tokens, every layer held", c >= 2241 && c <= 2242 && lm_groups(in, c, gs) && count_kind(gs, LM_STREAMED) == 0,
+              fmt("%u", c));
+    }
+}
+
 int main() {
     test_groups();
     test_time();
     test_pick();
+    test_chunk_max();
     test_replay();
+    test_order();
     if (g_fail > 0) {
         printf("%d tests failed\n", g_fail);
         return 1;

@@ -125,6 +125,7 @@ public:
 
     bool next()  override;
     bool apply() override;
+    bool replay_fork(uint32_t i) override;   // fork (layer-major prompt): attention, recurrent and indexer memory back to ubatch i
 
     //
     // llama_memory_hybrid_idx_context specific API, see llama_kv_cache_kpool_context

@@ -5,6 +5,22 @@
 #include <algorithm>
 #include "llama-memory-hybrid-idx.h"
 
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
+
+// fork (layer-major prompt): a later group's input is the hc-wide residual stream after the group before, from ubatch.embd_state (the decode loop keeps it
+// in host rows), as in qwen4exp.cpp (own class name: one per translation unit)
+class llm_graph_input_lm_state_glm5_fork : public llm_graph_input_i {
+public:
+    explicit llm_graph_input_lm_state_glm5_fork(int64_t w) : w(w) {}
+    void set_input(const llama_ubatch * ub) override {
+        GGML_ASSERT(ub->embd_state && h->ne[0] == w && "layer-major: a later group's pass carries no state rows");
+        ggml_backend_tensor_set(h, ub->embd_state, 0, (size_t) ub->n_tokens * (size_t) w * sizeof(float));
+    }
+    ggml_tensor * h = nullptr;   // F32 [n_embd x hc, n_tokens]
+    const int64_t w;
+};
+
 // fork (llama-graph.cpp), declared here so that no shared header changes: the index in ds_r of the expert card's range (where it sits in token order
 // is ds_plan's choice: the first)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
@@ -674,8 +690,62 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
 
     ggml_tensor * cur;
 
-    ggml_tensor * inp = build_inp_embd(model.tok_embd);
-    cb(inp, "inp_embd", -1);
+    int lm_lo = 0, lm_hi = n_layer;   // fork (layer-major): the layers [lm_lo, lm_hi) of this group
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const bool lm_win = lm_lo > 0 || lm_hi < n_layer;
+    // fork (layer-major, --moe lm-experts=1): the FFN half of the window's layer over a super-chunk of the call's tokens (as qwen4exp.cpp): the state rows
+    // after the layer's attention in, the FFN's hc pre, the FFN (each expert streamed once for all these tokens), the hc post, the state rows out; no memory
+    const int lm_phase = llama_lm_phase_fork();
+    if (lm_phase == 2) {
+        const int il = lm_lo;
+        GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        const int64_t hc_ = hparams.dsv4_hc_mult;
+        auto si = std::make_unique<llm_graph_input_lm_state_glm5_fork>(n_embd * hc_);
+        si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd * hc_, n_tokens);
+        ggml_set_input(si->h);
+        ggml_set_name(si->h, "lm_state_in");
+        ggml_tensor * inpL = ggml_reshape_3d(ctx0, si->h, n_embd, hc_, n_tokens);
+        res->add_input(std::move(si));
+        const auto & layer = model.layers[il];
+        ggml_tensor * residual = inpL;
+        hc_pre ffn_hc = build_hc_pre(inpL, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, il);
+        cur = build_norm(ffn_hc.cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
+        cb(cur, "ffn_norm", il);
+        if ((uint32_t) il < hparams.n_layer_dense_lead) {
+            cur = build_ffn(cur, layer.ffn_up, nullptr, nullptr, layer.ffn_gate, nullptr, nullptr, layer.ffn_down, nullptr, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+        } else {
+            ggml_tensor * moe_out = build_moe_ffn(cur, layer.ffn_gate_inp, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_exp_probs_b,
+                    n_expert, n_expert_used, LLM_FFN_SILU, hparams.expert_weights_norm, hparams.expert_weights_scale,
+                    (llama_expert_gating_func_type) hparams.expert_gating_func, il);
+            cb(moe_out, "ffn_moe_out", il);
+            ggml_tensor * ffn_shexp = build_ffn(cur, layer.ffn_up_shexp, nullptr, nullptr, layer.ffn_gate_shexp, nullptr, nullptr, layer.ffn_down_shexp, nullptr, nullptr,
+                    nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+            cur = ggml_add(ctx0, moe_out, ffn_shexp);
+        }
+        cb(cur, "ffn_out", il);
+        inpL = build_hc_post(cur, residual, ffn_hc.post, ffn_hc.comb, il);
+        inpL = build_cvec(inpL, il);
+        ggml_tensor * st = ggml_reshape_2d(ctx0, inpL, n_embd * hc_, n_tokens);
+        ggml_set_output(st);
+        cb(st, "lm_state_out", -1);
+        res->t_embd = st;
+        ggml_build_forward_expand(gf, st);
+        return;
+    }
+
+    ggml_tensor * inp  = nullptr;
+    ggml_tensor * lm_h = nullptr;   // a later group: the residual stream rows of the group before
+    if (lm_lo > 0) {
+        auto si = std::make_unique<llm_graph_input_lm_state_glm5_fork>(n_embd * hparams.dsv4_hc_mult);
+        si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd * hparams.dsv4_hc_mult, n_tokens);
+        ggml_set_input(si->h);
+        ggml_set_name(si->h, "lm_state_in");
+        lm_h = si->h;
+        res->add_input(std::move(si));
+    } else {
+        inp = build_inp_embd(model.tok_embd);
+        cb(inp, "inp_embd", -1);
+    }
 
     // recurrent state + K-only MLA cache through the generic hybrid input, plus the indexer cache
     const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(mctx);
@@ -685,7 +755,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
     auto * inp_attn  = inp_hyb->get_attn();
     auto * inp_kpool = build_inp_kpool(mctx_hyb);
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
 
     const int64_t n_head_kda   = hparams.n_head();
     const int64_t head_dim     = hparams.n_embd_head_kda;
@@ -699,8 +769,8 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
     GGML_ASSERT(ubatch.n_tokens == n_seq_tokens * n_seqs);
 
     const int64_t hc = hparams.dsv4_hc_mult;
-    ggml_tensor * inpL = ggml_reshape_3d(ctx0, inp, n_embd, 1, n_tokens);
-    inpL = ggml_repeat_4d(ctx0, inpL, n_embd, hc, n_tokens, 1);
+    ggml_tensor * inpL = lm_h ? ggml_reshape_3d(ctx0, lm_h, n_embd, hc, n_tokens)   // a later layer-major group: the state rows
+                              : ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, inp, n_embd, 1, n_tokens), n_embd, hc, n_tokens, 1);
     cb(inpL, "hc_init", -1);
 
     ggml_tensor * prev_sel = nullptr;
@@ -718,7 +788,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
     // rollback snapshots (n_rs_seq > 0) and for passes shorter than --moe dense-split-min tokens (default 512); every range has at least 4 x d_conv tokens.
     struct drange { ggml_backend_t b; ggml_backend_dev_t dev; int64_t t0, t1; };
     std::vector<drange> R;
-    if (!cparams.embeddings_nextn && n_seqs == 1 && ds_plan(4 * d_conv)) {
+    if (!lm_win && !cparams.embeddings_nextn && n_seqs == 1 && ds_plan(4 * d_conv)) {   // a layer-major group runs its layers whole
         for (const auto & r : ds_r) { R.push_back({ r.b, r.dev, r.t0, r.t1 }); }
     }
     // Everything created for a range is pinned to the range's card: pin() walks the tensors of ctx0 created since the last mark. Views take the card of their
@@ -1090,7 +1160,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
     }
 
 
-    for (int il = 0; il < n_layer && R.empty(); ++il) {
+    for (int il = lm_lo; il < lm_hi && R.empty(); ++il) {
         const auto & layer = model.layers[il];
 
         ggml_tensor * residual = inpL;
@@ -1113,6 +1183,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
 
         inpL = build_hc_post(cur, residual, attn_hc.post, attn_hc.comb, il);
         cb(inpL, "hc_attn_post", il);
+        if (lm_phase == 1) { continue; }   // fork (layer-major): the attention half: its FFN half runs over the super-chunk (lm_phase 2)
 
         residual = inpL;
         hc_pre ffn_hc = build_hc_pre(inpL, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, il);
@@ -1157,6 +1228,15 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
         inpL = build_hc_post(cur, residual, ffn_hc.post, ffn_hc.comb, il);
         inpL = build_cvec(inpL, il);
         cb(inpL, "l_out", il);
+    }
+
+    if (lm_hi < n_layer || lm_phase == 1) {   // fork (layer-major): a group before the last (or an attention half): the hc-wide residual is its output, no head
+        ggml_tensor * st = ggml_reshape_2d(ctx0, inpL, n_embd * hc, inpL->ne[2]);
+        ggml_set_output(st);
+        cb(st, "lm_state_out", -1);
+        res->t_embd = st;
+        ggml_build_forward_expand(gf, st);
+        return;
     }
 
     // narrow to the output tokens, then collapse the streams

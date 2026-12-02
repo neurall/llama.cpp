@@ -64,6 +64,9 @@ public:
 
     const layout & layout_update();
     const layout & layout_get() const;
+    // fork (layer-major prompt): the layout as one pass's first apply left it, and back to it when the pass is replayed
+    std::shared_ptr<const layout> layout_snapshot_fork() const;
+    void layout_restore_fork(const std::shared_ptr<const layout> & l);
 
     // The pooled keys persist in the cache across batches. A sequence edit can regroup the pools
     // from some position on, which stales every pooled key at or after it. POS_CLEAN means none.
@@ -143,6 +146,7 @@ public:
     // follow the owning context's next() / apply(), res is the owner's own apply() result
     void next();
     bool apply(bool res);
+    bool replay_fork(uint32_t i);   // fork (layer-major prompt): back to ubatch i, its layout and re-pool state as its first apply left them
 
     llama_memory_status get_status() const;
 
@@ -194,6 +198,10 @@ private:
 
     // Whether this context tracks k-pool states.
     bool kpool_track() const;
+
+    // fork (layer-major prompt): per ubatch, the layout and the re-pool state of its first apply (a replayed pass sees only the pools before it)
+    std::vector<std::shared_ptr<const llama_kv_cache_kpool::layout>> lay_snap_fork;
+    std::vector<std::shared_ptr<const kpool_state>> st_snap_fork;
 
     // Positions each sequence must re-pool from, cleared only after the first ubatch succeeds
     llama_kv_cache_kpool::stale_pos_t stale_batch = llama_kv_cache_kpool::stale_pos_clean();

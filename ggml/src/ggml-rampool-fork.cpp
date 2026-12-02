@@ -86,6 +86,7 @@ struct rp_tensor {
     int          cls  = 0;
     int32_t      idx  = 0;
     std::vector<rp_rec> rec;
+    uint64_t     rd_b = 0;              // bytes read from the file on demand since ggml_rampool_key_read_fork last reset it (under the pool's lock)
     std::unique_ptr<std::atomic<const char *>[]> ptr;   // the table the readers use without the lock (see ggml_rampool_table_fork)
 };
 
@@ -483,6 +484,7 @@ void rp_reader(rp_pool * p) {
                 r.state = RP_IN;
                 p->st_cold_b += t.esz;
                 p->rd_cold_b += t.esz;
+                t.rd_b += t.esz + pad;
                 c.cold += t.esz;
                 if (!p->rd_tune.settled) {
                     p->rd_win_b += t.esz;
@@ -1256,6 +1258,18 @@ void ggml_rampool_stats_fork(struct ggml_rampool_stats * s, bool reset) {
         }
         p->st_asked = 0; p->st_hit = 0; p->st_cold = 0; p->st_refused = 0; p->st_evicted = 0; p->st_cold_b = 0; p->st_wait_us = 0; p->st_pp_hit = 0; p->st_pp_miss = 0;
     }
+}
+
+// bytes read from the file on demand for the tensor of this key (the per-layer SSD line of llama-moecache-fork.cpp); reset: start counting again
+GGML_API uint64_t ggml_rampool_key_read_fork(const void * key, bool reset) {
+    rp_pool * p = g_rp;
+    if (p == nullptr) { return 0; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    const auto it = p->by_key.find(key);
+    if (it == p->by_key.end()) { return 0; }
+    const uint64_t b = it->second->rd_b;
+    if (reset) { it->second->rd_b = 0; }
+    return b;
 }
 
 } // extern "C"
