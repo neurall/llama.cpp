@@ -625,6 +625,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
     ggml_tensor * inp_pos     = build_inp_pos();
     ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
+    bool cropped = false;   // fork: the rows were cut to the outputs (in the last layer, or below for a head-only group)
 
     // the wide residual starts as hc identical copies of the embedding (a later layer-major group: the state rows)
     ggml_tensor * res_hc = lm_h ? ggml_reshape_3d(ctx0, lm_h, n_embd, hc, n_tokens) : ggml_repeat_4d(ctx0,
@@ -1124,6 +1125,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
         if (il == n_layer - 1 && lm_phase == 0 && crop_before_nextn(inp_out_ids)) {
             // everything below is per token, so drop the rows that produce no output
+            cropped = true;
             cur = ggml_get_rows(ctx0, cur, inp_out_ids);
             attn_mix.inject = ggml_get_rows(ctx0, attn_mix.inject, inp_out_ids);
 
@@ -1160,6 +1162,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         res->t_embd = st;
         ggml_build_forward_expand(gf, st);
         return;
+    }
+
+    // fork (layer-major, lm-experts): the head-only group runs no layer, so the crop above never ran: without it the head made logits for every token of
+    // the chunk (5184 x 262144 vocab, a 9.9 GiB graph the pool refused, which restarted the whole call; Qwen3.8 14k, 2026-12-02)
+    if (!cropped && crop_before_nextn(inp_out_ids)) {
+        res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
+        res_hc = ggml_get_rows(ctx0, res_hc, inp_out_ids);
+        res_hc = ggml_reshape_3d(ctx0, res_hc, n_embd, hc, res_hc->ne[1]);
     }
 
     // the MTP head reads the hc-wide residual, before the final mixer
