@@ -559,10 +559,26 @@ bool ggml_rampool_open_fork(size_t bytes, ggml_rampool_alloc_t alloc, ggml_rampo
     p->heat = heat; p->ud = ud; p->n_threads = std::max(1, n_threads);
     uint64_t total = 0;
     for (const auto & c : p->cls) { total += c.elems * c.size; }
-    const double share = total > bytes ? (double) bytes / (double) total : 1.0;   // every class the same share of its elements
+    // a class gets at least a layer's worth (3 x its largest tensor: gate, up, down), the rest is shared: a layer-major prompt reads the running layer again for each
+    // super-chunk, and a class of one layer at the common share (W10: 18.4 of 55.4 GiB, 33%) held a third of it: layer 2 came from the SSD 18 times a prompt (21 GiB of 59)
+    std::vector<uint64_t> floor_e(p->cls.size(), 0);
+    for (const auto & t : p->tensors) { if (t->cls >= 0 && (size_t) t->cls < floor_e.size()) { floor_e[(size_t) t->cls] = std::max<uint64_t>(floor_e[(size_t) t->cls], 3 * (uint64_t) t->n); } }
+    double share = total > bytes ? (double) bytes / (double) total : 1.0;   // every class the same share of its elements
+    if (share < 1.0) {
+        uint64_t fixed = 0, rest = 0;   // bytes of the classes held at their floor, elements' bytes of the others
+        for (size_t i = 0; i < p->cls.size(); ++i) {
+            const rp_class & c = p->cls[i];
+            floor_e[i] = std::min(floor_e[i], c.elems);
+            if ((double) c.elems * share < (double) floor_e[i]) { fixed += floor_e[i] * c.size; } else { rest += c.elems * c.size; }
+        }
+        if (fixed < bytes && rest > 0) { share = std::min(share, (double) (bytes - fixed) / (double) rest); }
+    } else {
+        std::fill(floor_e.begin(), floor_e.end(), 0);
+    }
     bool any = false;
+    size_t ci = 0;
     for (auto & c : p->cls) {
-        uint64_t want = std::min<uint64_t>(c.elems, (uint64_t) ((double) c.elems * share));
+        uint64_t want = std::min<uint64_t>(c.elems, std::max<uint64_t>(floor_e[ci++], (uint64_t) ((double) c.elems * share)));
         // chunks of at most 1 GiB: an allocation unit, not a limit (a big register stalled at 25.9 GiB, project_ssd_reader_pinned_slots); a full chunk with its extra block
         // fits the caller's 1 GiB prepinned piece, which the CUDA host allocator pins through its fast path (>= 1 GiB: populate + register, not cudaMallocHost)
         c.per_chunk = (uint32_t) std::max<uint64_t>(1, std::min<uint64_t>(std::max<uint64_t>(want, 1), (rp_chunk_bytes() - std::min(rp_chunk_bytes() - 1, (size_t) c.size)) / c.size));
