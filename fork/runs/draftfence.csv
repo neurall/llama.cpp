@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+dr-tet-a,qn_iq4xs,3,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+dr-tet-pipe1,qn_iq4xs,3,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-pipe=1,
+dr-tet-pipe1-fence0,qn_iq4xs,3,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-pipe=1,--env GGML_SCHED_FENCE=0
