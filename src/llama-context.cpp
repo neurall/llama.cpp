@@ -6015,6 +6015,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const int  lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
     if (lm_on) {
         ggml_backend_sched_synchronize(sched.get());   // the group before has computed: its blocks may go, its state rows are in host memory
+        {   // what each half uploaded this call (attention halves read no experts: what they upload is waste), said at the head
+            int64_t llama_moe_cache_up_bytes_fork();
+            static int64_t up_mark = 0, up_ph[3] = {};
+            static int said_up = 0;
+            const int64_t up = llama_moe_cache_up_bytes_fork();
+            if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; }
+            up_mark = up;
+            if (lm_last && said_up++ < 8) {
+                LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB, FFN halves %.2f GB\n", __func__, up_ph[1] / 1e9, up_ph[2] / 1e9);
+            }
+        }
         if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
         llama_lm_window_set_fork((int) lm_groups[lm_g].a, lm_last ? -1 : (int) lm_groups[lm_g].b);
         llama_lm_phase_set_fork(lm_ph);

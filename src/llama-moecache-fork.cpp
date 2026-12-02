@@ -11893,6 +11893,8 @@ static bool lm_later_layer(int il) { const int hi = g_lm_hi.load(std::memory_ord
 // layer-major: the group the call runs from now on, layers [il_lo, il_hi); (-1, -1) at the call's end. The caller synchronizes the card at a group's start, so the
 // done groups' kernels have run when the stream takes their blocks
 void llama_moe_cache_lm_group_fork(int il_lo, int il_hi) { g_lm_lo.store(il_lo); g_lm_hi.store(il_hi); }
+// bytes uploaded to the cards so far (layer-major: what each half of a layer uploads)
+int64_t llama_moe_cache_up_bytes_fork() { return g_cache ? g_cache->up_bytes.load() : 0; }
 bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { return res_query(pub); }
 
 // fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
