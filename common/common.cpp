@@ -2607,7 +2607,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
         // fork (--moe layer-major): the call is the unit that streams each layer's experts once, so one call carries the whole prompt. Two calls of 6912 tokens
         // (n_batch 2 x a 4096-token pass) uploaded the expert set twice for a 13.8k prompt, Strata's count (W10 4060 8 GB, Qwen3.8, 2026-12-02)
         if (const char * lm = llama_moe_get_opt("layer-major"); lm && strcmp(lm, "0") != 0) {
-            params.n_batch = std::max<uint32_t>(params.n_batch, params.n_ctx > 0 ? (uint32_t) params.n_ctx : 65536u);   // shortcut: 64k without a context size, a longer prompt takes two calls
+            // not params.n_ctx: here it is the fit's starting context (8192 on W10), the KV grows per request; the context clamps n_batch to its own n_ctx
+            params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);   // shortcut: a prompt over 64k tokens takes two calls
         }
         if (const char * cap = getenv("LLAMA_FORK_UB_CAP")) {   // set by moe_auto_abort_cb: the previous start of this process ran out of memory at this size
             ub = std::max<uint32_t>(128, std::min<uint32_t>(ub, (uint32_t) atoi(cap)));
