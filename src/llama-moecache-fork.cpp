@@ -11901,7 +11901,28 @@ static bool lm_later_layer(int il) { const int hi = g_lm_hi.load(std::memory_ord
 
 // layer-major: the group the call runs from now on, layers [il_lo, il_hi); (-1, -1) at the call's end. The caller synchronizes the card at a group's start, so the
 // done groups' kernels have run when the stream takes their blocks
-void llama_moe_cache_lm_group_fork(int il_lo, int il_hi) { g_lm_lo.store(il_lo); g_lm_hi.store(il_hi); }
+// fork (layer-major): at each group's start the RAM pool reads ahead the experts of this layer and the next that no card block holds (--moe lm-read=0: off).
+// A pass of the FFN half is one layer, so the stream's own reads ahead (cs_read_ahead, the pass's next entries) never reached the next layer: each layer's
+// SSD reads started at its own hooks and its FFN waited for them (W10 Qwen3.8 14k: 2304 hooks a call, 25.3 of the FFN halves' 41.9 s inside them)
+static void lm_read_ahead(int il_lo) {
+    static const int depth = [] { const char * e = moe_opt("lm-read"); return e ? std::max(0, atoi(e)) : 2; }();
+    moe_cache * mc = g_cache;
+    if (depth == 0 || mc == nullptr || !mc->rp_on || il_lo < 0) { return; }
+    std::vector<int32_t> ids;
+    for (int d = 0; d < depth; ++d) {
+        for (const auto & ls : mc->layers) {
+            if (ls.pub.il != il_lo + d || !ls.rp_tab[0]) { continue; }
+            ids.clear();
+            for (int32_t e = 0; e < (int32_t) ls.expert_slot.size(); ++e) { if (ls.expert_slot[(size_t) e] < 0) { ids.push_back(e); } }
+            const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
+            if (!ids.empty() && ggml_rampool_ahead_fork(keys, 3, ids.data(), (int) ids.size(), true) > 0) { return; }   // the pool's blocks ran out
+        }
+    }
+}
+void llama_moe_cache_lm_group_fork(int il_lo, int il_hi) {
+    g_lm_lo.store(il_lo); g_lm_hi.store(il_hi);
+    if (il_hi == il_lo + 1) { lm_read_ahead(il_lo); }
+}
 // bytes uploaded to the cards so far (layer-major: what each half of a layer uploads)
 int64_t llama_moe_cache_up_bytes_fork() { return g_cache ? g_cache->up_bytes.load() : 0; }
 bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { return res_query(pub); }
