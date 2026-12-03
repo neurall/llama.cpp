@@ -2094,11 +2094,27 @@ bool llama_kv_cache_dsv4_raw_context::apply() {
         res = res & ctx_swa_mem->apply();
     }
     if (!ubatches_write.empty()) {
-        kv_swa->apply_ubatch(sinfos_write[i_next], ubatches_write[i_next]);
-        n_kv = kv_swa->get_n_kv(sinfos_read[i_next]);
+        // fork (layer-major prompt): a replayed ubatch gets the view of its first apply back; the window cache's cells hold it, its layout is put back for the mask
+        n_kv = lm_view_apply(views_fork, i_next, [&] {
+            kv_swa->apply_ubatch(sinfos_write[i_next], ubatches_write[i_next]);
+            return kv_swa->get_n_kv(sinfos_read[i_next]);
+        });
+        if (kv_swa->swa_fork()) {
+            if (const auto * cl = cells_fork.at(i_next)) { kv_swa->cells_set_fork(*cl); } else { cells_fork.put(i_next, kv_swa->cells_get_fork()); }
+        }
     }
 
     return res;
+}
+
+bool llama_kv_cache_dsv4_raw_context::replay_fork(uint32_t i) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || i >= ubatches.size() || (!ubatches_write.empty() && views_fork.at(i) == nullptr)) {
+        return false;
+    }
+    if (ctx_base_mem && !ctx_base_mem->replay_fork(i)) { return false; }
+    if (ctx_swa_mem  && !ctx_swa_mem->replay_fork(i))  { return false; }
+    i_next = i;
+    return true;
 }
 
 llama_memory_status llama_kv_cache_dsv4_raw_context::get_status() const {
@@ -2406,6 +2422,20 @@ bool llama_kv_cache_dsv4_context::next() {
         return false;
     }
 
+    return true;
+}
+
+bool llama_kv_cache_dsv4_context::replay_fork(uint32_t i) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || i >= ubatches.size() || !ctx_raw->replay_fork(i)) {
+        return false;
+    }
+    for (auto * m : { ctx_csa_mem.get(), ctx_hca_mem.get(), ctx_lid_mem.get() }) {
+        if (m && !m->replay_fork(i)) { return false; }
+    }
+    ctx_csa->replay_fork(i);
+    ctx_hca->replay_fork(i);
+    ctx_lid->replay_fork(i);
+    i_next = i;
     return true;
 }
 
