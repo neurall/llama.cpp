@@ -1895,7 +1895,8 @@ def cache_stats(log):
 DECISION_COLS = ["layout", "placement", "ubatch_max", "pf_mode", "pf_gpus", "pf_skipped", "pf_tok_share", "pf_exp_share", "pf_passes", "pf_pass", "pf_slots",
                  "pf_one_tps", "pf_split_tps", "pf_by", "pf_all", "par_gpus",
                  "lm_mode", "lm_rule", "lm_passes", "lm_drive_gb", "lm_hold_gb", "lm_pick", "lm_sub", "lm_super", "lm_per_call",
-                 "dec_cache_blocks", "dec_cache_total", "dec_cache_gib", "dec_rampool_gib", "dec_tokens", "dec_hit_card", "dec_hit_ram", "dec_hit_ssd"]
+                 "dec_cache_blocks", "dec_cache_total", "dec_cache_gib", "dec_rampool_gib", "dec_tokens", "dec_hit_card", "dec_hit_ram", "dec_hit_ssd",
+                 "refill_queued", "refill_queued_gb", "refill_normal", "refill_jobs", "refill_gb", "refill_wall_ms"]
 
 
 _HWL = {}
@@ -2012,6 +2013,15 @@ def decisions(log):
     if ds:
         for c, v in zip(("dec_cache_blocks", "dec_cache_total", "dec_cache_gib", "dec_rampool_gib", "dec_tokens", "dec_hit_card", "dec_hit_ram", "dec_hit_ssd"), ds[-1]):
             d[c] = v
+    # decode-start refill: the largest "after the prompt" queue of the run and the refill phase that served it (user 2026-12-03: was it really done?)
+    rq = re.findall(r"after the prompt: (\d+) experts \(([\d.]+) GB\) queued.*?best score first: (\d+) \(", log)
+    if rq:
+        top = max(rq, key=lambda r: int(r[0]))
+        d["refill_queued"], d["refill_queued_gb"], d["refill_normal"] = top
+    rp = re.findall(r"refill phase: .*?refill uploads: (\d+) jobs, ([\d.]+) GB, wall (\d+) ms", log)
+    if rp:
+        top = max(rp, key=lambda r: int(r[0]))
+        d["refill_jobs"], d["refill_gb"], d["refill_wall_ms"] = top
     return d
 
 
