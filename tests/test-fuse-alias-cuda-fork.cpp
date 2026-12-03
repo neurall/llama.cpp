@@ -111,10 +111,14 @@ int main(int argc, char ** argv) {
             for (const bool keep_apart : { true, false }) {
                 ggml_backend_t backends[2] = { gpu, cpu };
                 ggml_backend_sched_t sched = ggml_backend_sched_new(backends, nullptr, 2, 2048, false, true);
+                {   // a graph for the reserve, as llama.cpp does: the split points its nodes at the scheduler's copies, which a reset frees
+                    graph_t g0 = build(wg_g, wu_g, n_expert, n_tok, keep_apart, chain);
+                    CHECK(ggml_backend_sched_reserve(sched, g0.gf));
+                    size[keep_apart ? 0 : 1] = ggml_backend_sched_get_buffer_size(sched, gpu);
+                    ggml_backend_sched_reset(sched);
+                    ggml_free(g0.ctx);
+                }
                 graph_t g = build(wg_g, wu_g, n_expert, n_tok, keep_apart, chain);
-                CHECK(ggml_backend_sched_reserve(sched, g.gf));
-                size[keep_apart ? 0 : 1] = ggml_backend_sched_get_buffer_size(sched, gpu);
-                ggml_backend_sched_reset(sched);
                 CHECK(ggml_backend_sched_alloc_graph(sched, g.gf));
                 ggml_backend_tensor_set(g.x, x.data(), 0, ggml_nbytes(g.x));
                 ggml_backend_tensor_set(g.ids, ids.data(), 0, ggml_nbytes(g.ids));
