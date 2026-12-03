@@ -117,6 +117,8 @@ struct llama_memory_i {
 
     // fork: visit every ggml tensor this memory owns (moving a layer between GPUs); false: this memory type is not covered
     virtual bool visit_tensors_fork(const std::function<void(ggml_tensor *)> & f) const { GGML_UNUSED(f); return false; }
+    // fork (layer-major prompt): its contexts can replay a call's pass views for the later layers (replay_fork). False: the prompt runs in passes
+    virtual bool can_replay_fork() const { return false; }
 
     virtual ~llama_memory_i() = default;
 
