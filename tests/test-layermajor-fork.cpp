@@ -402,6 +402,29 @@ static void test_chunk_max() {
     }
 }
 
+// The FFN half of a layer held on its card, on Kimi K3.1 IQ1_S's pools on PC1 (k31lm, lmk31a, 2026-12-03): 896 experts a layer; CUDA0 7.55 MiB x 109 then
+// 6.15 MiB x 968 (933 in front of the 35-block tail area); CUDA1 6.85 x 115, 7.55 x 168, then 6.15 x 756 (721 in front of the tail area); 7.55 grid of 868 on
+// CUDA0. KV zone at 12464 cells: 13056 B a cell on CUDA0. The FFN half (lm_ffn_super): 1.1 x 4 x 2 x 2 x 7168 B a token of state rows, 1.1 x 4 x (16 x
+// (3 x 3072 + 7168) + (3 x 3072 + 7168) + 3 x 2 x 7168) B a token of the experts' rows.
+static void test_hold() {
+    printf("Testing the FFN half of a layer held on its card (lm_hold_lend_end, lm_hold_super):\n");
+    const double B6 = 6.15 * MiB, B7 = 7.55 * MiB, zone = 12464.0 * 13056.0;
+    const double e0 = lm_hold_lend_end(109 * B7, B6, 933, 896, 2, zone);
+    check("CUDA0 6.15 class: the lend may end 823 + 35 x 6.15 - 155 = 883 MiB in", std::fabs(e0 / MiB - 883.0) < 1.0, fmt("%.1f MiB", e0 / MiB));
+    check("CUDA1 6.15 class (721 blocks in front of the tail area): no hold", lm_hold_lend_end(115 * 6.85 * MiB + 168 * B7, B6, 721, 896, 2, zone) <= 0.0);
+    check("CUDA0 7.55 class (grid of 868): no hold", lm_hold_lend_end(0.0, B7, 868, 896, 2, zone) <= 0.0);
+    check("exactly E + slack blocks: the lend ends at the class's start less the zone", lm_hold_lend_end(1000.0, 10.0, 12, 10, 2, 100.0) == 900.0);
+    const double b_tok = 1.1 * 4 * 2 * 2 * 7168, b_sub = 1.1 * 4 * (16 * (3 * 3072 + 7168) + (3 * 3072 + 7168) + 3 * 2 * 7168);
+    const double room = e0 - 64 * MiB;   // the half's scratch (llama_moe_cache_lm_hold_room_fork)
+    const uint32_t S = lm_hold_super(12460, room, b_tok, b_sub, 256);
+    check("K3.1 12460 tokens held on CUDA0: 23 equal super-chunks of 542 (557 the most the room holds)", S == 542 && (12460 + S - 1) / S == 23, fmt("%u", S));
+    check("a call the room holds whole: one super-chunk (k = 1)", lm_hold_super(500, room, b_tok, b_sub, 256) == 500);
+    check("a call shorter than s_min the room holds: one super-chunk", lm_hold_super(100, 160 * (b_tok + b_sub), b_tok, b_sub, 256) == 100);
+    check("room for fewer than 256 tokens: not held", lm_hold_super(12460, 255 * (b_tok + b_sub), b_tok, b_sub, 256) == 0);
+    check("no room: not held", lm_hold_super(12460, -1.0, b_tok, b_sub, 256) == 0 && lm_hold_super(0, room, b_tok, b_sub, 256) == 0);
+    check("k = 1 at 12460 tokens would need the state rows alone (1.5 GiB) past the room", 12460 * b_tok > room, fmt("%.0f vs %.0f MiB", 12460 * b_tok / MiB, room / MiB));
+}
+
 // the default's pick against measured runs: the arm it picks must be the faster one (prompt i/s, off = passes, on = layer by layer). Inputs from the runs' own
 // "layer-major default:" lines; a run that fits RAM has no drive-only bytes.
 static void test_default_take() {
@@ -433,6 +456,7 @@ int main() {
     test_pick();
     test_default_take();
     test_chunk_max();
+    test_hold();
     test_replay();
     test_order();
     if (g_fail > 0) {
