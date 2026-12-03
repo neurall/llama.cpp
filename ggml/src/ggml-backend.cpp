@@ -76,10 +76,17 @@ static size_t ggml_backend_sim_own_vram(ggml_backend_dev_t dev) {
     static bool     tried  = false;
     if (!tried) {
         tried = true;
-        void * h = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
-        const char * derr = h ? nullptr : dlerror();
-        init_t init = h ? (init_t) dlsym(h, "nvmlInit_v2") : nullptr;
-        const int ir = init ? init() : -1;
+        // the system copy second: LD_LIBRARY_PATH may name another driver's userspace (PC1 PERF_LD_EXTRA: 595 beside the 580 kernel, nvmlInit 18 = version mismatch)
+        const char * derr = nullptr;
+        void * h = nullptr;
+        int ir = -1;
+        for (const char * name : { "libnvidia-ml.so.1", "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1" }) {
+            h = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+            if (!h) { derr = dlerror(); continue; }
+            init_t init = (init_t) dlsym(h, "nvmlInit_v2");
+            ir = init ? init() : -1;
+            if (ir == 0) { break; }
+        }
         if (ir == 0) {
             by_bus = (by_bus_t) dlsym(h, "nvmlDeviceGetHandleByPciBusId_v2");
             procs  = (procs_t)  dlsym(h, "nvmlDeviceGetComputeRunningProcesses_v3");
