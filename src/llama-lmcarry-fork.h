@@ -11,12 +11,22 @@
 
 // the call's carried rows by name: row_b bytes a token at most (a pass may write fewer, a reader of the same pass reads the same count from the same offset)
 struct lm_carry_store_fork {
-    struct slot { std::string name; size_t row_b = 0; bool written = false; std::vector<uint8_t> rows; };
+    struct slot {
+        std::string name; size_t row_b = 0; bool written = false; std::vector<uint8_t> rows;
+        uint8_t * pin = nullptr; size_t pin_b = 0; void * pin_h = nullptr;   // pinned rows (pin_alloc), kept between calls
+        uint8_t * base = nullptr;                                            // this call's rows: pin or rows.data()
+    };
     std::vector<slot> slots;
     int64_t n_tokens = 0;   // the call's tokens, 0: no layer-major call
     int64_t t0       = 0;   // the current pass's first token in the call
+    // pinned rows (--moe lm-carry-pin, llama-context.cpp sets the hooks: the output card's host buffer type, as the state rows): the copies in and out of the cards
+    // at the link's rate and the copies out async. Unset, or an allocation that fails: the vector, CUDA's pageable bounce (Kimi K3.1 12.4k: 143 GB of checkpoint
+    // rows a call at 8.6 GB/s). The owner frees them (unpin) before the backend goes, never at static destruction
+    void * (*pin_alloc)(size_t bytes, void ** handle) = nullptr;
+    void   (*pin_free)(void * handle) = nullptr;
 
-    void begin(int64_t n) { n_tokens = n; t0 = 0; for (auto & s : slots) { s.row_b = 0; s.written = false; } }   // the buffers stay for the next call
+    void begin(int64_t n) { n_tokens = n; t0 = 0; for (auto & s : slots) { s.row_b = 0; s.written = false; s.base = nullptr; } }   // the buffers stay for the next call
+    void unpin() { for (auto & s : slots) { if (s.pin_h && pin_free) { pin_free(s.pin_h); } s.pin = nullptr; s.pin_b = 0; s.pin_h = nullptr; s.base = nullptr; } }
 
     // the current pass's rows of name; nullptr outside a call, past its tokens, on another width than the call's first, or on a read before any write
     uint8_t * rows(const char * name, size_t row_b, bool write) {
@@ -27,11 +37,22 @@ struct lm_carry_store_fork {
         if (s->row_b == 0) {
             if (!write) { return nullptr; }
             s->row_b = row_b;
-            if (s->rows.size() < (size_t) n_tokens * row_b) { s->rows.resize((size_t) n_tokens * row_b); }   // once a call: async copies target it
+            const size_t need = (size_t) n_tokens * row_b;   // once a call: async copies target it
+            s->base = nullptr;
+            if (pin_alloc) {
+                if (s->pin_b < need) {   // a bigger call: the old block goes first (pinned memory is scarce)
+                    if (s->pin_h && pin_free) { pin_free(s->pin_h); }
+                    s->pin = nullptr; s->pin_b = 0; s->pin_h = nullptr;
+                    void * h = nullptr;
+                    if (void * p = pin_alloc(need, &h)) { s->pin = (uint8_t *) p; s->pin_b = need; s->pin_h = h; }
+                }
+                if (s->pin_b >= need) { s->base = s->pin; std::vector<uint8_t>().swap(s->rows); }   // a pageable copy of an earlier call goes
+            }
+            if (!s->base) { if (s->rows.size() < need) { s->rows.resize(need); } s->base = s->rows.data(); }
         }
         if (s->row_b != row_b || (!write && !s->written)) { return nullptr; }
         s->written = s->written || write;
-        return s->rows.data() + (size_t) t0 * row_b;
+        return s->base + (size_t) t0 * row_b;
     }
 };
 
