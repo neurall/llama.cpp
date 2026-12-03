@@ -9924,8 +9924,10 @@ static double rp_dec_score(const void * key, int64_t e, void * ud) {
     if (it == mc->by_src.end()) { return HUGE_VAL; }
     const layer_state & ls = mc->layers[it->second.first];
     if (ls.expert_slot[e] >= 0 || ls.queued[e]) { return HUGE_VAL; }
-    // --moe rp-rehot=swap: the first variant, the cache's score (xscore, the prompt's tail feeds it) on both sides, a swap only while the newcomer scores higher
-    static const bool swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
+    // default (--moe rp-rehot=swap): the cache's score (xscore, the prompt's tail feeds it) on both sides, a swap only while the newcomer scores higher.
+    // --moe rp-rehot=dec: every decode-hot expert no card holds replaces the pool's coldest by the decode counts; it read 185k experts from the drive during
+    // decode on W10 (Qwen3.8 14k + 1k, dr7_w10 rows 40558-40562: 4.41-4.71 o/s against 5.71-5.72 with swap, token-major 5.46-6.76)
+    static const bool swap = [] { const char * v = moe_opt("rp-rehot"); return !(v && strcmp(v, "dec") == 0); }();
     if (swap) { return -xscore(mc, ls, (int32_t) e); }
     const uint64_t b = dec_rank(mc, ls, (int32_t) e);
     return b > 0 ? -(double) b : 0.0;
@@ -18985,7 +18987,7 @@ void llama_moe_cache_step_fork() {
                 n_drop, (ggml_time_us() - t0) / 1e3);
     }
     const bool lm_end = decode_graph && !g_rp.active && g_lm_ended.exchange(false);
-    static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
+    static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"); return !(v && strcmp(v, "dec") == 0); }();   // the card refill ranks by the decode counts only with rp-rehot=dec
     t_dec_rank = lm_end && dec_refill_on() && !rank_swap;
     if (lm_end) {
         if (dec_refill_on()) {
