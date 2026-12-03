@@ -14411,3 +14411,4 @@ lm_glm_carry-fg-glm-off-pf14k,2026-12-03 15:01:16,bench /m/gl/3/GLM-5.3-Flash-GS
 lm_glm_carry-fg-glm-on-pf14k,2026-12-03 15:13:57,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds lm_glm_carry variants v test pf14k n=2,,
 lmk31b-k31h-a-pf12k,2026-12-03 15:34:11,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31b variants v test pf12k n=2,,
 lmk31b-k31h-b-pf12k,2026-12-03 15:48:26,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31b variants v test pf12k n=2,,
+lmk31b-k31p-off-pf14k,2026-12-03 16:13:21,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31b variants v test pf14k n=2,,
