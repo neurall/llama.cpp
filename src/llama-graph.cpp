@@ -2248,6 +2248,10 @@ void llm_graph_result::set_params(const llm_graph_params & params) {
 // llm_graph_context
 //
 
+// fork: one number per graph build. A builder at the same address as the one before (the next graph of a context) is a new graph: state kept per graph
+// (the early router's inputs, hist in build_moe_ffn) must not survive into it, its tensors are gone and their memory holds the new graph's
+static std::atomic<uint64_t> g_graph_gen_fork { 0 };
+
 llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     model            (*params.model),
     hparams          (model.hparams),
@@ -2298,6 +2302,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     ctx0             (res->get_ctx()),
     gf               (res->get_gf()) {
         res->set_params(params);
+        g_graph_gen_fork.fetch_add(1, std::memory_order_relaxed);
     }
 
 void llm_graph_context::cb(ggml_tensor * cur, const char * name, int il) const {
@@ -2994,7 +2999,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         static const int pred_k   = getenv("GGML_PRED_K") ? atoi(getenv("GGML_PRED_K")) : 0;
         static const int pred_lag = std::max(1, getenv("GGML_PRED_LAG") ? atoi(getenv("GGML_PRED_LAG")) : 1);
         static const int pred_depth = std::max(1, std::min(3, getenv("GGML_PRED_DEPTH") ? atoi(getenv("GGML_PRED_DEPTH")) : 1));   // rankings from lag, lag+1, lag+2 layers back
-        static struct { const void * g; ggml_tensor * cur[256]; int il; } hist = { nullptr, {}, -2 };
+        static struct { const void * g; uint64_t gen; ggml_tensor * cur[256]; int il; } hist = { nullptr, 0, {}, -2 };
         // the k arm on the stream into the cache's blocks (--moe staging=0) reads the same rankings: the cache, not the scheduler (llama-moecache-fork.cpp cs_sel)
         const bool cs_pred = cparams.moe_cache && llama_moe_cache_cs_pred_fork();
         // the router's weight and input: a model that computes its router itself passes the logits (Kimi K3.1's latent MoE: the router reads the full-width input,
@@ -3002,7 +3007,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_tensor * rw = gate_inp, * rin = cur;
         if (!rw && probs_in && probs_in->op == GGML_OP_MUL_MAT) { rw = probs_in->src[0]; rin = probs_in->src[1]; }
         if ((pred_k > 0 || ggml_backend_pred_get_fork() > 0.0 || cs_pred) && il >= 0 && il < 256) {
-            if (hist.g != this || il == 0) { hist.g = this; std::fill(std::begin(hist.cur), std::end(hist.cur), nullptr); }
+            // a new graph clears it: keyed by the builder's address alone, a layer-major group (its first MoE layer is not 0) read the router input of the
+            // graph before, whose memory the new graph's tensors reuse: the visit marked a later node as seen ("GGML_ASSERT(cgraph->nodes[n - 1] == tensor)"
+            // at the FFN half's state copy, PC1 Qwen3.8 sim-vram 8192 call 2, W10 once), and the graph computed whatever sat there
+            const uint64_t gen = g_graph_gen_fork.load(std::memory_order_relaxed);
+            if (hist.g != this || hist.gen != gen || il == 0) { hist.g = this; hist.gen = gen; std::fill(std::begin(hist.cur), std::end(hist.cur), nullptr); }
             for (int d = 0; d < pred_depth; ++d) {
                 const int from = d == 0 ? std::max(il - pred_lag, 0) : il - (pred_lag + d);
                 ggml_tensor * src = il > 0 && from >= 0 ? hist.cur[from] : nullptr;
