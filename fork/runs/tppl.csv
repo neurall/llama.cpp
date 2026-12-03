@@ -1,3 +1,11 @@
 name,model,n,test,tokens,args,extra
 tp-auto,qn_iq4xs,1,pf14k,8,,--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=16:2048 --env PERF_BOX=off
 tp-ub512,qn_iq4xs,1,pf14k,8,-ub 512 -b 512,--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=16:2048 --env PERF_BOX=off
+tp-lmoff,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+tp-lmon,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192,layer-major=1,lm-experts=1,lm-sub=2048",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+tp-lmonh0,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192,layer-major=1,lm-experts=1,lm-sub=2048,lm-hold=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+tp-mimo-off,mimo,1,pf14k,8,"--moe layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+tp-mimo-on,mimo,1,pf14k,8,"--moe layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+tp-q38-def,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+tp16-q38-off,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192,layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=16:12000 --env PERF_BOX=off
+tp16-q38-on,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=16:12000 --env PERF_BOX=off
