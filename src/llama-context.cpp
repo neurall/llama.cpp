@@ -5224,6 +5224,7 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     if (S == 0) { S = S_of((double) s); }
     g_lm_sub_call = s;
     LLAMA_LOG_WARN("%s: lm-pick %d: room %.0f MiB, k_min %u: sub-chunk %lld, super-chunk %u (%u a call)\n", __func__, pick, R / 1048576.0, k_min, (long long) s, S, (n_all + S - 1) / S);
+    LLAMA_LOG_WARN("layer-major chunks: pick=%d room_mib=%.0f k_min=%u sub=%lld super=%u per_call=%u\n", pick, R / 1048576.0, k_min, (long long) s, S, (n_all + S - 1) / S);
     return S;
 }
 
@@ -5853,6 +5854,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
             lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
+            LLAMA_LOG_WARN("layer-major decision: rule=forced tokens=%lld passes=%lld group=%d mode=layer\n", (long long) n_tokens_all, (long long) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), lm_size);
         } else if (lm_size == -2) {
             lm_in in;
             const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
@@ -5863,6 +5865,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 // what the RAM pool can still keep is read once by the passes as well (the first pass fills it): only the rest is read again every pass
                 const bool take = lm_default_take(M, in.hold_b, passes);
                 if (take) { lm_groups = lm_fixed_groups(L, 1); }
+                LLAMA_LOG_WARN("layer-major decision: rule=default tokens=%lld passes=%u drive_gb=%.2f hold_gb=%.2f mode=%s\n", (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer" : "passes");
                 LLAMA_LOG_WARN("%s: layer-major default: %lld tokens in %u passes, %.2f GB of experts on the drives only, %.2f GB of room in the RAM pool: %s\n", __func__,
                         (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer by layer (--moe layer-major=0: passes)" : "passes");
             }
