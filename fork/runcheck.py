@@ -148,7 +148,7 @@ def cut_suffix(note):
     disconnected once its rate settled ("settle: pp N tok settled"); "-cut" any other cut (stock time box, two-phase or timed answer, a settle answer stopped when
     settled or at its budget); "" a run that ran whole (a settle whose prompt and answer both ran whole too)"""
     n = str(note or "")
-    if "slots=" in n: return "-slots"   # run --slots (user 2026-12-03): cells side by side on a shared card and RAM, never mixed with solo rows unless asked
+    if "slotrun=" in n: return "-slots"   # run --slots (user 2026-12-03): cells side by side on a shared card and RAM, never mixed with solo rows unless asked
     if re.search(r"bp2=b\d+-o\d+", n): return "-cut"   # -scl: a clipped request (stock_scaled_request), shorter prompt and answer than the cell's
     if "boxed: " not in n: return ""
     if "settle: pp " in n:
@@ -163,7 +163,7 @@ def cut_suffix_of(notes):
     return "-slots" if "-slots" in s else "-stl" if "-stl" in s else "-cut" if "-cut" in s else ""
 
 
-CUT_SFX_SQL = ("(case when coalesce(note,'') like '%slots=%' then '-slots' when coalesce(note,'') glob '*bp2=b[0-9]*-o[0-9]*' then '-cut' when coalesce(note,'') not like '%boxed: %' then '' "
+CUT_SFX_SQL = ("(case when coalesce(note,'') like '%slotrun=%' then '-slots' when coalesce(note,'') glob '*bp2=b[0-9]*-o[0-9]*' then '-cut' when coalesce(note,'') not like '%boxed: %' then '' "
                "when note like '%settle: pp %' then (case when note glob '*settle: pp [0-9]* tok settled*' then '-stl' "
                "when note like '%(settled %' or note like '%(out budget%' then '-cut' else '' end) else '-cut' end)")   # cut_suffix in SQL
 
