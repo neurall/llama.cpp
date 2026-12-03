@@ -5185,7 +5185,9 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317
     const auto & hp = model.hparams;
     const double hcm = hp.dsv4_hc_mult > 0 ? (double) hp.dsv4_hc_mult : 1.0;
-    const double b_full = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + 3.0 * hcm * (double) hp.n_embd);
+    // the shared experts' rows too (GLM5-Next, DeepSeek-V4.1, Qwen3.8 run them in the same half): gate, up, activation of n_ff_shexp each, one n_embd out
+    const double shx = hp.n_ff_shexp > 0 ? (double) std::max<uint32_t>(1, hp.n_expert_shared) * (3.0 * (double) hp.n_ff_shexp + (double) hp.n_embd) : 0.0;
+    const double b_full = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + shx + 3.0 * hcm * (double) hp.n_embd);
     // sub-chunks (every builder with the FFN halves builds the loop: lm_ffn_half_fork): a token costs its state rows (the input's device copy and the copy written
     // in place), one sub-chunk of s tokens costs the experts' rows, b_full x s. The room R the pool lends: S = (R - b_full x s) / b_tok tokens a super-chunk, and
     // each super-chunk uploads the layer's experts again: k = ceil(N / S) uploads of the expert set a call (Qwen3.8 14k, 6.8 GiB sim card, 2026-12-03:
