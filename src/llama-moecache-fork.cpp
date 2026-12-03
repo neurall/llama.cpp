@@ -12087,6 +12087,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes) {
 // fork: a loan of the prompt passes waits for decode (llama-context.cpp asks on every decode call: one atomic load)
 bool llama_moe_cache_rp_owed_fork() { return g_rp_pre.load(std::memory_order_relaxed) != 0; }
 
+extern "C" GGML_API size_t ggml_rampool_ahead_drop_fork(void);   // ggml-rampool-fork.cpp: drop the queued reads ahead
 extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
 extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
 // fork: decode's first call after prompt passes that borrowed from the RAM pool (rp_give). The caller has released the passes' host buffer (released bytes); the
@@ -18946,6 +18947,10 @@ void llama_moe_cache_step_fork() {
     static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
     t_dec_rank = lm_end && dec_refill_on() && !rank_swap;
     if (lm_end) {
+        if (dec_refill_on()) {
+            const size_t na = ggml_rampool_ahead_drop_fork();
+            LLAMA_LOG_WARN("moe-cache: layer-major call over: %zu RAM pool reads ahead still queued dropped (decode's own reads go first)\n", na);
+        }
         const size_t nd = lm_drop_cold(mc);
         n_drop += nd;
         LLAMA_LOG_WARN("moe-cache: layer-major call over: %zu cached experts outside their layer's top by decode score dropped (the refill follows)\n", nd);
