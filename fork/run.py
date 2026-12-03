@@ -1136,7 +1136,14 @@ runlog = _register('runlog', _lib_runlog())
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import config as fcfg   # machine-specific paths and model files: the config section of run.py (defaults, ~/.config/llama-fork/config.toml, FORK_* variables)
-if fcfg.get("gpu", "ld_extra"): os.environ.setdefault("PERF_LD_EXTRA", os.path.expanduser(fcfg.get("gpu", "ld_extra")))   # userspace libraries of a hand-loaded driver (the system ones then fail: "unsupported display driver / cuda driver combination"); every tool and cell inherits it
+def _ld_extra_matches(dirs):   # the hand-loaded driver's userspace only while its kernel module runs: 595 libcuda on the stock 580 module (NOSWAP boot) failed uploads on 2 cards with "invalid argument" (2026-12-03)
+    try: kv = re.search(r"Kernel Module\s+.*?(\d+\.\d+\.\d+)", open("/proc/driver/nvidia/version").read()).group(1)
+    except Exception: return True
+    return any(os.path.exists(os.path.join(d, "libcuda.so." + kv)) for d in dirs.split(":"))
+if fcfg.get("gpu", "ld_extra"):
+    _lx = os.path.expanduser(fcfg.get("gpu", "ld_extra"))
+    if _ld_extra_matches(_lx): os.environ.setdefault("PERF_LD_EXTRA", _lx)   # userspace libraries of a hand-loaded driver (the system ones then fail: "unsupported display driver / cuda driver combination"); every tool and cell inherits it
+    else: print(f"run.py: gpu ld_extra not used: its libcuda does not match the loaded kernel module", file=sys.stderr)
 if fcfg.get("gpu", "nvidia_smi") != "nvidia-smi": os.environ.setdefault("NVIDIA_SMI", os.path.expanduser(fcfg.get("gpu", "nvidia_smi")))
 # the places everything lives (config.toml [paths], FORK_PATHS_<KEY>, default <clone>/.fork): defined once here, used by name below
 RELS = fcfg.path("rels"); WORK = fcfg.path("work"); BUILD_TMP = fcfg.path("build_tmp"); GH_REL = fcfg.path("gh_rel")
