@@ -4764,7 +4764,7 @@ def store(row, build, test, rec, note, hw, vstr):
     if not row.get("pf_mode") and CAMPAIGN and not build.startswith("stock"):   # which path the prompt passes took (one card, two cards, dense split): from the cell's server log; a run with no decision line says so
         # the LIVE server log (/tmp/perf-<build>.log): the cell's copy in QDIR is made only when the cell ends, so a run's row used to read the copy of the
         # cell before (or of an earlier attempt of this cell)
-        lg = next((p for p in (f"/tmp/perf-{build}{LOGTAG}.log", f"{QDIR}/{CAMPAIGN.rsplit('-', 1)[0]}.server.log") if os.path.exists(p)), None)
+        lg = next((p for p in (f"{QDIR}/{CAMPAIGN}.remote.server.log", f"/tmp/perf-{build}{LOGTAG}.log", f"{QDIR}/{CAMPAIGN.rsplit('-', 1)[0]}.server.log") if os.path.exists(p)), None)   # remote: the W10 cell's copy
         if lg:
             # a kept server logs every run of the cell into one file: the prompt decisions of THIS run are the lines after the previous row's read
             # (reading the whole log gave run 2 the decision of run 1: same prompt size, the first line won). Every run is its own process, so the
@@ -4782,7 +4782,7 @@ def store(row, build, test, rec, note, hw, vstr):
             except OSError: pass
             d = {k: v for k, v in decisions(txt).items() if not k.startswith("pf_")}
             d.update(decisions(txt[pos:]))
-            row.update({k: v for k, v in d.items() if k.startswith("pf_") or k in ("layout", "placement", "ubatch_max")})
+            row.update({k: v for k, v in d.items() if k in DECISION_COLS})   # every decision column (lm_*, dec_*, refill_* were parsed and dropped here until 2026-12-03)
             if not d.get("pf_mode"): row["pf_mode"] = "no-decision"
     if no_answer(row.get("n_gen"), int(OVR.get("tokens") or 0)) and row.get("ok", 1) and not __import__("runcheck").box_ok(row.get("note"), row.get("tps")):   # a boxed row is cut by design
         row["ok"] = 0; row["note"] = (f"no answer: {row.get('n_gen'):.0f} of {OVR.get('tokens')} tokens | " + str(row.get("note") or ""))[:400]
@@ -5806,6 +5806,11 @@ def cmd_remote(a):
         for p_ in _th: p_.terminate()
         if r_.returncode: print(f"w10cell exit {r_.returncode}", flush=True)
         rl_ = remote_sh(m, f'type "{run}{S}run.log"', 60); print(rl_, flush=True)
+        if getattr(a, "campaign", None):   # the cell's server log beside the Linux cells' copies: the row reads its decisions (lm_*, dec_*, refill_*) from it
+            subprocess.run(["scp", "-q", f'{m["ssh"]}:{(run + S + "server.log").replace(chr(92), "/")}', os.path.join(QDIR, f"{a.campaign}.remote.server.log")])
+        if sf and os.environ.get("RUN_GLOBAL_HOT") and getattr(a, "test", None):   # the counts the W10 server stored (dhot./phot. learn on): back into the (model, test) map, as a local cell's after_run
+            if subprocess.run(["scp", "-q", f'{m["ssh"]}:{(run + S + "state.ini").replace(chr(92), "/")}', lf]).returncode == 0:
+                import hotglobal; print(hotglobal.after_run(lf, MODEL, a.test), flush=True)
         if getattr(a, "results", None):   # the result lines the list reads (as feed() writes them on Linux): without them every W10 cell showed FAIL with good rows stored
             for mm in re.finditer(r"request (\d+) done [\d.]+: .*?\"prompt_per_second\":([\d.]+).*?\"predicted_per_second\":([\d.]+)", rl_):
                 open(a.results, "a").write(f"{time.strftime('%F %T')} {build} {a.test} {{}} {mm.group(3)} o/s hit 0.0% {mm.group(2)} i/s\n")
