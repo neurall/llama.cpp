@@ -20,6 +20,10 @@ struct llama_context;
 
 class llama_kv_cache : public llama_memory_i {
 public:
+    // fork (layer-major prompt): a sliding-window cache reuses cells inside a call, so a replayed pass view needs the cell layout its first apply left
+    bool               swa_fork() const { return swa_type != LLAMA_SWA_TYPE_NONE; }
+    llama_kv_cells_vec cells_get_fork() const { return v_cells; }
+    void               cells_set_fork(const llama_kv_cells_vec & c) { v_cells = c; }
     bool can_replay_fork() const override { return true; }   // fork: layer-major (replay_fork)
     // fork: every ggml tensor this memory owns (moving a layer between GPUs, see llama_swap_layers_fork); false: a part is not covered
     bool visit_tensors_fork(const std::function<void(ggml_tensor *)> & f) const override {
@@ -568,6 +572,7 @@ private:
 
     // fork (layer-major prompt): n_kv and n_kv_rows of every ubatch applied so far, from its first apply (replay_fork goes back to one)
     lm_views<std::pair<uint32_t, uint32_t>> views_fork;
+    lm_views<llama_kv_cells_vec>             cells_fork;   // sliding-window cache only: each view's cell layout after its first apply
 };
 
 // fork: threads the attention-mask fill of the next ubatch may use (the batch compute thread count)
