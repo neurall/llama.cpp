@@ -77,13 +77,15 @@ static size_t ggml_backend_sim_own_vram(ggml_backend_dev_t dev) {
     if (!tried) {
         tried = true;
         void * h = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+        const char * derr = h ? nullptr : dlerror();
         init_t init = h ? (init_t) dlsym(h, "nvmlInit_v2") : nullptr;
-        if (init && init() == 0) {
+        const int ir = init ? init() : -1;
+        if (ir == 0) {
             by_bus = (by_bus_t) dlsym(h, "nvmlDeviceGetHandleByPciBusId_v2");
             procs  = (procs_t)  dlsym(h, "nvmlDeviceGetComputeRunningProcesses_v3");
         }
         if (!by_bus || !procs) {
-            GGML_LOG_WARN("%s: GGML_SIM_SHARED: no NVML per-process memory, the plain sim-vram (siblings' VRAM counts)\n", __func__);
+            GGML_LOG_WARN("%s: GGML_SIM_SHARED: no NVML per-process memory (%s, init %d), the plain sim-vram (siblings' VRAM counts)\n", __func__, derr ? derr : "loaded", ir);
         }
     }
     ggml_backend_dev_props props = {};
