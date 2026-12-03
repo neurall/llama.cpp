@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+k31h-a,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1",
+k31h-b,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1,lm-hold-class=1",
