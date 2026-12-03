@@ -2443,7 +2443,11 @@ static void mapsync_table_wrote(const llama_moe_cache_layer_fork * pub, const in
 double score(const layer_state & ls, int32_t id, uint64_t gmax);
 double score(const layer_state & ls, int32_t id);
 // score of an expert competing with experts of other layers for a block: one common scale (moe_cache::gmax_all) in the pool
+// the decode start after a layer-major call (dec-refill, user 2026-12-03): the cards' drop and refill rank by the hot map's decode counts on this thread;
+// the cache's score would rank by the prompt's last tokens (they feed it). --moe rp-rehot=swap: the score as before
+thread_local bool t_dec_rank = false;
 inline double xscore(const moe_cache * mc, const layer_state & ls, int32_t id) {
+    if (t_dec_rank && (size_t) id < ls.glob_base.size()) { return (double) ls.glob_base[id]; }
     return ls.pcls >= 0 ? score(ls, id, std::max<uint64_t>(1, mc->gmax_all)) : score(ls, id);
 }
 
@@ -18870,7 +18874,10 @@ void llama_moe_cache_step_fork() {
         LLAMA_LOG_WARN("moe-cache: dynhot: the prompt is over: %zu cached experts that neither the topic's map nor the request used dropped (%.2f ms; the refill follows)\n",
                 n_drop, (ggml_time_us() - t0) / 1e3);
     }
-    if (decode_graph && !g_rp.active && g_lm_ended.exchange(false)) {
+    const bool lm_end = decode_graph && !g_rp.active && g_lm_ended.exchange(false);
+    static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
+    t_dec_rank = lm_end && dec_refill_on() && !rank_swap;
+    if (lm_end) {
         const size_t nd = lm_drop_cold(mc);
         n_drop += nd;
         LLAMA_LOG_WARN("moe-cache: layer-major call over: %zu cached experts outside their layer's top by decode score dropped (the refill follows)\n", nd);
@@ -18883,6 +18890,7 @@ void llama_moe_cache_step_fork() {
         pool_fill_log(mc, tail_now ? "after the prompt's last big call (its blocks back before the checkpoint's tail)" : "after a prompt (its blocks back)");
         reheat_free_blocks(mc, det || !reheat_bg());
         g_reheat_all_once = false;
+        t_dec_rank = false;
         if (g_rp_rehot_due) {   // after the cards' refill is queued (their experts count as held): the next hottest by decode score into the RAM pool
             g_rp_rehot_due = false;
             uint64_t q = 0;
@@ -18900,6 +18908,7 @@ void llama_moe_cache_step_fork() {
             if (d == 128) { mc->fill_from = -1; }
         }
     }
+    t_dec_rank = false;   // the drop and the refill above are done ranking
     if (g_rp.active) {   // replay: the trace says what comes; the reactive swaps below would only fight it
         replay_next_use();
         double bud[MAX_LINKS];   // bytes each link may move during the next token: a share of the token's compute
