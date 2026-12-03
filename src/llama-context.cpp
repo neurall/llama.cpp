@@ -5194,7 +5194,7 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     // FFN time = 25.5 s + uploads / 18 GB/s; k 2, 4, 20 = 119, 238, 1160 GB in 32, 35-55, 83-96 s). --moe lm-sub=s fixes s; --moe lm-pick=H the rule (test):
     //   0: s 2048;  1: the largest s of the minimum k;  2: s 256;  3: the minimum k, equal super-chunks, s the largest beside them;  4: as 3 at k + 1;  5: 3 rounded down to a power of 2
     static const int64_t sub_opt = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 0; }();
-    static const int     pick    = [] { const char * e = llama_moe_get_opt("lm-pick"); return e ? atoi(e) : 0; }();
+    static const int     pick    = [] { const char * e = llama_moe_get_opt("lm-pick"); return e ? atoi(e) : 3; }();   // 3: the fewest super-chunks, equal sizes (Qwen3.8 1-card sim 14k, same session: 520/546 vs rule 0 456/481 i/s, 2026-12-03)
     const double b_tok = 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd;
     uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
     if (lm_super_opt > 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return std::min(lm_super_opt, n_all); }
