@@ -126,9 +126,13 @@ struct rp_pool {
     std::condition_variable work_cv, done_cv;
     std::deque<rp_job>      demand;     // what callers wait for
     std::deque<rp_job>      pf;         // reads ahead for predicted later layers: a reader takes one only when no demand waits
-    int                     pf_busy = 0;      // reads ahead in flight (readers on one)
-    double                  pf_cap  = 1.0;    // how many may be during decode (rp_ahead_cap_next: the drive's bandwidth beside the demand reads)
-    std::atomic<bool>       decode{false};    // the cache's last step was a decode step: the cap holds (a prompt's reads ahead are its stream, no cap)
+    // the bandwidth ledger of decode (rp_ahead_budget): the drive's rate, decode's demand rate now, the reads ahead of the running window
+    double                  bw_total = 0;     // GB/s: the best saturated window of the readers' tune (the fill); 0: not measured, one read ahead at a time
+    double                  bw_dem   = 0;     // GB/s: demand reads, smoothed over the windows
+    uint64_t                bw_dem_b = 0, bw_ahead_b = 0;   // bytes of the running window
+    int64_t                 bw_t0    = 0;
+    int                     pf_busy  = 0;     // reads ahead in flight
+    std::atomic<bool>       decode{false};    // the cache's last step was a decode step: the ledger holds (a prompt's reads ahead are its stream, no limit)
     std::vector<std::thread> readers;
     // the readers' own count (rp_tune_step on their rate): windows of >= 1 s and >= 1 GiB in which every take left work in the queue; a reader holds one
     // slice (about 5 reads in flight), a fill thread about 32, so the fill's count says little about theirs (K3.1: 8 readers 41 in flight, b15843's 16 86)
@@ -435,17 +439,30 @@ void rp_reader(rp_pool * p) {
     std::vector<rp_job> run;
     for (;;) {
         rp_job j;
-        struct pf_done {   // an ahead read leaves the flight: the cap grows while no demand waits, the next one may start
+        struct pf_done {   // an ahead read leaves the flight
             rp_pool * p; bool on = false;
-            ~pf_done() { if (!on) { return; } { std::lock_guard<std::mutex> g(p->mu); p->pf_busy--; if (p->demand.empty()) { p->pf_cap = rp_ahead_cap_next(p->pf_cap, false, p->rd_running); } } p->work_cv.notify_all(); }
+            ~pf_done() { if (!on) { return; } { std::lock_guard<std::mutex> g(p->mu); p->pf_busy--; } p->work_cv.notify_all(); }
         } pfd { p };
         {
             std::unique_lock<std::mutex> lk(p->mu);
             if (p->rd_tune.settled && p->rd_running > p->rd_tune.n) { p->rd_running--; break; }
-            p->work_cv.wait(lk, [p]() { return p->stop || !p->demand.empty() || (!p->pf.empty() && (!p->decode.load(std::memory_order_relaxed) || p->pf_busy < (int) p->pf_cap)); });
+            const auto ahead_ok = [p]() {   // under the lock: during decode a read ahead starts only inside the window's free bytes
+                if (!p->decode.load(std::memory_order_relaxed)) { return true; }
+                constexpr double win = 0.1, reserve = 0.1;
+                const int64_t now = rp_now_us();
+                if (now - p->bw_t0 >= (int64_t) (win * 1e6)) {   // the window rolls: decode's demand rate in, both counts start over
+                    const double dt = (double) std::max<int64_t>(1, now - p->bw_t0) / 1e6;
+                    p->bw_dem = p->bw_t0 == 0 ? 0.0 : 0.5 * p->bw_dem + 0.5 * (double) p->bw_dem_b / dt / 1e9;
+                    p->bw_dem_b = p->bw_ahead_b = 0; p->bw_t0 = now;
+                }
+                if (p->bw_total <= 0) { return p->pf_busy == 0; }   // the drive's rate unknown: one at a time
+                return (double) p->bw_ahead_b < rp_ahead_budget(p->bw_total, p->bw_dem, reserve, win);
+            };
+            while (!(p->stop || !p->demand.empty() || (!p->pf.empty() && ahead_ok()))) {
+                if (p->pf.empty() || !p->decode.load(std::memory_order_relaxed)) { p->work_cv.wait(lk); } else { p->work_cv.wait_for(lk, std::chrono::milliseconds(10)); }   // the next window frees bytes
+            }
             if (p->stop) { break; }
             const bool from_pf = p->demand.empty();
-            if (!from_pf && p->pf_busy > 0 && p->demand.size() > 1) { p->pf_cap = rp_ahead_cap_next(p->pf_cap, true, p->rd_running); }   // decode's reads queue up behind reads ahead
             auto & q = from_pf ? p->pf : p->demand;
             j = q.front();
             q.pop_front();
@@ -492,6 +509,7 @@ void rp_reader(rp_pool * p) {
             if (ok) {
                 t.ptr[jj.e].store(dst, std::memory_order_release);
                 r.state = RP_IN;
+                (pfd.on ? p->bw_ahead_b : p->bw_dem_b) += t.esz;   // the decode ledger (ahead_ok)
                 p->st_cold_b += t.esz;
                 p->rd_cold_b += t.esz;
                 t.rd_b += t.esz + pad;
@@ -502,6 +520,7 @@ void rp_reader(rp_pool * p) {
                     if (now - p->rd_win_t0 >= 1000000 && p->rd_win_b >= ((uint64_t) 1 << 30)) {
                         if (p->rd_win_ok) {
                             const double gbs = (double) p->rd_win_b / ((double) (now - p->rd_win_t0) / 1e6) / 1e9;
+                            p->bw_total = std::max(p->bw_total, gbs);   // the drive's rate for the decode ledger: the queue never empty in this window
                             const int before = p->rd_tune.n;
                             p->rd_tune = rp_tune_step(p->rd_tune, gbs, p->rd_cap);
                             p->rd_steps += " " + std::to_string(before) + ":" + std::to_string(gbs).substr(0, 4);

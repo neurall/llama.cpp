@@ -97,11 +97,10 @@ static inline size_t rp_rehot_pairs(const double * out_h, size_t n_out, const do
     return n;
 }
 
-// Reads ahead use what the drive has left beside the demand reads (user 2026-12-03: "utilize remaining bw keeping small reserve left"): at most cap of them in flight,
-// AIMD on the demand queue: a demand that finds others queued behind ahead reads in flight halves it, an ahead read done while no demand waits grows it by 1/cap
-// (about one per round), never above readers - 1 (one reader stays free for decode's own reads), never below 1 (the queue still drains).
-static inline double rp_ahead_cap_next(double cap, bool demand_backlog, int readers) {
-    const double hi = std::max(1.0, (double) readers - 1.0);
-    cap = demand_backlog ? cap * 0.5 : cap + 1.0 / std::max(1.0, cap);
-    return std::min(hi, std::max(1.0, cap));
+// Reads ahead use what the drive has left beside the demand reads (user 2026-12-03: "keep live counter of decode generated bw, subtract from total bw to see how much
+// is free"; "keeping small reserve left"): the bytes they may read in a window of win_s seconds, total_gbs the drive's rate (the fill's saturated windows), dem_gbs
+// decode's demand reads now, reserve the share kept free. 0: none (the drive is busy with decode). Rates in GB/s.
+static inline double rp_ahead_budget(double total_gbs, double dem_gbs, double reserve, double win_s) {
+    const double free_gbs = total_gbs * (1.0 - reserve) - dem_gbs;
+    return free_gbs > 0 ? free_gbs * 1e9 * win_s : 0.0;
 }
