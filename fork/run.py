@@ -1896,7 +1896,8 @@ DECISION_COLS = ["layout", "placement", "ubatch_max", "pf_mode", "pf_gpus", "pf_
                  "pf_one_tps", "pf_split_tps", "pf_by", "pf_all", "par_gpus",
                  "lm_mode", "lm_rule", "lm_passes", "lm_drive_gb", "lm_hold_gb", "lm_pick", "lm_sub", "lm_super", "lm_per_call",
                  "dec_cache_blocks", "dec_cache_total", "dec_cache_gib", "dec_rampool_gib", "dec_tokens", "dec_hit_card", "dec_hit_ram", "dec_hit_ssd",
-                 "refill_queued", "refill_queued_gb", "refill_normal", "refill_jobs", "refill_gb", "refill_wall_ms"]
+                 "refill_queued", "refill_queued_gb", "refill_normal", "refill_jobs", "refill_gb", "refill_wall_ms",
+                 "fb_bells", "fb_bell_layers", "fb_pp_cpu", "fb_dec_cpu", "fb_alloc_fail", "dec_ssd_gib", "dec_wait_ms_tok", "dec_ahead"]
 
 
 _HWL = {}
@@ -2013,6 +2014,18 @@ def decisions(log):
     if ds:
         for c, v in zip(("dec_cache_blocks", "dec_cache_total", "dec_cache_gib", "dec_rampool_gib", "dec_tokens", "dec_hit_card", "dec_hit_ram", "dec_hit_ssd"), ds[-1]):
             d[c] = v
+    # fallbacks (user 2026-12-03: "log all failed allocs and fallbacks to cpu more clearly and visible in run results"): the engine's FALLBACKS line, else its pieces
+    fb = re.findall(r"FALLBACKS: bells without mapped memory on (\d+) layers(?: \(layers (\d+-\d+)[^)]*\))?; prompt misses the CPU computed \(no block\) (\d+) on \d+ layers; decode graph on the CPU every token: (\w+)", log)
+    if fb:
+        d["fb_bells"], d["fb_bell_layers"], d["fb_pp_cpu"], d["fb_dec_cpu"] = fb[-1][0], fb[-1][1], fb[-1][2], fb[-1][3]
+    else:   # builds before the line
+        nb = len(re.findall(r"bell: \S+ has no memory a card and the host share", log))
+        if nb: d["fb_bells"] = str(nb)
+        if "the decode graph computes on the CPU every token" in log: d["fb_dec_cpu"] = "yes"
+    af = len(re.findall(r"(?i)failed to allocate|allocation failed|alloc(?:ation)? fail|out of memory|cudaErrorMemoryAllocation|no memory a card", log))
+    if af: d["fb_alloc_fail"] = str(af)
+    tr = re.findall(r"decode traffic: over \d+ tokens in [\d.]+ s: reads ahead (\d+) \(used \d+\), SSD ([\d.]+) GiB on demand \([\d.]+ GB/s\), waited [\d.]+ ms \(([\d.]+) ms a token\)", log)
+    if tr: d["dec_ahead"], d["dec_ssd_gib"], d["dec_wait_ms_tok"] = tr[-1]
     # decode-start refill: the largest "after the prompt" queue of the run and the refill phase that served it (user 2026-12-03: was it really done?)
     rq = re.findall(r"after the prompt: (\d+) experts \(([\d.]+) GB\) queued.*?best score first: (\d+) \(", log)
     if rq:
@@ -4783,6 +4796,9 @@ def store(row, build, test, rec, note, hw, vstr):
             d = {k: v for k, v in decisions(txt).items() if not k.startswith("pf_")}
             d.update(decisions(txt[pos:]))
             row.update({k: v for k, v in d.items() if k in DECISION_COLS})   # every decision column (lm_*, dec_*, refill_* were parsed and dropped here until 2026-12-03)
+            if any(d.get(k) for k in ("fb_bells", "fb_pp_cpu", "fb_alloc_fail")) or d.get("fb_dec_cpu") == "yes":   # fallbacks shown beside the row, not only in the log
+                print(f"\033[33mFALLBACKS\033[0m {CAMPAIGN}: bells without mapped memory {d.get('fb_bells') or 0} layers {d.get('fb_bell_layers') or ''}, "
+                      f"prompt misses on the CPU {d.get('fb_pp_cpu') or 0}, decode on the CPU every token {d.get('fb_dec_cpu') or 'no'}, failed allocations {d.get('fb_alloc_fail') or 0}", flush=True)
             if not d.get("pf_mode"): row["pf_mode"] = "no-decision"
     if no_answer(row.get("n_gen"), int(OVR.get("tokens") or 0)) and row.get("ok", 1) and not __import__("runcheck").box_ok(row.get("note"), row.get("tps")):   # a boxed row is cut by design
         row["ok"] = 0; row["note"] = (f"no answer: {row.get('n_gen'):.0f} of {OVR.get('tokens')} tokens | " + str(row.get("note") or ""))[:400]
