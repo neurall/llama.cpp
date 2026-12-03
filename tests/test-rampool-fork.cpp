@@ -320,6 +320,19 @@ static void test_stride(int fd, size_t base) {
     g_live.clear();
 }
 
+static int test_ahead_cap() {
+    int fail = 0;
+    double c = 1.0;
+    for (int i = 0; i < 100; ++i) { c = rp_ahead_cap_next(c, false, 8); }   // idle drive: grows to readers - 1, the reserve stays
+    if (c != 7.0) { fprintf(stderr, "FAIL ahead cap: idle %f, 7 expected\n", c); fail++; }
+    c = rp_ahead_cap_next(c, true, 8);                                       // decode backlog: halves
+    if (c != 3.5) { fprintf(stderr, "FAIL ahead cap: backlog %f, 3.5 expected\n", c); fail++; }
+    for (int i = 0; i < 10; ++i) { c = rp_ahead_cap_next(c, true, 8); }      // never below one: the queue drains
+    if (c != 1.0) { fprintf(stderr, "FAIL ahead cap: floor %f\n", c); fail++; }
+    if (rp_ahead_cap_next(5.0, false, 1) != 1.0) { fprintf(stderr, "FAIL ahead cap: one reader\n"); fail++; }
+    return fail;
+}
+
 static int test_rehot_pairs() {
     int fail = 0;
     const double out_h[] = { 1.0, 2.0, 5.0, 9.0 };       // hottest outside first
@@ -432,6 +445,7 @@ int main() {
     test_tune();
     test_start();
     g_fail += test_rehot_pairs();
+    g_fail += test_ahead_cap();
     if (g_fail) { fprintf(stderr, "%d checks failed\n", g_fail); return 1; }
     printf("test-rampool-fork: all checks passed\n");
     return 0;

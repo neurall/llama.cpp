@@ -126,6 +126,8 @@ struct rp_pool {
     std::condition_variable work_cv, done_cv;
     std::deque<rp_job>      demand;     // what callers wait for
     std::deque<rp_job>      pf;         // reads ahead for predicted later layers: a reader takes one only when no demand waits
+    int                     pf_busy = 0;      // reads ahead in flight (readers on one)
+    double                  pf_cap  = 1.0;    // how many may be (rp_ahead_cap_next: the drive's bandwidth beside the demand reads)
     std::vector<std::thread> readers;
     // the readers' own count (rp_tune_step on their rate): windows of >= 1 s and >= 1 GiB in which every take left work in the queue; a reader holds one
     // slice (about 5 reads in flight), a fill thread about 32, so the fill's count says little about theirs (K3.1: 8 readers 41 in flight, b15843's 16 86)
@@ -432,18 +434,25 @@ void rp_reader(rp_pool * p) {
     std::vector<rp_job> run;
     for (;;) {
         rp_job j;
+        struct pf_done {   // an ahead read leaves the flight: the cap grows while no demand waits, the next one may start
+            rp_pool * p; bool on = false;
+            ~pf_done() { if (!on) { return; } { std::lock_guard<std::mutex> g(p->mu); p->pf_busy--; if (p->demand.empty()) { p->pf_cap = rp_ahead_cap_next(p->pf_cap, false, p->rd_running); } } p->work_cv.notify_all(); }
+        } pfd { p };
         {
             std::unique_lock<std::mutex> lk(p->mu);
             if (p->rd_tune.settled && p->rd_running > p->rd_tune.n) { p->rd_running--; break; }
-            p->work_cv.wait(lk, [p]() { return p->stop || !p->demand.empty() || !p->pf.empty(); });
+            p->work_cv.wait(lk, [p]() { return p->stop || !p->demand.empty() || (!p->pf.empty() && p->pf_busy < (int) p->pf_cap); });
             if (p->stop) { break; }
-            auto & q = p->demand.empty() ? p->pf : p->demand;
+            const bool from_pf = p->demand.empty();
+            if (!from_pf && p->pf_busy > 0 && p->demand.size() > 1) { p->pf_cap = rp_ahead_cap_next(p->pf_cap, true, p->rd_running); }   // decode's reads queue up behind reads ahead
+            auto & q = from_pf ? p->pf : p->demand;
             j = q.front();
             q.pop_front();
             if (p->demand.empty() && p->pf.empty()) { p->rd_win_ok = false; }   // the readers kept up: this window says nothing about more of them
             rp_rec & r = j.t->rec[j.e];
             if (r.state != RP_READING || r.claimed) { continue; }
             r.claimed = true;
+            if (from_pf) { p->pf_busy++; pfd.on = true; }
             // neighbours of this element queued within the next 64 jobs (the queue interleaves a layer's tensors: e of up, gate, down, then e + 1): ONE read of the run into the
             // reader's buffer, then a copy to each block, instead of one 0.7 MiB read each (W10 4060: 0.6 GB/s; the drive does 2.0 at 4 MiB blocks, 8 in flight)
             run.assign(1, j);
