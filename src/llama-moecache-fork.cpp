@@ -12414,8 +12414,27 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     const int32_t top  = poolx_tail_topup(slots, (int32_t) ll[pl.cls[back].members[0]]->ffn_up_exps->ne[2], sz_area + sz_pins, pl.cls[back].B, left);
                     nblk[back] += top;
                     left       -= (size_t) top * pl.cls[back].B;
-                    extra = (int32_t) (left / pl.cls[order[0]].B);
-                    nblk[order[0]] += extra;
+                    // --moe lm-hold-class=1 (layer-major, default off until decode is A/B'd): the ring's class keeps a whole layer in front of the tail area
+                    // (poolx_hold_class), so the FFN half can hold its layer (llama_moe_cache_lm_hold_room_fork); Kimi K3.1 on PC1, CUDA1: 721 of 896
+                    static const bool hold_class = [] { const char * e = moe_opt("lm-hold-class"); return e && atoi(e) != 0; }();
+                    bool held = false;
+                    if (hold_class && pp_no_staging() && order.size() > 1) {
+                        std::vector<size_t> cb(pl.cls.size()), cl(pl.cls.size());
+                        for (size_t c = 0; c < pl.cls.size(); ++c) { cb[c] = pl.cls[c].B; cl[c] = pl.cls[c].members.size(); }
+                        const std::vector<int32_t> was = nblk;
+                        const int32_t E_b  = (int32_t) ll[pl.cls[back].members[0]]->ffn_up_exps->ne[2];
+                        const int32_t area = (int32_t) ((sz_area + sz_pins + pl.cls[back].B - 1) / pl.cls[back].B);
+                        held = poolx_hold_class(nblk, cb, cl, back, left, E_b + 2 + area);
+                        std::string mv;
+                        for (size_t c : order) { mv += tr_fmt("%s%d -> %d x %.2f MiB", mv.empty() ? "" : ", ", was[c], nblk[c], pl.cls[c].B / 1048576.0); }
+                        LLAMA_LOG_WARN("moe-cache: lm-hold-class: %s: the class of the ring %s a layer of %d experts + 2 + the tail area's %d blocks (%s)\n",
+                                ggml_backend_buft_name(buft), held ? "holds" : "cannot hold", E_b, area, mv.c_str());
+                        if (held) { extra = nblk[back] - was[back]; }
+                    }
+                    if (!held) {
+                        extra = (int32_t) (left / pl.cls[order[0]].B);
+                        nblk[order[0]] += extra;
+                    }
                 }
                 // --moe pool-floor=1: every class can hold one whole layer's experts, paid by the class with the most layers. The prompt chain refuses a pass a class cannot hold
                 // (GLM 3.0, one card: "layer 3 has 111 blocks, wants 288"), so without this it never runs on such a model above a few dozen tokens.
