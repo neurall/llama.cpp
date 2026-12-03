@@ -1,2 +1,4 @@
 name,model,n,test,tokens,args,extra
-k31r4,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1,lm-read=4",
+k31c-pin,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1,lm-carry-pin=1",
+k31c-nopin,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1",
+k31c-r4,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1,lm-read=4",
