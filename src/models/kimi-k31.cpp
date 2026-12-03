@@ -1,8 +1,20 @@
 #include "models.h"
+#include "lm-half-fork.h"
 
 #include <algorithm>
 #include "llama-memory-recurrent.h"
 #include "llama-memory-hybrid-idx.h"
+
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
+
+// fork (layer-major): the carried rows of checkpoint k; the store keeps the name pointer, so the names live for the process
+static const char * kimi_k31_ckpt_name(int k) {
+    static const char * const names[] = { "k31_ckpt0", "k31_ckpt1", "k31_ckpt2", "k31_ckpt3", "k31_ckpt4", "k31_ckpt5", "k31_ckpt6", "k31_ckpt7",
+                                          "k31_ckpt8", "k31_ckpt9", "k31_ckpt10", "k31_ckpt11", "k31_ckpt12", "k31_ckpt13", "k31_ckpt14", "k31_ckpt15" };
+    GGML_ASSERT(k >= 0 && k < (int) (sizeof(names) / sizeof(names[0])) && "layer-major: more residual checkpoints than names");
+    return names[k];
+}
 
 //
 // Kimi-K3.1 text model: Kimi-K3 with DSA (indexer + top-k) on the full-attention layers.
@@ -265,24 +277,85 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
-    inpL = build_inp_embd(model.tok_embd);
+    const uint32_t res_bs        = hparams.attn_res_block_size;
+    const bool     use_attn_res  = res_bs > 0;
+    const int64_t  n_embd_latent = hparams.n_expert_latent > 0 ? hparams.n_expert_latent : n_embd;
+
+    // the FFN of layer il on its normed input
+    auto build_layer_ffn = [&](ggml_tensor * x, int il) {
+        if ((uint32_t) il < hparams.n_layer_dense_lead) {
+            ggml_tensor * g = ggml_mul_mat(ctx0, model.layers[il].ffn_gate, x);
+            ggml_tensor * u = ggml_mul_mat(ctx0, model.layers[il].ffn_up,   x);
+            x = kimi_k31_situ(ctx0, g, u, hparams.situ_beta, hparams.situ_linear_beta);
+            x = ggml_mul_mat(ctx0, model.layers[il].ffn_down, x);
+            cb(x, "ffn_out", il);
+            return x;
+        }
+        return build_latent_moe(x, model.layers[il], n_embd_latent, il);
+    };
+
+    // fork (layer-major prompt, lm-half-fork.h): the layers [lm_lo, lm_hi) of a group; with --moe lm-experts each layer in two halves, its attention (lm_phase 1,
+    // chunk by chunk with the memory) and its FFN (lm_phase 2, over a super-chunk, no memory); the head alone last (lm_lo == lm_hi == n_layer).
+    // The state rows between the graphs are 2 x n_embd a token: the residual stream and the FFN's input (its checkpoint mix and norm). The mix reads the
+    // residual checkpoints, so the attention half computes it and the FFN half needs none. The checkpoints (a layer's raw input every attn_res.block_size
+    // layers) are carried rows (llama-lmcarry-fork.h), one name each: written once by the group that banks them, read by every later attention and the head.
+    int lm_lo = 0, lm_hi = n_layer;
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const int  lm_phase = llama_lm_phase_fork();
+    const bool lm_win   = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
+    if (lm_phase == 2) {
+        const int il = lm_lo;
+        GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        lm_ffn_half_fork(*this, 2 * n_embd, [&](ggml_tensor * x, int64_t nt) {
+            ggml_tensor * p = ggml_view_2d(ctx0, x, n_embd, nt, x->nb[1], 0);
+            ggml_tensor * f = ggml_cont(ctx0, ggml_view_2d(ctx0, x, n_embd, nt, x->nb[1], n_embd * ggml_element_size(x)));
+            ggml_tensor * c = build_layer_ffn(f, il);
+            ggml_tensor * s = build_cvec(ggml_add(ctx0, p, c), il);
+            cb(s, "l_out", il);
+            return ggml_concat(ctx0, s, f, 0);   // the FFN input stays: the next layer's attention reads only the stream
+        });
+        return;
+    }
+    const bool lm_more = lm_win && (lm_hi < n_layer || lm_phase == 1);   // a group after this one: the state rows and the banked checkpoints go out
+    const size_t lm_ck_b = (size_t) n_embd * sizeof(float);
+
+    if (lm_lo > 0) {   // a later group: the stream from the state rows; the FFN input half of them is the previous FFN half's, not read here
+        ggml_tensor * h = lm_rows_input_fork(*this, 2 * n_embd);
+        inpL = ggml_cont(ctx0, ggml_view_2d(ctx0, h, n_embd, n_tokens, h->nb[1], 0));
+    } else {
+        inpL = build_inp_embd(model.tok_embd);
+    }
     cb(inpL, "inp_embd", -1);
+
+    // fork (layer-major): the checkpoints the layers before the group banked
+    for (int k = 0; lm_win && k < lm_ckpt_before_fork(lm_lo, (int) res_bs); ++k) {
+        res_push(lm_carry_input_fork(*this, kimi_k31_ckpt_name(k), lm_ck_b, GGML_TYPE_F32, n_embd), n_embd, n_tokens);
+    }
 
     // K3.1 MLA is nope-only, so there is no position input
 
-    auto * inp_k    = build_inp_mem_hybrid_k();
-    auto * inp_rs   = inp_k->get_recr();
-    auto * inp_attn = inp_k->get_attn();
+    // fork (layer-major): a window builds the memory inputs of the layer kinds it has and keeps every part of a built input allocated (set_input fills them
+    // all: an unread one has no buffer and asserts); the head alone builds none
+    bool lm_kda = !lm_win, lm_dsa = !lm_win;
+    for (int il = lm_lo; lm_win && il < lm_hi; ++il) { (hparams.is_recr(il) ? lm_kda : lm_dsa) = true; }
+    auto * inp_k    = lm_kda || lm_dsa ? build_inp_mem_hybrid_k() : nullptr;
+    auto * inp_rs   = inp_k ? inp_k->get_recr() : nullptr;
+    auto * inp_attn = inp_k ? inp_k->get_attn() : nullptr;
+    if (inp_k && !lm_kda) {
+        ggml_build_forward_expand(gf, inp_rs->s_copy);
+        if (inp_rs->has_rep) { ggml_build_forward_expand(gf, inp_rs->rep_n); ggml_build_forward_expand(gf, inp_rs->rep_cols); }
+    }
+    if (inp_k && !lm_dsa) { ggml_build_forward_expand(gf, inp_attn->get_k_idxs()); }
 
     // the indexer cache sits next to the attention cache and shares its cells
-    const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(inp_k->mctx);
+    const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(mctx);
     const auto * mctx_idx = mctx_hyb->get_idx();
-    if (mctx_idx) {
+    if (mctx_idx && inp_attn) {
         GGML_ASSERT(mctx_idx->get_n_kv() == inp_attn->mctx->get_n_kv() &&
                 "the indexer cache must track the attention cache cell for cell");
     }
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
 
     const int64_t n_head_kda = hparams.n_head();
     const int64_t head_dim   = hparams.n_embd_head_kda;
@@ -301,13 +374,10 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
     const int64_t n_embd_head_qk_nope = n_embd_head_k_mla - n_embd_head_qk_rope;
     const float   kq_scale_mla        = 1.0f / sqrtf((float) n_embd_head_k_mla);
 
-    const uint32_t res_bs        = hparams.attn_res_block_size;
-    const bool     use_attn_res  = res_bs > 0;
-    const int64_t  n_embd_latent = hparams.n_expert_latent > 0 ? hparams.n_expert_latent : n_embd;
-
     ggml_tensor * prev_sel = nullptr;
+    ggml_tensor * lm_ffn_in = nullptr;   // fork (layer-major): an attention half's FFN input
 
-    for (int il = 0; il < n_layer; ++il) {
+    for (int il = lm_lo; il < lm_hi; ++il) {
         const auto & layer = model.layers[il];
 
         // the residual stream, banked on checkpoint layers and then restarted
@@ -321,6 +391,9 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
         if (use_attn_res && (uint32_t) il % res_bs == 0) {
             res_push(prefix_sum, n_embd, n_tokens);  // banks the RAW layer input, not `cur`
             banked = true;
+            if (lm_more) {   // fork (layer-major): the later groups read it as carried rows
+                lm_carry_output_fork(*this, kimi_k31_ckpt_name((int) (il / res_bs)), lm_ck_b, prefix_sum);
+            }
         }
 
         cur = build_norm(cur, layer.attn_norm, NULL, LLM_NORM_RMS, il);
@@ -347,15 +420,13 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
         cur = build_norm(cur, layer.ffn_norm, NULL, LLM_NORM_RMS, il);
         cb(cur, "ffn_norm", il);
 
-        if ((uint32_t) il < hparams.n_layer_dense_lead) {
-            ggml_tensor * g = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
-            ggml_tensor * u = ggml_mul_mat(ctx0, layer.ffn_up,   cur);
-            cur = kimi_k31_situ(ctx0, g, u, hparams.situ_beta, hparams.situ_linear_beta);
-            cur = ggml_mul_mat(ctx0, layer.ffn_down, cur);
-            cb(cur, "ffn_out", il);
-        } else {
-            cur = build_latent_moe(cur, layer, n_embd_latent, il);
+        if (lm_phase == 1) {   // fork (layer-major): the attention half; its FFN half runs over the super-chunk
+            inpL      = prefix_sum;
+            lm_ffn_in = cur;
+            continue;
         }
+
+        cur = build_layer_ffn(cur, il);
 
         prefix_sum = ggml_add(ctx0, prefix_sum, cur);
         prefix_sum = build_cvec(prefix_sum, il);
@@ -364,11 +435,32 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
         inpL = prefix_sum;
     }
 
+    if (lm_more) {   // fork (layer-major): a group before the head: [stream, FFN input] rows out, no head (a whole-layer group has no FFN input: the stream twice)
+        ggml_tensor * st = ggml_concat(ctx0, inpL, lm_ffn_in ? lm_ffn_in : inpL, 0);
+        ggml_set_output(st);
+        cb(st, "lm_state_out", -1);
+        res->t_embd = st;
+        ggml_build_forward_expand(gf, st);
+        return;
+    }
+
     cur = inpL;
+
+    // fork (layer-major): the head group narrows to the output tokens first, as the final mix is per token: the mix of a whole chunk over 8 checkpoints
+    // would be about 1 GiB of temporaries at 4k tokens
+    if (lm_win && inp_out_ids) {
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+        if (resi_stack) {
+            const int64_t n_ck = resi_stack->ne[1];
+            ggml_tensor * rs2 = ggml_reshape_2d(ctx0, resi_stack, n_embd * n_ck, n_tokens);
+            resi_stack = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, rs2, inp_out_ids), n_embd, n_ck, cur->ne[1]);
+        }
+        inp_out_ids = nullptr;
+    }
 
     // final mix, then narrow to the output tokens
     if (use_attn_res) {
-        cur = res_mix(cur, model.output_res_score, n_tokens, -1);
+        cur = res_mix(cur, model.output_res_score, cur->ne[1], -1);
     }
     if (inp_out_ids) {
         cur = ggml_get_rows(ctx0, cur, inp_out_ids);

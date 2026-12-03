@@ -5864,8 +5864,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
         return true;
     }();
+    // Kimi K3.1 (kimi-k31.cpp): the state rows are the stream and the FFN input, the residual checkpoints carried rows. Opt-in until its output is checked:
+    // only with --moe layer-major=N given (not the default -2, not auto). Refused: a shared-indexer layer (it reads the selection of a layer before it,
+    // not carried), and rollback snapshots (n_rs_seq: the recurrent memory cannot replay a chunk, the call would abort)
+    const bool lm_k31_ok = [&] {
+        if (model.arch != LLM_ARCH_KIMI_K31 || lm_size <= 0 || cparams.n_rs_seq != 0) { return false; }
+        for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
+        return true;
+    }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || lm_glm_ok;
-    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2;   // builders with the FFN halves (lm-half-fork.h)
+    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
     if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
@@ -6083,8 +6091,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // them without a pageable bounce. One buffer per context, kept between calls and grown to the largest call (host memory only: a grow frees and allocates once)
     float * lm_state_p = nullptr;
     size_t  lm_state_n = 0;
-    const bool lm_hc = lm_hc0;   // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state
-    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc ? (int64_t) model.hparams.dsv4_hc_mult : 1);
+    // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state; K3.1 the same way, 2 x n_embd
+    const bool lm_hc = lm_hc0 || lm_k31_ok;
+    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc0 ? (int64_t) model.hparams.dsv4_hc_mult : lm_k31_ok ? 2 : 1);
     if (lm_n > 1) {
         lm_state_n = (size_t) n_tokens_all * (size_t) lm_embd;
         std::lock_guard<std::mutex> lk(lm_buf_mtx);

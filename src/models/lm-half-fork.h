@@ -5,6 +5,7 @@
 // stream in host rows between the halves and hands them over in ubatch.embd_state.
 
 #include "llama-graph.h"
+#include "llama-lmcarry-fork.h"   // lm_carry_in_fork, lm_carry_out_fork
 #include "llama.h"
 
 #include <algorithm>
