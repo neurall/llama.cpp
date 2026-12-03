@@ -1578,6 +1578,7 @@ static double g_moe_auto_np = 0, g_moe_auto_ng = 600; // the request profile of 
 static std::string g_moe_auto_mode;  // mode this run explores: "stock" or "cache" (empty: decided already)
 static bool g_moe_auto_user_ts = false;   // the user gave a layer split (-ts): a start failure then says nothing about the placement and is not recorded
 static size_t      g_moe_auto_vram_free = 0; // free VRAM when this run chose its placement
+static bool        g_moe_place_stock = false; // the placement ran stock: no expert cache, so no RAM pool owns the experts (common_auto_pin)
 
 // The placement records live in the engine's state file (llama_state_*, one INI section per model):
 //   [<model file> <bytes>]  place.g<gpus>x<GiB of the largest GPU>g.v2.stock|cache = <ms/prompt token> <ms/generated token> <runs>  and  .decided
@@ -2236,9 +2237,11 @@ static void common_auto_pin(common_params & params) {
             // --moe rampool, on by default for a model past the budget (user 2026-11-08: the pinned pool is the only RAM tier, heat in, coldest out, no second copy in the page
             // cache that nothing controls): the experts past the budget live in the pool and are read O_DIRECT, so no RAM is kept for their page cache (h = 0) and the pool takes
             // what the margin leaves. rampool=0 keeps the mapped rest and its page cache share (the A/B arm).
+            // Not under stock placement: no expert cache, so no pool fills the experts and the loader's no-mapping mode left the CPU layers' experts without bytes
+            // (W10 MiMo-V2.6 3bit, 107.7 GiB on 31 GiB RAM, 2026-12-03: placement stock, "no mmap", the CPU Q2_K dot read no-access memory at warmup, every build).
             const char * rpv = llama_moe_get_opt("rampool");
-            const bool rampool = rpv ? atoi(rpv) != 0 : true;
-            if (!rpv) { llama_moe_set_opt("rampool", "2"); }
+            const bool rampool = rpv ? atoi(rpv) != 0 : !g_moe_place_stock;
+            if (!rpv) { llama_moe_set_opt("rampool", rampool ? "2" : "0"); }
             const double h = rampool ? 0.0 : [] { const char * v = llama_moe_get_opt("pin-cache"); return v ? std::min(0.9, std::max(0.0, atof(v))) : 0.15; }();
             const size_t engram = common_model_tensor_bytes(params.model.path, [](const char * name) { return strstr(name, "engram_kv") != nullptr; });
             const double eq = ((double) mem - (double) margin - h * (double) (model_size - std::min(engram, model_size))) / (1.0 - h);
@@ -2505,6 +2508,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         LOG_INF("%s: MoE placement: %s (%s; model %.1f GiB; --moe off runs stock by hand; %s)\n", __func__, mode.c_str(), place.why.c_str(),
             model_size / 1073741824.0, path.c_str());
         use_cache = place.cache;
+        g_moe_place_stock = !place.cache;
         llama_moe_decision_fork("stage", "placement decided", "");
         if (!g_moe_auto_mode.empty()) {
             ggml_set_abort_callback(moe_auto_abort_cb);   // a decision that is recorded may also be recorded as failed
