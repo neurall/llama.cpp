@@ -10,6 +10,7 @@
 //
 // build: cmake --build <dir> --target test-layermajor-fork;  or alone: clang++ -std=c++17 -O1 tests/test-layermajor-fork.cpp -o /tmp/t && /tmp/t
 #include "../src/llama-layermajor-fork.h"
+#include "../src/llama-lmdense-fork.h"
 
 #include <cmath>
 #include <cstdarg>
@@ -484,6 +485,99 @@ static void test_hold() {
     check("k = 1 at 12460 tokens would need the state rows alone (1.5 GiB) past the room", 12460 * b_tok > room, fmt("%.0f vs %.0f MiB", 12460 * b_tok / MiB, room / MiB));
 }
 
+// Compute in the dense weight buffer (lm_dense_*), on Kimi K3.1 IQ1_S's weight buffers on PC1 (header-only GGUF read, 2026-12-03): layer 0 631 MiB, the
+// 24 MLA layers (il % 4 == 3) 266 MiB, the 68 KDA layers 365 MiB; CUDA0 holds layers 0-46 (15.94 GiB), CUDA1 the head first (output 919 MiB, created before
+// the layers) then 47-92. Each layer runs two groups (attention half, FFN half) over the same weights, the head runs last. A 1 MiB cell model checks the rules
+// against what the graphs really do: a group's graphs make its whole window stale, an upload makes its range valid, the end's restore makes all valid.
+static void test_dense() {
+    printf("Testing compute in the dense weight buffer (lm_dense_*):\n");
+    const size_t M = 1 << 20;
+    struct card { const char * name; std::vector<lm_dense_range> groups; size_t D; int flips; };
+    auto build = [&](int l0, int l1, size_t head) {
+        card c{}; size_t at = head;
+        std::vector<lm_dense_range> lay;
+        for (int il = l0; il <= l1; ++il) { const size_t b = (il == 0 ? 631 : il % 4 == 3 ? 266 : 365) * M; lay.push_back({ at, at + b }); at += b; }
+        for (const auto & r : lay) { c.groups.push_back(r); c.groups.push_back(r); }   // attention half, FFN half
+        if (head) { c.groups.push_back({ 0, head }); }
+        c.D = at;
+        return c;
+    };
+    card cards[2] = { build(0, 46, 0), build(47, 92, 919 * M) };
+    cards[0].name = "CUDA0"; cards[1].name = "CUDA1";
+    cards[0].flips = 1; cards[1].flips = 2;   // CUDA1: the head (in window 0) runs last, after the layers of window 1 computed there
+    lm_dense_state st;
+    check("windows: none when 2 C passes the buffer", !lm_dense_windows(10 * M, 6 * M, 256, st) && !lm_dense_windows(10 * M, 0, 256, st));
+    check("windows: at both ends, aligned", lm_dense_windows(10 * M + 100, 4 * M + 7, 256, st) && st.w[0].lo == 0 && st.w[0].hi == 4 * M &&
+            st.w[1].hi == 10 * M && st.w[1].lo == 6 * M && st.cur == -1);
+    for (const auto & c : cards) {
+        const size_t C = 5ull << 30;   // the attention half lends ~4.4 GiB at 3115-4160 tokens (k31lm)
+        lm_dense_windows(c.D, C, 256, st);
+        std::vector<uint8_t> valid(c.D / M + 1, 1);
+        auto mark = [&](lm_dense_range r, uint8_t v) { for (size_t x = r.lo / M; x < (r.hi + M - 1) / M; ++x) { valid[x] = v; } };
+        auto all  = [&](lm_dense_range r) { for (size_t x = r.lo / M; x < (r.hi + M - 1) / M; ++x) { if (!valid[x]) { return false; } } return true; };
+        bool ok_valid = true, ok_apart = true, ok_leaf = true, ok_second = true, ok_flag = true;
+        int flips = 0, pool = 0, prev = -1;
+        size_t up_b = 0;
+        for (size_t g = 0; g < c.groups.size(); ++g) {
+            const lm_dense_range s = c.groups[g];
+            lm_dense_range up[2]; int n_up = 0;
+            const int k = lm_dense_begin(st, s, up, n_up);
+            for (int i = 0; i < n_up; ++i) { mark(up[i], 1); up_b += up[i].hi - up[i].lo; }
+            if (g > 0 && c.groups[g - 1].lo == s.lo && c.groups[g - 1].hi == s.hi && n_up > 0) { ok_second = false; }   // the FFN half after its attention half
+            ok_valid = ok_valid && all(s);                                       // the group reads its weights: valid before its first graph
+            ok_leaf  = ok_leaf && lm_dense_leaf_ok(st, s);
+            if (k >= 0) {
+                ok_apart = ok_apart && !lm_dense_meet(st.w[k], s);
+                mark(st.w[k], 0);                                                // its graphs overwrite the window
+                if (prev >= 0 && k != prev) { flips++; }
+                prev = k;
+            } else {
+                pool++;
+            }
+            // the rule's view agrees with the cells: whatever it calls valid is
+            for (size_t x = 0; x + 1 < valid.size(); x += 37) { const lm_dense_range t = { x * M, (x + 1) * M }; if (lm_dense_leaf_ok(st, t) && !all(t)) { ok_flag = false; } }
+        }
+        lm_dense_range out[4];
+        const int n = lm_dense_end(st, out);
+        size_t rest_b = 0;
+        for (int i = 0; i < n; ++i) { mark(out[i], 1); rest_b += out[i].hi - out[i].lo; }
+        const bool clean = all({ 0, c.D }) && !st.dirty[0] && !st.dirty[1] && st.cur == -1;
+        check(fmt("%s: every group's weights valid before its graphs", c.name).c_str(), ok_valid);
+        check(fmt("%s: a group never computes over its own weights", c.name).c_str(), ok_apart && pool == 0, fmt("%d groups in the pool", pool));
+        check(fmt("%s: the FFN half uploads nothing after its attention half (the island)", c.name).c_str(), ok_second);
+        check(fmt("%s: leaf_ok holds for the group's own weights, and only where the cells are valid", c.name).c_str(), ok_leaf && ok_flag);
+        check(fmt("%s: %d flip(s) a call (the window moves past the middle; the head)", c.name, c.flips).c_str(), flips == c.flips, fmt("%d", flips));
+        check(fmt("%s: the end restores every stale byte", c.name).c_str(), clean, fmt("uploads %.0f MiB, restore %.0f MiB", up_b / (double) M, rest_b / (double) M));
+        check(fmt("%s: uploads + restore <= 3 windows", c.name).c_str(), up_b + rest_b <= 3 * C);
+    }
+    {   // a next layer's router read by a group's graph (pred_w): in a dirty window outside the island, not valid
+        lm_dense_windows(100 * M, 30 * M, 256, st);
+        lm_dense_range up[2]; int n_up = 0;
+        lm_dense_begin(st, { 75 * M, 80 * M }, up, n_up);    // a layer in window 1: computes in window 0
+        lm_dense_begin(st, { 10 * M, 15 * M }, up, n_up);    // a layer in window 0 (stale): uploaded, computes in window 1
+        check("upload: the group's part of the dirty window", n_up == 1 && up[0].lo == 10 * M && up[0].hi == 15 * M);
+        check("the next layer's weights in the dirty window: not valid", !lm_dense_leaf_ok(st, { 15 * M, 16 * M }));
+        check("weights in the window in use: not valid", !lm_dense_leaf_ok(st, { 75 * M, 76 * M }));
+        check("weights between the windows: valid", lm_dense_leaf_ok(st, { 40 * M, 60 * M }));
+        check("the island: valid", lm_dense_leaf_ok(st, { 11 * M, 12 * M }));
+        check("host copy: window 1 after window 0", lm_dense_host_off(st, 1, 72 * M) == 32 * M && lm_dense_host_off(st, 0, 10 * M) == 10 * M);
+        const int k = lm_dense_begin(st, { 20 * M, 80 * M }, up, n_up);   // a group over both windows
+        check("weights reaching into both windows: the pool (-1), the stale parts uploaded all the same", k == -1 && st.cur == -1 && n_up == 2, fmt("k %d, %d parts", k, n_up));
+        lm_dense_range out[4];
+        const int n = lm_dense_end(st, out);
+        check("end: each dirty window but its island", n == 2 && out[0].lo == 0 && out[0].hi == 20 * M && out[1].lo == 80 * M && out[1].hi == 100 * M, fmt("%d ranges", n));
+    }
+    {   // a layer across window 1's edge: only its part inside is uploaded; a weight across the edge is valid when that part is in the island
+        lm_dense_windows(100 * M, 30 * M, 256, st);
+        lm_dense_range up[2]; int n_up = 0;
+        lm_dense_begin(st, { 5 * M, 10 * M }, up, n_up);                 // computes in window 1
+        const int k = lm_dense_begin(st, { 65 * M, 75 * M }, up, n_up);  // across window 1's edge: computes in window 0
+        check("a layer across the edge: its part in the window uploaded", k == 0 && n_up == 1 && up[0].lo == 70 * M && up[0].hi == 75 * M);
+        check("a weight across the edge, its window part in the island: valid", lm_dense_leaf_ok(st, { 68 * M, 72 * M }));
+        check("a weight across the edge, past the island: not valid", !lm_dense_leaf_ok(st, { 68 * M, 76 * M }));
+    }
+}
+
 // the default's pick against measured runs: the arm it picks must be the faster one (prompt i/s, off = passes, on = layer by layer). Inputs from the runs' own
 // "layer-major default:" lines; a run that fits RAM has no drive-only bytes.
 static void test_default_take() {
@@ -568,6 +662,7 @@ int main() {
     test_default_take();
     test_chunk_max();
     test_hold();
+    test_dense();
     test_replay();
     test_order();
     test_next_pick();
