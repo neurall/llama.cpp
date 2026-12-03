@@ -1,4 +1,4 @@
 name,model,n,test,tokens,args,extra
-dc-tm,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,256,--moe layer-major=0,
-dc-lm,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,256,,
-dc-lm-nobell,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,256,--moe bell-pred=0,
+dc-tm,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe layer-major=0,
+dc-lm,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,,
+dc-lm-nobell,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe bell-pred=0,
