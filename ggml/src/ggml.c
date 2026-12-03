@@ -4,6 +4,9 @@
 #include "ggml-version.h"
 #include "ggml-backend.h"
 #include "ggml-impl.h"
+#if defined(__linux__) && defined(__GLIBC__)
+#include <execinfo.h>   // fork: the expand diagnostic below
+#endif
 #include "ggml-op-slots-fork.h"
 #include "ggml-threading.h"
 #include "ggml-cpu.h"
@@ -7641,6 +7644,10 @@ static void ggml_build_forward_impl(struct ggml_cgraph * cgraph, struct ggml_ten
             const struct ggml_tensor * l = cgraph->nodes[cgraph->n_nodes - 1];
             fprintf(stderr, "%s: %d new nodes, expanded '%s' (%s, op %s, flags 0x%x, src0 '%s'), last node '%s' (%s)\n", __func__, n_new, tensor->name,
                     ggml_type_name(tensor->type), ggml_op_desc(tensor), (unsigned) tensor->flags, tensor->src[0] ? tensor->src[0]->name : "-", l->name, ggml_op_desc(l));
+            for (int i = 0; i < n_old; ++i) { if (cgraph->nodes[i] == tensor) { fprintf(stderr, "%s: it was node %d of the %d before this expand\n", __func__, i, n_old); break; } }
+#if defined(__linux__) && defined(__GLIBC__)
+            { void * bt[48]; const int nb = backtrace(bt, 48); backtrace_symbols_fd(bt, nb, 2); }
+#endif
         }
         GGML_ASSERT(cgraph->nodes[cgraph->n_nodes - 1] == tensor);
     }
