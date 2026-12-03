@@ -1377,6 +1377,25 @@ static std::atomic<uint64_t> g_ppc_picked{0}, g_ppc_all{0}, g_ppc_miss{0};   // 
 static std::atomic<uint64_t> g_ppl_runs{0}, g_ppl_picked{0}, g_ppl_miss{0};   // the same for the later runs of looped layers (a slot that is not its cache layer's own)
 static std::atomic<uint64_t> g_pjit_miss{0}, g_pjit_up{0}, g_pjit_layers{0};   // prompt calls: missed experts seen by the JIT, uploaded, layer-steps
 static std::atomic<uint64_t> g_pjit_left_l[256], g_pjit_pool_l[256];
+// fallbacks (user 2026-12-03: "log all failed allocs and fallbacks to cpu more clearly and visible in run results"): one FALLBACKS line per request (fb_log),
+// run.py reads it into runs.db (fb_*) and prints it beside the row
+static std::atomic<int>      g_fb_bell_n{0}, g_fb_bell_lo{1 << 30}, g_fb_bell_hi{-1};   // layers whose bell got no mapped memory (process: they keep the host steps)
+static std::atomic<uint64_t> g_fb_pp_cpu{0}, g_fb_pp_bits[4];                          // this request: prompt misses the CPU computed for want of a block, and their layers
+static std::atomic<bool>     g_fb_dec_cpu{false};                                       // the decode graph computes on the CPU every token (llama-context.cpp)
+static std::string           g_fb_dec_node;
+extern "C" void llama_moe_fallback_decode_cpu_fork(const char * node) { g_fb_dec_node = node ? node : "?"; g_fb_dec_cpu = true; }
+static void fb_log() {
+    uint64_t lay = 0;
+    for (auto & b : g_fb_pp_bits) { lay += (uint64_t) __builtin_popcountll(b.exchange(0)); }
+    const uint64_t pp = g_fb_pp_cpu.exchange(0);
+    const int nb = g_fb_bell_n.load();
+    if (nb == 0 && pp == 0 && !g_fb_dec_cpu) { return; }
+    const std::string line = format("FALLBACKS: bells without mapped memory on %d layers%s; prompt misses the CPU computed (no block) %llu on %llu layers; decode graph on the CPU every token: %s",
+            nb, nb > 0 ? format(" (layers %d-%d keep the scheduler's host steps)", g_fb_bell_lo.load(), g_fb_bell_hi.load()).c_str() : "", (unsigned long long) pp,
+            (unsigned long long) lay, g_fb_dec_cpu ? format("yes (%s)", g_fb_dec_node.c_str()).c_str() : "no");
+    llama_moe_stats_log_fork("FBK", line.c_str());
+    LLAMA_LOG_WARN("moe-cache: %s\n", line.c_str());
+}
 // the live pass row (user 2026-11-11: "report how many layers you managed to upload during pass and how many % of uploads overlap with compute"): the layers that got
 // experts this pass, the upload time inside a graph op (the compute stream waits for it: prompt chain, decode chain, cstream), beside the graph (upload workers) and the
 // host's waits for uploads in flight (pp_settle). Times from the measured link rates. Read and reset per pass: llama_moe_cache_pass_uploads_fork
@@ -10888,6 +10907,7 @@ static void dec_stats_log(moe_cache * mc) {
 void llama_moe_request_end_fork(void) {
     llama_moe_stats_log_fork("REQ", "end");
     dec_stats_log(g_cache);   // before rp_log resets the pool's counters
+    fb_log();
     rp_best_note(g_cache);   // before rp_log resets the pool's counters
     rp_log("request");
     ssd_layer_log("request");
@@ -14446,6 +14466,8 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     mc->n_jit_layers += n_up > 0;
     if (prompt) { g_pjit_up += n_up; if (pub->il >= 0 && pub->il < 256) { g_pjit_left_l[pub->il] += (uint64_t) (m - n_up); } }
     if (prompt && n_up < m) {   // no block to take: these few are all the CPU still computes in a prompt
+        g_fb_pp_cpu += (uint64_t) (m - n_up);
+        if (pub->il >= 0 && pub->il < 256) { g_fb_pp_bits[pub->il / 64].fetch_or(1ull << (pub->il % 64)); }
         static int shown = 0;
         if (shown++ < 5) { LLAMA_LOG_WARN("moe-cache: prompt: layer %d: %d of %d missed experts found no block (past layers' blocks and free ones used up), the CPU computes them\n", pub->il, m - n_up, m); }
     }
@@ -22730,6 +22752,9 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
         mem = freed > 0 ? alloc(dev, bell_b) : nullptr;
     }
     if (!mem) {
+        g_fb_bell_n++;
+        { int v = g_fb_bell_lo.load(); while (pub->il < v && !g_fb_bell_lo.compare_exchange_weak(v, pub->il)) {} }
+        { int v = g_fb_bell_hi.load(); while (pub->il > v && !g_fb_bell_hi.compare_exchange_weak(v, pub->il)) {} }
         LLAMA_LOG_WARN("moe-cache: bell: %s has no memory a card and the host share by pointer: layer %d keeps the scheduler's host steps\n", dev ? ggml_backend_dev_name(dev) : "?", pub->il);
         return nullptr;
     }
