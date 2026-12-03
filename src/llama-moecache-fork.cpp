@@ -9858,14 +9858,20 @@ static size_t topic_drop_foreign(moe_cache * mc) {
 // --moe dec-refill=0: the A/B arm without the decode-start refill after a layer-major call (cards all at normal priority, RAM pool re-hot)
 static bool dec_refill_on() { static const bool v = [] { const char * e = moe_opt("dec-refill"); return !e || atoi(e) != 0; }(); return v; }
 static bool g_rp_rehot_due = false;
-// the RAM pool's re-hot order (ggml_rampool_rehot_fork): decode score, hottest lowest; an expert a card holds or will hold pays nothing in RAM
+// the RAM pool's re-hot order (ggml_rampool_rehot_fork, user 2026-12-03: every decode expert the cards leave goes to RAM, evicting the prompt's experts from the
+// coldest on, hotter ones too): the hot map's decode counts (glob_base), most used lowest; not a decode expert: 0, the prompt's residents go first; xscore is not
+// used, the prompt's own tokens feed it. An expert a card holds or will hold pays nothing in RAM.
 static double rp_dec_score(const void * key, int64_t e, void * ud) {
     const moe_cache * mc = (const moe_cache *) ud;
     const auto it = mc->by_src.find((const ggml_tensor *) key);
     if (it == mc->by_src.end()) { return HUGE_VAL; }
     const layer_state & ls = mc->layers[it->second.first];
     if (ls.expert_slot[e] >= 0 || ls.queued[e]) { return HUGE_VAL; }
-    return -xscore(mc, ls, (int32_t) e);
+    // --moe rp-rehot=swap: the first variant, the cache's score (xscore, the prompt's tail feeds it) on both sides, a swap only while the newcomer scores higher
+    static const bool swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
+    if (swap) { return -xscore(mc, ls, (int32_t) e); }
+    const uint64_t b = (size_t) e < ls.glob_base.size() ? ls.glob_base[e] : 0;
+    return b > 0 ? -(double) b : 0.0;
 }
 static size_t lm_drop_cold(moe_cache * mc) {
     static const bool on = [] { const char * e = moe_opt("lm-refill"); return !e || atoi(e) != 0; }();
