@@ -2075,6 +2075,29 @@ static void common_moe_cache_auto_impl(common_params & params);
 // allocations go past the card), the RAM readers take sim-ram-held off. Runs before any size is read: the first reading fixes the gap.
 static void common_hog(void) {
     static std::vector<ggml_backend_buffer_t> gpu_hog;
+    // --moe vram-frac=F (several experiments on one card, user 2026-12-03): this process takes at most F of the smallest card and counts only its own use
+    // (GGML_SIM_SHARED, ggml-sim-fork.h); = sim-vram of F x the card's total memory
+    static std::string vf_mb;
+    if (const char * vf = llama_moe_get_opt("vram-frac"); vf && !llama_moe_get_opt("sim-vram") && atof(vf) > 0.0 && atof(vf) < 1.0) {
+        size_t tmin = 0;
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (!ggml_backend_dev_is_gpu(dev)) { continue; }
+            size_t fr = 0, tot = 0;
+            ggml_backend_dev_memory(dev, &fr, &tot);
+            tmin = tmin == 0 ? tot : std::min(tmin, tot);
+        }
+        if (tmin > 0) {
+            vf_mb = std::to_string((long long) (atof(vf) * (double) tmin / 1048576.0));
+            llama_moe_set_opt("sim-vram", vf_mb.c_str());
+#if defined(_WIN32)
+            _putenv_s("GGML_SIM_VRAM_MB", vf_mb.c_str()); _putenv_s("GGML_SIM_SHARED", "1");
+#else
+            setenv("GGML_SIM_VRAM_MB", vf_mb.c_str(), 1); setenv("GGML_SIM_SHARED", "1", 1);
+#endif
+            LOG_WRN("vram-frac: %s of %.2f GiB: this process may use %s MiB of the card, its own use counted\n", vf, tmin / 1073741824.0, vf_mb.c_str());
+        }
+    }
     const char * hg = llama_moe_get_opt("sim-vram");
     const char * hr = llama_moe_get_opt("sim-ram");
     static bool sim_done = false;
