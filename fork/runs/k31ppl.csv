@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+k31p-off,k31,1,pf14k,8,"--moe layer-major=0",--env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+k31p-on,k31,1,pf14k,8,"--moe layer-major=1,lm-experts=1",--env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+k31p-onsub,k31,1,pf14k,8,"--moe layer-major=1,lm-experts=1,lm-sub=2048",--env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
