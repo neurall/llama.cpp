@@ -10820,8 +10820,40 @@ static void rp_best_note(moe_cache * mc) {
 // layer-major: what the call read from the SSD by layer (a layer read once a prompt shows its expert bytes, less what the RAM pool held)
 void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 
+// decode stats (user 2026-12-03: the cache size and hit rates at decode start, per request into runs.db, run.py DECISION_COLS dec_*): a snapshot at the first decode
+// step after a prompt, the line at the request's end. The shares are of all expert asks of the decode steps: on the card, else in the RAM pool, else from the SSD
+struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0; double gib = 0, rp_gib = 0; };
+static dec_snap g_ds;
+static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
+    d = dec_snap();
+    d.on = true;
+    for (const auto & p : mc->pool) {
+        for (int32_t o : p.owner) { d.total += o != -4; if (o >= 0) { d.blocks++; d.gib += p.B / 1073741824.0; } }
+    }
+    for (const auto & ls : mc->layers) { d.h += ls.n_hit; d.m += ls.n_miss; }
+    d.steps = mc->n_steps;
+    if (mc->rp_on) {
+        struct ggml_rampool_stats st;
+        ggml_rampool_stats_fork(&st, false);
+        d.rp_asked = st.asked; d.rp_hit = st.hit; d.rp_ssd = st.cold + st.refused; d.rp_gib = st.bytes / 1073741824.0;
+    }
+}
+static void dec_stats_log(moe_cache * mc) {
+    if (!mc || !g_ds.on) { return; }
+    dec_snap e;
+    { std::lock_guard<std::mutex> lk(mc->mtx); dec_snap_take(mc, e); }
+    const dec_snap & s = g_ds;
+    const double h = (double) (e.h - s.h), m = (double) (e.m - s.m), t = std::max(1.0, h + m);
+    const double ra = (double) (e.rp_asked - s.rp_asked);
+    const double ram = ra > 0 ? m * (double) (e.rp_hit - s.rp_hit) / ra : 0.0, ssd = ra > 0 ? m * (double) (e.rp_ssd - s.rp_ssd) / ra : m;
+    LLAMA_LOG_WARN("moe-cache: decode stats: start cache %llu of %llu blocks (%.2f GiB), RAM pool %.2f GiB; over %llu tokens: card hit %.1f%%, RAM %.1f%%, SSD %.1f%%\n",
+            (unsigned long long) s.blocks, (unsigned long long) s.total, s.gib, s.rp_gib, (unsigned long long) (e.steps - s.steps), 100.0 * h / t, 100.0 * ram / t, 100.0 * ssd / t);
+    g_ds.on = false;
+}
+
 void llama_moe_request_end_fork(void) {
     llama_moe_stats_log_fork("REQ", "end");
+    dec_stats_log(g_cache);   // before rp_log resets the pool's counters
     rp_best_note(g_cache);   // before rp_log resets the pool's counters
     rp_log("request");
     ssd_layer_log("request");
@@ -18900,6 +18932,8 @@ void llama_moe_cache_step_fork() {
     const bool decode_graph = !g_prompt_call.load(std::memory_order_relaxed) && mc->graph_tokens_last <= (int32_t) std::max<int64_t>(8, llama_moe_cache_max_batch_fork());
     // hot maps per topic: the first decode step after a prompt drops the cached experts neither the topic's map nor the request used; the refill below
     // fills their blocks too
+    static bool ds_due = false;   // a prompt graph ran: the next decode step takes the decode stats' snapshot (dec_stats_log)
+    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); }
     size_t n_drop = 0;
     if (g_topic.after_prompt && decode_graph && !g_rp.active) {
         g_topic.after_prompt = false;
