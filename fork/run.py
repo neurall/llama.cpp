@@ -3212,6 +3212,38 @@ def settle_request(path, body, port, n_full, n_in=1024):
     r2["timings"] = {**t2, "prompt_n": pp_n, "prompt_per_second": pp_rate, "prompt_ms": pp_ms, "prompt_cut": rate is not None}   # prompt_cut: pp_n is the part seen when the rate settled
     return r2
 
+def cut_request(path, body, cut_s, port, logf=None):
+    """PERF_CUT=<s> (user 2026-12-04: "we just want to see switch or no switch ... set cut mode to 2s pp runs"): the prompt with one answer token, the client
+    disconnects once the server log shows the call's "layer-major decision:" line (user: "we only need to cut after decision is made"), at most cut_s seconds after sending it. The planner's pick is in the server log at the call's start (decisions(): lm_mode, lm_rule); the row's prompt
+    rate is only what the slot showed by then (0 when a streamed pass reports at its end). No answer text"""
+    import http.client
+    b1 = dict(body); b1["n_predict"] = 1; b1["max_tokens"] = 1
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=cut_s + 5)
+    pos = os.path.getsize(logf) if logf and os.path.exists(logf) else 0
+    t0 = time.time(); c.request("POST", path, json.dumps(b1), {"Content-Type": "application/json"})
+    seen = False
+    while time.time() - t0 < cut_s and not seen:
+        time.sleep(0.2)
+        try:
+            with open(logf, errors="replace") as f: f.seek(pos); seen = "layer-major decision:" in f.read()
+        except (OSError, TypeError): pass
+    n = 0
+    try:
+        sl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))
+        x = next((y for y in sl if y.get("is_processing")), sl[0]); n = int(x.get("n_prompt_tokens_processed", 0) or 0)
+    except Exception: pass
+    try: c.sock.shutdown(2); c.close()
+    except Exception: pass
+    for _ in range(600):   # the disconnected request leaves the slot at its next step: the next cell's server start must not race it
+        try:
+            if not any(y.get("is_processing") for y in json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))): break
+        except Exception: break
+        time.sleep(0.5)
+    dt = time.time() - t0
+    PROCSTAT["boxed"] = f"cut: prompt sent, disconnected {'at the decision' if seen else 'without a decision line'} after {time.time() - t0:.1f} s ({n} tokens seen): the row holds the planner's pick, not speeds"
+    return {"timings": {"prompt_n": n, "prompt_per_second": n / cut_s if n else 0.0, "prompt_ms": cut_s * 1000, "predicted_n": 0, "predicted_per_second": 0.0, "predicted_ms": 0.0},
+            "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "box"}]}
+
 def two_phase_request(path, body, tg_s, port):
     """PERF_TWO=<s> (slow models such as K3.1, user 2026-12-01: "slow pp runs in 2 phases"): phase 1 the whole prompt with one answer token (the server's own prompt
     timings, nothing cut); phase 2 a short prompt with a long answer, cut tg_s seconds after its first token (timed_answer_request). The row: phase 1's prompt rate,
@@ -3458,7 +3490,10 @@ def server_run(build, env, args, path, body, render=None):
                       "predicted_per_second": gen / max(wall - pms, 1e-3), "prompt_per_second": pn / max(pms, 1e-3), "prompt_ms": pms * 1000}
             return res, logf
         _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
-        if os.environ.get("PERF_SETTLE", "0") not in ("", "0") and not _box:   # PERF_SETTLE=<n>: prompt rate until settled, then a short whole request (settle_request)
+        if os.environ.get("PERF_CUT", "0") not in ("", "0") and not _box:   # PERF_CUT=<s>: the planner's pick only (cut_request)
+            res = cut_request(path, body, float(os.environ["PERF_CUT"]), PORT, logf); t_req[1] = time.time()
+            return res, logf
+        elif os.environ.get("PERF_SETTLE", "0") not in ("", "0") and not _box:   # PERF_SETTLE=<n>: prompt rate until settled, then a short whole request (settle_request)
             res = settle_request(path, body, PORT, int(OVR.get("tokens") or 1024), int(os.environ["PERF_SETTLE"])); t_req[1] = time.time()   # PERF_SETTLE = phase 2's prompt tokens (the in budget, settle_in_tokens)
             return res, logf
         if os.environ.get("PERF_TWO", "0") not in ("", "0") and not _box:   # PERF_TWO=<s>: slow models in two phases (two_phase_request)
@@ -3744,7 +3779,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 print("DBG CACHE SWITCH: " + "; ".join(_sw), flush=True)
                 _cs_note = "cache switch: " + "; ".join(_sw)
             _want = os.environ.get("PERF_PTOK")
-            _clk = any(os.environ.get(k, "0") not in ("", "0") for k in ("PERF_SETTLE", "PERF_TWO"))   # measured by the clock: a cut settle row counts only the part seen (runcheck.prompt_feed_fault)
+            _clk = any(os.environ.get(k, "0") not in ("", "0") for k in ("PERF_SETTLE", "PERF_TWO", "PERF_CUT"))   # measured by the clock: a cut settle row counts only the part seen (runcheck.prompt_feed_fault)
             _ff = __import__("runcheck").prompt_feed_fault(_want, t["prompt_n"], t.get("prompt_per_second"), _clk, t.get("prompt_cut")) if _want and os.environ.get("PERF_BOX", "off") == "off" else None
             if _ff == "no prompt rate":
                 raise RuntimeError(f"NO PROMPT RATE: the clocked request measured {t['prompt_n']} prompt tokens at {t.get('prompt_per_second')} t/s: no row")
