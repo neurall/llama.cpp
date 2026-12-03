@@ -58,7 +58,16 @@ extern "C" void   ggml_rampool_rows_stats_fork(const void * key, uint64_t * v, d
 bool llama_rowread_add_fork(const ggml_tensor * t, int fd_file, uint64_t off) {
     const char * e = getenv("LLAMA_ROWREAD");
     if (e && atoi(e) == 0) { return false; }
+#ifdef _WIN32
+    // Windows: buffered overlapped reads, not FILE_FLAG_NO_BUFFERING. While the file is mapped (the loader keeps the shard's view), NTFS runs a file's
+    // unbuffered reads one at a time: W10 (Micron NVMe), random 4 KiB pages of Qwen3.8's PLE shard at 32 in flight: 61-65k reads/s unmapped, 5.2k mapped,
+    // 73k buffered while mapped (a PowerShell test of 20000 reads each way, 2026-12-03). A 14k layer-major prompt read its 100k PLE rows at 3.2k/s: 20 s of a cold call.
+    // LLAMA_ROWREAD_DIRECT=1: unbuffered again (A/B)
+    static const bool direct = [] { const char * x = getenv("LLAMA_ROWREAD_DIRECT"); return x && atoi(x) != 0; }();
+    const int fd = direct ? open_direct_fd(fd_file) : reopen_fd(fd_file, FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS);
+#else
     const int fd = open_direct_fd(fd_file);
+#endif
     if (fd < 0) { return false; }
     // the engine must work here: one page read now, or the caller keeps the mapping
     const size_t pg = direct_align();
