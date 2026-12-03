@@ -1665,7 +1665,8 @@ def cache_stats(log):
 
 
 DECISION_COLS = ["layout", "placement", "ubatch_max", "pf_mode", "pf_gpus", "pf_skipped", "pf_tok_share", "pf_exp_share", "pf_passes", "pf_pass", "pf_slots",
-                 "pf_one_tps", "pf_split_tps", "pf_by", "pf_all", "par_gpus"]
+                 "pf_one_tps", "pf_split_tps", "pf_by", "pf_all", "par_gpus",
+                 "dec_cache_blocks", "dec_cache_total", "dec_cache_gib", "dec_rampool_gib", "dec_tokens", "dec_hit_card", "dec_hit_ram", "dec_hit_ssd"]
 
 
 _HWL = {}
@@ -1766,6 +1767,11 @@ def decisions(log):
             if k in top:
                 d[c] = top[k]
         d["pf_all"] = ";".join(f"{r.get('prompt_tokens')}:{r.get('mode')}/{r.get('gpus')}" for r in rows)
+    # decode start state and where decode's expert reads were served, the run's last request ("decode stats:", user 2026-12-03)
+    ds = re.findall(r"decode stats: start cache (\d+) of (\d+) blocks \(([\d.]+) GiB\), RAM pool ([\d.]+) GiB; over (\d+) tokens: card hit ([\d.]+)%, RAM ([\d.]+)%, SSD ([\d.]+)%", log)
+    if ds:
+        for c, v in zip(("dec_cache_blocks", "dec_cache_total", "dec_cache_gib", "dec_rampool_gib", "dec_tokens", "dec_hit_card", "dec_hit_ram", "dec_hit_ssd"), ds[-1]):
+            d[c] = v
     return d
 
 

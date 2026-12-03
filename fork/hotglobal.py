@@ -50,13 +50,23 @@ def read_state(state_file, model, name=None):
         if m: hot[int(m.group(1))] = [int(x) for x in m.group(2).split()]
     return s[0], hot
 
-def write_state(state_file, name, hot):
-    """the section's hot.<layer> lines replaced by `hot` (the section appended when the file has none); written beside the file and renamed over it"""
+SIDE = re.compile(r"([dp]hot\.\d+)\s*=\s*(.*)$")   # the engine's decode-only and prompt-only counts (dhot./phot., 2026-12-03): carried beside the map, never part of its settling
+
+def read_side(state_file, model, name=None):
+    """{"dhot.<layer>": "uses ...", "phot.<layer>": ...} of the model's section; {} when none"""
+    if not state_file or not os.path.exists(state_file): return {}
+    lines = open(state_file, errors="replace").read().split("\n")
+    s = _find(lines, model, name)
+    return {m.group(1): m.group(2).strip() for l in (lines[s[1]:s[2]] if s else []) for m in [SIDE.match(l)] if m}
+
+def write_state(state_file, name, hot, side=None):
+    """the section's hot.<layer> lines replaced by `hot` (the section appended when the file has none), and its dhot./phot. lines by `side` when given;
+    written beside the file and renamed over it"""
     lines = open(state_file, errors="replace").read().split("\n") if os.path.exists(state_file) else []
-    new = [f"hot.{l} = " + " ".join(map(str, hot[l])) for l in sorted(hot)]
+    new = [f"hot.{l} = " + " ".join(map(str, hot[l])) for l in sorted(hot)] + [f"{k} = {v}" for k, v in sorted((side or {}).items())]
     s = next((x for x in _sections(lines) if x[0] == name), None)
     if s:
-        body = [l for l in lines[s[1]:s[2]] if not re.match(r"hot\.\d+\s*=", l)]
+        body = [l for l in lines[s[1]:s[2]] if not re.match(r"hot\.\d+\s*=", l) and not (side is not None and SIDE.match(l))]
         while body and body[-1] == "": body.pop()
         lines = lines[:s[1]] + body + new + [""] + lines[s[2]:]
     else:
@@ -70,16 +80,18 @@ def write_state(state_file, name, hot):
 def load(model, test):
     p = path(model, test)
     if not os.path.exists(p): return None
-    meta, hot = {}, {}
+    meta, hot, side = {}, {}, {}
     for l in open(p):
         if l.startswith("# meta "): meta = json.loads(l[7:])
         m = re.match(r"hot\.(\d+)\s*=\s*(.*)$", l)
         if m: hot[int(m.group(1))] = [int(x) for x in m.group(2).split()]
-    return {"meta": meta, "hot": hot} if hot else None
+        m = SIDE.match(l)
+        if m: side[m.group(1)] = m.group(2).strip()
+    return {"meta": meta, "hot": hot, "side": side} if hot else None
 
-def save(model, test, meta, hot):
+def save(model, test, meta, hot, side=None):
     p = path(model, test); os.makedirs(os.path.dirname(p), exist_ok=True)
-    open(p + ".tmp", "w").write("# meta " + json.dumps(meta) + "\n" + "\n".join(f"hot.{l} = " + " ".join(map(str, hot[l])) for l in sorted(hot)) + "\n")
+    open(p + ".tmp", "w").write("# meta " + json.dumps(meta) + "\n" + "\n".join([f"hot.{l} = " + " ".join(map(str, hot[l])) for l in sorted(hot)] + [f"{k} = {v}" for k, v in sorted((side or {}).items())]) + "\n")
     os.replace(p + ".tmp", p)
 
 def change(a, b):
@@ -115,13 +127,16 @@ def before_start(state_file, model, test):
     if not g: return f"hot map {test}: none yet, this start reads the state's own counts; its run starts the map"
     name = g["meta"].get("section") or read_state(state_file, model)[0]
     if not name: return f"hot map {test}: no section name known for {os.path.basename(model)}: not written"
-    write_state(state_file, name, g["hot"])
-    return f"hot map {test}: {len(g['hot'])} layers written into {state_file} ({note(model, test)})"
+    write_state(state_file, name, g["hot"], g.get("side") or None)   # no side lines in the map: the state's own stay
+    return f"hot map {test}: {len(g['hot'])} layers written into {state_file}{' with decode/prompt-only lines' if g.get('side') else ''} ({note(model, test)})"
 
 def after_run(state_file, model, test):
     """reads the counts the server stored and, while the map is not settled, replaces the map by them; the line for the run log"""
     g = load(model, test)
-    if g and g["meta"].get("settled"): return f"hot map {test}: settled after {g['meta'].get('runs', 0)} runs, frozen"
+    side = read_side(state_file, model, g["meta"].get("section") if g else None)
+    if g and g["meta"].get("settled"):   # the map stays frozen; the decode-only and prompt-only counts learn on (they never settle a map)
+        if side and side != g.get("side"): save(model, test, g["meta"], g["hot"], side)
+        return f"hot map {test}: settled after {g['meta'].get('runs', 0)} runs, frozen" + (f"; {len(side)} decode/prompt-only lines updated" if side else "")
     name, hot = read_state(state_file, model, g["meta"].get("section") if g else None)
     if not hot: return f"hot map {test}: the state file holds no counts for {os.path.basename(model)} yet"
     meta = dict(g["meta"]) if g else {"runs": 0, "changes": []}
@@ -131,7 +146,7 @@ def after_run(state_file, model, test):
     meta["section"] = name
     meta["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
     meta["settled"] = len(meta["changes"]) >= 3 and all(c < SETTLE for c in meta["changes"][-2:])
-    save(model, test, meta, hot)
+    save(model, test, meta, hot, side or (g or {}).get("side"))
     hist = " ".join(f"{100 * c:.2f}%" for c in meta["changes"][-4:])
     return f"hot map {test}: run {meta['runs']}, the map before it misses {100 * ch:.2f}% of the uses its update covers (last: {hist}){': settled, frozen from now' if meta['settled'] else ''}"
 
@@ -155,6 +170,10 @@ def _selftest():
         if is_settled(model, "t1"): break
     assert is_settled(model, "t1") and 3 <= len(notes) <= 6, notes
     frozen = load(model, "t1")["hot"]
+    lines = open(st).read().split("\n"); i = lines.index(f"[{sec}]"); lines.insert(i + 1, "dhot.1 = 3 2 1"); open(st, "w").write("\n".join(lines))
+    assert "updated" in after_run(st, model, "t1") and load(model, "t1")["side"] == {"dhot.1": "3 2 1"} and load(model, "t1")["hot"] == frozen, "decode-only lines learn on a settled map"
+    st3 = os.path.join(d, "clean3.ini"); before_start(st3, model, "t1")
+    assert read_side(st3, model) == {"dhot.1": "3 2 1"}, "the decode-only lines reach a clean state"
     server_run(9); assert "frozen" in after_run(st, model, "t1") and load(model, "t1")["hot"] == frozen, "a settled map never changes"
     st2 = os.path.join(d, "clean.ini")   # a clean-state cell: no file yet
     assert "written" in before_start(st2, model, "t1") and read_state(st2, model) == (sec, frozen), "the map reaches an empty state under the section's own name"
