@@ -27,3 +27,9 @@ lmw-lrd3,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--
 lmw-lrd4,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0,lm-sub=1024,lm-read=4",
 lmw-lcp1,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",
 lmw-lcp0,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0,lm-place=0",
+lmw-ldbg,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",--env LLAMA_SPLIT_CTL_DEBUG=1
+lmw-lrr0,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",--env LLAMA_SPLIT_CTL_DEBUG=1 --env LLAMA_ROWREAD=0
+lmw-lstab1,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",
+lmw-lstab2,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",
+lmw-lrb0,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",--env LLAMA_ROWREAD_DIRECT=1
+lmw-lrb1,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",
