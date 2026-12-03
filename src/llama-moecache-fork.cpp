@@ -13573,7 +13573,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     if (uap) { pool_leave(*uap, ulo, uhi, true); }
                     led_upload(mc, "up-done", j.layer_idx, j.expert, j.slot, j.bg);
                     j.t_done  = ggml_time_us();
-                    if (j.refill && j.bg) { g_rf_n++; g_rf_b += (int64_t) (ls.v2n ? ls.v2n : 0); g_rf_busy += j.t_done - t0; g_rf_t1 = j.t_done; g_rf_rrd += t_read; g_rf_rsy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_rbn++; g_rf_rbs += d_sy; } }
+                    if (j.refill && j.bg) { g_rf_n++; g_rf_b += (int64_t) (srcs[0]->nb[2] + srcs[1]->nb[2] + srcs[2]->nb[2]);   // the job's three slices (was ls.v2n: 0 with pool-v2 off, so the refill line said 0.00 GB) g_rf_busy += j.t_done - t0; g_rf_t1 = j.t_done; g_rf_rrd += t_read; g_rf_rsy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_rbn++; g_rf_rbs += d_sy; } }
                     else if (g_rf_t0.load() != 0) { g_rf_on++; g_rf_ob += j.t_done - t0; g_rf_os += j.stream; g_rf_ou += j.urgent; g_rf_or += j.refill; g_rf_og += mc->gate_wait_us - gw_start; g_rf_orp += n_rp; g_rf_opin += n_pin; g_rf_ord += t_read; g_rf_obb += (int64_t) ls.v2n; g_rf_osy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_obn++; g_rf_obs += d_sy; } }   // dev: other uploads while a refill runs
                     if (j.stream) {
                         mc->st_up[ls.link]++;
