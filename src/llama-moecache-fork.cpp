@@ -10842,7 +10842,7 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 
 // decode stats (user 2026-12-03: the cache size and hit rates at decode start, per request into runs.db, run.py DECISION_COLS dec_*): a snapshot at the first decode
 // step after a prompt, the line at the request's end. The shares are of all expert asks of the decode steps: on the card, else in the RAM pool, else from the SSD
-struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0; double gib = 0, rp_gib = 0; };
+struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0; double gib = 0, rp_gib = 0; };
 static dec_snap g_ds;
 static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
     d = dec_snap();
@@ -10852,10 +10852,15 @@ static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock he
     }
     for (const auto & ls : mc->layers) { d.h += ls.n_hit; d.m += ls.n_miss; }
     d.steps = mc->n_steps;
+    d.up_b  = mc->up_bytes.load();
+    d.cpu_b = mc->cpu_bytes.load();
+    d.t_us  = ggml_time_us();
     if (mc->rp_on) {
         struct ggml_rampool_stats st;
         ggml_rampool_stats_fork(&st, false);
         d.rp_asked = st.asked; d.rp_hit = st.hit; d.rp_ssd = st.cold + st.refused; d.rp_gib = st.bytes / 1073741824.0;
+        d.cold_b = st.cold_bytes; d.wait_us = st.wait_us;
+        ggml_rampool_ahead_stats_fork(&d.ra, &d.ru, false);
     }
 }
 static void dec_stats_log(moe_cache * mc) {
@@ -10868,6 +10873,11 @@ static void dec_stats_log(moe_cache * mc) {
     const double ram = ra > 0 ? m * (double) (e.rp_hit - s.rp_hit) / ra : 0.0, ssd = ra > 0 ? m * (double) (e.rp_ssd - s.rp_ssd) / ra : m;
     LLAMA_LOG_WARN("moe-cache: decode stats: start cache %llu of %llu blocks (%.2f GiB), RAM pool %.2f GiB; over %llu tokens: card hit %.1f%%, RAM %.1f%%, SSD %.1f%%\n",
             (unsigned long long) s.blocks, (unsigned long long) s.total, s.gib, s.rp_gib, (unsigned long long) (e.steps - s.steps), 100.0 * h / t, 100.0 * ram / t, 100.0 * ssd / t);
+    // what moved during decode beside its compute (user 2026-12-03: does background traffic steal the drive, the link or the RAM bus from decode?)
+    const double tok = (double) std::max<uint64_t>(1, e.steps - s.steps), sec = (double) std::max<int64_t>(1, e.t_us - s.t_us) / 1e6;
+    LLAMA_LOG_WARN("moe-cache: decode traffic: over %.0f tokens in %.1f s: reads ahead %llu (used %llu), SSD %.2f GiB on demand (%.2f GB/s), waited %.1f ms (%.1f ms a token), card uploads %.2f GB (%.2f GB/s), CPU expert reads %.2f GB (%.2f GB/s of the RAM bus)\n",
+            tok, sec, (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.cold_b - s.cold_b) / 1e9 / sec,
+            (e.wait_us - s.wait_us) / 1e3, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9, (e.up_b - s.up_b) / 1e9 / sec, (e.cpu_b - s.cpu_b) / 1e9, (e.cpu_b - s.cpu_b) / 1e9 / sec);
     g_ds.on = false;
 }
 
