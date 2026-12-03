@@ -2000,7 +2000,7 @@ def decisions(log):
         d["pf_all"] = ";".join(f"{r.get('prompt_tokens')}:{r.get('mode')}/{r.get('gpus')}" for r in rows)
     # layer-major: the decision of the run's largest prompt call and the chunk sizes it picked ("layer-major decision:", "layer-major chunks:", builds from 2026-12-03)
     kv = lambda line: dict(re.findall(r"(\w+)=(\S+)", line))
-    lmd = [kv(x) for x in re.findall(r"layer-major decision: (.*)", log)]
+    lmd = [kv(x) for x in re.findall(r"(?:layer-major decision|DECISION layer_major): (.*)", log)]
     if lmd:
         top = max(lmd, key=lambda r: int(r.get("tokens", 0) or 0))
         for k, c in (("mode", "lm_mode"), ("rule", "lm_rule"), ("passes", "lm_passes"), ("drive_gb", "lm_drive_gb"), ("hold_gb", "lm_hold_gb")):
@@ -3225,7 +3225,7 @@ def cut_request(path, body, cut_s, port, logf=None):
     while time.time() - t0 < cut_s and not seen:
         time.sleep(0.2)
         try:
-            with open(logf, errors="replace") as f: f.seek(pos); seen = re.search(os.environ.get("PERF_CUT_AT") or "layer-major decision:", f.read()) is not None
+            with open(logf, errors="replace") as f: f.seek(pos); seen = re.search(os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:", f.read()) is not None
         except (OSError, TypeError): pass
     n = 0
     try:
@@ -3240,7 +3240,7 @@ def cut_request(path, body, cut_s, port, logf=None):
         except Exception: break
         time.sleep(0.5)
     dt = time.time() - t0
-    PROCSTAT["boxed"] = f"cut: prompt sent, disconnected {'at ' + repr(os.environ.get('PERF_CUT_AT') or 'layer-major decision:') if seen else 'at the time cap, pattern not seen'} after {time.time() - t0:.1f} s ({n} tokens seen): the row holds the planner's pick, not speeds"
+    PROCSTAT["boxed"] = f"cut: prompt sent, disconnected {'at ' + repr(os.environ.get('PERF_CUT_AT') or 'DECISION layer_major:') if seen else 'at the time cap, pattern not seen'} after {time.time() - t0:.1f} s ({n} tokens seen): the row holds the planner's pick, not speeds"
     return {"timings": {"prompt_n": n, "prompt_per_second": n / cut_s if n else 0.0, "prompt_ms": cut_s * 1000, "predicted_n": 0, "predicted_per_second": 0.0, "predicted_ms": 0.0},
             "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "box"}]}
 
@@ -10057,7 +10057,7 @@ def run_list(name, argv):
     ap.add_argument("-sc", "-su", "--stock-first", action="store_true", help="every cell runs on the newest official stock binary first, then on -b (same session, so the gain line compares like with like)")
     ap.add_argument("-day", "--day", action="store_true", help="the day power limits (x4 card 220 W, x16 card 280 W) for the whole run, also at night (the schedule drops to 200 W, the loud card 100 W, from 22:00): same as -pl 220/280")
     ap.add_argument("--status", "-status", action="store_true", help="print the table of the cells run today (the -nrt table: t/s, pp, stock, gains) and the cells still to run; nothing is run, started or touched (the web view calls this)")
-    ap.add_argument("--cut-at", "-cutat", dest="cut_at", metavar="REGEX", help="every cell: send the prompt, disconnect once REGEX appears in the server log after the send (default with --cut-max alone: 'layer-major decision:'); the row keeps the log's decisions, no speeds (PERF_CUT, user 2026-12-04)")
+    ap.add_argument("--cut-at", "-cutat", dest="cut_at", metavar="REGEX", help="every cell: send the prompt, disconnect once REGEX appears in the server log after the send (default with --cut-max alone: 'DECISION layer_major:'; every planner decision line starts DECISION <key>:); the row keeps the log's decisions, no speeds (PERF_CUT, user 2026-12-04)")
     ap.add_argument("--cut-max", "-cutmax", dest="cut_max", type=float, metavar="S", help="--cut-at: the time cap in seconds (default 120)")
     ap.add_argument("-stl", "--settle", dest="settle", action="store_true", help="every cell of ours on PC1: the prompt until its rate settles (then disconnected), then a short whole request: 64 in 64 out on slow models, 1k in 1024 out on the rest (PERF_SETTLE); the tables show settle-cut rows too (-stl). Off by default: every cell runs whole")
     ap.add_argument("-cut", dest="cut", action="store_true", help="cut runs on demand: every stock cell measured by the clock (PERF_BOX: our prompt and answer times), a slow cell of ours (answer over 5 min) in two phases (PERF_TWO); the tables show cut rows too (-cut). Off by default: every cell runs whole and the tables show only whole rows")
