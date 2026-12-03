@@ -320,6 +320,17 @@ static void test_stride(int fd, size_t base) {
     g_live.clear();
 }
 
+static int test_rehot_pairs() {
+    int fail = 0;
+    const double out_h[] = { 1.0, 2.0, 5.0, 9.0 };       // hottest outside first
+    const double in_h[]  = { 1e300, 8.0, 3.0, 0.5 };     // coldest resident first (1e300: a card holds it)
+    if (rp_rehot_pairs(out_h, 4, in_h, 4) != 2) { fprintf(stderr, "FAIL rehot: 2 swaps expected\n"); fail++; }
+    if (rp_rehot_pairs(out_h, 0, in_h, 4) != 0) { fprintf(stderr, "FAIL rehot: no candidates\n"); fail++; }
+    const double cold[] = { 0.1 };                         // every resident hotter than every candidate: nothing moves
+    if (rp_rehot_pairs(out_h, 4, cold, 1) != 0) { fprintf(stderr, "FAIL rehot: hot residents stay\n"); fail++; }
+    return fail;
+}
+
 int main() {
     char path[] = "/tmp/test-rampool-XXXXXX";
     const int fd = mkstemp(path);
@@ -420,6 +431,7 @@ int main() {
     test_rows();
     test_tune();
     test_start();
+    g_fail += test_rehot_pairs();
     if (g_fail) { fprintf(stderr, "%d checks failed\n", g_fail); return 1; }
     printf("test-rampool-fork: all checks passed\n");
     return 0;
