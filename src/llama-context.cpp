@@ -4823,6 +4823,8 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
     }
     if (cparams.moe_cache) { llama_moe_cache_verify_fork(sched.get(), (int32_t) ubatch.n_tokens); }   // --moe verify: the cached experts against the host's copy
 g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }
+    { int llama_lm_phase_fork(); const int ph = llama_lm_phase_fork(); if (ph > 0 && g_st_m[5] - g_st_m[4] > 1000000) { int lo = 0, hi = 0; void llama_lm_window_fork(int, int &, int &); llama_lm_window_fork(1 << 20, lo, hi);
+        LLAMA_LOG_WARN("%s: layer-major: inputs of a %u-token %s graph of layer %d took %.2f s\n", __func__, ubatch.n_tokens, ph == 1 ? "attention" : "FFN", lo, (g_st_m[5] - g_st_m[4]) / 1e6); } }
     { int llama_lm_phase_fork(); const int ph = llama_lm_phase_fork(); if (ph >= 0 && ph < 3) { g_lm_prep_us[ph] += g_st_m[7] - g_st_m[0]; g_lm_ub_n[ph]++; for (int q = 0; q < 7; ++q) { g_lm_step_us[ph][q] += std::max<int64_t>(0, g_st_m[q + 1] - g_st_m[q]); } } }   // layer-major: graph build, alloc and inputs per half
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
