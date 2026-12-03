@@ -1220,8 +1220,11 @@ static void draft_park_drop(const void * ctx, bool all) {
 static std::mutex lm_buf_mtx;
 static std::unordered_map<const llama_context *, ggml_backend_buffer_ptr> lm_bufs;
 
+static void lm_carry_unpin_fork(const llama_context * ctx);   // below: the carried rows' pinned blocks of the context that set them (--moe lm-carry-pin)
+
 llama_context::~llama_context() {
     { std::lock_guard<std::mutex> lk(lm_buf_mtx); lm_bufs.erase(this); }
+    lm_carry_unpin_fork(this);
     llama_tokheat_dump_fork();   // --moe tokheat=DIR: whatever the last request left
     if (g_lt.ctx == this) { g_lt.ctx = nullptr; }   // research trace (log=l, log=x): the callback state must not point at a freed context
     if (moe_embsnap_enabled()) {   // research (--moe log=e): at exit only, the last layer embedding of the last token of the last graph; nothing is read while running
@@ -5189,6 +5192,24 @@ static lm_hold_stats g_lm_hold;
 static lm_carry_store_fork g_lm_carry;
 extern "C" void * llama_lm_carry_rows_fork(const char * name, size_t row_b, bool write) { return g_lm_carry.rows(name, row_b, write); }
 static std::atomic<int64_t> g_lm_carry_in_b{0}, g_lm_carry_in_us{0};   // the carried rows' copies in this call (lm-half-fork.h set_input)
+// --moe lm-carry-pin=1 (default off until A/B'd): the carried rows in pinned memory of the output card's host buffer type, as the state rows (llama-lmcarry-fork.h)
+static ggml_backend_buffer_type_t g_lm_carry_hb = nullptr;
+static const llama_context *      g_lm_carry_owner = nullptr;   // the context whose calls set the hooks: its destructor frees the blocks
+static void * lm_carry_pin_alloc(size_t bytes, void ** h) {
+    ggml_backend_buffer_t b = g_lm_carry_hb ? ggml_backend_buft_alloc_buffer(g_lm_carry_hb, bytes) : nullptr;
+    *h = b;
+    static int said = 0;
+    if (said++ < 8) { LLAMA_LOG_WARN("%s: layer-major: carried rows: %.1f MiB of %s memory%s\n", __func__, bytes / 1048576.0, g_lm_carry_hb ? ggml_backend_buft_name(g_lm_carry_hb) : "no",
+                                     b ? "" : ": not given, pageable rows instead"); }
+    return b ? ggml_backend_buffer_get_base(b) : nullptr;
+}
+static void lm_carry_pin_free(void * h) { ggml_backend_buffer_free((ggml_backend_buffer_t) h); }
+static void lm_carry_unpin_fork(const llama_context * ctx) {
+    if (ctx != g_lm_carry_owner) { return; }
+    g_lm_carry.unpin();
+    g_lm_carry.pin_alloc = nullptr; g_lm_carry.pin_free = nullptr;
+    g_lm_carry_owner = nullptr; g_lm_carry_hb = nullptr;
+}
 extern "C" void llama_lm_carry_in_stat_fork(size_t bytes, int64_t us) { g_lm_carry_in_b += (int64_t) bytes; g_lm_carry_in_us += us; }
 
 struct lm_ffn_rows { double b_tok = 0.0, b_full = 0.0; bool one_sub = false; };   // lm_ffn_super's bytes a token (state rows, a sub-chunk's) and its guard
@@ -6127,6 +6148,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             GGML_ASSERT(lb && "layer-major: no host memory for the state rows");
         }
         lm_state_p = (float *) ggml_backend_buffer_get_base(lb.get());
+        static const bool carry_pin = [] { const char * x = llama_moe_get_opt("lm-carry-pin"); return x && atoi(x) != 0; }();
+        if (carry_pin && g_lm_carry_owner != this) {   // the carried rows pinned as the state rows: the copies in at the link's rate, out async
+            ggml_backend_dev_t od = model.dev_output();
+            if (ggml_backend_buffer_type_t hb = od ? ggml_backend_dev_host_buffer_type(od) : nullptr) {
+                if (g_lm_carry_owner) { g_lm_carry.unpin(); }   // another context's blocks (one layer-major context at a time)
+                g_lm_carry_hb = hb; g_lm_carry_owner = this;
+                g_lm_carry.pin_alloc = lm_carry_pin_alloc; g_lm_carry.pin_free = lm_carry_pin_free;
+            }
+        }
         g_lm_carry.begin(n_tokens_all);   // carried rows of this call (llama-lmcarry-fork.h)
         static int said = 0;
         if (said++ < 4) { LLAMA_LOG_WARN("%s: layer-major: %lld tokens in %zu groups of %d layers, state %.1f MiB\n", __func__, (long long) n_tokens_all, lm_n, lm_size,
