@@ -5,7 +5,8 @@
 //                       poolx_lend_blocks     : blocks of one class a lend takes (never more than the class has)
 //   owner ledger        poolx_lend / poolx_release / poolx_zone_take / poolx_zone_give / poolx_claim_free: the block owner table + free stack
 //                       owner: >= 0 layer, -1 free, -2 lent to a graph, -3 under the KV zone, -4 another class's bytes (outside [home_lo, home_hi)),
-//                       POOLX_ROOM (-5) CUDA's room (the tail area's blocks handed to CUDA's own memory, poolx_room_*), <= POOLX_SHADOW0 (-6) a stream shadow's
+//                       POOLX_ROOM (-5) CUDA's room (the tail area's blocks handed to CUDA's own memory, poolx_room_*), POOLX_DENSE (-6) the dense set's region
+//                       (--moe lm-dense-stream, poolx_dense_take/give), <= POOLX_SHADOW0 (-7) a stream shadow's
 //   region map          poolx_regions / poolx_gate_kind : where each region lies now, and the gate every expert write passes
 //   range use counts    poolx_ranges          : who touches which bytes (DMA, graph, zone move), movers wait for users, entrants wait for movers
 // Bugs these rules came from: fork/docs/bug-log.md (the tests name the entry they guard).
@@ -25,7 +26,8 @@
 static inline size_t poolx_up(size_t x, size_t a) { return (x + a - 1) / a * a; }
 // Owner tags below -4 (bug 2026-11-16: the room took -5, the first stream shadow's tag too, and the shadows' reset swept unmapped room blocks back to free):
 static constexpr int32_t POOLX_ROOM    = -5;   // CUDA's room: a tail-area block whose memory CUDA holds (unmapped), never a cache, ring, lend or KV block
-static constexpr int32_t POOLX_SHADOW0 = -6;   // the first stream shadow's tag; shadow k owns its blocks as POOLX_SHADOW0 - k
+static constexpr int32_t POOLX_DENSE   = -6;   // --moe lm-dense-stream: bytes of the card's dense weights (llama-lmdense-fork.h), never a cache, ring, lend or KV block
+static constexpr int32_t POOLX_SHADOW0 = -7;   // the first stream shadow's tag; shadow k owns its blocks as POOLX_SHADOW0 - k
 
 // ---- block sizing ----------------------------------------------------------------------------------------------------------------------------
 // One slice of an expert: one of its layer's expert tensors, whatever its role (the cache stores bytes, user 2026-12-04: "universal buffers of various
@@ -513,6 +515,7 @@ template <class SEGS, class PSV, class F> static void poolx_take_bytes(const SEG
         auto & qs = ps[q];
         const int32_t o = qs.owner[x];
         if (o == -4 || o == -2 || o == -3 || o == POOLX_ROOM) { return true; }   // CUDA's room: no claim reaches it (they stop at the tail area)
+        if (o == POOLX_DENSE) { return true; }   // a block across the dense region's edge: the claim writes only its own bytes, in front of the edge; the tag stays
         if (o == -1) { auto it = std::find(qs.free.begin(), qs.free.end(), x); if (it != qs.free.end()) { qs.free.erase(it); } }
         else { evict(q, x); }   // an expert (o >= 0) or a one-pass shadow's (o <= POOLX_SHADOW0)
         qs.owner[x] = -4;
@@ -536,6 +539,44 @@ template <class PS, class F> static void poolx_home_pass(PS & ps, int pass, F ev
         }
     }
 }
+
+// --moe lm-dense-stream (llama-lmdense-fork.h): the dense set's region [lo, hi) of the pool in a class's blocks (block b: [base + b * B, base + (b + 1) * B)).
+// take (RESIDENT, the set uploaded next): every block of the class that meets the bytes becomes POOLX_DENSE; an expert there goes first (evict(block, owner)),
+// a free one leaves the free list. Lent, zone and room blocks are never there (the lend and the KV stop in front of the region, the room behind it): they are
+// counted and left. give (STREAMING): every POOLX_DENSE block wholly inside [lo, hi) is the ring's again: free in its home (on the free list), else -4; a block
+// across an edge stays the set's (the slots, or the part of the pool in front). poolx_take_bytes and poolx_home_pass leave the tag alone.
+template <class PS, class F> static int32_t poolx_dense_take(PS & ps, size_t base, size_t B, size_t lo, size_t hi, F && evict, int32_t * odd = nullptr) {
+    int32_t n = 0;
+    if (B == 0 || hi <= lo || hi <= base) { return 0; }
+    const int32_t b0 = lo > base ? (int32_t) ((lo - base) / B) : 0;
+    const int32_t b1 = (int32_t) std::min<size_t>(ps.owner.size(), (hi - base + B - 1) / B);
+    for (int32_t b = b0; b < b1; ++b) {
+        const int32_t o = ps.owner[(size_t) b];
+        if (o == POOLX_DENSE) { continue; }
+        if (o == -2 || o == -3 || o == POOLX_ROOM) { if (odd) { (*odd)++; } continue; }
+        if (o == -1) { auto it = std::find(ps.free.begin(), ps.free.end(), b); if (it != ps.free.end()) { ps.free.erase(it); } }
+        else if (o != -4) { evict(b, o); }   // an expert (o >= 0) or a shadow's (o <= POOLX_SHADOW0)
+        ps.owner[(size_t) b] = POOLX_DENSE;
+        n++;
+    }
+    return n;
+}
+template <class PS> static int32_t poolx_dense_give(PS & ps, size_t base, size_t B, size_t lo, size_t hi) {
+    int32_t n = 0;
+    if (B == 0 || hi <= lo || hi <= base) { return 0; }
+    const int32_t b0 = lo > base ? (int32_t) ((lo - base + B - 1) / B) : 0;   // the first block wholly inside
+    const int32_t b1 = (int32_t) std::min<size_t>(ps.owner.size(), (hi - base) / B);
+    for (int32_t b = b0; b < b1; ++b) {
+        if (ps.owner[(size_t) b] != POOLX_DENSE) { continue; }
+        const bool home = b >= ps.home_lo && b < ps.home_hi;
+        ps.owner[(size_t) b] = home ? -1 : -4;
+        if (home) { ps.free.push_back(b); }
+        n++;
+    }
+    return n;
+}
+// the ring's end in a class for a pool that stops at byte `end` (the dense region's start, or its slots' when streaming): its blocks wholly in front of it
+static inline int32_t poolx_ring_end(size_t base, size_t B, size_t end, int32_t n) { return B == 0 || end <= base ? 0 : (int32_t) std::min<size_t>((size_t) n, (end - base) / B); }
 
 // ---- region map and gate ----------------------------------------------------------------------------------------------------------------------
 template <class P> static size_t poolx_kv_end(const P & ap) { return ap.kv_h > 0 ? ap.kv_start + ap.kv_fixed + ap.kv_h * ap.kv_row : ap.kv_start; }
