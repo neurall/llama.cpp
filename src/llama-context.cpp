@@ -2,6 +2,7 @@
 #include "../ggml/src/ggml-evlog-fork.h"
 #include "llama-context.h"
 #include "llama-layermajor-fork.h"
+#include "llama-lmdense-fork.h"
 #include "llama-model.h"
 
 void llama_lm_window_set_fork(int lo, int hi);            // fork: layer-major (llama-graph.cpp)
@@ -5508,6 +5509,46 @@ static void lm_carry_unpin_fork(const llama_context * ctx) {
 extern "C" void llama_lm_carry_in_stat_fork(size_t bytes, int64_t us) { g_lm_carry_in_b += (int64_t) bytes; g_lm_carry_in_us += us; }
 
 struct lm_ffn_rows { double b_tok = 0.0, b_full = 0.0; bool one_sub = false; };   // lm_ffn_super's bytes a token (state rows, a sub-chunk's) and its guard
+// fork (--moe lm-dense, llama-lmdense-fork.h; logged only for now): each card's dense weights as the compute windows would see them, once a process at the
+// first layer-major call. The rule needs one weight buffer a card and the layers' and the head's byte ranges apart (Kimi K3.1: the head, output* created
+// before the layers, at the start of CUDA1's buffer); a layer's range spans its tensors' first to last byte, holes are bytes between two ranges.
+static void lm_dense_layout_log(const llama_model & model) {
+    struct card_l { std::set<ggml_backend_buffer_t> bufs; std::map<int, lm_dense_range> layer; lm_dense_range head; size_t n_t = 0; };
+    std::map<ggml_backend_dev_t, card_l> cards;
+    auto grow = [](lm_dense_range & r, size_t lo, size_t hi) { if (r.empty()) { r = { lo, hi }; } else { r.lo = std::min(r.lo, lo); r.hi = std::max(r.hi, hi); } };
+    for (const auto & nt : model.tensors_by_name) {
+        const ggml_tensor * t = nt.second;
+        if (!t || !t->buffer || !t->data || ggml_backend_buffer_is_host(t->buffer) || ggml_backend_buffer_get_usage(t->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) { continue; }
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
+        if (!dev) { continue; }
+        card_l & c = cards[dev];
+        c.bufs.insert(t->buffer);
+        c.n_t++;
+        const size_t lo = (size_t) ((const char *) t->data - (const char *) ggml_backend_buffer_get_base(t->buffer)), hi = lo + ggml_nbytes(t);
+        int il = -1;
+        if (sscanf(nt.first.c_str(), "blk.%d.", &il) == 1 && il >= 0) { grow(c.layer[il], lo, hi); } else { grow(c.head, lo, hi); }
+    }
+    for (const auto & [dev, c] : cards) {
+        std::vector<std::pair<lm_dense_range, int>> rs;   // -1: the head
+        for (const auto & [il, r] : c.layer) { rs.push_back({ r, il }); }
+        if (!c.head.empty()) { rs.push_back({ c.head, -1 }); }
+        std::sort(rs.begin(), rs.end(), [](const auto & a, const auto & b) { return a.first.lo < b.first.lo; });
+        size_t holes = 0, rmin = SIZE_MAX, rmax = 0;
+        int overlaps = 0, out_of_order = 0, prev_il = -2;
+        for (size_t i = 0; i < rs.size(); ++i) {
+            if (i > 0) { if (rs[i].first.lo < rs[i - 1].first.hi) { overlaps++; } else { holes += rs[i].first.lo - rs[i - 1].first.hi; } }
+            if (rs[i].second >= 0) { rmin = std::min(rmin, rs[i].first.hi - rs[i].first.lo); rmax = std::max(rmax, rs[i].first.hi - rs[i].first.lo); if (rs[i].second < prev_il) { out_of_order++; } prev_il = rs[i].second; }
+        }
+        const size_t size = c.bufs.size() == 1 ? ggml_backend_buffer_get_size(*c.bufs.begin()) : 0;
+        LLAMA_LOG_WARN("%s: lm-dense layout %s: %zu weight buffer(s)%s, %zu tensors; layers %d-%d (%zu ranges of %.0f-%.0f MiB, %d out of layer order, %d overlaps, holes %.1f MiB)%s; "
+                "the windows %s\n", __func__, ggml_backend_dev_name(dev), c.bufs.size(), size ? format(" of %.2f GiB", size / 1073741824.0).c_str() : "", c.n_t,
+                c.layer.empty() ? -1 : c.layer.begin()->first, c.layer.empty() ? -1 : c.layer.rbegin()->first, c.layer.size(), rmin == SIZE_MAX ? 0.0 : rmin / 1048576.0,
+                rmax / 1048576.0, out_of_order, overlaps, holes / 1048576.0,
+                c.head.empty() ? ", no head" : format(", head [%.0f, %.0f) MiB", c.head.lo / 1048576.0, c.head.hi / 1048576.0).c_str(),
+                c.bufs.size() == 1 && overlaps == 0 ? "can apply" : "cannot apply (one buffer a card, ranges apart)");
+    }
+}
+
 static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt, int64_t state_w, lm_ffn_rows * rows = nullptr) {
     // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the state rows in and out and the mix), 10% over:
     // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317. state_w: the state's floats a token (hc x n_embd, K3.1 2 x n_embd)
@@ -6688,6 +6729,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     int  lm_ph   = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
     if (lm_on) {
         ggml_backend_sched_synchronize(sched.get());   // the group before has computed: its blocks may go, its state rows are in host memory
+        if (lm_g == 0) { static bool said_dense = false; if (!said_dense) { said_dense = true; lm_dense_layout_log(model); } }
         {   // what each half uploaded this call (attention halves read no experts: what they upload is waste), said at the head
             int64_t llama_moe_cache_up_bytes_fork();
             static int64_t up_mark = 0, up_ph[3] = {};
