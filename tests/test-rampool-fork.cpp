@@ -1,3 +1,4 @@
+#include <cmath>
 // Unit test of the RAM pool's resize (ggml/src/ggml-rampool-fork.cpp: ggml_rampool_grow_fork, ggml_rampool_shrink_fork). No GPU, no model: a file of N elements whose
 // bytes name their element, a pool of a quarter of them, then
 //   - the misses after a grow land in the new blocks before anything is evicted;
@@ -320,16 +321,11 @@ static void test_stride(int fd, size_t base) {
     g_live.clear();
 }
 
-static int test_ahead_cap() {
+static int test_ahead_budget() {
     int fail = 0;
-    double c = 1.0;
-    for (int i = 0; i < 100; ++i) { c = rp_ahead_cap_next(c, false, 8); }   // idle drive: grows to readers - 1, the reserve stays
-    if (c != 7.0) { fprintf(stderr, "FAIL ahead cap: idle %f, 7 expected\n", c); fail++; }
-    c = rp_ahead_cap_next(c, true, 8);                                       // decode backlog: halves
-    if (c != 3.5) { fprintf(stderr, "FAIL ahead cap: backlog %f, 3.5 expected\n", c); fail++; }
-    for (int i = 0; i < 10; ++i) { c = rp_ahead_cap_next(c, true, 8); }      // never below one: the queue drains
-    if (c != 1.0) { fprintf(stderr, "FAIL ahead cap: floor %f\n", c); fail++; }
-    if (rp_ahead_cap_next(5.0, false, 1) != 1.0) { fprintf(stderr, "FAIL ahead cap: one reader\n"); fail++; }
+    if (std::fabs(rp_ahead_budget(4.0, 1.0, 0.1, 0.1) - 0.26e9) > 1e3) { fprintf(stderr, "FAIL ahead budget: 4 GB/s drive, decode 1: 0.26 GB a 0.1 s window\n"); fail++; }
+    if (rp_ahead_budget(4.0, 3.8, 0.1, 0.1) != 0.0) { fprintf(stderr, "FAIL ahead budget: decode inside the reserve leaves nothing\n"); fail++; }
+    if (rp_ahead_budget(0.0, 0.0, 0.1, 0.1) != 0.0) { fprintf(stderr, "FAIL ahead budget: unknown drive\n"); fail++; }
     return fail;
 }
 
@@ -445,7 +441,7 @@ int main() {
     test_tune();
     test_start();
     g_fail += test_rehot_pairs();
-    g_fail += test_ahead_cap();
+    g_fail += test_ahead_budget();
     if (g_fail) { fprintf(stderr, "%d checks failed\n", g_fail); return 1; }
     printf("test-rampool-fork: all checks passed\n");
     return 0;
