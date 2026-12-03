@@ -9004,7 +9004,8 @@ static bool reheat_bg() { static const bool v = [] { const char * e = moe_opt("r
 static bool fixed_on() { static const bool v = [] { const char * e = moe_opt("fixed"); return e && atoi(e) != 0; }(); return v; }
 // --moe reheat-all=1: every refill job at normal priority, not only each layer's top k. The background part waited behind the decode steps' own misses: after a
 // 15.5k prompt on one card the refill of 2.7-6.5 GB took ~1.1 s (2.4-5.9 GB/s of a 26.6 GB/s link) and its 68 tokens ran at 16.1 ms against 12.6 (Qwen3.8 IQ3_S, 2026-11-20)
-static bool reheat_all() { static const bool v = [] { const char * e = moe_opt("reheat-all"); return e && atoi(e) != 0; }(); return v; }
+static bool g_reheat_all_once = false;   // the decode start after a layer-major call: every refill job at normal priority (--moe dec-refill, user 2026-12-03)
+static bool reheat_all() { static const bool v = [] { const char * e = moe_opt("reheat-all"); return e && atoi(e) != 0; }(); return v || g_reheat_all_once; }
 // pool-v2: the missing experts by the decode score, each layer's top k first (poolx_refill_parts, as reheat_free_blocks), hottest first
 struct pv2_miss { int8_t part; double sc; size_t li; int32_t e; };
 static std::vector<pv2_miss> pv2_missing(moe_cache * mc, bool ini_only) {
@@ -9854,6 +9855,18 @@ static size_t topic_drop_foreign(moe_cache * mc) {
 // last uses, not the decode favourites (W10 Qwen3.8 14k: decode 4.5 o/s after the walk, 6.5 after passes, 2026-12-03). Per layer, the experts it holds that
 // are not among its top by decode score (as many as it holds) go; the refill that follows (reheat_free_blocks) puts the best scored missing ones in their blocks.
 // Not a pinned one, not one an upload is writing. --moe lm-refill=0: off. Called by the step with mc->mtx held.
+// --moe dec-refill=0: the A/B arm without the decode-start refill after a layer-major call (cards all at normal priority, RAM pool re-hot)
+static bool dec_refill_on() { static const bool v = [] { const char * e = moe_opt("dec-refill"); return !e || atoi(e) != 0; }(); return v; }
+static bool g_rp_rehot_due = false;
+// the RAM pool's re-hot order (ggml_rampool_rehot_fork): decode score, hottest lowest; an expert a card holds or will hold pays nothing in RAM
+static double rp_dec_score(const void * key, int64_t e, void * ud) {
+    const moe_cache * mc = (const moe_cache *) ud;
+    const auto it = mc->by_src.find((const ggml_tensor *) key);
+    if (it == mc->by_src.end()) { return HUGE_VAL; }
+    const layer_state & ls = mc->layers[it->second.first];
+    if (ls.expert_slot[e] >= 0 || ls.queued[e]) { return HUGE_VAL; }
+    return -xscore(mc, ls, (int32_t) e);
+}
 static size_t lm_drop_cold(moe_cache * mc) {
     static const bool on = [] { const char * e = moe_opt("lm-refill"); return !e || atoi(e) != 0; }();
     if (!on) { return 0; }
@@ -12000,6 +12013,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes) {
 // fork: a loan of the prompt passes waits for decode (llama-context.cpp asks on every decode call: one atomic load)
 bool llama_moe_cache_rp_owed_fork() { return g_rp_pre.load(std::memory_order_relaxed) != 0; }
 
+extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
 extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
 // fork: decode's first call after prompt passes that borrowed from the RAM pool (rp_give). The caller has released the passes' host buffer (released bytes); the
 // pool takes its loan back now, before the first decode step, not after the request: decode misses are served from this pool. With the loan kept into decode the
@@ -13573,7 +13587,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     if (uap) { pool_leave(*uap, ulo, uhi, true); }
                     led_upload(mc, "up-done", j.layer_idx, j.expert, j.slot, j.bg);
                     j.t_done  = ggml_time_us();
-                    if (j.refill && j.bg) { g_rf_n++; g_rf_b += (int64_t) (srcs[0]->nb[2] + srcs[1]->nb[2] + srcs[2]->nb[2]);   // the job's three slices (was ls.v2n: 0 with pool-v2 off, so the refill line said 0.00 GB) g_rf_busy += j.t_done - t0; g_rf_t1 = j.t_done; g_rf_rrd += t_read; g_rf_rsy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_rbn++; g_rf_rbs += d_sy; } }
+                    // g_rf_b: the job's three slices (was ls.v2n: 0 with pool-v2 off, so the refill line said 0.00 GB)
+                    if (j.refill && j.bg) { g_rf_n++; g_rf_b += (int64_t) (srcs[0]->nb[2] + srcs[1]->nb[2] + srcs[2]->nb[2]); g_rf_busy += j.t_done - t0; g_rf_t1 = j.t_done; g_rf_rrd += t_read; g_rf_rsy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_rbn++; g_rf_rbs += d_sy; } }
                     else if (g_rf_t0.load() != 0) { g_rf_on++; g_rf_ob += j.t_done - t0; g_rf_os += j.stream; g_rf_ou += j.urgent; g_rf_or += j.refill; g_rf_og += mc->gate_wait_us - gw_start; g_rf_orp += n_rp; g_rf_opin += n_pin; g_rf_ord += t_read; g_rf_obb += (int64_t) ls.v2n; g_rf_osy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_obn++; g_rf_obs += d_sy; } }   // dev: other uploads while a refill runs
                     if (j.stream) {
                         mc->st_up[ls.link]++;
@@ -18853,12 +18868,23 @@ void llama_moe_cache_step_fork() {
         const size_t nd = lm_drop_cold(mc);
         n_drop += nd;
         LLAMA_LOG_WARN("moe-cache: layer-major call over: %zu cached experts outside their layer's top by decode score dropped (the refill follows)\n", nd);
+        g_reheat_all_once = dec_refill_on();   // the cards: every hot expert at normal priority; the RAM pool follows the cards' refill (below)
+        g_rp_rehot_due    = dec_refill_on();
     }
     // blocks came back and the graph that just ran was a decode graph: the prompt is over (between the passes of a prompt nothing comes back, and
     // after a smaller pass that is still a prompt pass the next pass may take the blocks again)
     if ((n_back > 0 || n_drop > 0) && (decode_graph || tail_now)) {
         pool_fill_log(mc, tail_now ? "after the prompt's last big call (its blocks back before the checkpoint's tail)" : "after a prompt (its blocks back)");
         reheat_free_blocks(mc, det || !reheat_bg());
+        g_reheat_all_once = false;
+        if (g_rp_rehot_due) {   // after the cards' refill is queued (their experts count as held): the next hottest by decode score into the RAM pool
+            g_rp_rehot_due = false;
+            uint64_t q = 0;
+            const int64_t t0 = ggml_time_us();
+            const size_t sw = ggml_rampool_rehot_fork(rp_dec_score, mc, &q);
+            LLAMA_LOG_WARN("moe-cache: decode start after layer-major: RAM pool re-hot: %zu residents swapped for decode-hot experts no card holds, %llu reads queued (%.2f ms)\n",
+                    sw, (unsigned long long) q, (ggml_time_us() - t0) / 1e3);
+        }
         mc->fill_from = (int64_t) mc->n_steps;
         mc->fill_t0   = ggml_time_us();
     } else if (mc->fill_from >= 0) {

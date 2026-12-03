@@ -87,3 +87,12 @@ static inline size_t rp_grow_with_loan(size_t capped, size_t want, size_t lent, 
 static inline size_t rp_repay_bytes(size_t lent, size_t free_now, size_t keep) {
     return std::min(lent, free_now > keep ? free_now - keep : (size_t) 0);
 }
+
+// Decode-start re-hot of the RAM pool (fork, 2026-12-03): a layer-major prompt fills the pool with the walk's experts, so decode's hot experts the cards do not
+// hold are on the SSD. Swaps: the i-th hottest expert outside the pool (out_h ascending, lower = needed sooner) replaces the i-th coldest evictable resident (in_h
+// descending) while it is hotter. Returns the number of swaps.
+static inline size_t rp_rehot_pairs(const double * out_h, size_t n_out, const double * in_h, size_t n_in) {
+    size_t n = 0;
+    while (n < n_out && n < n_in && out_h[n] < in_h[n]) { ++n; }
+    return n;
+}
