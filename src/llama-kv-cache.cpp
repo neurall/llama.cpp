@@ -3853,6 +3853,9 @@ bool llama_kv_cache_context::apply() {
     });
     n_kv      = view.first;
     n_kv_rows = view.second;
+    if (kv->swa_fork()) {   // the first apply stores the layout; a replay puts it back (the mask is built from the cells)
+        if (const auto * c = cells_fork.at(i_cur)) { kv->cells_set_fork(*c); } else { cells_fork.put(i_cur, kv->cells_get_fork()); }
+    }
 
     return true;
 }
