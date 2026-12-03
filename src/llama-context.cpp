@@ -5185,7 +5185,7 @@ static std::atomic<int64_t> g_lm_sub_call{2048};
 extern "C" int64_t llama_lm_sub_fork(void) { return g_lm_sub_call.load(); }
 // the FFN halves of the call in flight held on their cards (--moe lm-hold-fit), said with the call's upload line: halves held, the most super-chunks of one and
 // the smallest, their uploads against their layers' expert bytes (1.0: each uploaded once a call) and the worst layer; the halves not held and why, their uploads
-struct lm_hold_stats { int ffn = 0, held = 0, no_class = 0, no_room = 0, worst_il = -1; uint32_t k_max = 0, S_min = 0; int64_t back = 0; double up = 0.0, layer = 0.0, worst = 0.0, up_rest = 0.0; };
+struct lm_hold_stats { int ffn = 0, held = 0, no_class = 0, no_room = 0, no_blocks = 0, ended = 0, ent_max = 0, worst_il = -1; uint32_t k_max = 0, S_min = 0; int64_t back = 0; double up = 0.0, layer = 0.0, worst = 0.0, up_rest = 0.0; };
 static lm_hold_stats g_lm_hold;
 // the rows a later layer group reads from an earlier one (llama-lmcarry-fork.h): one store, begun by a layer-major call and ended with it (shortcut: one
 // store for the process, as the window; a store per context if two contexts ever run layer-major calls at once)
@@ -6163,8 +6163,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                                          lm_state_n * sizeof(float) / 1048576.0); }
     }
     void llama_lm_phase_set_fork(int ph);
-    void llama_moe_cache_lm_hold_fork(bool on);
-    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(false); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
+    bool llama_moe_cache_lm_hold_fork(int il);
+    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(-1); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
     for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
     const bool lm_on = lm_n > 1, lm_last = lm_g + 1 == lm_n;
     const int  lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
@@ -6199,10 +6199,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         t_ph[2] / 1e6, (ssd_ph[0] + ssd_ph[1] + ssd_ph[2]) / G, wt_ph[1] / 1e6, wt_ph[2] / 1e6, (long long) cut_ph[1], (long long) cut_ph[2],
                         g_lm_carry_in_b.load() / 1e9, cin_s, cin_s > 0.0 ? g_lm_carry_in_b.load() / 1e9 / cin_s : 0.0);
                 {   const lm_hold_stats & hd = g_lm_hold;
-                LLAMA_LOG_WARN("%s: layer-major hold: %d of %d FFN halves held, %u super-chunks a call at most (the smallest %u tokens), one sub-chunk each; held "
-                        "uploads %.2f GB = %.2f x their layers' experts (worst layer %d: %.2f x); not held: %d class short of a layer, %d room under 256 tokens, "
-                        "the rest's uploads %.2f GB; %lld lent blocks given back before them\n", __func__, hd.held, hd.ffn, hd.k_max, hd.S_min, hd.up / 1e9,
-                        hd.layer > 0.0 ? hd.up / hd.layer : 0.0, hd.worst_il, hd.worst, hd.no_class, hd.no_room, hd.up_rest / 1e9, (long long) hd.back); }
+                LLAMA_LOG_WARN("%s: layer-major hold: %d of %d FFN halves held, %u super-chunks a call at most (the smallest %u tokens), one sub-chunk each, "
+                        "%d entry a layer at most (1: held whole), %d ended by a lend; held uploads %.2f GB = %.2f x their layers' experts (worst layer %d: %.2f x); "
+                        "not held: %d class short of a layer, %d room under 256 tokens, %d too few blocks for one entry after the lend came back, the rest's uploads "
+                        "%.2f GB; %lld lent blocks given back before them\n", __func__, hd.held, hd.ffn, hd.k_max, hd.S_min, hd.ent_max, hd.ended, hd.up / 1e9,
+                        hd.layer > 0.0 ? hd.up / hd.layer : 0.0, hd.worst_il, hd.worst, hd.no_class, hd.no_room, hd.no_blocks, hd.up_rest / 1e9, (long long) hd.back); }
                 LLAMA_LOG_WARN("%s: layer-major: before the compute (build, alloc, inputs): attention halves %.1f s over %lld graphs, FFN halves %.1f s over %lld graphs\n", __func__,
                         g_lm_prep_us[1] / 1e6, (long long) g_lm_ub_n[1], g_lm_prep_us[2] / 1e6, (long long) g_lm_ub_n[2]);
                 int64_t rs[4]; ggml_backend_sched_realloc_stats_fork(rs, true);
@@ -6245,8 +6246,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // super-chunk sized from that room (lm_hold_super), the layer uploaded once a call. Kimi K3.1 on PC1 (6.7 GiB pools, 5.4 GiB layers): CUDA0's 6.15 MiB
         // layers hold with ~0.8 GiB of lend (super-chunks of ~540 tokens at 12.4k); CUDA1's 6.15 MiB class has 721 blocks for 896 experts (--moe lm-hold-class=1
         // sizes it for a layer) and the 7.55 / 6.85 MiB layers are larger than the stream area: those stay as before. The attention halves' lend (~4.4 GiB, kept
-        // to the call's end otherwise) goes back before a held half. shortcut: the hold is the room's estimate, nothing pins the blocks; the call's line
-        // "layer-major hold:" says the held layers' uploads against their bytes (1.0 = once)
+        // to the call's end otherwise) goes back before a held half. A held half streams its layer as one entry (cs_chunks), the layer's own blocks: in the call's
+        // entries (4 on K3.1) entries 1-3 are stream shadows, freed at every graph, and k31hold (lmk31b) uploaded a held layer 0.25 + 0.75 x k times (16.75 x at
+        // 22 super-chunks). Checked twice by the stream's own block count: after the lend came back (else not held) and after each graph's lend (else the hold
+        // ends: llama_moe_cache_pp_short_fork). shortcut: the room is an estimate, nothing pins the blocks; the call's line "layer-major hold:" says the held
+        // layers' uploads against their bytes (1.0 = once) and the entries their graphs were built with (1)
         // default off: k31hold (lmk31b, 2026-12-03) re-uploaded the held layers 0.25 + 0.75 x k times (chunks 1-3 are stream shadows, freed at every graph)
         static const bool lm_hold_fit = [] { const char * x = llama_moe_get_opt("lm-hold-fit"); return x && atoi(x) != 0; }();
         int64_t llama_moe_cache_up_bytes_fork();
@@ -6254,19 +6258,25 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const int il_f = (int) lm_groups[lm_g].a;
         double hold_lb = 0.0, hold_room = -1.0;
         uint32_t S_hold = 0;
+        bool hold_short = false;
         if (lm_hold_fit && lm_rows.one_sub && lm_super_opt == 0) {
             hold_room = llama_moe_cache_lm_hold_room_fork(il_f, &hold_lb);
             S_hold = hold_room > 0.0 ? lm_hold_super(n_all, hold_room, lm_rows.b_tok, lm_rows.b_full, 256) : 0;
             if (S_hold > 0) {
-                S = S_hold; g_lm_sub_call = S_hold;
                 size_t llama_moe_cache_lend_down_fork();
+                bool   llama_moe_cache_lm_hold_ok_fork(int il);
                 g_lm_hold.back += (int64_t) llama_moe_cache_lend_down_fork();   // the attention halves' lend back first (every card synchronized at the group's start)
+                if (llama_moe_cache_lm_hold_ok_fork(il_f)) {   // the stream's own count: one entry of the whole layer fits (short, its plan would abort)
+                    S = S_hold; g_lm_sub_call = S_hold;
+                } else {
+                    S_hold = 0; hold_short = true; g_lm_hold.no_blocks++;
+                }
             }
         }
         g_lm_hold.ffn++;
-        if (S_hold == 0 && hold_lb > 0.0) { (hold_room >= 0.0 ? g_lm_hold.no_room : g_lm_hold.no_class)++; }
+        if (S_hold == 0 && hold_lb > 0.0 && !hold_short) { (hold_room >= 0.0 ? g_lm_hold.no_room : g_lm_hold.no_class)++; }
         const int64_t up_l0 = llama_moe_cache_up_bytes_fork();
-        llama_moe_cache_lm_hold_fork(S_hold > 0);
+        llama_moe_cache_lm_hold_fork(S_hold > 0 ? (int) il_f : -1);
         std::vector<llama_pos> b_pos(n_all, 0);
         std::vector<int32_t> b_nsid(n_all, 1), b_idx(LLAMA_MAX_SEQ, 0);
         llama_seq_id b_s0 = 0, b_unq[1] = { 0 };
@@ -6297,11 +6307,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             ggml_backend_sched_synchronize(sched.get());   // its rows are the next layer's input; the next super-chunk's graph reuses the buffers
             s0 += ns;
         }
-        llama_moe_cache_lm_hold_fork(false);
+        int llama_moe_cache_cs_built_fork();
+        const bool held_kept = llama_moe_cache_lm_hold_fork(-1);   // false: a graph's lend ended the hold (the rest of the half in the call's entries)
+        const int  held_ent  = llama_moe_cache_cs_built_fork();    // a held half's last graph: 1 entry a layer
         const double up_l = (double) (llama_moe_cache_up_bytes_fork() - up_l0);
         if (S_hold > 0) {
             const uint32_t k = (n_all + S - 1) / S;
             g_lm_hold.held++;
+            g_lm_hold.ended += !held_kept;
+            g_lm_hold.ent_max = std::max(g_lm_hold.ent_max, held_ent);
             g_lm_hold.k_max = std::max(g_lm_hold.k_max, k);
             g_lm_hold.S_min = g_lm_hold.S_min == 0 ? S : std::min(g_lm_hold.S_min, S);
             g_lm_hold.up += up_l; g_lm_hold.layer += hold_lb;
@@ -6312,7 +6326,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         static int said_b = 0;
         if (said_b++ < 4) {
             LLAMA_LOG_WARN("%s: layer-major: FFN half of layer %u over super-chunks of %u tokens (%u a call)%s\n", __func__, lm_groups[lm_g].a, S, (n_all + S - 1) / S,
-                    S_hold > 0 ? format(", held: one sub-chunk each, room %.0f MiB, its experts %.2f GB, uploaded %.2f GB", hold_room / 1048576.0, hold_lb / 1e9, up_l / 1e9).c_str()
+                    S_hold > 0 ? format(", held%s: one sub-chunk each, last graph %d entry a layer, room %.0f MiB, its experts %.2f GB, uploaded %.2f GB",
+                                        held_kept ? "" : " until a lend ended it", held_ent, hold_room / 1048576.0, hold_lb / 1e9, up_l / 1e9).c_str()
+                    : hold_short ? ", not held: too few blocks of its class for one entry after the lend came back"
                     : hold_lb > 0.0 ? (hold_room >= 0.0 ? ", not held: room under 256 tokens" : ", not held: its class has fewer blocks than experts in front of the tail area") : "");
         }
         continue;

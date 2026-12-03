@@ -1667,6 +1667,45 @@ static void test_ring_lm_done() {
     report("a held layer's own computed block: after every other tier, costly, evicted", last && poolx_ring_costly(h) && poolx_ring_take(h) == POOLX_TAKE_EVICT);
 }
 
+// a held layer's blocks between the graphs of its FFN half: every graph's lend gives the last pass's stream shadows back (poolx_shadow_drop). k31hold (lmk31b,
+// K3.1 12.4k, a layer in 4 entries: entry 0 the layer itself, 1-3 shadows) uploaded the held layers 16.75 x their experts at 22 super-chunks, 19.75 x at 26
+// (0.25 + 0.75 x k); a held layer as one entry (cs_chunks) goes up once
+static void test_shadow_drop() {
+    printf("Testing a held layer's blocks between graphs (poolx_shadow_drop):\n");
+    {
+        tps p;
+        p.owner   = { 3, POOLX_SHADOW0, POOLX_SHADOW0 - 2, -2, POOLX_ROOM, -1, POOLX_SHADOW0 - 1, -4, 7 };
+        p.home_hi = 6;   // blocks 6.. lie outside the class's home
+        const int32_t n = poolx_shadow_drop(p);
+        const std::vector<int32_t> want = { 3, -1, -1, -2, POOLX_ROOM, -1, -4, -4, 7 };
+        report("shadows' blocks back (home: free, outside: -4); experts, lend, CUDA's room and free blocks stay", n == 3 && p.owner == want && p.free == std::vector<int32_t>{ 1, 2 },
+               fmt("%d given back, %zu on the free list", n, p.free.size()));
+    }
+    // k graphs of one held layer of E experts in N entries, its class E + 2 blocks: the uploads over E
+    auto ratio = [](int E, int N, int k) {
+        tps p;
+        p.owner.assign(E + 2, -1);
+        for (int32_t b = E + 1; b >= 0; --b) { p.free.push_back(b); }
+        const int unit = (E + N - 1) / N;
+        int64_t up = 0;
+        for (int g = 0; g < k; ++g) {
+            poolx_shadow_drop(p);   // the graph's lend (llama_moe_cache_alias_fork)
+            for (int c = 0; c < N; ++c) {
+                const int32_t tag = c == 0 ? 0 : POOLX_SHADOW0 - (c - 1);   // entry 0: layer 0's own blocks, entries 1..: shadows
+                const int n = std::min(unit, E - c * unit);
+                int have = 0;
+                for (int32_t o : p.owner) { have += o == tag; }
+                for (int i = have; i < n && !p.free.empty(); ++i) { p.owner[p.free.back()] = tag; p.free.pop_back(); up++; }
+            }
+        }
+        return (double) up / E;
+    };
+    const double r22 = ratio(896, 4, 22), r26 = ratio(896, 4, 26), r1 = ratio(896, 1, 22);
+    report("regression k31hold row a: 4 entries, 22 super-chunks -> 16.75 x", std::fabs(r22 - 16.75) < 1e-9, fmt("%.2f", r22));
+    report("regression k31hold row b: 4 entries, 26 super-chunks -> 19.75 x", std::fabs(r26 - 19.75) < 1e-9, fmt("%.2f", r26));
+    report("held as one entry: 22 super-chunks -> 1 x", std::fabs(r1 - 1.0) < 1e-9, fmt("%.2f", r1));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1676,6 +1715,7 @@ int main(int argc, char ** argv) {
     test_regress_ring_costly();
     test_ring_lm_done();
     test_hold_class();
+    test_shadow_drop();
     test_block_sizing();
     test_lend_granularity();
     test_ledger_random();
