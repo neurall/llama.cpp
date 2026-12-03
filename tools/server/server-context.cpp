@@ -4878,7 +4878,14 @@ private:
                             const int n_todo = slot.task->n_tokens() - slot.stats.n_prompt_cached;
                             // fork (--moe layer-major): every call streams each layer's experts once, so the checkpoint one pass before the tail would cost a whole
                             // stream more (Qwen3.8 15.5k: calls of 12544 + 2999 + 4); only the 4-token tail's checkpoint stays
-                            static const bool lm_on = [] { const char * e = llama_moe_get_opt("layer-major"); return e && strcmp(e, "0") != 0; }();
+                            // unset: the context's default (layer by layer for qwen4exp and mimo2 when the drives hold experts, common.cpp sizes n_batch the same way)
+                            static const bool lm_on = [&] {
+                                const char * e = llama_moe_get_opt("layer-major");
+                                if (e) { return strcmp(e, "0") != 0; }
+                                char a[64] = {};
+                                return llama_model_meta_val_str(llama_get_model(ctx_tgt), "general.architecture", a, sizeof(a)) > 0 &&
+                                       (strcmp(a, "qwen4exp") == 0 || strcmp(a, "mimo2") == 0);
+                            }();
                             const int pass_off = 4 + (n_pass_plan > 0 ? n_pass_plan : n_todo > 4 + n_ubatch && n_todo <= 4 + 2 * n_ubatch ? (n_todo - 4) / 2 : n_ubatch);
                             const int checkpoint_offsets[] = {lm_on ? 4 : pass_off, 4};
 

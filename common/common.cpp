@@ -2602,7 +2602,17 @@ static void common_moe_cache_auto_impl(common_params & params) {
         if (params.n_ctx > 0) {
             params.n_batch = std::min<uint32_t>(params.n_batch, std::max<uint32_t>(params.n_ctx, ub));
         }
-        if (const char * lm = llama_moe_get_opt("layer-major"); lm && strcmp(lm, "0") != 0) {
+        const char * lm_opt = llama_moe_get_opt("layer-major");
+        const bool lm_dflt = lm_opt == nullptr && [&] {
+            gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+            gguf_context * g = gguf_init_from_file(params.model.path.c_str(), gp);
+            if (!g) { return false; }
+            const int64_t id = gguf_find_key(g, "general.architecture");
+            const std::string a = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
+            gguf_free(g);
+            return a == "qwen4exp" || a == "mimo2";
+        }();
+        if (lm_dflt || (lm_opt && strcmp(lm_opt, "0") != 0)) {
             // not params.n_ctx: here it is the fit's starting context (8192 on W10), the KV grows per request; the context clamps n_batch to its own n_ctx
             params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);   // shortcut: a prompt over 64k tokens takes two calls
         }
