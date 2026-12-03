@@ -555,7 +555,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hc_w, n_tokens);
         ggml_set_input(si->h);
         ggml_set_name(si->h, "lm_state_in");
-        // sub-chunks inside the one graph (--moe lm-sub, default 512 tokens): the experts' intermediates (f32 gate, up, activation, down rows of the k experts,
+        // sub-chunks inside the one graph (--moe lm-sub, default 2048 tokens): the experts' intermediates (f32 gate, up, activation, down rows of the k experts,
         // 0.3 MiB a token) exist for one sub-chunk at a time, the allocator reuses them for the next; only the state rows grow with the super-chunk, so it can
         // cover the call and each expert is uploaded once a layer (as Strata's walk: its rows parked, the experts run once over all of them). The state is a copy
         // on the device, each sub-chunk reads its rows and writes the result back in place
