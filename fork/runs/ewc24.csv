@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ew-24,ernie55,1,tetrisc,1024,,--env GGML_CUDA_EW_CHAIN_LOG=1
+ew-16,ernie55,1,tetrisc,1024,,--env GGML_CUDA_EW_CHAIN_MAX=16
+ew-24b,ernie55,1,tetrisc,1024,,
+ew-16b,ernie55,1,tetrisc,1024,,--env GGML_CUDA_EW_CHAIN_MAX=16

@@ -1,0 +1,11 @@
+date,list,out,model,build,prompt_tokens,prompt_ms_per_tok_run2,decode_ms_per_tok_run2,prompt_i_s_run2,decode_o_s_run2,prompt_i_s_run1
+2026-11-25,relgate1k,1k,qwen3.6-35b,rel_multissd4 b16041,13744,0.1147,6.248,8718.9,160.06,8133.5
+2026-11-25,relgate1k,1k,qwen3.6-35b,room_moves_not_evicts b16835,13744,0.1652,6.684,6054.8,149.61,5810.5
+2026-11-25,relgate1k,1k,ds,rel_multissd4 b16041,13533,1.2970,26.824,771.0,37.28,
+2026-11-25,relgate1k,1k,ds,room_moves_not_evicts b16835,13533,1.4106,26.918,708.9,37.15,689.2
+2026-11-25,relgate1k,1k,glm35,rel_multissd4 b16041,,0.9371,32.331,1067.1,30.93,
+2026-11-25,relgate1k,1k,glm35,room_moves_not_evicts b16835,,0.9691,31.716,1031.9,31.53,
+2026-11-25,relgate1k,1k,mimo,rel_multissd4 b16041,,0.6860,22.292,1457.7,44.86,
+2026-11-25,relgate1k,1k,mimo,room_moves_not_evicts b16835,,0.7272,21.505,1375.1,46.5,
+2026-11-25,relgate1k,1k,qni4,rel_multissd4 b16041,,0.3759,12.893,2660.1,77.56,
+2026-11-25,relgate1k,1k,qni4,room_moves_not_evicts b16835,,0.3855,12.686,2593.8,78.83,

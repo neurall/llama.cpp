@@ -33,3 +33,5 @@ lmw-lstab1,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"
 lmw-lstab2,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",
 lmw-lrb0,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",--env LLAMA_ROWREAD_DIRECT=1
 lmw-lrb1,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",
+lmw-mimo-off,N:\m\MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,1,14k-1k,256,"--moe layer-major=0",
+lmw-mimo-def,N:\m\MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,1,14k-1k,256,,

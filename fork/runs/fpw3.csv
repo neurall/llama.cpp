@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+fw3-12k-rule,qwen36,1,pf12k1k,256,"-ts 1,1 --moe on",--env PERF_LEDGER=0 --env GGML_PF_STATS=2

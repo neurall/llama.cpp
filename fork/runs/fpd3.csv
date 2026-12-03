@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+fd3-12k-off,qwen36,2,pf12k1k,1024,--moe off,--env PERF_LEDGER=0
+fd3-12k-rule,qwen36,2,pf12k1k,1024,"-ts 1,1 --moe on",--env PERF_LEDGER=0
+fd3-12k-default,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0

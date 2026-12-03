@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra,engine
+ds-i-sp,ds,2,pfbest1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1 -nm 90,
+dp-qwen38-12k-1gpu-mtp,qn_iq4xs,2,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env CUDA_VISIBLE_DEVICES=0,
+dp-qwen38-12k-1gpu-dspark,qn_iq4xs,2,pf12k1k,1024,-md /m/q/1/dspark-Qwen3.8-Flash-Next-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2,--env CUDA_VISIBLE_DEVICES=0,
+dp-inkling-12k-1gpu-dspark,ink2m,2,pf12k1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2,--env CUDA_VISIBLE_DEVICES=0,
+q27mtp-i-draft,q27_mtp,2,pfbest1k,1024,-md /m/q/5/mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp,

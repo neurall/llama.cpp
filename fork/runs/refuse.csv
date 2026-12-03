@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+rf-base,qn_iq4xs,1,14k1k,1024,"--moe sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0
+rf-at2,qn_iq4xs,1,14k1k,1024,"--moe sim-vram=8192,refuse-at=2",--env CUDA_VISIBLE_DEVICES=0
+rf-at5,qn_iq4xs,1,14k1k,1024,"--moe sim-vram=8192,refuse-at=5",--env CUDA_VISIBLE_DEVICES=0
+rf-at5-nan,qn_iq4xs,1,14k1k,1024,"--moe sim-vram=8192,refuse-at=5",--env CUDA_VISIBLE_DEVICES=0 --env GGML_SCHED_NAN_CHECK=1

@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+ink24-ev,ink2m,1,tetrisc,512,,--env CUDA_VISIBLE_DEVICES=0

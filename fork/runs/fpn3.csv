@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+fn3-12k-rule,qwen36,1,pf12k1k,256,"-ts 1,1 --moe on",--env PERF_LEDGER=0 --wrap 'nsys profile --trace=cuda --sample=cpu --backtrace=dwarf --cudabacktrace=sync:2000000 -o /tmp/fpa/nsys-pipe3 --force-overwrite=true'
+fn3-12k-off,qwen36,1,pf12k1k,256,--moe off,--env PERF_LEDGER=0 --wrap 'nsys profile --trace=cuda --sample=cpu --backtrace=dwarf --cudabacktrace=sync:2000000 -o /tmp/fpa/nsys-off3 --force-overwrite=true'

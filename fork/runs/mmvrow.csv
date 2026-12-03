@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+er-mmv512,ernie55,1,tetrisc,1024,,--env GGML_CUDA_MMV_ROW_WARP_MAX=512
+er-mmv1024,ernie55,1,tetrisc,1024,,--env GGML_CUDA_MMV_ROW_WARP_MAX=1024
+er-mmv512b,ernie55,1,tetrisc,1024,,--env GGML_CUDA_MMV_ROW_WARP_MAX=512
+er-mmv1024b,ernie55,1,tetrisc,1024,,--env GGML_CUDA_MMV_ROW_WARP_MAX=1024

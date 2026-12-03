@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+nan-scanoff,qn_iq4xs,3,14k1k,1024,"--moe sim-vram=8192,sim-ram=32768,rp-scan=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_SCHED_NAN_CHECK=1

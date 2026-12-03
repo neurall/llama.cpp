@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+mm-paris,mm31,1,paris,64,,
+mm-12k,mm31,1,12k1k,1024,,
+mm-paris-off,mm31,1,paris,64,--fork off,
+mm-paris-nodq,mm31,1,paris,64,"--moe dense-q8=0,hc-q8=0",
+mm-paris-norp,mm31,1,paris,64,--moe rampool=0,
+mm-paris-notm,mm31,1,paris,64,--moe kv-token-major=0,
+mm-paris-notail,mm31,1,paris,64,--moe kv-tail=0,

@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+p0,qn_iq4xs,2,pf14k,16,"--moe lm-pick=0",
+p1,qn_iq4xs,2,pf14k,16,"--moe lm-pick=1",
+p4,qn_iq4xs,2,pf14k,16,"--moe lm-pick=4",
+p5,qn_iq4xs,2,pf14k,16,"--moe lm-pick=5",

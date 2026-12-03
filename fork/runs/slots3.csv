@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+m12-off,mimo,1,pf14k,16,"--moe layer-major=0",
+m12-def,mimo,1,pf14k,16,,
+m12-s256,mimo,1,pf14k,16,"--moe layer-major=1,lm-experts=1,lm-super=256",

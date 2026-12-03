@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+pk-ernie,ernie55,1,paris,64,-c 4096,
+pk-ds,ds,1,paris,64,-c 4096,

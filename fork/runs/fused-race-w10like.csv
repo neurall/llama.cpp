@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+ink2m-w10like-uw0,ink2m,2,pf12k1k,1024,"--moe sim-vram=7154,upload-wait=0",--env CUDA_VISIBLE_DEVICES=0

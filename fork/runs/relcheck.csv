@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+rc-ernie-paris,ernie55,1,paris,64,,
+rc-ink8-paris,ink2m,1,paris,64,--moe sim-vram=8192,--env CUDA_VISIBLE_DEVICES=0
+rc-ink-mmap-paris,ink2m,1,paris,64,-lm mmap,--env CUDA_VISIBLE_DEVICES=0
+rc-qn-paris,qn_iq4xs,1,paris,64,,
+rc-ink-ppl,ink2m,1,ppl,2048,,--clean-state --env CUDA_VISIBLE_DEVICES=0

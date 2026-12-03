@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra,engine
+ev-ours-12k,ernie55,2,pf12k1k,1024,,,
+ev-strata-12k,ernie55,2,pf12k1k,1024,,,strata-0.2.21
+ev-ours-tetris,ernie55,2,tetrisc,1024,,,
+ev-strata-tetris,ernie55,2,tetrisc,1024,,,strata-0.2.21

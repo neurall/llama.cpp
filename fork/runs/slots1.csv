@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+s-q38-off,qn_iq4xs,1,pf14k,16,"--moe layer-major=0",
+s-q38-def,qn_iq4xs,1,pf14k,16,,
+s-q38-def2,qn_iq4xs,1,pf14k,16,,
+s-q38-sub1k,qn_iq4xs,1,pf14k,16,"--moe lm-sub=1024",
+s-q38-sub4k,qn_iq4xs,1,pf14k,16,"--moe lm-sub=4096",
+s-mimo-def,mimo,1,pf14k,16,,

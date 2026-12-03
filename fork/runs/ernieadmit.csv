@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ea-def,ernie55,1,pf12k1k,1024,,
+ea-jit2,ernie55,1,pf12k1k,1024,--moe admit-jit=2,
+ea-a3j3,ernie55,1,pf12k1k,1024,"--moe admit=3,admit-jit=3",

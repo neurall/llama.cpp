@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+hy4-edit,hy4,2,edit4c,1024,-b 2048,
+ernie-12k,ernie55,2,pf12k,1024,,
+qni4-14k,qn_iq4xs,2,pf14k,1024,,

@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra,engine
+dpq3-inkling-12k-1gpu-dspark,ink2m,3,pf12k1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2,--env CUDA_VISIBLE_DEVICES=0,
+dpq3-inkling-tetris-1gpu-dspark,ink2m,3,tetrisc,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2,--env CUDA_VISIBLE_DEVICES=0,
+dpq3-inkling-tetris-1gpu-no-draft,ink2m,3,tetrisc,1024,,--env CUDA_VISIBLE_DEVICES=0,

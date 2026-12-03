@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+q38,qn_iq4xs,3,pf12k1k,1024,,--env PERF_LEDGER=0
+q38-nores,qn_iq4xs,3,pf12k1k,1024,--moe res-skip=0,--env PERF_LEDGER=0

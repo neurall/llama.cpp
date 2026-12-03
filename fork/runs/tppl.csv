@@ -9,3 +9,6 @@ tp-mimo-on,mimo,1,pf14k,8,"--moe layer-major=1,lm-experts=1",--env CUDA_VISIBLE_
 tp-q38-def,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
 tp16-q38-off,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192,layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=16:12000 --env PERF_BOX=off
 tp16-q38-on,qn_iq4xs,1,pf14k,8,"--moe sim-vram=8192,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=16:12000 --env PERF_BOX=off
+tpg-lmoff,glm35,1,pf14k,8,"--moe sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+tpg-lm1,glm35,1,pf14k,8,"--moe sim-vram=8192,layer-major=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off
+tpg-lmx,glm35,1,pf14k,8,"--moe sim-vram=8192,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=8:12000 --env PERF_BOX=off

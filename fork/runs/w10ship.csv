@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+w-ink,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,,
+w-ink-mmap,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,1024,-lm mmap,
+w-qwen,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,,

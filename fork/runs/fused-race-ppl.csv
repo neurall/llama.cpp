@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ink2m-ppl-b0,ink2m,1,ppl,,"--moe sim-vram=7154,bell=0",--env CUDA_VISIBLE_DEVICES=0
+ink2m-ppl,ink2m,1,ppl,,--moe sim-vram=7154,--env CUDA_VISIBLE_DEVICES=0
+ink2m-ppl3,ink2m,1,ppl3,,--moe sim-vram=7154,--env CUDA_VISIBLE_DEVICES=0

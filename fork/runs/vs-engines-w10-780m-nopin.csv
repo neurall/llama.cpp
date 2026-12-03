@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra,engine
+ink2m-12k-780m-hip-nopin,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,1024,-dev ROCm0 --no-op-offload -lm mmap,,cand4_vkhip
+ink2m-12k-780m-vulkan-nopin,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,1024,-dev Vulkan0 --no-op-offload -lm mmap,,cand4_vkhip

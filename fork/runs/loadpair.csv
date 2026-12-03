@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ernie-load-bf16-1,ernie55,1,tetrisc,64,--moe dense-type=off,
+ernie-load-q6-1,ernie55,1,tetrisc,64,,
+ernie-load-bf16-2,ernie55,1,tetrisc,64,--moe dense-type=off,
+ernie-load-q6-2,ernie55,1,tetrisc,64,,
