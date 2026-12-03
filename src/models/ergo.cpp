@@ -117,7 +117,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
             cb(Kcur, "Kcur", il);
 
             cur = build_attn(inp_attn,
-                    layer.wo, NULL,
+                    layer.wo, NULL, NULL,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
         }
 
@@ -138,9 +138,9 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
 
         if ((uint32_t) il < hparams.n_layer_dense_lead) {
             cur = build_ffn(cur,
-                    layer.ffn_up,   NULL,
-                    NULL,           NULL,
-                    layer.ffn_down, NULL,
+                    layer.ffn_up,   NULL, NULL,
+                    NULL,           NULL, NULL,
+                    layer.ffn_down, NULL, NULL,
                     NULL,
                     LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
             cb(cur, "ffn_out", il);
@@ -162,9 +162,9 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
             cb(moe_out, "ffn_moe_out", il);
 
             ggml_tensor * shexp_out = build_ffn(cur,
-                    layer.ffn_up_shexp,   NULL,
-                    NULL,                 NULL,
-                    layer.ffn_down_shexp, NULL,
+                    layer.ffn_up_shexp,   NULL, NULL,
+                    NULL,                 NULL, NULL,
+                    layer.ffn_down_shexp, NULL, NULL,
                     NULL,
                     LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
             shexp_out = build_norm(shexp_out, layer.ffn_post_shexp_norm, NULL, LLM_NORM_RMS, il);
