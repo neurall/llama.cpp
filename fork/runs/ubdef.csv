@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+qd-default,qn_iq4xs,1,pf14k,8,--moe sim-vram=8192,--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=6:4096

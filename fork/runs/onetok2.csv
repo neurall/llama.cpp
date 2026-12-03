@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ot-kvt0,qn_iq4xs,1,14k,256,"--moe sim-vram=8192,kv-tail=0",--env CUDA_VISIBLE_DEVICES=0
+ot-kh0,qn_iq4xs,1,14k,256,"--moe sim-vram=8192,keep-hot=0",--env CUDA_VISIBLE_DEVICES=0
+ot-base2,qn_iq4xs,1,14k,256,"--moe sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0 --env CUDA_LAUNCH_BLOCKING=1

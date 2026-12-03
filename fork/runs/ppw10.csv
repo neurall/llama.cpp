@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen38-14k-def,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,,
+qwen38-14k-rp1,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,--moe rampool=1,
+qwen38-14k-nohot,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe keep-hot=0,adopt=0,early-refill=0",

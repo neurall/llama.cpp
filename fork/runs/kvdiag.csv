@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+kd-f16-sim,qn_iq4xs,1,pf14k,64,--moe sim-vram=8192,--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=1
+kd-q4-sim,qn_iq4xs,1,pf14k,64,--moe sim-vram=8192 -ctk q4_0 -ctv q4_0,--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=1
+kd-q8-sim,qn_iq4xs,1,pf14k,64,--moe sim-vram=8192 -ctk q8_0 -ctv q8_0,--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=1
+kd-f16-full,qn_iq4xs,1,pf14k,64,,--env CUDA_VISIBLE_DEVICES=0 --env RUN_DBG_TOKENS=1

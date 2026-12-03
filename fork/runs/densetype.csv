@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+hy4-ppl-bf16,hy4,1,pplb,,--moe dense-type=off,--env PERF_PPL_CHUNKS=12
+hy4-ppl-q6,hy4,1,pplb,,,--env PERF_PPL_CHUNKS=12
+hy4-o-bf16,hy4,2,tetrisc,1024,--moe dense-type=off,
+hy4-o-q6,hy4,2,tetrisc,1024,,
+ernie-ppl-q6,ernie55,1,pplb,,,--env PERF_PPL_CHUNKS=12
+ernie-o-q6,ernie55,2,tetrisc,1024,,
+ernie-o-bf16,ernie55,2,tetrisc,1024,--moe dense-type=off,

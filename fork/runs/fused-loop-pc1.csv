@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink2m-vf-tetrisc-8g,ink2m,1,tetrisc,64,"--moe verify=2,sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0
+ink2m-vf-pf12k-8g,ink2m,1,pf12k1k,64,"--moe verify=2,sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0

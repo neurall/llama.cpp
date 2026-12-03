@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra,engine
+dpq-qwen38-12k-1gpu-no-draft,qn_iq4xs,2,pf12k1k,1024,,--env CUDA_VISIBLE_DEVICES=0,
+dpq-qwen38-12k-1gpu-mtp,qn_iq4xs,2,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_SPEC_PICK_TRACE=1,
+dpq-qwen38-12k-1gpu-dspark,qn_iq4xs,2,pf12k1k,1024,-md /m/q/1/dspark-Qwen3.8-Flash-Next-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2,--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_SPEC_PICK_TRACE=1,
+dpq-inkling-12k-1gpu-no-draft,ink2m,2,pf12k1k,1024,,--env CUDA_VISIBLE_DEVICES=0,
+dpq-inkling-12k-1gpu-dspark,ink2m,2,pf12k1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2,--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_SPEC_PICK_TRACE=1,

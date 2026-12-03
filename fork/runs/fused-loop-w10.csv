@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+ink2m-vf-tetrisc,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,tetrisc,64,--moe verify=2,
+ink2m-vf-pf12k,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,pf12k1k,64,--moe verify=2,
+ink2m-pf12k1k-off,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,,
+ink2m-tetrisc-off,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,1024,,
+ink2m-pf12k1k-draft,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,pf12k1k,1024,"-md N:/m/dspark-mainline-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark",
+ink2m-tetrisc-draft,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,2,tetrisc,1024,"-md N:/m/dspark-mainline-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark",

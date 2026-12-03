@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+fpi-12k-off,ink2m,2,pf12k1k,1024,--moe off,--env PERF_LEDGER=0
+fpi-12k-default,ink2m,2,pf12k1k,1024,,--env PERF_LEDGER=0
+fpi-short-off,ink2m,2,tetrisc,1024,--moe off,--env PERF_LEDGER=0
+fpi-short-default,ink2m,2,tetrisc,1024,,--env PERF_LEDGER=0

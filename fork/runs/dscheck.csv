@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+ds-paris,ds,1,paris,64,,
+ds-c4k-paris,ds,1,paris,64,-c 4096,
+ernie-paris,ernie55,1,paris,64,,
+ernie-c4k-paris,ernie55,1,paris,64,-c 4096,
+ink8-paris,ink2m,1,paris,64,--moe sim-vram=8192,--env CUDA_VISIBLE_DEVICES=0

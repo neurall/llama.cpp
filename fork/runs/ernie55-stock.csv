@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ernie-st-tetris,ernie55,2,tetrisc,1024,"-c 32768",--env PERF_BOX=off
+ernie-st-12k,ernie55,2,pf12k1k,1024,"-c 32768",--env PERF_BOX=off

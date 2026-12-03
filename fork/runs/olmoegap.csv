@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+og-q40,oq-q4-0,2,tetrisc,1024,,--env LLAMA_STEP_TIME=1

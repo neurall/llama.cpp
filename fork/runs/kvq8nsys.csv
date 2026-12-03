@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+nsf16,qn_iq4xs,1,pf12k1k,64,,--env PERF_LEDGER=0 --wrap 'nsys profile --trace=cuda --sample=none -o /p/bw/data/nsys/kv-nsf16 --force-overwrite=true'
+nsq8,qn_iq4xs,1,pf12k1k,64,--moe kv-fallback=k8v8,--env PERF_LEDGER=0 --wrap 'nsys profile --trace=cuda --sample=none -o /p/bw/data/nsys/kv-nsq8 --force-overwrite=true'

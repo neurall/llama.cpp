@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+q2-off,qwen36,2,pf2k1k,1024,"-ts 1,1 -c 4096 -ub 2048 --moe off",--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0
+q2-on,qwen36,2,pf2k1k,1024,"-ts 1,1 -c 4096 -ub 2048 -np 1 --moe on",--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0
+q2-on-home,qwen36,2,pf2k1k,1024,"-ts 1,1 -c 4096 -ub 2048 -np 1 --moe on,moe-split=home",--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0
+q2-on-home-nods,qwen36,2,pf2k1k,1024,"-ts 1,1 -c 4096 -ub 2048 -np 1 --moe on,moe-split=home,dense-split=0",--env PERF_LEDGER=0 --env GGML_CUDA_EW_CHAIN=0 --env GGML_CUDA_MM_MULTI=0 --env GGML_CUDA_NORM_Q8=0

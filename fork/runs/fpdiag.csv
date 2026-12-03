@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+fd-12k-off,qwen36,2,pf12k1k,1024,--moe off,--env PERF_LEDGER=0
+fd-12k-default,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0
+fd-12k-split,qwen36,2,pf12k1k,1024,"-ts 1,1 --moe on",--env PERF_LEDGER=0
+fd-12k-pipe,qwen36,2,pf12k1k,1024,"-ts 1,1 --moe on --moe pipe-stock=1",--env PERF_LEDGER=0
+fd-12k-pipe-home,qwen36,2,pf12k1k,1024,"-ts 1,1 --moe on --moe pipe-stock=1 --moe moe-split=home",--env PERF_LEDGER=0

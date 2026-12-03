@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+fpq-12k-off,qwen36,2,pf12k1k,1024,--moe off,--env PERF_LEDGER=0
+fpq-12k-default,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0
+fpq-12k-one,qwen36,2,pf12k1k,1024,-dev CUDA0,--env PERF_LEDGER=0
+fpq-short-off,qwen36,2,tetrisc,1024,--moe off,--env PERF_LEDGER=0
+fpq-short-default,qwen36,2,tetrisc,1024,,--env PERF_LEDGER=0

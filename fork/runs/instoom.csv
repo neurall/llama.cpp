@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ch128,qn_iq4xs,1,tetrisc,256,,--env GGML_CUDA_GRAPH_CHUNK_SIZE=128
+ch128-oom,qn_iq4xs,1,tetrisc,256,,--env GGML_CUDA_GRAPH_CHUNK_SIZE=128 --env GGML_CUDA_INST_OOM_TEST=5

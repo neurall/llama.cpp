@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink2m-w10like-nochain,ink2m,3,pf12k1k,1024,"--moe sim-vram=7154,upload-wait=0,pp-chain=0",--env CUDA_VISIBLE_DEVICES=0
+ink2m-w10like-chain,ink2m,2,pf12k1k,1024,"--moe sim-vram=7154,upload-wait=0,pp-path=chain",--env CUDA_VISIBLE_DEVICES=0

@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+fd2-12k-off,qwen36,2,pf12k1k,1024,--moe off,--env PERF_LEDGER=0
+fd2-12k-pipe,qwen36,2,pf12k1k,1024,"-ts 1,1 --moe on --moe pipe-stock=1",--env PERF_LEDGER=0
+fd2-12k-rule,qwen36,2,pf12k1k,1024,"-ts 1,1 --moe on",--env PERF_LEDGER=0

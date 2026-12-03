@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+fp-q36-12k-static,qwen36,2,pf12k1k,1024,--moe off,--env PERF_LEDGER=0
+fp-q36-12k-cache,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0
+fp-q36-12k-cache-split,qwen36,2,pf12k1k,1024,"-ts 1,1",--env PERF_LEDGER=0
+fp-q36-12k-cache-one,qwen36,2,pf12k1k,1024,-dev CUDA0,--env PERF_LEDGER=0
+fp-q36-short-static,qwen36,2,tetrisc,1024,--moe off,--env PERF_LEDGER=0
+fp-q36-short-cache,qwen36,2,tetrisc,1024,,--env PERF_LEDGER=0
+fp-q36-12k-cache-pipe,qwen36,2,pf12k1k,1024,"-ts 1,1 --moe pipe-stock=1",--env PERF_LEDGER=0

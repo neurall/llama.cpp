@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+fp-ink-12k-static,ink2m,2,pf12k1k,1024,--moe off,--env PERF_LEDGER=0
+fp-ink-12k-cache,ink2m,2,pf12k1k,1024,,--env PERF_LEDGER=0
+fp-ink-short-static,ink2m,2,tetrisc,1024,--moe off,--env PERF_LEDGER=0
+fp-ink-short-cache,ink2m,2,tetrisc,1024,,--env PERF_LEDGER=0

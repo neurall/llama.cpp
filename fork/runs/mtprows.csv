@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+q38-tetris-draft,qn_iq4xs,2,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env CUDA_VISIBLE_DEVICES=0
+q38-tetris-draft-rows512,qn_iq4xs,2,tetrisc,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-prompt-rows=512,--env CUDA_VISIBLE_DEVICES=0
+q38-12k-draft,qn_iq4xs,2,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env CUDA_VISIBLE_DEVICES=0
+q38-12k-draft-rows512,qn_iq4xs,2,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe draft-prompt-rows=512,--env CUDA_VISIBLE_DEVICES=0

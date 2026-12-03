@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+q38-14k-give,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,,
+q38-14k-nogive,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe rp-give=0,

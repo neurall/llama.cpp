@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ink2m-sm-def1,ink2m,1,pf12k1k,1024,"-c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off --env RUN_DBG_TOKENS=2
+ink2m-sm-ub2k,ink2m,1,pf12k1k,1024,"-b 2048 -ub 2048 -c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off --env RUN_DBG_TOKENS=2
+ink2m-sm-cpu16,ink2m,1,pf12k1k,1024,"-ncmoe 16 -c 32768",--env CUDA_VISIBLE_DEVICES=0 --env PERF_BOX=off --env RUN_DBG_TOKENS=2
