@@ -9850,6 +9850,36 @@ static size_t topic_drop_foreign(moe_cache * mc) {
     return n;
 }
 
+// layer-major: the walk took each finished layer's blocks first whatever their decode heat (POOLX_TIER_LM_DONE), so a call ends with the cache holding the prompt's
+// last uses, not the decode favourites (W10 Qwen3.8 14k: decode 4.5 o/s after the walk, 6.5 after passes, 2026-12-03). Per layer, the experts it holds that
+// are not among its top by decode score (as many as it holds) go; the refill that follows (reheat_free_blocks) puts the best scored missing ones in their blocks.
+// Not a pinned one, not one an upload is writing. --moe lm-refill=0: off. Called by the step with mc->mtx held.
+static size_t lm_drop_cold(moe_cache * mc) {
+    static const bool on = [] { const char * e = moe_opt("lm-refill"); return !e || atoi(e) != 0; }();
+    if (!on) { return 0; }
+    size_t n = 0;
+    std::vector<double> sc;
+    std::vector<int32_t> ord;
+    for (size_t li = 0; li < mc->layers.size(); ++li) {
+        layer_state & ls = mc->layers[li];
+        const int32_t ne = (int32_t) ls.expert_slot.size();
+        int32_t held = 0;
+        sc.assign((size_t) ne, 0.0); ord.resize((size_t) ne);
+        for (int32_t e = 0; e < ne; ++e) { sc[(size_t) e] = xscore(mc, ls, e); ord[(size_t) e] = e; held += ls.expert_slot[e] >= 0; }
+        if (held == 0 || held >= ne) { continue; }
+        std::nth_element(ord.begin(), ord.begin() + held, ord.end(), [&](int32_t a, int32_t b) { return sc[(size_t) a] > sc[(size_t) b]; });
+        const double cut = sc[(size_t) ord[(size_t) held]];   // the best score outside the layer's top `held`
+        for (int32_t b = 0; b < (int32_t) ls.slot_expert.size(); ++b) {
+            const int32_t e = ls.slot_expert[b];
+            if (e < 0 || ls.slot_in_flight[b] || ls.is_stream[b] || pinned(mc, ls, e) || sc[(size_t) e] >= cut) { continue; }   // ties stay (no score yet: nothing to gain)
+            evict_slot(mc, ls, b);
+            pool_release(mc, li, b);
+            n++;
+        }
+    }
+    return n;
+}
+
 // the directory of the hot maps: --moe hotmaps=DIR (a frozen set for reg tests, a scratch set for an A/B), else hotmaps/ in the user's cache directory,
 // whatever state file the run uses; "" with state=0 (no learned state at all) or no cache directory
 static std::string hotmap_dir() {
@@ -11930,7 +11960,10 @@ static void lm_read_ahead(int il_lo) {
         }
     }
 }
+// a layer-major call ended: the next decode step drops the walk's prompt-only residue (lm_drop_cold) and refills by decode score
+static std::atomic<bool> g_lm_ended{false};
 void llama_moe_cache_lm_group_fork(int il_lo, int il_hi) {
+    if (il_hi < 0 && g_lm_hi.load() > 0) { g_lm_ended.store(true); }
     g_lm_lo.store(il_lo); g_lm_hi.store(il_hi);
     if (il_hi == il_lo + 1) { lm_read_ahead(il_lo); }
 }
@@ -18815,6 +18848,11 @@ void llama_moe_cache_step_fork() {
         n_drop = topic_drop_foreign(mc);
         LLAMA_LOG_WARN("moe-cache: dynhot: the prompt is over: %zu cached experts that neither the topic's map nor the request used dropped (%.2f ms; the refill follows)\n",
                 n_drop, (ggml_time_us() - t0) / 1e3);
+    }
+    if (decode_graph && !g_rp.active && g_lm_ended.exchange(false)) {
+        const size_t nd = lm_drop_cold(mc);
+        n_drop += nd;
+        LLAMA_LOG_WARN("moe-cache: layer-major call over: %zu cached experts outside their layer's top by decode score dropped (the refill follows)\n", nd);
     }
     // blocks came back and the graph that just ran was a decode graph: the prompt is over (between the passes of a prompt nothing comes back, and
     // after a smaller pass that is still a prompt pass the next pass may take the blocks again)
