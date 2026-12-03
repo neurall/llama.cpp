@@ -40,6 +40,7 @@ static inline ggml_tensor * lm_rows_input_fork(llm_graph_context & g, int64_t w)
 // carried rows (src/llama-lmcarry-fork.h): what a layer reads from a layer of an earlier group, an output there and an input here. The decode loop keeps them by
 // name, row_b bytes a token at most; the current pass's rows (write: the group that computes them), nullptr outside a layer-major call
 extern "C" void * llama_lm_carry_rows_fork(const char * name, size_t row_b, bool write);
+extern "C" void llama_lm_carry_in_stat_fork(size_t bytes, int64_t us);   // llama-context.cpp: the copies in, said with the call's SSD line
 
 class llm_graph_input_lm_carry_fork : public llm_graph_input_i {
 public:
@@ -47,7 +48,9 @@ public:
     void set_input(const llama_ubatch * ub) override {
         const void * p = llama_lm_carry_rows_fork(name, row_b, false);
         GGML_ASSERT(p && ggml_nbytes(t) <= (size_t) ub->n_tokens * row_b && "layer-major: carried rows read before the group that computes them");
+        const int64_t t0 = ggml_time_us();
         ggml_backend_tensor_set(t, p, 0, ggml_nbytes(t));
+        llama_lm_carry_in_stat_fork(ggml_nbytes(t), ggml_time_us() - t0);
     }
     ggml_tensor * t = nullptr;
     const char * name;
