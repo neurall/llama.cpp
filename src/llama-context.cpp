@@ -5176,22 +5176,51 @@ static int fork_cuda_last_oom(int * device, size_t * bytes, double * fit) {   //
 static int64_t g_st_entry = 0, g_st_submit = 0, g_st_back = 0, g_st_ret = 0;
 static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0;
 // fork (layer-major FFN half): the super-chunk of a call
+// the sub-chunk of the FFN half this call uses (lm-half-fork.h reads it when the graph is built)
+static std::atomic<int64_t> g_lm_sub_call{2048};
+extern "C" int64_t llama_lm_sub_fork(void) { return g_lm_sub_call.load(); }
+
 static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt) {
     // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the hc-wide state in and out and the mix), 10% over:
     // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317
     const auto & hp = model.hparams;
     const double hcm = hp.dsv4_hc_mult > 0 ? (double) hp.dsv4_hc_mult : 1.0;
     const double b_full = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + 3.0 * hcm * (double) hp.n_embd);
-    // sub-chunks in the graph (--moe lm-sub, the model's FFN half): a token costs its state rows (the input's device copy and the copy written in place),
-    // one sub-chunk costs the experts' rows
-    static const uint32_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (uint32_t) atoi(e) : 2048u; }();
-    // (every builder with the FFN halves builds the loop: lm_ffn_half_fork)
-    const bool sub_on = n_all > lm_sub;
-    const double b_tok = sub_on ? 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd : b_full;
-    const double fixed = sub_on ? b_full * (double) lm_sub : 0.0;
+    // sub-chunks (every builder with the FFN halves builds the loop: lm_ffn_half_fork): a token costs its state rows (the input's device copy and the copy written
+    // in place), one sub-chunk of s tokens costs the experts' rows, b_full x s. The room R the pool lends: S = (R - b_full x s) / b_tok tokens a super-chunk, and
+    // each super-chunk uploads the layer's experts again: k = ceil(N / S) uploads of the expert set a call (Qwen3.8 14k, 6.8 GiB sim card, 2026-12-03:
+    // FFN time = 25.5 s + uploads / 18 GB/s; k 2, 4, 20 = 119, 238, 1160 GB in 32, 35-55, 83-96 s). --moe lm-sub=s fixes s; --moe lm-pick=H the rule (test):
+    //   0: s 2048;  1: the largest s of the minimum k;  2: s 256;  3: the minimum k, equal super-chunks, s the largest beside them;  4: as 3 at k + 1;  5: 3 rounded down to a power of 2
+    static const int64_t sub_opt = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 0; }();
+    static const int     pick    = [] { const char * e = llama_moe_get_opt("lm-pick"); return e ? atoi(e) : 0; }();
+    const double b_tok = 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd;
     uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
-    const uint32_t S_room = lm_super_opt > 0 ? 0 : llama_moe_cache_lm_super_fork(n_all, 0, b_tok, fixed);
-    const uint32_t S = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : S_room > 0 ? S_room : n_all;
+    if (lm_super_opt > 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return std::min(lm_super_opt, n_all); }
+    const uint32_t S0 = llama_moe_cache_lm_super_fork(n_all, 0, b_tok, 0.0);   // the room with no sub-chunk
+    if (S0 == 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return n_all; }
+    const double R = (double) S0 * b_tok;   // shortcut: S0 is capped at n_all, so R is a lower bound when the whole call fits (k = 1 then anyway)
+    auto S_of = [&](double s) { return (uint32_t) std::max(256.0, std::min((double) n_all, std::floor((R - b_full * s) / b_tok))); };
+    auto k_of = [&](double s) { const uint32_t S = S_of(s); return (n_all + S - 1) / S; };
+    int64_t s = 2048;
+    uint32_t S = 0;
+    const int64_t s_min = 256;
+    const uint32_t k_min = k_of((double) s_min);
+    auto bal = [&](uint32_t k, bool pow2) {   // equal super-chunks of k, the largest s beside one of them
+        const uint32_t Sb = (n_all + k - 1) / k;
+        int64_t sb = (int64_t) std::floor((R - b_tok * (double) Sb) / b_full);
+        if (pow2) { int64_t p2 = s_min; while (p2 * 2 <= sb) { p2 *= 2; } sb = p2; }
+        sb = std::max<int64_t>(s_min, std::min<int64_t>(sb, Sb));
+        s = sb; S = Sb;
+    };
+    if (sub_opt > 0)    { s = sub_opt; }
+    else if (pick == 1) { s = s_min; for (int64_t c = 8192; c >= s_min; c /= 2) { if (k_of((double) c) == k_min) { s = c; break; } } }
+    else if (pick == 2) { s = s_min; }
+    else if (pick == 3) { bal(k_min, false); }
+    else if (pick == 4) { bal(k_min + 1, false); }
+    else if (pick == 5) { bal(k_min, true); }
+    if (S == 0) { S = S_of((double) s); }
+    g_lm_sub_call = s;
+    LLAMA_LOG_WARN("%s: lm-pick %d: room %.0f MiB, k_min %u: sub-chunk %lld, super-chunk %u (%u a call)\n", __func__, pick, R / 1048576.0, k_min, (long long) s, S, (n_all + S - 1) / S);
     return S;
 }
 

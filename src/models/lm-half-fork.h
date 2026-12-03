@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <memory>
 
+extern "C" int64_t llama_lm_sub_fork(void);
+
 // the state rows of a pass, from ubatch.embd_state; w floats a token (hc x n_embd for hyper-connection models, n_embd otherwise)
 class llm_graph_input_lm_rows_fork : public llm_graph_input_i {
 public:
@@ -40,7 +42,7 @@ static inline ggml_tensor * lm_rows_input_fork(llm_graph_context & g, int64_t w)
 // rows and writes the result back in place.
 template <class F>
 static inline void lm_ffn_half_fork(llm_graph_context & g, int64_t w, F && step) {
-    static const int64_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 2048; }();
+    const int64_t lm_sub = std::max<int64_t>(1, llama_lm_sub_fork());   // the call's sub-chunk (lm_ffn_super, llama-context.cpp)
     ggml_context * ctx0 = g.ctx0;
     ggml_tensor * h = lm_rows_input_fork(g, w);
     const int64_t n = g.n_tokens;
