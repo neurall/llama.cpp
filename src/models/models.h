@@ -3584,8 +3584,10 @@ struct llama_model_glm5_next : public llama_model_base {
                                        int64_t qkv, ggml_tensor * x, ggml_tensor * proj_w, ggml_tensor * conv_w,
                                        int64_t d_conv, int64_t head_dim, int64_t n_head_kda, int64_t n_seq_tokens, int64_t n_seqs, int il);
 
+        // fork (layer-major): picks_in, the picks of an earlier group's full-indexer layer (the mask only); picks_out, this layer's picks for a later group
         ggml_tensor * build_kpool_select(ggml_tensor * cur, ggml_tensor * qr, const llama_layer & layer,
-                                         const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_kpool * inp_kpool, int il);
+                                         const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_kpool * inp_kpool, int il,
+                                         ggml_tensor * picks_in = nullptr, ggml_tensor ** picks_out = nullptr);
 
         // attention output (cur) and the selection to carry to the next shared layer (sel)
         struct dsa_out {
@@ -3595,7 +3597,8 @@ struct llama_model_glm5_next : public llama_model_base {
 
         dsa_out build_dsa_layer(ggml_tensor * cur, const llama_layer & layer,
                                 const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_attn_k * inp_attn,
-                                llm_graph_input_kpool * inp_kpool, ggml_tensor * prev_sel, int il);
+                                llm_graph_input_kpool * inp_kpool, ggml_tensor * prev_sel, int il,
+                                ggml_tensor * picks_in = nullptr, ggml_tensor ** picks_out = nullptr);
 
     };
 

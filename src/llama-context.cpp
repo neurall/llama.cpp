@@ -6301,13 +6301,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const int lm_size = !lm_size_set && model.arch == LLM_ARCH_DEEPSEEK41 ? 0 : lm_size_opt;
     std::vector<lm_group> lm_groups;
     double lm_est_total_us = 0.0;   // the estimator's layer-major time of the call (the default rule), the re-planning's reference (lm_next_pick)
-    // GLM5-Next: a shared-indexer layer reads the selection of the full-indexer layer before it, which a group's start would not have; such a model runs no
-    // layer-major (shortcut: refused whole, cut groups only before full-indexer layers if one ships)
-    const bool lm_glm_ok = [&] {   // per call: the context of a draft model of another arch decodes too
-        if (model.arch != LLM_ARCH_GLM5_NEXT) { return false; }
-        for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
-        return true;
-    }();
+    // GLM5-Next: a shared-indexer layer reads the picks of the full-indexer layer before it, carried across groups (lm-half-fork.h). Opt-in until its output
+    // is checked: only with --moe layer-major given (the default does not take it); per call, the context of a draft model of another arch decodes too
+    const bool lm_glm_ok = model.arch == LLM_ARCH_GLM5_NEXT && lm_size_set;
     // Kimi K3.1 (kimi-k31.cpp): the state rows are the stream and the FFN input, the residual checkpoints carried rows. Opt-in until its output is checked:
     // only with --moe layer-major=N given (not the default -2, not auto). Refused: a shared-indexer layer (it reads the selection of a layer before it,
     // not carried), and rollback snapshots (n_rs_seq: the recurrent memory cannot replay a chunk, the call would abort)
