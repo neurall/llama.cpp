@@ -22425,6 +22425,7 @@ static bool bell_pool_check(bell_chain & c) {
 static const char * bell_pool_expert(const ggml_tensor * w, int32_t e, std::vector<std::vector<uint8_t>> & own) {
     const moe_cache * mc = g_cache;
     t_src_transient = false;
+    if (mc) { const_cast<moe_cache *>(mc)->cpu_bytes.fetch_add((int64_t) w->nb[2], std::memory_order_relaxed); }   // the bell's CPU experts read their weights from RAM (decode traffic line)
     if ((mc && mc->rp_on) || src_no_host(w)) {   // no pool and no host bytes: rp_cpu_ptr reads the file (src_expert_ptr), never the no-access space
         if (const char * p = (const char *) rp_cpu_ptr(w, e)) {   // the pinned pool's copy, as the CPU op reads it (ggml_cpu_expert_ptr_hook)
             if (!t_src_transient) { return p; }
