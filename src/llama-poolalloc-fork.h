@@ -106,10 +106,28 @@ static inline size_t poolx_ring_retire(size_t in_flight, size_t depth) { return 
 // 9 a decode-hot cached expert of a computed layer, 10 another class's bytes over one (--moe ring-keep-hot=1, default off): the stream takes them after every
 // other cheap block and only for the entry needed now, so a prompt leaves decode its hot experts (Qwen3.8 IQ4_XS 12k, 2026-11-15: staging=0 refilled 24-26 GB
 // after the prompt against staged's 14-15 GB, decode 45.8 against 49.95 t/s)
-static inline bool poolx_ring_costly(int tier) { return tier == 4 || tier == 6 || tier == 9 || tier == 10; }
+// 12 (layer-major, the FFN half of a layer held on its card, --moe lm-hold-fit): an expert of the held layer itself whose entry computed in this pass (tiers 2, 3
+// and 8 of its own blocks): its next super-chunks read it again, so it goes last of all and only to the entry needed now (costly). Of a layer of several
+// entries it kept entry 0 only (the layer itself): entries 1.. are stream shadows that poolx_shadow_drop frees at every graph whatever their tier (k31hold,
+// lmk31b: 0.25 + 0.75 x k uploads a held layer of 4 entries). A held layer now streams as one entry (cs_chunks), which takes none of its own blocks
+static inline bool poolx_ring_costly(int tier) { return tier == 4 || tier == 6 || tier == 9 || tier == 10 || tier == 12; }
 // 11 (layer-major prompt, fork/docs/layer-major-prompt.md): a cached expert of a group the call has finished (outside this graph, never read again in the call):
 // taken right after free and empty blocks, before the current group's own computed blocks, which its next pass reads again ("evict processed only")
-enum { POOLX_TIER_LM_DONE = 11 };
+enum { POOLX_TIER_LM_DONE = 11, POOLX_TIER_LM_HELD = 12 };
+// a pass's stream shadows give their blocks back (cs_shadow_drop, at every graph's lend): a shadow's block (owner <= POOLX_SHADOW0) is free again in the class's
+// home (-1, on the free list) and another class's bytes outside it (-4, as cls_home leaves them); every other owner stays: an expert of a layer, and a streamed
+// layer's entry 0, which is the layer itself. ps: { owner, free, home_lo, home_hi }. Returns the blocks given back
+template <class PS> static int32_t poolx_shadow_drop(PS & ps) {
+    int32_t n = 0;
+    for (int32_t b = 0; b < (int32_t) ps.owner.size(); ++b) {
+        if (ps.owner[b] > POOLX_SHADOW0) { continue; }   // CUDA's room (POOLX_ROOM) and everything else stays
+        const bool home = b >= ps.home_lo && b < ps.home_hi;
+        ps.owner[b] = home ? -1 : -4;
+        if (home) { ps.free.push_back(b); }
+        n++;
+    }
+    return n;
+}
 static inline int  poolx_ring_rank(int tier) { static const int r[12] = { 0, 1, 3, 5, 9, 4, 10, 11, 6, 7, 8, 2 }; return tier >= 0 && tier < 12 ? r[tier] : 12; }
 // The refill after a prompt in two parts (user 2026-11-15): part 1 = the experts the next tokens most likely use, the ones the cache misses among a layer's
 // top k by decode score (k: the model's experts per token), at normal priority, so the step after waits for them; part 2 = every other missed expert with a
@@ -371,6 +389,29 @@ static inline int32_t poolx_slots_cap(int64_t fit, int64_t n_expert, bool pool) 
 static inline int32_t poolx_tail_topup(int32_t slots, int32_t n_expert, size_t area_bytes, size_t B, size_t left) {
     if (slots < n_expert || B == 0) { return 0; }
     return (int32_t) std::min((area_bytes + B - 1) / B, left / B);
+}
+// --moe lm-hold-class=1 (layer-major with the layer ring): the ring's class (`last`, the most layers) gets at least `need` blocks (a layer's experts, slack and the
+// tail area), so the FFN half of a layer can keep all its experts on the card (llama_moe_cache_lm_hold_room_fork). The bytes the sizing rounds left (`left`) go to
+// it (the plain rule gives them to the first class, under the ring the one with the FEWEST layers), and what it still lacks comes from the other classes' homes,
+// one block at a time from the class with the most blocks a layer, each keeping a block a layer: their grids reach over the last class, so their streams land as
+// before and only their decode cache shrinks. Kimi K3.1 on PC1, CUDA1: 6.85 MiB x 115 (2 layers), 7.55 x 168 (8), 6.15 x 756 (36) against 896 + 2 + 35.
+// False, nblk unchanged: even that cannot make it up.
+static inline bool poolx_hold_class(std::vector<int32_t> & nblk, const std::vector<size_t> & B, const std::vector<size_t> & layers, size_t last, size_t left, int32_t need) {
+    if (last >= nblk.size() || B.size() != nblk.size() || layers.size() != nblk.size() || B[last] == 0) { return false; }
+    const std::vector<int32_t> was = nblk;
+    size_t have = left;
+    while (nblk[last] + (int32_t) (have / B[last]) < need) {
+        size_t c = nblk.size();
+        for (size_t x = 0; x < nblk.size(); ++x) {
+            if (x == last || (size_t) nblk[x] <= std::max<size_t>(1, layers[x])) { continue; }
+            if (c == nblk.size() || (double) nblk[x] / (double) std::max<size_t>(1, layers[x]) > (double) nblk[c] / (double) std::max<size_t>(1, layers[c])) { c = x; }
+        }
+        if (c == nblk.size()) { nblk = was; return false; }
+        nblk[c]--;
+        have += B[c];
+    }
+    nblk[last] += (int32_t) (have / B[last]);
+    return true;
 }
 // The room's first byte after a give-back: the blocks [room_lo, E) leave the room when every chunk they touch can be mapped again. The driver backs whole
 // chunks (the VMM granularity `gran`, 2 MiB) and a block need not end on a chunk edge (Qwen3.8 IQ4_XS: 2.24 MiB blocks): a give-back counted in bytes

@@ -202,6 +202,27 @@ template <class V, class F> static inline V lm_view_apply(lm_views<V> & vs, size
     return x;
 }
 
+// ---- the FFN half of a layer held on its card: its experts stay in their size class for all its super-chunks, uploaded once a call ----
+// The end (bytes from the pool's start) the FFN half's lend may reach with the layer held: its class (blocks of B bytes from gbase, ring_hi of them in front of the
+// tail area, where the stream writes) keeps E + slack blocks past the lend and the KV zone (zone_b bytes). Both cover every class block they reach; the zone lies
+// behind the lend or wherever an earlier, larger lend left it, the same blocks either way. <= 0: the class has fewer than E + slack blocks in front of the tail
+// area (Kimi K3.1 on PC1: CUDA1's 6.15 MiB class 721 against 896 experts), no lend holds the layer.
+static inline double lm_hold_lend_end(double gbase, double B, int32_t ring_hi, int32_t E, int32_t slack, double zone_b) {
+    slack = std::max(0, slack);
+    if (B <= 0.0 || E <= 0 || ring_hi < E + slack) { return -1.0; }
+    return gbase + (double) (ring_hi - E - slack) * B - zone_b;
+}
+// The super-chunk of a held layer's FFN half: one sub-chunk each (the layer is several ring entries; sub-chunks would hook every entry again in one pass and
+// could read blocks a later entry took), equal, the fewest the room allows. room_b: the lend left for the graph; per token b_tok of state rows and b_sub of the
+// experts' rows; n: the call's tokens. 0: the room holds fewer than min(n, s_min) tokens (not held).
+static inline uint32_t lm_hold_super(uint32_t n, double room_b, double b_tok, double b_sub, uint32_t s_min) {
+    if (n == 0 || room_b <= 0.0 || b_tok + b_sub <= 0.0) { return 0; }
+    const double s_max = std::floor(room_b / (b_tok + b_sub));
+    if (s_max < (double) std::min(n, s_min)) { return 0; }
+    const uint32_t S1 = (uint32_t) std::min<double>((double) n, s_max), k = (n + S1 - 1) / S1;
+    return (n + k - 1) / k;
+}
+
 // The default's pick (--moe layer-major unset): layer by layer when the prompt takes more than one pass and the experts on the drives only (drive_b: no card
 // block and no RAM pool block holds them) are more than the RAM pool can still keep (hold_b); the passes read those bytes again every pass, a layer walk once.
 // Else passes: a model that fits RAM gains nothing and pays the layer walk (Qwen3.8 on PC1 forced on: 289 vs 393 i/s, 2026-12-03).
