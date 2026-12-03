@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+rg-glm-off,glm35,2,pf14k,16,--moe layer-major=0,
+rg-glm-lm,glm35,2,pf14k,16,"--moe layer-major=1,lm-experts=1",
