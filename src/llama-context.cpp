@@ -6259,7 +6259,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         double hold_lb = 0.0, hold_room = -1.0;
         uint32_t S_hold = 0;
         bool hold_short = false;
-        if (lm_hold_fit && lm_rows.one_sub && lm_super_opt == 0) {
+        // after a lend ended a hold the room's estimate is short for this call: the rest is not held (an ended half runs its super-chunks in the call's entries)
+        if (lm_hold_fit && lm_rows.one_sub && lm_super_opt == 0 && g_lm_hold.ended == 0) {
             hold_room = llama_moe_cache_lm_hold_room_fork(il_f, &hold_lb);
             S_hold = hold_room > 0.0 ? lm_hold_super(n_all, hold_room, lm_rows.b_tok, lm_rows.b_full, 256) : 0;
             if (S_hold > 0) {
