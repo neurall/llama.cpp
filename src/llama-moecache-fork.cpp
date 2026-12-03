@@ -22709,7 +22709,26 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
     auto alloc = reg ? (void * (*)(ggml_backend_dev_t, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_alloc") : nullptr;
     bl.free_fn = reg ? (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_free") : nullptr;
-    void * mem = alloc && bl.free_fn ? alloc(dev, ggml_bell_size_t((int32_t) n_used, (int32_t) n_embd, n_tok_max)) : nullptr;   // mapped for the layer's own card
+    const size_t bell_b = ggml_bell_size_t((int32_t) n_used, (int32_t) n_embd, n_tok_max);
+    void * mem = alloc && bl.free_fn ? alloc(dev, bell_b) : nullptr;   // mapped for the layer's own card
+    // the pinned RAM pool took the mapped memory the later layers' bells need (W10 Qwen3.8: its learned start grew 18.3 -> 18.7 GiB, layers 23-46 lost their
+    // bells and computed their misses on the CPU every token, 5.7 against 6.6 o/s, dr7_w10 vs dr5_w10 2026-12-03): the pool gives back room for every bell
+    // still to come, once, and the bell tries again
+    static bool gave_back = false;
+    if (!mem && alloc && bl.free_fn && g_cache && g_cache->rp_on && !gave_back) {
+        gave_back = true;
+        const size_t ask = std::max<size_t>((size_t) 64 << 20, bell_b * g_cache->layers.size());
+        ggml_rampool_graph_fork();   // no graph ran yet: no block is held by the last two
+        ggml_rampool_graph_fork();
+        const size_t freed = ggml_rampool_shrink_fork(ask, rp_chunk_free);
+        if (freed > 0) {
+            struct ggml_rampool_stats st;
+            ggml_rampool_stats_fork(&st, false);
+            rp_learn(g_cache, st.bytes);   // the next start begins below what took the bells' room
+        }
+        LLAMA_LOG_WARN("moe-cache: bell: no mapped memory for layer %d: the RAM pool gave back %.0f MiB of %.0f MiB asked for the bells\n", pub->il, freed / 1048576.0, ask / 1048576.0);
+        mem = freed > 0 ? alloc(dev, bell_b) : nullptr;
+    }
     if (!mem) {
         LLAMA_LOG_WARN("moe-cache: bell: %s has no memory a card and the host share by pointer: layer %d keeps the scheduler's host steps\n", dev ? ggml_backend_dev_name(dev) : "?", pub->il);
         return nullptr;
