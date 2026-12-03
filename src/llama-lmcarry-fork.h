@@ -45,3 +45,8 @@ static inline bool lm_carry_out_fork(const std::vector<int> & src, int j, int hi
     for (int il = hi; il < (int) src.size(); ++il) { if (src[il] == j) { return true; } }
     return false;
 }
+
+// residual checkpoints banked every bs layers (Kimi K3.1 attn_res.block_size): layer il banks its input when il % bs == 0. The checkpoints the layers before il
+// banked, so: the attention mix of layer il reads lm_ckpt_before_fork(il), its FFN mix lm_ckpt_before_fork(il + 1), the head lm_ckpt_before_fork(n_layer); a
+// group [lo, hi) reads [0, before(lo)) as carried rows and writes [before(lo), before(hi)) for the groups after it. bs 0: no checkpoints
+static inline int lm_ckpt_before_fork(int il, int bs) { return bs > 0 && il > 0 ? (il + bs - 1) / bs : 0; }
