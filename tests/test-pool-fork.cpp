@@ -1620,6 +1620,36 @@ static void test_regress_guard_owner() {
     report("random grids: the homes-only rule misses claimed grid bytes (not vacuous)", miss_old > 0, fmt("%ld of %ld bytes", miss_old, n_bytes));
 }
 
+// --moe lm-hold-class=1: the ring's class gets a whole layer in front of the tail area (Kimi K3.1 IQ1_S on PC1, the sizing rounds of 21 blocks a layer)
+static void test_hold_class() {
+    printf("Testing the ring's class sized for a held layer (poolx_hold_class):\n");
+    const size_t M = 1048576;
+    const size_t B685 = (size_t) (6.85 * M), B755 = (size_t) (7.55 * M), B615 = (size_t) (6.15 * M);
+    {   // CUDA1: 6.85 x 42 (2 layers), 7.55 x 168 (8), 6.15 x 756 (36); the round left 73.5 blocks of 6.85; need 896 + 2 + 35
+        std::vector<int32_t> n = { 42, 168, 756 };
+        const std::vector<size_t> B = { B685, B755, B615 }, L = { 2, 8, 36 };
+        const size_t left = (size_t) (73.5 * (double) B685);
+        size_t before = left;
+        for (size_t c = 0; c < n.size(); ++c) { before += (size_t) n[c] * B[c]; }
+        const bool ok = poolx_hold_class(n, B, L, 2, left, 933);
+        size_t after = 0;
+        for (size_t c = 0; c < n.size(); ++c) { after += (size_t) n[c] * B[c]; }
+        report("CUDA1: the 6.15 MiB class reaches a layer + slack + the tail area", ok && n[2] >= 933, fmt("%d %d %d", n[0], n[1], n[2]));
+        report("CUDA1: no more bytes than the pool had, every other class keeps a block a layer", after <= before && n[0] >= 2 && n[1] >= 8, fmt("%zu <= %zu MiB", after / M, before / M));
+        report("CUDA1: taken where a layer has the most blocks (both classes near 21 a layer -> about equal a layer)", std::abs(n[0] / 2.0 - n[1] / 8.0) <= 1.0, fmt("%.1f %.1f", n[0] / 2.0, n[1] / 8.0));
+    }
+    {   // CUDA0: 7.55 x 42 (2 layers), 6.15 x 968 (44): the class holds a layer already, the round's 67.5 blocks of 7.55 go to it
+        std::vector<int32_t> n = { 42, 968 };
+        const bool ok = poolx_hold_class(n, { B755, B615 }, { 2, 44 }, 1, (size_t) (67.5 * (double) B755), 933);
+        report("CUDA0: the class with the most layers gets the round's bytes, the 2-layer class keeps its own", ok && n[0] == 42 && n[1] == 968 + (int32_t) ((size_t) (67.5 * (double) B755) / B615), fmt("%d %d", n[0], n[1]));
+    }
+    {   // a pool that cannot make up a layer even with a block a layer left elsewhere: nothing moves
+        std::vector<int32_t> n = { 10, 300 };
+        const bool ok = poolx_hold_class(n, { B755, B615 }, { 2, 44 }, 1, 0, 933);
+        report("no layer even then: false, nothing moved", !ok && n[0] == 10 && n[1] == 300);
+    }
+}
+
 // layer-major: a done group's cached expert goes after free and empty blocks, before every computed block of the pass; it is evicted, never claimed
 static void test_ring_lm_done() {
     printf("Testing the done group's tier (layer-major):\n");
@@ -1645,6 +1675,7 @@ int main(int argc, char ** argv) {
     test_regress_ring_depth();
     test_regress_ring_costly();
     test_ring_lm_done();
+    test_hold_class();
     test_block_sizing();
     test_lend_granularity();
     test_ledger_random();

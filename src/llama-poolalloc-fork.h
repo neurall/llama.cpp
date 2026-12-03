@@ -375,6 +375,29 @@ static inline int32_t poolx_tail_topup(int32_t slots, int32_t n_expert, size_t a
     if (slots < n_expert || B == 0) { return 0; }
     return (int32_t) std::min((area_bytes + B - 1) / B, left / B);
 }
+// --moe lm-hold-class=1 (layer-major with the layer ring): the ring's class (`last`, the most layers) gets at least `need` blocks (a layer's experts, slack and the
+// tail area), so the FFN half of a layer can keep all its experts on the card (llama_moe_cache_lm_hold_room_fork). The bytes the sizing rounds left (`left`) go to
+// it (the plain rule gives them to the first class, under the ring the one with the FEWEST layers), and what it still lacks comes from the other classes' homes,
+// one block at a time from the class with the most blocks a layer, each keeping a block a layer: their grids reach over the last class, so their streams land as
+// before and only their decode cache shrinks. Kimi K3.1 on PC1, CUDA1: 6.85 MiB x 115 (2 layers), 7.55 x 168 (8), 6.15 x 756 (36) against 896 + 2 + 35.
+// False, nblk unchanged: even that cannot make it up.
+static inline bool poolx_hold_class(std::vector<int32_t> & nblk, const std::vector<size_t> & B, const std::vector<size_t> & layers, size_t last, size_t left, int32_t need) {
+    if (last >= nblk.size() || B.size() != nblk.size() || layers.size() != nblk.size() || B[last] == 0) { return false; }
+    const std::vector<int32_t> was = nblk;
+    size_t have = left;
+    while (nblk[last] + (int32_t) (have / B[last]) < need) {
+        size_t c = nblk.size();
+        for (size_t x = 0; x < nblk.size(); ++x) {
+            if (x == last || (size_t) nblk[x] <= std::max<size_t>(1, layers[x])) { continue; }
+            if (c == nblk.size() || (double) nblk[x] / (double) std::max<size_t>(1, layers[x]) > (double) nblk[c] / (double) std::max<size_t>(1, layers[c])) { c = x; }
+        }
+        if (c == nblk.size()) { nblk = was; return false; }
+        nblk[c]--;
+        have += B[c];
+    }
+    nblk[last] += (int32_t) (have / B[last]);
+    return true;
+}
 // The room's first byte after a give-back: the blocks [room_lo, E) leave the room when every chunk they touch can be mapped again. The driver backs whole
 // chunks (the VMM granularity `gran`, 2 MiB) and a block need not end on a chunk edge (Qwen3.8 IQ4_XS: 2.24 MiB blocks): a give-back counted in bytes
 // handed back a block whose second chunk the driver could not back with 3 MiB free (build room_graphs_clear 2026-11-16: a refill copy into it, abort).
