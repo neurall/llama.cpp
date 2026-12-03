@@ -1183,6 +1183,26 @@ GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_
     return swaps;
 }
 
+// The reads ahead still queued (no reader took them) are dropped, their blocks freed (user 2026-12-03: "stop lm read-ahead on decode start"): a layer-major walk
+// queues the next layers' experts by the thousand, decode's demands then wait behind them and its hot experts lose their blocks to them. Returns the count.
+GGML_API size_t ggml_rampool_ahead_drop_fork(void) {   // declared where it is used, no header edit
+    rp_pool * p = g_rp;
+    if (p == nullptr) { return 0; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    size_t n = 0;
+    for (const rp_job & j : p->pf) {
+        rp_rec & r = j.t->rec[j.e];
+        if (r.state != RP_READING || r.claimed || !r.ahead || r.slot < 0) { continue; }
+        rp_class & c = p->cls[j.t->cls];
+        c.owner[r.slot] = rp_owner();
+        c.free.push_back((uint32_t) r.slot);
+        r.ahead = false; r.slot = -1; r.state = RP_OUT;
+        n++;
+    }
+    p->pf.clear();
+    return n;
+}
+
 static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud), bool lend) {
     rp_pool * p = g_rp;
     if (p == nullptr || free_chunk == nullptr || bytes == 0) { return 0; }
