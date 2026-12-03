@@ -721,6 +721,11 @@ struct moe_cache {
     int64_t  seg_busy_us = 0, seg_busy_n = 0; uint64_t seg_overlap = 0, seg_up2 = 0, seg_steps2 = 0; int64_t seg_t0 = 0;
     double   gbs_all      = 0;            // EMA of upload throughput, GB/s (expert sizes differ per layer, times don't compare)
     double   gbs_link[MAX_LINKS] = {};     // same, per link
+    // the decode ledger per link (user 2026-12-03: decode uses part of the link, background uploads get the rest less a reserve): bytes of the running 100 ms
+    // window, decode's own upload rate smoothed (GB/s); background jobs start only inside link rate x 0.9 - that rate (rp_ahead_budget, the RAM pool's same rule)
+    uint64_t lw_dem_b[MAX_LINKS] = {}, lw_bg_b[MAX_LINKS] = {};
+    double   lw_dem[MAX_LINKS] = {};
+    int64_t  lw_t0[MAX_LINKS] = {};
     // evicted uploads, per link: count, decode hits served, uploads whose hits*cpu_eval_us covered their cost, lifetime
     uint64_t ev_n[MAX_LINKS] = {}, ev_hits[MAX_LINKS] = {}, ev_paid[MAX_LINKS] = {}; // paid: hits x CPU eval time (layer bytes / CPU_GBS) >= upload time
     double   ev_life_us[MAX_LINKS] = {}, ev_cost_us[MAX_LINKS] = {};
@@ -9891,6 +9896,21 @@ static size_t topic_drop_foreign(moe_cache * mc) {
 // last uses, not the decode favourites (W10 Qwen3.8 14k: decode 4.5 o/s after the walk, 6.5 after passes, 2026-12-03). Per layer, the experts it holds that
 // are not among its top by decode score (as many as it holds) go; the refill that follows (reheat_free_blocks) puts the best scored missing ones in their blocks.
 // Not a pinned one, not one an upload is writing. --moe lm-refill=0: off. Called by the step with mc->mtx held.
+static std::atomic<bool> g_dec_phase{false};   // the last step was a decode step
+// a background upload on link k may start now (the worker's lock held): outside decode always; in decode while the window's background bytes stay inside what
+// decode leaves of the link (shortcut: the link rate is the one measured at start, alone on its link; a busy neighbour link is not seen)
+static bool bg_link_ok(moe_cache * mc, int k) {
+    if (!g_dec_phase.load(std::memory_order_relaxed) || k < 0 || k >= MAX_LINKS || mc->gbs_link[k] <= 0) { return true; }
+    constexpr double win = 0.1, reserve = 0.1;
+    const int64_t now = ggml_time_us();
+    if (now - mc->lw_t0[k] >= (int64_t) (win * 1e6)) {
+        const double dt = (double) std::max<int64_t>(1, now - mc->lw_t0[k]) / 1e6;
+        mc->lw_dem[k] = mc->lw_t0[k] == 0 ? 0.0 : 0.5 * mc->lw_dem[k] + 0.5 * (double) mc->lw_dem_b[k] / dt / 1e9;
+        mc->lw_dem_b[k] = mc->lw_bg_b[k] = 0; mc->lw_t0[k] = now;
+    }
+    const double free_b = (mc->gbs_link[k] * (1.0 - reserve) - mc->lw_dem[k]) * 1e9 * win;
+    return (double) mc->lw_bg_b[k] < free_b;
+}
 // --moe dec-refill=0: the A/B arm without the decode-start refill after a layer-major call (cards all at normal priority, RAM pool re-hot)
 static bool dec_refill_on() { static const bool v = [] { const char * e = moe_opt("dec-refill"); return !e || atoi(e) != 0; }(); return v; }
 static bool g_rp_rehot_due = false;
@@ -13436,7 +13456,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             if (!it->bg) {
                                 return it;
                             }
-                            if (bg == mc->todo.end()) {
+                            if (bg == mc->todo.end() && bg_link_ok(mc, mc->layers[it->layer_idx].link)) {
                                 bg = it;
                             }
                         }
@@ -13450,7 +13470,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         if (mc->stop || (cs_w && cs_worker_has(cs_link)) || mine() != mc->todo.end()) { break; }
                         if (!pend.empty()) { lk.unlock(); flush_pend(); lk.lock(); continue; }   // nothing to queue behind the batch: end it before waiting
                         // nobody notifies when a buffer's read lands: looked at again every 20 ms while a load reads
-                        if (reading) { mc->wcv.wait_for(lk, std::chrono::milliseconds(20)); } else { mc->wcv.wait(lk); }
+                        const bool bg_held = g_dec_phase.load(std::memory_order_relaxed) && std::any_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & q) { return q.bg; });   // a ledger window frees bytes
+                        if (reading || bg_held) { mc->wcv.wait_for(lk, std::chrono::milliseconds(reading ? 20 : 10)); } else { mc->wcv.wait(lk); }
                     }
                     if (mc->stop) { lk.unlock(); flush_pend(); return; }
                     if (cs_w && cs_worker_has(cs_link) && !pend.empty()) { lk.unlock(); flush_pend(); lk.lock(); }
@@ -13461,6 +13482,11 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     mc->todo.erase(it);
                     mc->in_flight++;
                     mc->in_flight_stream += j.stream || j.bg;
+                    if (const int k = mc->layers[j.layer_idx].link; k >= 0 && k < MAX_LINKS) {   // the decode ledger (bg_link_ok): this job's bytes in the link's window
+                        const auto & lq = mc->layers[j.layer_idx];
+                        const uint64_t jb = (uint64_t) (lq.pub.up_src->nb[2] + lq.pub.gate_src->nb[2] + lq.pub.down_src->nb[2]);
+                        (j.bg ? mc->lw_bg_b[k] : mc->lw_dem_b[k]) += jb;
+                    }
                     if (j.refill && j.bg) { g_rf_lk += t_l1 - t_l0; g_rf_cv += t_l2 - t_l1; g_rf_pk += ggml_time_us() - t_l2; }
                 }
                 auto & ls = mc->layers[j.layer_idx];
@@ -18935,6 +18961,7 @@ void llama_moe_cache_step_fork() {
     // hot maps per topic: the first decode step after a prompt drops the cached experts neither the topic's map nor the request used; the refill below
     // fills their blocks too
     if (mc->rp_on) { ggml_rampool_phase_fork(decode_graph); }   // the pool's reads ahead are capped during decode only
+    g_dec_phase.store(decode_graph, std::memory_order_relaxed);   // and the links' background uploads (bg_link_ok)
     static bool ds_due = false;   // a prompt graph ran: the next decode step takes the decode stats' snapshot (dec_stats_log)
     if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); }
     size_t n_drop = 0;
