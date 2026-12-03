@@ -148,6 +148,7 @@ def cut_suffix(note):
     disconnected once its rate settled ("settle: pp N tok settled"); "-cut" any other cut (stock time box, two-phase or timed answer, a settle answer stopped when
     settled or at its budget); "" a run that ran whole (a settle whose prompt and answer both ran whole too)"""
     n = str(note or "")
+    if "slots=" in n: return "-slots"   # run --slots (user 2026-12-03): cells side by side on a shared card and RAM, never mixed with solo rows unless asked
     if re.search(r"bp2=b\d+-o\d+", n): return "-cut"   # -scl: a clipped request (stock_scaled_request), shorter prompt and answer than the cell's
     if "boxed: " not in n: return ""
     if "settle: pp " in n:
@@ -157,12 +158,12 @@ def cut_suffix(note):
 
 
 def cut_suffix_of(notes):
-    """one suffix for a table line that shows several rows (ours and stock): -stl before -cut before none"""
+    """one suffix for a table line that shows several rows (ours and stock): -slots before -stl before -cut before none"""
     s = {cut_suffix(n) for n in notes}
-    return "-stl" if "-stl" in s else "-cut" if "-cut" in s else ""
+    return "-slots" if "-slots" in s else "-stl" if "-stl" in s else "-cut" if "-cut" in s else ""
 
 
-CUT_SFX_SQL = ("(case when coalesce(note,'') glob '*bp2=b[0-9]*-o[0-9]*' then '-cut' when coalesce(note,'') not like '%boxed: %' then '' "
+CUT_SFX_SQL = ("(case when coalesce(note,'') like '%slots=%' then '-slots' when coalesce(note,'') glob '*bp2=b[0-9]*-o[0-9]*' then '-cut' when coalesce(note,'') not like '%boxed: %' then '' "
                "when note like '%settle: pp %' then (case when note glob '*settle: pp [0-9]* tok settled*' then '-stl' "
                "when note like '%(settled %' or note like '%(out budget%' then '-cut' else '' end) else '-cut' end)")   # cut_suffix in SQL
 
@@ -171,10 +172,10 @@ def cut_show(spec):
     """the cut suffixes a table or a lookup takes rows of (user 2026-12-02: "cut or stl switch and optional on demand not default, so we dont have chaos comparing
     apples to apples"): spec = PERF_SHOW_CUT ("", "cut", "stl", "cut,stl"); whole rows always"""
     w = {x.strip() for x in str(spec or "").split(",")}
-    return {""} | {"-" + x for x in ("cut", "stl") if x in w}
+    return {""} | {"-" + x for x in ("cut", "stl", "slots") if x in w}
 
 
 def cut_sql(spec):
     """the SQL condition (with its leading " and ") that keeps only the rows cut_show(spec) takes; "" when every row is taken"""
     sh = cut_show(spec)
-    return "" if sh >= {"", "-cut", "-stl"} else " and " + CUT_SFX_SQL + " in (" + ",".join("'%s'" % x for x in sorted(sh)) + ")"
+    return "" if sh >= {"", "-cut", "-stl", "-slots"} else " and " + CUT_SFX_SQL + " in (" + ",".join("'%s'" % x for x in sorted(sh)) + ")"
