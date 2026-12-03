@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+sm-mimo-off,mimo,2,pf14k,16,--moe layer-major=0,
+sm-mimo-def,mimo,2,pf14k,16,,
