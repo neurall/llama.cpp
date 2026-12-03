@@ -4502,6 +4502,7 @@ struct st_piece {
 };
 void     llama_kv_decode_pad_set_fork(uint32_t pad);   // llama-kv-cache.cpp (declared here, no header edit)
 uint32_t llama_kv_decode_pad_get_fork(void);
+static int64_t g_lm_sync_us[3] = {};   // layer-major: of marks 1-2, the time the dsplit synchronizes waited for the previous graph (the GPU's work, not host overhead)
 static int64_t g_lm_prep_us[3] = {}, g_lm_ub_n[3] = {}, g_lm_step_us[3][7] = {}, g_lm_bld_us[3] = {};   // + build_graph, alloc_graph, allocs (all phases)   // layer-major: process_ubatch time before the compute, and graphs, per half (said at the call's head)
 static int64_t g_st_m[8] = {0}, g_st_ms[8] = {0};   // dev: marks inside process_ubatch (entry, after apply+tail, graph decided, reuse/build done, inputs set, freeze/verify done)
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
@@ -4599,8 +4600,10 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const auto gparams = [&] { st_piece sp(2); return graph_params(res, ubatch, mctx, gtype); }();
 
     // fork: the pass before this one was a split pass: its card times are complete now (waited for), one balance step for it (llama-dsplit-fork.cpp)
+    int llama_lm_phase_fork();
+    const auto lm_sync = [&] { const int64_t t = ggml_time_us(); ggml_backend_sched_synchronize(sched.get()); const int ph = llama_lm_phase_fork(); if (ph >= 0 && ph < 3) { g_lm_sync_us[ph] += ggml_time_us() - t; } };
     if (!fork_resident && g_decode_pass && ubatch.n_tokens > 1 && llama_dsplit_prev_split_fork()) {
-        ggml_backend_sched_synchronize(sched.get());
+        lm_sync();
         llama_dsplit_pass_done_fork();
     }
     // fork: every prompt pass is timed for the split factors (llama-dsplit-fork.cpp, dsf): the pass decided last ends at this synchronize, one card or split.
@@ -4610,7 +4613,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         if (cparams.pipeline_parallel) {
             llama_dsplit_pass_abandon_fork();
         } else {
-            ggml_backend_sched_synchronize(sched.get());
+            lm_sync();
             llama_dsplit_pass_end_fork();
         }
     }
@@ -6213,8 +6216,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 LLAMA_LOG_WARN("%s: layer-major: this call built graphs in %.2f s, allocated them in %.2f s (%lld allocations); %lld reallocations: %.2f s waiting for the backends, %.2f s re-planning; %lld placed by a kept plan\n", __func__,
                         g_lm_bld_us[0] / 1e6, g_lm_bld_us[1] / 1e6, (long long) g_lm_bld_us[2], (long long) rs[0], rs[1] / 1e6, rs[2] / 1e6, (long long) rs[3]);
                 for (int h = 1; h < 3; ++h) {   // the steps between process_ubatch's marks (g_st_m 0..7: entry, apply+tail, graph, alloc, inputs, set_inputs, ...)
-                    LLAMA_LOG_WARN("%s: layer-major: %s halves, s between marks 0-1 %.2f 1-2 %.2f 2-3 %.2f 3-4 %.2f 4-5 %.2f 5-6 %.2f 6-7 %.2f\n", __func__, h == 1 ? "attention" : "FFN",
-                            g_lm_step_us[h][0] / 1e6, g_lm_step_us[h][1] / 1e6, g_lm_step_us[h][2] / 1e6, g_lm_step_us[h][3] / 1e6, g_lm_step_us[h][4] / 1e6, g_lm_step_us[h][5] / 1e6, g_lm_step_us[h][6] / 1e6);
+                    LLAMA_LOG_WARN("%s: layer-major: %s halves, s between marks 0-1 %.2f 1-2 %.2f (%.2f of it waiting for the previous graph) 2-3 %.2f 3-4 %.2f 4-5 %.2f 5-6 %.2f 6-7 %.2f\n", __func__, h == 1 ? "attention" : "FFN",
+                            g_lm_step_us[h][0] / 1e6, g_lm_step_us[h][1] / 1e6, g_lm_sync_us[h] / 1e6, g_lm_step_us[h][2] / 1e6, g_lm_step_us[h][3] / 1e6, g_lm_step_us[h][4] / 1e6, g_lm_step_us[h][5] / 1e6, g_lm_step_us[h][6] / 1e6);
+                    g_lm_sync_us[h] = 0;
                 }
                 void llama_moe_cache_ssd_log_fork(const char * when);
                 llama_moe_cache_ssd_log_fork("layer-major call");
