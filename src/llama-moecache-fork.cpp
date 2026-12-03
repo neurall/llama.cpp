@@ -20302,6 +20302,12 @@ extern "C" void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob);   // gg
 // fewest chunks every card's floor allows (each entry one more pass over the super-chunk's tokens, the floor one entry from the tail), then per card the lend
 // the pool can give with the KV zone of the call's cells in place (kvz_lend_potential), less the lend line's fixed part, over the FFN half's bytes per token.
 // 0: no cache (the caller keeps the whole call)
+// fork (layer-major FFN half, lm_ffn_super): the entries the stream cuts a layer into in this call; 1: the layer is one entry, or held whole on the floor
+// for every super-chunk (--moe lm-hold=1), so no entry of it takes another's blocks
+int llama_moe_cache_lm_entries_fork() {
+    static const bool hold = [] { const char * e = moe_opt("lm-hold"); return e && atoi(e) != 0; }();
+    return g_cache == nullptr || hold ? 1 : cs_chunks();
+}
 uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed) {
     moe_cache * mc = g_cache;
     if (!mc || mc->alias.empty() || n == 0 || bytes_tok <= 0.0) { return 0; }

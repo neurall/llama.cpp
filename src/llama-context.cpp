@@ -5185,11 +5185,11 @@ extern "C" int64_t llama_lm_sub_fork(void) { return g_lm_sub_call.load(); }
 static lm_carry_store_fork g_lm_carry;
 extern "C" void * llama_lm_carry_rows_fork(const char * name, size_t row_b, bool write) { return g_lm_carry.rows(name, row_b, write); }
 
-static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt) {
-    // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the hc-wide state in and out and the mix), 10% over:
-    // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317
+static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt, int64_t state_w) {
+    // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the state rows in and out and the mix), 10% over:
+    // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317. state_w: the state's floats a token (hc x n_embd, K3.1 2 x n_embd)
     const auto & hp = model.hparams;
-    const double hcm = hp.dsv4_hc_mult > 0 ? (double) hp.dsv4_hc_mult : 1.0;
+    const double hcm = (double) state_w / (double) hp.n_embd;
     // the shared experts' rows too (GLM5-Next, DeepSeek-V4.1, Qwen3.8 run them in the same half): gate, up, activation of n_ff_shexp each, one n_embd out
     const double shx = hp.n_ff_shexp > 0 ? (double) std::max<uint32_t>(1, hp.n_expert_shared) * (3.0 * (double) hp.n_ff_shexp + (double) hp.n_embd) : 0.0;
     const double b_full = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + shx + 3.0 * hcm * (double) hp.n_embd);
@@ -5202,11 +5202,23 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     static const int     pick    = [] { const char * e = llama_moe_get_opt("lm-pick"); return e ? atoi(e) : 0; }();
     const double b_tok = 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd;
     uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
-    if (lm_super_opt > 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return std::min(lm_super_opt, n_all); }
+    // A layer the stream cuts into several entries and does not hold whole (--moe lm-hold=0, the default): a later entry may take an earlier one's blocks, and
+    // the stream plans, uploads and frees each entry once a pass. A second sub-chunk would visit the entries again in the same pass and read experts already
+    // replaced (K3.1: 5.5 GiB a layer in 5-8 entries through a smaller ring). Such a layer runs one sub-chunk a super-chunk, the super-chunk sized with the
+    // experts' rows counted per token: each entry once a pass, as a prompt pass has it; the layer goes up once per super-chunk (from RAM, the drives read it once)
+    int llama_moe_cache_lm_entries_fork();
+    const bool one_sub = llama_moe_cache_lm_entries_fork() > 1;
+    if (lm_super_opt > 0) { const uint32_t S = std::min(lm_super_opt, n_all); g_lm_sub_call = one_sub ? (int64_t) S : sub_opt > 0 ? sub_opt : 2048; return S; }
     // the room with no sub-chunk, not capped at the call (a cap at n_all gave MiMo 12 GB 483 MiB of 1430, then 256-token super-chunks: 2026-12-03)
     const uint32_t S0 = llama_moe_cache_lm_super_fork(1u << 30, 0, b_tok, 0.0);
     if (S0 == 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return n_all; }
     const double R = (double) S0 * b_tok;
+    if (one_sub) {
+        const uint32_t S = (uint32_t) std::max(256.0, std::min((double) n_all, std::floor(R / (b_tok + b_full))));
+        g_lm_sub_call = S;
+        LLAMA_LOG_WARN("%s: a layer in %d entries: one sub-chunk a super-chunk, room %.0f MiB: super-chunk %u (%u a call)\n", __func__, llama_moe_cache_lm_entries_fork(), R / 1048576.0, S, (n_all + S - 1) / S);
+        return S;
+    }
     auto S_of = [&](double s) { return (uint32_t) std::max(256.0, std::min((double) n_all, std::floor((R - b_full * s) / b_tok))); };
     auto k_of = [&](double s) { const uint32_t S = S_of(s); return (n_all + S - 1) / S; };
     int64_t s = 2048;
@@ -6139,7 +6151,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         static int64_t  lm_S_n    = -1;
         const uint32_t n_all = (uint32_t) n_tokens_all;
         if (lm_S_n != n_tokens_all || lm_g == 1) {
-            lm_S_call = lm_ffn_super(model, n_all, lm_super_opt);
+            lm_S_call = lm_ffn_super(model, n_all, lm_super_opt, lm_embd);
             lm_S_n = n_tokens_all;
         }
         uint32_t S = lm_S_call;
