@@ -1431,8 +1431,14 @@ static int cs_forced() {   // --moe cs-chunks=N: every call; 0: picked per call 
     return n;
 }
 static double cs_share(const moe_cache * mc) { return g_split_enabled && mc->n_links > 1 ? 1.0 / (double) mc->n_links : 1.0; }   // of a layer's experts on one card (an expert split)
+// layer-major: the FFN half running now holds its layer on its card (--moe lm-hold-fit, llama-context.cpp): the layer streams as one entry, its experts in its own
+// blocks, which keep them for all its super-chunks (entries 1.. of a layer are stream shadows, freed at every graph: poolx_shadow_drop), and
+// cs_plan takes that layer's own computed blocks last. A graph's lend that leaves the layer fewer blocks than experts ends the hold (llama_moe_cache_pp_short_fork)
+static std::atomic<bool> g_lm_held{false};
+static std::atomic<int>  g_lm_held_il{-1};   // the held layer
 static int cs_chunks() {
     if (!pp_no_staging()) { return 1; }
+    if (g_lm_held.load(std::memory_order_relaxed)) { return 1; }
     if (g_cs_measure.load(std::memory_order_relaxed)) { return std::max(1, cs_forced()); }   // the start-up measure: whole layers, whatever ring is in force
     const int n = g_cs_n.load(std::memory_order_relaxed);
     return n > 0 ? n : std::max(1, cs_forced());
@@ -12076,6 +12082,9 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
 // layer-major prompt (fork/docs/layer-major-prompt.md): the layers [g_lm_lo, g_lm_hi) of the group this call runs now; the layers below g_lm_lo belong to groups it
 // finished (cs_plan takes their blocks first, POOLX_TIER_LM_DONE). -1: no layer-major call (every layer outside the graph keeps its blocks, as before)
 static std::atomic<int> g_lm_lo{-1}, g_lm_hi{-1};
+// il < 0: the hold ends. Returns whether a hold was in force (false after a lend ended it: llama_moe_cache_pp_short_fork)
+bool llama_moe_cache_lm_hold_fork(int il) { g_lm_held_il.store(il); return g_lm_held.exchange(il >= 0); }
+int  llama_moe_cache_cs_built_fork() { return g_cs_n_built; }   // the entries a layer the last graph was built with (1: held whole, or a layer that fits)
 static bool lm_done_layer(int il) { const int lo = g_lm_lo.load(std::memory_order_relaxed); return lo > 0 && il >= 0 && il < lo; }
 // a layer of a group the call runs later: outside this graph now, read again at its group's turn (a costly block, tier 4: its expert goes up again then)
 bool llama_lm_cur_layer_fork(int il) { const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed); return lo >= 0 && hi > lo && il >= lo && il < hi; }
@@ -12086,6 +12095,8 @@ static bool lm_later_layer(int il) { const int hi = g_lm_hi.load(std::memory_ord
 // fork (layer-major): at each group's start the RAM pool reads ahead the experts of this layer and the next that no card block holds (--moe lm-read=0: off).
 // A pass of the FFN half is one layer, so the stream's own reads ahead (cs_read_ahead, the pass's next entries) never reached the next layer: each layer's
 // SSD reads started at its own hooks and its FFN waited for them (W10 Qwen3.8 14k: 2304 hooks a call, 25.3 of the FFN halves' 41.9 s inside them)
+static std::atomic<int64_t> g_lm_ahead_cut{0};   // read-aheads the RAM pool cut short (out of blocks: a deeper --moe lm-read cannot help then), never reset
+int64_t llama_moe_cache_lm_ahead_cut_fork() { return g_lm_ahead_cut.load(); }
 static void lm_read_ahead(int il_lo) {
     static const int depth = [] { const char * e = moe_opt("lm-read"); return e ? std::max(0, atoi(e)) : 2; }();
     moe_cache * mc = g_cache;
@@ -12097,7 +12108,7 @@ static void lm_read_ahead(int il_lo) {
             ids.clear();
             for (int32_t e = 0; e < (int32_t) ls.expert_slot.size(); ++e) { if (ls.expert_slot[(size_t) e] < 0) { ids.push_back(e); } }
             const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-            if (!ids.empty() && ggml_rampool_ahead_fork(keys, 3, ids.data(), (int) ids.size(), true) > 0) { return; }   // the pool's blocks ran out
+            if (!ids.empty() && ggml_rampool_ahead_fork(keys, 3, ids.data(), (int) ids.size(), true) > 0) { g_lm_ahead_cut++; return; }   // the pool's blocks ran out
         }
     }
 }
@@ -12589,8 +12600,27 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     const int32_t top  = poolx_tail_topup(slots, (int32_t) ll[pl.cls[back].members[0]]->ffn_up_exps->ne[2], sz_area + sz_pins, pl.cls[back].B, left);
                     nblk[back] += top;
                     left       -= (size_t) top * pl.cls[back].B;
-                    extra = (int32_t) (left / pl.cls[order[0]].B);
-                    nblk[order[0]] += extra;
+                    // --moe lm-hold-class=1 (layer-major, default off until decode is A/B'd): the ring's class keeps a whole layer in front of the tail area
+                    // (poolx_hold_class), so the FFN half can hold its layer (llama_moe_cache_lm_hold_room_fork); Kimi K3.1 on PC1, CUDA1: 721 of 896
+                    static const bool hold_class = [] { const char * e = moe_opt("lm-hold-class"); return e && atoi(e) != 0; }();
+                    bool held = false;
+                    if (hold_class && pp_no_staging() && order.size() > 1) {
+                        std::vector<size_t> cb(pl.cls.size()), cl(pl.cls.size());
+                        for (size_t c = 0; c < pl.cls.size(); ++c) { cb[c] = pl.cls[c].B; cl[c] = pl.cls[c].members.size(); }
+                        const std::vector<int32_t> was = nblk;
+                        const int32_t E_b  = (int32_t) ll[pl.cls[back].members[0]]->ffn_up_exps->ne[2];
+                        const int32_t area = (int32_t) ((sz_area + sz_pins + pl.cls[back].B - 1) / pl.cls[back].B);
+                        held = poolx_hold_class(nblk, cb, cl, back, left, E_b + 2 + area);
+                        std::string mv;
+                        for (size_t c : order) { mv += tr_fmt("%s%d -> %d x %.2f MiB", mv.empty() ? "" : ", ", was[c], nblk[c], pl.cls[c].B / 1048576.0); }
+                        LLAMA_LOG_WARN("moe-cache: lm-hold-class: %s: the class of the ring %s a layer of %d experts + 2 + the tail area's %d blocks (%s)\n",
+                                ggml_backend_buft_name(buft), held ? "holds" : "cannot hold", E_b, area, mv.c_str());
+                        if (held) { extra = nblk[back] - was[back]; }
+                    }
+                    if (!held) {
+                        extra = (int32_t) (left / pl.cls[order[0]].B);
+                        nblk[order[0]] += extra;
+                    }
                 }
                 // --moe pool-floor=1: every class can hold one whole layer's experts, paid by the class with the most layers. The prompt chain refuses a pass a class cannot hold
                 // (GLM 3.0, one card: "layer 3 has 111 blocks, wants 288"), so without this it never runs on such a model above a few dozen tokens.
@@ -14985,14 +15015,7 @@ static void cls_claim(moe_cache * mc, int32_t pc, int32_t b) {   // cache lock h
 // zone move for the scheduler's sync): free in the class's home, another class's bytes again outside it (-4), as cls_home leaves them
 static void cs_shadow_drop(moe_cache * mc) {
     if (mc->shadows.empty()) { return; }
-    for (auto & ps : mc->pool) {
-        for (int32_t b = 0; b < (int32_t) ps.owner.size(); ++b) {
-            if (ps.owner[b] > POOLX_SHADOW0) { continue; }   // shadows only: CUDA's room (POOLX_ROOM) stays
-            const bool home = b >= ps.home_lo && b < ps.home_hi;
-            ps.owner[b] = home ? -1 : -4;
-            if (home) { ps.free.push_back(b); }
-        }
-    }
+    for (auto & ps : mc->pool) { poolx_shadow_drop(ps); }   // shadows only: CUDA's room (POOLX_ROOM) stays
     if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gtbl_mu); for (auto & sh : mc->shadows) { g_gtbl.erase(&sh.pub); } }   // read again only behind the next pass's copy
     for (auto & sh : mc->shadows) {
         std::fill(sh.slot_expert.begin(), sh.slot_expert.end(), -1);
@@ -15935,6 +15958,10 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         const size_t done = mc->cs_done[lo.link];
         int t = poolx_ring_tier((size_t) q, done, p, ps.cs_up[b] == mc->cs_pass, (size_t) q < mc->cs_mix.size() && mc->cs_mix[(size_t) q] == 1, cheap);
         if (t < 0) { n_sk[5] += !(cheap && (size_t) q > p); continue; }
+        if (g_lm_held.load(std::memory_order_relaxed) && lo.pub.il == ls.pub.il) {   // a held layer's own computed block (POOLX_TIER_LM_HELD): last, never ahead
+            if (cheap) { n_sk[5]++; continue; }
+            t = POOLX_TIER_LM_HELD;
+        }
         if (t == 3 && ring_hot(mc, (size_t) lx, x)) { if (cheap) { n_sk[6]++; continue; } t = 9; }
         const double s = t != 2 && (size_t) lx < mc->layers.size() ? victim_score(mc, lo, x, true) : 0.0;   // a shadow lives one pass and has no decode heat
         const double lost = poolx_ring_lost(t, ps.cs_up[b] == mc->cs_pass, s);
@@ -16980,8 +17007,25 @@ bool llama_moe_cache_pp_short_fork() {
         g_pp_dec   = false;
         refused = "prompt chain: a layer has fewer blocks than the pass may use (--moe staging=0): the call is decided again without the chain";
     }
+    // fork (layer-major FFN half held, one entry a layer: cs_chunks): this graph's lend left the held layer fewer blocks of its class than experts, so the ring's one
+    // entry could not be planned (GGML_ABORT "finds too few blocks"): the hold ends and the graph is built again in the call's entries (the room's estimate was short)
+    bool hold_end = false;
+    if (mc && g_lm_held.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lock(mc->mtx);
+        for (auto & l : mc->layers) {
+            if (l.home_li >= 0 || l.pub.il != g_lm_held_il.load(std::memory_order_relaxed) || l.pcls < 0) { continue; }
+            const int64_t nb = pp_blocks(mc, l, true);
+            if (nb < (int64_t) l.expert_slot.size()) {
+                g_lm_held.store(false);
+                hold_end = true;
+                LLAMA_LOG_WARN("moe-cache: layer-major: the lend leaves held layer %d %lld blocks of its class for %zu experts: held no more, the graph is built again\n",
+                        l.pub.il, (long long) nb, l.expert_slot.size());
+            }
+            break;
+        }
+    }
     if (!mc || (!g_pp_built && refused.empty())) {
-        return false;
+        return hold_end;
     }
     if (refused.empty()) {
         std::lock_guard<std::mutex> lock(mc->mtx);
@@ -16996,7 +17040,7 @@ bool llama_moe_cache_pp_short_fork() {
             }
         }
     }
-    if (refused.empty()) { return false; }
+    if (refused.empty()) { return hold_end; }
     LLAMA_LOG_WARN("moe-cache: %s\n", refused.c_str());
     llama_moe_stats_log_fork("CHN", refused.c_str());
     // the pass has not run: the call is decided again among the other arms (Qwen3.8 200 tokens, both-splits 2026-11-08: the refused chain fell to the plain stream,
@@ -20524,6 +20568,12 @@ extern "C" void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob);   // gg
 // fewest chunks every card's floor allows (each entry one more pass over the super-chunk's tokens, the floor one entry from the tail), then per card the lend
 // the pool can give with the KV zone of the call's cells in place (kvz_lend_potential), less the lend line's fixed part, over the FFN half's bytes per token.
 // 0: no cache (the caller keeps the whole call)
+// fork (layer-major FFN half, lm_ffn_super): the entries the stream cuts a layer into in this call; 1: the layer is one entry, or held whole on the floor
+// for every super-chunk (--moe lm-hold=1), so no entry of it takes another's blocks
+int llama_moe_cache_lm_entries_fork() {
+    static const bool hold = [] { const char * e = moe_opt("lm-hold"); return e && atoi(e) != 0; }();
+    return g_cache == nullptr || hold ? 1 : cs_chunks();
+}
 uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed) {
     moe_cache * mc = g_cache;
     if (!mc || mc->alias.empty() || n == 0 || bytes_tok <= 0.0) { return 0; }
@@ -20565,6 +20615,67 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
                 S, n, room / 1048576.0, N, bytes_tok / 1048576.0);
     }
     return S;
+}
+
+// fork (layer-major FFN half held, llama-context.cpp): the lend the FFN half of layer il may take with the layer's experts kept in its size class for all its
+// super-chunks: lm_hold_lend_end over the class's blocks in front of the tail area (two blocks of slack: the lend and the zone end on other classes' edges) and
+// the KV zone at the cells in use, never past what the pool can lend now (kvz_lend_potential), less the draft's and the mirror's reserves and the half's
+// scratch (64 MiB, as the ring's room above); 0: no room left. < 0: no cache, the layer has no experts in a pool, or its class has fewer blocks than experts
+// (and the slack) in front of the tail area. *layer_b: the layer's expert bytes.
+// fork (layer-major FFN half held, llama-context.cpp): after the lend came back (llama_moe_cache_lend_down_fork), whether layer il may run as one entry: its
+// class's blocks an expert may take now (pp_blocks, the stream's own admission test at the graph build) hold all its experts and two more. Short, its one
+// entry would find too few blocks and the ring aborts the server (GGML_ABORT in the stream's plan): the half runs as before instead
+bool llama_moe_cache_lm_hold_ok_fork(int il) {
+    moe_cache * mc = g_cache;
+    if (!mc || il < 0) { return false; }
+    std::lock_guard<std::mutex> lock(mc->mtx);
+    for (auto & l : mc->layers) {
+        if (l.home_li >= 0 || l.pub.il != il || l.pcls < 0) { continue; }
+        return pp_blocks(mc, l, true) >= (int64_t) l.expert_slot.size() + 2;
+    }
+    return false;
+}
+
+double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b) {
+    moe_cache * mc = g_cache;
+    if (layer_b) { *layer_b = 0.0; }
+    if (!mc || mc->alias.empty() || il < 0) { return -1.0; }
+    int32_t pcls = -1, E = 0, ring_hi = 0;
+    double  B = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(mc->mtx);
+        for (const auto & l : mc->layers) {
+            if (l.home_li >= 0 || l.pub.il != il || !l.pub.up_src || !l.pub.gate_src || !l.pub.down_src || l.pcls < 0 || (size_t) l.pcls >= mc->pool.size()) { continue; }
+            if (layer_b) { *layer_b = (double) ggml_nbytes(l.pub.up_src) + (double) ggml_nbytes(l.pub.gate_src) + (double) ggml_nbytes(l.pub.down_src); }
+            const auto & ps = mc->pool[(size_t) l.pcls];
+            pcls = l.pcls; E = (int32_t) l.expert_slot.size(); B = (double) ps.B; ring_hi = std::min<int32_t>((int32_t) ps.owner.size(), ps.ring_hi);
+            break;
+        }
+    }
+    if (pcls < 0) { return -1.0; }
+    const moe_cache::alias_pool * ap = nullptr;
+    size_t gbase = 0;
+    for (const auto & a : mc->alias) { for (const auto & sg : a.segs) { if (sg.pcls == pcls) { ap = &a; gbase = sg.base; } } }
+    if (!ap) { return -1.0; }
+    size_t pad = 1, cmx = 0, cells = 0;
+    for (const auto & r : ap->kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); cmx = std::max(cmx, r.cells_max); cells = std::max(cells, r.rows ? r.rows() : 0); } }
+    const size_t rd   = kvz_read_cells(std::max<size_t>(cells, ap->kv_h), pad, cmx ? cmx : (size_t) -1);   // no cap known: the planner's own read (cap 0 would be no zone)
+    const double zone = ap->kvt.empty() ? 0.0 : (double) kvz_bytes(*ap, std::max<size_t>(ap->kv_h, rd));
+    if (ring_hi < E + 2) { return -1.0; }   // the class is short of a layer (lm_hold_lend_end)
+    const double end  = lm_hold_lend_end((double) gbase, B, ring_hi, E, 2, zone);
+    return std::max(0.0, std::min(end, (double) kvz_lend_potential(*ap, rd)) - (double) (ap->draft_c + ap->mirror_b) - (double) (64u << 20));
+}
+
+// fork (layer-major FFN half held, llama-context.cpp): the lend back to the experts before the half's first graph, down to the draft's area and the dense
+// split's copies. Nothing gives a lend back inside a call (alias_release runs at a call's start and at the decode step), so the attention halves' high water
+// (K3.1 on PC1: the KV zone at 4378 MiB behind a ~4.4 GiB lend) stayed lent through every FFN half, and a held layer's class would keep ~330 of its 896
+// blocks; the half's graph lends what it needs again, the next attention half grows it back. The caller has synchronized every card. Returns the blocks back.
+size_t llama_moe_cache_lend_down_fork() {
+    moe_cache * mc = g_cache;
+    if (!mc) { return 0; }
+    std::lock_guard<std::mutex> lk(mc->mtx);
+    for (auto & ap : mc->alias) { ap.want_b = std::min(ap.want_b, ap.draft_c + ap.mirror_b); }
+    return alias_release(mc);
 }
 
 bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uint32_t n_layer, double state_b, lm_in & in) {

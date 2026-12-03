@@ -39,6 +39,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-io.h"
 #include "llama-memory.h"
 #include "llama-memory-hybrid-idx.h"
+#include "llama-lmcarry-fork.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
@@ -1220,8 +1221,11 @@ static void draft_park_drop(const void * ctx, bool all) {
 static std::mutex lm_buf_mtx;
 static std::unordered_map<const llama_context *, ggml_backend_buffer_ptr> lm_bufs;
 
+static void lm_carry_unpin_fork(const llama_context * ctx);   // below: the carried rows' pinned blocks of the context that set them (--moe lm-carry-pin)
+
 llama_context::~llama_context() {
     { std::lock_guard<std::mutex> lk(lm_buf_mtx); lm_bufs.erase(this); }
+    lm_carry_unpin_fork(this);
     llama_tokheat_dump_fork();   // --moe tokheat=DIR: whatever the last request left
     if (g_lt.ctx == this) { g_lt.ctx = nullptr; }   // research trace (log=l, log=x): the callback state must not point at a freed context
     if (moe_embsnap_enabled()) {   // research (--moe log=e): at exit only, the last layer embedding of the last token of the last graph; nothing is read while running
@@ -4499,6 +4503,7 @@ struct st_piece {
 };
 void     llama_kv_decode_pad_set_fork(uint32_t pad);   // llama-kv-cache.cpp (declared here, no header edit)
 uint32_t llama_kv_decode_pad_get_fork(void);
+static int64_t g_lm_sync_us[3] = {};   // layer-major: of marks 1-2, the time the dsplit synchronizes waited for the previous graph (the GPU's work, not host overhead)
 static int64_t g_lm_prep_us[3] = {}, g_lm_ub_n[3] = {}, g_lm_step_us[3][7] = {}, g_lm_bld_us[3] = {};   // + build_graph, alloc_graph, allocs (all phases)   // layer-major: process_ubatch time before the compute, and graphs, per half (said at the call's head)
 static int64_t g_st_m[8] = {0}, g_st_ms[8] = {0};   // dev: marks inside process_ubatch (entry, after apply+tail, graph decided, reuse/build done, inputs set, freeze/verify done)
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
@@ -4596,8 +4601,10 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const auto gparams = [&] { st_piece sp(2); return graph_params(res, ubatch, mctx, gtype); }();
 
     // fork: the pass before this one was a split pass: its card times are complete now (waited for), one balance step for it (llama-dsplit-fork.cpp)
+    int llama_lm_phase_fork();
+    const auto lm_sync = [&] { const int64_t t = ggml_time_us(); ggml_backend_sched_synchronize(sched.get()); const int ph = llama_lm_phase_fork(); if (ph >= 0 && ph < 3) { g_lm_sync_us[ph] += ggml_time_us() - t; } };
     if (!fork_resident && g_decode_pass && ubatch.n_tokens > 1 && llama_dsplit_prev_split_fork()) {
-        ggml_backend_sched_synchronize(sched.get());
+        lm_sync();
         llama_dsplit_pass_done_fork();
     }
     // fork: every prompt pass is timed for the split factors (llama-dsplit-fork.cpp, dsf): the pass decided last ends at this synchronize, one card or split.
@@ -4607,7 +4614,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         if (cparams.pipeline_parallel) {
             llama_dsplit_pass_abandon_fork();
         } else {
-            ggml_backend_sched_synchronize(sched.get());
+            lm_sync();
             llama_dsplit_pass_end_fork();
         }
     }
@@ -5180,12 +5187,41 @@ static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0;
 // the sub-chunk of the FFN half this call uses (lm-half-fork.h reads it when the graph is built)
 static std::atomic<int64_t> g_lm_sub_call{2048};
 extern "C" int64_t llama_lm_sub_fork(void) { return g_lm_sub_call.load(); }
+// the FFN halves of the call in flight held on their cards (--moe lm-hold-fit), said with the call's upload line: halves held, the most super-chunks of one and
+// the smallest, their uploads against their layers' expert bytes (1.0: each uploaded once a call) and the worst layer; the halves not held and why, their uploads
+struct lm_hold_stats { int ffn = 0, held = 0, no_class = 0, no_room = 0, no_blocks = 0, ended = 0, ent_max = 0, worst_il = -1; uint32_t k_max = 0, S_min = 0; int64_t back = 0; double up = 0.0, layer = 0.0, worst = 0.0, up_rest = 0.0; };
+static lm_hold_stats g_lm_hold;
+// the rows a later layer group reads from an earlier one (llama-lmcarry-fork.h): one store, begun by a layer-major call and ended with it (shortcut: one
+// store for the process, as the window; a store per context if two contexts ever run layer-major calls at once)
+static lm_carry_store_fork g_lm_carry;
+extern "C" void * llama_lm_carry_rows_fork(const char * name, size_t row_b, bool write) { return g_lm_carry.rows(name, row_b, write); }
+static std::atomic<int64_t> g_lm_carry_in_b{0}, g_lm_carry_in_us{0};   // the carried rows' copies in this call (lm-half-fork.h set_input)
+// --moe lm-carry-pin=1 (default off until A/B'd): the carried rows in pinned memory of the output card's host buffer type, as the state rows (llama-lmcarry-fork.h)
+static ggml_backend_buffer_type_t g_lm_carry_hb = nullptr;
+static const llama_context *      g_lm_carry_owner = nullptr;   // the context whose calls set the hooks: its destructor frees the blocks
+static void * lm_carry_pin_alloc(size_t bytes, void ** h) {
+    ggml_backend_buffer_t b = g_lm_carry_hb ? ggml_backend_buft_alloc_buffer(g_lm_carry_hb, bytes) : nullptr;
+    *h = b;
+    static int said = 0;
+    if (said++ < 8) { LLAMA_LOG_WARN("%s: layer-major: carried rows: %.1f MiB of %s memory%s\n", __func__, bytes / 1048576.0, g_lm_carry_hb ? ggml_backend_buft_name(g_lm_carry_hb) : "no",
+                                     b ? "" : ": not given, pageable rows instead"); }
+    return b ? ggml_backend_buffer_get_base(b) : nullptr;
+}
+static void lm_carry_pin_free(void * h) { ggml_backend_buffer_free((ggml_backend_buffer_t) h); }
+static void lm_carry_unpin_fork(const llama_context * ctx) {
+    if (ctx != g_lm_carry_owner) { return; }
+    g_lm_carry.unpin();
+    g_lm_carry.pin_alloc = nullptr; g_lm_carry.pin_free = nullptr;
+    g_lm_carry_owner = nullptr; g_lm_carry_hb = nullptr;
+}
+extern "C" void llama_lm_carry_in_stat_fork(size_t bytes, int64_t us) { g_lm_carry_in_b += (int64_t) bytes; g_lm_carry_in_us += us; }
 
-static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt) {
-    // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the hc-wide state in and out and the mix), 10% over:
-    // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317
+struct lm_ffn_rows { double b_tok = 0.0, b_full = 0.0; bool one_sub = false; };   // lm_ffn_super's bytes a token (state rows, a sub-chunk's) and its guard
+static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt, int64_t state_w, lm_ffn_rows * rows = nullptr) {
+    // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the state rows in and out and the mix), 10% over:
+    // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317. state_w: the state's floats a token (hc x n_embd, K3.1 2 x n_embd)
     const auto & hp = model.hparams;
-    const double hcm = hp.dsv4_hc_mult > 0 ? (double) hp.dsv4_hc_mult : 1.0;
+    const double hcm = (double) state_w / (double) hp.n_embd;
     // the shared experts' rows too (GLM5-Next, DeepSeek-V4.1, Qwen3.8 run them in the same half): gate, up, activation of n_ff_shexp each, one n_embd out
     const double shx = hp.n_ff_shexp > 0 ? (double) std::max<uint32_t>(1, hp.n_expert_shared) * (3.0 * (double) hp.n_ff_shexp + (double) hp.n_embd) : 0.0;
     const double b_full = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + shx + 3.0 * hcm * (double) hp.n_embd);
@@ -5198,11 +5234,31 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     static const int     pick    = [] { const char * e = llama_moe_get_opt("lm-pick"); return e ? atoi(e) : 3; }();   // 3: the fewest super-chunks, equal sizes (Qwen3.8 1-card sim 14k, same session: 520/546 vs rule 0 456/481 i/s, 2026-12-03)
     const double b_tok = 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd;
     uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
-    if (lm_super_opt > 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return std::min(lm_super_opt, n_all); }
+    // Suspected, not yet seen in a run: a layer larger than the card's pool (the planner's lm_chunk_max(in, 1) == 0: it does not stay even alone; K3.1, 5.5 GiB
+    // a layer in 5-8 entries) goes through the ring entry by entry, a later entry taking an earlier one's blocks, while the stream plans, uploads and frees each
+    // entry once a pass. A second sub-chunk visits the entries again in the same pass and could read experts already replaced (lm-plan-once assumes the layer
+    // stays). Guard: such a layer runs one sub-chunk a super-chunk, the super-chunk sized with the experts' rows counted per token, each entry once a pass as in a
+    // prompt pass. A layer that stays (Qwen3.8 at 2 or 6 entries) keeps the sub-chunks. An explicit --moe lm-sub keeps them too (the A/B of the guard:
+    // K3.1 true PPL with and without lm-sub=2048). shortcut: a guard on the layer's size, upgrade to an entry-major FFN half (each entry over all sub-chunks)
+    int llama_moe_cache_lm_entries_fork();
+    const bool one_sub = sub_opt <= 0 && llama_moe_cache_lm_entries_fork() > 1 && [&] {
+        lm_in in;
+        return llama_moe_cache_lm_in_fork(n_all, 0, n_all, (uint32_t) hp.n_layer(), (double) state_w * sizeof(float), in) && lm_chunk_max(in, 1) == 0;
+    }();
+    if (rows) { rows->b_tok = b_tok; rows->b_full = b_full; rows->one_sub = one_sub; }
+    if (lm_super_opt > 0) { const uint32_t S = std::min(lm_super_opt, n_all); g_lm_sub_call = one_sub ? (int64_t) S : sub_opt > 0 ? sub_opt : 2048; return S; }
     // the room with no sub-chunk, not capped at the call (a cap at n_all gave MiMo 12 GB 483 MiB of 1430, then 256-token super-chunks: 2026-12-03)
     const uint32_t S0 = llama_moe_cache_lm_super_fork(1u << 30, 0, b_tok, 0.0);
     if (S0 == 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return n_all; }
     const double R = (double) S0 * b_tok;
+    if (one_sub) {
+        // the fewest super-chunks the room allows, equal sizes (as rule 3): each one streams the layer once
+        const uint32_t S_max = (uint32_t) std::max(256.0, std::min((double) n_all, std::floor(R / (b_tok + b_full))));
+        const uint32_t k = (n_all + S_max - 1) / S_max, S = (n_all + k - 1) / k;
+        g_lm_sub_call = S;
+        LLAMA_LOG_WARN("%s: a layer larger than the pool, in %d entries: one sub-chunk a super-chunk, room %.0f MiB: super-chunk %u (%u a call)\n", __func__, llama_moe_cache_lm_entries_fork(), R / 1048576.0, S, (n_all + S - 1) / S);
+        return S;
+    }
     auto S_of = [&](double s) { return (uint32_t) std::max(256.0, std::min((double) n_all, std::floor((R - b_full * s) / b_tok))); };
     auto k_of = [&](double s) { const uint32_t S = S_of(s); return (n_all + S - 1) / S; };
     int64_t s = 2048;
@@ -5849,8 +5905,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
         return true;
     }();
+    // Kimi K3.1 (kimi-k31.cpp): the state rows are the stream and the FFN input, the residual checkpoints carried rows. Opt-in until its output is checked:
+    // only with --moe layer-major=N given (not the default -2, not auto). Refused: a shared-indexer layer (it reads the selection of a layer before it,
+    // not carried), and rollback snapshots (n_rs_seq: the recurrent memory cannot replay a chunk, the call would abort)
+    const bool lm_k31_ok = [&] {
+        if (model.arch != LLM_ARCH_KIMI_K31 || lm_size == 0 || cparams.n_rs_seq != 0) { return false; }
+        for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
+        return true;
+    }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || lm_glm_ok;
-    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2;   // builders with the FFN halves (lm-half-fork.h)
+    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
     const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
     if (lm_size != 0 && !lm_replay && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {
         static int said_nr = 0;
@@ -6075,8 +6139,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // them without a pageable bounce. One buffer per context, kept between calls and grown to the largest call (host memory only: a grow frees and allocates once)
     float * lm_state_p = nullptr;
     size_t  lm_state_n = 0;
-    const bool lm_hc = lm_hc0;   // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state
-    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc ? (int64_t) model.hparams.dsv4_hc_mult : 1);
+    // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state; K3.1 the same way, 2 x n_embd
+    const bool lm_hc = lm_hc0 || lm_k31_ok;
+    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc0 ? (int64_t) model.hparams.dsv4_hc_mult : lm_k31_ok ? 2 : 1);
     if (lm_n > 1) {
         lm_state_n = (size_t) n_tokens_all * (size_t) lm_embd;
         std::lock_guard<std::mutex> lk(lm_buf_mtx);
@@ -6090,12 +6155,23 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             GGML_ASSERT(lb && "layer-major: no host memory for the state rows");
         }
         lm_state_p = (float *) ggml_backend_buffer_get_base(lb.get());
+        static const bool carry_pin = [] { const char * x = llama_moe_get_opt("lm-carry-pin"); return x && atoi(x) != 0; }();
+        if (carry_pin && g_lm_carry_owner != this) {   // the carried rows pinned as the state rows: the copies in at the link's rate, out async
+            ggml_backend_dev_t od = model.dev_output();
+            if (ggml_backend_buffer_type_t hb = od ? ggml_backend_dev_host_buffer_type(od) : nullptr) {
+                if (g_lm_carry_owner) { g_lm_carry.unpin(); }   // another context's blocks (one layer-major context at a time)
+                g_lm_carry_hb = hb; g_lm_carry_owner = this;
+                g_lm_carry.pin_alloc = lm_carry_pin_alloc; g_lm_carry.pin_free = lm_carry_pin_free;
+            }
+        }
+        g_lm_carry.begin(n_tokens_all);   // carried rows of this call (llama-lmcarry-fork.h)
         static int said = 0;
         if (said++ < 4) { LLAMA_LOG_WARN("%s: layer-major: %lld tokens in %zu groups of %d layers, state %.1f MiB\n", __func__, (long long) n_tokens_all, lm_n, lm_size,
                                          lm_state_n * sizeof(float) / 1048576.0); }
     }
     void llama_lm_phase_set_fork(int ph);
-    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); } } } lm_reset { lm_n > 1 };   // every return
+    bool llama_moe_cache_lm_hold_fork(int il);
+    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(-1); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
     for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
     const bool lm_on = lm_n > 1, lm_last = lm_g + 1 == lm_n;
     const int  lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
@@ -6110,9 +6186,31 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const int64_t tn = ggml_time_us();
             if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; t_ph[0] = t_ph[1] = t_ph[2] = 0; for (int q = 0; q < 3; ++q) { g_lm_bld_us[q] = 0; g_lm_prep_us[q] = 0; g_lm_ub_n[q] = 0; for (int w = 0; w < 7; ++w) { g_lm_step_us[q][w] = 0; } } } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; t_ph[lm_phase[lm_g - 1]] += tn - t_mark; }
             up_mark = up; t_mark = tn;
+            // what the drive read in each half, what the reads made each half wait for (the read-ahead's lead, --moe lm-read), the read-aheads the RAM pool cut
+            // short (out of blocks: a deeper lead cannot help) and the carried rows' copies in (llama-lmcarry-fork.h), said with the uploads
+            int64_t llama_moe_cache_lm_ahead_cut_fork();
+            static int64_t ssd_mark = 0, ssd_ph[3] = {}, wt_mark = 0, wt_ph[3] = {}, cut_mark = 0, cut_ph[3] = {};
+            struct ggml_rampool_stats rps; ggml_rampool_stats_fork(&rps, false);
+            const int64_t ssd = (int64_t) rps.cold_bytes, wt = (int64_t) ggml_rampool_wait_us_fork(), cut = llama_moe_cache_lm_ahead_cut_fork();
+            if (lm_g == 0) { for (int q = 0; q < 3; ++q) { ssd_ph[q] = wt_ph[q] = cut_ph[q] = 0; } g_lm_carry_in_b = 0; g_lm_carry_in_us = 0; }
+            else { const int q = lm_phase[lm_g - 1]; ssd_ph[q] += ssd >= ssd_mark ? ssd - ssd_mark : ssd; wt_ph[q] += wt - wt_mark; cut_ph[q] += cut - cut_mark; }   // a reset in between: the bytes since
+            ssd_mark = ssd; wt_mark = wt; cut_mark = cut;
             if (lm_last && said_up++ < 8) {
                 LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB in %.1f s, FFN halves %.2f GB in %.1f s\n", __func__,
                         up_ph[1] / 1e9, t_ph[1] / 1e6, up_ph[2] / 1e9, t_ph[2] / 1e6);
+                const double G = 1073741824.0, cin_s = g_lm_carry_in_us.load() / 1e6;
+                LLAMA_LOG_WARN("%s: layer-major: SSD this call: attention halves %.2f GiB (%.2f GB/s over their %.1f s), FFN halves %.2f GiB (%.2f GB/s over %.1f s), %.2f GiB "
+                        "in all (the \"SSD read by layer\" line's total); reads waited for %.1f s in the attention halves, %.1f s in the FFN halves; read-aheads cut short "
+                        "(RAM pool out of blocks): %lld, %lld; carried rows in: %.1f GB in %.1f s (%.1f GB/s)\n", __func__,
+                        ssd_ph[1] / G, t_ph[1] > 0 ? ssd_ph[1] / (t_ph[1] * 1e3) : 0.0, t_ph[1] / 1e6, ssd_ph[2] / G, t_ph[2] > 0 ? ssd_ph[2] / (t_ph[2] * 1e3) : 0.0,
+                        t_ph[2] / 1e6, (ssd_ph[0] + ssd_ph[1] + ssd_ph[2]) / G, wt_ph[1] / 1e6, wt_ph[2] / 1e6, (long long) cut_ph[1], (long long) cut_ph[2],
+                        g_lm_carry_in_b.load() / 1e9, cin_s, cin_s > 0.0 ? g_lm_carry_in_b.load() / 1e9 / cin_s : 0.0);
+                {   const lm_hold_stats & hd = g_lm_hold;
+                LLAMA_LOG_WARN("%s: layer-major hold: %d of %d FFN halves held, %u super-chunks a call at most (the smallest %u tokens), one sub-chunk each, "
+                        "%d entry a layer at most (1: held whole), %d ended by a lend; held uploads %.2f GB = %.2f x their layers' experts (worst layer %d: %.2f x); "
+                        "not held: %d class short of a layer, %d room under 256 tokens, %d too few blocks for one entry after the lend came back, the rest's uploads "
+                        "%.2f GB; %lld lent blocks given back before them\n", __func__, hd.held, hd.ffn, hd.k_max, hd.S_min, hd.ent_max, hd.ended, hd.up / 1e9,
+                        hd.layer > 0.0 ? hd.up / hd.layer : 0.0, hd.worst_il, hd.worst, hd.no_class, hd.no_room, hd.no_blocks, hd.up_rest / 1e9, (long long) hd.back); }
                 LLAMA_LOG_WARN("%s: layer-major: before the compute (build, alloc, inputs): attention halves %.1f s over %lld graphs, FFN halves %.1f s over %lld graphs\n", __func__,
                         g_lm_prep_us[1] / 1e6, (long long) g_lm_ub_n[1], g_lm_prep_us[2] / 1e6, (long long) g_lm_ub_n[2]);
                 int64_t rs[4]; ggml_backend_sched_realloc_stats_fork(rs, true);
@@ -6122,8 +6220,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 LLAMA_LOG_WARN("%s: layer-major: this call built graphs in %.2f s, allocated them in %.2f s (%lld allocations); %lld reallocations: %.2f s waiting for the backends, %.2f s re-planning; %lld placed by a kept plan\n", __func__,
                         g_lm_bld_us[0] / 1e6, g_lm_bld_us[1] / 1e6, (long long) g_lm_bld_us[2], (long long) rs[0], rs[1] / 1e6, rs[2] / 1e6, (long long) rs[3]);
                 for (int h = 1; h < 3; ++h) {   // the steps between process_ubatch's marks (g_st_m 0..7: entry, apply+tail, graph, alloc, inputs, set_inputs, ...)
-                    LLAMA_LOG_WARN("%s: layer-major: %s halves, s between marks 0-1 %.2f 1-2 %.2f 2-3 %.2f 3-4 %.2f 4-5 %.2f 5-6 %.2f 6-7 %.2f\n", __func__, h == 1 ? "attention" : "FFN",
-                            g_lm_step_us[h][0] / 1e6, g_lm_step_us[h][1] / 1e6, g_lm_step_us[h][2] / 1e6, g_lm_step_us[h][3] / 1e6, g_lm_step_us[h][4] / 1e6, g_lm_step_us[h][5] / 1e6, g_lm_step_us[h][6] / 1e6);
+                    LLAMA_LOG_WARN("%s: layer-major: %s halves, s between marks 0-1 %.2f 1-2 %.2f (%.2f of it waiting for the previous graph) 2-3 %.2f 3-4 %.2f 4-5 %.2f 5-6 %.2f 6-7 %.2f\n", __func__, h == 1 ? "attention" : "FFN",
+                            g_lm_step_us[h][0] / 1e6, g_lm_step_us[h][1] / 1e6, g_lm_sync_us[h] / 1e6, g_lm_step_us[h][2] / 1e6, g_lm_step_us[h][3] / 1e6, g_lm_step_us[h][4] / 1e6, g_lm_step_us[h][5] / 1e6, g_lm_step_us[h][6] / 1e6);
+                    g_lm_sync_us[h] = 0;
                 }
                 void llama_moe_cache_ssd_log_fork(const char * when);
                 llama_moe_cache_ssd_log_fork("layer-major call");
@@ -6139,13 +6238,54 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // the super-chunk: --moe lm-super, else the whole call; a graph the pool refuses (its MUL_MAT_ID rows grow with the tokens) halves it for the rest of the
         // call (shortcut: halving, not the FFN half's own lend line; compute S from that line once it is measured)
         static uint32_t lm_S_call = 0;
-        static int64_t  lm_S_n    = -1;
+        static int64_t  lm_S_n    = -1, lm_sub_v = 2048;
+        static lm_ffn_rows lm_rows;
         const uint32_t n_all = (uint32_t) n_tokens_all;
         if (lm_S_n != n_tokens_all || lm_g == 1) {
-            lm_S_call = lm_ffn_super(model, n_all, lm_super_opt);
+            lm_S_call = lm_ffn_super(model, n_all, lm_super_opt, lm_embd, &lm_rows);
+            lm_sub_v  = g_lm_sub_call.load();
             lm_S_n = n_tokens_all;
+            g_lm_hold = {};
         }
         uint32_t S = lm_S_call;
+        g_lm_sub_call = lm_sub_v;   // a held layer before this one set its own
+        // fork (--moe lm-hold-fit=1, default off): a layer the guard above streams again for every super-chunk (several ring entries, larger than the pool beside
+        // the lend) is held instead when its size class keeps all its experts beside a smaller lend (llama_moe_cache_lm_hold_room_fork): one sub-chunk a
+        // super-chunk sized from that room (lm_hold_super), the layer uploaded once a call. Kimi K3.1 on PC1 (6.7 GiB pools, 5.4 GiB layers): CUDA0's 6.15 MiB
+        // layers hold with ~0.8 GiB of lend (super-chunks of ~540 tokens at 12.4k); CUDA1's 6.15 MiB class has 721 blocks for 896 experts (--moe lm-hold-class=1
+        // sizes it for a layer) and the 7.55 / 6.85 MiB layers are larger than the stream area: those stay as before. The attention halves' lend (~4.4 GiB, kept
+        // to the call's end otherwise) goes back before a held half. A held half streams its layer as one entry (cs_chunks), the layer's own blocks: in the call's
+        // entries (4 on K3.1) entries 1-3 are stream shadows, freed at every graph, and k31hold (lmk31b) uploaded a held layer 0.25 + 0.75 x k times (16.75 x at
+        // 22 super-chunks). Checked twice by the stream's own block count: after the lend came back (else not held) and after each graph's lend (else the hold
+        // ends: llama_moe_cache_pp_short_fork). shortcut: the room is an estimate, nothing pins the blocks; the call's line "layer-major hold:" says the held
+        // layers' uploads against their bytes (1.0 = once) and the entries their graphs were built with (1)
+        // default off: k31hold (lmk31b, 2026-12-03) re-uploaded the held layers 0.25 + 0.75 x k times (chunks 1-3 are stream shadows, freed at every graph)
+        static const bool lm_hold_fit = [] { const char * x = llama_moe_get_opt("lm-hold-fit"); return x && atoi(x) != 0; }();
+        int64_t llama_moe_cache_up_bytes_fork();
+        double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b);
+        const int il_f = (int) lm_groups[lm_g].a;
+        double hold_lb = 0.0, hold_room = -1.0;
+        uint32_t S_hold = 0;
+        bool hold_short = false;
+        // after a lend ended a hold the room's estimate is short for this call: the rest is not held (an ended half runs its super-chunks in the call's entries)
+        if (lm_hold_fit && lm_rows.one_sub && lm_super_opt == 0 && g_lm_hold.ended == 0) {
+            hold_room = llama_moe_cache_lm_hold_room_fork(il_f, &hold_lb);
+            S_hold = hold_room > 0.0 ? lm_hold_super(n_all, hold_room, lm_rows.b_tok, lm_rows.b_full, 256) : 0;
+            if (S_hold > 0) {
+                size_t llama_moe_cache_lend_down_fork();
+                bool   llama_moe_cache_lm_hold_ok_fork(int il);
+                g_lm_hold.back += (int64_t) llama_moe_cache_lend_down_fork();   // the attention halves' lend back first (every card synchronized at the group's start)
+                if (llama_moe_cache_lm_hold_ok_fork(il_f)) {   // the stream's own count: one entry of the whole layer fits (short, its plan would abort)
+                    S = S_hold; g_lm_sub_call = S_hold;
+                } else {
+                    S_hold = 0; hold_short = true; g_lm_hold.no_blocks++;
+                }
+            }
+        }
+        g_lm_hold.ffn++;
+        if (S_hold == 0 && hold_lb > 0.0 && !hold_short) { (hold_room >= 0.0 ? g_lm_hold.no_room : g_lm_hold.no_class)++; }
+        const int64_t up_l0 = llama_moe_cache_up_bytes_fork();
+        llama_moe_cache_lm_hold_fork(S_hold > 0 ? (int) il_f : -1);
         std::vector<llama_pos> b_pos(n_all, 0);
         std::vector<int32_t> b_nsid(n_all, 1), b_idx(LLAMA_MAX_SEQ, 0);
         llama_seq_id b_s0 = 0, b_unq[1] = { 0 };
@@ -6163,7 +6303,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const auto * rb = process_ubatch(ub, ctx_type_to_graph_type(cparams.ctx_type), nullptr, st_b);
             if (!rb && st_b != GGML_STATUS_SUCCESS && st_b != GGML_STATUS_ABORTED && S > 256) {   // the pool refused it (its lend, or the KV zone behind it)
                 S = std::max<uint32_t>(256, S / 2);
-                lm_S_call = S;
+                if (S_hold == 0) { lm_S_call = S; }   // a held layer's own room: the layers after it keep theirs
                 LLAMA_LOG_WARN("%s: layer-major: the FFN half of layer %u over %u tokens did not fit: super-chunks of %u from now on\n", __func__, lm_groups[lm_g].a, ns, S);
                 continue;
             }
@@ -6176,8 +6316,30 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             ggml_backend_sched_synchronize(sched.get());   // its rows are the next layer's input; the next super-chunk's graph reuses the buffers
             s0 += ns;
         }
+        int llama_moe_cache_cs_built_fork();
+        const bool held_kept = llama_moe_cache_lm_hold_fork(-1);   // false: a graph's lend ended the hold (the rest of the half in the call's entries)
+        const int  held_ent  = llama_moe_cache_cs_built_fork();    // a held half's last graph: 1 entry a layer
+        const double up_l = (double) (llama_moe_cache_up_bytes_fork() - up_l0);
+        if (S_hold > 0) {
+            const uint32_t k = (n_all + S - 1) / S;
+            g_lm_hold.held++;
+            g_lm_hold.ended += !held_kept;
+            g_lm_hold.ent_max = std::max(g_lm_hold.ent_max, held_ent);
+            g_lm_hold.k_max = std::max(g_lm_hold.k_max, k);
+            g_lm_hold.S_min = g_lm_hold.S_min == 0 ? S : std::min(g_lm_hold.S_min, S);
+            g_lm_hold.up += up_l; g_lm_hold.layer += hold_lb;
+            if (hold_lb > 0.0 && up_l / hold_lb > g_lm_hold.worst) { g_lm_hold.worst = up_l / hold_lb; g_lm_hold.worst_il = il_f; }
+        } else {
+            g_lm_hold.up_rest += up_l;
+        }
         static int said_b = 0;
-        if (said_b++ < 4) { LLAMA_LOG_WARN("%s: layer-major: FFN half of layer %u over super-chunks of %u tokens (%u a call)\n", __func__, lm_groups[lm_g].a, S, n_all); }
+        if (said_b++ < 4) {
+            LLAMA_LOG_WARN("%s: layer-major: FFN half of layer %u over super-chunks of %u tokens (%u a call)%s\n", __func__, lm_groups[lm_g].a, S, (n_all + S - 1) / S,
+                    S_hold > 0 ? format(", held%s: one sub-chunk each, last graph %d entry a layer, room %.0f MiB, its experts %.2f GB, uploaded %.2f GB",
+                                        held_kept ? "" : " until a lend ended it", held_ent, hold_room / 1048576.0, hold_lb / 1e9, up_l / 1e9).c_str()
+                    : hold_short ? ", not held: too few blocks of its class for one entry after the lend came back"
+                    : hold_lb > 0.0 ? (hold_room >= 0.0 ? ", not held: room under 256 tokens" : ", not held: its class has fewer blocks than experts in front of the tail area") : "");
+        }
         continue;
     }
     do {
@@ -6221,6 +6383,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             thrb.last_tokens = ubatch.n_tokens > 1 ? ubatch.n_tokens : 0;
         }
 
+        if (lm_on) { g_lm_carry.t0 = (int64_t) n_tokens_prev; }   // the pass's rows of the carried tensors (lm-half-fork.h)
         const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
 
         // a call that is taken back and tried again is no measurement (see the out-of-memory path below)
@@ -6404,6 +6567,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             ggml_backend_t be_st = ggml_backend_sched_get_tensor_backend(sched.get(), t_st);
             GGML_ASSERT(be_st != nullptr);
             ggml_backend_tensor_get_async(be_st, t_st, lm_state_p + (size_t) n_tokens_prev * (size_t) lm_embd, 0, ggml_nbytes(t_st));
+            for (const auto & c : res->t_lm_carry_fork) {   // what a later group reads from this one, beside the state (the next group starts after a synchronize)
+                void * p = g_lm_carry.rows(c.name, c.row_b, true);
+                GGML_ASSERT(p && ggml_nbytes(c.t) <= (size_t) ubatch.n_tokens * c.row_b && "layer-major: carried rows out of the call");
+                ggml_backend_t be_c = ggml_backend_sched_get_tensor_backend(sched.get(), c.t);
+                GGML_ASSERT(be_c != nullptr);
+                ggml_backend_tensor_get_async(be_c, c.t, p, 0, ggml_nbytes(c.t));
+            }
             n_tokens_prev += ubatch.n_tokens;
             continue;
         }

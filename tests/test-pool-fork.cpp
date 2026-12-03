@@ -1620,6 +1620,36 @@ static void test_regress_guard_owner() {
     report("random grids: the homes-only rule misses claimed grid bytes (not vacuous)", miss_old > 0, fmt("%ld of %ld bytes", miss_old, n_bytes));
 }
 
+// --moe lm-hold-class=1: the ring's class gets a whole layer in front of the tail area (Kimi K3.1 IQ1_S on PC1, the sizing rounds of 21 blocks a layer)
+static void test_hold_class() {
+    printf("Testing the ring's class sized for a held layer (poolx_hold_class):\n");
+    const size_t M = 1048576;
+    const size_t B685 = (size_t) (6.85 * M), B755 = (size_t) (7.55 * M), B615 = (size_t) (6.15 * M);
+    {   // CUDA1: 6.85 x 42 (2 layers), 7.55 x 168 (8), 6.15 x 756 (36); the round left 73.5 blocks of 6.85; need 896 + 2 + 35
+        std::vector<int32_t> n = { 42, 168, 756 };
+        const std::vector<size_t> B = { B685, B755, B615 }, L = { 2, 8, 36 };
+        const size_t left = (size_t) (73.5 * (double) B685);
+        size_t before = left;
+        for (size_t c = 0; c < n.size(); ++c) { before += (size_t) n[c] * B[c]; }
+        const bool ok = poolx_hold_class(n, B, L, 2, left, 933);
+        size_t after = 0;
+        for (size_t c = 0; c < n.size(); ++c) { after += (size_t) n[c] * B[c]; }
+        report("CUDA1: the 6.15 MiB class reaches a layer + slack + the tail area", ok && n[2] >= 933, fmt("%d %d %d", n[0], n[1], n[2]));
+        report("CUDA1: no more bytes than the pool had, every other class keeps a block a layer", after <= before && n[0] >= 2 && n[1] >= 8, fmt("%zu <= %zu MiB", after / M, before / M));
+        report("CUDA1: taken where a layer has the most blocks (both classes near 21 a layer -> about equal a layer)", std::abs(n[0] / 2.0 - n[1] / 8.0) <= 1.0, fmt("%.1f %.1f", n[0] / 2.0, n[1] / 8.0));
+    }
+    {   // CUDA0: 7.55 x 42 (2 layers), 6.15 x 968 (44): the class holds a layer already, the round's 67.5 blocks of 7.55 go to it
+        std::vector<int32_t> n = { 42, 968 };
+        const bool ok = poolx_hold_class(n, { B755, B615 }, { 2, 44 }, 1, (size_t) (67.5 * (double) B755), 933);
+        report("CUDA0: the class with the most layers gets the round's bytes, the 2-layer class keeps its own", ok && n[0] == 42 && n[1] == 968 + (int32_t) ((size_t) (67.5 * (double) B755) / B615), fmt("%d %d", n[0], n[1]));
+    }
+    {   // a pool that cannot make up a layer even with a block a layer left elsewhere: nothing moves
+        std::vector<int32_t> n = { 10, 300 };
+        const bool ok = poolx_hold_class(n, { B755, B615 }, { 2, 44 }, 1, 0, 933);
+        report("no layer even then: false, nothing moved", !ok && n[0] == 10 && n[1] == 300);
+    }
+}
+
 // layer-major: a done group's cached expert goes after free and empty blocks, before every computed block of the pass; it is evicted, never claimed
 static void test_ring_lm_done() {
     printf("Testing the done group's tier (layer-major):\n");
@@ -1631,6 +1661,49 @@ static void test_ring_lm_done() {
     bool kept = true;   // the old order among tiers 0..10 is unchanged
     for (int a = 0; a < 11; ++a) { for (int b = 0; b < 11; ++b) { static const int r0[11] = { 0, 1, 2, 4, 8, 3, 9, 10, 5, 6, 7 }; kept = kept && ((r0[a] < r0[b]) == (poolx_ring_rank(a) < poolx_ring_rank(b))); } }
     report("tiers 0..10 keep their order", kept);
+    const int h = POOLX_TIER_LM_HELD;
+    bool last = true;
+    for (int u = 0; u < 12; ++u) { last = last && poolx_ring_rank(u) < poolx_ring_rank(h); }
+    report("a held layer's own computed block: after every other tier, costly, evicted", last && poolx_ring_costly(h) && poolx_ring_take(h) == POOLX_TAKE_EVICT);
+}
+
+// a held layer's blocks between the graphs of its FFN half: every graph's lend gives the last pass's stream shadows back (poolx_shadow_drop). k31hold (lmk31b,
+// K3.1 12.4k, a layer in 4 entries: entry 0 the layer itself, 1-3 shadows) uploaded the held layers 16.75 x their experts at 22 super-chunks, 19.75 x at 26
+// (0.25 + 0.75 x k); a held layer as one entry (cs_chunks) goes up once
+static void test_shadow_drop() {
+    printf("Testing a held layer's blocks between graphs (poolx_shadow_drop):\n");
+    {
+        tps p;
+        p.owner   = { 3, POOLX_SHADOW0, POOLX_SHADOW0 - 2, -2, POOLX_ROOM, -1, POOLX_SHADOW0 - 1, -4, 7 };
+        p.home_hi = 6;   // blocks 6.. lie outside the class's home
+        const int32_t n = poolx_shadow_drop(p);
+        const std::vector<int32_t> want = { 3, -1, -1, -2, POOLX_ROOM, -1, -4, -4, 7 };
+        report("shadows' blocks back (home: free, outside: -4); experts, lend, CUDA's room and free blocks stay", n == 3 && p.owner == want && p.free == std::vector<int32_t>{ 1, 2 },
+               fmt("%d given back, %zu on the free list", n, p.free.size()));
+    }
+    // k graphs of one held layer of E experts in N entries, its class E + 2 blocks: the uploads over E
+    auto ratio = [](int E, int N, int k) {
+        tps p;
+        p.owner.assign(E + 2, -1);
+        for (int32_t b = E + 1; b >= 0; --b) { p.free.push_back(b); }
+        const int unit = (E + N - 1) / N;
+        int64_t up = 0;
+        for (int g = 0; g < k; ++g) {
+            poolx_shadow_drop(p);   // the graph's lend (llama_moe_cache_alias_fork)
+            for (int c = 0; c < N; ++c) {
+                const int32_t tag = c == 0 ? 0 : POOLX_SHADOW0 - (c - 1);   // entry 0: layer 0's own blocks, entries 1..: shadows
+                const int n = std::min(unit, E - c * unit);
+                int have = 0;
+                for (int32_t o : p.owner) { have += o == tag; }
+                for (int i = have; i < n && !p.free.empty(); ++i) { p.owner[p.free.back()] = tag; p.free.pop_back(); up++; }
+            }
+        }
+        return (double) up / E;
+    };
+    const double r22 = ratio(896, 4, 22), r26 = ratio(896, 4, 26), r1 = ratio(896, 1, 22);
+    report("regression k31hold row a: 4 entries, 22 super-chunks -> 16.75 x", std::fabs(r22 - 16.75) < 1e-9, fmt("%.2f", r22));
+    report("regression k31hold row b: 4 entries, 26 super-chunks -> 19.75 x", std::fabs(r26 - 19.75) < 1e-9, fmt("%.2f", r26));
+    report("held as one entry: 22 super-chunks -> 1 x", std::fabs(r1 - 1.0) < 1e-9, fmt("%.2f", r1));
 }
 
 int main(int argc, char ** argv) {
@@ -1641,6 +1714,8 @@ int main(int argc, char ** argv) {
     test_regress_ring_depth();
     test_regress_ring_costly();
     test_ring_lm_done();
+    test_hold_class();
+    test_shadow_drop();
     test_block_sizing();
     test_lend_granularity();
     test_ledger_random();
