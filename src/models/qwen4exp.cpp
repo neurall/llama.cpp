@@ -559,7 +559,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         // 0.3 MiB a token) exist for one sub-chunk at a time, the allocator reuses them for the next; only the state rows grow with the super-chunk, so it can
         // cover the call and each expert is uploaded once a layer (as Strata's walk: its rows parked, the experts run once over all of them). The state is a copy
         // on the device, each sub-chunk reads its rows and writes the result back in place
-        static const int64_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 512; }();
+        static const int64_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 2048; }();
         if (n_tokens > lm_sub) {
             ggml_tensor * x = ggml_dup(ctx0, si->h);
             res->add_input(std::move(si));
