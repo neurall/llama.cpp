@@ -1775,6 +1775,78 @@ static int test_ring_grows() {
     return bad;
 }
 
+// --moe lm-dense-stream: the dense set's region R in a K3.1 CUDA0-like pool (class A 7.55 MiB, 108 home blocks, its grid over class B; class B 6.15 MiB, 968
+// stock blocks + R's 2656 + the 35-block tail area last). RESIDENT -> STREAMING (R less the slots and the top to the ring) -> a call's experts and a shadow in R
+// -> the call's end (poolx_home_pass) -> RESIDENT again: the owner tables must come back exactly, R's bytes never free in RESIDENT, the slots never free at all
+static void test_dense_region() {
+    printf("Testing the dense region in a pool (poolx_dense_take / poolx_dense_give):\n");
+    const size_t M = 1048576, BA = (size_t) (7.55 * M), BB = (size_t) (6.15 * M);
+    const int32_t nA = 108, nB = 968 + 2656, tailB = 35;
+    const size_t baseB = (size_t) nA * BA, vol_lo = baseB + (size_t) (nB - tailB) * BB, R_lo = vol_lo - (size_t) 2656 * BB, R_hi = vol_lo;
+    const size_t slots_lo = R_lo + 15070 * M;   // lm_dense_plan's slots for CUDA0 (test-layermajor-fork)
+    const int32_t gA = nA + (int32_t) ((vol_lo - (size_t) nA * BA) / BA);
+    tps a, b;
+    a.owner.assign((size_t) gA, -4); a.home_hi = nA;
+    for (int32_t x = nA - 1; x >= 0; --x) { a.owner[(size_t) x] = -1; a.free.push_back(x); }
+    b.owner.assign((size_t) nB, -1); b.home_hi = nB;
+    for (int32_t x = nB - 1; x >= 0; --x) { b.free.push_back(x); }
+    int n_ev = 0;
+    auto ev = [&](int32_t, int32_t) { n_ev++; };
+    auto resident = [&]() { poolx_dense_take(a, 0, BA, R_lo, R_hi, ev); poolx_dense_take(b, baseB, BB, R_lo, R_hi, ev); };
+    resident();
+    const auto a0 = a.owner, b0 = b.owner;
+    auto in_free = [](const tps & q, int32_t x) { return std::find(q.free.begin(), q.free.end(), x) != q.free.end(); };
+    bool ok_res = true;
+    for (int32_t x = 0; x < nB; ++x) {
+        const size_t lo = baseB + (size_t) x * BB;
+        if (lo + BB > R_lo && lo < R_hi) { ok_res = ok_res && b.owner[(size_t) x] == POOLX_DENSE && !in_free(b, x); }
+    }
+    for (int32_t x = 0; x < gA; ++x) {
+        const size_t lo = (size_t) x * BA;
+        if (lo + BA > R_lo && lo < R_hi) { ok_res = ok_res && a.owner[(size_t) x] == POOLX_DENSE; }
+    }
+    const int32_t rA = poolx_ring_end(0, BA, R_lo, gA), rB = poolx_ring_end(baseB, BB, R_lo, nB);
+    report("RESIDENT: every block of both classes meeting R is the set's, off the free lists", ok_res && n_ev == 0, fmt("%d evictions", n_ev));
+    report("RESIDENT: the ring ends where the stock pool's did (class B 933 = 968 - the tail's 35)", rB == 933 && (size_t) (rA + 1) * BA > R_lo && (size_t) rA * BA <= R_lo,
+           fmt("A %d, B %d", rA, rB));
+    // STREAMING
+    const int32_t gb = poolx_dense_give(a, 0, BA, R_lo, slots_lo) + poolx_dense_give(b, baseB, BB, R_lo, slots_lo);
+    bool ok_str = true;
+    int32_t freeB = 0;
+    for (int32_t x = 0; x < nB; ++x) {
+        const size_t lo = baseB + (size_t) x * BB;
+        if (lo >= R_lo && lo + BB <= slots_lo) { ok_str = ok_str && b.owner[(size_t) x] == -1 && in_free(b, x); freeB++; }
+        if (lo + BB > slots_lo && lo < R_hi) { ok_str = ok_str && b.owner[(size_t) x] == POOLX_DENSE && !in_free(b, x); }   // the slots and the top
+    }
+    for (int32_t x = 0; x < gA; ++x) {
+        const size_t lo = (size_t) x * BA;
+        if (lo >= R_lo && lo + BA <= slots_lo) { ok_str = ok_str && a.owner[(size_t) x] == -4; }
+        if (lo < R_lo && lo + BA > R_lo) { ok_str = ok_str && a.owner[(size_t) x] == POOLX_DENSE; }   // across R's start: stays
+    }
+    report("STREAMING: R in front of the slots is the ring's (B free on its list, A -4), the slots, the top and the edges stay the set's", ok_str,
+           fmt("%d given, %d of B (%.2f GiB)", gb, freeB, freeB * (double) BB / (1024.0 * M)));
+    report("STREAMING: the ring ends at the slots", poolx_ring_end(baseB, BB, slots_lo, nB) == 933 + freeB);
+    // the call puts experts there (B's home blocks, A's grid over R) and a shadow; the call's end (cls_home) and the next decode (RESIDENT)
+    for (int32_t x = 933; x < 933 + 50; ++x) { b.owner[(size_t) x] = 7; b.free.erase(std::find(b.free.begin(), b.free.end(), x)); }
+    b.owner[1000] = POOLX_SHADOW0 - 1; b.free.erase(std::find(b.free.begin(), b.free.end(), 1000));
+    int32_t xa = -1;
+    for (int32_t x = 0; x < gA && xa < 0; ++x) { if ((size_t) x * BA >= R_lo + 100 * M) { xa = x; } }
+    a.owner[(size_t) xa] = 3;
+    for (int pass = 0; pass < 2; ++pass) { poolx_home_pass(a, pass, [](int32_t, int32_t) {}); poolx_home_pass(b, pass, [](int32_t, int32_t) {}); }
+    bool kept = true;
+    for (int32_t x = 0; x < nB; ++x) { const size_t lo = baseB + (size_t) x * BB; if (lo + BB > slots_lo && lo < R_hi) { kept = kept && b.owner[(size_t) x] == POOLX_DENSE; } }
+    report("the call's end (poolx_home_pass) leaves the set's blocks alone", kept && a.owner[(size_t) xa] == -4);
+    n_ev = 0;
+    resident();
+    std::sort(b.free.begin(), b.free.end());
+    std::vector<int32_t> want_free;
+    for (int32_t x = 0; x < nB; ++x) { if (b0[(size_t) x] == -1) { want_free.push_back(x); } }
+    report("RESIDENT again: the owner tables as before the call, R's experts and the shadow evicted (51)", a.owner == a0 && b.owner == b0 && b.free == want_free && n_ev == 51,
+           fmt("%d evictions", n_ev));
+    // a claim of class A across R's start writes its own bytes only: the set's tag stays (poolx_take_bytes)
+    report("tags: dense is no room, no shadow, no -1..-4", POOLX_DENSE != POOLX_ROOM && POOLX_DENSE > POOLX_SHADOW0 && POOLX_DENSE < -4);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1785,6 +1857,7 @@ int main(int argc, char ** argv) {
     test_ring_lm_done();
     test_hold_class();
     test_shadow_drop();
+    test_dense_region();
     test_block_sizing();
     test_lend_granularity();
     test_ledger_random();
