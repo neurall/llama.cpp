@@ -14413,3 +14413,6 @@ lmk31b-k31h-a-pf12k,2026-12-03 15:34:11,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-o
 lmk31b-k31h-b-pf12k,2026-12-03 15:48:26,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31b variants v test pf12k n=2,,
 lmk31b-k31p-off-pf14k,2026-12-03 16:13:21,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31b variants v test pf14k n=2,,
 lmk31c-k31c-pin-pf12k,2026-12-03 16:50:40,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31c variants v test pf12k n=2,,
+lmk31c-k31c-nopin-pf12k,2026-12-03 17:00:05,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31c variants v test pf12k n=2,,
+lmk31c-k31c-r4-pf12k,2026-12-03 17:09:24,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31c variants v test pf12k n=2,,
+lmk31c-k31c-pinppl-pf14k,2026-12-03 17:18:51,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31c variants v test pf14k n=2,,
