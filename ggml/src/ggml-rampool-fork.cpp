@@ -127,7 +127,8 @@ struct rp_pool {
     std::deque<rp_job>      demand;     // what callers wait for
     std::deque<rp_job>      pf;         // reads ahead for predicted later layers: a reader takes one only when no demand waits
     int                     pf_busy = 0;      // reads ahead in flight (readers on one)
-    double                  pf_cap  = 1.0;    // how many may be (rp_ahead_cap_next: the drive's bandwidth beside the demand reads)
+    double                  pf_cap  = 1.0;    // how many may be during decode (rp_ahead_cap_next: the drive's bandwidth beside the demand reads)
+    std::atomic<bool>       decode{false};    // the cache's last step was a decode step: the cap holds (a prompt's reads ahead are its stream, no cap)
     std::vector<std::thread> readers;
     // the readers' own count (rp_tune_step on their rate): windows of >= 1 s and >= 1 GiB in which every take left work in the queue; a reader holds one
     // slice (about 5 reads in flight), a fill thread about 32, so the fill's count says little about theirs (K3.1: 8 readers 41 in flight, b15843's 16 86)
@@ -441,7 +442,7 @@ void rp_reader(rp_pool * p) {
         {
             std::unique_lock<std::mutex> lk(p->mu);
             if (p->rd_tune.settled && p->rd_running > p->rd_tune.n) { p->rd_running--; break; }
-            p->work_cv.wait(lk, [p]() { return p->stop || !p->demand.empty() || (!p->pf.empty() && p->pf_busy < (int) p->pf_cap); });
+            p->work_cv.wait(lk, [p]() { return p->stop || !p->demand.empty() || (!p->pf.empty() && (!p->decode.load(std::memory_order_relaxed) || p->pf_busy < (int) p->pf_cap)); });
             if (p->stop) { break; }
             const bool from_pf = p->demand.empty();
             if (!from_pf && p->pf_busy > 0 && p->demand.size() > 1) { p->pf_cap = rp_ahead_cap_next(p->pf_cap, true, p->rd_running); }   // decode's reads queue up behind reads ahead
@@ -1194,6 +1195,13 @@ GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_
 
 // The reads ahead still queued (no reader took them) are dropped, their blocks freed (user 2026-12-03: "stop lm read-ahead on decode start"): a layer-major walk
 // queues the next layers' experts by the thousand, decode's demands then wait behind them and its hot experts lose their blocks to them. Returns the count.
+GGML_API void ggml_rampool_phase_fork(bool decode) {   // declared where it is used, no header edit: the cache's step says which phase runs
+    rp_pool * p = g_rp;
+    if (p == nullptr || p->decode.load(std::memory_order_relaxed) == decode) { return; }
+    p->decode.store(decode, std::memory_order_relaxed);
+    if (!decode) { p->work_cv.notify_all(); }   // the readers held back by the cap may go
+}
+
 GGML_API size_t ggml_rampool_ahead_drop_fork(void) {   // declared where it is used, no header edit
     rp_pool * p = g_rp;
     if (p == nullptr) { return 0; }
