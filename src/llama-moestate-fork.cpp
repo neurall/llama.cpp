@@ -910,11 +910,11 @@ void llama_moe_decision_fork(const char * name, const char * value, const char *
     for (auto & d : g_decisions) {
         if (d.name == name) {
             // a changed value, or a new reason of the pass size (once per prompt call); not every reason update: some tuners rewrite theirs with live numbers each step
-            if (d.value != value || (d.why != why && strcmp(name, "ubatch") == 0)) { LLAMA_LOG_WARN("%s: decision %s = %s (%s)\n", __func__, name, value, why); llama_moe_stats_log_fork("DEC", line.c_str()); }
+            if (d.value != value || (d.why != why && strcmp(name, "ubatch") == 0)) { { std::string k(name); for (char & ch : k) { if (ch == ' ') { ch = '_'; } } LLAMA_LOG_WARN("DECISION %s: %s (%s)\n", k.c_str(), value, why); } llama_moe_stats_log_fork("DEC", line.c_str()); }
             d.value = value; d.why = why; d.t = t; return;   // the reason follows the live numbers too (a tuner updates it as it measures)
         }
     }
-    LLAMA_LOG_WARN("%s: decision %s = %s (%s)\n", __func__, name, value, why);
+    { std::string k(name); for (char & ch : k) { if (ch == ' ') { ch = '_'; } } LLAMA_LOG_WARN("DECISION %s: %s (%s)\n", k.c_str(), value, why); }
     llama_moe_stats_log_fork("DEC", line.c_str());
     g_decisions.push_back({ name, value, why, t });
 }

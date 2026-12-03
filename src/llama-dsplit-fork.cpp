@@ -3418,7 +3418,7 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
             static int64_t logged_pos0 = -2; static int logged_choice = -1;
             if (g_dsf_seen_pos0 != logged_pos0 || choice != logged_choice) {
                 logged_pos0 = g_dsf_seen_pos0; logged_choice = choice;
-                LLAMA_LOG_WARN("split planner: %s\n", g_plan_why.c_str());
+                LLAMA_LOG_WARN("DECISION split_plan: split planner: %s\n", g_plan_why.c_str());
                 llama_moe_stats_log_fork("PLN", g_plan_why.c_str());
             }
         } else {
@@ -3824,7 +3824,7 @@ void llama_dsplit_report_fork(int64_t n_tokens, int64_t us) {
         const std::string line = format("prompt_tokens=%lld passes=%u pass_tokens=%u staging_slots=%d mode=%s gpus=%s skipped=%s helper_token_share=%.2f "
                 "helper_expert_share=%.2f cards=%s prompt_tps=%.1f one_card_tps=%s split_tps=%s chosen_by=\"%s\"", (long long) n_tokens, passes, pass, slots, mode.c_str(),
                 gpus.c_str(), skipped.c_str(), tok_share, exp_share, cards.c_str(), (double) n_tokens * 1e6 / (double) us, one.c_str(), spl.c_str(), by.c_str());
-        LLAMA_LOG_WARN("prefill decision: %s\n", line.c_str());
+        LLAMA_LOG_WARN("DECISION prefill: prefill decision: %s\n", line.c_str());
         llama_moe_stats_log_fork("PRE", line.c_str());
     }
     g_pending  = -1;

@@ -7059,7 +7059,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     const auto refuse = [&](const char * why) {
         static int n_log = 0;
         if (llama_dsplit_cur_fork() == 1 && n_log++ < 4) {
-            LLAMA_LOG_WARN("dense split: the planner chose it for this pass of %lld tokens, the graph is built without ranges: %s\n", (long long) n_tokens, why);
+            LLAMA_LOG_WARN("DECISION dense_split: the planner chose it for this pass of %lld tokens, the graph is built without ranges: %s\n", (long long) n_tokens, why);
         }
         return false;
     };

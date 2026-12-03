@@ -5915,16 +5915,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || lm_glm_ok;
     const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
+    bool lm_said = false;   // this call's DECISION layer_major line went out (one a prompt call, user 2026-12-04: "all planner decisions logged with unique keywords")
     const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
     if (lm_size != 0 && !lm_replay && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {
         static int said_nr = 0;
-        if (said_nr++ < 4) { LLAMA_LOG_WARN("layer-major decision: rule=memory tokens=%lld mode=passes (this memory cannot replay a pass view)\n", (long long) n_tokens_all); }
+        lm_said = true; if (said_nr++ < 4) { LLAMA_LOG_WARN("DECISION layer_major: rule=memory tokens=%lld mode=passes (this memory cannot replay a pass view)\n", (long long) n_tokens_all); }
     }
     if (lm_size != 0 && lm_replay && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
             lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
-            LLAMA_LOG_WARN("layer-major decision: rule=forced tokens=%lld passes=%lld group=%d mode=layer\n", (long long) n_tokens_all, (long long) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), lm_size);
+            lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=forced tokens=%lld passes=%lld group=%d mode=layer\n", (long long) n_tokens_all, (long long) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), lm_size);
         } else if (lm_size == -2) {
             lm_in in;
             const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
@@ -5935,7 +5936,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 // what the RAM pool can still keep is read once by the passes as well (the first pass fills it): only the rest is read again every pass
                 const bool take = lm_default_take(M, in.hold_b, passes);
                 if (take) { lm_groups = lm_fixed_groups(L, 1); }
-                LLAMA_LOG_WARN("layer-major decision: rule=default tokens=%lld passes=%u drive_gb=%.2f hold_gb=%.2f mode=%s\n", (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer" : "passes");
+                lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=default tokens=%lld passes=%u drive_gb=%.2f hold_gb=%.2f mode=%s\n", (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer" : "passes");
                 LLAMA_LOG_WARN("%s: layer-major default: %lld tokens in %u passes, %.2f GB of experts on the drives only, %.2f GB of room in the RAM pool: %s\n", __func__,
                         (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer by layer (--moe layer-major=0: passes)" : "passes");
             }
@@ -5952,6 +5953,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 const double t_lm = estimate_layermajor_time(in, k, &p), t_pass = lm_passes_time(in, n_ubatch_call, 0);
                 const bool take = t_lm > 0.0 && (t_pass <= 0.0 || t_lm < t_pass);
                 if (take) { lm_groups = p.groups; n_ubatch_call = p.chunk; }
+                lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=auto tokens=%lld chunks=%u est_s=%.1f passes_s=%.1f mode=%s\n", (long long) n_tokens_all, k, t_lm / 1e6, t_pass / 1e6, take ? "layer" : "passes");
                 LLAMA_LOG_WARN("%s: layer-major auto: %lld tokens, chunk max %u (a layer held %s), %u chunks of %u: %s %.1f s (%zu groups; drives %.1f, uploads %.1f, compute %.1f s) vs passes of %u %.1f s\n", __func__,
                         (long long) n_tokens_all, c_max, c_max2 > 0 ? "with the next beside it" : "alone", k, p.chunk, take ? "taken" : "not taken", t_lm / 1e6, p.groups.size(), p.ssd_us / 1e6, p.link_us / 1e6, p.comp_us / 1e6, n_ubatch_call, t_pass / 1e6);
                 {   // the fit it computed: each group's kind (H2 held with room for the next, H held, S streamed, +R read again from the drives every chunk), layers, bytes
@@ -5971,6 +5973,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             }
         }
         if (lm_groups.size() < 2) { lm_groups.clear(); }
+    }
+    if (!lm_said && n_tokens_all > 32) {   // a prompt call the layer walk never weighed: the reason in the same line form
+        const char * why = lm_size == 0 ? "off" : !(model.arch == LLM_ARCH_OLMOE || lm_arch) ? "arch" : n_tokens_all <= (int64_t) n_ubatch_call ? "one_pass"
+                         : cparams.embeddings ? "embeddings" : g_split_sub ? "split_sub" : !lm_replay ? "memory" : (lm_size == -2 && !cparams.moe_cache) ? "no_cache" : "no_input";
+        LLAMA_LOG_WARN("DECISION layer_major: rule=%s tokens=%lld mode=passes\n", why, (long long) n_tokens_all);
     }
     // fork (--moe lm-experts=1, with layer-major on; qwen4exp): every layer in two halves, as a prompt engine that streams a layer's experts once for many
     // chunks: its attention half chunk by chunk (the memory replays each chunk), then its FFN half over super-chunks of the call's tokens (--moe lm-super=N,
