@@ -6627,6 +6627,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
             if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
             if (n_dropped && !j.stream && !j.skipped) { (*n_dropped)++; }   // an expert the cache was to hold: lost like an evicted one
         };
+        int64_t busy_t0 = 0;
         for (int spin = 0; ; ++spin) {
             bool busy = false;
             {
@@ -6657,6 +6658,8 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
                 }
             }
             if (!busy) { break; }
+            if (spin == 0) { busy_t0 = ggml_time_us(); }
+            if (spin == 20000) { LLAMA_LOG_WARN("moe-cache: kv-tail: the zone waits for an upload into a block it takes (%.2f s so far)\n", (ggml_time_us() - busy_t0) / 1e6); }
             GGML_ASSERT(spin < 200000 && "kv-tail: an upload into the blocks taken for the KV never finished");
             std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
@@ -7176,8 +7179,15 @@ bool llama_moe_cache_kv_tail_prepare_fork(ggml_backend_sched_t sched, int32_t n_
         kv_tail_pad_zero(mc);   // a retype or a new request since the last call: rows past the cells are zeroed again
         return false;
     }
+    const int64_t t0 = ggml_time_us();
     if (sched) { ggml_backend_sched_synchronize(sched); }   // the previous graph may still read the rows and the blocks that change hands
+    const int64_t t1 = ggml_time_us();
     kv_tail_plan(mc, 0, reset, false, n_tokens, false);
+    const int64_t t2 = ggml_time_us();
+    if (t2 - t0 > 500000) {   // a zone change that stalled the call: the graphs before it (sync) or the blocks it takes (uploads in flight into them)
+        LLAMA_LOG_WARN("moe-cache: kv-tail: the zone change of a %d-token call took %.2f s: %.2f s waiting for the graphs before it, %.2f s laying out (blocks under uploads)\n",
+                n_tokens, (t2 - t0) / 1e6, (t1 - t0) / 1e6, (t2 - t1) / 1e6);
+    }
     flush_tables();
     kv_tail_pad_zero(mc);   // the zone moved or grew: its new rows held expert bytes (poison NaN)
     return g_kv_epoch.load() != g_kv_epoch_built;
