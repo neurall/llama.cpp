@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+g2-off,glm35,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190,layer-major=0",
+g2-def,glm35,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190",
+g2-on,glm35,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190,layer-major=1,lm-experts=1",
