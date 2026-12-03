@@ -6962,11 +6962,6 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
 // blocks); until 2026-11-11 it grew in steps of 2048 or 10240 cells, half a step ahead (GLM 3.5: up to 193 MiB of empty rows, 19 expert blocks).
 // The lend in front of it is the most a graph of this size needed before (moe_alias remembers it), so a known size never moves the zone after its graph is built.
 uint32_t llama_kv_decode_pad_get_fork(void);   // llama-kv-cache.cpp: the pad of a one-token pass (declared here, no header edit)
-// fork (layer-major): the lend the call's FFN half will borrow, known at the call's start (llama-context lm_ffn_super): the zone is laid out behind it then,
-// not moved under the call's uploads later; 0 outside a layer-major call (llama_moe_cache_lm_group_fork clears it at the head group)
-// shortcut: one value for every card (one graph per card, same shape), per card once a split layer-major runs
-static std::atomic<size_t> g_lm_lend_floor{0};
-void llama_moe_cache_lm_lend_floor_fork(size_t bytes) { g_lm_lend_floor.store(bytes); }
 static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, bool allow_shrink, int32_t n_tokens, bool dry) {
     bool any = false;
     for (auto & ap : mc->alias) {
@@ -6999,7 +6994,6 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         // block (2026-10-18, pool ledger). The lend's end is rounded as kv_layout lays it out (the block edge it ends on).
         size_t lr = ap.kv_start;
         size_t lend_min = kv_lend_round(ap, ap.dec_need);   // the least any graph borrows (a decode graph's, measured): the zone may go back down to here
-        if (const size_t fl = g_lm_lend_floor.load(); fl > 0) { const size_t nb = kv_lend_round(ap, fl); lr = std::max(lr, nb); lend_min = std::max(lend_min, nb); }
         if (n_tokens > 0) {
             const auto it = need_exact(ap, n_tokens);   // (not a start-up estimate once graphs that ran rule: its lend would push the zone past what the pass leaves)
             if (it != ap.need_tok.end()) {
@@ -7173,7 +7167,6 @@ bool llama_moe_cache_kv_tail_prepare_fork(ggml_backend_sched_t sched, int32_t n_
         }
     }
     const bool reset = n_tokens < 64;   // a decode graph ends the plan of the last prompt
-    if (reset) { g_lm_lend_floor.store(0); }   // and any layer-major call's lend floor (one that stopped before its head group)
     if (!kv_tail_plan(mc, 0, reset, false, n_tokens, true)) {
         if (reset) { kv_tail_plan(mc, 0, true, false, n_tokens, false); }   // only the plan resets (no change of the zones)
         kv_tail_pad_zero(mc);   // a retype or a new request since the last call: rows past the cells are zeroed again
@@ -11938,7 +11931,6 @@ static void lm_read_ahead(int il_lo) {
 }
 void llama_moe_cache_lm_group_fork(int il_lo, int il_hi) {
     g_lm_lo.store(il_lo); g_lm_hi.store(il_hi);
-    if (il_lo == il_hi) { g_lm_lend_floor.store(0); }   // the head group: the call's layers are done
     if (il_hi == il_lo + 1) { lm_read_ahead(il_lo); }
 }
 // bytes uploaded to the cards so far (layer-major: what each half of a layer uploads)

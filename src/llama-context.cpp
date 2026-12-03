@@ -5174,8 +5174,8 @@ static int fork_cuda_last_oom(int * device, size_t * bytes, double * fit) {   //
 // dev, LLAMA_STEP_TIME: host timestamps of a decode call (entry, the graph handed to the scheduler, back from it)
 static int64_t g_st_entry = 0, g_st_submit = 0, g_st_back = 0, g_st_ret = 0;
 static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0;
-// fork (layer-major FFN half): the super-chunk of a call and the bytes the FFN half's graph borrows at it (lend_b, may be null)
-static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt, double * lend_b) {
+// fork (layer-major FFN half): the super-chunk of a call
+static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt) {
     // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the hc-wide state in and out and the mix), 10% over:
     // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317
     const auto & hp = model.hparams;
@@ -5191,7 +5191,6 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
     const uint32_t S_room = lm_super_opt > 0 ? 0 : llama_moe_cache_lm_super_fork(n_all, 0, b_tok, fixed);
     const uint32_t S = lm_super_opt > 0 ? std::min(lm_super_opt, n_all) : S_room > 0 ? S_room : n_all;
-    if (lend_b) { *lend_b = fixed + (double) S * b_tok; }
     return S;
 }
 
@@ -5861,18 +5860,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         lm_groups.clear();
         for (uint32_t l = 0; l < L; ++l) { for (int ph : { 1, 2 }) { lm_group g; g.a = l; g.b = l + 1; lm_groups.push_back(g); lm_phase.push_back(ph); } }
         lm_group h; h.a = L; h.b = L; lm_groups.push_back(h); lm_phase.push_back(0);
-        // the KV zone goes behind the FFN half's lend now, before any upload streams: placed later (run 1 of a request: the lend learned at layer 0's
-        // FFN half), the move took blocks a worker was uploading into and waited for it behind cold SSD reads (W10 Qwen3.8 14k: 17 s in layer 1's inputs;
-        // run 2, lend known, no move). --moe lm-place=0: off
-        static const bool lm_place = [] { const char * x = llama_moe_get_opt("lm-place"); return !x || atoi(x) != 0; }();
-        if (lm_place && cparams.moe_cache && memory) {
-            double lend = 0.0;
-            lm_ffn_super(model, (uint32_t) n_tokens_all, lm_super_opt, &lend);
-            void llama_moe_cache_lm_lend_floor_fork(size_t bytes);
-            bool llama_moe_cache_kv_tail_prepare_fork(ggml_backend_sched_t sched, int32_t n_tokens);
-            llama_moe_cache_lm_lend_floor_fork((size_t) lend);
-            llama_moe_cache_kv_tail_prepare_fork(sched.get(), (int32_t) n_ubatch_call);
-        }
     }
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
     if (cparams.moe_cache && memory && !cparams.ctx_other && n_tokens_all >= 64) { llama_moe_cache_call_lend_fork(sched.get(), (uint32_t) n_tokens_all, n_ubatch_call); }   // fork: the lend kept from the call before comes down to this call's pass
@@ -6096,7 +6083,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         static int64_t  lm_S_n    = -1;
         const uint32_t n_all = (uint32_t) n_tokens_all;
         if (lm_S_n != n_tokens_all || lm_g == 1) {
-            lm_S_call = lm_ffn_super(model, n_all, lm_super_opt, nullptr);
+            lm_S_call = lm_ffn_super(model, n_all, lm_super_opt);
             lm_S_n = n_tokens_all;
         }
         uint32_t S = lm_S_call;
