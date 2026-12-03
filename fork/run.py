@@ -3221,17 +3221,23 @@ def cut_request(path, body, cut_s, port, logf=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=cut_s + 5)
     pos = os.path.getsize(logf) if logf and os.path.exists(logf) else 0
     t0 = time.time(); c.request("POST", path, json.dumps(b1), {"Content-Type": "application/json"})
-    seen = False
-    while time.time() - t0 < cut_s and not seen:
+    seen = False; n = 0; ms = None; t_dec = None; samples = []
+    pat = os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:"
+    while time.time() - t0 < cut_s:
         time.sleep(0.2)
-        try:
-            with open(logf, errors="replace") as f: f.seek(pos); seen = re.search(os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:", f.read()) is not None
-        except (OSError, TypeError): pass
-    n = 0
-    try:
-        sl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))
-        x = next((y for y in sl if y.get("is_processing")), sl[0]); n = int(x.get("n_prompt_tokens_processed", 0) or 0)
-    except Exception: pass
+        if not seen:
+            try:
+                with open(logf, errors="replace") as f: f.seek(pos); seen = re.search(pat, f.read()) is not None
+            except (OSError, TypeError): pass
+            if seen: t_dec = time.time() - t0
+        try:   # the token time too (user 2026-12-04: "log token time on cut too"): the engine's per-token estimate, else tokens counted over time
+            sl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))
+            x = next((y for y in sl if y.get("is_processing")), sl[0])
+            n = int(x.get("n_prompt_tokens_processed", 0) or 0); ms = x.get("prompt_est_ms_per_token") or ms
+            samples.append((time.time(), n))
+        except Exception: pass
+        moved = len(samples) >= 2 and samples[-1][1] > samples[0][1]
+        if seen and (ms or moved): break   # decided, and a token time to store
     try: c.sock.shutdown(2); c.close()
     except Exception: pass
     for _ in range(600):   # the disconnected request leaves the slot at its next step: the next cell's server start must not race it
@@ -3239,9 +3245,11 @@ def cut_request(path, body, cut_s, port, logf=None):
             if not any(y.get("is_processing") for y in json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))): break
         except Exception: break
         time.sleep(0.5)
-    dt = time.time() - t0
-    PROCSTAT["boxed"] = f"cut: prompt sent, disconnected {'at ' + repr(os.environ.get('PERF_CUT_AT') or 'DECISION layer_major:') if seen else 'at the time cap, pattern not seen'} after {time.time() - t0:.1f} s ({n} tokens seen): the row holds the planner's pick, not speeds"
-    return {"timings": {"prompt_n": n, "prompt_per_second": n / cut_s if n else 0.0, "prompt_ms": cut_s * 1000, "predicted_n": 0, "predicted_per_second": 0.0, "predicted_ms": 0.0},
+    if not ms and len(samples) >= 2 and samples[-1][1] > samples[0][1]:
+        ms = (samples[-1][0] - samples[0][0]) * 1000 / max(1, samples[-1][1] - samples[0][1])
+    rate = 1000.0 / float(ms) if ms else 0.0
+    PROCSTAT["boxed"] = f"cut: {'decided at ' + format(t_dec, '.1f') + ' s' if seen else 'pattern not seen in ' + format(cut_s, '.0f') + ' s'}, {n} tokens seen, token time {format(float(ms), '.2f') + ' ms' if ms else 'none'}: the row holds the planner's pick and that token time"
+    return {"timings": {"prompt_n": n, "prompt_per_second": rate, "prompt_ms": (n / rate * 1000) if rate and n else 0.0, "predicted_n": 0, "predicted_per_second": 0.0, "predicted_ms": 0.0},
             "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "box"}]}
 
 def two_phase_request(path, body, tg_s, port):
