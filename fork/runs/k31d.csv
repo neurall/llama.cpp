@@ -3,3 +3,5 @@ k31d-hold,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1,lm-hold-fit=1",
 k31d-nohold,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1,lm-hold-fit=0",
 k31d-holdppl,k31,1,pf14k,8,"--moe layer-major=1,lm-experts=1,lm-hold-fit=1",--env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
 k31d-noholdppl,k31,1,pf14k,8,"--moe layer-major=1,lm-experts=1,lm-hold-fit=0",--env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
+k31d-offppl,k31,1,pf14k,8,"--moe layer-major=0",--env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
+k31d-onsubppl,k31,1,pf14k,8,"--moe layer-major=1,lm-experts=1,lm-hold-fit=0,lm-sub=2048",--env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
