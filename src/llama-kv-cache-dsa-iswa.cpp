@@ -301,6 +301,14 @@ bool llama_kv_cache_dsa_iswa_context::next() {
     return true;
 }
 
+bool llama_kv_cache_dsa_iswa_context::replay_fork(uint32_t i) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || i >= ubatches.size() || !ctx_dsa->replay_fork(i) || !ctx_swa->replay_fork(i)) {
+        return false;
+    }
+    i_next = i;
+    return true;
+}
+
 bool llama_kv_cache_dsa_iswa_context::apply() {
     assert(!llama_memory_status_is_fail(status));
 
