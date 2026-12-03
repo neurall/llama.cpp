@@ -18,6 +18,7 @@
 
 class llama_memory_hybrid : public llama_memory_i {
 public:
+    bool can_replay_fork() const override { return true; }   // fork: layer-major (replay_fork)
     // fork: every ggml tensor this memory owns (moving a layer between GPUs, see llama_swap_layers_fork); false: a part is not covered
     bool visit_tensors_fork(const std::function<void(ggml_tensor *)> & f) const override {
         return mem_attn->visit_tensors_fork(f) && mem_recr->visit_tensors_fork(f);
