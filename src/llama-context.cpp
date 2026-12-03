@@ -5219,7 +5219,9 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     if (S0 == 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return n_all; }
     const double R = (double) S0 * b_tok;
     if (one_sub) {
-        const uint32_t S = (uint32_t) std::max(256.0, std::min((double) n_all, std::floor(R / (b_tok + b_full))));
+        // the fewest super-chunks the room allows, equal sizes (as rule 3): each one streams the layer once
+        const uint32_t S_max = (uint32_t) std::max(256.0, std::min((double) n_all, std::floor(R / (b_tok + b_full))));
+        const uint32_t k = (n_all + S_max - 1) / S_max, S = (n_all + k - 1) / k;
         g_lm_sub_call = S;
         LLAMA_LOG_WARN("%s: a layer larger than the pool, in %d entries: one sub-chunk a super-chunk, room %.0f MiB: super-chunk %u (%u a call)\n", __func__, llama_moe_cache_lm_entries_fork(), R / 1048576.0, S, (n_all + S - 1) / S);
         return S;
