@@ -5802,7 +5802,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t k = (uint32_t) ((n_tokens_all + lm_chunk_opt - 1) / lm_chunk_opt);
         n_ubatch_call = (uint32_t) ((n_tokens_all + k - 1) / k);
     }
-    static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? 0 : strcmp(x, "auto") == 0 ? -1 : atoi(x); }();
+    // default (no --moe layer-major): -2, the FFN halves (lm-experts) when the call takes more than one pass and its experts are not all in RAM: each pass
+    // would read the drive part again, layer by layer reads it once (W10 4060 8 GB, 31 GiB RAM, Qwen3.8 14k: 120-135 i/s in passes, 305-320 layer by layer,
+    // Strata 290); experts all in RAM: passes, as before (PC1)
+    static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? -2 : strcmp(x, "auto") == 0 ? -1 : atoi(x); }();
     std::vector<lm_group> lm_groups;
     // GLM5-Next: a shared-indexer layer reads the selection of the full-indexer layer before it, which a group's start would not have; such a model runs no
     // layer-major (shortcut: refused whole, cut groups only before full-indexer layers if one ships)
@@ -5816,6 +5819,19 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
             lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
+        } else if (lm_size == -2) {
+            lm_in in;
+            const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
+            if (lm_hc0 && cparams.moe_cache && !cparams.ctx_other && llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+                double M = 0.0;
+                for (const auto & x : in.layers) { M += x.M; }
+                const uint32_t passes = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call);
+                // what the RAM pool can still keep is read once by the passes as well (the first pass fills it): only the rest is read again every pass
+                const bool take = M > in.hold_b && passes > 1;
+                if (take) { lm_groups = lm_fixed_groups(L, 1); }
+                LLAMA_LOG_WARN("%s: layer-major default: %lld tokens in %u passes, %.2f GB of experts on the drives only, %.2f GB of room in the RAM pool: %s\n", __func__,
+                        (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer by layer (--moe layer-major=0: passes)" : "passes");
+            }
         } else {
             lm_in in;
             const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
@@ -5852,7 +5868,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork (--moe lm-experts=1, with layer-major on; qwen4exp): every layer in two halves, as a prompt engine that streams a layer's experts once for many
     // chunks: its attention half chunk by chunk (the memory replays each chunk), then its FFN half over super-chunks of the call's tokens (--moe lm-super=N,
     // default the whole call), so the experts of the layer go up once per super-chunk whatever the card holds; the head last. lm_phase: 0 whole, 1 attention, 2 FFN
-    static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x && atoi(x) != 0; }();
+    static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : lm_size == -2; }();   // the default above: on
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
     if (lm_exp && (model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_GLM5_NEXT) && !lm_groups.empty()) {

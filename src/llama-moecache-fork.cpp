@@ -20309,7 +20309,8 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
     // super-chunk where it picked 6 chunks: W10 (4060 8 GB) 1206- and 595-token super-chunks, 314 and 621 GB uploaded for 6.9k-token calls (2026-12-02)
     // --moe lm-hold=0: the call's ring (the layer is uploaded again for each super-chunk, from RAM): an 8 GB card cannot hold a layer beside a 13.8k KV and the FFN
     // half (W10 4060: "layer 2 finds too few blocks ... 687 blocks: 0 free, 58 lent, 454 wait for kernels"); what counts there is that the SSD reads it once
-    static const bool hold = [] { const char * e = moe_opt("lm-hold"); return !e || atoi(e) != 0; }();
+    // default off (2026-12-03): held, PC1 (sim-vram 8192) aborted at a 15543-token call ("finds too few blocks ... 0 free, 92 lent") and W10 cannot hold a layer
+    static const bool hold = [] { const char * e = moe_opt("lm-hold"); return e && atoi(e) != 0; }();
     int N = hold ? cs_forced() : g_cs_n.load();
     if (hold && N <= 0) { for (int c : cs_cand) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; break; } } }
     if (hold && N > 0) { cs_apply(mc, N); } else if (N <= 0) { N = g_cs_n.load(); }
