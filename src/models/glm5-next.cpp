@@ -1,6 +1,7 @@
 #include "models.h"
 #include "../llama-dsplit-fork.h"
 #include "../llama-moecache-fork.h"
+#include "lm-half-fork.h"
 
 #include <algorithm>
 #include "llama-memory-hybrid-idx.h"
@@ -8,18 +9,6 @@
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
-// fork (layer-major prompt): a later group's input is the hc-wide residual stream after the group before, from ubatch.embd_state (the decode loop keeps it
-// in host rows), as in qwen4exp.cpp (own class name: one per translation unit)
-class llm_graph_input_lm_state_glm5_fork : public llm_graph_input_i {
-public:
-    explicit llm_graph_input_lm_state_glm5_fork(int64_t w) : w(w) {}
-    void set_input(const llama_ubatch * ub) override {
-        GGML_ASSERT(ub->embd_state && h->ne[0] == w && "layer-major: a later group's pass carries no state rows");
-        ggml_backend_tensor_set(h, ub->embd_state, 0, (size_t) ub->n_tokens * (size_t) w * sizeof(float));
-    }
-    ggml_tensor * h = nullptr;   // F32 [n_embd x hc, n_tokens]
-    const int64_t w;
-};
 
 // fork (llama-graph.cpp), declared here so that no shared header changes: the index in ds_r of the expert card's range (where it sits in token order
 // is ds_plan's choice: the first)
@@ -700,48 +689,34 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
         const int64_t hc_ = hparams.dsv4_hc_mult;
-        auto si = std::make_unique<llm_graph_input_lm_state_glm5_fork>(n_embd * hc_);
-        si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd * hc_, n_tokens);
-        ggml_set_input(si->h);
-        ggml_set_name(si->h, "lm_state_in");
-        ggml_tensor * inpL = ggml_reshape_3d(ctx0, si->h, n_embd, hc_, n_tokens);
-        res->add_input(std::move(si));
         const auto & layer = model.layers[il];
-        ggml_tensor * residual = inpL;
-        hc_pre ffn_hc = build_hc_pre(inpL, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, il);
-        cur = build_norm(ffn_hc.cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
-        cb(cur, "ffn_norm", il);
-        if ((uint32_t) il < hparams.n_layer_dense_lead) {
-            cur = build_ffn(cur, layer.ffn_up, nullptr, nullptr, layer.ffn_gate, nullptr, nullptr, layer.ffn_down, nullptr, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
-        } else {
-            ggml_tensor * moe_out = build_moe_ffn(cur, layer.ffn_gate_inp, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_exp_probs_b,
-                    n_expert, n_expert_used, LLM_FFN_SILU, hparams.expert_weights_norm, hparams.expert_weights_scale,
-                    (llama_expert_gating_func_type) hparams.expert_gating_func, il);
-            cb(moe_out, "ffn_moe_out", il);
-            ggml_tensor * ffn_shexp = build_ffn(cur, layer.ffn_up_shexp, nullptr, nullptr, layer.ffn_gate_shexp, nullptr, nullptr, layer.ffn_down_shexp, nullptr, nullptr,
-                    nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
-            cur = ggml_add(ctx0, moe_out, ffn_shexp);
-        }
-        cb(cur, "ffn_out", il);
-        inpL = build_hc_post(cur, residual, ffn_hc.post, ffn_hc.comb, il);
-        inpL = build_cvec(inpL, il);
-        ggml_tensor * st = ggml_reshape_2d(ctx0, inpL, n_embd * hc_, n_tokens);
-        ggml_set_output(st);
-        cb(st, "lm_state_out", -1);
-        res->t_embd = st;
-        ggml_build_forward_expand(gf, st);
+        lm_ffn_half_fork(*this, n_embd * hc_, [&](ggml_tensor * x, int64_t nt) {
+            ggml_tensor * inpL = ggml_reshape_3d(ctx0, x, n_embd, hc_, nt);
+            ggml_tensor * residual = inpL;
+            hc_pre ffn_hc = build_hc_pre(inpL, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, il);
+            ggml_tensor * c = build_norm(ffn_hc.cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
+            cb(c, "ffn_norm", il);
+            if ((uint32_t) il < hparams.n_layer_dense_lead) {
+                c = build_ffn(c, layer.ffn_up, nullptr, nullptr, layer.ffn_gate, nullptr, nullptr, layer.ffn_down, nullptr, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+            } else {
+                ggml_tensor * moe_out = build_moe_ffn(c, layer.ffn_gate_inp, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_exp_probs_b,
+                        n_expert, n_expert_used, LLM_FFN_SILU, hparams.expert_weights_norm, hparams.expert_weights_scale,
+                        (llama_expert_gating_func_type) hparams.expert_gating_func, il);
+                cb(moe_out, "ffn_moe_out", il);
+                ggml_tensor * ffn_shexp = build_ffn(c, layer.ffn_up_shexp, nullptr, nullptr, layer.ffn_gate_shexp, nullptr, nullptr, layer.ffn_down_shexp, nullptr, nullptr,
+                        nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                c = ggml_add(ctx0, moe_out, ffn_shexp);
+            }
+            cb(c, "ffn_out", il);
+            return build_cvec(build_hc_post(c, residual, ffn_hc.post, ffn_hc.comb, il), il);
+        });
         return;
     }
 
     ggml_tensor * inp  = nullptr;
     ggml_tensor * lm_h = nullptr;   // a later group: the residual stream rows of the group before
     if (lm_lo > 0) {
-        auto si = std::make_unique<llm_graph_input_lm_state_glm5_fork>(n_embd * hparams.dsv4_hc_mult);
-        si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd * hparams.dsv4_hc_mult, n_tokens);
-        ggml_set_input(si->h);
-        ggml_set_name(si->h, "lm_state_in");
-        lm_h = si->h;
-        res->add_input(std::move(si));
+        lm_h = lm_rows_input_fork(*this, n_embd * hparams.dsv4_hc_mult);
     } else {
         inp = build_inp_embd(model.tok_embd);
         cb(inp, "inp_embd", -1);

@@ -13,18 +13,8 @@ llm_graph_get_rows_fn llama_rs_inplace_getter_fork(llm_graph_input_rs * inp, con
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
-// fork (layer-major prompt, fork/docs/layer-major-prompt.md): a later group's input is the hc-wide residual stream after the group before, from
-// ubatch.embd_state (the decode loop keeps it in host rows). Its own class so the token input is not needed (PLE reads the tokens through its own input).
-class llm_graph_input_lm_state_fork : public llm_graph_input_i {
-public:
-    explicit llm_graph_input_lm_state_fork(int64_t w) : w(w) {}
-    void set_input(const llama_ubatch * ub) override {
-        GGML_ASSERT(ub->embd_state && h->ne[0] == w && "layer-major: a later group's pass carries no state rows");
-        ggml_backend_tensor_set(h, ub->embd_state, 0, (size_t) ub->n_tokens * (size_t) w * sizeof(float));
-    }
-    ggml_tensor * h = nullptr;   // F32 [n_embd x hc, n_tokens]
-    const int64_t w;
-};
+
+#include "lm-half-fork.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -550,52 +540,15 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         llama_lm_window_fork(n_layer, lo, hi);
         const int il = lo;
         GGML_ASSERT(il < n_layer && hi == il + 1 && "layer-major: the FFN half runs one layer");
-        const int64_t hc_w = n_embd * hc;
-        auto si = std::make_unique<llm_graph_input_lm_state_fork>(hc_w);
-        si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hc_w, n_tokens);
-        ggml_set_input(si->h);
-        ggml_set_name(si->h, "lm_state_in");
-        // sub-chunks inside the one graph (--moe lm-sub, default 2048 tokens): the experts' intermediates (f32 gate, up, activation, down rows of the k experts,
-        // 0.3 MiB a token) exist for one sub-chunk at a time, the allocator reuses them for the next; only the state rows grow with the super-chunk, so it can
-        // cover the call and each expert is uploaded once a layer (as Strata's walk: its rows parked, the experts run once over all of them). The state is a copy
-        // on the device, each sub-chunk reads its rows and writes the result back in place
-        static const int64_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 2048; }();
-        if (n_tokens > lm_sub) {
-            ggml_tensor * x = ggml_dup(ctx0, si->h);
-            res->add_input(std::move(si));
-            ggml_build_forward_expand(gf, x);
-            for (int64_t t0 = 0; t0 < n_tokens; t0 += lm_sub) {
-                const int64_t nt = std::min<int64_t>(lm_sub, n_tokens - t0);
-                ggml_tensor * xv = ggml_view_2d(ctx0, x, hc_w, nt, x->nb[1], (size_t) t0 * x->nb[1]);
-                ggml_tensor * rh = ggml_reshape_3d(ctx0, xv, n_embd, hc, nt);
-                hc_mix m = build_hc_mix(rh, model.layers[il].hc_ffn_norm, model.layers[il].hc_ffn_down, model.layers[il].hc_ffn_up,
-                        model.layers[il].hc_ffn_inject, model.layers[il].hc_ffn_down_inject, il);
-                ggml_tensor * c = build_layer_ffn(m.cur, il);
-                rh = build_hc_combine(rh, c, m.inject, il);
-                ggml_build_forward_expand(gf, ggml_cpy(ctx0, ggml_reshape_2d(ctx0, rh, hc_w, nt), xv));
-            }
-            ggml_set_output(x);
-            cb(x, "lm_state_out", -1);
-            res->t_embd = x;
-            return;
-        }
-        ggml_tensor * res_hc = ggml_reshape_3d(ctx0, si->h, n_embd, hc, n_tokens);
-        res->add_input(std::move(si));
-        hc_mix ffn_mix = build_hc_mix(res_hc,
-                model.layers[il].hc_ffn_norm,
-                model.layers[il].hc_ffn_down,
-                model.layers[il].hc_ffn_up,
-                model.layers[il].hc_ffn_inject,
-                model.layers[il].hc_ffn_down_inject,
-                il);
-        ggml_tensor * cur = build_layer_ffn(ffn_mix.cur, il);
-        cb(cur, "ffn_out", il);
-        res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
-        ggml_tensor * st = ggml_reshape_2d(ctx0, res_hc, hc_w, n_tokens);
-        ggml_set_output(st);
-        cb(st, "lm_state_out", -1);
-        res->t_embd = st;
-        ggml_build_forward_expand(gf, st);
+        // the experts' intermediates per sub-chunk (lm-half-fork.h): as Strata's walk, the rows parked, the experts run once over all of them
+        lm_ffn_half_fork(*this, n_embd * hc, [&](ggml_tensor * x, int64_t nt) {
+            ggml_tensor * rh = ggml_reshape_3d(ctx0, x, n_embd, hc, nt);
+            hc_mix m = build_hc_mix(rh, model.layers[il].hc_ffn_norm, model.layers[il].hc_ffn_down, model.layers[il].hc_ffn_up,
+                    model.layers[il].hc_ffn_inject, model.layers[il].hc_ffn_down_inject, il);
+            ggml_tensor * c = build_layer_ffn(m.cur, il);
+            cb(c, "ffn_out", il);
+            return build_hc_combine(rh, c, m.inject, il);
+        });
         return;
     }
 
@@ -628,12 +581,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     ggml_tensor * inpL = nullptr;
     ggml_tensor * lm_h = nullptr;   // a later group: the residual stream rows of the group before
     if (lm_lo > 0) {
-        auto si = std::make_unique<llm_graph_input_lm_state_fork>(hc_w);
-        si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hc_w, n_tokens);
-        ggml_set_input(si->h);
-        ggml_set_name(si->h, "lm_state_in");
-        lm_h = si->h;
-        res->add_input(std::move(si));
+        lm_h = lm_rows_input_fork(*this, hc_w);
     } else {
         inpL = build_inp_embd(model.tok_embd);
         cb(inpL, "model.input_embed", -1);

@@ -5184,8 +5184,8 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     // sub-chunks in the graph (--moe lm-sub, the model's FFN half): a token costs its state rows (the input's device copy and the copy written in place),
     // one sub-chunk costs the experts' rows
     static const uint32_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (uint32_t) atoi(e) : 2048u; }();
-    // (only qwen4exp builds the loop; other builders keep their whole rows a token)
-    const bool sub_on = model.arch == LLM_ARCH_QWEN4EXP && n_all > lm_sub;
+    // (every builder with the FFN halves builds the loop: lm_ffn_half_fork)
+    const bool sub_on = n_all > lm_sub;
     const double b_tok = sub_on ? 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd : b_full;
     const double fixed = sub_on ? b_full * (double) lm_sub : 0.0;
     uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
@@ -5815,14 +5815,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return true;
     }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || lm_glm_ok;
-    if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_hc0) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
+    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2;   // builders with the FFN halves (lm-half-fork.h)
+    if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
             lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
         } else if (lm_size == -2) {
             lm_in in;
             const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
-            if (lm_hc0 && cparams.moe_cache && !cparams.ctx_other && llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+            if (lm_arch && cparams.moe_cache && !cparams.ctx_other && llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
                 double M = 0.0;
                 for (const auto & x : in.layers) { M += x.M; }
                 const uint32_t passes = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call);
@@ -5871,7 +5872,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : lm_size == -2; }();   // the default above: on
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
-    if (lm_exp && (model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_GLM5_NEXT) && !lm_groups.empty()) {
+    if (lm_exp && lm_arch && !lm_groups.empty()) {
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         lm_groups.clear();
         for (uint32_t l = 0; l < L; ++l) { for (int ph : { 1, 2 }) { lm_group g; g.a = l; g.b = l + 1; lm_groups.push_back(g); lm_phase.push_back(ph); } }
