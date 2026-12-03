@@ -1,11 +1,11 @@
 name,model,n,test,tokens,args,extra
-fe-off,ernie55,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0
-fe-on,ernie55,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0
-fe-def,ernie55,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0
-tpe-lmoff,ernie55,1,pf14k,8,"--moe sim-vram=11059,sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
-tpe-lmon,ernie55,1,pf14k,8,"--moe sim-vram=11059,sim-ram=25190,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
-fh-off,hy4,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0
-fh-on,hy4,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0
-fh-def,hy4,2,pf14k,16,"--moe sim-vram=11059,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0
-tph-lmoff,hy4,1,pf14k,8,"--moe sim-vram=11059,sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
-tph-lmon,hy4,1,pf14k,8,"--moe sim-vram=11059,sim-ram=25190,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
+fe-off,ernie55,2,pf14k,16,"--moe sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0
+fe-on,ernie55,2,pf14k,16,"--moe sim-ram=25190,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0
+fe-def,ernie55,2,pf14k,16,"--moe sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0
+tpe-lmoff,ernie55,1,pf14k,8,"--moe sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
+tpe-lmon,ernie55,1,pf14k,8,"--moe sim-ram=25190,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
+fh-off,hy4,2,pf14k,16,"--moe sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0
+fh-on,hy4,2,pf14k,16,"--moe sim-ram=25190,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0
+fh-def,hy4,2,pf14k,16,"--moe sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0
+tph-lmoff,hy4,1,pf14k,8,"--moe sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
+tph-lmon,hy4,1,pf14k,8,"--moe sim-ram=25190,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0 --env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
