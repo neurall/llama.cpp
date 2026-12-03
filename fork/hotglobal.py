@@ -21,8 +21,11 @@ DIR = os.environ.get("RUN_HOT_DIR", "/p/bw/data/hot-global")
 SETTLE = float(os.environ.get("RUN_HOT_SETTLE_AT", "0.005"))   # share of the uses the last map's hottest experts may miss against the new map's own
 CUTS = (0.10, 0.35)
 
+def _base(model):
+    return re.split(r"[\\/]", model)[-1]   # W10 cells pass N:\m\x.gguf, which Linux os.path.basename leaves whole
+
 def path(model, test):
-    return os.path.join(DIR, os.path.basename(model), re.sub(r"[^A-Za-z0-9._-]", "_", test) + ".ini")
+    return os.path.join(DIR, _base(model), re.sub(r"[^A-Za-z0-9._-]", "_", test) + ".ini")
 
 def _sections(lines):
     """[(name, first line of its body, line after its body)]"""
@@ -30,7 +33,7 @@ def _sections(lines):
     return [(n, i + 1, heads[k + 1][0] if k + 1 < len(heads) else len(lines)) for k, (i, n) in enumerate(heads)]
 
 def _find(lines, model, name=None):
-    base = os.path.basename(model)
+    base = _base(model)
     secs = _sections(lines)
     for s in secs:
         if name and s[0] == name: return s
@@ -126,7 +129,7 @@ def before_start(state_file, model, test):
     g = load(model, test)
     if not g: return f"hot map {test}: none yet, this start reads the state's own counts; its run starts the map"
     name = g["meta"].get("section") or read_state(state_file, model)[0]
-    if not name: return f"hot map {test}: no section name known for {os.path.basename(model)}: not written"
+    if not name: return f"hot map {test}: no section name known for {_base(model)}: not written"
     write_state(state_file, name, g["hot"], g.get("side") or None)   # no side lines in the map: the state's own stay
     return f"hot map {test}: {len(g['hot'])} layers written into {state_file}{' with decode/prompt-only lines' if g.get('side') else ''} ({note(model, test)})"
 
@@ -138,7 +141,7 @@ def after_run(state_file, model, test):
         if side and side != g.get("side"): save(model, test, g["meta"], g["hot"], side)
         return f"hot map {test}: settled after {g['meta'].get('runs', 0)} runs, frozen" + (f"; {len(side)} decode/prompt-only lines updated" if side else "")
     name, hot = read_state(state_file, model, g["meta"].get("section") if g else None)
-    if not hot: return f"hot map {test}: the state file holds no counts for {os.path.basename(model)} yet"
+    if not hot: return f"hot map {test}: the state file holds no counts for {_base(model)} yet"
     meta = dict(g["meta"]) if g else {"runs": 0, "changes": []}
     ch = change(g["hot"], hot) if g else 1.0
     meta["runs"] = meta.get("runs", 0) + 1
