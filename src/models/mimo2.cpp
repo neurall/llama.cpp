@@ -1,11 +1,15 @@
 #include "models.h"
 #include "../llama-dsplit-fork.h"
+#include "lm-half-fork.h"
 
 #include <algorithm>
 
 // fork (llama-graph.cpp), declared here so that no shared header changes: the index in ds_r of the expert card's range (where it sits in token order
 // is ds_plan's choice: the first)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
 void llama_model_mimo2::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
@@ -95,11 +99,40 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    // fork (layer-major prompt, lm-half-fork.h): the layers [lm_lo, lm_hi) of a group; with --moe lm-experts each layer in two halves: its attention
+    // (lm_phase 1, chunk by chunk with the memory) and its FFN (lm_phase 2, over a super-chunk, no memory); the head alone last (lm_lo == lm_hi == n_layer).
+    // A later group's input is the residual stream through the embd rows (no embedding scale here)
+    int lm_lo = 0, lm_hi = n_layer;
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const int lm_phase = llama_lm_phase_fork();
+    const bool lm_win = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
+    if (lm_phase == 2) {
+        const int il = lm_lo;
+        GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        const auto & layer = model.layers[il];
+        lm_ffn_half_fork(*this, n_embd, [&](ggml_tensor * x, int64_t nt) {
+            GGML_UNUSED(nt);
+            ggml_tensor * c = build_norm(x, layer.ffn_norm, NULL, LLM_NORM_RMS, il);
+            cb(c, "ffn_norm", il);
+            if (layer.ffn_gate_inp == nullptr) {
+                c = build_ffn(c, layer.ffn_up, layer.ffn_up_b, NULL, layer.ffn_gate, layer.ffn_gate_b, NULL, layer.ffn_down, layer.ffn_down_b, NULL,
+                        NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+            } else {
+                c = build_moe_ffn(c, layer.ffn_gate_inp, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_exp_probs_b,
+                        n_expert, n_expert_used, LLM_FFN_SILU, true, hparams.expert_weights_scale, LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID, il);
+            }
+            cb(c, "ffn_out", il);
+            return build_cvec(ggml_add(ctx0, c, x), il);
+        });
+        return;
+    }
+
     inpL = build_inp_embd(model.tok_embd);
 
-    ggml_tensor * inp_pos = build_inp_pos();
-    auto * inp_attn = build_attn_inp_kv_iswa();
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    // a head-only group reads no positions and no attention inputs (an unread input asserts in set_input)
+    ggml_tensor * inp_pos = lm_lo < lm_hi ? build_inp_pos() : nullptr;
+    auto * inp_attn = lm_lo < lm_hi ? build_attn_inp_kv_iswa() : nullptr;
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;
 
     const float v_scale = hparams.f_attn_value_scale;
     const bool extract_final_inp = (size_t) n_layer < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[n_layer];
@@ -111,7 +144,7 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
     // id range (build_moe_ffn in range mode). The last layer is not cropped to the output rows here: the rows are taken after the ranges are joined.
     bool ds_done = false;
     {
-        bool ds_ok = cparams.flash_attn &&
+        bool ds_ok = cparams.flash_attn && !lm_win &&
                      std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         if (ds_ok && ds_plan(64)) {
             const size_t NR = ds_r.size();
@@ -205,7 +238,7 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
         }
     }
 
-    for (int il = 0; il < n_layer && !ds_done; ++il) {
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         res->t_layer_inp[il] = inpL;
 
         ggml_tensor * inpSA = inpL;
@@ -274,13 +307,17 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
             }
         }
 
-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids) && !extract_final_inp) {
+        if (il == n_layer - 1 && !lm_win && crop_before_nextn(inp_out_ids) && !extract_final_inp) {
             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
 
         ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
         cb(ffn_inp, "ffn_inp", il);
+        if (lm_phase == 1) {   // fork (layer-major): the attention half; its FFN half runs over the super-chunk
+            inpL = ffn_inp;
+            continue;
+        }
 
         cur = build_norm(ffn_inp,
                 model.layers[il].ffn_norm, NULL,
@@ -322,7 +359,18 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
         inpL = cur;
     }
 
+    if (lm_hi < n_layer || lm_phase == 1) {   // fork (layer-major): a group before the head: the residual stream is its output, no norm and head
+        ggml_set_output(inpL);
+        cb(inpL, "lm_state_out", -1);
+        res->t_embd = inpL;
+        ggml_build_forward_expand(gf, inpL);
+        return;
+    }
+
     cur = inpL;
+    if (lm_win && crop_before_nextn(inp_out_ids) && !extract_final_inp) {   // fork (layer-major): the head group crops what the last layer would have
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+    }
     if (extract_final_inp) {
         res->t_layer_inp[n_layer] = cur;
         if (crop_before_nextn(inp_out_ids)) {
