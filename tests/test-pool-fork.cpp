@@ -1631,6 +1631,10 @@ static void test_ring_lm_done() {
     bool kept = true;   // the old order among tiers 0..10 is unchanged
     for (int a = 0; a < 11; ++a) { for (int b = 0; b < 11; ++b) { static const int r0[11] = { 0, 1, 2, 4, 8, 3, 9, 10, 5, 6, 7 }; kept = kept && ((r0[a] < r0[b]) == (poolx_ring_rank(a) < poolx_ring_rank(b))); } }
     report("tiers 0..10 keep their order", kept);
+    const int h = POOLX_TIER_LM_HELD;
+    bool last = true;
+    for (int u = 0; u < 12; ++u) { last = last && poolx_ring_rank(u) < poolx_ring_rank(h); }
+    report("a held layer's own computed block: after every other tier, costly, evicted", last && poolx_ring_costly(h) && poolx_ring_take(h) == POOLX_TAKE_EVICT);
 }
 
 int main(int argc, char ** argv) {
