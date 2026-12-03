@@ -787,10 +787,44 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
     // recurrent state + K-only MLA cache through the generic hybrid input, plus the indexer cache
     const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(mctx);
 
-    auto * inp_hyb   = build_inp_mem_hybrid_k();
-    auto * inp_rs    = inp_hyb->get_recr();
-    auto * inp_attn  = inp_hyb->get_attn();
-    auto * inp_kpool = build_inp_kpool(mctx_hyb);
+    // fork (layer-major): a window builds the memory inputs of the layer kinds it has, and keeps every part of a built input allocated (set_input fills them all:
+    // an unread one has no buffer and asserts); the head alone builds none
+    bool lm_kda = !lm_win, lm_dsa = !lm_win, lm_full = !lm_win;
+    for (int il = lm_lo; lm_win && il < lm_hi; ++il) {
+        (hparams.is_recr(il) ? lm_kda : lm_dsa) = true;
+        lm_full = lm_full || (!hparams.is_recr(il) && hparams.is_indexer_full(il));
+    }
+    auto * inp_hyb   = lm_kda || lm_dsa ? build_inp_mem_hybrid_k() : nullptr;
+    auto * inp_rs    = inp_hyb ? inp_hyb->get_recr() : nullptr;
+    auto * inp_attn  = inp_hyb ? inp_hyb->get_attn() : nullptr;
+    auto * inp_kpool = lm_dsa ? build_inp_kpool(mctx_hyb) : nullptr;
+    if (inp_hyb && !lm_kda) {
+        ggml_build_forward_expand(gf, inp_rs->s_copy);
+        if (inp_rs->has_rep) { ggml_build_forward_expand(gf, inp_rs->rep_n); ggml_build_forward_expand(gf, inp_rs->rep_cols); }
+    }
+    if (inp_hyb && !lm_dsa) { ggml_build_forward_expand(gf, inp_attn->get_k_idxs()); }
+    if (inp_kpool && !lm_full) {   // the indexer cache writes and the pooling are a full-indexer layer's
+        ggml_build_forward_expand(gf, inp_kpool->k_idxs);
+        ggml_build_forward_expand(gf, inp_kpool->new_pool_idxs);
+        ggml_build_forward_expand(gf, inp_kpool->new_pool_rep);
+    }
+
+    // fork (layer-major): a shared-indexer layer reads the picks of the full-indexer layer before it; from an earlier group as carried rows (lm-half-fork.h),
+    // I32 [n_top_pool, n_tokens], n_top_pool the same for every layer of a pass (it follows the pass's pools)
+    std::vector<int> lm_src;   // the full-indexer layer each attention layer reads its selection from
+    ggml_tensor * lm_picks_in = nullptr;
+    const int64_t lm_picks_w = hparams.indexer_kpool > 0 ? (int64_t) (hparams.indexer_top_k / hparams.indexer_kpool) : 0;
+    const size_t  lm_picks_b = (size_t) lm_picks_w * sizeof(int32_t);
+    if (lm_win) {
+        int last = -1;
+        for (int il = 0; il < n_layer; ++il) {
+            if (!hparams.is_recr(il) && hparams.is_indexer_full(il)) { last = il; }
+            lm_src.push_back(hparams.is_recr(il) ? -1 : last);
+        }
+        if (inp_kpool && lm_carry_in_fork(lm_src, lm_lo, lm_hi)) {
+            lm_picks_in = lm_carry_input_fork(*this, "glm5_picks", lm_picks_b, GGML_TYPE_I32, std::min<int64_t>(inp_kpool->pool_cells->ne[0], lm_picks_w));
+        }
+    }
 
     ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
 
@@ -1213,9 +1247,12 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
             cur = build_kda_layer(cur, layer, inp_rs, d_conv, head_dim, n_head_kda,
                                   d_inner, n_seq_tokens, n_seqs, il);
         } else {
-            dsa_out dsa = build_dsa_layer(cur, layer, mctx_hyb, inp_attn, inp_kpool, prev_sel, il);
+            ggml_tensor * picks = nullptr;
+            const bool lm_out = lm_win && lm_carry_out_fork(lm_src, il, lm_hi);   // a shared layer of a later group reads this layer's picks
+            dsa_out dsa = build_dsa_layer(cur, layer, mctx_hyb, inp_attn, inp_kpool, prev_sel, il, lm_picks_in, lm_out ? &picks : nullptr);
             cur = dsa.cur;
             prev_sel = dsa.sel;
+            if (picks) { lm_carry_output_fork(*this, "glm5_picks", lm_picks_b, picks); }
         }
 
         inpL = build_hc_post(cur, residual, attn_hc.post, attn_hc.comb, il);
@@ -1384,7 +1421,7 @@ ggml_tensor * llama_model_glm5_next::graph::build_kda_layer(
 
 ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
         ggml_tensor * cur, ggml_tensor * qr, const llama_layer & layer,
-        const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_kpool * inp_kpool, int il) {
+        const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_kpool * inp_kpool, int il, ggml_tensor * picks_in, ggml_tensor ** picks_out) {
 
     const auto * mctx_lid = mctx_hyb->get_idx();
 
@@ -1393,7 +1430,14 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
     const int64_t kpool          = hparams.indexer_kpool;
     const int64_t n_pool         = inp_kpool->pool_cells->ne[0];
     const int64_t n_new          = inp_kpool->n_new;
+    const int64_t n_kv           = mctx_lid->get_n_kv();
+    const int64_t n_top_pool     = std::min<int64_t>(n_pool, hparams.indexer_top_k / kpool);
 
+    // flash attention requires an f16 mask
+    const ggml_type type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
+
+    ggml_tensor * top_k = picks_in, * score = nullptr;   // fork (layer-major): with the picks of an earlier group's layer, only the mask is built here
+    if (!picks_in) {
     ggml_tensor * iq = ggml_mul_mat(ctx0, layer.indexer_attn_q_b, qr);
     iq = ggml_reshape_3d(ctx0, iq, n_embd_indexer, n_indexer_head, n_tokens);
     cb(iq, "indexer_q", il);
@@ -1413,10 +1457,6 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
     ggml_build_forward_expand(gf, mctx_lid->cpy_k(ctx0, packed, inp_kpool->k_idxs, il));
 
     auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il, n_embd_indexer);
-    const int64_t n_kv = mctx_lid->get_n_kv();
-
-    // flash attention requires an f16 mask
-    const ggml_type type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
 
     // Pool the entries completed by this ubatch. The last one is a dummy when the ubatch completes none.
     ggml_tensor * rows = kpool_cache.gather_key_gate(inp_kpool->new_pool_idxs);
@@ -1443,17 +1483,19 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
     pooled = ggml_reshape_3d(ctx0, pooled, n_embd_indexer, 1, n_pool);
     cb(pooled, "indexer_pool_k", il);
 
+    ggml_tensor * weights = ggml_mul_mat(ctx0, layer.indexer_proj, cur);
+    weights = ggml_scale(ctx0, weights, 1.0f / sqrtf(float(n_embd_indexer * n_indexer_head)));
+    cb(weights, "indexer_weights", il);
+
+    score = ggml_lightning_indexer(ctx0, iq, pooled, weights, inp_kpool->pool_mask);
+    cb(score, "indexer_score", il);
+
+    top_k = ggml_top_k(ctx0, score, n_top_pool); // [n_top_pool, n_tokens], UNORDERED
+    }
+    GGML_ASSERT(top_k->ne[0] == n_top_pool && top_k->ne[1] == n_tokens);
+
     ggml_tensor * sel_idx = nullptr;
     {
-        ggml_tensor * weights = ggml_mul_mat(ctx0, layer.indexer_proj, cur);
-        weights = ggml_scale(ctx0, weights, 1.0f / sqrtf(float(n_embd_indexer * n_indexer_head)));
-        cb(weights, "indexer_weights", il);
-
-        ggml_tensor * score = ggml_lightning_indexer(ctx0, iq, pooled, weights, inp_kpool->pool_mask);
-        cb(score, "indexer_score", il);
-
-        const int64_t n_top_pool = std::min<int64_t>(n_pool, hparams.indexer_top_k / kpool);
-        ggml_tensor * top_k = ggml_top_k(ctx0, score, n_top_pool); // [n_top_pool, n_tokens], UNORDERED
 
         // keep the cells of the live picked pools and the tail, -inf elsewhere
         // all retained cells are in the token's sequence, so the kq_mask is not needed
@@ -1461,6 +1503,12 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
             ggml_tensor * tail = hparams.indexer_kpool_select_tail ? inp_kpool->tail_idxs : nullptr;
             GGML_ASSERT(kpool*n_top_pool + (tail ? tail->ne[0] : 0) == (int64_t) inp_kpool->n_sel);
 
+            if (picks_out) {   // fork (layer-major): liveness travels in the picks (a pick whose score is -inf, a pool the token does not see, becomes -1: skipped)
+                ggml_tensor * ss   = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, score, 1, n_pool, n_tokens), top_k), n_top_pool, n_tokens);
+                ggml_tensor * dead = ggml_step(ctx0, ggml_scale_bias(ctx0, ss, -1.0f, -1e30f));
+                ggml_tensor * tf   = ggml_cast(ctx0, top_k, GGML_TYPE_F32);
+                *picks_out = ggml_cast(ctx0, ggml_sub(ctx0, tf, ggml_mul(ctx0, dead, ggml_scale_bias(ctx0, tf, 1.0f, 1.0f))), GGML_TYPE_I32);
+            }
             ggml_tensor * keep = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, type_mask, n_kv), 0.0f);
             ggml_tensor * sel  = ggml_top_k_mask(ctx0, keep, top_k, score, inp_kpool->pool_idxs, tail); // [n_kv, n_tokens]
             res->add_fused_node({LLM_FUSED_OP_TOP_K_MASK, sel, il});
@@ -1470,6 +1518,7 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
         }
 
         // The selection mask marks the first min(nv, n_top_pool) slots as the visible pools, so order the set by descending score.
+        if (!picks_in) {   // carried picks are ordered already
         ggml_tensor * sel_score = ggml_get_rows(ctx0,
                 ggml_reshape_3d(ctx0, score, 1, n_pool, n_tokens), top_k); // [1, n_top_pool, n_tokens]
         ggml_tensor * sel_order = ggml_argsort(ctx0,
@@ -1478,6 +1527,8 @@ ggml_tensor * llama_model_glm5_next::graph::build_kpool_select(
                 ggml_reshape_3d(ctx0, ggml_cast(ctx0, top_k, GGML_TYPE_F32), 1, n_top_pool, n_tokens), sel_order);
         top_k = ggml_cast(ctx0, ggml_cont(ctx0, ggml_reshape_2d(ctx0, top_k, n_top_pool, n_tokens)), GGML_TYPE_I32);
         cb(top_k, "indexer_top_k", il);
+        }
+        if (picks_out) { *picks_out = top_k; }   // fork (layer-major): liveness is positional here (sel_mask, an input of every graph)
 
         sel_idx = ggml_get_rows(ctx0, inp_kpool->pool_idxs,
                 ggml_reshape_1d(ctx0, top_k, n_top_pool*n_tokens));  // [kpool, n_top_pool*n_tokens]
@@ -1527,7 +1578,7 @@ llama_model_glm5_next::graph::dsa_out
 llama_model_glm5_next::graph::build_dsa_layer(
         ggml_tensor * cur, const llama_layer & layer,
         const llama_memory_hybrid_idx_context * mctx_hyb, llm_graph_input_attn_k * inp_attn,
-        llm_graph_input_kpool * inp_kpool, ggml_tensor * prev_sel, int il) {
+        llm_graph_input_kpool * inp_kpool, ggml_tensor * prev_sel, int il, ggml_tensor * picks_in, ggml_tensor ** picks_out) {
 
     const auto * mctx_mla = mctx_hyb->get_attn();
 
@@ -1560,8 +1611,9 @@ llama_model_glm5_next::graph::build_dsa_layer(
     ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
 
     ggml_tensor * sel = prev_sel;
-    if (il >= (int) hparams.n_layer() || hparams.is_indexer_full(il)) { // the NextN block always has a full indexer
-        sel = build_kpool_select(cur, qr, layer, mctx_hyb, inp_kpool, il);
+    const bool full = il >= (int) hparams.n_layer() || hparams.is_indexer_full(il);
+    if (full || (!sel && picks_in)) { // the NextN block always has a full indexer; fork (layer-major): a shared layer whose full layer ran in an earlier group
+        sel = build_kpool_select(cur, qr, layer, mctx_hyb, inp_kpool, il, full ? nullptr : picks_in, full ? picks_out : nullptr);
 
         // the selection replaces the kq_mask: split it into the streams of the K view
         const int64_t n_stream = k->ne[3];
