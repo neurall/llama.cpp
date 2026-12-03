@@ -12142,6 +12142,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes) {
 bool llama_moe_cache_rp_owed_fork() { return g_rp_pre.load(std::memory_order_relaxed) != 0; }
 
 extern "C" GGML_API size_t ggml_rampool_ahead_drop_fork(void);
+extern "C" GGML_API void ggml_rampool_dec_ahead_set_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-dec-ahead=0
 extern "C" GGML_API void ggml_rampool_phase_fork(bool decode);   // ggml-rampool-fork.cpp: the reads-ahead cap holds during decode   // ggml-rampool-fork.cpp: drop the queued reads ahead
 extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
 extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
@@ -18996,7 +18997,11 @@ void llama_moe_cache_step_fork() {
     const bool decode_graph = !g_prompt_call.load(std::memory_order_relaxed) && mc->graph_tokens_last <= (int32_t) std::max<int64_t>(8, llama_moe_cache_max_batch_fork());
     // hot maps per topic: the first decode step after a prompt drops the cached experts neither the topic's map nor the request used; the refill below
     // fills their blocks too
-    if (mc->rp_on) { ggml_rampool_phase_fork(decode_graph); }   // the pool's reads ahead are capped during decode only
+    if (mc->rp_on) {
+        static const bool dec_ahead = [] { const char * v = moe_opt("rp-dec-ahead"); if (!v || atoi(v) != 0) { return true; } ggml_rampool_dec_ahead_set_fork(false); return false; }();
+        GGML_UNUSED(dec_ahead);
+        ggml_rampool_phase_fork(decode_graph);
+    }   // the pool's reads ahead are capped during decode only
     g_dec_phase.store(decode_graph, std::memory_order_relaxed);   // and the links' background uploads (bg_link_ok)
     static bool ds_due = false;   // a prompt graph ran: the next decode step takes the decode stats' snapshot (dec_stats_log)
     if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); }

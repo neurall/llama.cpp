@@ -112,6 +112,7 @@ struct rp_class {
 
 struct rp_job { rp_tensor * t; int64_t e; };
 
+static std::atomic<bool> g_rp_dec_ahead{true};   // --moe rp-dec-ahead=0: no read ahead starts while decode runs (the A/B arm of the decode ledger)
 struct rp_pool {
     std::vector<std::unique_ptr<rp_tensor>>      tensors;
     std::unordered_map<const void *, rp_tensor *> by_key;
@@ -448,6 +449,7 @@ void rp_reader(rp_pool * p) {
             if (p->rd_tune.settled && p->rd_running > p->rd_tune.n) { p->rd_running--; break; }
             const auto ahead_ok = [p]() {   // under the lock: during decode a read ahead starts only inside the window's free bytes
                 if (!p->decode.load(std::memory_order_relaxed)) { return true; }
+                if (!g_rp_dec_ahead.load(std::memory_order_relaxed)) { return false; }
                 constexpr double win = 0.1, reserve = 0.1;
                 const int64_t now = rp_now_us();
                 if (now - p->bw_t0 >= (int64_t) (win * 1e6)) {   // the window rolls: decode's demand rate in, both counts start over
@@ -1214,6 +1216,7 @@ GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_
 
 // The reads ahead still queued (no reader took them) are dropped, their blocks freed (user 2026-12-03: "stop lm read-ahead on decode start"): a layer-major walk
 // queues the next layers' experts by the thousand, decode's demands then wait behind them and its hot experts lose their blocks to them. Returns the count.
+GGML_API void ggml_rampool_dec_ahead_set_fork(bool on) { g_rp_dec_ahead.store(on); }   // declared where it is used, no header edit
 GGML_API void ggml_rampool_phase_fork(bool decode) {   // declared where it is used, no header edit: the cache's step says which phase runs
     rp_pool * p = g_rp;
     if (p == nullptr || p->decode.load(std::memory_order_relaxed) == decode) { return; }
