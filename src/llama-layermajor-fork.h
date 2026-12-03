@@ -202,6 +202,11 @@ template <class V, class F> static inline V lm_view_apply(lm_views<V> & vs, size
     return x;
 }
 
+// The default's pick (--moe layer-major unset): layer by layer when the prompt takes more than one pass and the experts on the drives only (drive_b: no card
+// block and no RAM pool block holds them) are more than the RAM pool can still keep (hold_b); the passes read those bytes again every pass, a layer walk once.
+// Else passes: a model that fits RAM gains nothing and pays the layer walk (Qwen3.8 on PC1 forced on: 289 vs 393 i/s, 2026-12-03).
+static inline bool lm_default_take(double drive_b, double hold_b, uint32_t passes) { return passes > 1 && drive_b > hold_b; }
+
 // ---- the run order of a call: the (group, pass) steps the prompt loop walks, and the hidden-state rows each step reads and writes ----
 // Groups of `size` consecutive layers (the last one shorter), cut where `card` changes: a group never spans two cards (card: each layer's card, empty: one card).
 // Empty: size 0, no layers, or card does not give every layer one.
