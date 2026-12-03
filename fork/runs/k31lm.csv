@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+k31-off,k31,1,pf12k,16,--moe layer-major=0,
+k31-on,k31,1,pf12k,16,"--moe layer-major=1,lm-experts=1",
