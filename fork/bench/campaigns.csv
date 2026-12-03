@@ -14420,3 +14420,4 @@ lmk31d-k31d-hold-pf12k,2026-12-03 17:58:01,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-0000
 lmk31d-k31d-nohold-pf12k,2026-12-03 18:08:25,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31d variants v test pf12k n=2,,
 lmk31d-k31d-holdppl-pf14k,2026-12-03 18:18:03,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31d variants v test pf14k n=2,,
 lmk31d-k31d-noholdppl-pf14k,2026-12-03 18:59:40,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31d variants v test pf14k n=2,,
+lmk31d-k31d-offppl-pf14k,2026-12-03 19:36:38,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds lmk31d variants v test pf14k n=2,,
