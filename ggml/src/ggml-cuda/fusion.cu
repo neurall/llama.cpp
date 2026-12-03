@@ -671,9 +671,13 @@ static bool ggml_cuda_should_fuse_mul_mat_q(const ggml_tensor * up, const ggml_t
     }
 
     // The padding of a compute-buffer weight that is a view cannot be cleared, see ggml_cuda_mul_mat.
+    // fork: graph_optimize asks too, before the views are set up: a view takes its source's buffer, and one with none yet is a compute tensor (refused)
     const auto bad_padding_clear = [](const ggml_tensor * x) {
-        return ggml_backend_buffer_get_usage(x->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE &&
-            ggml_nbytes(x) != ggml_backend_buffer_get_alloc_size(x->buffer, x) && x->view_src;
+        if (!x->view_src) {
+            return false;
+        }
+        ggml_backend_buffer_t buf = x->buffer ? x->buffer : x->view_src->buffer;
+        return !buf || (ggml_backend_buffer_get_usage(buf) == GGML_BACKEND_BUFFER_USAGE_COMPUTE && ggml_nbytes(x) != ggml_backend_buffer_get_alloc_size(buf, x));
     };
     const int device = ggml_cuda_get_device();
     if (!ggml_cuda_mul_mat_q_fusion_matches(up, gate, glu, device) || bad_padding_clear(up->src[0]) || bad_padding_clear(gate->src[0])) {
@@ -3594,6 +3598,20 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
             const bool ok = (gate == cgraph->nodes[i] && up == cgraph->nodes[i + 1]) || (gate == cgraph->nodes[i + 1] && up == cgraph->nodes[i]);
             if (ok && ggml_cuda_mul_mat_q_fusion_matches(up, gate, glu, cuda_ctx->device)) {
                 add_alloc_deps(i, i + 2);
+                // fork: where the compute will run the fused kernel (it writes the GLU only), gate and up become views of the GLU and take no memory of their
+                // own. Same check as ggml_cuda_try_fuse_fork, so batch dependent: a ubatch that does not fuse keeps them apart (the dep node behind the GLU
+                // sets their data once the GLU has its own). MUL_MAT_ID only: no other fork fusion starts at a prompt-sized expert matmul.
+                const ggml_op op = gate->op;
+                const bool alias = op == GGML_OP_MUL_MAT_ID && ggml_are_same_layout(gate, glu) && ggml_are_same_layout(up, glu) &&
+                    ggml_can_fuse_subgraph(cgraph, i, { op, op, GGML_OP_GLU }, { i + 2 }) && ggml_cuda_should_fuse_mul_mat_q(up, gate, glu);
+                for (ggml_tensor * t : { gate, up }) {
+                    if (alias) {
+                        t->view_src  = glu;
+                        t->view_offs = 0;
+                    } else if (t->view_src == glu) {
+                        t->view_src = nullptr;
+                    }
+                }
                 i += 2;
                 continue;
             }

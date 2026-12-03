@@ -4373,7 +4373,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             ggml_cuda_op_rms_norm_back(ctx, dst);
             break;
         case GGML_OP_MUL_MAT:
+            ggml_cuda_op_mul_mat(ctx, dst);
+            break;
         case GGML_OP_MUL_MAT_ID:
+            // fork: graph_optimize gave this gate/up no memory (a view of its GLU, ggml_cuda_fusion_add_alloc_deps) for a fused kernel that did not run
+            GGML_ASSERT(!(dst->view_src && dst->view_src->op == GGML_OP_GLU) && "gate/up aliased to the GLU but not fused");
             ggml_cuda_op_mul_mat(ctx, dst);
             break;
         case GGML_OP_OUT_PROD:
