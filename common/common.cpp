@@ -2606,7 +2606,19 @@ static void common_moe_cache_auto_impl(common_params & params) {
         }
         // fork (--moe layer-major): the call is the unit that streams each layer's experts once, so one call carries the whole prompt. Two calls of 6912 tokens
         // (n_batch 2 x a 4096-token pass) uploaded the expert set twice for a 13.8k prompt, Strata's count (W10 4060 8 GB, Qwen3.8, 2026-12-02)
-        if (const char * lm = llama_moe_get_opt("layer-major"); lm && strcmp(lm, "0") != 0) {
+        // unset: on where the context's default runs layer by layer (llama-context.cpp, lm_size -2: qwen4exp and mimo2 when the drives hold experts); a call
+        // of the whole prompt costs nothing there when the default keeps passes (the call is planned into equal passes)
+        const char * lm_opt = llama_moe_get_opt("layer-major");
+        const bool lm_dflt = lm_opt == nullptr && [&] {
+            gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+            gguf_context * g = gguf_init_from_file(params.model.path.c_str(), gp);
+            if (!g) { return false; }
+            const int64_t id = gguf_find_key(g, "general.architecture");
+            const std::string a = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
+            gguf_free(g);
+            return a == "qwen4exp" || a == "mimo2";
+        }();
+        if (lm_dflt || (lm_opt && strcmp(lm_opt, "0") != 0)) {
             // not params.n_ctx: here it is the fit's starting context (8192 on W10), the KV grows per request; the context clamps n_batch to its own n_ctx
             params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);   // shortcut: a prompt over 64k tokens takes two calls
         }
