@@ -3225,7 +3225,7 @@ def cut_request(path, body, cut_s, port, logf=None):
     while time.time() - t0 < cut_s and not seen:
         time.sleep(0.2)
         try:
-            with open(logf, errors="replace") as f: f.seek(pos); seen = "layer-major decision:" in f.read()
+            with open(logf, errors="replace") as f: f.seek(pos); seen = re.search(os.environ.get("PERF_CUT_AT") or "layer-major decision:", f.read()) is not None
         except (OSError, TypeError): pass
     n = 0
     try:
@@ -3240,7 +3240,7 @@ def cut_request(path, body, cut_s, port, logf=None):
         except Exception: break
         time.sleep(0.5)
     dt = time.time() - t0
-    PROCSTAT["boxed"] = f"cut: prompt sent, disconnected {'at the decision' if seen else 'without a decision line'} after {time.time() - t0:.1f} s ({n} tokens seen): the row holds the planner's pick, not speeds"
+    PROCSTAT["boxed"] = f"cut: prompt sent, disconnected {'at ' + repr(os.environ.get('PERF_CUT_AT') or 'layer-major decision:') if seen else 'at the time cap, pattern not seen'} after {time.time() - t0:.1f} s ({n} tokens seen): the row holds the planner's pick, not speeds"
     return {"timings": {"prompt_n": n, "prompt_per_second": n / cut_s if n else 0.0, "prompt_ms": cut_s * 1000, "predicted_n": 0, "predicted_per_second": 0.0, "predicted_ms": 0.0},
             "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "box"}]}
 
@@ -10057,6 +10057,8 @@ def run_list(name, argv):
     ap.add_argument("-sc", "-su", "--stock-first", action="store_true", help="every cell runs on the newest official stock binary first, then on -b (same session, so the gain line compares like with like)")
     ap.add_argument("-day", "--day", action="store_true", help="the day power limits (x4 card 220 W, x16 card 280 W) for the whole run, also at night (the schedule drops to 200 W, the loud card 100 W, from 22:00): same as -pl 220/280")
     ap.add_argument("--status", "-status", action="store_true", help="print the table of the cells run today (the -nrt table: t/s, pp, stock, gains) and the cells still to run; nothing is run, started or touched (the web view calls this)")
+    ap.add_argument("--cut-at", "-cutat", dest="cut_at", metavar="REGEX", help="every cell: send the prompt, disconnect once REGEX appears in the server log after the send (default with --cut-max alone: 'layer-major decision:'); the row keeps the log's decisions, no speeds (PERF_CUT, user 2026-12-04)")
+    ap.add_argument("--cut-max", "-cutmax", dest="cut_max", type=float, metavar="S", help="--cut-at: the time cap in seconds (default 120)")
     ap.add_argument("-stl", "--settle", dest="settle", action="store_true", help="every cell of ours on PC1: the prompt until its rate settles (then disconnected), then a short whole request: 64 in 64 out on slow models, 1k in 1024 out on the rest (PERF_SETTLE); the tables show settle-cut rows too (-stl). Off by default: every cell runs whole")
     ap.add_argument("-cut", dest="cut", action="store_true", help="cut runs on demand: every stock cell measured by the clock (PERF_BOX: our prompt and answer times), a slow cell of ours (answer over 5 min) in two phases (PERF_TWO); the tables show cut rows too (-cut). Off by default: every cell runs whole and the tables show only whole rows")
     ap.add_argument("-nrt", "--not-today", nargs="?", type=int, const=1, default=0, metavar="DAYS", help="skip cells (and so models) that already have their runs in runs.db from the last DAYS days (default 1 = today); a stock pulled within those days is not replaced by a newer release")
@@ -10157,6 +10159,9 @@ def run_list(name, argv):
     if o.global_hot or o.hot_settle: os.environ["RUN_GLOBAL_HOT"] = "1"   # the cells inherit it (hot_global)
     if o.clean_state: os.environ["RUN_CLEAN_STATE"] = "1"   # the W10 cells read it (remote run: an empty state file of their own); nothing set it before 2026-11-30, so -cs never reached W10 (an Inkling pool ratcheted 4.4 -> 1.2 GiB over a list)
     if o.hot_settle: os.environ["RUN_HOT_SETTLE"] = "1"
+    if o.cut_at or o.cut_max:
+        os.environ["PERF_CUT"] = str(o.cut_max or 120)
+        if o.cut_at: os.environ["PERF_CUT_AT"] = o.cut_at
     if o.n_gpus is not None and o.machine == "pc1":   # this host: the children (cells, servers) see the chosen cards only, numbered in the listed order
         _vis = pick_gpus(o.n_gpus, subprocess.run(GPU_Q_NG, shell=True, capture_output=True, text=True).stdout) if o.n_gpus > 0 else ""
         os.environ.update(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=_vis, PERF_DEV=",".join(f"CUDA{i}" for i in range(len(_vis.split(",")))) if _vis else "none")
