@@ -6240,14 +6240,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
         uint32_t S = lm_S_call;
         g_lm_sub_call = lm_sub_v;   // a held layer before this one set its own
-        // fork (--moe lm-hold-fit, default on): a layer the guard above streams again for every super-chunk (several ring entries, larger than the pool beside
+        // fork (--moe lm-hold-fit=1, default off): a layer the guard above streams again for every super-chunk (several ring entries, larger than the pool beside
         // the lend) is held instead when its size class keeps all its experts beside a smaller lend (llama_moe_cache_lm_hold_room_fork): one sub-chunk a
         // super-chunk sized from that room (lm_hold_super), the layer uploaded once a call. Kimi K3.1 on PC1 (6.7 GiB pools, 5.4 GiB layers): CUDA0's 6.15 MiB
         // layers hold with ~0.8 GiB of lend (super-chunks of ~540 tokens at 12.4k); CUDA1's 6.15 MiB class has 721 blocks for 896 experts (--moe lm-hold-class=1
         // sizes it for a layer) and the 7.55 / 6.85 MiB layers are larger than the stream area: those stay as before. The attention halves' lend (~4.4 GiB, kept
         // to the call's end otherwise) goes back before a held half. shortcut: the hold is the room's estimate, nothing pins the blocks; the call's line
         // "layer-major hold:" says the held layers' uploads against their bytes (1.0 = once)
-        static const bool lm_hold_fit = [] { const char * x = llama_moe_get_opt("lm-hold-fit"); return !x || atoi(x) != 0; }();
+        // default off: k31hold (lmk31b, 2026-12-03) re-uploaded the held layers 0.25 + 0.75 x k times (chunks 1-3 are stream shadows, freed at every graph)
+        static const bool lm_hold_fit = [] { const char * x = llama_moe_get_opt("lm-hold-fit"); return x && atoi(x) != 0; }();
         int64_t llama_moe_cache_up_bytes_fork();
         double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b);
         const int il_f = (int) lm_groups[lm_g].a;
