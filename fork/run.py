@@ -1893,7 +1893,8 @@ def cache_stats(log):
 
 
 DECISION_COLS = ["layout", "placement", "ubatch_max", "pf_mode", "pf_gpus", "pf_skipped", "pf_tok_share", "pf_exp_share", "pf_passes", "pf_pass", "pf_slots",
-                 "pf_one_tps", "pf_split_tps", "pf_by", "pf_all", "par_gpus"]
+                 "pf_one_tps", "pf_split_tps", "pf_by", "pf_all", "par_gpus",
+                 "lm_mode", "lm_rule", "lm_passes", "lm_drive_gb", "lm_hold_gb", "lm_pick", "lm_sub", "lm_super", "lm_per_call"]
 
 
 _HWL = {}
@@ -1994,6 +1995,17 @@ def decisions(log):
             if k in top:
                 d[c] = top[k]
         d["pf_all"] = ";".join(f"{r.get('prompt_tokens')}:{r.get('mode')}/{r.get('gpus')}" for r in rows)
+    # layer-major: the decision of the run's largest prompt call and the chunk sizes it picked ("layer-major decision:", "layer-major chunks:", builds from 2026-12-03)
+    kv = lambda line: dict(re.findall(r"(\w+)=(\S+)", line))
+    lmd = [kv(x) for x in re.findall(r"layer-major decision: (.*)", log)]
+    if lmd:
+        top = max(lmd, key=lambda r: int(r.get("tokens", 0) or 0))
+        for k, c in (("mode", "lm_mode"), ("rule", "lm_rule"), ("passes", "lm_passes"), ("drive_gb", "lm_drive_gb"), ("hold_gb", "lm_hold_gb")):
+            if k in top: d[c] = top[k]
+    lmc = [kv(x) for x in re.findall(r"layer-major chunks: (.*)", log)]
+    if lmc:
+        for k, c in (("pick", "lm_pick"), ("sub", "lm_sub"), ("super", "lm_super"), ("per_call", "lm_per_call")):
+            if k in lmc[-1]: d[c] = lmc[-1][k]
     return d
 
 
