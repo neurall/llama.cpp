@@ -5180,12 +5180,17 @@ static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0;
 // the sub-chunk of the FFN half this call uses (lm-half-fork.h reads it when the graph is built)
 static std::atomic<int64_t> g_lm_sub_call{2048};
 extern "C" int64_t llama_lm_sub_fork(void) { return g_lm_sub_call.load(); }
+// the FFN halves of the call in flight held on their cards (--moe lm-hold-fit), said with the call's upload line: halves held, the most super-chunks of one and
+// the smallest, their uploads against their layers' expert bytes (1.0: each uploaded once a call) and the worst layer; the halves not held and why, their uploads
+struct lm_hold_stats { int ffn = 0, held = 0, no_class = 0, no_room = 0, worst_il = -1; uint32_t k_max = 0, S_min = 0; int64_t back = 0; double up = 0.0, layer = 0.0, worst = 0.0, up_rest = 0.0; };
+static lm_hold_stats g_lm_hold;
 // the rows a later layer group reads from an earlier one (llama-lmcarry-fork.h): one store, begun by a layer-major call and ended with it (shortcut: one
 // store for the process, as the window; a store per context if two contexts ever run layer-major calls at once)
 static lm_carry_store_fork g_lm_carry;
 extern "C" void * llama_lm_carry_rows_fork(const char * name, size_t row_b, bool write) { return g_lm_carry.rows(name, row_b, write); }
 
-static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt, int64_t state_w) {
+struct lm_ffn_rows { double b_tok = 0.0, b_full = 0.0; bool one_sub = false; };   // lm_ffn_super's bytes a token (state rows, a sub-chunk's) and its guard
+static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt, int64_t state_w, lm_ffn_rows * rows = nullptr) {
     // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the state rows in and out and the mix), 10% over:
     // Qwen3.8 measured 0.278 MiB at 4096 tokens, this gives 0.317. state_w: the state's floats a token (hc x n_embd, K3.1 2 x n_embd)
     const auto & hp = model.hparams;
@@ -5213,6 +5218,7 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
         lm_in in;
         return llama_moe_cache_lm_in_fork(n_all, 0, n_all, (uint32_t) hp.n_layer(), (double) state_w * sizeof(float), in) && lm_chunk_max(in, 1) == 0;
     }();
+    if (rows) { rows->b_tok = b_tok; rows->b_full = b_full; rows->one_sub = one_sub; }
     if (lm_super_opt > 0) { const uint32_t S = std::min(lm_super_opt, n_all); g_lm_sub_call = one_sub ? (int64_t) S : sub_opt > 0 ? sub_opt : 2048; return S; }
     // the room with no sub-chunk, not capped at the call (a cap at n_all gave MiMo 12 GB 483 MiB of 1430, then 256-token super-chunks: 2026-12-03)
     const uint32_t S0 = llama_moe_cache_lm_super_fork(1u << 30, 0, b_tok, 0.0);
@@ -6125,7 +6131,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                                          lm_state_n * sizeof(float) / 1048576.0); }
     }
     void llama_lm_phase_set_fork(int ph);
-    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
+    void llama_moe_cache_lm_hold_fork(bool on);
+    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(false); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
     for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
     const bool lm_on = lm_n > 1, lm_last = lm_g + 1 == lm_n;
     const int  lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
@@ -6143,6 +6150,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (lm_last && said_up++ < 8) {
                 LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB in %.1f s, FFN halves %.2f GB in %.1f s\n", __func__,
                         up_ph[1] / 1e9, t_ph[1] / 1e6, up_ph[2] / 1e9, t_ph[2] / 1e6);
+                {   const lm_hold_stats & hd = g_lm_hold;
+                LLAMA_LOG_WARN("%s: layer-major hold: %d of %d FFN halves held, %u super-chunks a call at most (the smallest %u tokens), one sub-chunk each; held "
+                        "uploads %.2f GB = %.2f x their layers' experts (worst layer %d: %.2f x); not held: %d class short of a layer, %d room under 256 tokens, "
+                        "the rest's uploads %.2f GB; %lld lent blocks given back before them\n", __func__, hd.held, hd.ffn, hd.k_max, hd.S_min, hd.up / 1e9,
+                        hd.layer > 0.0 ? hd.up / hd.layer : 0.0, hd.worst_il, hd.worst, hd.no_class, hd.no_room, hd.up_rest / 1e9, (long long) hd.back); }
                 LLAMA_LOG_WARN("%s: layer-major: before the compute (build, alloc, inputs): attention halves %.1f s over %lld graphs, FFN halves %.1f s over %lld graphs\n", __func__,
                         g_lm_prep_us[1] / 1e6, (long long) g_lm_ub_n[1], g_lm_prep_us[2] / 1e6, (long long) g_lm_ub_n[2]);
                 int64_t rs[4]; ggml_backend_sched_realloc_stats_fork(rs, true);
@@ -6169,13 +6181,43 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // the super-chunk: --moe lm-super, else the whole call; a graph the pool refuses (its MUL_MAT_ID rows grow with the tokens) halves it for the rest of the
         // call (shortcut: halving, not the FFN half's own lend line; compute S from that line once it is measured)
         static uint32_t lm_S_call = 0;
-        static int64_t  lm_S_n    = -1;
+        static int64_t  lm_S_n    = -1, lm_sub_v = 2048;
+        static lm_ffn_rows lm_rows;
         const uint32_t n_all = (uint32_t) n_tokens_all;
         if (lm_S_n != n_tokens_all || lm_g == 1) {
-            lm_S_call = lm_ffn_super(model, n_all, lm_super_opt, lm_embd);
+            lm_S_call = lm_ffn_super(model, n_all, lm_super_opt, lm_embd, &lm_rows);
+            lm_sub_v  = g_lm_sub_call.load();
             lm_S_n = n_tokens_all;
+            g_lm_hold = {};
         }
         uint32_t S = lm_S_call;
+        g_lm_sub_call = lm_sub_v;   // a held layer before this one set its own
+        // fork (--moe lm-hold-fit, default on): a layer the guard above streams again for every super-chunk (several ring entries, larger than the pool beside
+        // the lend) is held instead when its size class keeps all its experts beside a smaller lend (llama_moe_cache_lm_hold_room_fork): one sub-chunk a
+        // super-chunk sized from that room (lm_hold_super), the layer uploaded once a call. Kimi K3.1 on PC1 (6.7 GiB pools, 5.4 GiB layers): CUDA0's 6.15 MiB
+        // layers hold with ~0.8 GiB of lend (super-chunks of ~540 tokens at 12.4k); CUDA1's 6.15 MiB class has 721 blocks for 896 experts (--moe lm-hold-class=1
+        // sizes it for a layer) and the 7.55 / 6.85 MiB layers are larger than the stream area: those stay as before. The attention halves' lend (~4.4 GiB, kept
+        // to the call's end otherwise) goes back before a held half. shortcut: the hold is the room's estimate, nothing pins the blocks; the call's line
+        // "layer-major hold:" says the held layers' uploads against their bytes (1.0 = once)
+        static const bool lm_hold_fit = [] { const char * x = llama_moe_get_opt("lm-hold-fit"); return !x || atoi(x) != 0; }();
+        int64_t llama_moe_cache_up_bytes_fork();
+        double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b);
+        const int il_f = (int) lm_groups[lm_g].a;
+        double hold_lb = 0.0, hold_room = -1.0;
+        uint32_t S_hold = 0;
+        if (lm_hold_fit && lm_rows.one_sub && lm_super_opt == 0) {
+            hold_room = llama_moe_cache_lm_hold_room_fork(il_f, &hold_lb);
+            S_hold = hold_room > 0.0 ? lm_hold_super(n_all, hold_room, lm_rows.b_tok, lm_rows.b_full, 256) : 0;
+            if (S_hold > 0) {
+                S = S_hold; g_lm_sub_call = S_hold;
+                size_t llama_moe_cache_lend_down_fork();
+                g_lm_hold.back += (int64_t) llama_moe_cache_lend_down_fork();   // the attention halves' lend back first (every card synchronized at the group's start)
+            }
+        }
+        g_lm_hold.ffn++;
+        if (S_hold == 0 && hold_lb > 0.0) { (hold_room >= 0.0 ? g_lm_hold.no_room : g_lm_hold.no_class)++; }
+        const int64_t up_l0 = llama_moe_cache_up_bytes_fork();
+        llama_moe_cache_lm_hold_fork(S_hold > 0);
         std::vector<llama_pos> b_pos(n_all, 0);
         std::vector<int32_t> b_nsid(n_all, 1), b_idx(LLAMA_MAX_SEQ, 0);
         llama_seq_id b_s0 = 0, b_unq[1] = { 0 };
@@ -6193,7 +6235,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const auto * rb = process_ubatch(ub, ctx_type_to_graph_type(cparams.ctx_type), nullptr, st_b);
             if (!rb && st_b != GGML_STATUS_SUCCESS && st_b != GGML_STATUS_ABORTED && S > 256) {   // the pool refused it (its lend, or the KV zone behind it)
                 S = std::max<uint32_t>(256, S / 2);
-                lm_S_call = S;
+                if (S_hold == 0) { lm_S_call = S; }   // a held layer's own room: the layers after it keep theirs
                 LLAMA_LOG_WARN("%s: layer-major: the FFN half of layer %u over %u tokens did not fit: super-chunks of %u from now on\n", __func__, lm_groups[lm_g].a, ns, S);
                 continue;
             }
@@ -6206,8 +6248,24 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             ggml_backend_sched_synchronize(sched.get());   // its rows are the next layer's input; the next super-chunk's graph reuses the buffers
             s0 += ns;
         }
+        llama_moe_cache_lm_hold_fork(false);
+        const double up_l = (double) (llama_moe_cache_up_bytes_fork() - up_l0);
+        if (S_hold > 0) {
+            const uint32_t k = (n_all + S - 1) / S;
+            g_lm_hold.held++;
+            g_lm_hold.k_max = std::max(g_lm_hold.k_max, k);
+            g_lm_hold.S_min = g_lm_hold.S_min == 0 ? S : std::min(g_lm_hold.S_min, S);
+            g_lm_hold.up += up_l; g_lm_hold.layer += hold_lb;
+            if (hold_lb > 0.0 && up_l / hold_lb > g_lm_hold.worst) { g_lm_hold.worst = up_l / hold_lb; g_lm_hold.worst_il = il_f; }
+        } else {
+            g_lm_hold.up_rest += up_l;
+        }
         static int said_b = 0;
-        if (said_b++ < 4) { LLAMA_LOG_WARN("%s: layer-major: FFN half of layer %u over super-chunks of %u tokens (%u a call)\n", __func__, lm_groups[lm_g].a, S, n_all); }
+        if (said_b++ < 4) {
+            LLAMA_LOG_WARN("%s: layer-major: FFN half of layer %u over super-chunks of %u tokens (%u a call)%s\n", __func__, lm_groups[lm_g].a, S, (n_all + S - 1) / S,
+                    S_hold > 0 ? format(", held: one sub-chunk each, room %.0f MiB, its experts %.2f GB, uploaded %.2f GB", hold_room / 1048576.0, hold_lb / 1e9, up_l / 1e9).c_str()
+                    : hold_lb > 0.0 ? (hold_room >= 0.0 ? ", not held: room under 256 tokens" : ", not held: its class has fewer blocks than experts in front of the tail area") : "");
+        }
         continue;
     }
     do {
