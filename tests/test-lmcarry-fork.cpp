@@ -49,6 +49,19 @@ int main() {
     CHECK(!lm_carry_in_fork(src, 5, 7) && !lm_carry_out_fork(src, 5, 7));
     CHECK(!lm_carry_in_fork(src, 7, 7));           // the head group
 
+    // residual checkpoints (Kimi K3.1, 93 layers, a bank every 12): against counting the banks one by one
+    for (int bs : { 1, 5, 12 }) {
+        int banked = 0;
+        for (int il = 0; il <= 93; ++il) {
+            CHECK(lm_ckpt_before_fork(il, bs) == banked);   // the attention mix of il: the banks of the layers before it
+            banked += il < 93 && il % bs == 0;
+        }
+    }
+    CHECK(lm_ckpt_before_fork(0, 12) == 0 && lm_ckpt_before_fork(1, 12) == 1);    // layer 0's attention reads none, its FFN the token embeddings
+    CHECK(lm_ckpt_before_fork(12, 12) == 1 && lm_ckpt_before_fork(13, 12) == 2);  // layer 12 banks its input: its FFN mix reads it, its attention mix not
+    CHECK(lm_ckpt_before_fork(93, 12) == 8);       // the head: banks of layers 0, 12, .., 84
+    CHECK(lm_ckpt_before_fork(50, 0) == 0);        // no checkpoints
+
     if (g_fail) { fprintf(stderr, "%d failures\n", g_fail); return 1; }
     printf("ok\n");
     return 0;
