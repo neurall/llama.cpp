@@ -2098,6 +2098,7 @@ void llm_graph_result::reset() {
     t_candidates.clear();
     t_sampling_all.clear();
     t_moe_ids.clear();
+    t_lm_carry_fork.clear();
 
     params = {};
 

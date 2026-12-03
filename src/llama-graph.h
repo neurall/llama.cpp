@@ -1076,6 +1076,10 @@ public:
     // [0] is the LLAMA_MOE_RANDOM_ROUTING input, the rest are views of it
     std::vector<ggml_tensor *> t_moe_ids;
 
+    // fork (layer-major, lm-half-fork.h): rows a later layer group reads, by name, row_b bytes a token at most; the decode loop copies them to host rows
+    struct lm_carry_out { const char * name; size_t row_b; ggml_tensor * t; };
+    std::vector<lm_carry_out> t_lm_carry_fork;
+
     std::vector<llm_graph_input_ptr> inputs;
     std::vector<llm_graph_fused_node> fused_nodes;
 

@@ -39,6 +39,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-io.h"
 #include "llama-memory.h"
 #include "llama-memory-hybrid-idx.h"
+#include "llama-lmcarry-fork.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
@@ -5179,6 +5180,10 @@ static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0;
 // the sub-chunk of the FFN half this call uses (lm-half-fork.h reads it when the graph is built)
 static std::atomic<int64_t> g_lm_sub_call{2048};
 extern "C" int64_t llama_lm_sub_fork(void) { return g_lm_sub_call.load(); }
+// the rows a later layer group reads from an earlier one (llama-lmcarry-fork.h): one store, begun by a layer-major call and ended with it (shortcut: one
+// store for the process, as the window; a store per context if two contexts ever run layer-major calls at once)
+static lm_carry_store_fork g_lm_carry;
+extern "C" void * llama_lm_carry_rows_fork(const char * name, size_t row_b, bool write) { return g_lm_carry.rows(name, row_b, write); }
 
 static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt) {
     // the FFN half's bytes a token (its rows of the k experts: gate, up, activation, down out; the hc-wide state in and out and the mix), 10% over:
@@ -6081,12 +6086,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             GGML_ASSERT(lb && "layer-major: no host memory for the state rows");
         }
         lm_state_p = (float *) ggml_backend_buffer_get_base(lb.get());
+        g_lm_carry.begin(n_tokens_all);   // carried rows of this call (llama-lmcarry-fork.h)
         static int said = 0;
         if (said++ < 4) { LLAMA_LOG_WARN("%s: layer-major: %lld tokens in %zu groups of %d layers, state %.1f MiB\n", __func__, (long long) n_tokens_all, lm_n, lm_size,
                                          lm_state_n * sizeof(float) / 1048576.0); }
     }
     void llama_lm_phase_set_fork(int ph);
-    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); } } } lm_reset { lm_n > 1 };   // every return
+    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
     for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
     const bool lm_on = lm_n > 1, lm_last = lm_g + 1 == lm_n;
     const int  lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
@@ -6212,6 +6218,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             thrb.last_tokens = ubatch.n_tokens > 1 ? ubatch.n_tokens : 0;
         }
 
+        if (lm_on) { g_lm_carry.t0 = (int64_t) n_tokens_prev; }   // the pass's rows of the carried tensors (lm-half-fork.h)
         const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
 
         // a call that is taken back and tried again is no measurement (see the out-of-memory path below)
@@ -6395,6 +6402,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             ggml_backend_t be_st = ggml_backend_sched_get_tensor_backend(sched.get(), t_st);
             GGML_ASSERT(be_st != nullptr);
             ggml_backend_tensor_get_async(be_st, t_st, lm_state_p + (size_t) n_tokens_prev * (size_t) lm_embd, 0, ggml_nbytes(t_st));
+            for (const auto & c : res->t_lm_carry_fork) {   // what a later group reads from this one, beside the state (the next group starts after a synchronize)
+                void * p = g_lm_carry.rows(c.name, c.row_b, true);
+                GGML_ASSERT(p && ggml_nbytes(c.t) <= (size_t) ubatch.n_tokens * c.row_b && "layer-major: carried rows out of the call");
+                ggml_backend_t be_c = ggml_backend_sched_get_tensor_backend(sched.get(), c.t);
+                GGML_ASSERT(be_c != nullptr);
+                ggml_backend_tensor_get_async(be_c, c.t, p, 0, ggml_nbytes(c.t));
+            }
             n_tokens_prev += ubatch.n_tokens;
             continue;
         }
