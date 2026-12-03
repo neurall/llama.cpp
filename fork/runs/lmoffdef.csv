@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+od-q38-s8-off,qn_iq4xs,2,pf14k,16,"--moe sim-vram=6963,sim-ram=25190,layer-major=0",--env CUDA_VISIBLE_DEVICES=0
+od-q38-s8-def,qn_iq4xs,2,pf14k,16,"--moe sim-vram=6963,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0
+od-q38-full-off,qn_iq4xs,2,pf14k,16,--moe layer-major=0,
+od-q38-full-def,qn_iq4xs,2,pf14k,16,,
+od-mimo-full-off,mimo,2,pf14k,16,--moe layer-major=0,
+od-mimo-full-def,mimo,2,pf14k,16,,
