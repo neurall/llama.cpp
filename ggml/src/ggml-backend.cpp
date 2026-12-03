@@ -3234,8 +3234,14 @@ static void ggml_backend_sched_rd_stream_done(int i, const void * got, void * ud
 }
 // the ranges [offs[r], offs[r] + lens[r]) of one weight, in rising order (a single range: ggml_backend_sched_upload_weight). --moe batch-reads: all their file runs go to
 // the reader as one queue, and a file run that ends where the next range's file bytes start (a run's MMQ pad behind its last expert) joins it
+// fork: bytes of host weights the scheduler copied to cards (decode's misses on the cache path go here, not through the expert cache's own uploads); read by the decode traffic line
+static std::atomic<uint64_t> g_sched_wup_bytes{0};
+extern "C" GGML_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
+uint64_t ggml_backend_sched_weight_up_bytes_fork(void) { return g_sched_wup_bytes.load(std::memory_order_relaxed); }
+
 static void ggml_backend_sched_upload_weight_ranges(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
                                                     const size_t * offs, const size_t * lens, int n_ranges) {
+    for (int i = 0; i < n_ranges; ++i) { g_sched_wup_bytes.fetch_add(lens[i], std::memory_order_relaxed); }
     const size_t esz = input->nb[2];
     const bool batch = g_moe_read_batch_fn != NULL;
     const bool side  = batch || g_moe_read_threads.load() > 1;

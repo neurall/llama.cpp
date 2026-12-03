@@ -4996,6 +4996,7 @@ void l3pf_loop(moe_cache * mc, int side, int n_dom, int cpu) {
 extern "C" GGML_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const int32_t * ids, int n, bool upto = false);   // ggml-rampool-fork.cpp, no header edit; returns the elements refused
 extern "C" GGML_API void ggml_rampool_done_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // their copies landed: their blocks may go now
 extern "C" GGML_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used, bool reset);
+extern "C" GGML_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
 extern "C" { GGML_API void ggml_backend_tensor_set_batch_begin_fork(void); GGML_API void ggml_backend_tensor_set_batch_end_fork(void); }   // ggml-backend.cpp: small tensor sets of this thread as one transfer
 void pred_loop(moe_cache * mc) {
     unpin_helper();
@@ -10842,7 +10843,7 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 
 // decode stats (user 2026-12-03: the cache size and hit rates at decode start, per request into runs.db, run.py DECISION_COLS dec_*): a snapshot at the first decode
 // step after a prompt, the line at the request's end. The shares are of all expert asks of the decode steps: on the card, else in the RAM pool, else from the SSD
-struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0; double gib = 0, rp_gib = 0; };
+struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
 static dec_snap g_ds;
 static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
     d = dec_snap();
@@ -10854,6 +10855,7 @@ static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock he
     d.steps = mc->n_steps;
     d.up_b  = mc->up_bytes.load();
     d.cpu_b = mc->cpu_bytes.load();
+    d.wup_b = ggml_backend_sched_weight_up_bytes_fork();
     d.t_us  = ggml_time_us();
     if (mc->rp_on) {
         struct ggml_rampool_stats st;
@@ -10875,9 +10877,9 @@ static void dec_stats_log(moe_cache * mc) {
             (unsigned long long) s.blocks, (unsigned long long) s.total, s.gib, s.rp_gib, (unsigned long long) (e.steps - s.steps), 100.0 * h / t, 100.0 * ram / t, 100.0 * ssd / t);
     // what moved during decode beside its compute (user 2026-12-03: does background traffic steal the drive, the link or the RAM bus from decode?)
     const double tok = (double) std::max<uint64_t>(1, e.steps - s.steps), sec = (double) std::max<int64_t>(1, e.t_us - s.t_us) / 1e6;
-    LLAMA_LOG_WARN("moe-cache: decode traffic: over %.0f tokens in %.1f s: reads ahead %llu (used %llu), SSD %.2f GiB on demand (%.2f GB/s), waited %.1f ms (%.1f ms a token), card uploads %.2f GB (%.2f GB/s), CPU expert reads %.2f GB (%.2f GB/s of the RAM bus)\n",
+    LLAMA_LOG_WARN("moe-cache: decode traffic: over %.0f tokens in %.1f s: reads ahead %llu (used %llu), SSD %.2f GiB on demand (%.2f GB/s), waited %.1f ms (%.1f ms a token), card uploads %.2f GB (%.2f GB/s) + %.2f GB by the scheduler (%.2f GB/s), CPU expert reads %.2f GB (%.2f GB/s of the RAM bus)\n",
             tok, sec, (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.cold_b - s.cold_b) / 1e9 / sec,
-            (e.wait_us - s.wait_us) / 1e3, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9, (e.up_b - s.up_b) / 1e9 / sec, (e.cpu_b - s.cpu_b) / 1e9, (e.cpu_b - s.cpu_b) / 1e9 / sec);
+            (e.wait_us - s.wait_us) / 1e3, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9, (e.up_b - s.up_b) / 1e9 / sec, (e.wup_b - s.wup_b) / 1e9, (e.wup_b - s.wup_b) / 1e9 / sec, (e.cpu_b - s.cpu_b) / 1e9, (e.cpu_b - s.cpu_b) / 1e9 / sec);
     g_ds.on = false;
 }
 
