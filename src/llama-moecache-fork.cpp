@@ -259,6 +259,8 @@ struct layer_state {
     size_t src_stride[3] = { 0, 0, 0 };   // file bytes from one expert to the next: nb[2], or 2 x the half of a split fused gate_up (split_loc)
 
     std::vector<uint64_t> glob_count;     // expert id -> lifetime uses
+    std::vector<uint64_t> dec_count;      // expert id -> decode uses only (the hot map's dhot.<layer> lines, then this run's decode steps; user 2026-12-03: two counters,
+                                          // the prompt's experts, a short prompt's chat template among them, say little about decode)
     std::vector<uint64_t> glob_base;      // the counts a profile preloaded at start (research emb=1 records this run's counts: glob_count - glob_base)
     std::vector<uint32_t> topic_cnt;      // expert id -> uses in the request being served (prompt and answer): its own term of the eviction score (hot maps per topic, --moe dynhot)
     std::vector<uint32_t> topic_dec;      // expert id -> uses in its answer (the decode steps the hit rate counts): its record keeps the hottest of these (topic_hottest)
@@ -349,6 +351,7 @@ struct upload_job {
 };
 
 struct moe_cache {
+    bool dec_map = false;   // the profile brought decode-only counts (dhot.<layer>): the decode start ranks by them (dec_rank)
     std::string settings;   // key settings that are no knobs and not tuned (upload path, bounce, workers, slots, policy), the first part of the run.knobs line of the state snapshot
     int32_t n_slots     = 0;
     int32_t max_inserts = 2;
@@ -1862,6 +1865,11 @@ static std::vector<std::pair<std::string, std::string>> hot_kv(const moe_cache *
             v += (e ? " " : "") + std::to_string((uint32_t) (ls.glob_count[e] >> shift));
         }
         kv.emplace_back("hot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name)), v);   // real layer: dense layers are not cache layers
+        if (std::any_of(ls.dec_count.begin(), ls.dec_count.end(), [](uint64_t x) { return x > 0; })) {   // the decode-only counter beside it (no decode yet: no line)
+            std::string d;
+            for (size_t e = 0; e < ls.dec_count.size(); ++e) { d += (e ? " " : "") + std::to_string((uint32_t) std::min<uint64_t>(ls.dec_count[e], UINT32_MAX)); }
+            kv.emplace_back("dhot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name)), d);
+        }
     }
     return kv;
 }
@@ -2446,8 +2454,13 @@ double score(const layer_state & ls, int32_t id);
 // the decode start after a layer-major call (dec-refill, user 2026-12-03): the cards' drop and refill rank by the hot map's decode counts on this thread;
 // the cache's score would rank by the prompt's last tokens (they feed it). --moe rp-rehot=swap: the score as before
 thread_local bool t_dec_rank = false;
+// the decode start's rank: decode-only uses (the saved map and this run's decode); a profile without them: the counts it preloaded (prompt and decode mixed)
+inline uint64_t dec_rank(const moe_cache * mc, const layer_state & ls, int32_t id) {
+    const auto & v = mc->dec_map || ls.glob_base.empty() ? ls.dec_count : ls.glob_base;
+    return (size_t) id < v.size() ? v[id] : 0;
+}
 inline double xscore(const moe_cache * mc, const layer_state & ls, int32_t id) {
-    if (t_dec_rank && (size_t) id < ls.glob_base.size()) { return (double) ls.glob_base[id]; }
+    if (t_dec_rank) { return (double) dec_rank(mc, ls, id); }
     return ls.pcls >= 0 ? score(ls, id, std::max<uint64_t>(1, mc->gmax_all)) : score(ls, id);
 }
 
@@ -2926,6 +2939,20 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
             ok = c.size() == mc->layers[il].glob_count.size();
             counts.push_back(std::move(c));
         }
+    }
+    {   // the decode-only counter (dhot.<layer>): a map saved before it has none, the decode start then ranks by the mixed counts (dec_rank)
+        size_t nd = 0;
+        for (auto & ls : mc->layers) {
+            const std::string key = "dhot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name));
+            const auto it = std::find_if(sect.begin(), sect.end(), [&](const auto & p) { return p.first == key; });
+            if (it == sect.end()) { continue; }
+            std::vector<uint64_t> c;
+            std::istringstream is(it->second);
+            for (uint64_t x; is >> x; ) { c.push_back(x); }
+            if (c.size() == ls.dec_count.size()) { ls.dec_count = std::move(c); nd++; }
+        }
+        mc->dec_map = nd > 0;
+        LLAMA_LOG_WARN("moe-cache: decode-only hot map: %zu of %zu layers from the profile%s\n", nd, mc->layers.size(), nd ? "" : " (the decode start ranks by the mixed counts until a run saves it)");
     }
     if (!ok) {
         if (!mc->profile.empty() && moe_state_enabled()) {
@@ -4022,6 +4049,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
             if (!prefill || count_prompt) {   // the lifetime counts (eviction score, saved hot map): the answer's experts, not the question's, with count-prompt=0
                 ls->glob_max = std::max(ls->glob_max, ++ls->glob_count[id]);
             }
+            if (!prefill) { ls->dec_count[id]++; }
             if (!prefill) { vis_stamp(*ls, id, mc->vis_now.load(std::memory_order_relaxed)); if (!ls->heat_cnt.empty()) { ls->heat_cnt[id]++; } }   // the rampool heat: decode visits only (a prompt pass reads every expert anyway)
             const int32_t slot = ls->expert_slot[id];
             if (slot >= 0) {
@@ -9874,7 +9902,7 @@ static double rp_dec_score(const void * key, int64_t e, void * ud) {
     // --moe rp-rehot=swap: the first variant, the cache's score (xscore, the prompt's tail feeds it) on both sides, a swap only while the newcomer scores higher
     static const bool swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
     if (swap) { return -xscore(mc, ls, (int32_t) e); }
-    const uint64_t b = (size_t) e < ls.glob_base.size() ? ls.glob_base[e] : 0;
+    const uint64_t b = dec_rank(mc, ls, (int32_t) e);
     return b > 0 ? -(double) b : 0.0;
 }
 static size_t lm_drop_cold(moe_cache * mc) {
@@ -13116,6 +13144,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 ls.src_stride[k] = src_stride_of(srcs[k]);
             }
             ls.glob_count.assign(n_expert, 0);
+            ls.dec_count.assign(n_expert, 0);
             if (const char * rv = moe_opt("rampool"); rv && atoi(rv) != 0) { ls.vis.assign((size_t) n_expert * RP_VIS, 0); }
             ls.topic_cnt.assign(n_expert, 0);
             ls.topic_dec.assign(n_expert, 0);
