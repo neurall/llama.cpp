@@ -25,3 +25,5 @@ lmw-lra2,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--
 lmw-lra2k1,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0,lm-sub=1024",
 lmw-lrd3,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0,lm-sub=1024,lm-read=3",
 lmw-lrd4,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0,lm-sub=1024,lm-read=4",
+lmw-lcp1,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0",
+lmw-lcp0,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"--moe layer-major=1,lm-experts=1,lm-hold=0,lm-place=0",
