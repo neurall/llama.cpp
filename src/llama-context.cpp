@@ -5196,9 +5196,10 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     const double b_tok = 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd;
     uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
     if (lm_super_opt > 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return std::min(lm_super_opt, n_all); }
-    const uint32_t S0 = llama_moe_cache_lm_super_fork(n_all, 0, b_tok, 0.0);   // the room with no sub-chunk
+    // the room with no sub-chunk, not capped at the call (a cap at n_all gave MiMo 12 GB 483 MiB of 1430, then 256-token super-chunks: 2026-12-03)
+    const uint32_t S0 = llama_moe_cache_lm_super_fork(1u << 30, 0, b_tok, 0.0);
     if (S0 == 0) { g_lm_sub_call = sub_opt > 0 ? sub_opt : 2048; return n_all; }
-    const double R = (double) S0 * b_tok;   // shortcut: S0 is capped at n_all, so R is a lower bound when the whole call fits (k = 1 then anyway)
+    const double R = (double) S0 * b_tok;
     auto S_of = [&](double s) { return (uint32_t) std::max(256.0, std::min((double) n_all, std::floor((R - b_full * s) / b_tok))); };
     auto k_of = [&](double s) { const uint32_t S = S_of(s); return (n_all + S - 1) / S; };
     int64_t s = 2048;
