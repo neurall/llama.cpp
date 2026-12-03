@@ -5850,7 +5850,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || lm_glm_ok;
     const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2;   // builders with the FFN halves (lm-half-fork.h)
-    if (lm_size != 0 && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
+    const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
+    if (lm_size != 0 && !lm_replay && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {
+        static int said_nr = 0;
+        if (said_nr++ < 4) { LLAMA_LOG_WARN("layer-major decision: rule=memory tokens=%lld mode=passes (this memory cannot replay a pass view)\n", (long long) n_tokens_all); }
+    }
+    if (lm_size != 0 && lm_replay && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
             lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
