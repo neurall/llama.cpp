@@ -1,3 +1,4 @@
+#include "../ggml/src/ggml-sim-fork.h"
 #include <array>
 #include <bitset>
 #include <csignal>
@@ -930,7 +931,7 @@ static size_t mem_available_bytes() {
     // page cache of the mapped weights fell to 0.8 GiB, 7000 major faults/s, PC1 froze)
     b = (kb - std::min(kb, cma)) * 1024;
 #endif
-    return b - std::min(b, sim_ram_held());
+    return b - ggml_sim_ram_sub_fork(b, sim_ram_held());
 }
 
 // MemAvailable, or less where a container's limit (cgroup v2 memory.max - memory.current) leaves less: pinned pages count against that limit too
@@ -7774,7 +7775,7 @@ static size_t kv_mem_available() {
     }
     b = kb * 1024;
 #endif
-    b -= std::min(b, sim_ram_held());
+    b -= ggml_sim_ram_sub_fork(b, sim_ram_held());
     static bool warned = false;
     if (b == 0 && !warned) { warned = true; LLAMA_LOG_WARN("moe-cache: kv-ram: the free RAM could not be read: the RAM tier of the KV holds nothing\n"); }
     const size_t margin = (size_t) 4 << 30;

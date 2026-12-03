@@ -1,3 +1,4 @@
+#include "../ggml/src/ggml-sim-fork.h"
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "gguf.h"
@@ -1405,7 +1406,7 @@ static size_t common_ram_available(bool with_pool = false) {
     // fork: the commit left (RAM + page file) and a job's limit count too: the pinned weights are committed, and a free-RAM reading pinned them beside too little
     // commit for the rest (Inkling 2 Mini on W10 with the page file unable to grow: "bad allocation" at the first decode, 2026-11-26)
     const size_t a = host_room_fork();
-    return a - std::min(a, common_sim_ram_held());
+    return a - ggml_sim_ram_sub_fork(a, common_sim_ram_held());
 #elif defined(__linux__)
     size_t cma_kb = 0;   // free CMA pages are in MemAvailable but take no pinned page (PC1: 9.4 GiB with CmaTotal 0): never counted
     { std::ifstream cf("/proc/meminfo"); std::string ck; size_t cv = 0; while (cf >> ck >> cv) { if (ck == "CmaFree:") { cma_kb = cv; break; } } }
@@ -1445,7 +1446,7 @@ static size_t common_ram_available(bool with_pool = false) {
                     mem = std::min(mem, lim > used ? lim - used : (size_t) 0);
                 }
             }
-            return mem - std::min(mem, common_sim_ram_held()) + pool;
+            return mem - ggml_sim_ram_sub_fork(mem, common_sim_ram_held()) + pool;
         }
         f.ignore(256, '\n');
     }
@@ -2114,6 +2115,10 @@ static void common_hog(void) {
         const size_t keep = (size_t) (atof(hr) * 1048576.0), avail = common_ram_available();
         if (avail > keep) {
             llama_moe_set_opt("sim-ram-held", std::to_string(avail - keep).c_str());
+#if !defined(_WIN32)   // shared sim is Linux only (ggml-sim-fork.h)
+            setenv("GGML_SIM_RAM_KEEP", std::to_string(keep).c_str(), 1);   // GGML_SIM_SHARED (ggml-sim-fork.h): what was given and this process's RSS then
+            setenv("GGML_SIM_RAM_RSS0", std::to_string(ggml_sim_own_rss_fork()).c_str(), 1);
+#endif
             LOG_WRN("sim-ram: reports %.2f GiB less RAM, about %.2f GiB available (faked, nothing held)\n", (avail - keep) / 1073741824.0, keep / 1073741824.0);
         }
     }
