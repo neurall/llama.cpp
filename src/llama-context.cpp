@@ -5181,7 +5181,7 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     const double b_full = 1.1 * 4.0 * ((double) hp.n_expert_used() * (3.0 * (double) hp.n_ff_exp() + (double) hp.n_embd) + 3.0 * hcm * (double) hp.n_embd);
     // sub-chunks in the graph (--moe lm-sub, the model's FFN half): a token costs its state rows (the input's device copy and the copy written in place),
     // one sub-chunk costs the experts' rows
-    static const uint32_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (uint32_t) atoi(e) : 512u; }();
+    static const uint32_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (uint32_t) atoi(e) : 2048u; }();
     // (only qwen4exp builds the loop; other builders keep their whole rows a token)
     const bool sub_on = model.arch == LLM_ARCH_QWEN4EXP && n_all > lm_sub;
     const double b_tok = sub_on ? 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd : b_full;

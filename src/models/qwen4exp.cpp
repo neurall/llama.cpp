@@ -555,7 +555,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         si->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hc_w, n_tokens);
         ggml_set_input(si->h);
         ggml_set_name(si->h, "lm_state_in");
-        static const int64_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 512; }();
+        static const int64_t lm_sub = [] { const char * e = llama_moe_get_opt("lm-sub"); return e && atoi(e) > 0 ? (int64_t) atoi(e) : (int64_t) 2048; }();
         if (n_tokens > lm_sub) {
             ggml_tensor * x = ggml_dup(ctx0, si->h);
             res->add_input(std::move(si));
