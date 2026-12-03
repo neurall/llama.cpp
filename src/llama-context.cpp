@@ -5202,12 +5202,17 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     static const int     pick    = [] { const char * e = llama_moe_get_opt("lm-pick"); return e ? atoi(e) : 0; }();
     const double b_tok = 1.1 * 4.0 * 2.0 * hcm * (double) hp.n_embd;
     uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed);
-    // A layer the stream cuts into several entries and does not hold whole (--moe lm-hold=0, the default): a later entry may take an earlier one's blocks, and
-    // the stream plans, uploads and frees each entry once a pass. A second sub-chunk would visit the entries again in the same pass and read experts already
-    // replaced (K3.1: 5.5 GiB a layer in 5-8 entries through a smaller ring). Such a layer runs one sub-chunk a super-chunk, the super-chunk sized with the
-    // experts' rows counted per token: each entry once a pass, as a prompt pass has it; the layer goes up once per super-chunk (from RAM, the drives read it once)
+    // Suspected, not yet seen in a run: a layer larger than the card's pool (the planner's lm_chunk_max(in, 1) == 0: it does not stay even alone; K3.1, 5.5 GiB
+    // a layer in 5-8 entries) goes through the ring entry by entry, a later entry taking an earlier one's blocks, while the stream plans, uploads and frees each
+    // entry once a pass. A second sub-chunk visits the entries again in the same pass and could read experts already replaced (lm-plan-once assumes the layer
+    // stays). Guard: such a layer runs one sub-chunk a super-chunk, the super-chunk sized with the experts' rows counted per token, each entry once a pass as in a
+    // prompt pass. A layer that stays (Qwen3.8 at 2 or 6 entries) keeps the sub-chunks. An explicit --moe lm-sub keeps them too (the A/B of the guard:
+    // K3.1 true PPL with and without lm-sub=2048). shortcut: a guard on the layer's size, upgrade to an entry-major FFN half (each entry over all sub-chunks)
     int llama_moe_cache_lm_entries_fork();
-    const bool one_sub = llama_moe_cache_lm_entries_fork() > 1;
+    const bool one_sub = sub_opt <= 0 && llama_moe_cache_lm_entries_fork() > 1 && [&] {
+        lm_in in;
+        return llama_moe_cache_lm_in_fork(n_all, 0, n_all, (uint32_t) hp.n_layer(), (double) state_w * sizeof(float), in) && lm_chunk_max(in, 1) == 0;
+    }();
     if (lm_super_opt > 0) { const uint32_t S = std::min(lm_super_opt, n_all); g_lm_sub_call = one_sub ? (int64_t) S : sub_opt > 0 ? sub_opt : 2048; return S; }
     // the room with no sub-chunk, not capped at the call (a cap at n_all gave MiMo 12 GB 483 MiB of 1430, then 256-token super-chunks: 2026-12-03)
     const uint32_t S0 = llama_moe_cache_lm_super_fork(1u << 30, 0, b_tok, 0.0);
@@ -5216,7 +5221,7 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     if (one_sub) {
         const uint32_t S = (uint32_t) std::max(256.0, std::min((double) n_all, std::floor(R / (b_tok + b_full))));
         g_lm_sub_call = S;
-        LLAMA_LOG_WARN("%s: a layer in %d entries: one sub-chunk a super-chunk, room %.0f MiB: super-chunk %u (%u a call)\n", __func__, llama_moe_cache_lm_entries_fork(), R / 1048576.0, S, (n_all + S - 1) / S);
+        LLAMA_LOG_WARN("%s: a layer larger than the pool, in %d entries: one sub-chunk a super-chunk, room %.0f MiB: super-chunk %u (%u a call)\n", __func__, llama_moe_cache_lm_entries_fork(), R / 1048576.0, S, (n_all + S - 1) / S);
         return S;
     }
     auto S_of = [&](double s) { return (uint32_t) std::max(256.0, std::min((double) n_all, std::floor((R - b_full * s) / b_tok))); };
