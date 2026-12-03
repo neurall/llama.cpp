@@ -11,3 +11,10 @@ lmv-l1c1536,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-chunk=15
 lmv-l1c3072,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-chunk=3072",--env CUDA_VISIBLE_DEVICES=0
 lmv-lx,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0
 lmv-lx4k,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-experts=1,lm-super=4096",--env CUDA_VISIBLE_DEVICES=0
+lmv-lxw,qn_iq4xs,1,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-experts=1,log=w",--env CUDA_VISIBLE_DEVICES=0
+lmv-xauto,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0
+lmv-xauto2k,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-experts=1,lm-sub=2048",--env CUDA_VISIBLE_DEVICES=0
+lmv-xauto8k,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-experts=1,lm-sub=8192",--env CUDA_VISIBLE_DEVICES=0
+lmv-xauto2kp0,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-experts=1,lm-sub=2048",--env CUDA_VISIBLE_DEVICES=0 --env GGML_GALLOC_PLANS=0
+lmv-nsys2k,qn_iq4xs,1,14k1k,16,"--moe sim-vram=8192,layer-major=1,lm-experts=1,lm-sub=2048",--env CUDA_VISIBLE_DEVICES=0 --wrap 'nsys profile --trace=cuda,osrt --sample=cpu --backtrace=dwarf --cudabacktrace=sync:1000 -o /tmp/claude-1000/-p-bw/44ecfe4e-e9d4-49f3-82bb-10f16e9c2618/scratchpad/lmnsys --force-overwrite=true'
+lmv-xauto2kq0,qn_iq4xs,2,14k1k,1024,"--moe sim-vram=8192,layer-major=1,lm-experts=1,lm-sub=2048,lm-plan-once=0",--env CUDA_VISIBLE_DEVICES=0
