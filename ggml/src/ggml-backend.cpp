@@ -8,7 +8,13 @@
 #include <windows.h>
 #endif
 
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
+
 #include "ggml-evlog-fork.h"
+#include "ggml-sim-fork.h"
 #include "ggml-backend.h"
 #include "ggml-backend-impl.h"
 #include "ggml-alloc.h"
@@ -58,6 +64,50 @@ const char * ggml_backend_buft_name(ggml_backend_buffer_type_t buft) {
 // (common_hog takes it before any size is read) and less as memory is used, and a buffer past that fails as on the small card. Nothing is held (user 2026-11-11:
 // "fake free ram and vram in sim modes, no need to allocate them"). shortcut: cuBLAS workspaces and CUDA graphs are not refused past it, only buffers and the
 // CUDA memory pool (ggml-cuda.cu); upgrade if a sim row's real VRAM (runs.db vram_mib) goes past the simulated card.
+// GGML_SIM_SHARED (ggml-sim-fork.h): this process's own VRAM on the card, from NVML (Linux, NVIDIA); SIZE_MAX when unknown (the plain sim then)
+static size_t ggml_backend_sim_own_vram(ggml_backend_dev_t dev) {
+#if defined(__linux__)
+    typedef int (*init_t)(void);
+    typedef int (*by_bus_t)(const char *, void **);
+    struct proc_t { unsigned int pid; unsigned long long used; unsigned int gi, ci; };
+    typedef int (*procs_t)(void *, unsigned int *, proc_t *);
+    static by_bus_t by_bus = nullptr;
+    static procs_t  procs  = nullptr;
+    static bool     tried  = false;
+    if (!tried) {
+        tried = true;
+        void * h = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
+        init_t init = h ? (init_t) dlsym(h, "nvmlInit_v2") : nullptr;
+        if (init && init() == 0) {
+            by_bus = (by_bus_t) dlsym(h, "nvmlDeviceGetHandleByPciBusId_v2");
+            procs  = (procs_t)  dlsym(h, "nvmlDeviceGetComputeRunningProcesses_v3");
+        }
+        if (!by_bus || !procs) {
+            GGML_LOG_WARN("%s: GGML_SIM_SHARED: no NVML per-process memory, the plain sim-vram (siblings' VRAM counts)\n", __func__);
+        }
+    }
+    ggml_backend_dev_props props = {};
+    dev->iface.get_props(dev, &props);
+    void * nd = nullptr;
+    if (!by_bus || !procs || !props.device_id || by_bus(props.device_id, &nd) != 0) {
+        return SIZE_MAX;
+    }
+    proc_t p[128];
+    unsigned int n = 128;
+    if (procs(nd, &n, p) != 0) {
+        return SIZE_MAX;
+    }
+    const unsigned int me = (unsigned int) getpid();
+    for (unsigned int i = 0; i < n; i++) {
+        if (p[i].pid == me) { return (size_t) p[i].used; }
+    }
+    return 0;   // no context on the card yet
+#else
+    (void) dev;
+    return SIZE_MAX;
+#endif
+}
+
 static size_t ggml_backend_sim_vram_off(ggml_backend_dev_t dev, size_t free_now) {
     const char * e = getenv("GGML_SIM_VRAM_MB");
     if (!e || (dev->iface.get_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU && dev->iface.get_type(dev) != GGML_BACKEND_DEVICE_TYPE_IGPU)) {
@@ -65,7 +115,17 @@ static size_t ggml_backend_sim_vram_off(ggml_backend_dev_t dev, size_t free_now)
     }
     static std::mutex mtx;
     static std::map<ggml_backend_dev_t, size_t> off;
+    static std::map<ggml_backend_dev_t, size_t> own0;   // GGML_SIM_SHARED: this process's VRAM at the first reading
     std::lock_guard<std::mutex> lock(mtx);
+    if (ggml_sim_shared_fork()) {
+        const size_t own = ggml_backend_sim_own_vram(dev);
+        if (own != SIZE_MAX) {
+            const size_t keep = (size_t) (atof(e) * 1048576.0);
+            auto o = own0.find(dev);
+            if (o == own0.end()) { o = own0.emplace(dev, own).first; }
+            return free_now - ggml_sim_shared_free_fork(keep, o->second, own, free_now);
+        }
+    }
     auto it = off.find(dev);
     if (it == off.end()) {
         const size_t keep = (size_t) (atof(e) * 1048576.0);
