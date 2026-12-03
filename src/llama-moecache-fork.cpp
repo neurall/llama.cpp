@@ -11918,6 +11918,8 @@ static bool lm_later_layer(int il) { const int hi = g_lm_hi.load(std::memory_ord
 // fork (layer-major): at each group's start the RAM pool reads ahead the experts of this layer and the next that no card block holds (--moe lm-read=0: off).
 // A pass of the FFN half is one layer, so the stream's own reads ahead (cs_read_ahead, the pass's next entries) never reached the next layer: each layer's
 // SSD reads started at its own hooks and its FFN waited for them (W10 Qwen3.8 14k: 2304 hooks a call, 25.3 of the FFN halves' 41.9 s inside them)
+static std::atomic<int64_t> g_lm_ahead_cut{0};   // read-aheads the RAM pool cut short (out of blocks: a deeper --moe lm-read cannot help then), never reset
+int64_t llama_moe_cache_lm_ahead_cut_fork() { return g_lm_ahead_cut.load(); }
 static void lm_read_ahead(int il_lo) {
     static const int depth = [] { const char * e = moe_opt("lm-read"); return e ? std::max(0, atoi(e)) : 2; }();
     moe_cache * mc = g_cache;
@@ -11929,7 +11931,7 @@ static void lm_read_ahead(int il_lo) {
             ids.clear();
             for (int32_t e = 0; e < (int32_t) ls.expert_slot.size(); ++e) { if (ls.expert_slot[(size_t) e] < 0) { ids.push_back(e); } }
             const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-            if (!ids.empty() && ggml_rampool_ahead_fork(keys, 3, ids.data(), (int) ids.size(), true) > 0) { return; }   // the pool's blocks ran out
+            if (!ids.empty() && ggml_rampool_ahead_fork(keys, 3, ids.data(), (int) ids.size(), true) > 0) { g_lm_ahead_cut++; return; }   // the pool's blocks ran out
         }
     }
 }

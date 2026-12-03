@@ -5188,6 +5188,8 @@ static lm_hold_stats g_lm_hold;
 // store for the process, as the window; a store per context if two contexts ever run layer-major calls at once)
 static lm_carry_store_fork g_lm_carry;
 extern "C" void * llama_lm_carry_rows_fork(const char * name, size_t row_b, bool write) { return g_lm_carry.rows(name, row_b, write); }
+static std::atomic<int64_t> g_lm_carry_in_b{0}, g_lm_carry_in_us{0};   // the carried rows' copies in this call (lm-half-fork.h set_input)
+extern "C" void llama_lm_carry_in_stat_fork(size_t bytes, int64_t us) { g_lm_carry_in_b += (int64_t) bytes; g_lm_carry_in_us += us; }
 
 struct lm_ffn_rows { double b_tok = 0.0, b_full = 0.0; bool one_sub = false; };   // lm_ffn_super's bytes a token (state rows, a sub-chunk's) and its guard
 static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t lm_super_opt, int64_t state_w, lm_ffn_rows * rows = nullptr) {
@@ -6147,9 +6149,25 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const int64_t tn = ggml_time_us();
             if (lm_g == 0) { up_ph[0] = up_ph[1] = up_ph[2] = 0; t_ph[0] = t_ph[1] = t_ph[2] = 0; for (int q = 0; q < 3; ++q) { g_lm_bld_us[q] = 0; g_lm_prep_us[q] = 0; g_lm_ub_n[q] = 0; for (int w = 0; w < 7; ++w) { g_lm_step_us[q][w] = 0; } } } else { up_ph[lm_phase[lm_g - 1]] += up - up_mark; t_ph[lm_phase[lm_g - 1]] += tn - t_mark; }
             up_mark = up; t_mark = tn;
+            // what the drive read in each half, what the reads made each half wait for (the read-ahead's lead, --moe lm-read), the read-aheads the RAM pool cut
+            // short (out of blocks: a deeper lead cannot help) and the carried rows' copies in (llama-lmcarry-fork.h), said with the uploads
+            int64_t llama_moe_cache_lm_ahead_cut_fork();
+            static int64_t ssd_mark = 0, ssd_ph[3] = {}, wt_mark = 0, wt_ph[3] = {}, cut_mark = 0, cut_ph[3] = {};
+            struct ggml_rampool_stats rps; ggml_rampool_stats_fork(&rps, false);
+            const int64_t ssd = (int64_t) rps.cold_bytes, wt = (int64_t) ggml_rampool_wait_us_fork(), cut = llama_moe_cache_lm_ahead_cut_fork();
+            if (lm_g == 0) { for (int q = 0; q < 3; ++q) { ssd_ph[q] = wt_ph[q] = cut_ph[q] = 0; } g_lm_carry_in_b = 0; g_lm_carry_in_us = 0; }
+            else { const int q = lm_phase[lm_g - 1]; ssd_ph[q] += ssd >= ssd_mark ? ssd - ssd_mark : ssd; wt_ph[q] += wt - wt_mark; cut_ph[q] += cut - cut_mark; }   // a reset in between: the bytes since
+            ssd_mark = ssd; wt_mark = wt; cut_mark = cut;
             if (lm_last && said_up++ < 8) {
                 LLAMA_LOG_WARN("%s: layer-major: uploaded this call: attention halves %.2f GB in %.1f s, FFN halves %.2f GB in %.1f s\n", __func__,
                         up_ph[1] / 1e9, t_ph[1] / 1e6, up_ph[2] / 1e9, t_ph[2] / 1e6);
+                const double G = 1073741824.0, cin_s = g_lm_carry_in_us.load() / 1e6;
+                LLAMA_LOG_WARN("%s: layer-major: SSD this call: attention halves %.2f GiB (%.2f GB/s over their %.1f s), FFN halves %.2f GiB (%.2f GB/s over %.1f s), %.2f GiB "
+                        "in all (the \"SSD read by layer\" line's total); reads waited for %.1f s in the attention halves, %.1f s in the FFN halves; read-aheads cut short "
+                        "(RAM pool out of blocks): %lld, %lld; carried rows in: %.1f GB in %.1f s (%.1f GB/s)\n", __func__,
+                        ssd_ph[1] / G, t_ph[1] > 0 ? ssd_ph[1] / (t_ph[1] * 1e3) : 0.0, t_ph[1] / 1e6, ssd_ph[2] / G, t_ph[2] > 0 ? ssd_ph[2] / (t_ph[2] * 1e3) : 0.0,
+                        t_ph[2] / 1e6, (ssd_ph[0] + ssd_ph[1] + ssd_ph[2]) / G, wt_ph[1] / 1e6, wt_ph[2] / 1e6, (long long) cut_ph[1], (long long) cut_ph[2],
+                        g_lm_carry_in_b.load() / 1e9, cin_s, cin_s > 0.0 ? g_lm_carry_in_b.load() / 1e9 / cin_s : 0.0);
                 {   const lm_hold_stats & hd = g_lm_hold;
                 LLAMA_LOG_WARN("%s: layer-major hold: %d of %d FFN halves held, %u super-chunks a call at most (the smallest %u tokens), one sub-chunk each; held "
                         "uploads %.2f GB = %.2f x their layers' experts (worst layer %d: %.2f x); not held: %d class short of a layer, %d room under 256 tokens, "
