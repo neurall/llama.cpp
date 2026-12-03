@@ -49,6 +49,7 @@ public:
     llama_memory_context_ptr init_update(llama_context * lctx, bool optimize) override;
 
     bool get_can_shift() const override;
+    bool can_replay_fork() const override { return true; }   // fork: layer-major (both caches replay: replay_fork)
 
     void clear(bool data) override;
 
@@ -115,6 +116,7 @@ public:
 
     bool next()  override;
     bool apply() override;
+    bool replay_fork(uint32_t i) override;   // fork (layer-major prompt): both caches back to ubatch i
 
     llama_memory_status  get_status() const override;
     const llama_ubatch & get_ubatch() const override;

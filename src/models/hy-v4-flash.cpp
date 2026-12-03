@@ -1,4 +1,8 @@
 #include "models.h"
+#include "lm-half-fork.h"
+
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-dsa.h"
@@ -954,31 +958,78 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_latent_moe(
     return ggml_add(ctx0, moe_out, shexp);
 }
 
+// the FFN of layer il on the hc-wide residual rh [n_embd, hc, nt]: the hc mix, the norm, the dense or latent MoE FFN, the post norm, the hc combine
+ggml_tensor * llama_model_hy_v4_flash::graph::build_layer_ffn_hc(const llama_model & model, ggml_tensor * rh, int il) {
+    const auto & layer = model.layers[il];
+    hc_pre ffn_hc = build_hc_pre(rh, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, il);
+    ggml_tensor * cur = build_norm(ffn_hc.cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
+    cb(cur, "ffn_norm", il);
+
+    if ((uint32_t) il < hparams.n_layer_dense_lead) {
+        cur = build_ffn(cur,
+                layer.ffn_up,   NULL, NULL,
+                layer.ffn_gate, NULL, NULL,
+                layer.ffn_down, NULL, NULL,
+                NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+    } else {
+        cur = build_latent_moe(model, cur, il);
+    }
+
+    cur = build_norm(cur, layer.ffn_post_norm, nullptr, LLM_NORM_RMS, il);
+    cb(cur, "ffn_out", il);
+
+    ggml_tensor * out = build_hc_post(cur, rh, ffn_hc.post, il);
+    cb(out, "l_out", il);
+    return out;
+}
+
 llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph_params & params) :
     llm_graph_context(params) {
     const int64_t hc = hparams.dsv4_hc_mult;
+    const int64_t hc_w = n_embd * hc;
 
     ggml_tensor * cur;
 
-    ggml_tensor * inp_pos = build_inp_pos();
-    if (hparams.use_mrope()) {
+    // fork (layer-major prompt, lm-half-fork.h): the layers [lm_lo, lm_hi) of a group, the hc-wide residual rows between groups (as Qwen3.8); with the FFN
+    // halves each layer's attention (lm_phase 1, chunk by chunk with the memory) and its FFN (lm_phase 2, over a super-chunk, no memory); the head alone last.
+    // Every trunk layer with full attention owns its indexer, so no layer reads another's selection
+    int lm_lo = 0, lm_hi = n_layer;
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const int lm_phase = llama_lm_phase_fork();
+    if (lm_phase == 2) {
+        const int il = lm_lo;
+        GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        lm_ffn_half_fork(*this, hc_w, [&](ggml_tensor * x, int64_t nt) {
+            return build_layer_ffn_hc(model, ggml_reshape_3d(ctx0, x, n_embd, hc, nt), il);
+        });
+        return;
+    }
+    const bool lm_layers = lm_lo < lm_hi;   // a head-only group reads no positions, attention or Engram inputs (an unread input asserts in set_input)
+
+    ggml_tensor * inp_pos = lm_layers ? build_inp_pos() : nullptr;
+    if (inp_pos && hparams.use_mrope()) {
         inp_pos = hy_v4_flash_pos(ctx0, inp_pos, n_tokens);
     }
 
     // the sparse layers are in the DSA cache with their indexer, the sliding-window layers in the SWA cache
-    llm_graph_input_attn_k_dsa_iswa * inp_attn = build_attn_inp_k_dsa_iswa();
+    llm_graph_input_attn_k_dsa_iswa * inp_attn = lm_layers ? build_attn_inp_k_dsa_iswa() : nullptr;
 
-    llm_graph_input_pool * inp_pool = build_inp_pool(inp_attn);
+    llm_graph_input_pool * inp_pool = lm_layers ? build_inp_pool(inp_attn) : nullptr;
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;
 
     // Engram gathers go before the token embeddings, so the mixed embd copies after them land on the GPU
     // and the host split keeps only small single threaded lookups
-    auto inp_eng = std::make_unique<llm_graph_input_hy_v4_flash>(
-            static_cast<const llama_model_hy_v4_flash &>(model), inp_attn->get_dsa()->mctx->get_mla());
     std::vector<ggml_tensor *> engram_rows;
     std::vector<ggml_tensor *> engram_valid;
-    for (int il = 0; ubatch.token && hparams.ple_n_heads > 0 && il < n_layer; ++il) {
+    bool lm_eng = false;   // fork (layer-major): an Engram layer in this group
+    for (int il = lm_lo; il < lm_hi; ++il) { lm_eng = lm_eng || static_cast<const llama_model_hy_v4_flash &>(model).engram_index(il) >= 0; }
+    std::unique_ptr<llm_graph_input_hy_v4_flash> inp_eng;
+    if (lm_eng) {
+        inp_eng = std::make_unique<llm_graph_input_hy_v4_flash>(
+            static_cast<const llama_model_hy_v4_flash &>(model), inp_attn->get_dsa()->mctx->get_mla());
+    }
+    for (int il = 0; lm_eng && ubatch.token && hparams.ple_n_heads > 0 && il < n_layer; ++il) {
         if (!hparams.is_ple(il)) {
             continue;
         }
@@ -998,19 +1049,24 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
         ggml_tensor * rows = ggml_get_rows(ctx0, model.per_layer_tok_embd, ids);
         rows = ggml_reshape_3d(ctx0, rows, hparams.ple_head_dim, n_cols, n_tokens);
         cb(rows, "engram_rows", il);
-        ggml_build_forward_expand(gf, rows);
+        if (il >= lm_lo && il < lm_hi) { ggml_build_forward_expand(gf, rows); }   // fork (layer-major): only this group's tables are read
         engram_rows.push_back(rows);
     }
-    res->add_input(std::move(inp_eng));
+    if (inp_eng) { res->add_input(std::move(inp_eng)); }
 
-    ggml_tensor * inp = build_inp_embd(model.tok_embd);
+    ggml_tensor * inpL;
+    if (lm_lo > 0) {   // fork (layer-major): a later group: the residual rows of the group before
+        inpL = ggml_reshape_3d(ctx0, lm_rows_input_fork(*this, hc_w), n_embd, hc, n_tokens);
+    } else {
+        ggml_tensor * inp = build_inp_embd(model.tok_embd);
 
-    // one embedding feeds hc parallel residual streams
-    ggml_tensor * inpL = ggml_reshape_3d(ctx0, inp, n_embd, 1, n_tokens);
-    inpL = ggml_repeat_4d(ctx0, inpL, n_embd, hc, n_tokens, 1);
+        // one embedding feeds hc parallel residual streams
+        inpL = ggml_reshape_3d(ctx0, inp, n_embd, 1, n_tokens);
+        inpL = ggml_repeat_4d(ctx0, inpL, n_embd, hc, n_tokens, 1);
+    }
     cb(inpL, "hc_init", -1);
 
-    for (int il = 0; il < n_layer; ++il) {
+    for (int il = lm_lo; il < lm_hi; ++il) {
         const auto & layer = model.layers[il];
 
         // Engram writes into the streams before the attention pre-mix reads them
@@ -1029,27 +1085,18 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
 
         inpL = build_hc_post(cur, residual, attn_hc.post, il);
         cb(inpL, "hc_attn_out", il);
+        if (lm_phase == 1) { continue; }   // fork (layer-major): the attention half; its FFN half runs over the super-chunk (lm_phase 2)
 
-        residual = inpL;
-        hc_pre ffn_hc = build_hc_pre(inpL, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, il);
-        cur = build_norm(ffn_hc.cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
-        cb(cur, "ffn_norm", il);
+        inpL = build_layer_ffn_hc(model, inpL, il);
+    }
 
-        if ((uint32_t) il < hparams.n_layer_dense_lead) {
-            cur = build_ffn(cur,
-                    layer.ffn_up,   NULL, NULL,
-                    layer.ffn_gate, NULL, NULL,
-                    layer.ffn_down, NULL, NULL,
-                    NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
-        } else {
-            cur = build_latent_moe(model, cur, il);
-        }
-
-        cur = build_norm(cur, layer.ffn_post_norm, nullptr, LLM_NORM_RMS, il);
-        cb(cur, "ffn_out", il);
-
-        inpL = build_hc_post(cur, residual, ffn_hc.post, il);
-        cb(inpL, "l_out", il);
+    if (lm_hi < n_layer || lm_phase == 1) {   // fork (layer-major): a group before the head (or an attention half): the hc-wide residual is its output
+        ggml_tensor * st = ggml_reshape_2d(ctx0, inpL, hc_w, inpL->ne[2]);
+        ggml_set_output(st);
+        cb(st, "lm_state_out", -1);
+        res->t_embd = st;
+        ggml_build_forward_expand(gf, st);
+        return;
     }
 
     // prune the output rows after all streams, or after the nextn state when it needs every row
