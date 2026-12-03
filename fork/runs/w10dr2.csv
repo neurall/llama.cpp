@@ -2,3 +2,5 @@ name,model,n,test,tokens,args,extra
 dr-tm,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe layer-major=0,
 dr-on,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,,
 dr-swap,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe rp-rehot=swap,
+dr-noahead,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe rp-dec-ahead=0,
+dr-tm-noahead,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,"--moe layer-major=0,rp-dec-ahead=0",
