@@ -7637,6 +7637,11 @@ static void ggml_build_forward_impl(struct ggml_cgraph * cgraph, struct ggml_ten
 
     if (n_new > 0) {
         // the last added node should always be starting point
+        if (cgraph->nodes[cgraph->n_nodes - 1] != tensor) {   // fork: which expand broke it (a tensor from another graph, a src changed after its visit)
+            const struct ggml_tensor * l = cgraph->nodes[cgraph->n_nodes - 1];
+            fprintf(stderr, "%s: %d new nodes, expanded '%s' (%s, op %s, flags 0x%x, src0 '%s'), last node '%s' (%s)\n", __func__, n_new, tensor->name,
+                    ggml_type_name(tensor->type), ggml_op_desc(tensor), (unsigned) tensor->flags, tensor->src[0] ? tensor->src[0]->name : "-", l->name, ggml_op_desc(l));
+        }
         GGML_ASSERT(cgraph->nodes[cgraph->n_nodes - 1] == tensor);
     }
 }
