@@ -261,6 +261,7 @@ struct layer_state {
     std::vector<uint64_t> glob_count;     // expert id -> lifetime uses
     std::vector<uint64_t> dec_count;      // expert id -> decode uses only (the hot map's dhot.<layer> lines, then this run's decode steps; user 2026-12-03: two counters,
                                           // the prompt's experts, a short prompt's chat template among them, say little about decode)
+    std::vector<uint64_t> pp_count;       // expert id -> prompt uses only (phot.<layer>): the prompt's own map, the decode's twin
     std::vector<uint64_t> glob_base;      // the counts a profile preloaded at start (research emb=1 records this run's counts: glob_count - glob_base)
     std::vector<uint32_t> topic_cnt;      // expert id -> uses in the request being served (prompt and answer): its own term of the eviction score (hot maps per topic, --moe dynhot)
     std::vector<uint32_t> topic_dec;      // expert id -> uses in its answer (the decode steps the hit rate counts): its record keeps the hottest of these (topic_hottest)
@@ -1865,10 +1866,11 @@ static std::vector<std::pair<std::string, std::string>> hot_kv(const moe_cache *
             v += (e ? " " : "") + std::to_string((uint32_t) (ls.glob_count[e] >> shift));
         }
         kv.emplace_back("hot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name)), v);   // real layer: dense layers are not cache layers
-        if (std::any_of(ls.dec_count.begin(), ls.dec_count.end(), [](uint64_t x) { return x > 0; })) {   // the decode-only counter beside it (no decode yet: no line)
+        for (const auto & [pre, cnt] : { std::make_pair("dhot.", &ls.dec_count), std::make_pair("phot.", &ls.pp_count) }) {   // the decode-only and prompt-only counters beside it (none yet: no line)
+            if (std::none_of(cnt->begin(), cnt->end(), [](uint64_t x) { return x > 0; })) { continue; }
             std::string d;
-            for (size_t e = 0; e < ls.dec_count.size(); ++e) { d += (e ? " " : "") + std::to_string((uint32_t) std::min<uint64_t>(ls.dec_count[e], UINT32_MAX)); }
-            kv.emplace_back("dhot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name)), d);
+            for (size_t e = 0; e < cnt->size(); ++e) { d += (e ? " " : "") + std::to_string((uint32_t) std::min<uint64_t>((*cnt)[e], UINT32_MAX)); }
+            kv.emplace_back(pre + std::to_string(parse_layer_from_name(ls.pub.up_src->name)), d);
         }
     }
     return kv;
@@ -2943,13 +2945,15 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
     {   // the decode-only counter (dhot.<layer>): a map saved before it has none, the decode start then ranks by the mixed counts (dec_rank)
         size_t nd = 0;
         for (auto & ls : mc->layers) {
-            const std::string key = "dhot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name));
-            const auto it = std::find_if(sect.begin(), sect.end(), [&](const auto & p) { return p.first == key; });
-            if (it == sect.end()) { continue; }
-            std::vector<uint64_t> c;
-            std::istringstream is(it->second);
-            for (uint64_t x; is >> x; ) { c.push_back(x); }
-            if (c.size() == ls.dec_count.size()) { ls.dec_count = std::move(c); nd++; }
+            for (const auto & [pre, cnt] : { std::make_pair("dhot.", &ls.dec_count), std::make_pair("phot.", &ls.pp_count) }) {
+                const std::string key = pre + std::to_string(parse_layer_from_name(ls.pub.up_src->name));
+                const auto it = std::find_if(sect.begin(), sect.end(), [&](const auto & p) { return p.first == key; });
+                if (it == sect.end()) { continue; }
+                std::vector<uint64_t> c;
+                std::istringstream is(it->second);
+                for (uint64_t x; is >> x; ) { c.push_back(x); }
+                if (c.size() == cnt->size()) { *cnt = std::move(c); nd += cnt == &ls.dec_count; }
+            }
         }
         mc->dec_map = nd > 0;
         LLAMA_LOG_WARN("moe-cache: decode-only hot map: %zu of %zu layers from the profile%s\n", nd, mc->layers.size(), nd ? "" : " (the decode start ranks by the mixed counts until a run saves it)");
@@ -4049,7 +4053,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
             if (!prefill || count_prompt) {   // the lifetime counts (eviction score, saved hot map): the answer's experts, not the question's, with count-prompt=0
                 ls->glob_max = std::max(ls->glob_max, ++ls->glob_count[id]);
             }
-            if (!prefill) { ls->dec_count[id]++; }
+            (prefill ? ls->pp_count : ls->dec_count)[id]++;
             if (!prefill) { vis_stamp(*ls, id, mc->vis_now.load(std::memory_order_relaxed)); if (!ls->heat_cnt.empty()) { ls->heat_cnt[id]++; } }   // the rampool heat: decode visits only (a prompt pass reads every expert anyway)
             const int32_t slot = ls->expert_slot[id];
             if (slot >= 0) {
@@ -13145,6 +13149,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             }
             ls.glob_count.assign(n_expert, 0);
             ls.dec_count.assign(n_expert, 0);
+            ls.pp_count.assign(n_expert, 0);
             if (const char * rv = moe_opt("rampool"); rv && atoi(rv) != 0) { ls.vis.assign((size_t) n_expert * RP_VIS, 0); }
             ls.topic_cnt.assign(n_expert, 0);
             ls.topic_dec.assign(n_expert, 0);
