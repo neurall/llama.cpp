@@ -1141,7 +1141,7 @@ GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc
     return added;
 }
 
-// Decode start after a layer-major prompt (fork, 2026-12-03): decode's hot experts the cards do not hold (score HUGE_VAL for those) replace the pool's
+// Decode start after a layer-major prompt (fork, 2026-12-03): decode's experts the cards do not hold (score below 0; HUGE_VAL: a card holds it) replace the pool's
 // coldest evictable residents (rp_rehot_pairs), queued as reads ahead behind decode's own demands. *queued: reads queued.
 GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued) {   // declared where it is used, no header edit
     *queued = 0;
@@ -1151,20 +1151,21 @@ GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_
     size_t swaps = 0;
     for (size_t ci = 0; ci < p->cls.size(); ++ci) {
         rp_class & c = p->cls[ci];
-        struct el { double h; rp_tensor * t; int64_t e; };
+        struct el { double h, heat; rp_tensor * t; int64_t e; };
         std::vector<el> out, in;
         for (auto & tp : p->tensors) {
             if ((size_t) tp->cls != ci) { continue; }
             for (int64_t e = 0; e < tp->n; ++e) {
                 const rp_rec & r = tp->rec[e];
-                const double h = score(tp->key, e, ud);   // the caller's order (decode score), not the pool's heat: the prompt's recent experts look hot to it
-                if (r.state == RP_OUT) { if (h != HUGE_VAL) { out.push_back({ h, tp.get(), e }); } }
-                else if (rp_evictable(p, r, true)) { in.push_back({ h, tp.get(), e }); }
+                const double h = score(tp->key, e, ud);   // the caller's order (decode counts), not the pool's heat: the prompt's recent experts look hot to it
+                if (r.state == RP_OUT) { if (h < 0) { out.push_back({ h, 0, tp.get(), e }); } }   // decode experts only
+                else if (rp_evictable(p, r, true)) { in.push_back({ h, h == HUGE_VAL ? 0 : p->heat(tp->key, e, p->ud), tp.get(), e }); }
             }
         }
         if (out.empty() || in.empty()) { continue; }
         std::sort(out.begin(), out.end(), [](const el & a, const el & b) { return a.h < b.h; });
-        std::sort(in.begin(),  in.end(),  [](const el & a, const el & b) { return a.h > b.h; });
+        // equal decode rank (the prompt's experts: 0): the pool's coldest (expected back last) leaves first
+        std::sort(in.begin(),  in.end(),  [](const el & a, const el & b) { return a.h != b.h ? a.h > b.h : a.heat > b.heat; });
         std::vector<double> oh(out.size()), ih(in.size());
         for (size_t i = 0; i < out.size(); ++i) { oh[i] = out[i].h; }
         for (size_t i = 0; i < in.size();  ++i) { ih[i] = in[i].h; }
