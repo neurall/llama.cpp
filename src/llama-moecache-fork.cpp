@@ -12087,7 +12087,8 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes) {
 // fork: a loan of the prompt passes waits for decode (llama-context.cpp asks on every decode call: one atomic load)
 bool llama_moe_cache_rp_owed_fork() { return g_rp_pre.load(std::memory_order_relaxed) != 0; }
 
-extern "C" GGML_API size_t ggml_rampool_ahead_drop_fork(void);   // ggml-rampool-fork.cpp: drop the queued reads ahead
+extern "C" GGML_API size_t ggml_rampool_ahead_drop_fork(void);
+extern "C" GGML_API void ggml_rampool_phase_fork(bool decode);   // ggml-rampool-fork.cpp: the reads-ahead cap holds during decode   // ggml-rampool-fork.cpp: drop the queued reads ahead
 extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
 extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
 // fork: decode's first call after prompt passes that borrowed from the RAM pool (rp_give). The caller has released the passes' host buffer (released bytes); the
@@ -18933,6 +18934,7 @@ void llama_moe_cache_step_fork() {
     const bool decode_graph = !g_prompt_call.load(std::memory_order_relaxed) && mc->graph_tokens_last <= (int32_t) std::max<int64_t>(8, llama_moe_cache_max_batch_fork());
     // hot maps per topic: the first decode step after a prompt drops the cached experts neither the topic's map nor the request used; the refill below
     // fills their blocks too
+    if (mc->rp_on) { ggml_rampool_phase_fork(decode_graph); }   // the pool's reads ahead are capped during decode only
     static bool ds_due = false;   // a prompt graph ran: the next decode step takes the decode stats' snapshot (dec_stats_log)
     if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); }
     size_t n_drop = 0;
