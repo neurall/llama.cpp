@@ -402,10 +402,36 @@ static void test_chunk_max() {
     }
 }
 
+// the default's pick against measured runs: the arm it picks must be the faster one (prompt i/s, off = passes, on = layer by layer). Inputs from the runs' own
+// "layer-major default:" lines; a run that fits RAM has no drive-only bytes.
+static void test_default_take() {
+    printf("default pick (lm_default_take) against measured runs\n");
+    const double GB = 1e9;
+    struct row { const char * what; double drive, hold; uint32_t passes; double off, on; };
+    const row rows[] = {
+        // constrained: W10 4060 8 GB + 31 GiB RAM, Qwen3.8 UD-IQ4_XS 14k (off lm_rpadmit_w10, on lm_def2_w10)
+        { "W10 8 GB card, 31 GiB RAM, Qwen3.8 14k",            42.14 * GB, 1.35 * GB, 8, 135.0, 317.0 },
+        // constrained sim: PC1 one card at sim-vram=6963, sim-ram=25190 (sim_shared2 off, slots default)
+        { "PC1 sim 6.8 GiB card + 24.6 GiB RAM, Qwen3.8 14k",  44.38 * GB, 2.70 * GB, 6,  87.0, 230.0 },
+        // unconstrained: PC1 256 GiB RAM, the experts all in RAM (lm_port3 tp16 off vs forced on)
+        { "PC1 sim 8 GB cards, 256 GiB RAM, Qwen3.8 14k",       0.0,       60.0 * GB, 2, 393.0, 289.0 },
+        // unconstrained: MiMo fits RAM on PC1 (lm_port2 off vs on: equal, passes keep it)
+        { "PC1 256 GiB RAM, MiMo 14k",                          0.0,       60.0 * GB, 2, 206.0, 206.0 },
+    };
+    for (const auto & r : rows) {
+        const bool take = lm_default_take(r.drive, r.hold, r.passes);
+        const bool ok = take ? r.on > r.off : r.off >= r.on;
+        check(fmt("%s: picks %s", r.what, take ? "layer by layer" : "passes").c_str(), ok, fmt("off %.0f, on %.0f i/s", r.off, r.on));
+    }
+    check("one pass: passes", !lm_default_take(42.14 * GB, 1.35 * GB, 1));
+    check("drive-only bytes the RAM pool can keep: passes", !lm_default_take(1.0 * GB, 1.35 * GB, 8));
+}
+
 int main() {
     test_groups();
     test_time();
     test_pick();
+    test_default_take();
     test_chunk_max();
     test_replay();
     test_order();

@@ -5861,7 +5861,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 for (const auto & x : in.layers) { M += x.M; }
                 const uint32_t passes = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call);
                 // what the RAM pool can still keep is read once by the passes as well (the first pass fills it): only the rest is read again every pass
-                const bool take = M > in.hold_b && passes > 1;
+                const bool take = lm_default_take(M, in.hold_b, passes);
                 if (take) { lm_groups = lm_fixed_groups(L, 1); }
                 LLAMA_LOG_WARN("%s: layer-major default: %lld tokens in %u passes, %.2f GB of experts on the drives only, %.2f GB of room in the RAM pool: %s\n", __func__,
                         (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer by layer (--moe layer-major=0: passes)" : "passes");
