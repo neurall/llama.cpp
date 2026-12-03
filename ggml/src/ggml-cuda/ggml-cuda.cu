@@ -5043,7 +5043,12 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
     ggml_cuda_link_use * lu = ggml_cuda_h2d_pace(cuda_ctx->stream(), cuda_ctx->device, size);
     ggml_cuda_dma(cuda_ctx->stream(), cuda_ctx->device, (char *) tensor->data + offset, size, tensor->name, [&] {
         // one copy, not inline pieces: this path carries the expert uploads, nothing waits for them piece by piece (35B, 0.281 MiB tensors in 64 KiB pieces: link 17 -> 13 GB/s, a 1.5 s pass 117 ms longer)
-        CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream()));
+        const cudaError_t e = cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cuda_ctx->stream());
+        if (e != cudaSuccess) {   // which tensor: the bare CUDA_CHECK line names none (2-card sim start, lmpick4 2026-12-03)
+            GGML_LOG_ERROR("%s: tensor '%s' (%s, buffer %s, data %p, offset %zu, size %zu, nbytes %zu, host %p) on %s\n", __func__, tensor->name, ggml_op_desc(tensor),
+                    ggml_backend_buffer_name(buf), tensor->data, offset, size, ggml_nbytes(tensor), data, cuda_ctx->name.c_str());
+        }
+        CUDA_CHECK(e);
     });
     ggml_cuda_link_end(cuda_ctx->stream(), lu);
 }
