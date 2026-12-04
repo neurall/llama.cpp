@@ -110,7 +110,7 @@ def box_ok(note, tps):
     missing (the prompt did not settle in its budget) and its answer is short or empty. Until 2026-12-02 ok needed a prompt rate and an answer: every boxed stock row of gainers2 was
     stored failed (ok=0) with a real decode rate, and stock_row (ok=1 only) never saw it."""
     t = num(tps)
-    if "boxed: cut: " in str(note or ""): return True   # PERF_CUT: the planner's pick only, no speeds by design
+    if "boxed: cut: " in str(note or ""): return "boxed: cut: decided at" in str(note)   # PERF_CUT: ok only when the decision line showed (none = an engine bug, user 2026-12-04)
     return "boxed: " in str(note or "") and t is not None and t > 0
 
 
