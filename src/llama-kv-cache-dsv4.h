@@ -121,6 +121,7 @@ public:
     llama_memory_context_ptr init_update(llama_context * lctx, bool optimize) override;
 
     bool get_can_shift() const override;
+    bool can_replay_fork() const override { return true; }   // fork: layer-major (each context replays a pass's first view: replay_fork)
 
     void clear(bool data) override;
 
@@ -221,6 +222,7 @@ public:
 
     bool next() override;
     bool apply() override;
+    bool replay_fork(uint32_t i) override;   // fork (layer-major prompt): back to ubatch i, the window cache's view and cell layout of its first apply
 
     llama_memory_status get_status() const override;
     const llama_ubatch & get_ubatch() const override;
@@ -271,6 +273,8 @@ private:
     const llama_kv_cache_context * get_base_ctx() const;
 
     uint32_t n_kv = 0;
+    lm_views<uint32_t>           views_fork;   // fork (layer-major): n_kv of each ubatch's first apply
+    lm_views<llama_kv_cells_vec> cells_fork;   // and the window cache's cell layout after it
 
     const llama_memory_status status;
 };
@@ -289,6 +293,7 @@ public:
             std::vector<llama_ubatch> ubatches);
 
     bool next();
+    void replay_fork(uint32_t i) { i_cur = i; }   // fork (layer-major): storage only, its rows are written by the graph
 
     uint32_t get_n_kv() const;
 
@@ -389,6 +394,7 @@ public:
 
     bool next()  override;
     bool apply() override;
+    bool replay_fork(uint32_t i) override;   // fork (layer-major prompt): every part back to ubatch i
 
     llama_memory_status  get_status() const override;
     const llama_ubatch & get_ubatch() const override;

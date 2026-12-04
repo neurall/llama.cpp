@@ -5913,8 +5913,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
         return true;
     }();
-    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || lm_glm_ok;
-    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
+    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
+    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
     bool lm_said = false;   // this call's DECISION layer_major line went out (one a prompt call, user 2026-12-04: "all planner decisions logged with unique keywords")
     const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
     if (lm_size != 0 && !lm_replay && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {
@@ -6156,9 +6156,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // them without a pageable bounce. One buffer per context, kept between calls and grown to the largest call (host memory only: a grow frees and allocates once)
     float * lm_state_p = nullptr;
     size_t  lm_state_n = 0;
-    // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state; K3.1 the same way, 2 x n_embd
+    // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state; K3.1 the same way, 2 x n_embd;
+    // DeepSeek-V4.1: the hc pre-mix weights of the next collapse ride beside the residual (single-pass mHC, src/models/deepseek41.cpp)
     const bool lm_hc = lm_hc0 || lm_k31_ok;
-    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc0 ? (int64_t) model.hparams.dsv4_hc_mult : lm_k31_ok ? 2 : 1);
+    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc0 ? (int64_t) model.hparams.dsv4_hc_mult : lm_k31_ok ? 2 : 1) + (model.arch == LLM_ARCH_DEEPSEEK41 ? (int64_t) model.hparams.dsv4_hc_mult : 0);
     if (lm_n > 1) {
         lm_state_n = (size_t) n_tokens_all * (size_t) lm_embd;
         std::lock_guard<std::mutex> lk(lm_buf_mtx);
