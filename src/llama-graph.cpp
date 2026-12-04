@@ -4261,7 +4261,18 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // rel: a cstream part: the first node behind its expert matmuls starts a split whose hook frees the part's blocks (cs_release)
         auto reduce = [&](ggml_tensor * e, ggml_backend_t b, ggml_tensor * w, bool rel = false) {
             ggml_tensor * first = nullptr;
-            if (post_exp_norm) {   // as the layer's own chain applies it (below), per expert row: a part's zeroed rows stay zero. The parts left it out (muse-spark)
+            if (post_exp_norm && arch == LLM_ARCH_ERGO) {   // Ergo: a norm weight per expert [n_embd, n_expert], after the norm, as the layer's own chain (below);
+                // a part's zeroed rows stay zero (rms_norm of 0 is 0). It took the shared-weight form here and aborted on two cards: ggml_can_repeat (2026-12-04)
+                GGML_ASSERT(post_exp_norm->ne[1] == n_expert && e->ne[1] == n_expert_used);
+                ggml_tensor * ids = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
+                ids = ggml_reshape_1d(ctx0, ids, n_expert_used * n_tokens);
+                ggml_tensor * nw = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, post_exp_norm, ids), e->ne[0], n_expert_used, n_tokens);
+                e = ggml_rms_norm(ctx0, e, post_exp_norm_eps);
+                ggml_backend_sched_set_tensor_backend(sched, e, b);
+                first = e;
+                e = ggml_mul(ctx0, e, nw);
+                ggml_backend_sched_set_tensor_backend(sched, e, b);
+            } else if (post_exp_norm) {   // as the layer's own chain applies it (below), per expert row: a part's zeroed rows stay zero. The parts left it out (muse-spark)
                 e = ggml_mul(ctx0, e, post_exp_norm);
                 ggml_backend_sched_set_tensor_backend(sched, e, b);
                 first = e;
