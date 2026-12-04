@@ -20509,7 +20509,8 @@ static uint32_t cs_cap(moe_cache * mc, uint32_t n, uint32_t ub, size_t cells_end
         const auto pts = need_pts(a, cells_end);   // (the sizes every fit reads: no start-up estimate once graphs that ran rule)
         if (extra > 0 && !pts.empty()) {
             const double b = (double) pts.back().second / (double) std::max(1, pts.back().first);   // bytes per token of the largest graph measured
-            if (b > 0.0) { c = std::max<uint32_t>(64, (uint32_t) ((double) c * b / (b + (double) extra * embd * 4.0)) / 32 * 32); }
+            // never above the pool's own cap, and 0 (cannot run) stays 0: max(64, ...) made a refused candidate a pass of 64 tokens
+            if (b > 0.0 && c > 0) { c = std::max<uint32_t>(std::min<uint32_t>(c, 64), (uint32_t) ((double) c * b / (b + (double) extra * embd * 4.0)) / 32 * 32); }
         }
         cap = std::min(cap, c);
     }
