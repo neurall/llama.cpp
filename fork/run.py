@@ -8072,12 +8072,12 @@ def cell_results(path, since):
     out = []
     try:
         for l in open(path, errors="replace"):
-            m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ +(\S+) +\{.*?\} +([\d.]+) [to]/s(?:.*?(?:pp ([\d.]+) t/s|([\d.]+) i/s))?(?:.*?PPL ([\d.]+))?", l)   # o/s and i/s (user 2026-11-21), t/s and "pp N t/s" in older files
+            m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ +(\S+) +\{.*?\} +(?:([\d.]+) [to]/s|CUT|SETTLED)(?:.*?(?:pp ([\d.]+) t/s|([\d.]+) i/s))?(?:.*?PPL ([\d.]+))?", l)   # o/s and i/s (user 2026-11-21), t/s and "pp N t/s" in older files
             if not m or time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")) < since - 2: continue
             pp = m.group(4) or m.group(5)   # "pp N t/s" (older files) or "N i/s"
             if pp is None and m.group(2) not in ("ppl", "ppl3", "pplb", "pplc", "ppll"): continue   # every test but the perplexity ones (ppll too: its rows had no result, every ppll cell failed with its rows ok) (one token per call: no prompt phase) reports a prompt rate; a line without it is no result
-            io = re.search(r" [to]/s\S*(?: +\S+)*? +in (\d+)(?: out (\d+))?", l.split("}", 1)[-1])   # after the args
-            out.append((float(m.group(3)), float(pp) if pp else None, float(m.group(6)) if m.group(6) else None, (int(io[1]), int(io[2] or 0)) if io else None))   # ppl: no prompt rate, its PPL third; the real in/out tokens
+            io = re.search(r" (?:[to]/s|CUT|SETTLED)\S*(?: +\S+)*? +in (\d+)(?: out (\d+))?", l.split("}", 1)[-1])   # after the args
+            out.append((float(m.group(3) or 0), float(pp) if pp else None, float(m.group(6)) if m.group(6) else None, (int(io[1]), int(io[2] or 0)) if io else None))   # ppl: no prompt rate, its PPL third; the real in/out tokens
     except OSError: pass
     return out
 
