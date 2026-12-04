@@ -906,6 +906,50 @@ llama_model_loader::llama_model_loader(
         // (llama-densecache-fork.h); no cache yet: load_all_data writes it. Only for the model the path was made for (a draft loaded after it is another file).
         std::vector<std::string> side_paths;
         if (const char * tf = llama_moe_get_opt("tensor-file")) { side_paths = llama_side_paths_fork(tf); }
+        // fork: Magnitude's GGUFs (magnitudedev/Ergo-GGUF, key <arch>.operand_recipe.version) keep each non-routed matrix as MXFP8: F8_E4M3 codes in
+        // X.weight plus UE8M0 exponents in X.scale, which llama.cpp has no op for, and name four tensors their own way. The X.scale tensors are dropped,
+        // the names mapped, and the matrices come as Q8_0 from the side file fork/mxfp8_side.py writes (mxfp8-q8.gguf beside the model, read on its own).
+        std::vector<std::string> mx_f8;
+        if (gguf_find_key(metadata, (arch_name + ".operand_recipe.version").c_str()) >= 0) {
+            static const std::pair<const char *, const char *> ren[] = { { ".post_attention_res_scale.weight", ".attn_resid_scale.weight" },
+                { ".post_ffw_res_scale.weight", ".ffn_resid_scale.weight" }, { ".ffn_exp_out_norm.weight", ".ffn_post_exp_norm.weight" },
+                { ".ffn_shexp_out_norm.weight", ".ffn_post_shexp_norm.weight" } };
+            size_t n_ren = 0;
+            for (auto it = weights_map.begin(); it != weights_map.end();) {
+                const std::string name = it->first;
+                if (name.size() > 6 && name.compare(name.size() - 6, 6, ".scale") == 0) {
+                    const auto wt = weights_map.find(name.substr(0, name.size() - 6) + ".weight");
+                    if (wt != weights_map.end() && wt->second.tensor->type == GGML_TYPE_F8_E4M3) {
+                        mx_f8.push_back(wt->first);
+                        n_elements -= ggml_nelements(it->second.tensor);
+                        n_bytes    -= ggml_nbytes(it->second.tensor);
+                        it = weights_map.erase(it);
+                        continue;
+                    }
+                }
+                bool moved = false;
+                for (const auto & [from, to] : ren) {
+                    const size_t lf = strlen(from);
+                    if (name.size() > lf && name.compare(name.size() - lf, lf, from) == 0) {
+                        const std::string nn = name.substr(0, name.size() - lf) + to;
+                        ggml_set_name(it->second.tensor, nn.c_str());
+                        auto w = it->second;
+                        it = weights_map.erase(it);
+                        weights_map.emplace(nn, w);
+                        n_ren++; moved = true;
+                        break;
+                    }
+                }
+                if (!moved) { ++it; }
+            }
+            std::string side = fname.substr(0, fname.find_last_of("/\") + 1) + "mxfp8-q8.gguf";   // npos + 1 = 0: no directory
+            const char * tf = llama_moe_get_opt("tensor-file");
+            std::error_code ec;
+            const bool auto_side = (!tf || !*tf) && std::filesystem::exists(side, ec);
+            if (auto_side) { side_paths.push_back(side); }
+            LLAMA_LOG_WARN("%s: Magnitude MXFP8 GGUF: %zu scale tensors dropped, %zu tensors renamed%s%s\n", __func__, mx_f8.size(), n_ren,
+                    auto_side ? ", the matrices as Q8_0 from " : "", auto_side ? side.c_str() : "");
+        }
         g_dense_cache_out.clear();
         if (const char * dc = llama_moe_get_opt("dense-cache-path"), * dm = llama_moe_get_opt("dense-cache-model"); dc && *dc && dm && fname == dm && side_paths.empty()) {
             std::error_code ec;
@@ -968,6 +1012,12 @@ llama_model_loader::llama_model_loader(
                 }
                 LLAMA_LOG_INFO("%s: side file %s: %zu tensors replace the model's, %.2f GiB in the model -> %.2f GiB from the side file\n", __func__,
                         path.c_str(), n, b_model / 1073741824.0, b_side / 1073741824.0);
+            }
+        }
+        for (const std::string & n : mx_f8) {
+            if (weights_map.at(n).tensor->type == GGML_TYPE_F8_E4M3) {
+                throw std::runtime_error(format("%s is MXFP8 (F8_E4M3 with a separate scale tensor), which llama.cpp cannot run: write its Q8_0 side file with "
+                        "python3 fork/mxfp8_side.py %s (mxfp8-q8.gguf beside the model, read on its own)", n.c_str(), fname.c_str()));
             }
         }
     } else if (file != nullptr) {
