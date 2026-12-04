@@ -3222,6 +3222,15 @@ def cut_request(path, body, cut_s, port, logf=None):
     b1["cache_prompt"] = False   # run 2 must run the prompt again (a cached prompt is a few tokens: no decision, no token time)
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=cut_s + 5)
     pos = os.path.getsize(logf) if logf and os.path.exists(logf) else 0
+    # a kept server still runs the call the last cut left (a 15k layer-major call runs on for a minute after the disconnect): this request would queue behind it and
+    # see nothing in its cap (rel_lm8 sw-qn v8r24-on run 2, 2026-12-04). Wait for an idle slot first; a dead server or 600 s ends the wait
+    tw = time.time()
+    while time.time() - tw < 600:
+        try:
+            sl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))
+            if not any(y.get("is_processing") for y in sl): break
+        except Exception: break   # no answer: the request below reports it
+        time.sleep(1)
     t0 = time.time(); c.request("POST", path, json.dumps(b1), {"Content-Type": "application/json"})
     import threading
     done = {}   # a call that ends inside the cap: its own response (real timings), not the slot samples
@@ -3260,7 +3269,7 @@ def cut_request(path, body, cut_s, port, logf=None):
         return r
     try: c.sock.shutdown(2); c.close()
     except Exception: pass
-    # no wait for the slot to empty: the next cell starts its own server (a kept server would serve the next request after this one's step)
+    # no wait here: the next cut request waits for the idle slot itself (above); the next cell starts its own server
     if ms_log: ms = ms_log   # the engine's own latest token time first
     if not ms:   # the last token time, not an average (user 2026-12-04): the last two samples whose counts differ
         mv = [(a, b) for a, b in zip(samples, samples[1:]) if b[1] > a[1]]
