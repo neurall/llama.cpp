@@ -326,7 +326,7 @@ void rp_drop_owner(rp_pool * p, rp_class & c, uint32_t s) {
 // where a new block came from (decode diagnostic, 2026-12-04): 0 free, 1 a resident (admitted or sampled), 2 a probation block, 3 none (refused); [0] demand, [1] ahead
 static thread_local int t_take_kind = 3;
 static std::atomic<uint64_t> g_take[2][4];
-GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) {   // declared where it is used, no header edit
+void rp_take_stats(uint64_t * out8, bool reset) {
     for (int a = 0; a < 2; ++a) { for (int k = 0; k < 4; ++k) { out8[a * 4 + k] = g_take[a][k].load(); if (reset) { g_take[a][k] = 0; } } }
 }
 int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_tensor & nt, int64_t ne, bool & prob) {
@@ -1639,3 +1639,5 @@ GGML_API void ggml_rampool_rows_stats_fork(const void * key, uint64_t * v, doubl
 } // extern "C"
 
 void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole) { g_sr_blk = blk; g_sr_gap = gap; g_sr_qd = qd; g_sr_hole = hole; }
+
+extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) { rp_take_stats(out8, reset); }   // declared where it is used, no header edit (outside the anonymous namespace: dllexport)
