@@ -14533,3 +14533,4 @@ rel_lm12-sw-qn_iq4xs-v8r24-on-pf14k1k,2026-12-04 08:55:30,bench /m/q/4/Qwen3.8-F
 rel_lm12-sw-qn_iq4xs-v8r24-def-pf14k1k,2026-12-04 08:58:41,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds rel_lm12 variants v test pf14k n=2,,
 rel_lm12-tph-lmoff-pf14k,2026-12-04 09:02:17,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds rel_lm12 variants v test pf14k n=2,,
 rel_lm12-tph-lmoff-pf14k,2026-12-04 09:07:00,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds rel_lm12 variants v test pf14k n=2,,
+rel_lm12-tph-lmon-pf14k,2026-12-04 09:11:57,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds rel_lm12 variants v test pf14k n=2,,
