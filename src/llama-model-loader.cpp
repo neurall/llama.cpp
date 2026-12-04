@@ -942,7 +942,7 @@ llama_model_loader::llama_model_loader(
                 }
                 if (!moved) { ++it; }
             }
-            std::string side = fname.substr(0, fname.find_last_of("/\") + 1) + "mxfp8-q8.gguf";   // npos + 1 = 0: no directory
+            std::string side = fname.substr(0, fname.find_last_of("/\\") + 1) + "mxfp8-q8.gguf";   // npos + 1 = 0: no directory
             const char * tf = llama_moe_get_opt("tensor-file");
             std::error_code ec;
             const bool auto_side = (!tf || !*tf) && std::filesystem::exists(side, ec);
