@@ -19125,7 +19125,9 @@ void llama_moe_cache_step_fork() {
     const bool lm_end = decode_graph && !g_rp.active && g_lm_ended.exchange(false);
     // the card refill ranks by the decode counts too, unless --moe rp-rehot=swap (the same switch as the RAM re-hot, rp_dec_score: the default flipped there alone left
     // the cards on the prompt-fed score, W10 Qwen3.8 rel_lm9/10 run 2: 4.75 / 5.77 o/s against 7.61 / 8.10 with the explicit rp-rehot=dec)
-    static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
+    // --moe card-rank=x (A/B): the cards' refill after a layer-major call ranks by the cache's score as token-major's does (W10 Qwen3.8 14k + 1k: token-major's first 200
+    // decode tokens uploaded 2.27 + 1.46 GB to the card, layer-major's with the decode counts 6.88 + 4.93 GB, 4.95 / 6.47 against 6.07 / 7.52 o/s)
+    static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"), * c = moe_opt("card-rank"); return (v && strcmp(v, "swap") == 0) || (c && strcmp(c, "x") == 0); }();
     t_dec_rank = lm_end && dec_refill_on() && !rank_swap;
     if (lm_end) {
         if (dec_refill_on()) {
