@@ -533,6 +533,7 @@ struct common_params {
     enum llama_split_mode split_mode = LLAMA_SPLIT_MODE_LAYER; // how to split the model across GPUs
     enum llama_load_mode  load_mode  = LLAMA_LOAD_MODE_AUTO; // how to load the model
     bool fork_off         = false; // --fork off: stock behaviour in every respect (no cache, tuning, measuring, auto-pin, thread tuner)
+    bool pin_explicit     = false; // fork: --load-mode pin: auto's pin rule in every tool, --fork off too (never a pin past the budget)
     bool auto_pin         = true;  // auto mode may pin the weights when part of the model stays in host RAM and it fits RAM now (every tool; -lm mmap opts out)
     bool load_pinned_auto = false; // auto mode chose pinned weights (load mode none); falls back to mmap if loading swaps
     size_t load_pin_budget = 0;    // auto mode, model does not fit pinned RAM: pin this many bytes (in tensor order), the rest is mapped (--moe pin-budget, read by the loader)

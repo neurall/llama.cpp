@@ -2804,7 +2804,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             /**/ if (value == "auto")       { params.load_mode = LLAMA_LOAD_MODE_AUTO;       }
             else if (value == "none")       { params.load_mode = LLAMA_LOAD_MODE_NONE;       }
-            else if (value == "pin")        { params.load_mode = LLAMA_LOAD_MODE_NONE;       } // = none: weights in pinned RAM
+            else if (value == "pin")        { params.load_mode = LLAMA_LOAD_MODE_AUTO; params.pin_explicit = true; } // fork: = auto with pinning on in every tool: the same fit check and budget (a bare `none` pinned all of Ergo, the experts the cards hold too: OOM, 2026-12-04)
             else if (value == "mmap")       { params.load_mode = LLAMA_LOAD_MODE_MMAP;       }
             else if (value == "mlock")      { params.load_mode = LLAMA_LOAD_MODE_MLOCK;      }
             else if (value == "mmap+mlock") { params.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK; }
