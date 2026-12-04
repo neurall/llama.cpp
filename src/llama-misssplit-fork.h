@@ -1,0 +1,43 @@
+#pragma once
+
+// fork (expert cache): which of a layer's missed experts go up to the card and which the CPU computes, for a prompt call or a decode token alike.
+// Pure logic (no ggml, no cache state): tests/test-misssplit-fork.cpp. The caller sorts the misses dearest-on-the-CPU first (most tokens, mapped first);
+// the first k are uploaded, the rest computed on the CPU, and the k that finishes the layer first wins. Uploads and the CPU run side by side: the layer
+// ends when both are done, the CPU part reading at rc bytes/us alone and at rcc while uploads share the RAM bandwidth.
+
+#include <algorithm>
+#include <vector>
+
+struct moe_miss_split_in_fork {
+    std::vector<double> cpu_eq;   // per miss, sorted: RAM-rate bytes the CPU reads to compute it (tokens routed to it x expert bytes); 1e300: the CPU cannot (only the SSD has it)
+    std::vector<double> up_us;    // per miss, same order: its upload time in us (bytes / the link's or the O_DIRECT read's rate, + up_fix_us)
+    double rc   = 0.0;            // CPU read rate alone, bytes/us (0: not measured)
+    double rcc  = 0.0;            // CPU read rate while uploads run, bytes/us
+    double bias = 1.0;            // the split's A/B multiplier on the CPU side (decode token times tune it)
+};
+
+// cpu_tail[k] bytes left on the CPU when the first k are uploaded; up_head[k] the first k's upload time
+static inline double moe_miss_layer_us_fork(const moe_miss_split_in_fork & in, int k, const std::vector<double> & cpu_tail, const std::vector<double> & up_head) {
+    const double tl = up_head[k], bc = cpu_tail[k] * in.bias;
+    if (k == 0) { return in.rc > 0 ? bc / in.rc : 1e300; }
+    if (bc <= tl * in.rcc) { return std::max(tl, in.rcc > 0 ? bc / in.rcc : 1e300); }   // the CPU part ends inside the uploads
+    return tl + (bc - tl * in.rcc) / in.rc;                                                  // the CPU part outlasts them: its rest at the full rate
+}
+
+static inline void moe_miss_tails_fork(const moe_miss_split_in_fork & in, std::vector<double> & cpu_tail, std::vector<double> & up_head) {
+    const int m = (int) in.cpu_eq.size();
+    cpu_tail.assign(m + 1, 0.0); up_head.assign(m + 1, 0.0);
+    for (int i = m - 1; i >= 0; --i) { cpu_tail[i] = cpu_tail[i + 1] + in.cpu_eq[i]; }
+    for (int i = 0; i < m; ++i)      { up_head[i + 1] = up_head[i] + in.up_us[i]; }
+}
+
+// the k (0..m) that ends the layer first; ties keep the smaller k (an upload also evicts a cached expert: never upload for nothing)
+static inline int moe_miss_split_fork(const moe_miss_split_in_fork & in) {
+    const int m = (int) in.cpu_eq.size();
+    if (in.rc <= 0.0) { return m; }   // the CPU's rate unmeasured: nothing is computed there
+    std::vector<double> cpu_tail, up_head;
+    moe_miss_tails_fork(in, cpu_tail, up_head);
+    int k0 = 0;
+    for (int k = 1; k <= m; ++k) { if (moe_miss_layer_us_fork(in, k, cpu_tail, up_head) < moe_miss_layer_us_fork(in, k0, cpu_tail, up_head)) { k0 = k; } }
+    return k0;
+}
