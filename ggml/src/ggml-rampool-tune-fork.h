@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 #include <utility>
 
@@ -95,6 +96,18 @@ static inline size_t rp_rehot_pairs(const double * out_h, size_t n_out, const do
     size_t n = 0;
     while (n < n_out && n < n_in && out_h[n] < in_h[n]) { ++n; }
     return n;
+}
+
+// The elements the fill reads into RAM (ggml_rampool_fill_fork): never one a card holds or is about to take (heat HUGE_VAL): one tier per expert (user
+// 2026-12-04: "top rule. no moe dupes in tiers"; the fill put them into the blocks left over, 836 slices / 6.7 GiB on Ergo, and a slice a card took before the
+// fill was never freed again). A card's eviction moves the expert to RAM (the swap), so no RAM copy is kept for it. The hottest first, up to the free blocks,
+// then in file order (file neighbours become pool neighbours); the blocks left over are the highest ones.
+struct rp_fill_el { double h; int32_t t, e; };
+static inline void rp_fill_pick(std::vector<rp_fill_el> & v, size_t n_free) {
+    v.erase(std::remove_if(v.begin(), v.end(), [](const rp_fill_el & x) { return x.h == HUGE_VAL; }), v.end());
+    std::stable_sort(v.begin(), v.end(), [](const rp_fill_el & a, const rp_fill_el & b) { return a.h < b.h; });
+    if (v.size() > n_free) { v.resize(n_free); }
+    std::sort(v.begin(), v.end(), [](const rp_fill_el & a, const rp_fill_el & b) { return a.t != b.t ? a.t < b.t : a.e < b.e; });
 }
 
 // Reads ahead use what the drive has left beside the demand reads (user 2026-12-03: "keep live counter of decode generated bw, subtract from total bw to see how much
