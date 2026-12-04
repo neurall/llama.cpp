@@ -5913,7 +5913,21 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
         return true;
     }();
-    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
+    // DeepSeek-V4.1: a layer whose top-k source is another layer (dsv41_topk_src) reads that layer's top-k from the same graph, which a one-layer group does not
+    // have (deepseek41.cpp GGML_ASSERT "top-k source layer produced no top-k": the default crashed on rel_lm12/rel_q4); refused whole as GLM5-Next above
+    // (shortcut: carry the source's top-k rows between groups if layer-major on DeepSeek is wanted)
+    const bool lm_ds_ok = [&] {
+        if (model.arch != LLM_ARCH_DEEPSEEK41) { return false; }
+        for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) {
+            if (model.hparams.dsv41_topk_src[il] >= 0 && model.hparams.dsv41_topk_src[il] != (int32_t) il) {   // -1: the layer reads no top-k
+                static bool said = false;
+                if (!said) { said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=arch mode=passes (DeepSeek-V4.1 layer %u reads the top-k of layer %u, which a layer group does not carry)\n", il, (unsigned) model.hparams.dsv41_topk_src[il]); }
+                return false;
+            }
+        }
+        return true;
+    }();
+    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || lm_ds_ok || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
     const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
     bool lm_said = false;   // this call's DECISION layer_major line went out (one a prompt call, user 2026-12-04: "all planner decisions logged with unique keywords")
     const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
