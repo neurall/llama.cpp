@@ -18897,7 +18897,9 @@ static void rp_floor_guard(moe_cache * mc) {
     last = now;
     const size_t avail = ram_avail_bytes(), floor = std::max(ram_floor_bytes(), (size_t) 4 << 30);   // the last line: 4 GiB (the 8 GiB start reserve is for what comes after the pool; run.py kills under 3.5)
     if (avail >= floor) { return; }
-    const size_t freed = ggml_rampool_shrink_now_fork(floor - avail, rp_chunk_free);   // between calls: no graph reads the pool
+    // never forced: the step runs while graphs and the bell chain still read blocks of the graph before; the forced shrink (6f11234c85) freed those and the
+    // first decode after it hung (rel_q4q, rel_q4r eh-1-paris: "gave back 2.97 / 1.10 GiB", then the decode graph waited for good)
+    const size_t freed = ggml_rampool_shrink_fork(floor - avail, rp_chunk_free);
     LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f: the pool gave back %.2f GiB\n", avail / 1073741824.0, floor / 1073741824.0, freed / 1073741824.0);
 }
 void llama_moe_cache_step_fork() {
