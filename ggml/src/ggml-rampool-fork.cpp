@@ -1461,6 +1461,19 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
             std::sort(below.begin(), below.end());   // the lowest first: the experts pack down, the next shrink finds its top chunk emptier
             std::vector<uint8_t> took(nres ? base : 0, 0);
             size_t bi = 0;
+            // no free block left below: the coldest experts below give their blocks to hotter ones of the top chunk (user 2026-12-05: the fill puts the hottest
+            // at the top, a shrink dropped them; "replacing coldest moes ... prior eating them")
+            std::vector<std::pair<double, uint32_t>> cold;
+            if (pass == 1 && below.size() < nres) {
+                for (uint32_t s = 0; s < base; ++s) {
+                    const rp_owner o = c.owner[s];
+                    if (o.t < 0) { continue; }
+                    rp_tensor & t = *p->tensors[o.t];
+                    if (!rp_evictable(p, t.rec[o.e], force)) { continue; }
+                    cold.push_back({ p->heat(t.key, o.e, p->ud), s });
+                }
+                std::sort(cold.begin(), cold.end(), [](const auto & x, const auto & y) { return x.first < y.first; });   // the coldest (largest) at the back
+            }
             for (uint32_t s = base; s < base + k; ++s) {
                 const rp_owner o = c.owner[s];
                 if (o.t < 0) { continue; }
@@ -1476,6 +1489,28 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
                     if (r.prob) { for (auto & q : c.prob) { if (q == s) { q = f; } } }
                     r.slot = (int32_t) f;
                     t.ptr[o.e].store(c.at(f), std::memory_order_release);
+                    p->st_shrink_moved++;
+                    continue;
+                }
+                const double hr = cold.empty() ? 0 : p->heat(t.key, o.e, p->ud);
+                if (!cold.empty() && cold.back().first > hr) {   // a colder expert below: it goes, this one takes its block
+                    const uint32_t f = cold.back().second;
+                    cold.pop_back();
+                    const rp_owner v = c.owner[f];
+                    rp_tensor & vt = *p->tensors[v.t];
+                    rp_rec & vr = vt.rec[v.e];
+                    vt.ptr[v.e].store(nullptr, std::memory_order_release);
+                    vr.slot = -1; vr.state = RP_OUT; vr.prob = false;
+                    for (auto & q : c.prob) { if (q == f) { q = s; } }   // shortcut: a probation entry of the dropped one now names a block the shrink frees; the queue skips stale ones
+                    memcpy(c.at(f), c.at(s), c.size);
+                    c.owner[f] = o;
+                    if (f < c.left.size()) { c.left[f] = 1; }
+                    if (f < c.t_in.size() && s < c.t_in.size()) { c.t_in[f] = c.t_in[s]; }
+                    if (r.prob) { for (auto & q : c.prob) { if (q == s) { q = f; } } }
+                    r.slot = (int32_t) f;
+                    t.ptr[o.e].store(c.at(f), std::memory_order_release);
+                    p->st_evicted++;
+                    p->st_shrink_drop++;
                     p->st_shrink_moved++;
                     continue;
                 }

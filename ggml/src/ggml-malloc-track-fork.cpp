@@ -2,6 +2,7 @@
 // libggml-base defines malloc & co., so the dynamic linker binds every caller in the process to these, and they forward to glibc's __libc_* entry points.
 // LLAMA_MALLOC_TRACK=1: every live allocation of at least 1 MiB (LLAMA_MALLOC_TRACK_MIN bytes) is kept with its call stack; ggml_malloc_track_report_fork() names
 // the callers by bytes still held. Off: one flag test per call. Linux/glibc only; elsewhere nothing is replaced.
+#include <cstddef>   // defines __GLIBC__ for the test below
 #if defined(__linux__) && defined(__GLIBC__)
 #include <atomic>
 #include <cstdint>
@@ -74,18 +75,19 @@ void mt_del(void * p) {
 }
 }
 
+#define MT_EXP __attribute__((visibility("default")))   // ggml builds with hidden visibility: a hidden malloc interposes nothing
 extern "C" {
-void * malloc(size_t n) { void * p = __libc_malloc(n); mt_add(p, n); return p; }
-void   free(void * p) { mt_del(p); __libc_free(p); }
-void * calloc(size_t a, size_t b) { void * p = __libc_calloc(a, b); mt_add(p, a * b); return p; }
-void * realloc(void * q, size_t n) { mt_del(q); void * p = __libc_realloc(q, n); mt_add(p, n); return p; }
-void * memalign(size_t al, size_t n) { void * p = __libc_memalign(al, n); mt_add(p, n); return p; }
-void * aligned_alloc(size_t al, size_t n) { return memalign(al, n); }
-int    posix_memalign(void ** out, size_t al, size_t n) { void * p = __libc_memalign(al, n); if (!p) { return 12; } mt_add(p, n); *out = p; return 0; }
-void * valloc(size_t n) { return memalign(4096, n); }
+MT_EXP void * malloc(size_t n) { void * p = __libc_malloc(n); mt_add(p, n); return p; }
+MT_EXP void   free(void * p) { mt_del(p); __libc_free(p); }
+MT_EXP void * calloc(size_t a, size_t b) { void * p = __libc_calloc(a, b); mt_add(p, a * b); return p; }
+MT_EXP void * realloc(void * q, size_t n) { mt_del(q); void * p = __libc_realloc(q, n); mt_add(p, n); return p; }
+MT_EXP void * memalign(size_t al, size_t n) { void * p = __libc_memalign(al, n); mt_add(p, n); return p; }
+MT_EXP void * aligned_alloc(size_t al, size_t n) { return memalign(al, n); }
+MT_EXP int    posix_memalign(void ** out, size_t al, size_t n) { void * p = __libc_memalign(al, n); if (!p) { return 12; } mt_add(p, n); *out = p; return 0; }
+MT_EXP void * valloc(size_t n) { return memalign(4096, n); }
 
 // the live allocations >= the threshold by call stack, the largest first, into the log (llama-moecache-fork.cpp calls it at each request's end)
-void ggml_malloc_track_report_fork(void (*out)(const char * line)) {
+MT_EXP void ggml_malloc_track_report_fork(void (*out)(const char * line)) {
     if (g_on != 1 || !out) { return; }
     t_in = true;
     struct grp { void * st[MT_DEPTH]; int d; size_t n, k; };
@@ -123,5 +125,5 @@ void ggml_malloc_track_report_fork(void (*out)(const char * line)) {
 }
 }
 #else
-extern "C" void ggml_malloc_track_report_fork(void (*)(const char *)) {}
+extern "C" __attribute__((visibility("default"))) void ggml_malloc_track_report_fork(void (*)(const char *)) {}
 #endif
