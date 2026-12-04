@@ -10890,6 +10890,10 @@ static void rp_log(const char * when) {
             when, (unsigned long long) st.asked, 100.0 * st.hit / a, 100.0 * (st.cold + st.refused) / a, (unsigned long long) st.cold, (unsigned long long) st.refused, st.cold_bytes / 1073741824.0,
             st.wait_us / 1e3, (unsigned long long) st.evicted, (unsigned long long) adm, (unsigned long long) dec, (unsigned long long) ra, (unsigned long long) ru, 100.0 * st.pp_hit / pp, (unsigned long long) st.pp_hit, (unsigned long long) (st.pp_hit + st.pp_miss), st.used / 1073741824.0, st.bytes / 1073741824.0);
     llama_moe_stats_log_fork("RPL", line.c_str());
+    {   // one tier per expert: RAM blocks the uploads gave back (ggml_rampool_free_fork)
+        const uint64_t fr = ggml_rampool_on_card_freed_fork(true);
+        LLAMA_LOG_WARN("rampool: %s: %llu blocks given back after their expert went to a card\n", when, (unsigned long long) fr);
+    }
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }
 
