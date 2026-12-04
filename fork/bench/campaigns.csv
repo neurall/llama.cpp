@@ -14659,3 +14659,5 @@ rel_q4d-q4j-up-tetrisc,2026-12-04 16:39:08,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4
 rel_q4d-q4u-ours-pf12k1k,2026-12-04 16:40:41,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test pf12k n=2,,
 rel_q4d-q4j-def-tetrisc,2026-12-04 16:41:49,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test tetrisc n=2,,
 rel_q4d-q4p-def-tetrisc,2026-12-04 16:43:32,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test tetrisc n=2,,
+rel_q4d-q4p-forkoff-tetrisc,2026-12-04 16:44:35,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test tetrisc n=2,,
+rel_q4d-q4p-chain-tetrisc,2026-12-04 16:45:48,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test tetrisc n=2,,
