@@ -695,24 +695,21 @@ void ggml_rampool_fill_fork(void) {
     const int64_t t0 = rp_now_us();
     uint64_t n_card = 0, n_card_in = 0;
     for (auto & c : p->cls) {
-        struct el { double h; int32_t t, e; };
-        std::vector<el> v;
+        std::vector<rp_fill_el> v;
         v.reserve((size_t) c.elems);
         for (auto & t : p->tensors) {
             if (&p->cls[t->cls] != &c) { continue; }
             for (int64_t e = 0; e < t->n; ++e) {
                 const double h = p->heat(t->key, e, p->ud);
-                n_card += h == HUGE_VAL;   // a card holds it: after all others, so blocks left over still hold it (prompt passes churn the cards' caches; without a RAM copy it came back from the SSD)
+                n_card += h == HUGE_VAL;   // a card holds it or takes it next: not read (rp_fill_pick; its eviction moves it to RAM)
                 v.push_back({ h, t->idx, (int32_t) e });
             }
         }
-        std::stable_sort(v.begin(), v.end(), [](const el & a, const el & b) { return a.h < b.h; });
-        if (v.size() > c.free.size()) { v.resize(c.free.size()); }
-        for (const el & x : v) { n_card_in += x.h == HUGE_VAL; }
-        std::sort(v.begin(), v.end(), [](const el & a, const el & b) { return a.t != b.t ? a.t < b.t : a.e < b.e; });
+        rp_fill_pick(v, c.free.size());
+        for (const rp_fill_el & x : v) { n_card_in += x.h == HUGE_VAL; }   // 0: the check that no card's slice is read
         // blocks in ascending order: file neighbours become pool neighbours
         std::sort(c.free.begin(), c.free.end(), std::greater<uint32_t>());
-        for (const el & x : v) {
+        for (const rp_fill_el & x : v) {
             const uint32_t s = c.free.back();
             c.free.pop_back();
             rp_tensor & t = *p->tensors[x.t];

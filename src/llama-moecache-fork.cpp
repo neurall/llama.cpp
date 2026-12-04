@@ -1820,7 +1820,9 @@ static double rp_heat(const void * key, int64_t e, void * ud) {   // a pool read
     // itself does not: a card holds an expert only for a while (GLM 3.5 12k decode: 31 VRAM evictions per token), and every eviction took such a block, so the expert came
     // back from the SSD once the card dropped it (pinpool-default 2026-11-08: 15424 demand reads, 13.0 s waited in a 74 s decode, decode 13.7 against 14.7 without the
     // pool). Without eviction the fill ranks card-held experts by heat too: a hot one left out would never come back (rampool3: 17 GiB of card-held slices out of the pool).
-    if (mc->rp_evict && mc->rp_filling && (ls.expert_slot[e] >= 0 || ls.queued[e])) { return HUGE_VAL; }
+    // one tier per expert (user 2026-12-04): what a card holds is never read into RAM (fill, repay, reads ahead skip HUGE_VAL; admission refuses it) and its RAM
+    // copy is the first to go; a card's eviction moves it to RAM (evict_to_ram). A queued upload's RAM copy is its source: only the fill skips those
+    if (ls.expert_slot[e] >= 0 || (mc->rp_filling && ls.queued[e])) { return HUGE_VAL; }
     // layer-major: the running group's experts come back with its next super-chunk: the last a pool reader may evict (each layer read from the SSD once a prompt)
     if (llama_lm_cur_layer_fork(ls.pub.il)) { return -1.0; }
     // --moe overlap=1: during a prompt the overlap hot set goes last (decode needs it back first; ovl_set at the prompt call's start)
