@@ -6246,6 +6246,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 llama_moe_cache_ssd_log_fork("layer-major call");
             }
         }
+        {   // progress (user 2026-12-04: a cut run takes its token time from the log): after each layer's FFN half, the call's time so far over the layers done
+            static int64_t lm_t0 = 0;
+            if (lm_g == 0) { lm_t0 = ggml_time_us(); }
+            else if (lm_phase[lm_g - 1] == 2 || (lm_phase[lm_g - 1] == 0 && lm_groups[lm_g - 1].b > lm_groups[lm_g - 1].a)) {
+                const double el = (ggml_time_us() - lm_t0) / 1e6, L = (double) model.hparams.n_layer(), done = (double) lm_groups[lm_g - 1].b;
+                LLAMA_LOG_WARN("llama_moe_prompt_progress_fork: layer-major layer %u/%u after %.1f s: %.3f ms a token (the call's %lld tokens at this rate)\n",
+                        (unsigned) lm_groups[lm_g - 1].b, (unsigned) model.hparams.n_layer(), el, el * 1e3 * (L / done) / (double) n_tokens_all, (long long) n_tokens_all);
+            }
+        }
         if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
         llama_lm_window_set_fork((int) lm_groups[lm_g].a, lm_last ? -1 : (int) lm_groups[lm_g].b);
         llama_lm_phase_set_fork(lm_ph);
