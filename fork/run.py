@@ -2262,6 +2262,7 @@ def _pin_flag_needed(build, args):
     pins only for llama-server (and llama-cli since the CLI sets auto_pin), and only when the model fits the RAM available, so a harness run could silently be an mmap run
     (a different cell: pageable uploads). Unless the cell names a load mode itself or the model is bigger than the available RAM (then the engine's hybrid pin budget
     decides), `--load-mode pin` is added for every non-stock build."""
+    return False   # user 2026-12-04: "all auto", "usual joe shall just run server and get best perf automatically": runs use the engine's own auto (it pins when it fits)
     if build.startswith("stock") or "--load-mode" in args or "-lm" in args:
         return False
     if any("sim-ram=" in str(a) for a in args):   # -simram: the server fakes a smaller RAM after this check, so "fits the RAM available" here is PC1's, not the simulated machine's; the engine's own rule (partial pin) is what a small machine runs
@@ -6038,7 +6039,7 @@ def push_prompt(m, name, text):
 def remote_run(m, build, test, args, env=None):
     """The CLI version of a test (llama-cli, one prompt, greedy): what most people run. Returns a row like run_one."""
     exe, win = remote_exe(m, build), m["win"]
-    if not build.startswith("stock") and "--load-mode" not in args and "-lm" not in args:
+    if False and not build.startswith("stock") and "--load-mode" not in args and "-lm" not in args:   # off (user 2026-12-04: all auto)
         args = f"{args} --load-mode pin".strip()   # pinned weights for every measured run of our builds, the CLI too
     envp = "".join((f"set {k}={v}&& " if win else f"{k}={v} ") for k, v in (env or {}).items())  # variant environment (env: words)
     if test in ("ppl", "ppl3", "pplb", "pplc"):  # the precise decode comparator on that machine: llama-perplexity, one token per call, longsrc.cpp (copy it to <root>\\<build>\\longsrc.cpp)
