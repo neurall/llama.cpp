@@ -1,6 +1,6 @@
 name,model,n,test,tokens,args,extra,
 eh-1-paris,ergo,1,paris,64,--reasoning off --reasoning-budget 0,,
-eh-1-tet,ergo,1,tetrisc,256,--reasoning off --reasoning-budget 0,,
+eh-1-tet,ergo,1,tetrisc,256,--reasoning off --reasoning-budget 0,--env GGML_EVLOG=all --env GGML_EVLOG_FILE=/p/bw/data/q5h/evlog-eh1-tet.tsv,
 eh-2-paris-dspark,ergo,1,paris,64,-md /mk1/ergo/Ergo-DSpark-BF16.gguf --spec-type draft-dspark --spec-draft-n-max 2 --reasoning off --reasoning-budget 0,,
 eh-2-tet-dspark,ergo,1,tetrisc,256,-md /mk1/ergo/Ergo-DSpark-BF16.gguf --spec-type draft-dspark --spec-draft-n-max 2 --reasoning off --reasoning-budget 0,,
 eh-3-14k-off,ergo,1,pf14k,128,"--moe sim-ram=65536,layer-major=0 --reasoning off --reasoning-budget 0",,
