@@ -35,3 +35,5 @@ q4p-forkoff-eager,qwen4,2,tetrisc,1024,--fork off -fa on -c 16384,--env CUDA_VIS
 q4e-def,qwen4,2,tetrisc,1024,,--env CUDA_VISIBLE_DEVICES=0,
 q4e-noadm,qwen4,2,tetrisc,1024,--moe admit=1000,--env CUDA_VISIBLE_DEVICES=0,
 q4e-cpu,qwen4,2,tetrisc,1024,--moe jit-cpu=1,--env CUDA_VISIBLE_DEVICES=0,
+q4v-def,qwen4,2,tetrisc,1024,,--env CUDA_VISIBLE_DEVICES=0 --env GGML_EVLOG=all --env GGML_EVLOG_FILE=/p/bw/data/q5h/evlog-q4v-def.tsv,
+q4v-forkoff,qwen4,2,tetrisc,1024,--fork off -fa on -c 16384,--env CUDA_VISIBLE_DEVICES=0 --env GGML_EVLOG=all --env GGML_EVLOG_FILE=/p/bw/data/q5h/evlog-q4v-forkoff.tsv,
