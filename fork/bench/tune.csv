@@ -14840,3 +14840,7 @@ ts,commit,line
 2026-12-04 14:37:56,f50ed589ce,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:9.29 1:8.73 -> 1 (not sure: the value in use stays, 8 slices each)"
 2026-12-04 14:37:56,f50ed589ce,"moe-cache: self-tune: SWAP_LEAD ms/token 0:9.69 -2:10.48 -> 0 (not sure: the value in use stays, 8 slices each)"
 2026-12-04 15:02:29,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 15:14:48,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 15:19:26,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 15:23:20,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 15:24:07,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts

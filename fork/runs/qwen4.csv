@@ -18,3 +18,5 @@ q4d-stock,qwen4,2,tetrisc,1024,-fa on -c 16384 -fitc 16384 --fit-target 16384,--
 q4d-ours8,qwen4,2,tetrisc,1024,--moe sim-vram=8192,--env CUDA_VISIBLE_DEVICES=0,
 q4d-ours7,qwen4,2,tetrisc,1024,--moe sim-vram=6963,--env CUDA_VISIBLE_DEVICES=0,
 q4d-forkoff,qwen4,2,tetrisc,1024,--fork off -fa on -c 16384 -fitc 16384 --fit-target 16384,--env CUDA_VISIBLE_DEVICES=0,
+dsref-1pass,ds,1,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=0",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off --env CUDA_VISIBLE_DEVICES=0,
+dsref-stock,ds,1,pf4k,8,-fa on -c 8192 -np 1,--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off --env CUDA_VISIBLE_DEVICES=0,stock-bprs-prog
