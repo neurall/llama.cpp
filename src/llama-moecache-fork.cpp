@@ -5021,6 +5021,17 @@ void l3pf_loop(moe_cache * mc, int side, int n_dom, int cpu) {
 extern "C" GGML_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const int32_t * ids, int n, bool upto = false);   // ggml-rampool-fork.cpp, no header edit; returns the elements refused
 extern "C" GGML_API void ggml_rampool_done_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // their copies landed: their blocks may go now
 extern "C" GGML_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used, bool reset);
+// the reads ahead each source started (user 2026-12-04: layer-major decode read 188k ahead against 17k token-major): 0 predictor, 1 map fill, 2 layer-major walk,
+// 3 cstream, 4 prediction bell; said with the decode traffic line, counted from the decode start
+static std::atomic<uint64_t> g_ra_src[5];
+static int ra_src(int src, const void * const * keys, const int32_t * ids, int n, bool upto = false) {
+    uint64_t a0 = 0, u = 0, a1 = 0;
+    ggml_rampool_ahead_stats_fork(&a0, &u, false);
+    const int r = ggml_rampool_ahead_fork(keys, 3, ids, n, upto);
+    ggml_rampool_ahead_stats_fork(&a1, &u, false);
+    g_ra_src[src] += a1 >= a0 ? a1 - a0 : 0;
+    return r;
+}
 extern "C" GGML_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
 extern "C" { GGML_API void ggml_backend_tensor_set_batch_begin_fork(void); GGML_API void ggml_backend_tensor_set_batch_end_fork(void); }   // ggml-backend.cpp: small tensor sets of this thread as one transfer
 void pred_loop(moe_cache * mc) {
@@ -5073,7 +5084,7 @@ void pred_loop(moe_cache * mc) {
                 }
                 if (ls.rp_tab[0] && !ahead.empty()) {
                     const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-                    ggml_rampool_ahead_fork(keys, 3, ahead.data(), (int) ahead.size());
+                    ra_src(0, keys, ahead.data(), (int) ahead.size());
                     if (r.pp) { std::lock_guard<std::mutex> lk(mc->pp_ps_mtx); mc->pp_listed += ahead.size(); }
                 }
             }
@@ -10910,6 +10921,9 @@ static void dec_stats_log(moe_cache * mc) {
     LLAMA_LOG_WARN("moe-cache: decode traffic: over %.0f tokens in %.1f s: reads ahead %llu (used %llu), SSD %.2f GiB on demand (%.2f GB/s), waited %.1f ms (%.1f ms a token), card uploads %.2f GB (%.2f GB/s) + %.2f GB by the scheduler (%.2f GB/s), CPU expert reads %.2f GB (%.2f GB/s of the RAM bus)\n",
             tok, sec, (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.cold_b - s.cold_b) / 1e9 / sec,
             (e.wait_us - s.wait_us) / 1e3, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9, (e.up_b - s.up_b) / 1e9 / sec, (e.wup_b - s.wup_b) / 1e9, (e.wup_b - s.wup_b) / 1e9 / sec, (e.cpu_b - s.cpu_b) / 1e9, (e.cpu_b - s.cpu_b) / 1e9 / sec);
+    LLAMA_LOG_WARN("moe-cache: decode reads ahead by source: predictor %llu, map fill %llu, layer-major walk %llu, cstream %llu, prediction bell %llu\n",
+            (unsigned long long) g_ra_src[0].load(), (unsigned long long) g_ra_src[1].load(), (unsigned long long) g_ra_src[2].load(), (unsigned long long) g_ra_src[3].load(),
+            (unsigned long long) g_ra_src[4].load());
     g_ds.on = false;
 }
 
@@ -10983,7 +10997,7 @@ static size_t tree_fill(moe_cache * mc, const std::vector<uint32_t> & src, size_
     for (const auto & w : want) {
         const layer_state & ls = mc->layers[w.li];
         const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-        ggml_rampool_ahead_fork(keys, 3, &w.e, 1);
+        ra_src(1, keys, &w.e, 1);
     }
     t_rp_fill = false;
     if (n_rated) { *n_rated = rated; }
@@ -12111,7 +12125,7 @@ static void lm_read_ahead(int il_lo) {
             ids.clear();
             for (int32_t e = 0; e < (int32_t) ls.expert_slot.size(); ++e) { if (ls.expert_slot[(size_t) e] < 0) { ids.push_back(e); } }
             const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-            if (!ids.empty() && ggml_rampool_ahead_fork(keys, 3, ids.data(), (int) ids.size(), true) > 0) { g_lm_ahead_cut++; return; }   // the pool's blocks ran out
+            if (!ids.empty() && ra_src(2, keys, ids.data(), (int) ids.size(), true) > 0) { g_lm_ahead_cut++; return; }   // the pool's blocks ran out
         }
     }
 }
@@ -16131,7 +16145,7 @@ static void cs_read_ahead(moe_cache * mc, int link, size_t from) {
         ids.clear();
         for (int32_t e = r0; e < r1; ++e) { if (ls.expert_slot[e] < 0) { ids.push_back(e); } }
         const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-        if (!ids.empty() && ggml_rampool_ahead_fork(keys, 3, ids.data(), (int) ids.size(), true) > 0) { break; }   // the pool's blocks ran out: this entry again next time
+        if (!ids.empty() && ra_src(3, keys, ids.data(), (int) ids.size(), true) > 0) { break; }   // the pool's blocks ran out: this entry again next time
     }
 }
 
@@ -19051,7 +19065,7 @@ void llama_moe_cache_step_fork() {
     }   // the pool's reads ahead are capped during decode only
     g_dec_phase.store(decode_graph, std::memory_order_relaxed);   // and the links' background uploads (bg_link_ok)
     static bool ds_due = false;   // a prompt graph ran: the next decode step takes the decode stats' snapshot (dec_stats_log)
-    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); }
+    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); for (auto & x : g_ra_src) { x = 0; } }
     size_t n_drop = 0;
     if (g_topic.after_prompt && decode_graph && !g_rp.active) {
         g_topic.after_prompt = false;
@@ -22718,7 +22732,7 @@ static void pred_serve(const llama_moe_cache_layer_fork * pub, const ggml_bell *
     int n = 0;
     for (int32_t i = 0; i < b->n_used; ++i) { if (b->ids[i] >= 0 && b->slots[i] < 0) { ids[n++] = b->ids[i]; } }
     const void * keys[3] = { pub->up_src, pub->gate_src, pub->down_src };
-    ggml_rampool_ahead_fork(keys, 3, ids, n);   // the ones already in RAM or on their way are skipped there
+    ra_src(4, keys, ids, n);   // the ones already in RAM or on their way are skipped there
     g_pred_picks += (uint64_t) n;
     g_pred_asked++;
 }
