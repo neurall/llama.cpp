@@ -1652,6 +1652,7 @@ struct llama_model_ernie5_5 : public llama_model_deepseek4 {
                 int il) const;
 
         ggml_tensor * build_latent_moe(ggml_tensor * cur, int il) const;
+        ggml_tensor * build_layer_ffn_hc(ggml_tensor * rh, int il);   // fork (layer-major): the FFN of one layer on the hc-wide residual
 
         ggml_tensor * build_multimax(ggml_tensor * logits) const;
     };
@@ -2653,6 +2654,7 @@ struct llama_model_hy_v4_flash : public llama_model_base {
                 int il);
 
         // routed experts run at n_expert_latent, the router and the shared expert at n_embd
+        ggml_tensor * build_layer_ffn_hc(const llama_model & model, ggml_tensor * rh, int il);   // fork (layer-major): the FFN of one layer on the hc-wide residual
         ggml_tensor * build_latent_moe(
                 const llama_model & model,
                 ggml_tensor * cur,
