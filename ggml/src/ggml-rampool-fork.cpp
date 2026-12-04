@@ -1037,6 +1037,10 @@ void ggml_rampool_free_fork(const void * key, int64_t e) {
     g_rp->on_card.emplace_back(t, e);
     rp_free_on_card(g_rp);
 }
+uint64_t ggml_rampool_on_card_freed_fork(bool reset) {
+    if (!g_rp) { return 0; }
+    return reset ? g_rp->st_on_card_freed.exchange(0) : g_rp->st_on_card_freed.load();
+}
 void ggml_rampool_graph_fork(void) {
     if (g_rp) {
         g_rp->graph.fetch_add(1, std::memory_order_relaxed);
