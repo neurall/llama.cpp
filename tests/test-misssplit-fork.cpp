@@ -65,6 +65,17 @@ int main() {
         CHECK(t <= moe_miss_layer_us_fork(in, 0, ct, uh) && t <= moe_miss_layer_us_fork(in, 12, ct, uh));
     }
 
+    // decode: a miss the CPU can compute stays there whatever the link (upload = the same RAM read + the link); only an SSD-only one goes up
+    {
+        auto in = mk(6, S, 1, 48, 10, 8); in.decode = true;
+        CHECK(moe_miss_split_fork(in) == 0);
+        in.cpu_eq[0] = in.cpu_eq[1] = 1e300;
+        CHECK(moe_miss_split_fork(in) == 2);
+        in.rc = 0; CHECK(moe_miss_split_fork(in) == 6);   // the CPU unmeasured: all up, as before
+        auto pp = mk(6, S, 500, 24, 40, 30); pp.decode = false;
+        CHECK(moe_miss_split_fork(pp) == 6);              // a prompt pass keeps the time model
+    }
+
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("test-misssplit-fork: OK\n");
     return 0;
