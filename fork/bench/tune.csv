@@ -14890,3 +14890,32 @@ ts,commit,line
 2026-12-04 16:02:58,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-12-04 16:02:58,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:9.47 3:9.47 -> 3 (not sure: the value in use stays, 8 slices each)"
 2026-12-04 16:02:58,f50ed589ce,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:9.53 1:9.76 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:07:53,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:09:18,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:09:18,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:11.37 3:11.31 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:09:32,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:09:32,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:11.37 3:11.31 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:09:32,f50ed589ce,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:11.66 1:11.72 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:10:30,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:10:30,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:9.00 3:9.09 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:10:42,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:10:42,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:9.00 3:9.09 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:10:42,f50ed589ce,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:9.87 1:10.00 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:10:42,f50ed589ce,"moe-cache: self-tune: SWAP_LEAD ms/token 0:8.54 -2:9.10 -> 0 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:11:41,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:11:41,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.13 3:11.88 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:11:41,f50ed589ce,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:9.38 1:9.01 -> 1 (clear, 3 slices each)"
+2026-12-04 16:11:55,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:11:55,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.13 3:11.88 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:11:55,f50ed589ce,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:9.38 1:9.01 -> 1 (clear, 3 slices each)"
+2026-12-04 16:12:53,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:12:53,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.09 3:10.31 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:13:08,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:13:08,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.09 3:10.31 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:13:08,f50ed589ce,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:10.23 1:10.81 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:13:08,f50ed589ce,"moe-cache: self-tune: SWAP_LEAD ms/token 0:9.49 -2:10.08 -> 0 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:14:06,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:14:06,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.02 3:10.00 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:14:22,f50ed589ce,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-04 16:14:22,f50ed589ce,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.02 3:10.00 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-04 16:14:22,f50ed589ce,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:10.01 1:10.38 -> 1 (not sure: the value in use stays, 8 slices each)"
