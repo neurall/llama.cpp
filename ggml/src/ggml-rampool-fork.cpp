@@ -430,9 +430,6 @@ void rp_promote(rp_rec & r, uint32_t last_graph, uint32_t g) {
 // element e leaves for a block and a reader. The caller holds the lock. false: no block (refused). force: a block is taken from the fill's set even with eviction
 // off (a CPU kernel's demand: the only other source is the mapping, ggml_rampool_demand_fork)
 bool rp_start(rp_pool * p, rp_tensor & t, int64_t e, bool force = false, bool cpu = false, bool ahead = false) {
-    // --moe rp-dec-ahead=0: no read ahead during decode, refused here where it would take its block (the reader's gate alone left them queued: their blocks were
-    // taken, residents evicted, and the reads never ran; W10 Qwen3.8 rel_lm15 noahead run 2: reads ahead took 15k free and 33k resident blocks)
-    if (ahead && p->decode.load(std::memory_order_relaxed) && !g_rp_dec_ahead.load(std::memory_order_relaxed)) { return false; }
     if (!force && p->heat(t.key, e, p->ud) == HUGE_VAL) { return false; }   // a card holds it (the fill): a RAM copy pays nothing
     rp_class & c = p->cls[t.cls];
     rp_rec & r = t.rec[e];
@@ -469,6 +466,16 @@ void rp_unstart(rp_pool * p, rp_tensor & t, int64_t e) {
     r.state = RP_OUT;
 }
 
+// under the lock: decode's bandwidth window (0.1 s) rolls, decode's demand rate in, both counts start over. Called by the readers and by the reads-ahead queue cap
+// (rp-ahead-q: with the queue empty no reader rolls it, and a demand rate frozen high would refuse every read ahead for the rest of decode)
+static void rp_bw_roll(rp_pool * p) {
+    const int64_t now = rp_now_us();
+    if (now - p->bw_t0 < 100000) { return; }
+    const double dt = (double) std::max<int64_t>(1, now - p->bw_t0) / 1e6;
+    p->bw_dem = p->bw_t0 == 0 ? 0.0 : 0.5 * p->bw_dem + 0.5 * (double) p->bw_dem_b / dt / 1e9;
+    p->bw_dem_b = p->bw_ahead_b = 0; p->bw_t0 = now;
+}
+
 void rp_reader(rp_pool * p) {
     rp_thread_setup();
     const size_t bn = std::max<size_t>(p->rq, RP_SECTOR);
@@ -488,15 +495,9 @@ void rp_reader(rp_pool * p) {
             const auto ahead_ok = [p]() {   // under the lock: during decode a read ahead starts only inside the window's free bytes
                 if (!p->decode.load(std::memory_order_relaxed)) { return true; }
                 if (!g_rp_dec_ahead.load(std::memory_order_relaxed)) { return false; }
-                constexpr double win = 0.1, reserve = 0.1;
-                const int64_t now = rp_now_us();
-                if (now - p->bw_t0 >= (int64_t) (win * 1e6)) {   // the window rolls: decode's demand rate in, both counts start over
-                    const double dt = (double) std::max<int64_t>(1, now - p->bw_t0) / 1e6;
-                    p->bw_dem = p->bw_t0 == 0 ? 0.0 : 0.5 * p->bw_dem + 0.5 * (double) p->bw_dem_b / dt / 1e9;
-                    p->bw_dem_b = p->bw_ahead_b = 0; p->bw_t0 = now;
-                }
+                rp_bw_roll(p);
                 if (p->bw_total <= 0) { return p->pf_busy == 0; }   // the drive's rate unknown: one at a time
-                return (double) p->bw_ahead_b < rp_ahead_budget(p->bw_total, p->bw_dem, reserve, win);
+                return (double) p->bw_ahead_b < rp_ahead_budget(p->bw_total, p->bw_dem, 0.1, 0.1);
             };
             while (!(p->stop || !p->demand.empty() || (!p->pf.empty() && ahead_ok()))) {
                 if (p->pf.empty() || !p->decode.load(std::memory_order_relaxed)) { p->work_cv.wait(lk); } else { p->work_cv.wait_for(lk, std::chrono::milliseconds(10)); }   // the next window frees bytes
@@ -947,8 +948,12 @@ GGML_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const in
     std::lock_guard<std::mutex> lk(p->mu);
     // --moe rp-ahead-q=1 (A/B): during decode the queue of reads ahead holds at most what the ledger lets read in 2 windows. A queued read takes its block (a
     // resident's, stamped unevictable) now, its read starts only inside the budget: W10 Qwen3.8 decode bursts queued 13-28k reads ahead per 100 tokens, 2-4k normally
-    const double qcap = g_ahead_qcap.load(std::memory_order_relaxed) && p->decode.load(std::memory_order_relaxed) && p->bw_total > 0
-        ? 2.0 * rp_ahead_budget(p->bw_total, p->bw_dem, 0.1, 0.1) : -1.0;
+    // --moe rp-dec-ahead=0: no read ahead during decode, refused before it takes a block (the reader's gate alone left them queued: their blocks taken, residents
+    // evicted, the reads never ran; W10 Qwen3.8 rel_lm15 noahead run 2: 15k free and 33k resident blocks). Here, not in rp_start: the decode start's re-hot reads stay
+    if (p->decode.load(std::memory_order_relaxed) && !g_rp_dec_ahead.load(std::memory_order_relaxed)) { return n; }
+    const bool qon = g_ahead_qcap.load(std::memory_order_relaxed) && p->decode.load(std::memory_order_relaxed) && p->bw_total > 0;
+    if (qon) { rp_bw_roll(p); }
+    const double qcap = qon ? 2.0 * rp_ahead_budget(p->bw_total, p->bw_dem, 0.1, 0.1) : -1.0;
     for (int i = 0; i < n; ++i) {
         if (qcap >= 0.0 && (double) p->pf.size() * (double) p->cls[ts[0]->cls].size >= qcap) { refused += n - i; break; }
         const int64_t e = ids[i];
