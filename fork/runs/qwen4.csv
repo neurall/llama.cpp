@@ -11,3 +11,6 @@ q4u-unsloth,qwen4,2,pf12k1k,1024,-fa on --moe-cache-mib auto --fit-target 16384,
 q4u-stock,qwen4,2,pf12k1k,1024,-fa on --fit-target 16384,--env CUDA_VISIBLE_DEVICES=0,stock-bprs-prog
 q4u-ours,qwen4,2,pf12k1k,1024,--moe sim-vram=6963,--env CUDA_VISIBLE_DEVICES=0,
 q4u-unsloth-paris,qwen4,1,paris,16,-fa on --moe-cache-mib auto --fit-target 16384 --reasoning off --reasoning-budget 0,--env CUDA_VISIBLE_DEVICES=0,stock-unsloth-b12966
+q4u-unsloth-tetris,qwen4,2,tetrisc,1024,-fa on --moe-cache-mib auto --fit-target 16384,--env CUDA_VISIBLE_DEVICES=0,stock-unsloth-b12966
+q4u-stock-tetris,qwen4,2,tetrisc,1024,-fa on --fit-target 16384,--env CUDA_VISIBLE_DEVICES=0,stock-bprs-prog
+q4u-ours-tetris,qwen4,2,tetrisc,1024,--moe sim-vram=6963,--env CUDA_VISIBLE_DEVICES=0,
