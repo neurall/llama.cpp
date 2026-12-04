@@ -9,3 +9,4 @@ dr-mix,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe
 dr-nores,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe rp-ahead-res=0,
 dr-cardx,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe card-rank=x,
 dr-aq,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe rp-ahead-q=1,
+dr-ovl,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe overlap=1,
