@@ -16,6 +16,14 @@ template <class P> static size_t kvz_bmax(const P & ap) {
 // hand; a rule fixed in one copy and missed in the next is how layout bugs got in.
 // bytes of a zone that backs `cells` growing cells: the fixed records first, then one combined row per cell
 template <class P> static size_t kvz_bytes(const P & ap, size_t cells) { return ap.kv_fixed + cells * ap.kv_row; }
+// the fixed records (sliding-window rings) at a horizon of h cells ((size_t) -1: full size, for plans). A pool type whose fixed part does not grow keeps
+// kv_fixed; the expert pool overloads this (llama-moecache-fork.cpp): its rings grow with the zone up to their full size (user 2026-12-04: "whole idea of
+// growing kv was to use only what we need"; Ergo's ring held 1.65 + 1.52 GiB from the first token)
+// one ring at a horizon of h cells: its rows the zone backs (never past its own cells_max), on a 256-byte edge
+static inline size_t kvz_ring_bytes(size_t h, size_t cells_max, size_t row) { return ((h < cells_max ? h : cells_max) * row + 255) / 256 * 256; }
+template <class P> static size_t kvz_fixed_at(const P & ap, size_t /*h*/) { return ap.kv_fixed; }
+// bytes of a zone with a horizon of h cells: the fixed records at that horizon, then h combined rows
+template <class P> static size_t kvz_zone_bytes(const P & ap, size_t h) { return kvz_fixed_at(ap, h) + h * ap.kv_row; }
 // where growing row `cell` starts in the pool buffer (cell = a count of cells: the end of that many rows)
 template <class P> static size_t kvz_row_at(const P & ap, size_t cell) { return ap.kv_start + kvz_bytes(ap, cell); }
 // the end of the zone as laid out (its horizon, kv_h cells)
@@ -62,7 +70,7 @@ template <class P> static std::vector<std::pair<size_t, size_t>> kvz_gaps(const 
 // of class 0's 938 blocks in front of the tail and leave 130 for a layer of 512 ("cstream: layer 0 finds too few blocks", Qwen3.8 at 8 GiB, 2026-11-30)
 template <class P> static size_t kvz_lend_potential(const P & ap, size_t min_cells) {
     if (ap.kvt.empty()) { return ap.floor_end > 0 ? std::min(ap.span, ap.floor_end) : ap.span; }   // floor_end 0: no ring set (no stream), the whole span
-    const size_t bmax = std::max<size_t>(1, kvz_bmax(ap)), zone = kvz_bytes(ap, std::max<size_t>(ap.kv_h, min_cells));
+    const size_t bmax = std::max<size_t>(1, kvz_bmax(ap)), zone = kvz_zone_bytes(ap, std::max<size_t>(ap.kv_h, min_cells));
     size_t best = 0;
     for (const auto & g : kvz_gaps(ap, 0, bmax)) {
         if (g.second >= g.first + zone) { best = std::max(best, kvz_block_floor(ap, g.second - zone)); }
@@ -74,7 +82,8 @@ template <class P> static size_t kvz_lend_potential(const P & ap, size_t min_cel
 template <class P> static size_t kvz_gap_fit(const P & ap, size_t bmax, size_t lo_min, size_t row) {
     size_t best = 0;
     for (const auto & g : kvz_gaps(ap, lo_min, bmax)) {
-        if (row > 0 && g.second > g.first + ap.kv_fixed) { best = std::max(best, (g.second - g.first - ap.kv_fixed) / row); }
+        const size_t F = kvz_fixed_at(ap, (size_t) -1);   // a plan: the rings at full size
+        if (row > 0 && g.second > g.first + F) { best = std::max(best, (g.second - g.first - F) / row); }
     }
     return best;
 }
