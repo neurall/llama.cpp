@@ -19,15 +19,15 @@ enum llama_cache_skip_fork {
 
 // split: a fused gate_up tensor (gate_up without up and gate) can be split in place into gate and up halves (llama-moecache-fork.cpp gate_up_can_split);
 // read only for a fused layer. A fused layer is cacheable since the cache splits it at its start (Inkling 2, 2026-11-26).
-static inline llama_cache_skip_fork llama_cache_skip_of_fork(bool up, bool gate, bool down, bool gate_up, bool router, bool loaded, bool on_cpu,
+// n_slices: the layer's expert tensors (any count, any roles: Ergo has up and down only); fused: its one tensor is a fused gate_up the cache splits
+static inline llama_cache_skip_fork llama_cache_skip_of_fork(int n_slices, bool fused, bool router, bool loaded, bool on_cpu,
                                                              bool router_dev, bool quant, bool split) {
-    if (!router || !down || (!up && !gate && !gate_up)) { return CSKIP_NO_MOE; }
-    if ((!up || !gate) && !gate_up) { return CSKIP_NO_MOE; }
+    if (!router || n_slices < 1) { return CSKIP_NO_MOE; }
     if (!loaded)       { return CSKIP_NOT_LOADED; }
     if (!on_cpu)       { return CSKIP_ON_DEVICE; }
     if (!router_dev)   { return CSKIP_ROUTER_HOST; }
     if (!quant)        { return CSKIP_NOT_QUANT; }
-    if ((!up || !gate) && !split) { return CSKIP_FUSED_GATE_UP; }
+    if (fused && !split) { return CSKIP_FUSED_GATE_UP; }
     return CSKIP_NONE;
 }
 

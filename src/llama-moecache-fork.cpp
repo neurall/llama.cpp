@@ -254,10 +254,15 @@ struct layer_state {
     std::deque<int32_t>   ghost_q;
     std::deque<std::vector<int32_t>> recent; // ids of those tokens, oldest first
     // where up/gate/down live on disk (fd < 0: unknown, upload from host memory)
-    int    src_fd[3]   = { -1, -1, -1 };
-    int    src_dfd[3]  = { -1, -1, -1 };   // --moe read-direct: the file again with O_DIRECT, set only for a tensor that stayed mapped (not in pinned memory)
-    size_t src_offs[3] = { 0, 0, 0 };
-    size_t src_stride[3] = { 0, 0, 0 };   // file bytes from one expert to the next: nb[2], or 2 x the half of a split fused gate_up (split_loc)
+    int    src_fd[llama_moe_cache_layer_fork::MAX_SL]   = { -1, -1, -1, -1 };
+    int    src_dfd[llama_moe_cache_layer_fork::MAX_SL]  = { -1, -1, -1, -1 };   // --moe read-direct: the file again with O_DIRECT, set only for a tensor that stayed mapped (not in pinned memory)
+    size_t src_offs[llama_moe_cache_layer_fork::MAX_SL] = {};
+    size_t src_stride[llama_moe_cache_layer_fork::MAX_SL] = {};   // file bytes from one expert to the next: nb[2], or 2 x the half of a split fused gate_up (split_loc)
+    // over the layer's slices: all / any have a file location for direct reads, all are pinned, the file bytes of one expert
+    bool   all_dfd() const { for (int k = 0; k < pub.n_sl; ++k) { if (src_dfd[k] < 0) { return false; } } return pub.n_sl > 0; }
+    bool   any_dfd() const { for (int k = 0; k < pub.n_sl; ++k) { if (src_dfd[k] >= 0) { return true; } } return false; }
+    bool   all_fd()  const { for (int k = 0; k < pub.n_sl; ++k) { if (src_fd[k] < 0) { return false; } } return pub.n_sl > 0; }
+    size_t stride_sum() const { size_t b = 0; for (int k = 0; k < pub.n_sl; ++k) { b += src_stride[k]; } return b; }
 
     std::vector<uint64_t> glob_count;     // expert id -> lifetime uses
     std::vector<uint64_t> dec_count;      // expert id -> decode uses only (the hot map's dhot.<layer> lines, then this run's decode steps; user 2026-12-03: two counters,
@@ -284,8 +289,8 @@ struct layer_state {
     size_t                v2n = 0, v2u = 0, v2p = 0;
     int32_t               n_own   = 0;    // block pool: blocks of the class this layer owns now
     std::vector<uint8_t>  is_stream;      // slot -> holds streamed (predicted) experts, not the cache
-    std::unique_ptr<std::atomic<const char *>[]> pin_ptr[3];   // tensor (up, gate, down) -> expert -> its pinned copy (--moe pinr), nullptr = not pinned
-    const char * const *  rp_tab[3] = { nullptr, nullptr, nullptr };   // --moe rampool: the pool's table of each tensor (expert -> its block, nullptr: out), nullptr: not in the pool
+    std::unique_ptr<std::atomic<const char *>[]> pin_ptr[llama_moe_cache_layer_fork::MAX_SL];   // tensor (up, gate, down) -> expert -> its pinned copy (--moe pinr), nullptr = not pinned
+    const char * const *  rp_tab[llama_moe_cache_layer_fork::MAX_SL] = {};   // --moe rampool: the pool's table of each tensor (expert -> its block, nullptr: out), nullptr: not in the pool
     std::vector<uint32_t> vis;            // --moe rampool heat: per expert the last RP_VIS decode-step stamps, oldest first (0: none), saved as vis.<layer> in the heat file
     std::vector<uint64_t> heat_cnt;       // --moe rampool: per expert its decode uses over all runs (the heat file's hot.<layer>), ranks experts the ring has not seen
     std::vector<int32_t>  stream_slots;   // those slots, round robin
@@ -376,8 +381,8 @@ struct moe_cache {
         std::vector<int32_t> free;    // free blocks (stack)
         ggml_backend_dev_t   dev = nullptr;   // the card of the class's buffer (pool_fill_log)
         size_t               B   = 0;         // bytes of one block
-        size_t               off[3] = { 0, 0, 0 }, len[3] = { 0, 0, 0 };   // up / gate / down slice: offset in a block and bytes
-        size_t               past[3] = { 0, 0, 0 };   // bytes a quantized matmul reads past the slice's last row (rows not a multiple of 512 values), see pool_layout
+        size_t               off[POOLX_MAXS] = {}, len[POOLX_MAXS] = {};   // up / gate / down slice: offset in a block and bytes
+        size_t               past[POOLX_MAXS] = {};   // bytes a quantized matmul reads past the slice's last row (rows not a multiple of 512 values), see pool_layout
         int32_t              active_end = -1; // kv-tail: the blocks from here on are all under the KV rows (owner -3): scans stop here (-1: the whole class)
         int32_t              n_active() const { return active_end >= 0 ? active_end : home_hi > 0 ? home_hi : (int32_t) owner.size(); }   // the class's own blocks (decode scans; a grid's others are another class's)
         std::vector<uint32_t> cs_up;          // --moe pp-path=cstream: the pass (moe_cache::cs_pass) whose upload put the block's expert there (the pass's counts)
@@ -616,7 +621,7 @@ struct moe_cache {
     size_t                   cs_done[MAX_LINKS] = {};
     size_t                   cs_next[MAX_LINKS] = {};
     size_t                   cs_rd[MAX_LINKS]   = {};   // per link the next position whose experts the RAM pool has not been asked to read ahead (cs_read_ahead)
-    struct cs_rel_t { size_t li; const void * keys[3]; std::vector<int32_t> ids; };
+    struct cs_rel_t { size_t li; const void * keys[llama_moe_cache_layer_fork::MAX_SL] = {}; std::vector<int32_t> ids; };
     std::deque<cs_rel_t>     cs_rel[MAX_LINKS];   // per link the entries copied from pool blocks, oldest first (cs_release_pool; keys kept: a shadow is gone after its pass)
     bool                     cs_rest = false;   // the ring reserve is the one between prompt calls (cs_rest_set)
     int                      cs_req_pick = 0;   // the chunk count picked for the request in flight (llama_moe_request_pass_fork), 0 none
@@ -636,7 +641,7 @@ struct moe_cache {
     std::map<std::pair<size_t, int>, size_t> shadow_of;   // (layer, link) -> index into shadows, SIZE_MAX: that card has no class of the layer's shape
     // a class WITHOUT home blocks on a card (alloc_group): the shape of another card's layers that no layer of this card has. A grid over the card's whole pool
     // (owner -4: another class's bytes until the ring claims them) and its own views, so a shadow of such a layer has blocks here too
-    struct fcls_t { ggml_backend_dev_t dev = nullptr; int32_t pcls = -1, n = 0; ggml_tensor * t3[3] = { nullptr, nullptr, nullptr }; };
+    struct fcls_t { ggml_backend_dev_t dev = nullptr; int32_t pcls = -1, n = 0; ggml_tensor * t3[llama_moe_cache_layer_fork::MAX_SL] = {}; };
     std::vector<fcls_t>      fcls;
     std::vector<std::pair<int32_t, int32_t>> cs_rng;
     std::vector<uint8_t>     cs_mix;   // per entry of cs_order: 0, 1 the prompt mix's home (computes what its blocks hold, copies nothing), 2 its shadow on the fastest link's card (the rest)
@@ -1097,14 +1102,14 @@ bool pread_full(int fd, void * dst, size_t n, size_t off);
 // The data pointer is swapped while the graph may read it: both copies hold the same bytes, and an op that started on the old address still finds it mapped.
 static void pin_prefetch_run(moe_cache * mc, size_t budget) {
     size_t used = 0, total = 0;
-    for (auto & ls : mc->layers) { for (int k = 0; k < 3; ++k) { total += ggml_nbytes((k == 0 ? ls.pub.up_src : k == 1 ? ls.pub.gate_src : ls.pub.down_src)); } }
+    for (auto & ls : mc->layers) { for (int k = 0; k < ls.pub.n_sl; ++k) { total += ggml_nbytes((ls.pub.src[k])); } }
     const int64_t t0 = ggml_time_us();
     size_t next_log = (size_t) 10 << 30;
     int n_pinned = 0;
     for (auto & ls : mc->layers) {
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < ls.pub.n_sl; ++k) {
             if (mc->lazy_stop.load()) { return; }
-            ggml_tensor * t = const_cast<ggml_tensor *>(k == 0 ? ls.pub.up_src : k == 1 ? ls.pub.gate_src : ls.pub.down_src);
+            ggml_tensor * t = const_cast<ggml_tensor *>(ls.pub.src[k]);
             if (ls.src_fd[k] < 0 || !t->buffer || !ggml_backend_buffer_is_host(t->buffer) || src_no_host(t)) { continue; }   // a split view is not one run in the file
             const size_t nb = ggml_nbytes(t);
             if (used + nb > budget) { continue; }   // a smaller tensor further on may still fit
@@ -1769,7 +1774,7 @@ static void ovl_set(moe_cache * mc) {
     size_t n_set = 0, n_lay = 0; double gib = 0.0;
     for (auto & ls : mc->layers) {
         std::fill(ls.ovl.begin(), ls.ovl.end(), 0);
-        const double eb = (double) (ls.src_stride[0] + ls.src_stride[1] + ls.src_stride[2]);
+        const double eb = (double) ls.stride_sum();
         const int32_t n = (int32_t) ls.ovl.size();
         if (eb <= 0.0 || n == 0 || ls.pp_count.size() != (size_t) n || ls.dec_count.size() != (size_t) n) { continue; }
         const int32_t k = (int32_t) std::min<double>(n, (double) st.bytes / (double) mc->layers.size() / eb);
@@ -1784,7 +1789,7 @@ extern "C" GGML_API bool ggml_rampool_has_fork(const void * key, int64_t e);   /
 static void ovl_where_log(moe_cache * mc) {
     double c = 0, r = 0, x = 0;
     for (auto & ls : mc->layers) {
-        const double eb = (double) (ls.src_stride[0] + ls.src_stride[1] + ls.src_stride[2]) / 1073741824.0;
+        const double eb = (double) ls.stride_sum() / 1073741824.0;
         const int32_t n = (int32_t) ls.ovl.size();
         std::vector<int32_t> set;
         if (ovl_on()) { for (int32_t e = 0; e < n; ++e) { if (ls.ovl[(size_t) e]) { set.push_back(e); } } }
@@ -1795,7 +1800,7 @@ static void ovl_where_log(moe_cache * mc) {
         }
         for (int32_t e : set) {
             if (ls.expert_slot[(size_t) e] >= 0) { c += eb; }
-            else if (ggml_rampool_has_fork(ls.pub.up_src, e)) { r += eb; }
+            else if (ggml_rampool_has_fork(ls.pub.src[0], e)) { r += eb; }
             else { x += eb; }
         }
     }
@@ -1863,7 +1868,7 @@ static void heat_lines(std::string & o, const moe_cache * mc, const std::vector<
         const auto & ls = mc->layers[li];
         const std::vector<uint64_t> & h = cnt ? (*cnt)[li] : ls.heat_cnt;
         const std::vector<uint32_t> & v = vis ? (*vis)[li] : ls.vis;
-        const std::string l = std::to_string(parse_layer_from_name(ls.pub.up_src->name));
+        const std::string l = std::to_string(parse_layer_from_name(ls.pub.src[0]->name));
         o += "hot." + l + "=";
         for (size_t e = 0; e < h.size(); ++e) { o += (e ? " " : "") + std::to_string(h[e]); }
         o += "\nvis." + l + "=";
@@ -1908,7 +1913,7 @@ static bool rp_heat_load(moe_cache * mc) {
         bool whole = true;
         for (size_t li = 0; li < mc->layers.size() && whole; ++li) {
             const auto & ls = mc->layers[li];
-            const std::string l = std::to_string(parse_layer_from_name(ls.pub.up_src->name));
+            const std::string l = std::to_string(parse_layer_from_name(ls.pub.src[0]->name));
             { std::istringstream is(bk["hot." + l]); for (uint64_t x; is >> x; ) { mc->best_cnt[li].push_back(x); } }
             { std::istringstream is(bk["vis." + l]); for (uint32_t x; is >> x; ) { mc->best_vis[li].push_back(x); } }
             whole = mc->best_cnt[li].size() == ls.heat_cnt.size() && mc->best_vis[li].size() == ls.vis.size();
@@ -1924,7 +1929,7 @@ static bool rp_heat_load(moe_cache * mc) {
     }
     if (kv.count("clock")) { mc->vis_base = (uint32_t) strtoul(kv["clock"].c_str(), nullptr, 10); mc->vis_now.store(mc->vis_base + 1); }
     for (auto & ls : mc->layers) {
-        const std::string l = std::to_string(parse_layer_from_name(ls.pub.up_src->name));
+        const std::string l = std::to_string(parse_layer_from_name(ls.pub.src[0]->name));
         std::vector<uint64_t> h; std::vector<uint32_t> v;
         { std::istringstream is(kv["hot." + l]); for (uint64_t x; is >> x; ) { h.push_back(x); } }
         { std::istringstream is(kv["vis." + l]); for (uint32_t x; is >> x; ) { v.push_back(x); } }
@@ -1952,12 +1957,12 @@ static std::vector<std::pair<std::string, std::string>> hot_kv(const moe_cache *
         for (size_t e = 0; e < ls.glob_count.size(); ++e) {
             v += (e ? " " : "") + std::to_string((uint32_t) (ls.glob_count[e] >> shift));
         }
-        kv.emplace_back("hot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name)), v);   // real layer: dense layers are not cache layers
+        kv.emplace_back("hot." + std::to_string(parse_layer_from_name(ls.pub.src[0]->name)), v);   // real layer: dense layers are not cache layers
         for (const auto & [pre, cnt] : { std::make_pair("dhot.", &ls.dec_count), std::make_pair("phot.", &ls.pp_count) }) {   // the decode-only and prompt-only counters beside it (none yet: no line)
             if (std::none_of(cnt->begin(), cnt->end(), [](uint64_t x) { return x > 0; })) { continue; }
             std::string d;
             for (size_t e = 0; e < cnt->size(); ++e) { d += (e ? " " : "") + std::to_string((uint32_t) std::min<uint64_t>((*cnt)[e], UINT32_MAX)); }
-            kv.emplace_back(pre + std::to_string(parse_layer_from_name(ls.pub.up_src->name)), d);
+            kv.emplace_back(pre + std::to_string(parse_layer_from_name(ls.pub.src[0]->name)), d);
         }
     }
     return kv;
@@ -2028,7 +2033,7 @@ void profile_save(const moe_cache * mc) {
                 const uint64_t b = e < ls.glob_base.size() ? ls.glob_base[e] : 0;
                 v += (e ? " " : "") + std::to_string(ls.glob_count[e] > b ? ls.glob_count[e] - b : 0);
             }
-            hot.emplace_back("hot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name)), v);
+            hot.emplace_back("hot." + std::to_string(parse_layer_from_name(ls.pub.src[0]->name)), v);
         }
         moe_embsnap_write(hot);
     }
@@ -2999,7 +3004,7 @@ static bool shipped_hot_counts(const std::string & path, const moe_cache * mc, s
     }
     counts.clear();
     for (const auto & ls : mc->layers) {
-        std::istringstream is(kv["hot." + std::to_string(parse_layer_from_name(ls.pub.up_src->name))]);
+        std::istringstream is(kv["hot." + std::to_string(parse_layer_from_name(ls.pub.src[0]->name))]);
         std::vector<uint64_t> c;
         for (uint64_t x; is >> x; ) { c.push_back(x); }
         if (c.size() != ls.glob_count.size()) { counts.clear(); return false; }
@@ -3016,7 +3021,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
     moe_seed_hot(mc->profile, mc->layers.empty() ? 0 : mc->layers[0].glob_count.size());
     ok = ok && moe_state_section_kv(mc->profile, sect);
     for (size_t il = 0; ok && il < mc->layers.size(); ++il) {
-        const std::string key = "hot." + std::to_string(parse_layer_from_name(mc->layers[il].pub.up_src->name));
+        const std::string key = "hot." + std::to_string(parse_layer_from_name(mc->layers[il].pub.src[0]->name));
         const auto it = std::find_if(sect.begin(), sect.end(), [&](const auto & p) { return p.first == key; });
         ok = it != sect.end();
         const std::string v = ok ? it->second : "";
@@ -3033,7 +3038,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
         size_t nd = 0;
         for (auto & ls : mc->layers) {
             for (const auto & [pre, cnt] : { std::make_pair("dhot.", &ls.dec_count), std::make_pair("phot.", &ls.pp_count) }) {
-                const std::string key = pre + std::to_string(parse_layer_from_name(ls.pub.up_src->name));
+                const std::string key = pre + std::to_string(parse_layer_from_name(ls.pub.src[0]->name));
                 const auto it = std::find_if(sect.begin(), sect.end(), [&](const auto & p) { return p.first == key; });
                 if (it == sect.end()) { continue; }
                 std::vector<uint64_t> c;
@@ -3057,7 +3062,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
         counts.clear();
         ok = n_expert > 0;
         for (size_t il = 0; ok && il < mc->layers.size(); ++il) {
-            const size_t layer = (size_t) parse_layer_from_name(mc->layers[il].pub.up_src->name);
+            const size_t layer = (size_t) parse_layer_from_name(mc->layers[il].pub.src[0]->name);
             ok = mc->layers[il].glob_count.size() == n_expert && (layer + 1)*n_expert <= model.moe_expert_usage.size();
             if (ok) {
                 const uint32_t * u = model.moe_expert_usage.data() + layer*n_expert;
@@ -3073,7 +3078,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
         if (ok) { from = shipped.c_str(); }
     }
     if (const char * f = moe_opt("fill"); f && strcmp(f, "layers") == 0) {
-        mc->fill_layers = std::any_of(mc->layers.begin(), mc->layers.end(), [](const layer_state & ls) { return ls.src_dfd[0] >= 0 || ls.src_dfd[1] >= 0 || ls.src_dfd[2] >= 0; });
+        mc->fill_layers = std::any_of(mc->layers.begin(), mc->layers.end(), [](const layer_state & ls) { return ls.any_dfd(); });
         LLAMA_LOG_WARN("moe-cache: fill=layers %s\n", mc->fill_layers ? "on: whole layers from layer 0 on, the VRAM caches first, then the RAM pool"
                                                                          : "ignored: no expert tensor reads from the SSD (a mode for SSD streaming only)");
     }
@@ -3216,7 +3221,7 @@ static bool layer_src_ready(moe_cache * mc, size_t li) {
         std::lock_guard<std::mutex> lk(g_hpend_mtx);
         for (auto & ls : mc->layers) {
             ls.src_ready = true;
-            for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) {
+            for (const ggml_tensor * t : ls.pub.srcs()) {
                 if (!t) { continue; }
                 const void * b = t->buffer ? ggml_backend_buffer_get_base(t->buffer) : nullptr;
                 if (!g_hpend.empty() && (!b || std::find(g_hread.begin(), g_hread.end(), b) == g_hread.end())) { ls.src_ready = false; }
@@ -4348,7 +4353,7 @@ static void note_payback(moe_cache * mc, layer_state & ls, int32_t e) {
     mc->ev_n[k]++;
     mc->ev_hits[k]    += ls.up_hits[e];
     const double cg = cpu_gbs_now(mc);
-    const double cpu_us = cg > 0.0 ? (double) (ls.pub.up_src->nb[2] + ls.pub.gate_src->nb[2] + ls.pub.down_src->nb[2]) / (cg * 1e3) : 0.0;
+    const double cpu_us = cg > 0.0 ? (double) (ls.pub.nb2_sum()) / (cg * 1e3) : 0.0;
     mc->ev_paid[k]    += ls.up_hits[e] * cpu_us >= ls.up_cost[e];
     mc->pr[13]        += !(ls.up_hits[e] * cpu_us >= ls.up_cost[e]);
     mc->ev_life_us[k] += (double) (ggml_time_us() - ls.up_t[e]);
@@ -4433,7 +4438,7 @@ void ctl_poll(moe_cache * mc) {
 void readahead(const layer_state & ls, int32_t expert) {
 #ifndef _WIN32
     static const size_t pg = (size_t) sysconf(_SC_PAGESIZE);
-    for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) {
+    for (const ggml_tensor * t : ls.pub.srcs()) {
         const uintptr_t a   = (uintptr_t) t->data + (size_t) expert*t->nb[2];
         const uintptr_t beg = a & ~(uintptr_t) (pg - 1);
         madvise((void *) beg, a + t->nb[2] - beg, MADV_WILLNEED);
@@ -4729,7 +4734,7 @@ void resource_probe(moe_cache * mc, const llama_model & model) {
     struct chunk { const uint8_t * p; size_t n; };
     std::vector<chunk> src;
     for (auto & ls : mc->layers) {
-        for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) {
+        for (const ggml_tensor * t : ls.pub.srcs()) {
             if (!ggml_backend_buffer_is_host(t->buffer)) { return; }
             if (src_no_host(t) || llama_loader_noaccess_fork(t->data)) { continue; }   // a split view or no file mapping, and no pool piece (RAM pool budget 0): a read or DMA of it faults (W10 nvcuda64 crash at ~6.5 GiB free)
             for (int64_t e = 0; e < t->ne[2]; e += 7) {
@@ -4740,7 +4745,7 @@ void resource_probe(moe_cache * mc, const llama_model & model) {
     if (!mc->rp_pre.empty()) {   // --moe rampool: the expert tensors are the unpopulated mapping (the pool fills after this probe), so a read of them is a page fault from the SSD, not RAM
         // (GLM 3.5 2026-11-08: the probe said RAM 22.4 GB/s against 45.0 with the tensors pinned; the planner then kept the uploads at a quarter and the CPU took the misses, decode
         // 60.5 against a possible 16+ t/s). The pieces pinned for the pool are populated RAM: the probe reads and DMAs from them instead, in slices of an expert's size.
-        const size_t n = mc->layers[0].pub.up_src->nb[2];
+        const size_t n = mc->layers[0].pub.src[0]->nb[2];
         src.clear();
         const size_t stride = mc->rp_pre.size() >= 8 ? 7 : 1;   // one piece (the pool pins after the fill, rp_prepin): all of its 1 GiB, far past any cache
         for (ggml_backend_buffer_t b : mc->rp_pre) {
@@ -4752,7 +4757,7 @@ void resource_probe(moe_cache * mc, const llama_model & model) {
     std::vector<uint8_t> scratch;   // no mapping and no pool piece (budget 0): RAM or the SSD are the only paths, so the probe measures from its own buffer
     if (src.empty() && !mc->layers.empty()) {
         // shortcut: pageable, 256 MiB (past any L3): pinned pieces measured the links a little faster; pin it if the planner's link rate turns out low here
-        const size_t n = mc->layers[0].pub.up_src->nb[2];
+        const size_t n = mc->layers[0].pub.src[0]->nb[2];
         scratch.assign(256u << 20, 1);
         for (size_t o = 0; o + n <= scratch.size(); o += n) { src.push_back({ scratch.data() + o, n }); }
         LLAMA_LOG_WARN("moe-cache: resource probe: no readable expert tensor and no pool piece: reads and DMAs from a 256 MiB buffer of its own\n");
@@ -4799,8 +4804,8 @@ void resource_probe(moe_cache * mc, const llama_model & model) {
                     size_t i = (size_t) k * 977;
                     while (!stop) {
                         const chunk & c = src[i++ % src.size()];   // the same sources as the CPU readers: pinned slices, with the pool its pieces (never the mapping)
-                        const size_t n = std::min(c.n, (size_t) ls.pub.up_src->nb[2]);
-                        ggml_backend_tensor_set(ls.pub.up_c, c.p, 0, n);
+                        const size_t n = std::min(c.n, (size_t) ls.pub.src[0]->nb[2]);
+                        ggml_backend_tensor_set(ls.pub.c[0], c.p, 0, n);
                         got[n_thr + k] += (double) n;
                     }
                 });
@@ -5040,7 +5045,7 @@ void l3pf_loop(moe_cache * mc, int side, int n_dom, int cpu) {
         const auto & ls = mc->layers[job.li];
         bool dropped = false;
         for (int32_t e : job.ex) {
-            for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) {
+            for (const ggml_tensor * t : ls.pub.srcs()) {
                 const int64_t  rows = t->ne[1];
                 const uint8_t * base = (const uint8_t *) t->data + (size_t) e*t->nb[2];
                 const uint8_t * a = base + (size_t) (rows*side/n_dom)*t->nb[1];
@@ -5084,7 +5089,7 @@ static std::atomic<uint64_t> g_ra_src[5];
 static int ra_src(int src, const void * const * keys, const int32_t * ids, int n, bool upto = false) {
     uint64_t a0 = 0, u = 0, a1 = 0;
     ggml_rampool_ahead_stats_fork(&a0, &u, false);
-    const int r = ggml_rampool_ahead_fork(keys, 3, ids, n, upto);
+    const int r = ggml_rampool_ahead_fork(keys, rp_n_keys(keys), ids, n, upto);
     ggml_rampool_ahead_stats_fork(&a1, &u, false);
     g_ra_src[src] += a1 >= a0 ? a1 - a0 : 0;
     return r;
@@ -5143,7 +5148,7 @@ void pred_loop(moe_cache * mc) {
                     if (ls.expert_slot[list[i].e] < 0) { ahead.push_back(list[i].e); }
                 }
                 if (ls.rp_tab[0] && !ahead.empty()) {
-                    const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
+                    const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, keys);
                     ra_src(0, keys, ahead.data(), (int) ahead.size());
                     if (r.pp) { std::lock_guard<std::mutex> lk(mc->pp_ps_mtx); mc->pp_listed += ahead.size(); }
                 }
@@ -5412,7 +5417,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
     layer_state & ls = mc->layers[it->second.first];
     if (mc->v2.on) { return false; }   // pool-v2 heap: no adoption from a staged pass (its blocks are pick_slot's)
     const int kind = it->second.second;
-    ggml_tensor * c = kind == 0 ? ls.pub.up_c : kind == 1 ? ls.pub.gate_c : ls.pub.down_c;
+    ggml_tensor * c = ls.pub.c[kind];
     if (!c || !c->buffer || slot_bytes(c, ls) < weight->nb[2] || c->nb[1] != weight->nb[1] ||
         ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)) != dev) {
         return false;
@@ -5488,7 +5493,7 @@ void page_hint(const moe_cache * mc, const layer_state & ls, int32_t expert, boo
         return;
     }
     static const size_t pg = (size_t) sysconf(_SC_PAGESIZE);
-    for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) {
+    for (const ggml_tensor * t : ls.pub.srcs()) {
         const uintptr_t a   = (uintptr_t) t->data + (size_t) expert*t->nb[2];
         const uintptr_t beg = (a + pg - 1) & ~(uintptr_t) (pg - 1);
         const uintptr_t end = (a + t->nb[2]) & ~(uintptr_t) (pg - 1);
@@ -6182,7 +6187,7 @@ static int moe_where_cb(const ggml_tensor * weight, int32_t lo, int32_t hi, ggml
     std::lock_guard<std::mutex> lock(mc->mtx);
     int lk = -1;
     for (int k = 0; k < mc->n_links; ++k) { if (mc->link_dev[k] == dev) { lk = k; break; } }
-    ggml_tensor * c = it->second.second == 0 ? ls.pub.up_c : it->second.second == 1 ? ls.pub.gate_c : ls.pub.down_c;
+    ggml_tensor * c = ls.pub.c[it->second.second];
     if (c && c->buffer && g_pp_mix_built && lk == 0 && ls.link > 0) {
         // the prompt mix: the home card computes what its table says it holds (the table is frozen for the pass, llama_moe_cache_pp_freeze_fork); those experts take no staging
         const int32_t * t = (const int32_t *) ls.pub.host_table->data;
@@ -6240,7 +6245,7 @@ static bool moe_src_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_
         for (int k = 0; k < mc->n_links; ++k) { if (mc->link_dev[k] == dev) { mc->pf_link[k] += (int64_t) weight->nb[2]; break; } }
         return false;
     };
-    ggml_tensor * c = it->second.second == 0 ? ls.pub.up_c : it->second.second == 1 ? ls.pub.gate_c : ls.pub.down_c;
+    ggml_tensor * c = ls.pub.c[it->second.second];
     if (!c || !c->buffer || slot_bytes(c, ls) < weight->nb[2] || c->nb[1] != weight->nb[1] ||
         ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)) != dev) {
         return streamed();
@@ -6419,7 +6424,7 @@ llama_moe_alias_fit_fork llama_moe_cache_alias_fit_fork(ggml_backend_sched_t sch
             size_t slot_b = ggml_backend_sched_prefetch_slot_bytes_dev(sched, ap.dev);   // 0 for a card that runs no staged expert matmul in this graph
             if (slot_b == 0 && ap.dev == mc->link_dev[0]) {
                 for (const auto & l : mc->layers) {
-                    for (const ggml_tensor * t : { l.pub.up_src, l.pub.gate_src, l.pub.down_src }) {
+                    for (const ggml_tensor * t : l.pub.srcs()) {
                         if (t) { slot_b = std::max(slot_b, GGML_PAD(ggml_nbytes(t), 256)); }
                     }
                 }
@@ -9299,7 +9304,7 @@ static size_t reheat_free_blocks(moe_cache * mc, bool wait, bool ini_only = fals
             j.refill   = true;
             j.t_queued = ggml_time_us();
             jobs.push_back(j);
-            const double xb = (double) (ls.pub.up_src->nb[2] + ls.pub.gate_src->nb[2] + ls.pub.down_src->nb[2]);
+            const double xb = (double) (ls.pub.nb2_sum());
             bytes += xb;
             if (!j.bg) { n1++; bytes1 += xb; }
         }
@@ -9763,7 +9768,7 @@ static int replay_prefetch(moe_cache * mc, double * bud) {
             const int32_t t = r.pos[il] + d;
             if ((size_t) (t + 1) * 16 > r.play[il].size()) { continue; }
             const int16_t * row = r.play[il].data() + (size_t) t * 16;
-            const double S = (double) (ls.pub.up_src->nb[2] + ls.pub.gate_src->nb[2] + ls.pub.down_src->nb[2]);
+            const double S = (double) (ls.pub.nb2_sum());
             const int    lk = ls.link >= 0 && ls.link < MAX_LINKS ? ls.link : 0;
             for (int i = 0; i < 16 && bud[lk] >= S; ++i) {
                 const int32_t id = row[i];
@@ -10216,14 +10221,14 @@ static void preheat_run(moe_cache * mc) {
     std::vector<cand> c;
     for (size_t li = 0; li < mc->layers.size(); ++li) {
         const layer_state & ls = mc->layers[li];
-        if (ls.src_dfd[0] < 0 || ls.src_dfd[1] < 0 || ls.src_dfd[2] < 0 || !ls.pin_ptr[0] || !ls.pin_ptr[1] || !ls.pin_ptr[2]) { continue; }
+        if (!ls.all_dfd() || [&] { for (int k = 0; k < ls.pub.n_sl; ++k) { if (!ls.pin_ptr[k]) { return true; } } return false; }()) { continue; }
         for (int32_t e = 0; e < (int32_t) ls.expert_slot.size(); ++e) {
             if (ls.glob_count[e] > 0 && ls.expert_slot[e] < 0) { c.push_back({ ls.glob_count[e], li, e }); }
         }
     }
     if (c.empty() || mc->pin_budget == 0) {
         size_t mapped_layers = 0, with_counts = 0;
-        for (const auto & ls : mc->layers) { mapped_layers += ls.src_dfd[0] >= 0 && ls.src_dfd[1] >= 0 && ls.src_dfd[2] >= 0; for (uint64_t g : ls.glob_count) { with_counts += g > 0; } }
+        for (const auto & ls : mc->layers) { mapped_layers += ls.all_dfd(); for (uint64_t g : ls.glob_count) { with_counts += g > 0; } }
         LLAMA_LOG_WARN("moe-cache: preheat: nothing to read (%zu candidate experts, budget %.1f GiB, %zu of %zu layers mapped for direct reads, %zu experts with hot counts)\n", c.size(), mc->pin_budget / 1073741824.0, mapped_layers, mc->layers.size(), with_counts);
         return;
     }
@@ -10240,10 +10245,10 @@ static void preheat_run(moe_cache * mc) {
         while (g_prompt_call.load(std::memory_order_relaxed) && !mc->stats_stop.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
         layer_state & ls = mc->layers[x.li];
         bool ok = true;
-        const char * dst[3] = { nullptr, nullptr, nullptr };
+        const char * dst[llama_moe_cache_layer_fork::MAX_SL] = {};
         const char * from = nullptr;
-        for (int k = 0; k < 3 && ok; ++k) {
-            const ggml_tensor * t = k == 0 ? ls.pub.up_src : k == 1 ? ls.pub.gate_src : ls.pub.down_src;
+        for (int k = 0; k < ls.pub.n_sl && ok; ++k) {
+            const ggml_tensor * t = ls.pub.src[k];
             const size_t sz = t->nb[2];
             const size_t pb = expert_past(mc, ls, k, x.e, t, from);   // bytes a matmul reads past the slice: the next expert's, read along (as the upload worker does)
             if (pb > 0 && x.e + 1 >= t->ne[2]) { ok = false; n_last++; break; }   // the last expert's past bytes are padding, not in the file: it stays with the mapping
@@ -10258,7 +10263,7 @@ static void preheat_run(moe_cache * mc) {
         }
         if (spent) { break; }
         if (!ok) { continue; }   // a partly copied expert is simply not published (its pinned bytes stay unused)
-        for (int k = 0; k < 3; ++k) { ls.pin_ptr[k][x.e].store(dst[k], std::memory_order_release); }
+        for (int k = 0; k < ls.pub.n_sl; ++k) { ls.pin_ptr[k][x.e].store(dst[k], std::memory_order_release); }
         n++;
     }
     LLAMA_LOG_WARN("moe-cache: preheat: %zu hot experts, %.1f of %.1f GiB pinned in %.1f s, hottest first; stopped: %s; %zu failed reads%s%s, %zu last experts left mapped\n", n, mc->pin_used / 1073741824.0, mc->pin_budget / 1073741824.0, (ggml_time_us() - t0) / 1e6, why,
@@ -10474,9 +10479,9 @@ static const void * rp_cpu_ptr(const ggml_tensor * src0, int64_t e) {
     if (const moe_cache * mc = g_cache) {
         const int32_t id = (int32_t) e;
         for (const auto & l : mc->layers) {
-            if (l.pub.up_src == src0 || l.pub.gate_src == src0 || l.pub.down_src == src0) {
-                const void * keys[3] = { l.pub.up_src, l.pub.gate_src, l.pub.down_src };
-                ggml_rampool_demand_fork(keys, 3, &id, 1);
+            if (l.pub.slice_of(src0) >= 0) {
+                const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(l.pub.src, l.pub.src + llama_moe_cache_layer_fork::MAX_SL, keys);
+                ggml_rampool_demand_fork(keys, rp_n_keys(keys), &id, 1);
                 if (const char * p = ggml_rampool_get_fork(src0, e)) { return p; }
                 return src_no_host(src0) ? src_expert_ptr(src0, id) : nullptr;   // the pool full: the file read, never the mapping
             }
@@ -10755,8 +10760,8 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     ggml_backend_dev_t gpu = mc->bufs.empty() ? nullptr : ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mc->bufs.back()));
     size_t n_t = 0, bytes = 0, n_past = 0;
     for (auto & ls : mc->layers) {
-        const ggml_tensor * ts[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-        for (int k = 0; k < 3; ++k) {
+        const ggml_tensor * ts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, ts);
+        for (int k = 0; k < ls.pub.n_sl; ++k) {
             const char * from = nullptr;
             if (ls.src_dfd[k] < 0 || ls.src_fd[k] < 0) { continue; }
             // bytes its matmul reads past the slice (DS: 40 of 120 tensors): the block carries them, read along (the next expert's; zeros behind the last). Until
@@ -10811,8 +10816,8 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     struct ggml_rampool_stats st;
     ggml_rampool_stats_fork(&st, true);
     for (auto & ls : mc->layers) {
-        const ggml_tensor * ts[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-        for (int k = 0; k < 3; ++k) { ls.rp_tab[k] = ggml_rampool_table_fork(ts[k]); }
+        const ggml_tensor * ts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, ts);
+        for (int k = 0; k < ls.pub.n_sl; ++k) { ls.rp_tab[k] = ggml_rampool_table_fork(ts[k]); }
     }
     if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(rp_cpu_ptr); }
     mc->rp_on = true;
@@ -10824,8 +10829,8 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
 #ifndef _WIN32
         size_t guarded = 0;
         for (auto & ls : mc->layers) {
-            const ggml_tensor * ts[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-            for (int k = 0; k < 3; ++k) {
+            const ggml_tensor * ts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, ts);
+            for (int k = 0; k < ls.pub.n_sl; ++k) {
                 if (!ls.rp_tab[k] || !ts[k]->data || src_no_host(ts[k])) { continue; }   // a split view: its fused tensor is guarded below
                 const uintptr_t a = ((uintptr_t) ts[k]->data + 4095) & ~(uintptr_t) 4095, b = ((uintptr_t) ts[k]->data + ggml_nbytes(ts[k])) & ~(uintptr_t) 4095;
                 if (b > a && mprotect((void *) a, b - a, PROT_NONE) == 0) { guarded += b - a; mg_ranges().push_back({ a, b, ts[k]->name }); }
@@ -10851,7 +10856,7 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     // through pinned staging instead of the mapping is the next step (user 2026-11-08: no mmap).
     {
         std::vector<int> fds;
-        for (const auto & ls : mc->layers) { for (int k = 0; k < 3; ++k) { if (ls.src_fd[k] >= 0 && std::find(fds.begin(), fds.end(), ls.src_fd[k]) == fds.end()) { fds.push_back(ls.src_fd[k]); } } }
+        for (const auto & ls : mc->layers) { for (int k = 0; k < ls.pub.n_sl; ++k) { if (ls.src_fd[k] >= 0 && std::find(fds.begin(), fds.end(), ls.src_fd[k]) == fds.end()) { fds.push_back(ls.src_fd[k]); } } }
         for (int fd : fds) { posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED); }
     }
 #endif
@@ -10898,7 +10903,7 @@ static void ssd_layer_log(const char * when) {
     for (size_t li = 0; li < mc->layers.size(); ++li) {
         const layer_state & ls = mc->layers[li];
         uint64_t b = mc->ssd_lb[li].exchange(0, std::memory_order_relaxed);
-        for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) { if (t) { b += ggml_rampool_key_read_fork(t, true); } }
+        for (const ggml_tensor * t : ls.pub.srcs()) { if (t) { b += ggml_rampool_key_read_fork(t, true); } }
         tot += b;
         by += format(" L%d %.0f", ls.pub.il, b / 1048576.0);
     }
@@ -11090,7 +11095,7 @@ static size_t tree_fill(moe_cache * mc, const std::vector<uint32_t> & src, size_
     t_rp_fill = true;
     for (const auto & w : want) {
         const layer_state & ls = mc->layers[w.li];
-        const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
+        const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, keys);
         ra_src(1, keys, &w.e, 1);
     }
     t_rp_fill = false;
@@ -11598,9 +11603,10 @@ void llama_moe_topic_act_fork(const float * const * rows, int n_rows, int64_t n_
 // class (test-backend-ops: MUL_MAT_ID with strided experts). The first blocks of the buffer are one contiguous byte range a compute buffer can take.
 struct pool_class {
     size_t B      = 0;               // bytes of one block
-    size_t off[3] = { 0, 0, 0 };     // up / gate / down: byte offset inside a block
-    size_t len[3] = { 0, 0, 0 };     // up / gate / down: bytes of the slice
-    size_t past[3] = { 0, 0, 0 };    // up / gate / down: bytes read past the slice's last row
+    size_t off[POOLX_MAXS] = {};     // per slice: byte offset inside a block
+    size_t len[POOLX_MAXS] = {};     // per slice: bytes
+    size_t past[POOLX_MAXS] = {};    // per slice: bytes read past its last row
+    int    n_sl = 0;                 // slices an expert
     size_t base   = 0;               // byte offset of the class in the buffer
     std::vector<size_t> members;     // indices into the group's layer list
 };
@@ -11612,43 +11618,73 @@ struct pool_layout_t {
 
 
 // --moe pool-v2 (fork/docs/pool-v2.md): the step of a layer's views, its shape's unit (pv2_shape_of: lcm(16, the slices' block bytes)), which divides the
-// block B. A float expert type keeps the block: mmf sizes its tiles and its id helper's grid by ne[2] (mmf.cu, mmid.cu), which unit views make millions
-static size_t pv2_layer_unit(const llama_layer * l, size_t B) {
-    const ggml_tensor * t[3] = { l->ffn_up_exps, l->ffn_gate_exps, l->ffn_down_exps };
-    poolx_slice sl[3];
-    for (int k = 0; k < 3; ++k) {
-        if (!ggml_is_quantized(t[k]->type)) { return B; }
-        sl[k] = { t[k]->nb[2], ggml_type_size(t[k]->type), (size_t) ggml_blck_size(t[k]->type), (size_t) t[k]->ne[0] };
+size_t llama_moe_cache_layer_fork::nb2_sum() const    { size_t b = 0; for (int k = 0; k < n_sl; ++k) { b += src[k]->nb[2]; } return b; }
+size_t llama_moe_cache_layer_fork::nbytes_sum() const { size_t b = 0; for (int k = 0; k < n_sl; ++k) { b += ggml_nbytes(src[k]); } return b; }
+
+// a layer's expert tensors, the slices the cache stores for each expert, in the layer's order; their roles are the graph's business
+static int layer_expert_tensors(const llama_layer & l, ggml_tensor ** out) {
+    int n = 0;
+    ggml_tensor * gu = l.ffn_up_exps || l.ffn_gate_exps ? nullptr : l.ffn_gate_up_exps;   // a split copy keeps its fused tensor beside the halves
+    for (ggml_tensor * t : { l.ffn_up_exps, l.ffn_gate_exps, gu, l.ffn_down_exps }) {
+        if (t && n < llama_moe_cache_layer_fork::MAX_SL) { out[n++] = t; }
     }
-    const size_t u = pv2_shape_of(sl).u;
+    return n;
+}
+static ggml_tensor * layer_t0(const llama_layer & l) { ggml_tensor * t[llama_moe_cache_layer_fork::MAX_SL] = {}; return layer_expert_tensors(l, t) > 0 ? t[0] : nullptr; }
+static size_t layer_expert_bytes(const llama_layer & l) {   // one expert over the layer's slices
+    ggml_tensor * t[llama_moe_cache_layer_fork::MAX_SL] = {};
+    size_t b = 0;
+    for (int k = 0, n = layer_expert_tensors(l, t); k < n; ++k) { b += t[k]->nb[2]; }
+    return b;
+}
+
+// block B. A float expert type keeps the block: mmf sizes its tiles and its id helper's grid by ne[2] (mmf.cu, mmid.cu), which unit views make millions
+// a layer's slices as the sizing rules see them (bytes, type block, row width), from its expert tensors (layer_expert_tensors); t: the tensors, may be null
+static int layer_slices(const llama_layer * l, poolx_slice * sl, ggml_tensor ** t = nullptr) {
+    ggml_tensor * tt[llama_moe_cache_layer_fork::MAX_SL] = {};
+    const int n = layer_expert_tensors(*l, tt);
+    for (int k = 0; k < n; ++k) {
+        sl[k] = { tt[k]->nb[2], ggml_type_size(tt[k]->type), (size_t) ggml_blck_size(tt[k]->type), (size_t) tt[k]->ne[0] };
+        if (t) { t[k] = tt[k]; }
+    }
+    return n;
+}
+static size_t pv2_layer_unit(const llama_layer * l, size_t B) {
+    poolx_slice sl[POOLX_MAXS];
+    ggml_tensor * t[llama_moe_cache_layer_fork::MAX_SL] = {};
+    const int n = layer_slices(l, sl, t);
+    for (int k = 0; k < n; ++k) { if (!ggml_is_quantized(t[k]->type)) { return B; } }
+    const size_t u = pv2_shape_of(sl, n).u;
     return B % u == 0 ? u : B;
 }
 // the heap's shape of a layer's expert (stage 2-3): its slices' offsets and bytes (the class's), the unit its start steps by (pv2_layer_unit)
 static pv2_shape pv2_layer_shape(const llama_layer * l, size_t B) {
-    const ggml_tensor * t[3] = { l->ffn_up_exps, l->ffn_gate_exps, l->ffn_down_exps };
-    poolx_slice sl[3];
-    for (int k = 0; k < 3; ++k) { sl[k] = { t[k]->nb[2], ggml_type_size(t[k]->type), (size_t) ggml_blck_size(t[k]->type), (size_t) t[k]->ne[0] }; }
-    pv2_shape sh = pv2_shape_of(sl);
+    poolx_slice sl[POOLX_MAXS];
+    const int n = layer_slices(l, sl);
+    pv2_shape sh = pv2_shape_of(sl, n);
     sh.u = pv2_layer_unit(l, B);
     return sh;
 }
 
+// size classes: layers whose slices have the same types and bytes share a class (the key: the slice count, then each slice's type and bytes)
 static pool_layout_t pool_layout(const std::vector<const llama_layer *> & ls) {
     pool_layout_t out;
     out.lay_cls.resize(ls.size());
     std::map<std::vector<size_t>, size_t> key2cls;
     for (size_t i = 0; i < ls.size(); ++i) {
-        const ggml_tensor * t[3] = { ls[i]->ffn_up_exps, ls[i]->ffn_gate_exps, ls[i]->ffn_down_exps };
-        const std::vector<size_t> key = { (size_t) t[0]->type, (size_t) t[1]->type, (size_t) t[2]->type, t[0]->nb[2], t[1]->nb[2], t[2]->nb[2] };
+        poolx_slice sl[POOLX_MAXS];
+        ggml_tensor * t[llama_moe_cache_layer_fork::MAX_SL] = {};
+        const int n = layer_slices(ls[i], sl, t);
+        std::vector<size_t> key = { (size_t) n };
+        for (int k = 0; k < n; ++k) { key.push_back((size_t) t[k]->type); key.push_back(t[k]->nb[2]); }
         auto it = key2cls.find(key);
         if (it == key2cls.end()) {
             it = key2cls.emplace(key, out.cls.size()).first;
             pool_class c;
-            poolx_slice sl[3];
-            for (int k = 0; k < 3; ++k) { sl[k] = { t[k]->nb[2], ggml_type_size(t[k]->type), (size_t) ggml_blck_size(t[k]->type), (size_t) t[k]->ne[0] }; }
-            const poolx_block pb = poolx_block_class(sl);   // sizing rules and their reasons (Qwen3.8 down rows of 640): llama-poolalloc-fork.h
+            const poolx_block pb = poolx_block_class(sl, n);   // sizing rules and their reasons (Qwen3.8 down rows of 640): llama-poolalloc-fork.h
             c.B = pb.B;
-            for (int k = 0; k < 3; ++k) { c.off[k] = pb.off[k]; c.len[k] = pb.len[k]; c.past[k] = pb.past[k]; }
+            c.n_sl = n;
+            for (int k = 0; k < POOLX_MAXS; ++k) { c.off[k] = pb.off[k]; c.len[k] = pb.len[k]; c.past[k] = pb.past[k]; }
             out.cls.push_back(c);
         }
         out.lay_cls[i] = it->second;
@@ -12061,8 +12097,8 @@ static void * noaccess_reserve(size_t n) {
 static void rp_leave_mapping(moe_cache * mc) {
     size_t n = 0, bytes = 0, nloc = 0;   // nloc: expert tensors that already carry a file location (no host bytes): the CPU kernels must reach them through the hook too
     for (auto & ls : mc->layers) {
-        ggml_tensor * ts[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-        for (int k = 0; k < 3; ++k) {
+        ggml_tensor * ts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, ts);
+        for (int k = 0; k < ls.pub.n_sl; ++k) {
             ggml_tensor * t = ts[k];
             if (t && src_no_host(t)) { ++nloc; }
             const bool na0 = t && t->data && llama_loader_noaccess_fork(t->data);   // the loader gave it no-access space already (no mapping at all)
@@ -12218,7 +12254,7 @@ static void lm_read_ahead(int il_lo) {
             if (ls.pub.il != il_lo + d || !ls.rp_tab[0]) { continue; }
             ids.clear();
             for (int32_t e = 0; e < (int32_t) ls.expert_slot.size(); ++e) { if (ls.expert_slot[(size_t) e] < 0) { ids.push_back(e); } }
-            const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
+            const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, keys);
             if (!ids.empty() && ra_src(2, keys, ids.data(), (int) ids.size(), true) > 0) { g_lm_ahead_cut++; return; }   // the pool's blocks ran out
         }
     }
@@ -12352,9 +12388,11 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             const auto & l = model.layers[il];
             // a fused gate_up tensor (Inkling 2) stands for up and gate here; a layer the cache takes is split in place below, after every other check
             const bool fused = l.ffn_gate_up_exps && !l.ffn_up_exps && !l.ffn_gate_exps;
-            const ggml_tensor * ug = fused ? l.ffn_gate_up_exps : l.ffn_up_exps;
-            const ggml_tensor * gt = fused ? l.ffn_gate_up_exps : l.ffn_gate_exps;
-            const bool loaded = ug && gt && l.ffn_down_exps && ug->data && gt->data && l.ffn_down_exps->data && ug->buffer;
+            ggml_tensor * et[llama_moe_cache_layer_fork::MAX_SL] = {};
+            const int n_et = l.ffn_gate_inp ? layer_expert_tensors(l, et) : 0;   // no router: not an expert layer
+            const ggml_tensor * ug = n_et > 0 ? et[0] : nullptr;
+            bool loaded = n_et > 0 && ug->buffer;
+            for (int k = 0; k < n_et; ++k) { loaded = loaded && et[k]->data; }
             bool on_cpu = false;
             if (loaded) {
                 // host or CPU-repacked (non-host but CPU device) experts are cacheable
@@ -12362,9 +12400,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 on_cpu = ggml_backend_buffer_is_host(ug->buffer) || (d && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU);
             }
             const bool router_dev = l.ffn_gate_inp && l.ffn_gate_inp->buffer && !ggml_backend_buffer_is_host(l.ffn_gate_inp->buffer);
-            const bool quant = loaded && ggml_is_quantized(ug->type) && ggml_is_quantized(gt->type) && ggml_is_quantized(l.ffn_down_exps->type);
-            const llama_cache_skip_fork why = llama_cache_skip_of_fork(l.ffn_up_exps, l.ffn_gate_exps, l.ffn_down_exps, l.ffn_gate_up_exps, l.ffn_gate_inp,
-                                                                       loaded, on_cpu, router_dev, quant, fused && gate_up_can_split(l.ffn_gate_up_exps));
+            bool quant = loaded;
+            for (int k = 0; k < n_et; ++k) { quant = quant && ggml_is_quantized(et[k]->type); }
+            const llama_cache_skip_fork why = llama_cache_skip_of_fork(n_et, fused, l.ffn_gate_inp != nullptr, loaded, on_cpu, router_dev, quant,
+                                                                       fused && gate_up_can_split(l.ffn_gate_up_exps));
             const llama_layer * lp = &l;   // the layer the cache takes: a fused one as its copy with the gate and up halves
             if (why == CSKIP_NONE && fused) {
                 if (!waited) { const_cast<llama_model &>(model).wait_loaded(); waited = true; }   // the rows move: every byte of them must have arrived (LLAMA_ASYNC_LOAD)
@@ -12508,7 +12547,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 if (model.dev_offload < model.devices.size() && dev == model.devices[model.dev_offload].dev) {
                     size_t max_tensor = 0;
                     for (const auto & c : all) {
-                        max_tensor = std::max({max_tensor, ggml_nbytes(c.l->ffn_up_exps), ggml_nbytes(c.l->ffn_gate_exps), ggml_nbytes(c.l->ffn_down_exps)});
+                        ggml_tensor * ct[llama_moe_cache_layer_fork::MAX_SL] = {};
+                        for (int k = 0, n = layer_expert_tensors(*c.l, ct); k < n; ++k) { max_tensor = std::max(max_tensor, ggml_nbytes(ct[k])); }
                     }
                     margin += (size_t) std::min(prefetch_slots, 4) * max_tensor;
                 }
@@ -12520,15 +12560,15 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         continue;
                     }
                     for (const auto & c : g2.second) {
-                        margin += (size_t) (jit_pool + 1) * (c.l->ffn_up_exps->nb[2] + c.l->ffn_gate_exps->nb[2] + c.l->ffn_down_exps->nb[2]);
+                        margin += (size_t) (jit_pool + 1) * layer_expert_bytes(*c.l);
                     }
                 }
             }
             size_t per_slot = 0;
             int64_t n_expert = 0;
             for (const auto & c : cands) {
-                per_slot += c.l->ffn_up_exps->nb[2] + c.l->ffn_gate_exps->nb[2] + c.l->ffn_down_exps->nb[2];
-                n_expert = c.l->ffn_up_exps->ne[2];
+                per_slot += layer_expert_bytes(*c.l);
+                n_expert = layer_t0(*c.l)->ne[2];
             }
             if (pool_on) {   // the rounds are padded (alignment, quant block sizes): count what the buffer really takes
                 std::vector<const llama_layer *> ll;
@@ -12540,7 +12580,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 const char * a = moe_opt("predict-ahead");
                 const int64_t ahead = std::max(0, std::min(8, a ? atoi(a) : 2));
                 if (predict > 0 && ahead > 0 && !cands.empty()) {
-                    const int64_t n_embd = cands[0].l->ffn_up_exps->ne[0];
+                    const int64_t n_embd = layer_t0(*cands[0].l)->ne[0];
                     const char * st = moe_opt("predict-stride");
                     const size_t n_src = (cands.size() + std::max(1, st ? atoi(st) : 1) - 1) / std::max(1, st ? atoi(st) : 1);
                     // fp16 master + Q8_0 prediction copy (34 bytes per 32 values)
@@ -12570,12 +12610,14 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 }
                 mc->ctxs.push_back(tctx);
                 for (size_t i = 0; i < cands.size(); ++i) {
-                    dtbl[i] = ggml_new_tensor_2d(tctx, GGML_TYPE_I32, 1, cands[i].l->ffn_up_exps->ne[2]);
+                    dtbl[i] = ggml_new_tensor_2d(tctx, GGML_TYPE_I32, 1, layer_t0(*cands[i].l)->ne[2]);
                     ggml_format_name(dtbl[i], "moe_cache_tbl.%d", cands[i].il);
                     // the layer's per-expert scales (NVFP4's second scale, Inkling 2) on its card: in host memory the scheduler copied each of them to the card
                     // every token, one synchronous copy each (Inkling 2 Mini, one 24 GB card: 132 a token, 802 us of 12.3 ms, 2026-11-29). The host copy stays
                     // for the bell pool's CPU misses (bell_pool_check reads it there).
-                    for (const ggml_tensor * w : { (const ggml_tensor *) cands[i].l->ffn_up_exps, (const ggml_tensor *) cands[i].l->ffn_gate_exps, (const ggml_tensor *) cands[i].l->ffn_down_exps }) {
+                    ggml_tensor * cw[llama_moe_cache_layer_fork::MAX_SL] = {};
+                    const int ncw = layer_expert_tensors(*cands[i].l, cw);
+                    for (const ggml_tensor * w : std::vector<const ggml_tensor *>(cw, cw + ncw)) {
                         ggml_tensor * hs = w ? model.get_w_scale(w) : nullptr;
                         if (!hs || hs->type != GGML_TYPE_F32 || std::any_of(scl.begin(), scl.end(), [&](const auto & q) { return q.first == hs; })) { continue; }
                         ggml_tensor * ds = ggml_new_tensor_1d(tctx, GGML_TYPE_F32, ggml_nelements(hs));
@@ -12587,7 +12629,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // VRAM guard arms, not one device buffer per shadow after it (K3 16k prompt: 736 buffers, 2.5 MiB outside the pool, 2026-11-14)
                 if (pool_on) {
                     int64_t n_all = 0, E = 0;
-                    for (const auto & g2 : groups) { n_all += (int64_t) g2.second.size(); for (const auto & c : g2.second) { E = std::max<int64_t>(E, c.l->ffn_up_exps->ne[2]); } }
+                    for (const auto & g2 : groups) { n_all += (int64_t) g2.second.size(); for (const auto & c : g2.second) { E = std::max<int64_t>(E, layer_t0(*c.l)->ne[2]); } }
                     for (size_t s = 0; s < mc->slot_owner.size(); ++s) { n_all += mc->slot_owner[s] >= 0 && mc->slot_owner[s] != (int) s; }   // a looped layer's later runs: shadows of their own
                     stbl = ggml_new_tensor_1d(tctx, GGML_TYPE_I32, n_all * cs_chunks_max() * GGML_PAD(E, 64));
                     ggml_format_name(stbl, "moe_cache_stbl");
@@ -12638,18 +12680,13 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     mc->layers.push_back({});
                     ls = &mc->layers.back();
                     ls->pub.il       = c.il;
-                    ls->pub.up_src   = c.l->ffn_up_exps;
-                    ls->pub.gate_src = c.l->ffn_gate_exps;
-                    ls->pub.down_src = c.l->ffn_down_exps;
+                    ls->pub.n_sl     = layer_expert_tensors(*c.l, ls->pub.src);
                 }
 
                 if (tables_only) {
-                    ls->pub.host_table = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, ls->pub.up_src->ne[2]);
+                    ls->pub.host_table = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, ls->pub.src[0]->ne[2]);
                     ggml_format_name(ls->pub.host_table, "moe_cache_htbl.%d", c.il);
                 } else {
-                    const ggml_tensor * u = c.l->ffn_up_exps;
-                    const ggml_tensor * g = c.l->ffn_gate_exps;
-                    const ggml_tensor * d = c.l->ffn_down_exps;
                     ls->pub.n_slots = slots;
                     // slower upload link than the fastest GPU (the one prompt processing is sent to); set here,
                     // not when the layer is created: that is the tables-only pass on the CPU buffer type
@@ -12665,13 +12702,12 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         mc->n_links = std::max(mc->n_links, ls->link + 1);
                         mc->link_dev[ls->link] = dv;
                     }
-                    ls->pub.up_c   = ggml_new_tensor_3d(ctx, u->type, u->ne[0], u->ne[1], slots + 1);
-                    ls->pub.gate_c = ggml_new_tensor_3d(ctx, g->type, g->ne[0], g->ne[1], slots + 1);
-                    ls->pub.down_c = ggml_new_tensor_3d(ctx, d->type, d->ne[0], d->ne[1], slots + 1);
+                    for (int k = 0; k < ls->pub.n_sl; ++k) {
+                        const ggml_tensor * t = ls->pub.src[k];
+                        ls->pub.c[k] = ggml_new_tensor_3d(ctx, t->type, t->ne[0], t->ne[1], slots + 1);
+                        ggml_format_name(ls->pub.c[k], "moe_cache_%d.%d", k, c.il);
+                    }
                     ls->pub.dev_table = dtbl[(size_t) (&c - cands.data())];
-                    ggml_format_name(ls->pub.up_c,      "moe_cache_up.%d",   c.il);
-                    ggml_format_name(ls->pub.gate_c,    "moe_cache_gate.%d", c.il);
-                    ggml_format_name(ls->pub.down_c,    "moe_cache_down.%d", c.il);
                 }
             }
 
@@ -12709,7 +12745,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     size_t left = sz_free > sz_margin + want ? sz_free - sz_margin - want : 0;
                     // every expert fits: the tail class also holds the blocks CUDA's room takes from it, or each grow of the room evicts that many of its experts
                     const size_t  back = order.back();
-                    const int32_t top  = poolx_tail_topup(slots, (int32_t) ll[pl.cls[back].members[0]]->ffn_up_exps->ne[2], sz_area + sz_pins, pl.cls[back].B, left);
+                    const int32_t top  = poolx_tail_topup(slots, (int32_t) layer_t0(*ll[pl.cls[back].members[0]])->ne[2], sz_area + sz_pins, pl.cls[back].B, left);
                     nblk[back] += top;
                     left       -= (size_t) top * pl.cls[back].B;
                     // --moe lm-hold-class=1 (layer-major, default off until decode is A/B'd): the ring's class keeps a whole layer in front of the tail area
@@ -12720,7 +12756,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         std::vector<size_t> cb(pl.cls.size()), cl(pl.cls.size());
                         for (size_t c = 0; c < pl.cls.size(); ++c) { cb[c] = pl.cls[c].B; cl[c] = pl.cls[c].members.size(); }
                         const std::vector<int32_t> was = nblk;
-                        const int32_t E_b  = (int32_t) ll[pl.cls[back].members[0]]->ffn_up_exps->ne[2];
+                        const int32_t E_b  = (int32_t) layer_t0(*ll[pl.cls[back].members[0]])->ne[2];
                         const int32_t area = (int32_t) ((sz_area + sz_pins + pl.cls[back].B - 1) / pl.cls[back].B);
                         held = poolx_hold_class(nblk, cb, cl, back, left, E_b + 2 + area);
                         std::string mv;
@@ -12744,9 +12780,9 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 static const bool pool_floor = [] { const char * e = moe_opt("pool-floor"); return e && atoi(e) != 0; }();
                 if (pool_floor && !order.empty()) {
                     const size_t  big = order[0];
-                    const int32_t big_E = (int32_t) ll[pl.cls[big].members[0]]->ffn_up_exps->ne[2];
+                    const int32_t big_E = (int32_t) layer_t0(*ll[pl.cls[big].members[0]])->ne[2];
                     for (size_t c : order) {
-                        const int32_t E = (int32_t) ll[pl.cls[c].members[0]]->ffn_up_exps->ne[2];
+                        const int32_t E = (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2];
                         if (c == big || nblk[c] >= E) { continue; }
                         const int32_t take = (int32_t) (((size_t) (E - nblk[c]) * pl.cls[c].B + pl.cls[big].B - 1) / pl.cls[big].B);
                         if (nblk[big] - take < big_E) { LLAMA_LOG_WARN("moe-cache: pool-floor: no room for a %.2f MiB class of %d blocks\n", pl.cls[c].B / 1048576.0, E); continue; }
@@ -12912,7 +12948,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     moe_cache::pool_state ps;
                     ps.dev = ggml_backend_buft_get_device(buft);
                     ps.B   = pl.cls[c].B;
-                    for (int k = 0; k < 3; ++k) { ps.off[k] = pl.cls[c].off[k]; ps.len[k] = pl.cls[c].len[k]; ps.past[k] = pl.cls[c].past[k]; }
+                    for (int k = 0; k < POOLX_MAXS; ++k) { ps.off[k] = pl.cls[c].off[k]; ps.len[k] = pl.cls[c].len[k]; ps.past[k] = pl.cls[c].past[k]; }
                     ps.owner.assign(gn[c], -4);
                     for (int32_t b = nblk[c] - 1; b >= 0; --b) { ps.owner[b] = -1; ps.free.push_back(b); }
                     ps.home_lo = 0;
@@ -12942,13 +12978,15 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     const size_t tail = vol_lo;   // in front of the tail area
                     for (const pool_class & fc : pf.cls) {
                         const llama_layer * fp    = fl[fc.members[0]];
-                        const ggml_tensor * ft[3] = { fp->ffn_up_exps, fp->ffn_gate_exps, fp->ffn_down_exps };
+                        ggml_tensor * ft[llama_moe_cache_layer_fork::MAX_SL] = {};
+                        const int fn = layer_expert_tensors(*fp, ft);
                         bool have = false;
                         for (const pool_class & oc : pl.cls) {
                             const llama_layer * op    = ll[oc.members[0]];
-                            const ggml_tensor * ot[3] = { op->ffn_up_exps, op->ffn_gate_exps, op->ffn_down_exps };
-                            bool same = oc.B == fc.B;
-                            for (int k = 0; k < 3; ++k) {
+                            ggml_tensor * ot[llama_moe_cache_layer_fork::MAX_SL] = {};
+                            const int on = layer_expert_tensors(*op, ot);
+                            bool same = oc.B == fc.B && on == fn;
+                            for (int k = 0; same && k < fn; ++k) {
                                 same = same && ot[k]->type == ft[k]->type && ot[k]->ne[0] == ft[k]->ne[0] && ot[k]->ne[1] == ft[k]->ne[1] &&
                                        oc.off[k] == fc.off[k] && oc.len[k] == fc.len[k] && oc.past[k] == fc.past[k];
                             }
@@ -12959,7 +12997,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         moe_cache::pool_state ps;
                         ps.dev = ggml_backend_buft_get_device(buft);
                         ps.B   = fc.B;
-                        for (int k = 0; k < 3; ++k) { ps.off[k] = fc.off[k]; ps.len[k] = fc.len[k]; ps.past[k] = fc.past[k]; }
+                        for (int k = 0; k < POOLX_MAXS; ++k) { ps.off[k] = fc.off[k]; ps.len[k] = fc.len[k]; ps.past[k] = fc.past[k]; }
                         ps.owner.assign(gnf, -4);
                         ps.home_lo = ps.home_hi = 0;
                         mc->pool.push_back(std::move(ps));
@@ -12969,14 +13007,14 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         f.n    = gnf;
                         ggml_context * vctx = ggml_init({ ggml_tensor_overhead() * 4, nullptr, true });
                         mc->ctxs.push_back(vctx);
-                        for (int k = 0; k < 3; ++k) {   // the class's views, set by hand as the layers' are below
+                        for (int k = 0; k < fn; ++k) {   // the class's views, set by hand as the layers' are below
                             ggml_tensor * v = ggml_new_tensor_3d(vctx, ft[k]->type, ft[k]->ne[0], ft[k]->ne[1], 1);
                             v->ne[2]  = gnf;
                             v->nb[2]  = fc.B;
                             v->nb[3]  = fc.B * (size_t) gnf;
                             v->buffer = pbuf;
                             v->data   = (uint8_t *) ggml_backend_buffer_get_base(pbuf) + fc.off[k];
-                            ggml_format_name(v, "moe_cache_%s.f%d", k == 0 ? "up" : k == 1 ? "gate" : "down", f.pcls);
+                            ggml_format_name(v, "moe_cache_%d.f%d", k, f.pcls);
                             f.t3[k] = v;
                         }
                         mc->fcls.push_back(f);
@@ -13020,15 +13058,15 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         if (v2_block) { GGML_ASSERT(v2_block % sh.u == 0); sh.u = v2_block; }
                         GGML_ASSERT(sh.off[0] == cl.off[0] && sh.off[1] == cl.off[1] && sh.off[2] == cl.off[2] && sh.n <= cl.B && sh.n <= tail_all && "pool-v2: the heap's expert shape is not the class's");
                         const int64_t ne2 = (int64_t) ((tail_all - sh.n) / sh.u) + 1;
-                        ggml_tensor * t3[3] = { ls->pub.up_c, ls->pub.gate_c, ls->pub.down_c };
-                        for (int k = 0; k < 3; ++k) {
+                        ggml_tensor * t3[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls->pub.c, ls->pub.c + llama_moe_cache_layer_fork::MAX_SL, t3);
+                        for (int k = 0; k < ls->pub.n_sl; ++k) {
                             t3[k]->ne[2]  = ne2;
                             t3[k]->nb[2]  = sh.u;
                             t3[k]->nb[3]  = sh.u * (size_t) ne2;
                             t3[k]->buffer = pbuf;
                             t3[k]->data   = (uint8_t *) ggml_backend_buffer_get_base(pbuf) + cl.off[k];
                         }
-                        const int32_t E = (int32_t) ll[i]->ffn_up_exps->ne[2];
+                        const int32_t E = (int32_t) layer_t0(*ll[i])->ne[2];
                         ls->pub.n_slots = E;   // a slot is the expert; E marks "uncached" in the host tables (-1 in the device tables)
                         ls->pcls        = (int32_t) (pool0 + ci);
                         ls->tbl_mul     = 1;
@@ -13042,8 +13080,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     // bounds check) and so does nothing past it
                     const size_t       u  = mc->pv2 ? pv2_layer_unit(ll[i], cl.B) : cl.B;
                     const int64_t      ne2 = pv2_view_ne2(n, cl.B, u);
-                    ggml_tensor * t3[3] = { ls->pub.up_c, ls->pub.gate_c, ls->pub.down_c };
-                    for (int k = 0; k < 3; ++k) {
+                    ggml_tensor * t3[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls->pub.c, ls->pub.c + llama_moe_cache_layer_fork::MAX_SL, t3);
+                    for (int k = 0; k < ls->pub.n_sl; ++k) {
                         t3[k]->ne[2]  = ne2;   // the class's blocks (pool-v2: their units): the tables hold 0 .. n - 1 (x B / u) or -1 (uncached, skipped)
                         t3[k]->nb[2]  = u;
                         t3[k]->nb[3]  = u * (size_t) ne2;
@@ -13152,7 +13190,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         // the ring reserve (cs_ring_floor). --moe cs-chunks=N: for a layer in N chunks, every call. Else the chunks are picked per call (cs_pick) and
                         // between prompt calls the reserve is the smallest that works (the most chunks whose entry every class holds): the lend and the KV get the rest
                         for (size_t c : order) {
-                            ap.rcls.push_back({ (int32_t) (pool0 + c), (int32_t) ll[pl.cls[c].members[0]]->ffn_up_exps->ne[2], gn[c], pl.cls[c].B, gbase[c], pl.cls[c].members.size() });
+                            ap.rcls.push_back({ (int32_t) (pool0 + c), (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2], gn[c], pl.cls[c].B, gbase[c], pl.cls[c].members.size() });
                         }
                         for (const auto & f : foreign) { ap.rcls.push_back({ f.pcls, f.E, f.gn, f.B, 0, 0 }); }   // no layer of the card: never the most common class
                         size_t fe = 0;
@@ -13171,7 +13209,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             // staged prompts stream a short class through the staging slots: a floor there only cut the lend, the classes lie back to back and the first
                             // one's floor ends it (2026-11-12 gate vs b15065: GLM 3.0 CUDA0 18.1 -> 8.9 GiB lendable, passes 10144 -> 4512; MiMo's 2nd card room 1387 MiB)
                             if (!pp_no_staging()) { break; }
-                            const int32_t E = (int32_t) ll[pl.cls[(size_t) (sg.pcls - (int32_t) pool0)].members[0]]->ffn_up_exps->ne[2];
+                            const int32_t E = (int32_t) layer_t0(*ll[pl.cls[(size_t) (sg.pcls - (int32_t) pool0)].members[0]])->ne[2];
                             if (sg.n >= E) { ap.floor_end = std::min(ap.floor_end, sg.base + (size_t) (sg.n - E) * sg.B); }
                         }
                         // on a block edge of the class whose blocks lie there: the lend and the KV rows mark whole blocks (the homes are disjoint, one class holds the edge)
@@ -13229,7 +13267,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             v.cls_base[pool0 + c] = gbase[c];
                             v.cls_n[pool0 + c]    = ps.off[2] + ps.len[2] + ps.past[2];   // pv2_shape_of's bytes
                         }
-                        for (const auto & l : mc->layers) { v.E = std::max(v.E, (int32_t) l.pub.up_src->ne[2]); }
+                        for (const auto & l : mc->layers) { v.E = std::max(v.E, (int32_t) l.pub.src[0]->ne[2]); }
                         LLAMA_LOG_WARN("moe-cache: pool-v2 on %s: the heap [0, %.0f) MiB kept as a shadow of the size classes (every expert's place, the lent, zone and room "
                                 "blocks), checked against them once a call; it places nothing yet\n", ggml_backend_buft_name(buft), ap.tail_real / 1048576.0);
                     }
@@ -13280,20 +13318,18 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             }
             std::vector<layer_state *> slow_ls;
             for (auto & l : mc->layers) {
-                if ((l.link != 0 || jit_pool_all) && l.pub.up_c) { slow_ls.push_back(&l); }
+                if ((l.link != 0 || jit_pool_all) && l.pub.c[0]) { slow_ls.push_back(&l); }
             }
             if (fb && !slow_ls.empty()) {
                 ggml_init_params ip = { ggml_tensor_overhead()*(slow_ls.size()*4 + 8), nullptr, true };
                 ggml_context * ctx = ggml_init(ip);
                 for (auto * l : slow_ls) {
-                    const ggml_tensor * u = l->pub.up_src, * g = l->pub.gate_src, * d = l->pub.down_src;
-                    l->pub.jit_up_c   = ggml_new_tensor_3d(ctx, u->type, u->ne[0], u->ne[1], jit_pool + 1);
-                    l->pub.jit_gate_c = ggml_new_tensor_3d(ctx, g->type, g->ne[0], g->ne[1], jit_pool + 1);
-                    l->pub.jit_down_c = ggml_new_tensor_3d(ctx, d->type, d->ne[0], d->ne[1], jit_pool + 1);
-                    l->pub.jit_table  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, u->ne[2]);
-                    ggml_format_name(l->pub.jit_up_c,   "moe_jit_up.%d",   l->pub.il);
-                    ggml_format_name(l->pub.jit_gate_c, "moe_jit_gate.%d", l->pub.il);
-                    ggml_format_name(l->pub.jit_down_c, "moe_jit_down.%d", l->pub.il);
+                    for (int k = 0; k < l->pub.n_sl; ++k) {
+                        const ggml_tensor * t = l->pub.src[k];
+                        l->pub.jit_c[k] = ggml_new_tensor_3d(ctx, t->type, t->ne[0], t->ne[1], jit_pool + 1);
+                        ggml_format_name(l->pub.jit_c[k], "moe_jit_%d.%d", k, l->pub.il);
+                    }
+                    l->pub.jit_table  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, l->pub.src[0]->ne[2]);
                     ggml_format_name(l->pub.jit_table,  "moe_jit_tbl.%d",  l->pub.il);
                 }
                 ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, fb);
@@ -13306,7 +13342,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     LLAMA_LOG_INFO("moe-cache: JIT pool %d slots x %zu slower-link layers on %s (%.0f MiB)\n", jit_pool, slow_ls.size(),
                             ggml_backend_dev_name(fd), ggml_backend_buffer_get_size(buf)/1048576.0);
                 } else {
-                    for (auto * l : slow_ls) { l->pub.jit_up_c = l->pub.jit_gate_c = l->pub.jit_down_c = l->pub.jit_table = nullptr; }
+                    for (auto * l : slow_ls) { for (auto & t : l->pub.jit_c) { t = nullptr; } l->pub.jit_table = nullptr; }
                     ggml_free(ctx);
                 }
             }
@@ -13316,7 +13352,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         // for those types (and MMQ/mmf, host sort) break on duplicate ids: only quantized mmvq/mmvf are dup-safe
         if (ok) {
             for (auto & ls : mc->layers) {
-                for (const ggml_tensor * t : { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src }) {
+                for (const ggml_tensor * t : ls.pub.srcs()) {
                     if (!ggml_is_quantized(t->type)) {
                         LLAMA_LOG_WARN("%s: expert cache disabled: %s experts are not quantized (duplicate dummy slots are unsafe)\n",
                                 __func__, ggml_type_name(t->type));
@@ -13343,7 +13379,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         size_t vram = 0;
         std::vector<ggml_backend_buffer_t> pool_seen;
         for (auto & ls : mc->layers) {
-            const int64_t n_expert = ls.pub.up_src->ne[2];
+            const int64_t n_expert = ls.pub.src[0]->ne[2];
             const int32_t ns = ls.pub.n_slots;
             ls.n_cache = ls.pcls >= 0 ? ls.n_cache : ns > 2*n_stream ? ns - n_stream : ns;   // pool: the share set at allocation (heuristics only)
             ls.is_stream.assign(ns, 0);
@@ -13366,8 +13402,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             ls.prot.assign(n_expert, 0);
             ls.relevance.assign(n_expert, 0.0f);
             ls.ghost_flag.assign(n_expert, 0);
-            const ggml_tensor * srcs[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-            for (int k = 0; k < 3; ++k) {
+            const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
+            for (int k = 0; k < ls.pub.n_sl; ++k) {
                 if (!file_location(model, srcs[k], &ls.src_fd[k], &ls.src_offs[k])) {
                     ls.src_fd[k] = -1;
                 }
@@ -13410,17 +13446,16 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 ggml_backend_tensor_set(ls.pub.jit_table, none.data(), 0, n_expert*sizeof(int32_t));
             }
 
-            mc->by_up_src[ls.pub.up_src] = &ls - mc->layers.data();
-            mc->by_src[ls.pub.up_src]   = { (size_t) (&ls - mc->layers.data()), 0 };
-            mc->by_src[ls.pub.gate_src] = { (size_t) (&ls - mc->layers.data()), 1 };
-            mc->by_src[ls.pub.down_src] = { (size_t) (&ls - mc->layers.data()), 2 };
-            if (ls.pcls < 0) { vram += ggml_nbytes(ls.pub.up_c) + ggml_nbytes(ls.pub.gate_c) + ggml_nbytes(ls.pub.down_c); }
-            else if (ls.pub.up_c->buffer && std::find(pool_seen.begin(), pool_seen.end(), ls.pub.up_c->buffer) == pool_seen.end()) {   // pool: the layers' tensors are views of one buffer, counted once (the sum of the views said 546 GB for a 4.5 GB pool)
-                pool_seen.push_back(ls.pub.up_c->buffer);
-                vram += ggml_backend_buffer_get_size(ls.pub.up_c->buffer);
+            mc->by_up_src[ls.pub.src[0]] = &ls - mc->layers.data();
+            mc->by_src[ls.pub.src[0]]   = { (size_t) (&ls - mc->layers.data()), 0 };
+            for (int k = 1; k < ls.pub.n_sl; ++k) { mc->by_src[ls.pub.src[k]] = { (size_t) (&ls - mc->layers.data()), k }; }
+            if (ls.pcls < 0) { for (ggml_tensor * t : ls.pub.cs()) { vram += ggml_nbytes(t); } }
+            else if (ls.pub.c[0]->buffer && std::find(pool_seen.begin(), pool_seen.end(), ls.pub.c[0]->buffer) == pool_seen.end()) {   // pool: the layers' tensors are views of one buffer, counted once (the sum of the views said 546 GB for a 4.5 GB pool)
+                pool_seen.push_back(ls.pub.c[0]->buffer);
+                vram += ggml_backend_buffer_get_size(ls.pub.c[0]->buffer);
             }
             LLAMA_LOG_DEBUG("moe-cache: init layer %d '%s' %zu bytes/expert\n",
-                    ls.pub.il, ls.pub.up_src->name, ls.pub.up_src->nb[2]);
+                    ls.pub.il, ls.pub.src[0]->name, ls.pub.src[0]->nb[2]);
         }
 
         // fork: LLAMA_ASYNC_LOAD: the rest of the init needs no weight bytes on the default path, so it and the graph reserves after it run under the reads. What does read them waits
@@ -13431,9 +13466,9 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             bool   any_file   = false;
             bool   any_repack = false; // host memory isn't the file layout: must upload from the file
             for (auto & ls : mc->layers) {
-                max_expert = std::max(max_expert, ls.pub.up_src->nb[2] + ls.pub.gate_src->nb[2] + ls.pub.down_src->nb[2]);
-                any_file   |= ls.src_fd[0] >= 0 && ls.src_fd[1] >= 0 && ls.src_fd[2] >= 0;
-                any_repack |= !ggml_backend_buffer_is_host(ls.pub.up_src->buffer);
+                max_expert = std::max(max_expert, ls.pub.nb2_sum());
+                any_file   |= ls.all_fd();
+                any_repack |= !ggml_backend_buffer_is_host(ls.pub.src[0]->buffer);
             }
             ggml_backend_dev_t gpu = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mc->bufs.back()));
             // default: copy from the mmap'd host memory (measured faster); pread path is opt-in
@@ -13452,7 +13487,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 mc->staging.push_back(b);
             }
             // weights loaded without mmap (--load-mode pin) sit in the GPU's pinned host buffer: direct DMA
-            const bool src_pinned = gpu && ggml_backend_buffer_get_type(mc->layers[0].pub.up_src->buffer) == ggml_backend_dev_host_buffer_type(gpu);
+            const bool src_pinned = gpu && ggml_backend_buffer_get_type(mc->layers[0].pub.src[0]->buffer) == ggml_backend_dev_host_buffer_type(gpu);
             if (bounce_kb > 0 && mc->staging[0] && !use_pread && !src_pinned) {   // pinned weights are DMA'd directly: a bounce would only add a copy
                 mc->staging_size  = max_expert;
                 mc->bounce_bytes  = std::min<size_t>(bounce_kb << 10, max_expert);
@@ -13476,7 +13511,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     } else {   // the preheat: the share of the mapped experts the pin planner leaves to the page cache (--moe pin-cache, 0.15)
                         double mapped = 0.0;
                         for (const auto & ls3 : mc->layers) {
-                            for (const ggml_tensor * t3 : { ls3.pub.up_src, ls3.pub.gate_src, ls3.pub.down_src }) {
+                            for (const ggml_tensor * t3 : ls3.pub.srcs()) {
                                 if (t3->buffer && ggml_backend_buffer_get_type(t3->buffer) != mc->pin_buft) { mapped += (double) t3->nb[2] * (double) t3->ne[2]; }   // only the tensors that stayed mapped
                             }
                         }
@@ -13484,8 +13519,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         mc->pin_budget = (size_t) (mapped * (pc ? std::min(0.9, std::max(0.0, atof(pc))) : 0.15));
                     }
                     for (auto & ls2 : mc->layers) {
-                        const ggml_tensor * ps[3] = { ls2.pub.up_src, ls2.pub.gate_src, ls2.pub.down_src };
-                        for (int k2 = 0; k2 < 3; ++k2) {
+                        const ggml_tensor * ps[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls2.pub.src, ls2.pub.src + llama_moe_cache_layer_fork::MAX_SL, ps);
+                        for (int k2 = 0; k2 < ls2.pub.n_sl; ++k2) {
                             const size_t ne = (size_t) ps[k2]->ne[2];
                             ls2.pin_ptr[k2].reset(new std::atomic<const char *>[ne]);
                             for (size_t e2 = 0; e2 < ne; ++e2) { ls2.pin_ptr[k2][e2].store(nullptr); }
@@ -13499,8 +13534,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             if (const char * rd = moe_opt("read-direct"); !(rd && rd[0] == '0') && gpu && !mc->staging[0]) {   // default on (user 2026-11-02, with pin-mlock: DS prompt 263 -> 341 t/s); =0 switches it off
                 ggml_backend_buffer_type_t pinned_buft = ggml_backend_dev_host_buffer_type(gpu);
                 for (auto & ls2 : mc->layers) {
-                    const ggml_tensor * ps[3] = { ls2.pub.up_src, ls2.pub.gate_src, ls2.pub.down_src };
-                    for (int k2 = 0; k2 < 3; ++k2) {
+                    const ggml_tensor * ps[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls2.pub.src, ls2.pub.src + llama_moe_cache_layer_fork::MAX_SL, ps);
+                    for (int k2 = 0; k2 < ls2.pub.n_sl; ++k2) {
                         if (ls2.src_fd[k2] < 0 || !ps[k2]->buffer || ggml_backend_buffer_get_type(ps[k2]->buffer) == pinned_buft) { continue; }
                         auto it = mc->rd_fds.find(ls2.src_fd[k2]);
                         if (it == mc->rd_fds.end()) {
@@ -13537,7 +13572,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 size_t locked = 0, failed = 0;
                 const int64_t t_ml = ggml_time_us();
                 for (auto & ls2 : mc->layers) {
-                    for (const ggml_tensor * t : { ls2.pub.up_src, ls2.pub.gate_src, ls2.pub.down_src }) {
+                    for (const ggml_tensor * t : ls2.pub.srcs()) {
                         if (!t->buffer || ggml_backend_buffer_get_type(t->buffer) != pinned_buft || !seen.insert(t->buffer).second) { continue; }
                         const size_t n = ggml_backend_buffer_get_size(t->buffer);
                         const uintptr_t b0 = (uintptr_t) ggml_backend_buffer_get_base(t->buffer) & ~(uintptr_t) 4095;
@@ -13662,7 +13697,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     mc->in_flight_stream += j.stream || j.bg;
                     if (const int k = mc->layers[j.layer_idx].link; k >= 0 && k < MAX_LINKS) {   // the decode ledger (bg_link_ok): this job's bytes in the link's window
                         const auto & lq = mc->layers[j.layer_idx];
-                        const uint64_t jb = (uint64_t) (lq.pub.up_src->nb[2] + lq.pub.gate_src->nb[2] + lq.pub.down_src->nb[2]);
+                        const uint64_t jb = (uint64_t) (lq.pub.nb2_sum());
                         (j.bg ? mc->lw_bg_b[k] : mc->lw_dem_b[k]) += jb;
                     }
                     if (j.refill && j.bg) { g_rf_lk += t_l1 - t_l0; g_rf_cv += t_l2 - t_l1; g_rf_pk += ggml_time_us() - t_l2; }
@@ -13719,12 +13754,12 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 const int64_t gw_start = mc->gate_wait_us; int n_rp = 0, n_pin = 0;   // dev: refill line
                 static const bool refill_gated = [] { const char * v = moe_opt("refill-gate"); return v && atoi(v) != 0; }();
                 const int  gate       = upload_gate_for((int) knobs().gate, j.refill || j.boot, refill_gated);
-                ggml_tensor *       dsts[3] = { ls.pub.up_c,   ls.pub.gate_c,   ls.pub.down_c   };
-                const ggml_tensor * srcs[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
+                ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.c, ls.pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
+                const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
                 int64_t t_read = 0;
                 bool nosync_used = false;   // some tensor of this job was queued without a sync: wait for all of them once, after the loop
                 bool up_failed   = false;   // a tensor of this job could not be uploaded: the job is dropped (skipped), the slot must not be published as holding the expert
-                for (int k = 0; k < 3; ++k) {
+                for (int k = 0; k < ls.pub.n_sl; ++k) {
                     const size_t sz = srcs[k]->nb[2];
                     const int64_t link_mbs = (int64_t) ((mc->gbs_link[ls.link] > 0 ? mc->gbs_link[ls.link] : 10.0) * 1e3);
                     if (gate >= 3 && mc->ddr_mbs + link_mbs > (int64_t) (knobs().ddr_gbs * 1e3)) {
@@ -13870,7 +13905,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     led_upload(mc, "up-done", j.layer_idx, j.expert, j.slot, j.bg);
                     j.t_done  = ggml_time_us();
                     // g_rf_b: the job's three slices (was ls.v2n: 0 with pool-v2 off, so the refill line said 0.00 GB)
-                    if (j.refill && j.bg) { g_rf_n++; g_rf_b += (int64_t) (srcs[0]->nb[2] + srcs[1]->nb[2] + srcs[2]->nb[2]); g_rf_busy += j.t_done - t0; g_rf_t1 = j.t_done; g_rf_rrd += t_read; g_rf_rsy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_rbn++; g_rf_rbs += d_sy; } }
+                    if (j.refill && j.bg) { g_rf_n++; g_rf_b += (int64_t) (ls.pub.nb2_sum()); g_rf_busy += j.t_done - t0; g_rf_t1 = j.t_done; g_rf_rrd += t_read; g_rf_rsy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_rbn++; g_rf_rbs += d_sy; } }
                     else if (g_rf_t0.load() != 0) { g_rf_on++; g_rf_ob += j.t_done - t0; g_rf_os += j.stream; g_rf_ou += j.urgent; g_rf_or += j.refill; g_rf_og += mc->gate_wait_us - gw_start; g_rf_orp += n_rp; g_rf_opin += n_pin; g_rf_ord += t_read; g_rf_obb += (int64_t) ls.v2n; g_rf_osy += d_sy; if (busy_start || mc->cpu_busy) { g_rf_obn++; g_rf_obs += d_sy; } }   // dev: other uploads while a refill runs
                     if (j.stream) {
                         mc->st_up[ls.link]++;
@@ -13899,7 +13934,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             double & lc = mc->copy_link[ls.link];
                             lr = first ? j.read_us : 0.9*lr + 0.1*j.read_us;
                             lc = first ? j.copy_us : 0.9*lc + 0.1*j.copy_us;
-                            const double gbs = (double) (srcs[0]->nb[2] + srcs[1]->nb[2] + srcs[2]->nb[2]) / std::max(1.0, dt) / 1e3;
+                            const double gbs = (double) (ls.pub.nb2_sum()) / std::max(1.0, dt) / 1e3;
                             double & lg = mc->gbs_link[ls.link];
                             lg = first ? gbs : 0.9*lg + 0.1*gbs;
                             mc->gbs_all = mc->n_uploads == 1 ? gbs : 0.9*mc->gbs_all + 0.1*gbs;
@@ -13918,7 +13953,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     LLAMA_LOG_WARN("moe-cache: refill uploads sync once per %zu MiB (--moe refill-batch=%s; 0: per job)\n", mb, v ? v : "unset"); return mb << 20; }();
                 if (refill_batch && nosync_used && ((j.refill && j.bg) || j.boot) && !up_failed) {
                     pend.push_back(finish);
-                    pend_bytes += (size_t) (srcs[0]->nb[2] + srcs[1]->nb[2] + srcs[2]->nb[2]);
+                    pend_bytes += (size_t) (ls.pub.nb2_sum());
                     if (pend_bytes >= refill_batch) { flush_pend(); }
                     continue;
                 }
@@ -13954,8 +13989,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             const char * e = moe_opt("drop");
             const double ram = (double) sysconf(_SC_PHYS_PAGES) * (double) sysconf(_SC_PAGESIZE);
             ggml_backend_dev_t gpu = mc->bufs.empty() ? nullptr : ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mc->bufs.back()));
-            const bool mmapd = !mc->layers.empty() && ggml_backend_buffer_is_host(mc->layers[0].pub.up_src->buffer) &&
-                !(gpu && ggml_backend_buffer_get_type(mc->layers[0].pub.up_src->buffer) == ggml_backend_dev_host_buffer_type(gpu));
+            const bool mmapd = !mc->layers.empty() && ggml_backend_buffer_is_host(mc->layers[0].pub.src[0]->buffer) &&
+                !(gpu && ggml_backend_buffer_get_type(mc->layers[0].pub.src[0]->buffer) == ggml_backend_dev_host_buffer_type(gpu));
             // opt-in: MiMo on 1 GPU measured -9% (a small, churning cache drops and re-reads too often);
             // next: drop only experts that stayed cached long
             mc->drop_cached = e && atoi(e) != 0 && mmapd;
@@ -14010,7 +14045,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             {
                 const char * ra = moe_opt("predict-ra");
                 ggml_backend_dev_t gpu = mc->bufs.empty() ? nullptr : ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mc->bufs.back()));
-                const auto * src = mc->layers.empty() ? nullptr : mc->layers[0].pub.up_src;
+                const auto * src = mc->layers.empty() ? nullptr : mc->layers[0].pub.src[0];
                 mc->pred_ra = ra && atoi(ra) != 0 && src && ggml_backend_buffer_is_host(src->buffer) &&
                     !(gpu && ggml_backend_buffer_get_type(src->buffer) == ggml_backend_dev_host_buffer_type(gpu));
             }
@@ -14021,10 +14056,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 const char * a  = moe_opt("predict-ahead");
                 const char * mu = moe_opt("predict-mu");
                 int ahead = 2;
-                if (!a && knobs().lead != 0 && !mc->layers.empty() && mc->layers[0].pub.up_src && mc->layers[0].pub.gate_src && mc->layers[0].pub.down_src) {
+                if (!a && knobs().lead != 0 && !mc->layers.empty() && mc->layers[0].pub.n_sl > 0) {
                     // lookahead long enough for the slowest link: its upload time (probed alone speed, x2 for the contention seen under load) over a 1 ms layer
                     const auto & p0 = mc->layers[0].pub;
-                    const double eb = (double) (p0.up_src->nb[2] + p0.gate_src->nb[2] + p0.down_src->nb[2]);
+                    const double eb = (double) (p0.nb2_sum());
                     int lead_max = 1;
                     for (int k = 0; k < mc->n_links; ++k) {
                         if (mc->gbs_link[k] > 0) { lead_max = std::max(lead_max, (int) std::ceil(2.0 * eb / (mc->gbs_link[k] * 1e9) * 1e3)); }
@@ -14067,7 +14102,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // the routers' input width: the expert input, or the full hidden state where the experts run in a latent space (Kimi K3.1: routers 7168 wide,
                 // experts 3584; the graph then feeds the predictor the router's own input)
                 const ggml_tensor * r0 = pub.il + 1 < (int) model.layers.size() ? model.layers[pub.il + 1].ffn_gate_inp : nullptr;
-                const int64_t n_embd = r0 && r0->ne[0] == (int64_t) model.hparams.n_embd ? r0->ne[0] : pub.up_src->ne[0];
+                const int64_t n_embd = r0 && r0->ne[0] == (int64_t) model.hparams.n_embd ? r0->ne[0] : pub.src[0]->ne[0];
                 std::vector<ggml_tensor *> routers;
                 for (int k = 0; k < std::max(1, mc->pred_ahead) && li + 1 + k < nl; ++k) {
                     const int il = mc->layers[li + 1 + k].pub.il;
@@ -14199,7 +14234,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         ggml_set_moe_obs_callback(moe_obs_cb, mc);
         ggml_backend_set_moe_read_fn_fork(mc->rd_src.empty() ? nullptr : moe_read_fn, mc);
         if (const char * br = moe_opt("batch-reads"); br && br[0] != '0') {   // SSD streaming only (user 2026-11-11: "only as separate ssd only mode keeping prev modes as before")
-            const bool ssd = !mc->rd_src.empty() && std::any_of(mc->layers.begin(), mc->layers.end(), [](const layer_state & ls) { return ls.src_dfd[0] >= 0 || ls.src_dfd[1] >= 0 || ls.src_dfd[2] >= 0; });
+            const bool ssd = !mc->rd_src.empty() && std::any_of(mc->layers.begin(), mc->layers.end(), [](const layer_state & ls) { return ls.any_dfd(); });
             ggml_backend_set_moe_read_batch_fn_fork(ssd ? moe_read_batch_fn : nullptr, mc);
             LLAMA_LOG_WARN("moe-cache: batch-reads %s\n", ssd ? "on: the file runs of an upload round read as one queue, 32 x 1 MiB in flight" : "ignored: no expert tensor reads from the SSD");
         }
@@ -14219,11 +14254,11 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             // per-layer histograms (one small kernel per layer), read once per prompt in llama_moe_cache_prefill_report_fork: which experts the prompt used goes
             // into the cache's use counts (its heat for the answer), as the host callback did when it was on (GGML_PF_COUNT), without its host cost.
             const char * pc = moe_opt("pf-count");
-            if ((!pc || pc[0] != '0') && !mc->layers.empty() && mc->layers[0].pub.up_src) {
+            if ((!pc || pc[0] != '0') && !mc->layers.empty() && mc->layers[0].pub.src[0]) {
                 typedef bool (*obs_init_t)(int, int, int);
                 int n_layer = 0;
                 for (const auto & l : mc->layers) { n_layer = std::max(n_layer, l.pub.il + 1); }
-                const int n_expert = (int) mc->layers[0].pub.up_src->ne[2];
+                const int n_expert = (int) mc->layers[0].pub.src[0]->ne[2];
                 for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
                     ggml_backend_dev_t d = ggml_backend_dev_get(i);
                     // the card's own backend: chosen by "has the scratch hook", CUDA's init was called with a Vulkan card's index once Vulkan had that hook too
@@ -14272,7 +14307,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
 // (same eviction score as the step's swaps), so the upload also serves later tokens.
 // A CPU-repacked expert tensor (non-host buffer of the CPU device) holds another byte layout than the GPU's blocks: ->data must not be uploaded. Only the upload workers can serve it, from the file.
 static bool experts_in_file_layout(const llama_moe_cache_layer_fork * pub) {
-    return ggml_backend_buffer_is_host(pub->up_src->buffer) && ggml_backend_buffer_is_host(pub->gate_src->buffer) && ggml_backend_buffer_is_host(pub->down_src->buffer);
+    for (const ggml_tensor * t : pub->srcs()) { if (!ggml_backend_buffer_is_host(t->buffer)) { return false; } }
+    return pub->n_sl > 0;
 }
 // A JIT upload of an expert that stayed mapped (no pinned copy, not in the pool): the slice is read with O_DIRECT into a pinned ring slot and DMA'd from there. A DMA
 // from the mapping itself page-faults the SSD through the page cache and bounces (GLM 3.5 2026-11-08, 101 GiB pinned, 17.9 GiB mapped: 257k-390k major faults per 12k
@@ -14337,8 +14373,8 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 }
             }
             if (!need.empty()) {   // the three tensors in one call: their reads run together and the step waits once, not three times in a row
-                const void * keys[3] = { pub->up_src, pub->gate_src, pub->down_src };
-                ggml_rampool_need_fork(keys, 3, need.data(), (int) need.size());
+                const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, keys);
+                ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size());
             }
             break;
         }
@@ -14396,15 +14432,15 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     // pool block too (GLM 3.5 map-guard 2026-11-08: the 2-token call at start read blk.3.ffn_gate_exps through the mapping while 3694 preloads were queued)
     auto need_inflight = [&]() {
         if (!prompt || !mc->rp_on || !ls.rp_tab[0] || inflight.empty()) { return; }
-        const void * keys[3] = { pub->up_src, pub->gate_src, pub->down_src };
+        const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, keys);
         if (lock.owns_lock()) { lock.unlock(); }
-        ggml_rampool_need_fork(keys, 3, inflight.data(), (int) inflight.size());
+        ggml_rampool_need_fork(keys, rp_n_keys(keys), inflight.data(), (int) inflight.size());
     };
     if (miss.empty()) {
         need_inflight();
         return;
     }
-    const double S   = (double) (pub->up_src->nb[2] + pub->gate_src->nb[2] + pub->down_src->nb[2]);
+    const double S   = (double) (pub->nb2_sum());
     const double rc  = cpu_gbs_now(mc) * 1e3; // bytes/us, 0 = not measured: nothing is computed on the CPU then
     const double rcc = knobs().ddr_gbs > 0.0 ? std::min(rc, std::max(0.0, knobs().ddr_gbs * 1e3 - rl * 1e3)) : rc;   // the RAM budget, when it is known
     const double rlb = rl * 1e3;
@@ -14415,9 +14451,9 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     auto need_left = [&](int from) {
         if (!prompt || !mc->rp_on || !ls.rp_tab[0]) { return; }
         if (from < m) {
-            const void * keys[3] = { pub->up_src, pub->gate_src, pub->down_src };
+            const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, keys);
             lock.unlock();
-            ggml_rampool_need_fork(keys, 3, miss.data() + from, m - from);
+            ggml_rampool_need_fork(keys, rp_n_keys(keys), miss.data() + from, m - from);
         }
         need_inflight();
     };
@@ -14427,7 +14463,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     const double rcm = mc->cpu_gbs_mapped > 0 ? mc->cpu_gbs_mapped * 1e3 : rc;
     // held by the pool only when all three tensors are (the pool admits an expert whole since 2026-11-08; before, an expert with its down tensor out counted as held and the
     // CPU kernel read that tensor through the mapping: DS 12k 1000 major faults/s)
-    auto in_pool = [&](int32_t e) { return ls.rp_tab[0] && ls.rp_tab[0][e] && ls.rp_tab[1] && ls.rp_tab[1][e] && ls.rp_tab[2] && ls.rp_tab[2][e]; };
+    auto in_pool = [&](int32_t e) { for (int k = 0; k < ls.pub.n_sl; ++k) { if (!ls.rp_tab[k] || !ls.rp_tab[k][e]) { return false; } } return ls.pub.n_sl > 0; };
     auto mapped = [&](int32_t e) { return ls.src_dfd[0] >= 0 && !(ls.pin_ptr[0] && ls.pin_ptr[0][e].load(std::memory_order_acquire)) && !in_pool(e); };
     // bytes at the RAM rate that cost the same CPU time. With the pool on, the mapping is not a source (user 2026-11-08: no second copy in the page cache): an expert the pool does
     // not hold is uploaded, read O_DIRECT into the pinned ring (jit_direct_src), never computed from page faults, so its CPU cost is unbounded here and the sort puts it first
@@ -14508,9 +14544,9 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 ls.pool_expert[ps] = -1;
                 set_table_entry(ls.pub, old, ls.pub.n_slots); // back to the CPU
             }
-            const ggml_tensor * srcs[3] = { pub->up_src,   pub->gate_src,   pub->down_src   };
-            ggml_tensor *       dsts[3] = { pub->jit_up_c, pub->jit_gate_c, pub->jit_down_c };
-            for (int k = 0; k < 3; ++k) {
+            const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, srcs);
+            ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->jit_c, pub->jit_c + llama_moe_cache_layer_fork::MAX_SL, dsts);
+            for (int k = 0; k < pub->n_sl; ++k) {
                 const size_t sz = srcs[k]->nb[2];
                 const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], id) : nullptr;   // the pool's pinned block, not the mapping (see the slot path below)
                 std::unique_lock<std::mutex> jl(mc->jit_mu, std::defer_lock);
@@ -14573,9 +14609,9 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
         pool_take(mc, jli, slot);
         led_upload(mc, "jit-up", jli, id, slot, false);
         // async on the chain's stream: the chain (launched next) runs after the copies
-        const ggml_tensor * srcs[3] = { pub->up_src, pub->gate_src, pub->down_src };
-        ggml_tensor *       dsts[3] = { pub->up_c,   pub->gate_c,   pub->down_c   };
-        for (int k = 0; k < 3; ++k) {
+        const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, srcs);
+        ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->c, pub->c + llama_moe_cache_layer_fork::MAX_SL, dsts);
+        for (int k = 0; k < pub->n_sl; ++k) {
             const size_t sz = srcs[k]->nb[2];
             // the pool's pinned block when it holds the expert (stamped: it stays until the graph after next): with rampool the tensor's own pointer is the
             // unpopulated mapping, and a DMA from it page-faults the SSD and bounces (GLM 3.5 rampool5: first 1938-token call 43.8 s against 17.6, 78 GB of faults)
@@ -14714,18 +14750,18 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
         const auto same_t = [](const ggml_tensor * a, const ggml_tensor * b) { return a->type == b->type && a->ne[0] == b->ne[0] && a->ne[1] == b->ne[1]; };
         const layer_state * twin = nullptr;
         for (const auto & l : mc->layers) {
-            if (l.link != k || l.pcls < 0 || !same_t(l.pub.up_c, L.pub.up_c) || !same_t(l.pub.gate_c, L.pub.gate_c) || !same_t(l.pub.down_c, L.pub.down_c)) { continue; }
+            if (l.link != k || l.pcls < 0 || l.pub.n_sl != L.pub.n_sl || [&] { for (int k = 0; k < L.pub.n_sl; ++k) { if (!same_t(l.pub.c[k], L.pub.c[k])) { return true; } } return false; }()) { continue; }
             const auto & pb = mc->pool[l.pcls];
             bool same = pb.B == pa.B;
-            for (int t = 0; t < 3; ++t) { same = same && pb.off[t] == pa.off[t] && pb.len[t] == pa.len[t] && pb.past[t] == pa.past[t]; }
+            for (int t = 0; t < POOLX_MAXS; ++t) { same = same && pb.off[t] == pa.off[t] && pb.len[t] == pa.len[t] && pb.past[t] == pa.past[t]; }
             if (same) { twin = &l; break; }
         }
         const moe_cache::fcls_t * ftw = nullptr;   // no layer of that card has the shape: its class without home blocks (alloc_group)
         for (const auto & f : mc->fcls) {
-            if (twin || ftw || f.dev != dev || !same_t(f.t3[0], L.pub.up_c) || !same_t(f.t3[1], L.pub.gate_c) || !same_t(f.t3[2], L.pub.down_c)) { continue; }
+            if (twin || ftw || f.dev != dev || [&] { for (int k = 0; k < L.pub.n_sl; ++k) { if (!same_t(f.t3[k], L.pub.c[k])) { return true; } } return false; }()) { continue; }
             const auto & pb = mc->pool[f.pcls];
             bool same = pb.B == pa.B;
-            for (int t = 0; t < 3; ++t) { same = same && pb.off[t] == pa.off[t] && pb.len[t] == pa.len[t] && pb.past[t] == pa.past[t]; }
+            for (int t = 0; t < POOLX_MAXS; ++t) { same = same && pb.off[t] == pa.off[t] && pb.len[t] == pa.len[t] && pb.past[t] == pa.past[t]; }
             if (same) { ftw = &f; }
         }
         const bool have = twin || ftw;
@@ -14748,13 +14784,11 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
             layer_state & sh = mc->shadows.back();
             sh.pub            = L.pub;   // the host sources (the RAM pool's keys), il
             if (run) { sh.pub.il = il; }   // a later run's: its slot
-            sh.pub.up_c       = twin ? twin->pub.up_c   : ftw->t3[0];
-            sh.pub.gate_c     = twin ? twin->pub.gate_c : ftw->t3[1];
-            sh.pub.down_c     = twin ? twin->pub.down_c : ftw->t3[2];
+            for (int q = 0; q < L.pub.n_sl; ++q) { sh.pub.c[q] = twin ? twin->pub.c[q] : ftw->t3[q]; }
             sh.pub.n_slots    = twin ? twin->pub.n_slots : ftw->n;
             sh.pub.dev_table  = dt;
             sh.pub.host_table = ggml_new_tensor_2d(hctx, GGML_TYPE_I32, 1, E);
-            sh.pub.jit_n = 0; sh.pub.up_m = sh.pub.gate_m = sh.pub.down_m = nullptr; sh.pub.pred_w = sh.pub.pred_all = sh.pub.pred_mu = sh.pub.pred_q = nullptr;
+            sh.pub.jit_n = 0; for (auto & t : sh.pub.m) { t = nullptr; } sh.pub.pred_w = sh.pub.pred_all = sh.pub.pred_mu = sh.pub.pred_q = nullptr;
             if (run) { ggml_format_name(dt, "moe_cache_tbl.%d.r%d.s%d.%d", L.pub.il, il, k, chunk); }
             else     { ggml_format_name(dt, "moe_cache_tbl.%d.s%d.%d", L.pub.il, k, chunk); }
             int32_t * h = (int32_t *) sh.pub.host_table->data;
@@ -14765,7 +14799,7 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
             sh.home_li = (int32_t) li;
             sh.pcls = twin ? twin->pcls : ftw->pcls;
             sh.tbl_mul = twin ? twin->tbl_mul : 1;   // the views it borrows step as its twin's (a foreign class keeps nb[2] = its block)
-            for (int t = 0; t < 3; ++t) { sh.src_fd[t] = L.src_fd[t]; sh.src_dfd[t] = L.src_dfd[t]; sh.src_offs[t] = L.src_offs[t]; sh.src_stride[t] = L.src_stride[t]; sh.rp_tab[t] = L.rp_tab[t]; }
+            for (int t = 0; t < POOLX_MAXS; ++t) { sh.src_fd[t] = L.src_fd[t]; sh.src_dfd[t] = L.src_dfd[t]; sh.src_offs[t] = L.src_offs[t]; sh.src_stride[t] = L.src_stride[t]; sh.rp_tab[t] = L.rp_tab[t]; }
             const size_t nb = mc->pool[sh.pcls].owner.size();
             sh.slot_expert.assign(nb, -1); sh.slot_in_flight.assign(nb, false); sh.is_stream.assign(nb, 0); sh.slot_last_use.assign(nb, 0);
             sh.expert_slot.assign((size_t) E, -1); sh.cached_since.assign((size_t) E, 0); sh.sticky.assign((size_t) E, false); sh.dropped.assign((size_t) E, false);
@@ -15961,7 +15995,7 @@ static bool cs_plan_v2(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_
     }
     if (!want_all.empty()) { want.swap(want_all); }   // every expert of the entry is placed now: all upload
     v.n_heat += n_heat; v.b_heat += b_heat; v.n_land += n_land; v.b_land += n_land * ls.v2n; v.n_evict += n_ev;
-    const double S   = (double) (ls.pub.up_src->nb[2] + ls.pub.gate_src->nb[2] + ls.pub.down_src->nb[2]);
+    const double S   = (double) (ls.pub.nb2_sum());
     const double rlb = mc->gbs_link[ls.link] * 1e3;
     for (int32_t e : want) {
         ls.slot_in_flight[e] = true;   // until the layer's split: the lend and the KV zone wait for it
@@ -16170,7 +16204,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         cs_tail_moves(mc, ls.pcls, tk, wait_at, *mvs);
     }
     std::sort(c.begin(), c.end(), [](const cand & x, const cand & y) { return x.b < y.b; });   // ascending blocks for ascending experts: runs of both, one 2D copy each
-    const double S   = (double) (ls.pub.up_src->nb[2] + ls.pub.gate_src->nb[2] + ls.pub.down_src->nb[2]);
+    const double S   = (double) (ls.pub.nb2_sum());
     const double rlb = mc->gbs_link[ls.link] * 1e3;
     for (size_t i = 0; i < want.size(); ++i) {
         const int32_t e = want[i], b = c[i].b;
@@ -16239,7 +16273,7 @@ static void cs_read_ahead(moe_cache * mc, int link, size_t from) {
         const int32_t r0 = std::max<int32_t>(0, mc->cs_rng[q].first), r1 = std::min<int32_t>((int32_t) ls.expert_slot.size(), mc->cs_rng[q].second);
         ids.clear();
         for (int32_t e = r0; e < r1; ++e) { if (ls.expert_slot[e] < 0) { ids.push_back(e); } }
-        const void * keys[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
+        const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, keys);
         if (!ids.empty() && ra_src(3, keys, ids.data(), (int) ids.size(), true) > 0) { break; }   // the pool's blocks ran out: this entry again next time
     }
 }
@@ -16251,7 +16285,7 @@ static void cs_release_pool(moe_cache * mc, int link, size_t keep) {
     auto & q = mc->cs_rel[link];
     while (q.size() > keep) {
         if (keep > 0) { const layer_state & ls = csl(mc, q.front().li); if (ls.ring_ev) { ggml_backend_event_synchronize(ls.ring_ev); } }   // inside the pass: alive
-        ggml_rampool_done_fork(q.front().keys, 3, q.front().ids.data(), (int) q.front().ids.size());
+        ggml_rampool_done_fork(q.front().keys, rp_n_keys(q.front().keys), q.front().ids.data(), (int) q.front().ids.size());
         q.pop_front();
     }
 }
@@ -16329,24 +16363,24 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
             }
         }
     }
-    const ggml_tensor * srcs[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-    ggml_tensor *       dsts[3] = { ls.pub.up_c,   ls.pub.gate_c,   ls.pub.down_c   };
+    const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
+    ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.c, ls.pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
     const bool rp = mc->rp_on && ls.rp_tab[0];
     if (mc->rp_on) { cs_release_pool(mc, link, 1); }
     if (mc->rp_on && li < mc->cs_pos.size() && mc->cs_pos[li] >= 0) { cs_read_ahead(mc, link, (size_t) mc->cs_pos[li] + 1); }
     if (rp && !cps.empty()) {   // into the RAM pool first: the uploads below are DMAs from its pinned blocks
         std::vector<int32_t> need;
         for (const auto & a : cps) { need.push_back(a.e); }
-        const void * keys[3] = { srcs[0], srcs[1], srcs[2] };
+        const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(srcs, srcs + llama_moe_cache_layer_fork::MAX_SL, keys);
         mc->cs_read[link] = true;
-        ggml_rampool_need_fork(keys, 3, need.data(), (int) need.size());
+        ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size());
         mc->cs_read[link] = false;
-        mc->cs_rel[link].push_back({ li, { keys[0], keys[1], keys[2] }, std::move(need) });   // its blocks go back once its uploads landed (cs_release_pool)
+        mc->cs_rel[link].push_back({ li, { keys[0], keys[1], keys[2], keys[3] }, std::move(need) });   // its blocks go back once its uploads landed (cs_release_pool)
     }
     uint64_t up_bytes = 0;
     bat_t bt[3];
     if (rp && !cps.empty() && mc->rd_size != 0) {   // the slices the pool refused, per tensor, as runs of neighbours
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < ls.pub.n_sl; ++k) {
             const auto rd = mc->rd_src.find(srcs[k]);
             if (rd == mc->rd_src.end() || rd->second.first < 0) { continue; }
             bat_t & b = bt[k];
@@ -16372,11 +16406,11 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
     // expert's bytes up to its unit (pool-v2: experts packed back to back)
     const auto off_of = [&](int32_t b, size_t B) { return ls.v2u ? (size_t) ls.at[(size_t) b] * ls.v2u : (size_t) b * B; };
     const auto adjacent = [&](int32_t a, int32_t b, size_t n) { return ls.v2u ? (size_t) ls.at[(size_t) b] * ls.v2u == (size_t) ls.at[(size_t) a] * ls.v2u + n * ls.v2p : b == a + (int32_t) n; };
-    const bool host_arr = !src_no_host(srcs[0]) && !src_no_host(srcs[1]) && !src_no_host(srcs[2]);   // no host bytes (no mapping, no pool): src_expert_ptr gives one expert's file read, never a run
+    const bool host_arr = [&] { for (int k = 0; k < ls.pub.n_sl; ++k) { if (src_no_host(srcs[k])) { return false; } } return true; }();   // no host bytes (no mapping, no pool): src_expert_ptr gives one expert's file read, never a run
     for (size_t i = 0; i < cps.size(); ) {
         size_t n = 1;   // a run: consecutive experts into consecutive blocks (host weights are one array per tensor; the RAM pool's blocks are not)
         while (!rp && host_arr && i + n < cps.size() && cps[i + n].e == cps[i].e + (int32_t) n && adjacent(cps[i].b, cps[i + n].b, n)) { ++n; }
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < ls.pub.n_sl; ++k) {
             const size_t sz = srcs[k]->nb[2], B = ls.v2u ? ls.v2p : slot_off(dsts[k], ls, 1);   // a block (pool-v2: tbl_mul units of nb[2]; the heap: the run's pitch)
             const char * rpp = rp ? ggml_rampool_use_fork(srcs[k], cps[i].e) : nullptr;   // shortcut: the pool block is not held until the copy lands (no pool eviction while it fits in RAM)
             // a slice the pool refused whose run is read (or being read now): the slice's bytes from the run's pinned slot
@@ -17048,8 +17082,8 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     }
     for (size_t li = 0; li < mc->layers.size() + mc->shadows.size(); ++li) {   // the cstream shadows too: their blocks hold this pass's experts until the next lend
         const layer_state & ls = csl(mc, li);
-        const ggml_tensor * srcs[3] = { ls.pub.up_src, ls.pub.gate_src, ls.pub.down_src };
-        const ggml_tensor * dsts[3] = { ls.pub.up_c,   ls.pub.gate_c,   ls.pub.down_c   };
+        const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
+        const ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.c, ls.pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
         for (int32_t e = 0; e < (int32_t) ls.expert_slot.size(); ++e) {
             const int32_t slot = ls.expert_slot[e];
             if (slot < 0 || ls.slot_in_flight[slot]) { continue; }
@@ -17062,7 +17096,7 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 }
             }
             n_read++;
-            for (int k = 0; k < 3; ++k) {
+            for (int k = 0; k < ls.pub.n_sl; ++k) {
                 if (!srcs[k] || !dsts[k] || !ggml_backend_buffer_is_host(srcs[k]->buffer)) { continue; }
                 const size_t sz  = srcs[k]->nb[2];
                 const size_t off = slot_off(dsts[k], ls, slot);
@@ -17143,8 +17177,8 @@ bool llama_moe_cache_pp_short_fork() {
     if (refused.empty()) {
         std::lock_guard<std::mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
-            const int64_t w = std::min<int64_t>((int64_t) l.expert_slot.size(), g_pp_want), own = l.pub.up_c ? pp_blocks(mc, l) : 0;
-            if (l.pub.up_c && own + (own < w ? chain_grid_blocks(mc, l, w - own) : 0) < w && !moe_opt("pp-off")) {   // --moe pp-off: misses go to the miss device, the chain is not short of blocks
+            const int64_t w = std::min<int64_t>((int64_t) l.expert_slot.size(), g_pp_want), own = l.pub.c[0] ? pp_blocks(mc, l) : 0;
+            if (l.pub.c[0] && own + (own < w ? chain_grid_blocks(mc, l, w - own) : 0) < w && !moe_opt("pp-off")) {   // --moe pp-off: misses go to the miss device, the chain is not short of blocks
                 g_pp_short = true;
                 g_pp_built = false;
                 refused = format("prompt chain: layer %d keeps %lld blocks beside the graph, the pass may use %lld experts: the call is decided again without the chain",
@@ -17202,9 +17236,9 @@ bool llama_moe_cache_pp_pred_want_fork(int64_t n_tokens) {
     static const bool on = [] { const char * e = moe_opt("pp-pred"); return !e || atoi(e) != 0; }();   // --moe pp-pred=0: no list (the A/B's other arm)
     if (!mc || !on || mc->pred_m <= 0 || mc->layers.empty()) { return false; }
     const auto & p0 = mc->layers[0].pub;
-    if (!p0.up_src || !p0.gate_src || !p0.down_src) { return false; }
+    if (p0.n_sl == 0) { return false; }
     // the logits come to the host at every layer: worth it while they are smaller than one token's experts of a layer (a bigger pass streams)
-    const double eb = (double) (p0.up_src->nb[2] + p0.gate_src->nb[2] + p0.down_src->nb[2]);
+    const double eb = (double) (p0.nb2_sum());
     const double lb = (double) n_tokens * (double) mc->layers[0].expert_slot.size() * std::max(1, mc->pred_ahead) * sizeof(float);
     return lb <= eb * (double) std::max<int64_t>(1, mc->n_expert_used);
 }
@@ -17309,8 +17343,8 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             }
         }
         if (!need.empty()) {
-            const void * keys[3] = { pub->up_src, pub->gate_src, pub->down_src };
-            ggml_rampool_need_fork(keys, 3, need.data(), (int) need.size());
+            const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, keys);
+            ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size());
         }
     }
     {
@@ -17347,7 +17381,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             const double budget = off_f * (double) (ids->ne[0] * ids->ne[1]);
             double off = 0; size_t k = 0;
             while (k < miss.size() && off + (double) cnt[miss[k]] <= budget + 1e-9) { off += (double) cnt[miss[k]]; ++k; }
-            if (ls.pub.up_m) {   // most used first onto the device, up to R of the kept pairs
+            if (ls.pub.m[0]) {   // most used first onto the device, up to R of the kept pairs
                 double dev = 0;
                 for (size_t j = k; j-- > 0; ) {
                     if (dev + (double) cnt[miss[j]] > off_r * off + 1e-9) { continue; }
@@ -17408,17 +17442,17 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             }
             std::partial_sort(c.begin(), c.begin() + (ptrdiff_t) miss.size(), c.end(), [](const cand & a, const cand & b) { return a.rank < b.rank; });
             ggml_backend_t be = mc->link_be[ls.link];
-            const double   S   = (double) (pub->up_src->nb[2] + pub->gate_src->nb[2] + pub->down_src->nb[2]);
+            const double   S   = (double) (pub->nb2_sum());
             const double   rlb = mc->gbs_link[ls.link] * 1e3;
-            const ggml_tensor * srcs[3] = { pub->up_src, pub->gate_src, pub->down_src };
-            ggml_tensor *       dsts[3] = { pub->up_c,   pub->gate_c,   pub->down_c   };
+            const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, srcs);
+            ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->c, pub->c + llama_moe_cache_layer_fork::MAX_SL, dsts);
             for (size_t i = 0; i < miss.size(); ++i) {
                 const int32_t id = miss[i], slot = c[i].slot;
                 if (c[i].owner >= 0) { evict_slot(mc, mc->layers[c[i].owner], slot); }
                 if (c[i].owner == -4) { cls_claim(mc, ls.pcls, slot); }   // a grid block: the other classes' experts over its bytes go first
                 pool_take(mc, jli, slot);
                 led_upload(mc, "chain-up", jli, id, slot, false);
-                for (int k = 0; k < 3; ++k) {
+                for (int k = 0; k < pub->n_sl; ++k) {
                     const size_t sz = srcs[k]->nb[2];
                     const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], id) : nullptr;   // the pool's pinned block (asked above), not the mapping; the block carries the past bytes too
                     ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
@@ -17475,7 +17509,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                 if (!ln.ring_ev) { ln.ring_ev = ggml_backend_event_new(mc->link_dev[ln.link]); }
                 if (!ln.ring_ev) { break; }
                 std::partial_sort(c.begin(), c.begin() + (ptrdiff_t) k, c.end(), [](const cand & a, const cand & b) { return a.rank < b.rank; });
-                const double S   = (double) (ln.pub.up_src->nb[2] + ln.pub.gate_src->nb[2] + ln.pub.down_src->nb[2]);
+                const double S   = (double) (ln.pub.nb2_sum());
                 const double rlb = mc->gbs_link[ln.link] * 1e3;
                 for (size_t i = 0; i < k; ++i) {
                     const int32_t id = want[i], slot = c[i].slot;
@@ -17503,17 +17537,17 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
     }
     for (layer_state * l : ahead_ls) {   // the copies, outside the lock (the pool's reads may take ms)
         ggml_backend_t rb = mc->ring_be[l->link];
-        const ggml_tensor * srcs[3] = { l->pub.up_src, l->pub.gate_src, l->pub.down_src };
-        ggml_tensor *       dsts[3] = { l->pub.up_c,   l->pub.gate_c,   l->pub.down_c   };
+        const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(l->pub.src, l->pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
+        ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(l->pub.c, l->pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
         if (mc->rp_on && l->rp_tab[0]) {
             std::vector<int32_t> need;
             for (const auto & a : ahead_cps) { if (a.l == l) { need.push_back(a.e); } }
-            const void * keys[3] = { srcs[0], srcs[1], srcs[2] };
-            ggml_rampool_need_fork(keys, 3, need.data(), (int) need.size());
+            const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(srcs, srcs + llama_moe_cache_layer_fork::MAX_SL, keys);
+            ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size());
         }
         for (const auto & a : ahead_cps) {
             if (a.l != l) { continue; }
-            for (int k = 0; k < 3; ++k) {
+            for (int k = 0; k < l->pub.n_sl; ++k) {
                 const size_t sz = srcs[k]->nb[2];
                 const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], a.e) : nullptr;   // shortcut: the pool block is not held until the copy lands (no pool eviction while it fits in RAM)
                 ggml_backend_tensor_set_async(rb, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) a.e), slot_off(dsts[k], *l, a.slot), sz);
@@ -17529,7 +17563,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
     }
     // the CPU's expert op is not in this graph and the GPU's prompt counters do not see slot ids: the observer gets the pass's ids here (heat for the answer)
     g_pp_obs = true;
-    moe_obs_cb(pub->gate_src->name, ids, nullptr, mc);
+    moe_obs_cb(pub->src[0]->name, ids, nullptr, mc);
     g_pp_obs = false;
 }
 
@@ -17646,10 +17680,10 @@ double llama_moe_cache_resident_frac_fork(int il, ggml_backend_dev_t dev) {
     }
     std::lock_guard<std::mutex> lock(mc->mtx);
     for (const auto & l : mc->layers) {
-        if (l.pub.il != il || !l.pub.up_src || !l.pub.up_c || !l.pub.up_c->buffer) {
+        if (l.pub.il != il || !l.pub.src[0] || !l.pub.c[0] || !l.pub.c[0]->buffer) {
             continue;
         }
-        if (ggml_backend_buft_get_device(ggml_backend_buffer_get_type(l.pub.up_c->buffer)) != dev) {
+        if (ggml_backend_buft_get_device(ggml_backend_buffer_get_type(l.pub.c[0]->buffer)) != dev) {
             return 0.0;
         }
         int64_t held = 0;
@@ -17657,7 +17691,7 @@ double llama_moe_cache_resident_frac_fork(int il, ggml_backend_dev_t dev) {
             const int32_t sl = l.expert_slot[e];
             if (sl >= 0 && !((size_t) sl < l.slot_in_flight.size() && l.slot_in_flight[sl])) { held++; }
         }
-        return (double) held / (double) std::max<int64_t>(1, l.pub.up_src->ne[2]);
+        return (double) held / (double) std::max<int64_t>(1, l.pub.src[0]->ne[2]);
     }
     return 0.0;
 }
@@ -17689,7 +17723,8 @@ double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev) {
 // --moe miss-dev=NAME: the experts the cache does not hold are computed on this device (a GPU sharing the host memory) instead of on the CPU: every expert tensor is imported in
 // place, one buffer per tensor (no copy, the Vulkan import needs page-aligned ends). All or nothing: a refused import leaves the CPU chain as it was.
 // one miss chain (up, gate, activation, down of one expert for one token) round trip on a device, us: the median of 16, the input written and the output read like the real hop
-static double miss_chain_us(ggml_backend_dev_t dev, ggml_tensor * up, ggml_tensor * gate, ggml_tensor * down) {
+// one miss's products on a device: each of the layer's slices against an input of its row width (what the slices compute between them is the graph's)
+static double miss_chain_us(ggml_backend_dev_t dev, ggml_tensor * const * sl, int n_sl) {
     ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
     if (!be) { return -1.0; }
     if (auto set = (void (*)(ggml_backend_t, int)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_set_n_threads")) {
@@ -17697,23 +17732,24 @@ static double miss_chain_us(ggml_backend_dev_t dev, ggml_tensor * up, ggml_tenso
     }
     ggml_init_params ip = { 16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
     ggml_context * ctx = ggml_init(ip);
-    ggml_tensor * x   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, up->ne[0], 1, 1);
     ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 8, 1);
-    ggml_tensor * u = ggml_mul_mat_id(ctx, up, x, ids), * g = ggml_mul_mat_id(ctx, gate, x, ids);
-    ggml_tensor * out = ggml_mul_mat_id(ctx, down, ggml_swiglu_split(ctx, g, u), ids);
+    ggml_tensor * xs[llama_moe_cache_layer_fork::MAX_SL] = {}, * outs[llama_moe_cache_layer_fork::MAX_SL] = {};
     ggml_cgraph * gf = ggml_new_graph(ctx);
-    ggml_build_forward_expand(gf, out);
+    for (int k = 0; k < n_sl; ++k) {
+        xs[k]   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, sl[k]->ne[0], 1, 1);
+        outs[k] = ggml_mul_mat_id(ctx, sl[k], xs[k], ids);
+        ggml_build_forward_expand(gf, outs[k]);
+    }
     double res = -1.0;
-    if (ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, be)) {
-        std::vector<float>   xv(up->ne[0], 0.5f), yv(ggml_nelements(out));
+    if (ggml_backend_buffer_t buf = n_sl > 0 ? ggml_backend_alloc_ctx_tensors(ctx, be) : nullptr) {
         const std::vector<int32_t> idv = { 16, -1, -1, -1, -1, -1, -1, -1 };   // one miss, as at a high hit rate
         std::vector<double> t;
         for (int i = 0; i < 16; ++i) {
             const int64_t t0 = ggml_time_us();
-            ggml_backend_tensor_set(x, xv.data(), 0, ggml_nbytes(x));
+            for (int k = 0; k < n_sl; ++k) { std::vector<float> xv(sl[k]->ne[0], 0.5f); ggml_backend_tensor_set(xs[k], xv.data(), 0, ggml_nbytes(xs[k])); }
             ggml_backend_tensor_set(ids, idv.data(), 0, ggml_nbytes(ids));
             if (ggml_backend_graph_compute(be, gf) != GGML_STATUS_SUCCESS) { t.clear(); break; }
-            ggml_backend_tensor_get(out, yv.data(), 0, ggml_nbytes(out));
+            for (int k = 0; k < n_sl; ++k) { std::vector<float> yv(ggml_nelements(outs[k])); ggml_backend_tensor_get(outs[k], yv.data(), 0, ggml_nbytes(outs[k])); }
             t.push_back((double) (ggml_time_us() - t0));
         }
         if (!t.empty()) { std::sort(t.begin(), t.end()); res = t[t.size() / 2]; }
@@ -17761,13 +17797,10 @@ static void miss_dev_setup(moe_cache * mc) {
     int left = ml ? atoi(ml) : INT_MAX;
     for (auto & l : mc->layers) {
         if (left-- <= 0) { break; }
-        l.pub.up_m   = ok ? import(l.pub.up_src)   : nullptr;
-        l.pub.gate_m = l.pub.up_m   ? import(l.pub.gate_src) : nullptr;
-        l.pub.down_m = l.pub.gate_m ? import(l.pub.down_src) : nullptr;
-        ok = l.pub.down_m != nullptr;
+        for (int k = 0; k < l.pub.n_sl; ++k) { l.pub.m[k] = ok ? import(l.pub.src[k]) : nullptr; ok = l.pub.m[k] != nullptr; }
     }
     if (!ok) {
-        for (auto & l : mc->layers) { l.pub.up_m = l.pub.gate_m = l.pub.down_m = nullptr; }
+        for (auto & l : mc->layers) { for (auto & t : l.pub.m) { t = nullptr; } }
         for (auto * b : mc->miss_bufs) { ggml_backend_buffer_free(b); }
         mc->miss_bufs.clear();
         LLAMA_LOG_WARN("moe-cache: miss-dev %s refused an import of the host weights: the misses stay on the CPU\n", name);
@@ -17776,10 +17809,10 @@ static void miss_dev_setup(moe_cache * mc) {
     if (autop) {   // the faster of the device and the CPU, measured with the real weights
         const auto & p0 = mc->layers[0].pub;
         ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        const double us_m = miss_chain_us(dev, p0.up_m, p0.gate_m, p0.down_m), us_c = cpu ? miss_chain_us(cpu, p0.up_src, p0.gate_src, p0.down_src) : -1.0;
+        const double us_m = miss_chain_us(dev, p0.m, p0.n_sl), us_c = cpu ? miss_chain_us(cpu, p0.src, p0.n_sl) : -1.0;
         LLAMA_LOG_WARN("moe-cache: one miss: %s %.0f us, CPU %.0f us: %s\n", name, us_m, us_c, us_m > 0 && us_c > 0 && us_m < us_c ? "misses on the device" : "misses stay on the CPU");
         if (!(us_m > 0 && us_c > 0 && us_m < us_c)) {
-            for (auto & l : mc->layers) { l.pub.up_m = l.pub.gate_m = l.pub.down_m = nullptr; }
+            for (auto & l : mc->layers) { for (auto & t : l.pub.m) { t = nullptr; } }
             for (auto * b : mc->miss_bufs) { ggml_backend_buffer_free(b); }
             mc->miss_bufs.clear();
             return;
@@ -18234,9 +18267,9 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
     }
     layer_state & A = mc->layers[ia];
     layer_state & B = mc->layers[ib];
-    for (int k = 0; k < 3; ++k) {
-        const ggml_tensor * sa = k == 0 ? A.pub.up_src : k == 1 ? A.pub.gate_src : A.pub.down_src;
-        const ggml_tensor * sb = k == 0 ? B.pub.up_src : k == 1 ? B.pub.gate_src : B.pub.down_src;
+    for (int k = 0; k < A.pub.n_sl; ++k) {
+        const ggml_tensor * sa = A.pub.src[k];
+        const ggml_tensor * sb = B.pub.src[k];
         if (sa->type != sb->type || sa->nb[2] != sb->nb[2]) {
             LLAMA_LOG_WARN("moe-cache: swap %d <-> %d: the experts differ in size, not swapped\n", il_a, il_b);
             return false;
@@ -18268,15 +18301,15 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
         }
         std::sort(c.rbegin(), c.rend());
         std::vector<moved> out;
-        ggml_tensor * t3[3] = { L.pub.up_c, L.pub.gate_c, L.pub.down_c };
+        ggml_tensor * t3[llama_moe_cache_layer_fork::MAX_SL]; std::copy(L.pub.c, L.pub.c + llama_moe_cache_layer_fork::MAX_SL, t3);
         for (const auto & p : c) {
             if (!keep) {
                 break;
             }
             moved m;
             m.e = L.slot_expert[p.second];
-            for (int k = 0; k < 3; ++k) {
-                const ggml_tensor * src = k == 0 ? L.pub.up_src : k == 1 ? L.pub.gate_src : L.pub.down_src;
+            for (int k = 0; k < L.pub.n_sl; ++k) {
+                const ggml_tensor * src = L.pub.src[k];
                 m.data[k].resize(src->nb[2]);
                 ggml_backend_tensor_get(t3[k], m.data[k].data(), slot_off(t3[k], L, p.second), src->nb[2]);
             }
@@ -18294,9 +18327,7 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
     // after the swap A has B's link and B has A's: the layer arriving on the slower link (link != 0) keeps its experts
     std::vector<moved> ma = take(A, ia, B.link != 0), mb = take(B, ib, A.link != 0);
     // the layers trade their card-bound cache state
-    std::swap(A.pub.up_c, B.pub.up_c);
-    std::swap(A.pub.gate_c, B.pub.gate_c);
-    std::swap(A.pub.down_c, B.pub.down_c);
+    std::swap(A.pub.c, B.pub.c);
     std::swap(A.pub.dev_table, B.pub.dev_table);
     std::swap(A.pub.n_slots, B.pub.n_slots);
     std::swap(A.pcls, B.pcls);
@@ -18317,15 +18348,15 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
     // the moved experts into free blocks of the new card's class
     int n_moved = 0, n_dropped = 0;
     auto put = [&](layer_state & L, size_t li, std::vector<moved> & ms) {
-        ggml_tensor * t3[3] = { L.pub.up_c, L.pub.gate_c, L.pub.down_c };
+        ggml_tensor * t3[llama_moe_cache_layer_fork::MAX_SL]; std::copy(L.pub.c, L.pub.c + llama_moe_cache_layer_fork::MAX_SL, t3);
         for (auto & m : ms) {
             double best;
             const int32_t s = pick_slot(mc, li, [](layer_state &, size_t, int32_t) { return -1.0; }, best).slot;   // free blocks only
             if (s < 0) { n_dropped++; continue; }
             pool_take(mc, li, s);
-            for (int k = 0; k < 3; ++k) {
+            for (int k = 0; k < L.pub.n_sl; ++k) {
                 ggml_backend_tensor_set(t3[k], m.data[k].data(), slot_off(t3[k], L, s), m.data[k].size());
-                const ggml_tensor * s3[3] = { L.pub.up_src, L.pub.gate_src, L.pub.down_src };
+                const ggml_tensor * s3[llama_moe_cache_layer_fork::MAX_SL]; std::copy(L.pub.src, L.pub.src + llama_moe_cache_layer_fork::MAX_SL, s3);
                 const char * from = nullptr;
                 if (const size_t pb = expert_past(mc, L, k, m.e, s3[k], from)) {
                     ggml_tensor z = expert_past_view(t3[k], slot_off(t3[k], L, s) + m.data[k].size(), pb);
@@ -20417,11 +20448,11 @@ static void pp_add(uint32_t n, uint32_t ub, double U, int k) {
 // Expert e of this layer, as far as its tensors are neither pinned nor in the RAM pool (the SSD delivers them).
 static double pp_mapped_expert_bytes(const layer_state & l, ggml_backend_buffer_type_t pinned_buft, int64_t e) {
     double Sm = 0.0;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < l.pub.n_sl; ++k) {
         // the RAM pool holds this slice: DeepSeek, 101 of 123 GiB in the pool, all 123 priced as SSD reads put every path of a 117-token call at 21 s and hid the
         // decode chain (2.2 s forced) behind the stream (20 s taken), 2026-11-10
         if (l.rp_tab[k] && l.rp_tab[k][e]) { continue; }
-        const ggml_tensor * t = k == 0 ? l.pub.up_src : k == 1 ? l.pub.gate_src : l.pub.down_src;
+        const ggml_tensor * t = l.pub.src[k];
         // a tensor in the card's pinned host buffer is resident (read straight into place, locked): it never comes off the SSD. Counting it as mapped priced
         // GLM 3.0's 100.5 GiB of locked weights as SSD reads at 6.3 GB/s (stream 17.5 s, decode chain 19.7 s for a 100-token call) and only the mix escaped it
         if (l.src_fd[k] < 0 || !t->buffer || (pinned_buft && ggml_backend_buffer_get_type(t->buffer) == pinned_buft)) { continue; }
@@ -20439,13 +20470,13 @@ static void pp_expert_bytes(moe_cache * mc, ggml_backend_dev_t dev, double & E, 
     std::lock_guard<std::mutex> lock(mc->mtx);
     ggml_backend_buffer_type_t pinned_buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
     for (const auto & l : mc->layers) {
-        if (!l.pub.up_src || !l.pub.gate_src || !l.pub.down_src) {
+        if (l.pub.n_sl == 0) {
             continue;
         }
-        const double  lb    = (double) ggml_nbytes(l.pub.up_src) + (double) ggml_nbytes(l.pub.gate_src) + (double) ggml_nbytes(l.pub.down_src);
-        const int64_t n_exp = std::max<int64_t>(1, l.pub.up_src->ne[2]);
+        const double  lb    = (double) l.pub.nbytes_sum();
+        const int64_t n_exp = std::max<int64_t>(1, l.pub.src[0]->ne[2]);
         int64_t held = 0;
-        const ggml_tensor * c = l.pub.up_c;
+        const ggml_tensor * c = l.pub.c[0];
         if (c && c->buffer && ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)) == dev) {
             for (size_t e = 0; e < l.expert_slot.size(); ++e) {
                 const int32_t sl = l.expert_slot[e];
@@ -20593,7 +20624,7 @@ double llama_dsplit_kernel_share_fork(long * gen);   // llama-dsplit-fork.cpp: t
 static uint32_t cs_cap(moe_cache * mc, uint32_t n, uint32_t ub, size_t cells_end, int N) {
     const int extra = ppx_extra_entries(N, cs_share(mc));
     double embd = 0.0;
-    for (const auto & l : mc->layers) { if (l.pub.down_src) { embd = (double) l.pub.down_src->ne[1]; break; } }
+    for (const auto & l : mc->layers) { if (l.pub.n_sl > 0) { embd = (double) l.pub.src[l.pub.n_sl - 1]->ne[1]; break; } }
     uint32_t cap = ub;
     for (const auto & a : mc->alias) {
         uint32_t c = pp_cap_to_pool(a, n, ub, cells_end);
@@ -20786,8 +20817,8 @@ double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b) {
     {
         std::lock_guard<std::mutex> lock(mc->mtx);
         for (const auto & l : mc->layers) {
-            if (l.home_li >= 0 || l.pub.il != il || !l.pub.up_src || !l.pub.gate_src || !l.pub.down_src || l.pcls < 0 || (size_t) l.pcls >= mc->pool.size()) { continue; }
-            if (layer_b) { *layer_b = (double) ggml_nbytes(l.pub.up_src) + (double) ggml_nbytes(l.pub.gate_src) + (double) ggml_nbytes(l.pub.down_src); }
+            if (l.home_li >= 0 || l.pub.il != il || l.pub.n_sl == 0 || l.pcls < 0 || (size_t) l.pcls >= mc->pool.size()) { continue; }
+            if (layer_b) { *layer_b = (double) l.pub.nbytes_sum(); }
             const auto & ps = mc->pool[(size_t) l.pcls];
             pcls = l.pcls; E = (int32_t) l.expert_slot.size(); B = (double) ps.B; ring_hi = std::min<int32_t>((int32_t) ps.owner.size(), ps.ring_hi);
             break;
@@ -20841,14 +20872,14 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
     {
         std::lock_guard<std::mutex> lock(mc->mtx);
         for (const auto & l : mc->layers) {
-            if (l.home_li >= 0 || !l.pub.up_src || !l.pub.gate_src || !l.pub.down_src || l.pub.il < 0 || (uint32_t) l.pub.il >= n_layer) { continue; }
-            const ggml_tensor * c = l.pub.up_c;
+            if (l.home_li >= 0 || l.pub.n_sl == 0 || l.pub.il < 0 || (uint32_t) l.pub.il >= n_layer) { continue; }
+            const ggml_tensor * c = l.pub.c[0];
             const ggml_backend_dev_t dev = c && c->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)) : nullptr;
             int card = 0;
             for (size_t k = 0; k < mc->alias.size(); ++k) { if (mc->alias[k].dev == dev) { card = (int) k; break; } }
             ggml_backend_buffer_type_t pinned_buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
-            const int64_t n_exp = std::max<int64_t>(1, l.pub.up_src->ne[2]);
-            const double  eb    = ((double) ggml_nbytes(l.pub.up_src) + (double) ggml_nbytes(l.pub.gate_src) + (double) ggml_nbytes(l.pub.down_src)) / (double) n_exp;
+            const int64_t n_exp = std::max<int64_t>(1, l.pub.src[0]->ne[2]);
+            const double  eb    = ((double) l.pub.nbytes_sum()) / (double) n_exp;
             lm_layer & x = in.layers[(size_t) l.pub.il];
             x.card = card;
             for (int64_t e = 0; e < n_exp; ++e) {
@@ -21441,7 +21472,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         ggml_backend_buffer_type_t pinned_buft = mc->link_dev[0] ? ggml_backend_dev_host_buffer_type(mc->link_dev[0]) : nullptr;
         cpu_known = rc > 0.0;
         for (const auto & l : mc->layers) {
-            if (!l.pub.up_src || !l.pub.gate_src || !l.pub.down_src) {
+            if (l.pub.n_sl == 0) {
                 continue;
             }
             n_expert = std::max(n_expert, (int) l.expert_slot.size());
@@ -21464,7 +21495,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                     }
                 }
             }
-            const double S  = (double) (l.pub.up_src->nb[2] + l.pub.gate_src->nb[2] + l.pub.down_src->nb[2]);
+            const double S  = (double) (l.pub.nb2_sum());
             A += (double) mc->n_expert_used * S;
             const double rl = mc->gbs_link[l.link] * 1e3, rb = link_max_gbs(mc, l.link) * 1e3;   // per expert (the misses), in bulk (layer parallel)
             // how often each expert is picked: the state's lifetime counts plus the RAM pool's heat file. A fresh state has no counts, every expert then looked equally likely
@@ -22452,8 +22483,8 @@ static void bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * mi
             if (miss[i] >= 0 && std::find(need.begin(), need.end(), miss[i]) == need.end()) { need.push_back(miss[i]); }
         }
         if (!need.empty()) {
-            const void * keys[3] = { pub->up_src, pub->gate_src, pub->down_src };
-            ggml_rampool_need_fork(keys, 3, need.data(), (int) need.size());
+            const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, keys);
+            ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size());
         }
         break;
     }
@@ -22843,7 +22874,7 @@ static void pred_serve(const llama_moe_cache_layer_fork * pub, const ggml_bell *
     int32_t ids[GGML_BELL_MAX_USED];
     int n = 0;
     for (int32_t i = 0; i < b->n_used; ++i) { if (b->ids[i] >= 0 && b->slots[i] < 0) { ids[n++] = b->ids[i]; } }
-    const void * keys[3] = { pub->up_src, pub->gate_src, pub->down_src };
+    const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, keys);
     ra_src(4, keys, ids, n);   // the ones already in RAM or on their way are skipped there
     g_pred_picks += (uint64_t) n;
     g_pred_asked++;
@@ -23223,12 +23254,12 @@ double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) 
     std::lock_guard<std::mutex> lock(mc->mtx);
     double slow = 0.0;
     for (const auto & l : mc->layers) {
-        if (l.home_li >= 0 || !l.pub.up_src || !l.pub.gate_src || !l.pub.down_src) { continue; }
+        if (l.home_li >= 0 || l.pub.n_sl == 0) { continue; }
         const double gbs = llama_moe_cache_link_gbs_fork(mc->link_dev[l.link]);
         if (gbs <= 0.0) { continue; }
         slow = slow > 0.0 ? std::min(slow, gbs) : gbs;
-        const int64_t n_exp = std::max<int64_t>(1, l.pub.up_src->ne[2]);
-        const double  eb    = ((double) ggml_nbytes(l.pub.up_src) + (double) ggml_nbytes(l.pub.gate_src) + (double) ggml_nbytes(l.pub.down_src)) / (double) n_exp;
+        const int64_t n_exp = std::max<int64_t>(1, l.pub.src[0]->ne[2]);
+        const double  eb    = ((double) l.pub.nbytes_sum()) / (double) n_exp;
         const double  k     = (double) std::max<int64_t>(1, mc->n_expert_used);
         double sum = 0.0;
         for (uint64_t c : l.glob_count) { sum += (double) c; }

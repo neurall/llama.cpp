@@ -3278,11 +3278,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // the copies held on CUDA0 (6336 tokens: 6188 MiB against 7252; 3168: 3094 against 5457). --moe situ-pp=0: the staged copies, as before.
     static const bool situ_pp = [] { const char * e = llama_moe_get_opt("situ-pp"); return !e || atoi(e) != 0; }();
     // fork: per-expert scales (NVFP4's second scale, Inkling 2) are taken: the cache's products apply them by expert id (mc_sc below), the host chain by its clamped ids
-    if (cparams.moe_cache && n_tokens > 0 && n_tokens <= llama_moe_cache_max_batch_fork() && !gate_up_exps && gate_exps && down_exps &&
+    // fork: a layer without a gate (Ergo: up, relu^2, down) takes the cache too: the cache stores slices, mc_act applies the layer's own ungated activation
+    const bool mc_type_ok = gate_exps ? (type_op == LLM_FFN_SILU || (type_op == LLM_FFN_SITU && (n_tokens == 1 || situ_pp)))
+                                      : (type_op == LLM_FFN_SILU || type_op == LLM_FFN_GELU || type_op == LLM_FFN_RELU || type_op == LLM_FFN_RELU_SQR);
+    if (cparams.moe_cache && n_tokens > 0 && n_tokens <= llama_moe_cache_max_batch_fork() && !gate_up_exps && up_exps && down_exps &&
         !up_exps_b && !gate_exps_b && !down_exps_b &&
         // (SITU: Kimi K3, see mc_act; without it K3 ran the scheduler's staged copies only. Its prompts took them until 2026-11-14: the stream into the blocks read
         // one expert at a time then, 486 GB at 1.8 GB/s, 270 s against 77 staged; see situ_pp above)
-        (type_op == LLM_FFN_SILU || (type_op == LLM_FFN_SITU && (n_tokens == 1 || situ_pp))) && !weight_before_ffn && loras->empty()) {
+        mc_type_ok && !weight_before_ffn && loras->empty()) {
         mcache = llama_moe_cache_lookup_fork(up_exps);
         if (mcache && sched) { llama_moe_cache_link_backends_fork(sched); }
         // a prompt call: the prompt chain, or the prompt path for a layer whose blocks cannot hold the pass (a dense split keeps its own path, which stages,
@@ -3339,6 +3342,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     };
     // the cache chains' activation, the same op as the expert chain's for type_op LLM_FFN_SILU and LLM_FFN_SITU (the ones the cache path takes)
     auto mc_act = [&](ggml_tensor * gate_t, ggml_tensor * up_t) -> ggml_tensor * {
+        if (!gate_t) {   // no gate: the ungated ops of the expert chain below (mc_type_ok)
+            switch (type_op) {
+                case LLM_FFN_GELU:     return ggml_gelu(ctx0, up_t);
+                case LLM_FFN_RELU:     return ggml_relu(ctx0, up_t);
+                case LLM_FFN_RELU_SQR: return ggml_sqr(ctx0, ggml_relu(ctx0, up_t));
+                default:               return ggml_silu(ctx0, up_t);
+            }
+        }
         if (type_op == LLM_FFN_SITU) { return situ(gate_t, up_t); }
         const float limit = il >= 0 ? hparams.swiglu_clamp_exp[il] : 0.0f;
         constexpr float eps = 1e-6f;
@@ -3551,7 +3562,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             ggml_backend_sched_set_tensor_backend(sched, jit, cpu_backend);
             cb(jit, "ffn_moe_cache_jit", il);
             ggml_build_forward_expand(gf, jit);
-            if (mcache->up_m && mc_ppk) {   // the prompt upload chose the device's share (miss_on_dev); the CPU takes the other misses
+            if (mcache->m[0] && mc_ppk) {   // the prompt upload chose the device's share (miss_on_dev); the CPU takes the other misses
                 mc_miss_ids = ggml_map_custom1(ctx0, jit, [](ggml_tensor * dst, const ggml_tensor * a, int ith, int, void * ud) {
                     if (ith != 0) { return; }
                     const llama_moe_cache_layer_fork * mc = (const llama_moe_cache_layer_fork *) ud;
@@ -3574,7 +3585,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 cb(mc_miss_ids, "ffn_moe_miss_ids", il);
                 ggml_build_forward_expand(gf, mc_miss_ids);
                 ggml_build_forward_expand(gf, mc_cpu_ids);
-            } else if (mcache->up_m && !mc_pp && !mc_ids_all && [] { const char * e = moe_opt("miss-decode"); return !e || atoi(e) != 0; }()) {   // --moe miss-decode=0: decode misses stay on the CPU   // decode and prompt passes on the decode chain (pp-chain=0); a -1 id is a zero row on the device (Vulkan: count_experts zeroes it)
+            } else if (mcache->m[0] && !mc_pp && !mc_ids_all && [] { const char * e = moe_opt("miss-decode"); return !e || atoi(e) != 0; }()) {   // --moe miss-decode=0: decode misses stay on the CPU   // decode and prompt passes on the decode chain (pp-chain=0); a -1 id is a zero row on the device (Vulkan: count_experts zeroes it)
                 mc_miss_ids = ggml_map_custom1(ctx0, jit, [](ggml_tensor * dst, const ggml_tensor * a, int ith, int, void * ud) {
                     if (ith != 0) { return; }
                     const llama_moe_cache_layer_fork * mc = (const llama_moe_cache_layer_fork *) ud;
@@ -3678,16 +3689,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             return moe_expert_scale_fork(ctx0, m, w_s, mc_sc_ids, [](ggml_tensor * t) { return t; });
         };
         {
-            ggml_tensor * up_g   = mc_sc(mc_mm(mcache->up_c,   mc_inp, mc_slot_ids, mcache->dev_table), up_exps_s);
-            ggml_tensor * gate_g = mc_sc(mc_mm(mcache->gate_c, mc_inp, mc_slot_ids, mcache->dev_table), gate_exps_s);
+            ggml_tensor * up_g   = mc_sc(mc_mm(mcache->view_of(mcache->c, up_exps),   mc_inp, mc_slot_ids, mcache->dev_table), up_exps_s);
+            ggml_tensor * gate_g = gate_exps ? mc_sc(mc_mm(mcache->view_of(mcache->c, gate_exps), mc_inp, mc_slot_ids, mcache->dev_table), gate_exps_s) : nullptr;
             cb(up_g,   "ffn_moe_cache_up",   il);
-            cb(gate_g, "ffn_moe_cache_gate", il);
-            down_g = mc_sc(mc_mm(mcache->down_c, mc_act(gate_g, up_g), mc_slot_ids, mcache->dev_table), down_exps_s); // [n_embd, n_expert_used, n_tokens]
+            if (gate_g) { cb(gate_g, "ffn_moe_cache_gate", il); }
+            down_g = mc_sc(mc_mm(mcache->view_of(mcache->c, down_exps), mc_act(gate_g, up_g), mc_slot_ids, mcache->dev_table), down_exps_s); // [n_embd, n_expert_used, n_tokens]
             cb(down_g, "ffn_moe_cache_down", il);
             if (mc_pool_ids) {
-                ggml_tensor * up_p   = mc_sc(mc_mm(mcache->jit_up_c,   mc_inp, mc_pool_ids, mcache->jit_table), up_exps_s);
-                ggml_tensor * gate_p = mc_sc(mc_mm(mcache->jit_gate_c, mc_inp, mc_pool_ids, mcache->jit_table), gate_exps_s);
-                ggml_tensor * down_p = mc_sc(mc_mm(mcache->jit_down_c, mc_act(gate_p, up_p), mc_pool_ids, mcache->jit_table), down_exps_s);
+                ggml_tensor * up_p   = mc_sc(mc_mm(mcache->view_of(mcache->jit_c, up_exps),   mc_inp, mc_pool_ids, mcache->jit_table), up_exps_s);
+                ggml_tensor * gate_p = gate_exps ? mc_sc(mc_mm(mcache->view_of(mcache->jit_c, gate_exps), mc_inp, mc_pool_ids, mcache->jit_table), gate_exps_s) : nullptr;
+                ggml_tensor * down_p = mc_sc(mc_mm(mcache->view_of(mcache->jit_c, down_exps), mc_act(gate_p, up_p), mc_pool_ids, mcache->jit_table), down_exps_s);
                 cb(down_p, "ffn_moe_jit_down", il);
                 down_g = ggml_add(ctx0, down_g, down_p);
             }
@@ -3695,15 +3706,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
         if (mc_miss_ids) {   // the misses on the device that imported them, behind the card's chain so the two overlap; the card's output and theirs sum to the whole
             ggml_backend_t mb = nullptr;
-            const ggml_backend_dev_t md = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mcache->up_m->buffer));
+            const ggml_backend_dev_t md = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(mcache->m[0]->buffer));
             for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
                 if (ggml_backend_get_device(ggml_backend_sched_get_backend(sched, i)) == md) { mb = ggml_backend_sched_get_backend(sched, i); }
             }
             if (mb) {
                 auto on_m = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, mb); return t; };
-                ggml_tensor * up_m   = on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->up_m,   cur, mc_miss_ids)), up_exps_s));   // cur: the host copy made before the card's chain was queued, reading mc_inp here would wait for that chain
-                ggml_tensor * gate_m = on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->gate_m, cur, mc_miss_ids)), gate_exps_s));
-                ggml_tensor * down_m = on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->down_m, on_m(mc_act(gate_m, up_m)), mc_miss_ids)), down_exps_s));
+                ggml_tensor * up_m   = on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->view_of(mcache->m, up_exps),   cur, mc_miss_ids)), up_exps_s));   // cur: the host copy made before the card's chain was queued, reading mc_inp here would wait for that chain
+                ggml_tensor * gate_m = gate_exps ? on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->view_of(mcache->m, gate_exps), cur, mc_miss_ids)), gate_exps_s)) : nullptr;
+                ggml_tensor * down_m = on_m(mc_sc(on_m(ggml_mul_mat_id(ctx0, mcache->view_of(mcache->m, down_exps), on_m(mc_act(gate_m, up_m)), mc_miss_ids)), down_exps_s));
                 cb(down_m, "ffn_moe_miss_down", il);
                 down_g = ggml_add(ctx0, down_g, down_m);
             } else {
@@ -4359,9 +4370,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 if (w_s && !sc_ids) { sc_ids = ggml_reshape_2d(ctx0, cs_ids, n_expert_used, n_tokens); }
                 return moe_expert_scale_fork(ctx0, m, w_s, sc_ids, pin);
             };
-            ggml_tensor * up_t   = sc(mm(pt.pc->up_c,   x), up_exps_s);
-            ggml_tensor * gate_t = sc(mm(pt.pc->gate_c, x), gate_exps_s);
-            return sc(mm(pt.pc->down_c, pin(mc_act(gate_t, up_t))), down_exps_s);
+            ggml_tensor * up_t   = sc(mm(pt.pc->view_of(pt.pc->c, up_exps),   x), up_exps_s);
+            ggml_tensor * gate_t = gate_exps ? sc(mm(pt.pc->view_of(pt.pc->c, gate_exps), x), gate_exps_s) : nullptr;
+            return sc(mm(pt.pc->view_of(pt.pc->c, down_exps), pin(mc_act(gate_t, up_t))), down_exps_s);
         };
         std::vector<ggml_tensor *> partial(parts.size());
         // fork: token pieces (--moe cs-pieces=0: off, the A/B). A one-card stream part's whole chain (up, gate, activation, down, weighting, sum) runs in token
