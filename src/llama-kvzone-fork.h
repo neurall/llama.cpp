@@ -33,6 +33,12 @@ static inline size_t kvz_read_cells(size_t cells, size_t pad, size_t cap = (size
     pad = pad > 0 ? pad : 1;
     return std::min((cells + pad - 1) / pad * pad, cap);
 }
+// the rows a sliding-window ring is laid out with for a call: the most rows the call can reach (reach: its rows in use or the window plus the call's tokens,
+// find_slot from cell 0), padded as the attention reads them, never past the ring; never fewer than laid out now unless the zone may shrink (a call's start)
+static inline size_t kvz_ring_want(size_t reach, size_t laid, size_t pad, size_t cap, bool shrink) {
+    const size_t need = kvz_read_cells(reach, pad, cap);
+    return shrink ? need : std::max(need, std::min(laid, cap));
+}
 
 // The block edges of the pool: every class is a run of blocks of its own size, the classes back to back. A lend ends on the edge at or after its last byte and
 // the KV zone starts on one (the blocks under each are whole); these two give the edge at or after x and at or before x (x itself past the blocks).
@@ -79,10 +85,10 @@ template <class P> static size_t kvz_lend_potential(const P & ap, size_t min_cel
 }
 
 // the most growing cells the largest gap behind lo_min can hold (after the fixed part)
-template <class P> static size_t kvz_gap_fit(const P & ap, size_t bmax, size_t lo_min, size_t row) {
+template <class P> static size_t kvz_gap_fit(const P & ap, size_t bmax, size_t lo_min, size_t row, size_t F_in = (size_t) -1) {
     size_t best = 0;
     for (const auto & g : kvz_gaps(ap, lo_min, bmax)) {
-        const size_t F = kvz_fixed_at(ap, (size_t) -1);   // a plan: the rings at full size
+        const size_t F = F_in != (size_t) -1 ? F_in : kvz_fixed_at(ap, (size_t) -1);   // the rings as given, else at full size (a plan)
         if (row > 0 && g.second > g.first + F) { best = std::max(best, (g.second - g.first - F) / row); }
     }
     return best;

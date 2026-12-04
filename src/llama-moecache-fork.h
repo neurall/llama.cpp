@@ -176,6 +176,7 @@ struct llama_kv_tail_fork {
     size_t             step  = 0;   // growth step in cells (0: 10240)
     float              bpv   = 2.0f;   // bytes per KV value of this record's types (f16 2.0, q8_0 1.0625, q4_0 0.5625)
     std::function<size_t()>                  rows;
+    std::function<size_t(size_t)>            need;   // sliding-window ring (kv-tail): the most rows a call of n tokens can reach (find_slot from cell 0); empty: the record's size
     std::function<void()>                    detach;
     std::function<void(ggml_backend_buffer_t, uint8_t *, size_t)> attach;   // (buffer, address of row 0 of this record, bytes from one cell to the next)
     bool               attached = false;   // placed in a pool's tail or in an arena

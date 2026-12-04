@@ -470,7 +470,7 @@ struct moe_cache {
         size_t                base_off = 0;     // where the graph being built starts: mirror_b when it splits (the copies before it), else 0
         // KV zone (--moe kv-tail=1, fork/docs/kv-grow.md): the records of the caches on this card interleaved in one combined row per cell (kv_row bytes, record r at
         // byte `prefix` of it), [kv_start, kv_start + kv_h * kv_row) of the buffer, behind the compute lend and in front of the experts; blocks under it are owner -3
-        struct kvt_run { void * owner = nullptr; size_t bytes = 0, row = 0, pad = 1, prefix = 0, cells_max = 0, ratio = 1; bool fixed = false; std::function<size_t()> rows; std::function<void(ggml_backend_buffer_t, uint8_t *, size_t)> attach; size_t cells = 0, plan = 0; float bpv = 2.0f;   // plan: the cells the prompt being planned will fill; bpv: bytes per value of the record's types
+        struct kvt_run { void * owner = nullptr; size_t bytes = 0, row = 0, pad = 1, prefix = 0, cells_max = 0, ratio = 1; bool fixed = false; std::function<size_t()> rows; std::function<size_t(size_t)> need; std::function<void(ggml_backend_buffer_t, uint8_t *, size_t)> attach; size_t cells = 0, plan = 0, laid = 0; float bpv = 2.0f;   // plan: the cells the prompt being planned will fill; bpv: bytes per value of the record's types
                          std::function<size_t(ggml_type, ggml_type, const std::vector<char> *, std::vector<llama_kv_tail_fork::seg> *)> layout;   // qkv-ram-fallback in place (llama_kv_tail_fork)
                          std::function<void(ggml_type, ggml_type, const std::vector<char> *, const std::vector<std::pair<uint8_t *, size_t>> *, ggml_backend_buffer_t)> retype;
                          std::function<ggml_tensor *(int32_t, bool)> rot;
@@ -6935,7 +6935,7 @@ static size_t kv_lend_potential(const moe_cache::alias_pool & ap, size_t min_cel
     for (const auto & q : ap.kvt) { if (!q.fixed) { pad = std::max<size_t>(pad, q.pad); } }
     return kvz_lend_potential(ap, kvz_read_cells(min_cells, pad));
 }
-static size_t kv_gap_fit(const moe_cache::alias_pool & ap, size_t bmax, size_t lo_min, size_t row) { return kvz_gap_fit(ap, bmax, lo_min, row); }
+static size_t kv_gap_fit(const moe_cache::alias_pool & ap, size_t bmax, size_t lo_min, size_t row, size_t F = (size_t) -1) { return kvz_gap_fit(ap, bmax, lo_min, row, F); }
 static size_t kv_gap_place(const moe_cache::alias_pool & ap, size_t bmax, size_t lo_min, size_t want, size_t size) { return kvz_gap_place(ap, bmax, lo_min, want, size); }
 static void kv_zone_check(const moe_cache::alias_pool & ap, size_t lend_end, const char * who) {   // a violation used to show up as '!!!!' or a NaN many tokens later; now it stops here, with the numbers
     if (const char * bad = kvz_bad(ap, lend_end)) {
@@ -7094,8 +7094,9 @@ static void poison_free_blocks(moe_cache * mc, const moe_cache::alias_pool & ap)
 }
 
 static std::map<int32_t, size_t>::const_iterator need_exact(const moe_cache::alias_pool & ap, int32_t n_tokens);   // below
+static constexpr size_t KVZ_LAID = (size_t) -2;   // kv_zone_offsets / kv_records_as: each ring at the rows it is laid out with (kvt_run::laid)
 static void kv_zone_offsets(std::vector<moe_cache::alias_pool::kvt_run> & kvt, size_t & F, size_t & R, size_t h = (size_t) -1);   // below: the records' places in the zone at a horizon
-static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size_t l, size_t cells, bool dry, size_t lend_min = 0) {
+static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size_t l, size_t cells, bool dry, size_t lend_min = 0, const std::vector<size_t> * ring_want = nullptr) {
     if (!dry) { ap.refused_b = 0; }   // the zone is laid out again: an earlier refusal no longer holds
     const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
     l = std::max(l, ap.draft_c); lend_min = std::max(lend_min, ap.draft_c);   // the zone stays behind the draft's compute area (a lend size learned before it was smaller)
@@ -7108,10 +7109,24 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
     // cmax: the most cells any growing record has (a compressed cache has fewer rows than the context: it must not cap the others' horizon at its own rows)
     size_t pad = 1, cmax = 0, need = cells;   // need: the cells in use or planned for the prompt being laid out, whichever is more
     for (const auto & r : ap.kvt) { if (!r.fixed) { pad = std::max(pad, r.pad); cmax = std::max(cmax, r.cells_max); need = std::max(need, r.plan); } }
-    size_t h_ring = 0;   // the rings grow with the horizon: it never drops under a ring's rows in use, padded (a shrink would cut them off)
-    for (const auto & r : ap.kvt) { if (r.fixed) { h_ring = std::max(h_ring, kvz_read_cells(r.rows ? r.rows() : 0, r.pad, r.cells_max)); } }
-    const size_t h_min = std::max(kvz_read_cells(need, pad, cmax), h_ring);
-    const size_t h_pool = ap.kv_row > 0 ? kv_gap_fit(ap, bmax, lend_min, ap.kv_row) : (size_t) -1;   // the largest zone any gap can hold
+    const size_t h_min = kvz_read_cells(need, pad, cmax);
+    // the rings' rows after this layout: as the plan asks (ring_want), else as laid out now; never under the rows in use (padded), never past the ring
+    std::vector<size_t> tgt, laid_old;
+    bool rings_change = false;
+    size_t F_new = 0;
+    {
+        size_t i = 0;
+        for (const auto & r : ap.kvt) {
+            if (!r.fixed) { continue; }
+            size_t t = ring_want && i < ring_want->size() ? (*ring_want)[i] : r.laid;
+            t = std::min(std::max(t, kvz_read_cells(r.rows ? r.rows() : 0, r.pad, r.cells_max)), r.cells_max);
+            rings_change = rings_change || t != r.laid;
+            tgt.push_back(t); laid_old.push_back(r.laid);
+            F_new += kvz_ring_bytes(t, r.cells_max, r.row);
+            i++;
+        }
+    }
+    const size_t h_pool = ap.kv_row > 0 ? kv_gap_fit(ap, bmax, lend_min, ap.kv_row, F_new) : (size_t) -1;   // the largest zone any gap can hold
     if (led_on()) { LLAMA_LOG_WARN("kv-gap %s: h %zu h_min %zu h_pool %zu lend_min %.1f MiB want %.1f MiB fixed %.1f MiB row %zu tail_end %.1f MiB segs %zu\n", led_card(ap), h, h_min, h_pool, lend_min / 1048576.0, l / 1048576.0, ap.kv_fixed / 1048576.0, ap.kv_row, ap.tail_end / 1048576.0, ap.segs.size()); }
     if (!dry && h_pool < h_min) {   // no gap behind this lend holds the padded rows of the cells in use: the pass is refused here, not written and aborted in set_input_k_idxs (Qwen3.6 on PC1 with 8 GiB, 13720 cells, gap of 13780, padded read 13824, 2026-10-18)
         g_alias_err = "kv-tail: " + std::to_string(cells) + " cells of KV (read as " + std::to_string(h_min) + ") do not fit in any gap behind a lend of " + std::to_string(l / 1048576) + " MiB (the largest holds " + std::to_string(h_pool) + ")";
@@ -7122,14 +7137,14 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
     }
     h = std::min(std::max(h, std::min(h_min, h_pool)), h_pool);   // never past what a gap holds: there the cache refuses the cells (llama_moe_cache_kv_tail_covers_fork checks the padded count)
     {
-        const size_t ls = kv_gap_place(ap, bmax, lend_min, l, kvz_zone_bytes(ap, h));
+        const size_t ls = kv_gap_place(ap, bmax, lend_min, l, F_new + h * ap.kv_row);
         if (ls != (size_t) -1) { l = ls; }
     }
-    if (h == ap.kv_h && l == ap.kv_start) { return false; }
+    if (h == ap.kv_h && l == ap.kv_start && !rings_change) { return false; }
     if (dry) { return true; }
-    const size_t lo_old = ap.kv_start, h_old = ap.kv_h, lo = l, hi = l + kvz_zone_bytes(ap, h);
+    const size_t lo_old = ap.kv_start, h_old = ap.kv_h, lo = l, hi = l + F_new + h * ap.kv_row;
     const bool   first  = h_old == 0;   // nothing laid out yet: no rows to move, the fixed part is zeroed below
-    const size_t F_old  = ap.kv_fixed, F_new = kvz_fixed_at(ap, h);   // the rings grow with the horizon up to their full size
+    const size_t F_old  = ap.kv_fixed;   // the rings as laid out now (F_new above: as they will be)
     const size_t rows_used = first ? 0 : std::min(cells, std::min(h, h_old)) * ap.kv_row;   // the growing rows in use
     const size_t n_used = F_new + rows_used;   // what the zone holds after the move: the rings at this horizon and the rows in use
     size_t n_take = 0, n_give = 0, n_evict = 0;
@@ -7144,7 +7159,8 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
     // so moves up run from the top region down and moves down from the bottom up, and no region lands on one not yet moved
     std::vector<size_t> pf_old, pf_new;
     for (const auto & r : ap.kvt) { if (r.fixed) { pf_old.push_back(r.prefix); } }
-    { size_t Fx = 0, Rx = 0; kv_zone_offsets(ap.kvt, Fx, Rx, h); }   // the rings' prefixes at the new horizon (rows unchanged)
+    { size_t i = 0; for (auto & r : ap.kvt) { if (r.fixed) { r.laid = tgt[i++]; } } }
+    { size_t Fx = 0, Rx = 0; kv_zone_offsets(ap.kvt, Fx, Rx, KVZ_LAID); GGML_ASSERT(Fx == F_new); }   // the rings' prefixes at their new rows (growing rows unchanged)
     for (const auto & r : ap.kvt) { if (r.fixed) { pf_new.push_back(r.prefix); } }
     struct mv { size_t from, to, n; };
     std::vector<mv> mvs;
@@ -7152,7 +7168,7 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
         size_t i = 0;
         for (const auto & r : ap.kvt) {
             if (!r.fixed) { continue; }
-            mvs.push_back({ lo_old + pf_old[i], lo + pf_new[i], std::min<size_t>(std::min(h, h_old), r.cells_max) * r.row });
+            mvs.push_back({ lo_old + pf_old[i], lo + pf_new[i], std::min(laid_old[i], tgt[i]) * r.row });
             i++;
         }
         mvs.push_back({ lo_old + F_old, lo + F_new, rows_used });
@@ -7173,7 +7189,7 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
         size_t i = 0;
         for (const auto & r : ap.kvt) {
             if (!r.fixed) { continue; }
-            const size_t had = first ? 0 : std::min<size_t>(std::min(h, h_old), r.cells_max) * r.row, now = std::min<size_t>(h, r.cells_max) * r.row;
+            const size_t had = first ? 0 : std::min(laid_old[i], tgt[i]) * r.row, now = tgt[i] * r.row;
             zero(lo + pf_new[i] + had, lo + pf_new[i] + now);
             i++;
         }
@@ -7247,11 +7263,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         size_t eff = 0, cells = 0, cells_max = 0, pad_g = 1;   // cells_max: the most cells of any growing record (a compressed cache's fewer rows never cap the others)
         size_t wide = 0;   // a one-token call: the cells its graph reads when they are backed (llama-kvpad-fork.h), past the pad every call gets
         for (auto & r : ap.kvt) {
-            if (r.fixed) {   // a sliding-window ring grows with the zone (kvz_fixed_at): the zone backs its rows in use and the call's, padded, never past its size
-                const size_t c = r.rows ? r.rows() : 0;
-                eff = std::max(eff, kvz_read_cells(c + (plan_extra > 0 ? plan_extra : 0), r.pad, r.cells_max));
-                continue;
-            }
+            if (r.fixed) { continue; }   // the rings are sized on their own below
             pad_g = std::max<size_t>(pad_g, r.pad);
             const size_t c = r.rows ? r.rows() : 0;
             if (!dry) {
@@ -7265,6 +7277,16 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
             eff = std::max(eff, e);
             cells = std::max(cells, c);
             cells_max = std::max(cells_max, r.cells_max);
+        }
+        // the rings (sliding-window caches): each laid out to the most rows this call can reach (need(n): the window plus the call's tokens, find_slot from cell 0),
+        // a ring without need() at its full size; F_call: their bytes, in front of the growing rows
+        std::vector<size_t> ring_want;
+        size_t F_call = 0;
+        for (const auto & r : ap.kvt) {
+            if (!r.fixed) { continue; }
+            const size_t reach = r.need ? r.need(plan_extra) : r.cells_max;
+            ring_want.push_back(kvz_ring_want(reach, r.laid, r.pad, r.cells_max, allow_shrink));
+            F_call += kvz_ring_bytes(ring_want.back(), r.cells_max, r.row);
         }
         // continuous (user 2026-11-11: "kv shall grow and be pretty much zero on zero tokens", "why in steps?"): the zone backs the cells this call needs in whole
         // pads (the attention reads up to the pad) and nothing ahead, at least one pad (the fixed part and the first cell). Each call plans its own tokens at its
@@ -7286,12 +7308,12 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         // the experts' floor is a hard limit (behind floor_end each size class keeps one layer's experts, past tail_end nothing is the KV's). When the cells this call
         // needs do not fit behind the lend, the lend shrinks (the call's passes get smaller: pp_cap_to_pool sees the zone), never below what a decode graph borrows.
         const size_t fe = ap.floor_end;
-        if (fe <= lr + kvz_zone_bytes(ap, eff)) {
+        if (fe <= lr + F_call + eff * ap.kv_row) {
             const size_t floor_l = kv_lend_round(ap, ap.dec_need);   // what a decode graph borrows (measured), on its block edge
-            const size_t zone_b  = kvz_zone_bytes(ap, eff);
+            const size_t zone_b  = F_call + eff * ap.kv_row;
             if (fe > zone_b + floor_l) { lr = std::min(lr, std::max(floor_l, kvz_block_floor(ap, fe - zone_b))); }
         }
-        const size_t Fm = kvz_fixed_at(ap, (size_t) -1), hard = fe > lr + Fm ? (fe - lr - Fm) / ap.kv_row : 0;
+        const size_t hard = fe > lr + F_call ? (fe - lr - F_call) / ap.kv_row : 0;
         const size_t room = hard;   // the zone may take every expert block behind the lend down to the floor (KV and micro-batch first, the cache gets what is left)
         h = std::min({ h, cells_max, std::max(room, eff), hard });
         // a decode graph keeps its cells for a whole decode pad of tokens when the zone backs them (otherwise it is built again every 256 tokens, 62 ms on
@@ -7300,7 +7322,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         if (wide > eff) {
             const size_t hw = std::max(h, std::min({ wide, cells_max, hard }));
             const size_t l_r = kv_lend_round(ap, lr), lm_r = std::min(l_r, kv_lend_round(ap, lend_min)), bm = std::max<size_t>(1, kv_bmax(ap));   // as kv_layout rounds them
-            if (hw > h && kv_gap_place(ap, bm, lm_r, l_r, kvz_zone_bytes(ap, hw)) == kv_gap_place(ap, bm, lm_r, l_r, kvz_zone_bytes(ap, h))) { h = hw; }
+            if (hw > h && kv_gap_place(ap, bm, lm_r, l_r, F_call + hw * ap.kv_row) == kv_gap_place(ap, bm, lm_r, l_r, F_call + h * ap.kv_row)) { h = hw; }
         }
         if (eff > room && !dry) {
             LLAMA_LOG_WARN("moe-cache: kv-tail %s: %zu cells do not fit behind a lend of %.1f MiB in front of the experts' floor (room for %zu): the cache refuses the cells past it\n",
@@ -7308,7 +7330,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         }
         // the zone starts at the lend rounded up to whole blocks: from the unrounded end of the graph (12566400 B on MiMo, 16 KB short of 12 MiB) its first block was also the
         // last lent block (owner -2), never claimable for the KV (owner -3): the first request after the server's own warm-up decode aborted
-        const bool moved = kv_layout(mc, ap, h, lr, cells, dry, lend_min);
+        const bool moved = kv_layout(mc, ap, h, lr, cells, dry, lend_min, &ring_want);
         if (moved && !dry) { poison_free_blocks(mc, ap); }   // --moe poison: the zone's old place holds nothing now
         any = moved || any;
     }
@@ -7343,7 +7365,7 @@ static void kv_zone_offsets(kvt_runs & kvt, size_t & F, size_t & R, size_t h) { 
     F = 0; R = 0;
     size_t u_all = 1;   // (from 256 a q8_0 row of 5440 B took 8704: lcm(256, 272))
     for (auto & kr : kvt) {
-        if (kr.fixed) { kr.prefix = F; F += (std::min<size_t>(h, kr.cells_max) * kr.row + 255) / 256 * 256; continue; }
+        if (kr.fixed) { kr.prefix = F; F += kvz_ring_bytes(h == KVZ_LAID ? kr.laid : h, kr.cells_max, kr.row); continue; }
         kr.prefix = (R + kr.unit - 1) / kr.unit * kr.unit;
         R = kr.prefix + kr.row;
         u_all = std::lcm(u_all, kr.unit);
@@ -7404,7 +7426,7 @@ static void kv_tail_bind(moe_cache::alias_pool & ap) {
             GGML_ABORT("kv-tail without alias-all");
         }
         moe_cache::alias_pool::kvt_run kr;
-        kr.owner = r.owner; kr.bytes = r.bytes; kr.row = r.row; kr.pad = std::max<size_t>(1, r.pad); kr.rows = r.rows; kr.attach = r.attach; kr.bpv = r.bpv;
+        kr.owner = r.owner; kr.bytes = r.bytes; kr.row = r.row; kr.pad = std::max<size_t>(1, r.pad); kr.rows = r.rows; kr.need = r.need; kr.attach = r.attach; kr.bpv = r.bpv;
         kr.layout = r.layout; kr.retype = r.retype; kr.rot = r.rot; kr.tk = r.type_k; kr.tv = r.type_v; kr.convertible = r.convertible && r.layout && r.retype;
         kr.kind = r.kind; kr.l_il = r.l_il; kr.l_part = r.l_part; kr.parts_set = r.parts_set; kr.gather = r.gather;
         if (!r.mask0.empty()) { kr.out = r.mask0; kr.out_next = r.mask0; static uint8_t no_place[8]; kr.host.assign(2 * r.mask0.size(), { no_place, r.row }); }
@@ -7433,7 +7455,8 @@ static void kv_tail_bind(moe_cache::alias_pool & ap) {
     const size_t cap = ap.kv_row && ap.floor_end > 4 * bmax + Fm ? (ap.floor_end - 4 * bmax - Fm) / ap.kv_row : 0;
     LLAMA_LOG_WARN("%s: kv-tail: %zu record(s) on %s: fixed part (sliding-window rings, grow with the zone) up to %.1f MiB, growing part %zu B per cell in steps of %zu cells: room for %zu tokens in the pool of %.1f MiB (model cap %zu)\n",
             __func__, ap.kvt.size(), ggml_backend_dev_name(ap.dev), Fm / 1048576.0, ap.kv_row, ap.kv_step, cap, ap.tail_end / 1048576.0, cmax);
-    kv_zone_offsets(ap.kvt, ap.kv_fixed, ap.kv_row, 0);   // no zone yet: the rings take nothing until the first layout (they grow with it, up to full size)
+    for (auto & kr : ap.kvt) { kr.laid = 0; }
+    kv_zone_offsets(ap.kvt, ap.kv_fixed, ap.kv_row, KVZ_LAID);   // no zone yet: the rings take nothing until the first layout (each grows to what its calls reach)
 }
 
 static void kv_tail_pad_zero(moe_cache * mc);
@@ -7894,7 +7917,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
         if (ap.kvt.empty() || ap.kv_row == 0) { continue; }
         card_plan cp; cp.ap = &ap;
         const char * dn = ggml_backend_dev_name(ap.dev);
-        if (!kv_records_as(ap.kvt, tier, cp.nk, cp.F, cp.R, ap.kv_h)) { say("kv-fit: %s: a record's rows are not whole blocks of tier %d's types", dn, tier); return false; }
+        if (!kv_records_as(ap.kvt, tier, cp.nk, cp.F, cp.R, KVZ_LAID)) { say("kv-fit: %s: a record's rows are not whole blocks of tier %d's types", dn, tier); return false; }
         kv_lend_pc_of(cp.nk, cp.pc, cp.pcd);
         bool le = cp.F <= ap.kv_fixed && cp.R <= ap.kv_row, ge = cp.F >= ap.kv_fixed && cp.R >= ap.kv_row;
         for (size_t i = 0; i < ap.kvt.size(); ++i) {
@@ -7986,7 +8009,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
         run grow { Z + ap.kv_fixed, ap.kv_row, Z + cp.F, cp.R, cp.cells, {} };
         for (size_t i = 0; i < nr; ++i) {
             auto & r = ap.kvt[i]; auto & q = cp.nk[i];
-            if (r.fixed) { fixed_runs.push_back({ Z + r.prefix, r.row, Z + q.prefix, q.row, std::min<size_t>(r.cells_max, ap.kv_h), { { &so[i], &sn[i], 0, 0, &r.rot } } }); }   // the ring as laid out at this horizon
+            if (r.fixed) { fixed_runs.push_back({ Z + r.prefix, r.row, Z + q.prefix, q.row, r.laid, { { &so[i], &sn[i], 0, 0, &r.rot } } }); }   // the ring as laid out
             else         { grow.parts.push_back({ &so[i], &sn[i], r.prefix, q.prefix, &r.rot }); }
         }
         std::vector<run *> order;   // shrinking: lowest addresses first (the fixed part, then the growing rows); growing: the reverse
@@ -8522,7 +8545,7 @@ bool llama_moe_cache_kv_tail_covers_fork(void * owner, size_t max_cell) {
                 if (r.owner != owner) { continue; }
                 if (r.fixed) {
                     if (max_cell + 1 > r.cells_max) { return false; }
-                    if (kvz_read_cells(max_cell + 1, r.pad, r.cells_max) > std::min<size_t>(ap.kv_h, r.cells_max)) { return false; }   // the ring grows with the zone
+                    if (kvz_read_cells(max_cell + 1, r.pad, r.cells_max) > r.laid) { return false; }   // the ring is laid out to its own size (kv_layout)
                 } else {
                     // the attention reads up to the cells rounded up to the pad: all of those rows must be the zone's, not just the cells written
                     if (kvz_read_cells(max_cell + 1, r.pad, r.cells_max) > ap.kv_h) { return false; }
