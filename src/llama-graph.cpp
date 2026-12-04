@@ -4516,16 +4516,22 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         g_mm_id_neg_fork = true;   // ids_h holds -1 for the picks the card holds: a per-expert scale gathers by clamped ids
         ggml_tensor * chain = expert_chain(x_h, ids_h);
         g_mm_id_neg_fork = false;
+        ggml_tensor * first_mm = nullptr, * up_mm = nullptr;   // the gate product shows the cache every pick; a chain without a gate (Ergo: up, down) shows them on up
         std::function<void(ggml_tensor *, int)> each = [&](ggml_tensor * t, int depth) {
             if (!t || depth > 12) { return; }   // fork: 12, a per-expert scale puts a multiply and its gather between the products (was 6)
             if (t->op == GGML_OP_MUL_MAT_ID) {
                 t->src[3] = llama_moe_cache_bell_table_fork(mcache);
                 ggml_fork_mmid_set_cache_absent(t, mcache->n_slots);
-                if (strstr(t->src[0]->name, "gate_exps")) { t->src[5] = all_h; }
+                if (strstr(t->src[0]->name, "gate_exps")) { first_mm = t; }
+                if (strstr(t->src[0]->name, "up_exps"))   { up_mm = t; }
             }
             for (int j = 0; j < 2; ++j) { each(t->src[j], depth + 1); }
         };
         each(chain, 0);
+        // all_h unattached stays out of the graph, unallocated: bell_serve's copy into it wrote to NULL (Ergo SIGSEGV in bell_split_cb, 2026-12-04)
+        if (!first_mm) { first_mm = up_mm; }
+        GGML_ASSERT(first_mm && "moe-cache: bell: the host chain has no gate or up product to show the picks");
+        first_mm->src[5] = all_h;
         ggml_set_output(chain);
         ggml_format_name(chain, "ffn_moe_bell_host-%d", il);
         llama_moe_cache_bell_chain_fork(mcache, mc_cpu_backend, x_h, ids_h, all_h, chain);
