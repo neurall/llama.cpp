@@ -2668,74 +2668,75 @@ void pool_release(moe_cache * mc, size_t li, int32_t b) {
 // the SSD. Only a published slot (its table entry points at it: no upload into it on its way); one copy per slice, ~1 ms for 8.65 MB over PCIe against ~10+ ms from the SSD.
 thread_local int32_t t_swap_victim = -1;   // set by evict_slot when the caller turns the eviction into a swap (t_swap_defer): the upload job carries the copy
 thread_local bool    t_swap_defer  = false;
-// Every other eviction (user 2026-12-04: "use tmp moe slot"): the slices go device -> device into a small ring of temporary slots on the same card (fast: the
-// block is free for its next owner once that copy is done, a few us), then card -> RAM from the ring on a second stream, async. A ring slot is taken again
-// after its copy out landed; evict_drain() publishes what landed (each step and call).
-static ggml_tensor expert_past_view(const ggml_tensor * dst, size_t off, size_t n);   // below: a byte view of a tensor
-struct evict_ring {
-    ggml_backend_dev_t dev = nullptr;
-    ggml_backend_t d2d = nullptr, d2h = nullptr;
-    ggml_backend_buffer_t buf = nullptr;
-    size_t slot_b = 0;
-    int next = 0;
-    std::vector<ggml_backend_event_t> ev;
-    std::vector<std::vector<std::pair<const ggml_tensor *, int32_t>>> pend;   // per ring slot: the element its copy out publishes
-};
+// ---- one source of truth for writes into the cards' pool (user 2026-12-04: "audit writers and use fences, all through central funcs") -------------------
+// A VRAM eviction copies the expert card -> RAM on the card's evict stream and leaves a fence on the bytes it reads. Every write into pool memory goes through
+// pool_set / pool_copy / pool_memset: an async writer's stream waits on the overlapping fences on the GPU (no CPU wait), a sync writer waits on the CPU.
+// Graph lends are written by kernels: evict_drain() at each step and call start retires every fence first. evict_drain also publishes the landed copies.
+struct pool_fence { const char * lo, * hi; ggml_backend_event_t ev; ggml_backend_dev_t dev; const ggml_tensor * src; int32_t e; };
 static std::mutex g_ev_mtx;
-static std::vector<evict_ring> g_ev_rings;
-static constexpr int EVICT_RING = 8;   // shortcut: 8 slices in flight per card, raise if evictions wait on the ring
-static evict_ring * evict_ring_of(moe_cache * mc, ggml_backend_dev_t dev) {
-    for (auto & r : g_ev_rings) { if (r.dev == dev) { return r.buf ? &r : nullptr; } }
-    g_ev_rings.emplace_back();
-    evict_ring & r = g_ev_rings.back();
-    r.dev = dev;
-    for (auto & l : mc->layers) { for (int k = 0; k < l.pub.n_sl; ++k) { if (l.pub.src[k]) { r.slot_b = std::max(r.slot_b, (size_t) l.pub.src[k]->nb[2]); } } }
-    r.d2d = ggml_backend_dev_init(dev, nullptr);
-    r.d2h = ggml_backend_dev_init(dev, nullptr);
-    r.buf = r.d2d && r.d2h && r.slot_b ? ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), r.slot_b * EVICT_RING) : nullptr;
-    if (!r.buf) { LLAMA_LOG_WARN("moe-cache: evict ring: no %.0f MiB on the card: evicted experts copy straight card -> RAM\n", r.slot_b * EVICT_RING / 1048576.0); return nullptr; }
-    r.ev.resize(EVICT_RING, nullptr); r.pend.resize(EVICT_RING);
-    for (auto & e : r.ev) { e = ggml_backend_event_new(dev); }
-    return &r;
+static std::vector<pool_fence> g_fences;
+static std::vector<std::pair<ggml_backend_dev_t, ggml_backend_t>> g_ev_be;   // the evict stream per card
+static std::vector<std::pair<ggml_backend_dev_t, ggml_backend_event_t>> g_ev_free;   // spare events per card
+static ggml_backend_t evict_be(ggml_backend_dev_t dev) {
+    for (auto & x : g_ev_be) { if (x.first == dev) { return x.second; } }
+    g_ev_be.push_back({ dev, ggml_backend_dev_init(dev, nullptr) });
+    return g_ev_be.back().second;
 }
-static void evict_ring_land(evict_ring & r, int i) {   // g_ev_mtx held
-    if (r.pend[i].empty()) { return; }
-    ggml_backend_event_synchronize(r.ev[i]);
-    for (const auto & p : r.pend[i]) { ggml_rampool_put_end_fork(p.first, p.second, true); }
-    r.pend[i].clear();
+static ggml_backend_event_t evict_event(ggml_backend_dev_t dev) {
+    for (size_t i = 0; i < g_ev_free.size(); ++i) { if (g_ev_free[i].first == dev) { auto e = g_ev_free[i].second; g_ev_free.erase(g_ev_free.begin() + i); return e; } }
+    return ggml_backend_event_new(dev);
+}
+static void pool_fence_wait(ggml_backend_t be, const void * p, size_t n) {
+    std::lock_guard<std::mutex> lk(g_ev_mtx);
+    if (g_fences.empty() || n == 0) { return; }
+    const char * lo = (const char *) p, * hi = lo + n;
+    for (const auto & f : g_fences) {
+        if (f.hi <= lo || f.lo >= hi) { continue; }
+        if (be) { ggml_backend_event_wait(be, f.ev); } else { ggml_backend_event_synchronize(f.ev); }
+    }
+}
+static void pool_set(ggml_backend_t be, ggml_tensor * t, const void * data, size_t off, size_t n) {
+    pool_fence_wait(be, (const char *) t->data + off, n);
+    if (be) { ggml_backend_tensor_set_async(be, t, data, off, n); } else { ggml_backend_tensor_set(t, data, off, n); }
+}
+static void pool_copy(ggml_backend_t be, const ggml_tensor * src, ggml_tensor * dst) {
+    pool_fence_wait(be, dst->data, ggml_nbytes(dst));
+    if (be) { ggml_backend_tensor_copy_async(be, be, const_cast<ggml_tensor *>(src), dst); } else { ggml_backend_tensor_copy(const_cast<ggml_tensor *>(src), dst); }
+}
+static void pool_memset(ggml_tensor * t, uint8_t v, size_t off, size_t n) {
+    pool_fence_wait(nullptr, (const char *) t->data + off, n);
+    ggml_backend_tensor_memset(t, v, off, n);
 }
 static void evict_drain() {
     std::lock_guard<std::mutex> lk(g_ev_mtx);
-    for (auto & r : g_ev_rings) { for (int i = 0; i < (int) r.pend.size(); ++i) { evict_ring_land(r, i); } }
+    for (const auto & f : g_fences) {
+        ggml_backend_event_synchronize(f.ev);
+        if (f.src) { ggml_rampool_put_end_fork(f.src, f.e, true); }
+        g_ev_free.push_back({ f.dev, f.ev });
+    }
+    g_fences.clear();
 }
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     if (!mc->rp_on || !lo.pub.host_table) { return; }
     if (t_swap_defer) { t_swap_victim = v; return; }   // the upload into this slot copies it out first (swap_out_victim)
     const int32_t tv = ((const int32_t *) lo.pub.host_table->data)[v];
     if (tv < 0 || tv == lo.pub.n_slots || tv == lo.pub.n_slots + 1) { return; }   // on the CPU / in the JIT pool: no card copy
-    std::lock_guard<std::mutex> lk(g_ev_mtx);
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
         ggml_tensor * c = lo.pub.c[k];
         if (!src || !c || !c->buffer) { continue; }
-        const size_t n = src->nb[2];
-        evict_ring * r = evict_ring_of(mc, ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)));
-        char * dst = ggml_rampool_put_begin_fork(src, v);
+        char * dst = ggml_rampool_put_begin_fork(src, v);   // only experts not in RAM copy
         if (!dst) { continue; }
-        if (!r || n > r->slot_b) {   // no ring: straight card -> RAM, waited for (the block's next owner writes it right after)
-            ggml_backend_tensor_get(c, dst, slot_off(c, lo, b), n);
-            ggml_rampool_put_end_fork(src, v, true);
-            continue;
-        }
-        const int i = r->next; r->next = (r->next + 1) % EVICT_RING;
-        evict_ring_land(*r, i);   // its last copy out is done before the slot is reused
-        ggml_tensor rt = {}; rt.buffer = r->buf; rt.data = ggml_backend_buffer_get_base(r->buf);
-        ggml_tensor from = expert_past_view(c, slot_off(c, lo, b), n), to = expert_past_view(&rt, (size_t) i * r->slot_b, n);
-        ggml_backend_tensor_copy_async(r->d2d, r->d2d, &from, &to);
-        ggml_backend_synchronize(r->d2d);   // the block is free now
-        ggml_backend_tensor_get_async(r->d2h, &to, dst, 0, n);
-        ggml_backend_event_record(r->ev[i], r->d2h);
-        r->pend[i].push_back({ src, v });
+        const size_t off = slot_off(c, lo, b), n = src->nb[2];
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer));
+        std::lock_guard<std::mutex> lk(g_ev_mtx);
+        ggml_backend_t be = evict_be(dev);
+        ggml_backend_event_t ev = be ? evict_event(dev) : nullptr;
+        if (!ev) { ggml_backend_tensor_get(c, dst, off, n); ggml_rampool_put_end_fork(src, v, true); continue; }
+        ggml_backend_tensor_get_async(be, c, dst, off, n);
+        ggml_backend_event_record(ev, be);
+        const char * p = (const char *) c->data + off;
+        g_fences.push_back({ p, p + n, ev, dev, src, v });
     }
 }
 // the worker's half of a swap: the replaced expert's slices card -> RAM block, before the upload overwrites its slot
@@ -3659,7 +3660,7 @@ static void pool_fill(const moe_cache::alias_pool & ap, size_t lo, size_t hi, ui
             for (size_t i = 0; i < n; ++i) { const size_t a = o + i; const uint32_t x = word(a >> 2); chunk[i] = (uint8_t) (x >> (8 * (a & 3))); }
         }
         z.data = base + o; z.ne[0] = (int64_t) n; z.nb[1] = z.nb[2] = z.nb[3] = n;
-        ggml_backend_tensor_set(&z, chunk.data(), 0, n);
+        pool_set(nullptr, &z, chunk.data(), 0, n);
         o += n;
     }
 }
@@ -5572,7 +5573,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
                 rbuf.resize(pb + 3*direct_align());
                 rd = moe_read_fn(weight, (size_t) (expert + 1)*sz, pb, rbuf.data(), rbuf.size(), mc);
             }
-            ggml_backend_tensor_set(&z, rp ? rp + sz : rd ? (const char *) rd : from, 0, pb);
+            pool_set(nullptr, &z, rp ? rp + sz : rd ? (const char *) rd : from, 0, pb);
         }
     }
     return true;
@@ -5611,7 +5612,7 @@ void upload_slice(ggml_tensor * dst_c, const ggml_tensor * src, int32_t expert, 
                 dst_c->name, src->name, expert, slot, off, sz, dst_c->nb[2], ggml_nbytes(dst_c), ggml_nbytes(src));
         return;
     }
-    ggml_backend_tensor_set(dst_c, src_expert_ptr(src, (int32_t) expert), off, sz);
+    pool_set(nullptr, dst_c, src_expert_ptr(src, (int32_t) expert), off, sz);
 }
 
 // The CUDA backend's copy without the stream synchronisation (see ggml_backend_cuda_set_tensor_nosync_fork in ggml-cuda.cu for why: one sync per expert slice
@@ -6746,7 +6747,7 @@ static void keep_hot_move(moe_cache * mc, ggml_backend_sched_t sched, moe_cache:
         }
         ggml_tensor s = view(src), d = view(dst);
         pool_enter(ap, sg.base + (size_t) dst * sg.B, sg.base + (size_t) (dst + 1) * sg.B, true);
-        ggml_backend_tensor_copy(&s, &d);
+        pool_copy(nullptr, &s, &d);
         pool_leave(ap, sg.base + (size_t) dst * sg.B, sg.base + (size_t) (dst + 1) * sg.B, true);
         ls.slot_expert[dst]   = e;
         ls.expert_slot[e]     = dst;
@@ -7000,7 +7001,7 @@ static void kv_move_bytes(moe_cache::alias_pool & ap, size_t from, size_t to, si
             t->nb[0] = 1; t->nb[1] = t->nb[2] = t->nb[3] = len;
         }
         a.data = base + s0; b.data = base + t0;
-        ggml_backend_tensor_copy(&a, &b);
+        pool_copy(nullptr, &a, &b);
     };
     if (to > from) {   // moving up: copy from the end
         for (size_t left = n; left > 0; ) { const size_t len = std::min(chunk, left); left -= len; cp(from + left, to + left, len); }
@@ -7135,7 +7136,7 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
         z.type = GGML_TYPE_I8; z.buffer = ap.buf; z.data = base + z0;
         z.ne[0] = (int64_t) (z1 - z0); z.ne[1] = z.ne[2] = z.ne[3] = 1;
         z.nb[0] = 1; z.nb[1] = z.nb[2] = z.nb[3] = z1 - z0;
-        ggml_backend_tensor_memset(&z, 0, 0, z1 - z0);
+        pool_memset(&z, 0, 0, z1 - z0);
     };
     if (first && ap.kv_fixed > 0) { zero(lo, lo + ap.kv_fixed); }   // the fixed records are read up to their padded cells from the first token on: zero, once (the attention multiplies masked rows too)
     for (auto & r : ap.kvt) {
@@ -7961,7 +7962,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
                 z.type = GGML_TYPE_I8; z.buffer = ap.buf; z.data = base + z0;
                 z.ne[0] = (int64_t) (z1 - z0); z.ne[1] = z.ne[2] = z.ne[3] = 1;
                 z.nb[0] = 1; z.nb[1] = z.nb[2] = z.nb[3] = z1 - z0;
-                ggml_backend_tensor_memset(&z, 0, 0, z1 - z0);
+                pool_memset(&z, 0, 0, z1 - z0);
             }
             break;
         }
@@ -8142,7 +8143,7 @@ bool llama_moe_cache_kv_parts_fork(ggml_backend_sched_t sched, bool on, char * n
                 }
             }
         }
-        ggml_backend_tensor_set(const_cast<ggml_tensor *>(&z), nb.get(), 0, n);
+        pool_set(nullptr, const_cast<ggml_tensor *>(&z), nb.get(), 0, n);
     }
     for (auto & im : img) { for (auto & r : im.ap->kvt) { if (r.parts_set) { r.parts_set(on); } } }
     g_kv_epoch.fetch_add(1);   // graphs built before read the other entries
@@ -8495,7 +8496,7 @@ static void kv_tail_pad_zero(moe_cache * mc) {
         led_line(led_card(ap), "kv-pad", kvz_row_at(ap, lo), kvz_row_at(ap, hi), tr_fmt("rows %zu-%zu zeroed", lo, hi));
         z.ne[0] = (int64_t) ((hi - lo) * ap.kv_row); z.ne[1] = z.ne[2] = z.ne[3] = 1;
         z.nb[0] = 1; z.nb[1] = z.nb[2] = z.nb[3] = (size_t) z.ne[0];
-        ggml_backend_tensor_memset(&z, 0, 0, (size_t) z.ne[0]);
+        pool_memset(&z, 0, 0, (size_t) z.ne[0]);
         ap.kv_zhi = hi;
     }
 }
@@ -13894,11 +13895,11 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     const int64_t tr = ggml_time_us();
                     if (ls.rp_tab[k]) {   // --moe rampool: the pool's block (read in now if the pool admits it), held until the copy is done
                         if (const char * pc = ggml_rampool_take_fork(srcs[k], j.expert)) {
-                            ggml_backend_tensor_set(dsts[k], pc, slot_off(dsts[k], ls, j.slot), sz);
+                            pool_set(nullptr, dsts[k], pc, slot_off(dsts[k], ls, j.slot), sz);
                             const char * pc_from = nullptr;
                             if (const size_t pb = expert_past(mc, ls, k, j.expert, srcs[k], pc_from)) {   // the block carries the bytes read past the slice
                                 ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, j.slot) + sz, pb);
-                                ggml_backend_tensor_set(&z, pc + sz, 0, pb);
+                                pool_set(nullptr, &z, pc + sz, 0, pb);
                             }
                             ggml_rampool_drop_fork(srcs[k], j.expert);
                             if (!j.stream) { ggml_rampool_free_fork(srcs[k], j.expert); }   // the card holds it now: one tier per expert, the RAM block goes free
@@ -13910,10 +13911,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         const char * pc_from = nullptr;
                         const size_t pb = pc > (const char *) 1 ? expert_past(mc, ls, k, j.expert, srcs[k], pc_from) : 0;
                         if (pc > (const char *) 1 && (pb == 0 || j.expert + 1 < srcs[k]->ne[2])) {   // the preheat read the past bytes along (the last expert is never preheated)
-                            ggml_backend_tensor_set(dsts[k], pc, slot_off(dsts[k], ls, j.slot), sz);
+                            pool_set(nullptr, dsts[k], pc, slot_off(dsts[k], ls, j.slot), sz);
                             if (pb > 0) {
                                 ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, j.slot) + sz, pb);
-                                ggml_backend_tensor_set(&z, pc + sz, 0, pb);
+                                pool_set(nullptr, &z, pc + sz, 0, pb);
                             }
                             n_pin++; continue;
                         }
@@ -13928,10 +13929,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             ssd_note(mc, srcs[k], sz + (past_in_file ? pb : 0));
                             const int64_t dr = ggml_time_us() - tr;
                             t_read += dr;
-                            ggml_backend_tensor_set(dsts[k], got, slot_off(dsts[k], ls, j.slot), sz);
+                            pool_set(nullptr, dsts[k], got, slot_off(dsts[k], ls, j.slot), sz);
                             if (pb > 0) {
                                 ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, j.slot) + sz, pb);
-                                ggml_backend_tensor_set(&z, past_in_file ? got + sz : past, 0, pb);
+                                pool_set(nullptr, &z, past_in_file ? got + sz : past, 0, pb);
                             }
                             continue;
                         }
@@ -13940,7 +13941,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     if (staging_ptr && mc->bounce_bytes == 0 && ls.src_fd[k] >= 0 &&
                             pread_full(ls.src_fd[k], staging_ptr, sz, ls.src_offs[k] + (size_t) j.expert*ls.src_stride[k])) {
                         t_read += ggml_time_us() - tr;
-                        ggml_backend_tensor_set(dsts[k], staging_ptr, slot_off(dsts[k], ls, j.slot), sz);
+                        pool_set(nullptr, dsts[k], staging_ptr, slot_off(dsts[k], ls, j.slot), sz);
                     } else if (mc->bounce_bytes > 0 && staging_ptr && ggml_backend_buffer_is_host(srcs[k]->buffer)) {
                         // BOUNCE: the mmap'd slice goes through this worker's pinned staging buffer: the DMA then runs from pinned memory
                         const char * bsrc = src_expert_ptr(srcs[k], (int32_t) j.expert);
@@ -13948,7 +13949,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         for (size_t off = 0; off < sz; off += mc->bounce_bytes) {
                             const size_t n = std::min(mc->bounce_bytes, sz - off);
                             memcpy(staging_ptr, bsrc + off, n);
-                            ggml_backend_tensor_set(dsts[k], staging_ptr, bdst + off, n);
+                            pool_set(nullptr, dsts[k], staging_ptr, bdst + off, n);
                         }
                     } else if (ggml_backend_buffer_is_host(srcs[k]->buffer)) {
                         // chunk: set, or the bytes this link moves in a quarter of the measured mean CPU phase (the budget is
@@ -13966,7 +13967,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 ns(dsts[k], pinned ? pinned : src_expert_ptr(srcs[k], (int32_t) j.expert), doff, sz);
                                 nosync_used = true;
                             }
-                            else if (pinned) { ggml_backend_tensor_set(dsts[k], pinned, slot_off(dsts[k], ls, j.slot), sz); }
+                            else if (pinned) { pool_set(nullptr, dsts[k], pinned, slot_off(dsts[k], ls, j.slot), sz); }
                             else        { upload_slice(dsts[k], srcs[k], j.expert, j.slot, slot_off(dsts[k], ls, j.slot)); }
                         } else {
                             // re-check the DDR budget per chunk: a CPU phase that started meanwhile makes the rest wait
@@ -13982,7 +13983,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 // The budget wait above still paces the chunks, which is all the per-chunk sync was good for here.
                                 const cuda_set_nosync_t ns = cuda_set_nosync_for(dsts[k]->buffer);
                                 if (ns) { ns(dsts[k], src + off, dst + off, std::min(ch, sz - off)); nosync_used = true; }
-                                else    { ggml_backend_tensor_set(dsts[k], src + off, dst + off, std::min(ch, sz - off)); }
+                                else    { pool_set(nullptr, dsts[k], src + off, dst + off, std::min(ch, sz - off)); }
                             }
                         }
                     } else {
@@ -13997,7 +13998,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, j.slot) + sz, pb);
                         const cuda_set_nosync_t ns = cuda_set_nosync_for(dsts[k]->buffer);
                         if (ns) { ns(&z, from, 0, pb); nosync_used = true; }
-                        else    { ggml_backend_tensor_set(&z, from, 0, pb); }
+                        else    { pool_set(nullptr, &z, from, 0, pb); }
                     }
                 }
                 // the job's completion (its report, the range it entered, the stats), run once its copies are done
@@ -14650,7 +14651,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 std::unique_lock<std::mutex> jl(mc->jit_mu, std::defer_lock);
                 if (!rp) { jl.lock(); }
                 const char * dr = rp ? nullptr : jit_direct_src(mc, be, srcs[k], (size_t) id*sz, sz, (int) ids->ne[0]);   // else an O_DIRECT read into a pinned slot
-                ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), (size_t) ps*dsts[k]->nb[2], sz);
+                pool_set(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), (size_t) ps*dsts[k]->nb[2], sz);
                 src_settle(be);
                 if (dr) { jit_direct_done(mc, be); }
                 if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
@@ -14721,11 +14722,11 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
             std::unique_lock<std::mutex> jl(mc->jit_mu, std::defer_lock);
             if (!rp) { jl.lock(); }
             const char * dr = rp ? nullptr : jit_direct_src(mc, be, srcs[k], (size_t) id*sz, sz + (past_next ? pb : 0), (int) ids->ne[0]);   // else an O_DIRECT read into a pinned slot
-            ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
+            pool_set(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
             src_settle(be);
             if (pb) {
                 ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, slot) + sz, pb);
-                ggml_backend_tensor_set_async(be, &z, rp ? rp + sz : dr && past_next ? dr + sz : from, 0, pb);   // the pool's block carries the past bytes
+                pool_set(be, &z, rp ? rp + sz : dr && past_next ? dr + sz : from, 0, pb);   // the pool's block carries the past bytes
             }
             if (dr) { jit_direct_done(mc, be); }
             if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
@@ -16464,7 +16465,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
                 }
                 vs.data = base + (size_t) m.src * sg.B;
                 vd.data = base + (size_t) m.dst * sg.B;
-                ggml_backend_tensor_copy_async(rb, rb, &vs, &vd);
+                pool_copy(rb, &vs, &vd);
             }
         }
     }
@@ -16581,7 +16582,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
                 const char * from = nullptr;
                 if (const size_t pb = expert_past(mc, ls, k, cps[i + m].e, srcs[k], from)) {
                     ggml_tensor z = expert_past_view(dsts[k], off_of(cps[i + m].b, B) + sz, pb);
-                    ggml_backend_tensor_set_async(rb, &z, rpp ? rpp + sz : dr && past_next ? dr + sz : from, 0, pb);
+                    pool_set(rb, &z, rpp ? rpp + sz : dr && past_next ? dr + sz : from, 0, pb);
                     mc->cs_b_past[link] += pb;
                 }
             }
@@ -17560,12 +17561,12 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                 for (int k = 0; k < pub->n_sl; ++k) {
                     const size_t sz = srcs[k]->nb[2];
                     const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], id) : nullptr;   // the pool's pinned block (asked above), not the mapping; the block carries the past bytes too
-                    ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
+                    pool_set(be, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
                     src_settle(be);
                     const char * from = nullptr;
                     if (const size_t pb = expert_past(mc, ls, k, id, srcs[k], from)) {
                         ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, slot) + sz, pb);
-                        ggml_backend_tensor_set_async(be, &z, rp ? rp + sz : from, 0, pb);
+                        pool_set(be, &z, rp ? rp + sz : from, 0, pb);
                     }
                     if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
                 }
@@ -17656,12 +17657,12 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             for (int k = 0; k < l->pub.n_sl; ++k) {
                 const size_t sz = srcs[k]->nb[2];
                 const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], a.e) : nullptr;   // shortcut: the pool block is not held until the copy lands (no pool eviction while it fits in RAM)
-                ggml_backend_tensor_set_async(rb, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) a.e), slot_off(dsts[k], *l, a.slot), sz);
+                pool_set(rb, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) a.e), slot_off(dsts[k], *l, a.slot), sz);
                 src_settle(rb);
                 const char * from = nullptr;
                 if (const size_t pb = expert_past(mc, *l, k, a.e, srcs[k], from)) {
                     ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], *l, a.slot) + sz, pb);
-                    ggml_backend_tensor_set_async(rb, &z, rp ? rp + sz : from, 0, pb);
+                    pool_set(rb, &z, rp ? rp + sz : from, 0, pb);
                 }
                 if (rp) { ggml_rampool_free_fork(srcs[k], a.e); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
             }
@@ -18462,12 +18463,12 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
             if (s < 0) { n_dropped++; continue; }
             pool_take(mc, li, s);
             for (int k = 0; k < L.pub.n_sl; ++k) {
-                ggml_backend_tensor_set(t3[k], m.data[k].data(), slot_off(t3[k], L, s), m.data[k].size());
+                pool_set(nullptr, t3[k], m.data[k].data(), slot_off(t3[k], L, s), m.data[k].size());
                 const ggml_tensor * s3[llama_moe_cache_layer_fork::MAX_SL]; std::copy(L.pub.src, L.pub.src + llama_moe_cache_layer_fork::MAX_SL, s3);
                 const char * from = nullptr;
                 if (const size_t pb = expert_past(mc, L, k, m.e, s3[k], from)) {
                     ggml_tensor z = expert_past_view(t3[k], slot_off(t3[k], L, s) + m.data[k].size(), pb);
-                    ggml_backend_tensor_set(&z, from, 0, pb);
+                    pool_set(nullptr, &z, from, 0, pb);
                 }
             }
             L.slot_expert[s] = m.e;
