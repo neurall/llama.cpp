@@ -14719,3 +14719,7 @@ rel_q4v-eh-1-paris-paris,2026-12-04 22:48:34,bench /mk1/ergo/Ergo-IQ2_XXS-onecar
 rel_q4v-eh-1-tet-tetrisc,2026-12-04 22:54:27,bench /mk1/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4v variants v test tetrisc n=2,,
 rel_q4v-eh-1-paris-paris,2026-12-04 22:55:59,bench /mk1/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4v variants v test paris n=2,,
 rel_q4v-ergo-i-pf12k1k,2026-12-04 23:00:27,bench /mk1/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4v variants v test pf12k n=2,,
+rel_q4w-ergo-i-pf12k1k,2026-12-04 23:19:44,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4w variants v test pf12k n=2,,
+rel_q4w-ergo-i-pf12k1k,2026-12-04 23:24:56,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4w variants v test pf12k n=2,,
+rel_q4w-ergo-i-off-pf12k1k,2026-12-04 23:29:45,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4w variants v test pf12k n=2,,
+rel_q4x-ergo-i-pf12k1k,2026-12-04 23:34:31,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4x variants v test pf12k n=2,,
