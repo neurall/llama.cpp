@@ -733,8 +733,11 @@ void ggml_rampool_fill_fork(void) {
     // the heat picks part of each tensor (W10 Qwen3.8: 18.8 of 55.4 GiB), so its picked experts have holes and a range ended at each: one 0.7 MiB read an expert,
     // 0.89 GB/s of the drive's 3.7. A range with holes of at most one drive block reads through them, up to the run cap, as the readers' runs do (rr_pick_next)
     const size_t cap_run = rr_run_cap(sr_blk(), sr_qd());
-    size_t pad_max = 0;
-    for (const auto & tp : p->tensors) { pad_max = std::max(pad_max, tp->pad); }
+    size_t pad_max = 0, esz_max = 0;
+    for (const auto & tp : p->tensors) { pad_max = std::max(pad_max, tp->pad); esz_max = std::max(esz_max, (size_t) tp->esz); }
+    // a run holds at least one whole element: an element larger than the run cap (Ergo IQ2_XXS: 8.65 MB slices, cap 4 MiB) failed every read of the fill and the
+    // pool dropped its blocks (decode then read them: SIGSEGV in bell_split_cb, 2026-12-04)
+    const size_t cap_buf = std::max(cap_run, esz_max) + pad_max + 2 * RP_SECTOR;
     for (auto & tp : p->tensors) {
         rp_tensor & t = *tp;
         rp_class & c = p->cls[t.cls];
@@ -808,16 +811,16 @@ void ggml_rampool_fill_fork(void) {
             if (r.e0 >= 0) {   // a run through holes: one read, then each picked element to its block (its pad = the next element's first bytes, read along)
                 rp_tensor & t = *r.t;
                 const rp_class & c = p->cls[t.cls];
-                if (runbuf == nullptr) { runbuf = rp_bounce_new(cap_run + pad_max + 2 * RP_SECTOR); }
+                if (runbuf == nullptr) { runbuf = rp_bounce_new(cap_buf); }
                 const uint64_t beg = r.off / RP_SECTOR * RP_SECTOR, end = (r.off + r.n + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;   // the run's sectors: one aligned read
-                const bool ok = runbuf != nullptr && end - beg <= cap_run + pad_max + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (r.off + r.n - beg));
+                const bool ok = runbuf != nullptr && end - beg <= cap_buf && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (r.off + r.n - beg));
                 const size_t r0 = (size_t) (r.off - beg);
                 { g_rd_n[0].fetch_add(1, std::memory_order_relaxed); g_rd_b[0].fetch_add(end - beg, std::memory_order_relaxed); }
                 if (!ok) {
                     if (bad.fetch_add(1) < 3) {   // the first few: what failed (a whole fill failing at once named nothing)
                         GGML_LOG_ERROR("rampool: fill read failed: fd %d, sectors %llu..%llu (%llu B), need %llu, run buffer %s (cap %llu), errno %d\n", t.dfd, (unsigned long long) beg,
                                 (unsigned long long) end, (unsigned long long) (end - beg), (unsigned long long) (r.off + r.n - beg), runbuf ? "ok" : "none",
-                                (unsigned long long) (cap_run + pad_max + 2 * RP_SECTOR), errno);
+                                (unsigned long long) cap_buf, errno);
                     }
                 }
                 done_b.fetch_add(r.n, std::memory_order_relaxed);
