@@ -9966,10 +9966,12 @@ static double rp_dec_score(const void * key, int64_t e, void * ud) {
     if (it == mc->by_src.end()) { return HUGE_VAL; }
     const layer_state & ls = mc->layers[it->second.first];
     if (ls.expert_slot[e] >= 0 || ls.queued[e]) { return HUGE_VAL; }
-    // default (--moe rp-rehot=swap): the cache's score (xscore, the prompt's tail feeds it) on both sides, a swap only while the newcomer scores higher.
-    // --moe rp-rehot=dec: every decode-hot expert no card holds replaces the pool's coldest by the decode counts; it read 185k experts from the drive during
+    // --moe rp-rehot=swap: the cache's score (xscore, the prompt's tail feeds it) on both sides, a swap only while the newcomer scores higher.
+    // default: every decode-hot expert no card holds replaces the pool's coldest by the decode counts; before the blocking refill pass its reads trickled during
     // decode on W10 (Qwen3.8 14k + 1k, dr7_w10 rows 40558-40562: 4.41-4.71 o/s against 5.71-5.72 with swap, token-major 5.46-6.76)
-    static const bool swap = [] { const char * v = moe_opt("rp-rehot"); return !(v && strcmp(v, "dec") == 0); }();
+    // default since 2026-12-04 dec: with the blocking refill pass decode waits once for these reads at the drive's rate (W10 Qwen3.8 14k + 1k, lmdiag_w10: dec 7.09/8.10
+    // o/s, swap 6.42/6.06, token-major 7.61/8.01; swap kept the prompt's experts, decode's first 300-500 tokens ran at 3.4-5 o/s); --moe rp-rehot=swap: the old order
+    static const bool swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
     if (swap) { return -xscore(mc, ls, (int32_t) e); }
     const uint64_t b = dec_rank(mc, ls, (int32_t) e);
     return b > 0 ? -(double) b : 0.0;
