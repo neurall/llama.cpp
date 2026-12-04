@@ -3222,9 +3222,15 @@ def cut_request(path, body, cut_s, port, logf=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=cut_s + 5)
     pos = os.path.getsize(logf) if logf and os.path.exists(logf) else 0
     t0 = time.time(); c.request("POST", path, json.dumps(b1), {"Content-Type": "application/json"})
+    import threading
+    done = {}   # a call that ends inside the cap: its own response (real timings), not the slot samples
+    def _rd():
+        try: done["r"] = json.loads(c.getresponse().read())
+        except Exception: pass
+    threading.Thread(target=_rd, daemon=True).start()
     seen = False; n = 0; ms = None; t_dec = None; samples = []
     pat = os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:"   # without --cut-at: only recorded (the row is ok when it showed), the cut comes at cut_s
-    while time.time() - t0 < cut_s:
+    while time.time() - t0 < cut_s and "r" not in done:
         time.sleep(0.2)
         if not seen:
             try:
@@ -3233,11 +3239,21 @@ def cut_request(path, body, cut_s, port, logf=None):
             if seen: t_dec = time.time() - t0
         try:   # the token time too (user 2026-12-04: "log token time on cut too"): the engine's per-token estimate, else tokens counted over time
             sl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))
-            x = next((y for y in sl if y.get("is_processing")), sl[0])
-            n = int(x.get("n_prompt_tokens_processed", 0) or 0); ms = x.get("prompt_est_ms_per_token") or ms
-            samples.append((time.time(), n))
+            x = next((y for y in sl if y.get("is_processing")), None)   # an idle slot shows the last call's or nothing: not sampled
+            if x:
+                n = int(x.get("n_prompt_tokens_processed", 0) or 0); ms = x.get("prompt_est_ms_per_token") or ms
+                samples.append((time.time(), n))
         except Exception: pass
         if seen and os.environ.get("PERF_CUT_AT"): break   # --cut-at REGEX: cut when it shows; without it the cut is by time (user 2026-12-04: "cut at 30s to have tokentimes and decision")
+    if not seen:   # a call that ended before the first look
+        try:
+            with open(logf, errors="replace") as f: f.seek(pos); seen = re.search(pat, f.read()) is not None
+            if seen: t_dec = time.time() - t0
+        except (OSError, TypeError): pass
+    if "r" in done:   # ended inside the cap: the whole prompt ran, its timings are the row's
+        r = done["r"]; tm = r.get("timings") or {}
+        PROCSTAT["boxed"] = f"cut: {'decided at ' + format(t_dec, '.1f') + ' s' if seen else 'pattern not seen'}, prompt ended inside the {cut_s:.0f} s cap: {tm.get('prompt_n', 0)} tokens, {tm.get('prompt_per_second', 0):.1f} i/s"
+        return r
     try: c.sock.shutdown(2); c.close()
     except Exception: pass
     # no wait for the slot to empty: the next cell starts its own server (a kept server would serve the next request after this one's step)
