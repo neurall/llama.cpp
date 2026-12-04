@@ -1206,10 +1206,12 @@ GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_
             rp_drop_owner(p, c, s);
             c.free.push_back(s);
         }
-        // queued in file order, not score order: the reader joins neighbours among the next 64 jobs into one read (rr_pick_next); in score order none were
-        // neighbours (W10 Qwen3.8 decode refill pass: 3444 reads of 0.9 MB, 1.5 GiB/s of a 3.7 GB/s drive)
-        std::sort(out.begin(), out.begin() + (std::ptrdiff_t) n, [](const el & a, const el & b) {
-            return a.t->fd != b.t->fd ? a.t->fd < b.t->fd : a.t->off + (uint64_t) a.e * a.t->fst < b.t->off + (uint64_t) b.e * b.t->fst; });
+        // queued layer by layer in decode's order, the hottest first inside a layer (user 2026-12-04): a layer's jobs sit together, so the reader joins neighbours among
+        // the next 64 into one read (rr_pick_next); in global score order none were neighbours (W10 Qwen3.8 refill pass: 3444 reads of 0.9 MB, 1.5 GiB/s of 3.7 GB/s)
+        const auto layer_of = [](const rp_tensor * t) { int il = -1; const char * nm = ((const ggml_tensor *) t->key)->name; return nm && sscanf(nm, "blk.%d.", &il) == 1 ? il : -1; };
+        std::stable_sort(out.begin(), out.begin() + (std::ptrdiff_t) n, [&](const el & a, const el & b) {
+            const int la = layer_of(a.t), lb = layer_of(b.t);
+            return la != lb ? la < lb : a.h < b.h; });   // h: more negative = hotter (the sort above); equal h (one expert's tensors) keep their order
         for (size_t i = 0; i < n; ++i) {
             *queued += rp_start(p, *out[i].t, out[i].e, true, false, true) ? 1 : 0;   // force: the pool's heat gate would refuse what the decode order wants
         }
