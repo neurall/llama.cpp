@@ -1897,7 +1897,7 @@ DECISION_COLS = ["layout", "placement", "ubatch_max", "pf_mode", "pf_gpus", "pf_
                  "lm_mode", "lm_rule", "lm_passes", "lm_drive_gb", "lm_hold_gb", "lm_pick", "lm_sub", "lm_super", "lm_per_call",
                  "dec_cache_blocks", "dec_cache_total", "dec_cache_gib", "dec_rampool_gib", "dec_tokens", "dec_hit_card", "dec_hit_ram", "dec_hit_ssd",
                  "refill_queued", "refill_queued_gb", "refill_normal", "refill_jobs", "refill_gb", "refill_wall_ms",
-                 "fb_bells", "fb_bell_layers", "fb_pp_cpu", "fb_dec_cpu", "fb_alloc_fail", "dec_ssd_gib", "dec_wait_ms_tok", "dec_ahead"]
+                 "lm_est_layer_ms", "lm_est_passes_ms", "fb_bells", "fb_bell_layers", "fb_pp_cpu", "fb_dec_cpu", "fb_alloc_fail", "dec_ssd_gib", "dec_wait_ms_tok", "dec_ahead"]
 
 
 _HWL = {}
@@ -2003,7 +2003,8 @@ def decisions(log):
     lmd = [kv(x) for x in re.findall(r"(?:layer-major decision|DECISION layer_major): (.*)", log)]
     if lmd:
         top = max(lmd, key=lambda r: int(r.get("tokens", 0) or 0))
-        for k, c in (("mode", "lm_mode"), ("rule", "lm_rule"), ("passes", "lm_passes"), ("drive_gb", "lm_drive_gb"), ("hold_gb", "lm_hold_gb")):
+        for k, c in (("mode", "lm_mode"), ("rule", "lm_rule"), ("passes", "lm_passes"), ("drive_gb", "lm_drive_gb"), ("hold_gb", "lm_hold_gb"),
+                     ("est_ms_tok_layer", "lm_est_layer_ms"), ("est_ms_tok_passes", "lm_est_passes_ms")):
             if k in top: d[c] = top[k]
     lmc = [kv(x) for x in re.findall(r"layer-major chunks: (.*)", log)]
     if lmc:
@@ -3236,8 +3237,7 @@ def cut_request(path, body, cut_s, port, logf=None):
             n = int(x.get("n_prompt_tokens_processed", 0) or 0); ms = x.get("prompt_est_ms_per_token") or ms
             samples.append((time.time(), n))
         except Exception: pass
-        moved = len(samples) >= 2 and samples[-1][1] > samples[0][1]
-        if seen and (ms or moved): break   # decided, and a token time to store
+        if seen: break   # the decision comes at the call's start (0.2 s, token 0): the token time is what the slot shows then, plus the planner's estimates in the DECISION line
     try: c.sock.shutdown(2); c.close()
     except Exception: pass
     for _ in range(600):   # the disconnected request leaves the slot at its next step: the next cell's server start must not race it
