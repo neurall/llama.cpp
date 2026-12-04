@@ -2627,7 +2627,9 @@ slot_pick pick_slot(moe_cache * mc, size_t li, Rank rank, double & best) {
 }
 
 // block b now belongs to layer li (the expert its previous owner cached there must be evicted first)
+static void evict_drain();   // below: evictions' copies card -> RAM
 void pool_take(moe_cache * mc, size_t li, int32_t b) {   // li: a layer, or a cstream shadow (csl)
+    evict_drain();   // a new owner writes this block: an eviction's copy out of it is done first
     layer_state & ls = csl(mc, li);
     if (ls.pcls < 0 || ls.v2u) {   // pool-v2: no block of a class holds an expert (the heap does, pv2_put)
         return;
@@ -2667,19 +2669,40 @@ void pool_release(moe_cache * mc, size_t li, int32_t b) {
 // the SSD. Only a published slot (its table entry points at it: no upload into it on its way); one copy per slice, ~1 ms for 8.65 MB over PCIe against ~10+ ms from the SSD.
 thread_local int32_t t_swap_victim = -1;   // set by evict_slot when the caller turns the eviction into a swap (t_swap_defer): the upload job carries the copy
 thread_local bool    t_swap_defer  = false;
+// Every other eviction: the copy runs on the card's own evict stream (async: the eviction itself stays fast); the bytes land before anyone can write
+// the block: evict_drain() waits for them in pool_take / cls_claim (a new owner) and before each step and call (a graph may write a lent block).
+struct evict_pend { const ggml_tensor * src; int32_t e; };
+static std::mutex g_ev_mtx;
+static std::vector<evict_pend> g_ev_pend;
+static std::vector<std::pair<ggml_backend_dev_t, ggml_backend_t>> g_ev_be;   // one stream per card
+static ggml_backend_t evict_be(ggml_backend_dev_t dev) {
+    for (auto & x : g_ev_be) { if (x.first == dev) { return x.second; } }
+    ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
+    g_ev_be.push_back({ dev, be });
+    return be;
+}
+static void evict_drain() {
+    std::lock_guard<std::mutex> lk(g_ev_mtx);
+    if (g_ev_pend.empty()) { return; }
+    for (auto & x : g_ev_be) { if (x.second) { ggml_backend_synchronize(x.second); } }
+    for (const auto & p : g_ev_pend) { ggml_rampool_put_end_fork(p.src, p.e, true); }
+    g_ev_pend.clear();
+}
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     if (!mc->rp_on || !lo.pub.host_table) { return; }
     if (t_swap_defer) { t_swap_victim = v; return; }   // the upload into this slot copies it out first (swap_out_victim)
     const int32_t tv = ((const int32_t *) lo.pub.host_table->data)[v];
     if (tv < 0 || tv == lo.pub.n_slots || tv == lo.pub.n_slots + 1) { return; }   // on the CPU / in the JIT pool: no card copy
+    std::lock_guard<std::mutex> lk(g_ev_mtx);
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
         ggml_tensor * c = lo.pub.c[k];
         if (!src || !c || !c->buffer) { continue; }
-        char * dst = ggml_rampool_put_begin_fork(src, v);
+        ggml_backend_t be = evict_be(ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)));
+        char * dst = be ? ggml_rampool_put_begin_fork(src, v) : nullptr;
         if (!dst) { continue; }
-        ggml_backend_tensor_get(c, dst, slot_off(c, lo, b), src->nb[2]);
-        ggml_rampool_put_end_fork(src, v, true);
+        ggml_backend_tensor_get_async(be, c, dst, slot_off(c, lo, b), src->nb[2]);
+        g_ev_pend.push_back({ src, v });
     }
 }
 // the worker's half of a swap: the replaced expert's slices card -> RAM block, before the upload overwrites its slot
@@ -11965,6 +11988,7 @@ static size_t vram_margin(ggml_backend_dev_t dev, const std::string & section, b
 static void rp_floor_guard(moe_cache * mc);   // below: the pool keeps RAM at the floor
 void llama_moe_cache_vram_watch_fork(bool prompt) {
     if (g_cache) { rp_floor_guard(g_cache); }   // every call, prompt passes too (Ergo's guard kill came in a prompt)
+    evict_drain();
     static std::atomic<uint32_t> n_calls{0};
     const uint32_t k = ++n_calls;
     std::vector<int64_t> ran;   // the passes of this call whose class was not seen yet (room_lend)
@@ -15202,6 +15226,7 @@ static void cls_take_bytes(moe_cache * mc, int32_t pc, int32_t b) {
     }
 }
 static void cls_claim(moe_cache * mc, int32_t pc, int32_t b) {   // cache lock held, after cls_claimable
+    evict_drain();
     cls_take_bytes(mc, pc, b);
     mc->pool[pc].owner[b] = -1;
     mc->pool[pc].free.push_back(b);
@@ -18743,6 +18768,7 @@ void llama_moe_cache_step_fork() {
         return;
     }
     rp_floor_guard(mc);
+    evict_drain();   // evictions' copies card -> RAM land before the step moves and the graph writes blocks
     other_join();   // the step evicts, moves and publishes: a draft graph that reads the pool is done first
     resdump_step(mc);
     { static int ns = 0; if (g_optime_dec_t0 && ++ns % 128 == 0) { optime_report("128 decode steps", ggml_time_us() - g_optime_dec_t0); if (g_cache && g_cache->v2.on) { LLAMA_LOG_WARN("moe-cache: pool-v2: 128 decode steps: %llu swaps admitted by the global coldest fallback, %llu refused\n", (unsigned long long) g_pv2_fallback.exchange(0), (unsigned long long) g_pv2_refused.exchange(0)); } g_optime_dec_t0 = ggml_time_us(); } }
