@@ -1,4 +1,5 @@
 #include "models.h"
+#include "lm-half-fork.h"   // fork: layer-major FFN half
 
 void llama_model_ergo::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
@@ -74,6 +75,9 @@ void llama_model_ergo::load_arch_tensors(llama_model_loader &) {
     }
 }
 
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
+
 std::unique_ptr<llm_graph_context> llama_model_ergo::build_arch_graph(const llm_graph_params & params) const {
     return std::make_unique<graph>(params);
 }
@@ -85,17 +89,89 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    // the FFN half of layer il on the residual after its attention (ffn_inp): l_out
+    auto ffn = [&](ggml_tensor * ffn_inp, int il) {
+        const auto & layer = model.layers[il];
+        ggml_tensor * c = build_norm(ffn_inp, layer.ffn_norm, NULL, LLM_NORM_RMS, il);
+        cb(c, "ffn_norm", il);
+
+        if ((uint32_t) il < hparams.n_layer_dense_lead) {
+            c = build_ffn(c,
+                    layer.ffn_up,   NULL, NULL,
+                    NULL,           NULL, NULL,
+                    layer.ffn_down, NULL, NULL,
+                    NULL,
+                    LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
+            cb(c, "ffn_out", il);
+        } else {
+            ggml_tensor * moe_out = build_moe_ffn(c,
+                    layer.ffn_gate_inp,
+                    layer.ffn_up_exps,
+                    nullptr,
+                    layer.ffn_down_exps,
+                    layer.ffn_exp_probs_b,
+                    n_expert, n_expert_used,
+                    LLM_FFN_RELU_SQR,
+                    hparams.expert_weights_norm,
+                    hparams.expert_weights_scale,
+                    (llama_expert_gating_func_type) hparams.expert_gating_func,
+                    il,
+                    nullptr, nullptr, nullptr,
+                    layer.ffn_post_exp_norm, hparams.f_norm_rms_eps);
+            cb(moe_out, "ffn_moe_out", il);
+
+            ggml_tensor * shexp_out = build_ffn(c,
+                    layer.ffn_up_shexp,   NULL, NULL,
+                    NULL,                 NULL, NULL,
+                    layer.ffn_down_shexp, NULL, NULL,
+                    NULL,
+                    LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
+            shexp_out = build_norm(shexp_out, layer.ffn_post_shexp_norm, NULL, LLM_NORM_RMS, il);
+            cb(shexp_out, "ffn_shexp_out", il);
+
+            c = ggml_add(ctx0, moe_out, shexp_out);
+            cb(c, "ffn_out", il);
+        }
+
+        c = build_norm(c, layer.ffn_post_norm, NULL, LLM_NORM_RMS, il);
+        cb(c, "ffn_post_norm", il);
+
+        c = ggml_add(ctx0, c, ggml_mul(ctx0, ffn_inp, layer.ffn_resid_scale));
+
+        c = build_cvec(c, il);
+        cb(c, "l_out", il);
+        return c;
+    };
+
+    // fork (layer-major prompt, lm-half-fork.h, as MiMo): the layers [lm_lo, lm_hi) of a group; with the FFN halves each layer's attention (lm_phase 1,
+    // chunk by chunk with the memory) and its FFN (lm_phase 2, over a super-chunk, no memory); the head alone last. A later group's input is the residual
+    // stream through the embd rows
+    int lm_lo = 0, lm_hi = n_layer;
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const int lm_phase = llama_lm_phase_fork();
+    const bool lm_win = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
+    if (lm_phase == 2) {
+        const int il = lm_lo;
+        GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        lm_ffn_half_fork(*this, n_embd, [&](ggml_tensor * x, int64_t nt) {
+            GGML_UNUSED(nt);
+            return ffn(x, il);
+        });
+        return;
+    }
+
     inpL = build_inp_embd(model.tok_embd);
 
-    ggml_tensor * inp_pos = build_inp_pos();
+    // a head-only group reads no positions and no attention inputs (an unread input asserts in set_input)
+    ggml_tensor * inp_pos = lm_lo < lm_hi ? build_inp_pos() : nullptr;
 
-    auto * inp_attn = build_attn_inp_kv_iswa();
+    auto * inp_attn = lm_lo < lm_hi ? build_attn_inp_kv_iswa() : nullptr;
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;
 
     const float kq_scale = 1.0f / sqrtf(float(n_embd_head));
 
-    for (int il = 0; il < n_layer; ++il) {
+    for (int il = lm_lo; il < lm_hi; ++il) {
         const auto & layer = model.layers[il];
 
         ggml_tensor * inpSA = inpL;
@@ -121,7 +197,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
         }
 
-        if (il == n_layer - 1 && inp_out_ids) {
+        if (il == n_layer - 1 && inp_out_ids && !lm_win) {
             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -133,59 +209,28 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
         ggml_tensor * ffn_inp = ggml_add(ctx0, cur, ggml_mul(ctx0, inpSA, layer.attn_resid_scale));
         cb(ffn_inp, "ffn_inp", il);
 
-        cur = build_norm(ffn_inp, layer.ffn_norm, NULL, LLM_NORM_RMS, il);
-        cb(cur, "ffn_norm", il);
-
-        if ((uint32_t) il < hparams.n_layer_dense_lead) {
-            cur = build_ffn(cur,
-                    layer.ffn_up,   NULL, NULL,
-                    NULL,           NULL, NULL,
-                    layer.ffn_down, NULL, NULL,
-                    NULL,
-                    LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
-            cb(cur, "ffn_out", il);
-        } else {
-            ggml_tensor * moe_out = build_moe_ffn(cur,
-                    layer.ffn_gate_inp,
-                    layer.ffn_up_exps,
-                    nullptr,
-                    layer.ffn_down_exps,
-                    layer.ffn_exp_probs_b,
-                    n_expert, n_expert_used,
-                    LLM_FFN_RELU_SQR,
-                    hparams.expert_weights_norm,
-                    hparams.expert_weights_scale,
-                    (llama_expert_gating_func_type) hparams.expert_gating_func,
-                    il,
-                    nullptr, nullptr, nullptr,
-                    layer.ffn_post_exp_norm, hparams.f_norm_rms_eps);
-            cb(moe_out, "ffn_moe_out", il);
-
-            ggml_tensor * shexp_out = build_ffn(cur,
-                    layer.ffn_up_shexp,   NULL, NULL,
-                    NULL,                 NULL, NULL,
-                    layer.ffn_down_shexp, NULL, NULL,
-                    NULL,
-                    LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
-            shexp_out = build_norm(shexp_out, layer.ffn_post_shexp_norm, NULL, LLM_NORM_RMS, il);
-            cb(shexp_out, "ffn_shexp_out", il);
-
-            cur = ggml_add(ctx0, moe_out, shexp_out);
-            cb(cur, "ffn_out", il);
+        if (lm_phase == 1) {   // fork (layer-major): the attention half; its FFN half runs over the super-chunk
+            inpL = ffn_inp;
+            continue;
         }
 
-        cur = build_norm(cur, layer.ffn_post_norm, NULL, LLM_NORM_RMS, il);
-        cb(cur, "ffn_post_norm", il);
-
-        cur = ggml_add(ctx0, cur, ggml_mul(ctx0, ffn_inp, layer.ffn_resid_scale));
-
-        cur = build_cvec(cur, il);
-        cb(cur, "l_out", il);
+        cur = ffn(ffn_inp, il);
 
         inpL = cur;
     }
 
+    if (lm_hi < n_layer || lm_phase == 1) {   // fork (layer-major): a group before the head: the residual stream is its output, no norm and head
+        ggml_set_output(inpL);
+        cb(inpL, "lm_state_out", -1);
+        res->t_embd = inpL;
+        ggml_build_forward_expand(gf, inpL);
+        return;
+    }
+
     cur = inpL;
+    if (lm_win && inp_out_ids) {   // fork (layer-major): the head group crops what the last layer would have
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+    }
 
     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
     cb(cur, "result_norm", -1);
