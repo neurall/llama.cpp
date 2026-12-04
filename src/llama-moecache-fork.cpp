@@ -9984,7 +9984,18 @@ static double rp_dec_score(const void * key, int64_t e, void * ud) {
     // o/s, swap 6.42/6.06, token-major 7.61/8.01; swap kept the prompt's experts, decode's first 300-500 tokens ran at 3.4-5 o/s); --moe rp-rehot=swap: the old order
     static const bool swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
     if (swap) { return -xscore(mc, ls, (int32_t) e); }
+    // --moe rp-rehot=mix (A/B, user's overlap hot set): the decode count's share of the layer's largest plus this request's prompt use's share of its largest
+    // (topic_cnt): an expert both use ranks first, a prompt-only one beside a decode-only one of the same share. W10 Qwen3.8 14k + 1k: the answer rewrites the
+    // prompt's code in bursts (tokens 200-500, 19 GiB from the SSD a 100 tokens) after dec swapped about 5.5k of the prompt's experts out
+    static const bool mix = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "mix") == 0; }();
     const uint64_t b = dec_rank(mc, ls, (int32_t) e);
+    if (mix) {
+        uint64_t dmax = 1;
+        for (int32_t x = 0; x < (int32_t) ls.expert_slot.size(); ++x) { dmax = std::max(dmax, dec_rank(mc, ls, x)); }
+        const double p = (size_t) e < ls.topic_cnt.size() ? (double) ls.topic_cnt[e] / (double) std::max<uint32_t>(1, ls.topic_max) : 0.0;
+        const double sc = (double) b / (double) dmax + p;
+        return sc > 0.0 ? -sc : 0.0;
+    }
     return b > 0 ? -(double) b : 0.0;
 }
 static size_t lm_drop_cold(moe_cache * mc) {
