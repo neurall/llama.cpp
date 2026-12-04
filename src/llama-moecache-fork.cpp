@@ -10624,6 +10624,8 @@ static void * rp_alloc(size_t bytes, void * ud) {
     if (mc->rp_pin) {   // read first, pinned after (rp_pin_raw): the O_DIRECT read faults the pages in at the drive's speed, so no populate pass (90 GiB: 16.8 s against 27.3 s pinned first)
         void * m = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (m == MAP_FAILED) { return nullptr; }
+        // 2 MiB pages where THP allows (enabled=madvise/always): 4 KiB pages cost 2 MiB of page tables per GiB and slow the CPU's expert reads (THP +2.5% decode)
+        (void) madvise(m, bytes, MADV_HUGEPAGE);
 #ifdef MLOCK_ONFAULT
         // locked as the fill's reads fault the pages in: none swapped out before the pin, and off the LRU list after it (pin-mlock)
         if (const char * ml = moe_opt("pin-mlock"); !(ml && ml[0] == '0')) { (void) mlock2(m, bytes, MLOCK_ONFAULT); }
