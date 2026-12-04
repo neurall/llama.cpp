@@ -218,6 +218,25 @@ static void test_pick() {
     }
 }
 
+// Two cards whose links upload side by side (an expert split: each card its own layers): the passes' upload is the slower card's, not the sum of both
+// (PC1 2x3090 Qwen3.8 14k at 8 GB / 24 GB, rel_lm8 2026-12-04: estimated 4.79 ms a token for the passes, measured 2.48; the default took layer-major at 4.4)
+static void test_passes_two_cards() {
+    printf("Testing the passes' upload on two cards:\n");
+    auto mk = [](int ncard) {
+        lm_in in; in.n = 15543; in.ssd_gbs = 0.0; in.tok_us = 0.0;
+        for (int c = 0; c < ncard; ++c) { lm_card k; k.link_gbs = 26.0; in.cards.push_back(k); }
+        for (int l = 0; l < 48; ++l) { lm_layer x; x.card = ncard == 1 ? 0 : (l < 24 ? 0 : 1); x.S = 1.15e9; x.M = 0.0; in.layers.push_back(x); }
+        return in;
+    };
+    const double one = lm_passes_time(mk(1), 8192, 0), two = lm_passes_time(mk(2), 8192, 0);
+    // the default's pick with the estimates (DECISION lines, ms a token x tokens): W10 Qwen3.8 13782 tokens 5 passes est layer 1.92 / passes 5.67 -> layer;
+    // PC1 15543 tokens 2 passes, the passes now estimated under the layer walk -> passes; no estimates -> the bytes decide as before
+    check("default: W10 Qwen3.8 (layer estimated 3x faster) takes layer-major", lm_default_take(37.6e9, 0.6e9, 5, 1.92 * 13782e3, 5.67 * 13782e3));
+    check("default: passes estimated faster keep the passes", !lm_default_take(35.5e9, 1.35e9, 2, 3.54 * 15543e3, 2.4 * 15543e3));
+    check("default: no estimates, the bytes decide", lm_default_take(35.5e9, 1.35e9, 2) && !lm_default_take(1e9, 2e9, 2) && !lm_default_take(35.5e9, 1e9, 1));
+    check("two cards with equal links: half the upload time of one", one > 0.0 && std::fabs(two - 0.5 * one) < 0.02 * one, fmt("one %.1f s, two %.1f s", one / 1e6, two / 1e6));
+}
+
 // The KV context's apply() as the engine wires it (llama-kv-cache.cpp): the cells of a ubatch are marked in use, and the cells its graph reads are the cells in use
 // padded to 256 (llama_kv_cache::get_n_kv). A 3-chunk call of 600 tokens, chunks of 200.
 static void test_replay() {
@@ -454,6 +473,7 @@ int main() {
     test_groups();
     test_time();
     test_pick();
+    test_passes_two_cards();
     test_default_take();
     test_chunk_max();
     test_hold();
