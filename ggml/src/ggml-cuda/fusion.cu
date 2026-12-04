@@ -2983,7 +2983,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
 
                 // fork: the fused call skips ggml_cuda_mul_mat_id, where the gate tensor's experts are counted for the expert cache's heat
                 if (up->op == GGML_OP_MUL_MAT_ID && (g_obs_on.load(std::memory_order_relaxed) || g_obs_prompt_on.load(std::memory_order_relaxed))) {
-                    ggml_cuda_obs_count(*cuda_ctx, gate->src[0], ids);
+                    ggml_cuda_obs_count(*cuda_ctx, gate, ids);
                 }
                 if (up->src[4]) {   // fork: the expert cache chain, ids and table as in ggml_cuda_mul_mat_id
                     static bool fired_logged = false;   // once per process: this fusion fired

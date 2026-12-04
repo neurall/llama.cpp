@@ -1780,7 +1780,7 @@ static void ggml_compute_forward_mul_mat_id_impl(
             void * moe_obs_ud = NULL;
             ggml_moe_obs_cb_t moe_obs_cb = ggml_get_moe_obs_callback(&moe_obs_ud);
             // LLAMA_MOE_DEFER: the immediate op carries the layer's full ids in src[5]; deferred ops don't observe
-            if (moe_obs_cb && strstr(src0->name, "ffn_gate_exps") && strncmp(dst->name, "ffn_moe_defer", 13) != 0) {
+            if (moe_obs_cb && ggml_fork_obs_node(dst) && strncmp(dst->name, "ffn_moe_defer", 13) != 0) {
                 moe_obs_cb(src0->name, dst->src[5] ? dst->src[5] : ids, dst, moe_obs_ud);
             }
         }
@@ -1798,7 +1798,7 @@ static void ggml_compute_forward_mul_mat_id_impl(
                 }
                 moe_log_state = moe_log_file ? 1 : 0;
             }
-            if (moe_log_state == 1 && strstr(src0->name, "ffn_gate_exps")) {
+            if (moe_log_state == 1 && ggml_fork_obs_node(dst)) {
 #ifdef _WIN32
                 _lock_file(moe_log_file);
 #else
@@ -1966,7 +1966,7 @@ static void ggml_compute_forward_mul_mat_id(
         if (params->ith == 0) {
             void * moe_obs_ud = NULL;
             ggml_moe_obs_cb_t moe_obs_cb = ggml_get_moe_obs_callback(&moe_obs_ud);
-            if (moe_obs_cb && strstr(dst->src[0]->name, "ffn_gate_exps") && strncmp(dst->name, "ffn_moe_defer", 13) != 0) {
+            if (moe_obs_cb && ggml_fork_obs_node(dst) && strncmp(dst->name, "ffn_moe_defer", 13) != 0) {
                 moe_obs_cb(dst->src[0]->name, dst->src[5] ? dst->src[5] : dst->src[2], dst, moe_obs_ud);
             }
         }

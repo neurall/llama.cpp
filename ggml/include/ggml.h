@@ -39,6 +39,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #define GGML_FILE_MAGIC         0x67676d6c // "ggml"
 #define GGML_FILE_VERSION       2
@@ -517,6 +518,7 @@ extern "C" {
         GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
         GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
         GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
+        GGML_TENSOR_FLAG_FORK_OBS = 128, // fork: a MUL_MAT_ID whose ids are the layer's router picks to observe (a layer without ffn_gate_exps: its first expert product)
     };
 
     enum ggml_tri_type {
@@ -567,6 +569,11 @@ extern "C" {
 
         char padding[8];
     };
+
+    // fork: the MUL_MAT_ID nodes the observation reads: the gate product (by its weight's name), or a node the graph marked (GGML_TENSOR_FLAG_FORK_OBS)
+    static inline bool ggml_fork_obs_node(const struct ggml_tensor * node) {
+        return (node->flags & GGML_TENSOR_FLAG_FORK_OBS) || (node->src[0] && strstr(node->src[0]->name, "ffn_gate_exps") != NULL);
+    }
 
     static const size_t GGML_TENSOR_SIZE = sizeof(struct ggml_tensor);
 

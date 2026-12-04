@@ -3782,6 +3782,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             // separate gate and up path
             up = build_lora_mm_id(up_exps, cur, ids_x, slots); // [n_ff, n_expert_used, n_tokens]
             cb(up, "ffn_moe_up", il);
+            if (!gate_exps) { moe_scaled_product_fork(up)->flags |= GGML_TENSOR_FLAG_FORK_OBS; }   // no gate product: the router picks are observed on this one
 
             if (mcache && !mc_mix_b) {
                 ggml_tensor * up_p = moe_scaled_product_fork(up);   // the product, under a per-expert scale

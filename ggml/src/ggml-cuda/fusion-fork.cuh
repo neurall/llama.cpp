@@ -20,7 +20,7 @@ extern std::vector<int> g_mm_multi_far;
 bool ggml_cuda_fusion_disabled();   // GGML_CUDA_DISABLE_FUSION
 extern std::atomic<bool> g_obs_on;          // expert use counters: stock-placement observer (decode)
 extern std::atomic<bool> g_obs_prompt_on;   // and the expert cache's prompt heat
-void ggml_cuda_obs_count(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * ids);
+void ggml_cuda_obs_count(ggml_backend_cuda_context & ctx, const ggml_tensor * node, const ggml_tensor * ids);
 void ggml_cuda_mul_mat_id_begin(ggml_backend_cuda_context & ctx, ggml_tensor * dst, bool zero = true);   // what a MUL_MAT_ID does before its kernel, fused or not
 
 // Q8 reuse (GGML_CUDA_Q8_REUSE=1): the slot buffers, a slot for an input, a node's writes dropping the slots it overlaps, and the claim a fused norm
