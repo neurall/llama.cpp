@@ -5849,7 +5849,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return true;
     }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
-    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2;   // builders with the FFN halves (lm-half-fork.h)
+    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO;   // builders with the FFN halves (lm-half-fork.h)
     const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
     if (lm_size != 0 && !lm_replay && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {
         static int said_nr = 0;
