@@ -7701,6 +7701,39 @@ static size_t kv_prompt_room(const moe_cache::alias_pool & ap) {
 
 // the tier capacities from the exact layouts each tier would give the records (whole-block rows, the fixed ring converted too, the attention's f16 copies in the lend)
 // n_pass > 64: beside a prompt pass of that many tokens (the layers ahead kept: kv_fit_select tries every quant tier with it before the passes shrink)
+// The KV's start tier from the pool's records (kvx_start_tier): the zone of a quarter of the context (the growing records' cells), as created, against each card's
+// memory (a --moe sim-vram card: its simulated size). 1 when any card's quarter is more than a quarter of it, 0 when none, -1 with no KV in the pool.
+// --moe kv-q8-start=0: 0 always (f16 until a request needs less), =1: 1 always. Said once per card.
+int32_t llama_moe_cache_kv_start_tier_fork(void) {
+    moe_cache * mc = g_cache;
+    if (!mc) { return -1; }
+    static const int opt = [] { const char * e = llama_moe_get_opt("kv-q8-start"); return e ? atoi(e) : -1; }();
+    if (opt == 0 || opt == 1) { return opt; }
+    static std::set<std::string> said;
+    int32_t tier = -1;
+    for (auto & ap : mc->alias) {
+        if (ap.kvt.empty() || ap.kv_row == 0) { continue; }
+        size_t cells = 0;
+        for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.cells_max); } }
+        const size_t q = cells / 4;
+        kvt_runs v; size_t F = 0, R = 0;
+        if (!kv_records_as(ap.kvt, 0, v, F, R, q)) { continue; }   // tier 0: the types the records were created with; the rings at q cells
+        size_t fr = 0, total = 0;
+        ggml_backend_dev_memory(ap.dev, &fr, &total);
+        if (const char * e = getenv("GGML_SIM_VRAM_MB")) { const size_t mb = (size_t) atoll(e); if (mb > 0) { total = std::min(total, mb << 20); } }
+        const size_t kv = F + q * R;
+        const int t = kvx_start_tier(kv, total);
+        tier = std::max(tier, t);
+        const std::string dn = ggml_backend_dev_name(ap.dev);
+        if (said.insert(dn).second) {
+            LLAMA_LOG_WARN("kv-fit: KV start on %s: a quarter of the context (%zu tokens) takes %.2f GiB as created = %.0f%% of the card's %.1f GiB: %s\n",
+                           dn.c_str(), q, kv / 1073741824.0, total ? 100.0 * kv / total : 0.0, total / 1073741824.0,
+                           t ? "q8_0 from the first request (more than 25%; --moe kv-q8-start=0 keeps f16)" : "f16 (25% or less; each request's size picks the tier)");
+        }
+    }
+    return tier;
+}
+
 llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass) {
     llama_kv_fit_caps out;
     moe_cache * mc = g_cache;

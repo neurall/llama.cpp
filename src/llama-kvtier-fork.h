@@ -92,6 +92,11 @@ template <class C, class F> static int kvx_select_pass_fewest(const C & cw, cons
     return fp >= 0 ? fp : tier;
 }
 
+// The KV's start tier (user 2026-12-04: "one rule to decide f16 or q8 on model start could be how much % of vram say 1/4 of max ctx would take ... if more than 25%
+// then q8 from start, as no ppl lost and many gb saved"): 1 (q8_0 K and V from the first request on) when the KV of a quarter of the context, as the records
+// were created, takes more than a quarter of the card's memory; else 0 (the request's size picks the tier, kvx_select). kv: bytes of that quarter; total: the card's.
+static inline int kvx_start_tier(size_t kv, size_t total) { return total > 0 && kv > total / 4 ? 1 : 0; }
+
 // --moe kv-keep-experts (default on, =0 off): f16 only while its rows take no more expert blocks than q8_0's would; else q8_0 when q8_0 holds the request. f16 on
 // request 2 took 290 blocks from the experts on an 8 GB card (W10 RTX 4060, Inkling 2 Mini 12k: KV 0.95 -> 1.9 GB, decode 5616 -> 6642 ms a 128 steps, 2026-11-30).
 // evict_f16, evict_q8: expert bytes the tier's KV takes beyond the zone and the free blocks now.

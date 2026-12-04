@@ -1877,6 +1877,11 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     // the cheapest listed tier that holds the request with the experts at their floor (one layer per size class kept: f16, then q8_0 and q4_0 in place, RAM last;
     // user 2026-11-11). The zone grows with the cells, so there is no start size to fill first (the zone-first rule went with the growth steps).
     // ... beside a prompt pass that costs no time, where its size is known (llama_moe_cache_pp_even_pass_fork): the quant tiers come before the passes shrink
+    // q8_0 from the start (kvx_start_tier): a request's start never picks a tier below the start tier (decode-time calls go above the cache's own anyway)
+    if (min_tier >= 0) {
+        const int32_t st = llama_moe_cache_kv_start_tier_fork();
+        if (st > 0 && std::find(allowed.begin(), allowed.end(), st) != allowed.end()) { min_tier = std::max(min_tier, st); }
+    }
     const uint32_t n_pass = llama_moe_cache_pp_even_pass_fork(n_tokens);
     const llama_kv_fit_caps cw = n_pass > 64 ? llama_moe_cache_kv_fit_caps_fork((int32_t) n_pass) : cp;
     const auto caps_at = [](size_t p) { return llama_moe_cache_kv_fit_caps_fork((int32_t) p); };
