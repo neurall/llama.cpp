@@ -5896,7 +5896,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // default (no --moe layer-major): -2, the FFN halves (lm-experts) when the call takes more than one pass and its experts are not all in RAM: each pass
     // would read the drive part again, layer by layer reads it once (W10 4060 8 GB, 31 GiB RAM, Qwen3.8 14k: 120-135 i/s in passes, 305-320 layer by layer,
     // Strata 290); experts all in RAM: passes, as before (PC1)
-    static const int lm_size = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? -2 : strcmp(x, "auto") == 0 ? -1 : strcmp(x, "plan") == 0 ? -2 : atoi(x); }();
+    static const int lm_size_opt = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? -2 : strcmp(x, "auto") == 0 ? -1 : strcmp(x, "plan") == 0 ? -2 : atoi(x); }();
+    static const bool lm_size_set = llama_moe_get_opt("layer-major") != nullptr;
+    // DeepSeek V4.1: off unless --moe layer-major is given (user 2026-12-04): layer-major's true PPL still parts from token-major on 2 of 4 prompts after c21261ab23
+    const int lm_size = !lm_size_set && model.arch == LLM_ARCH_DEEPSEEK41 ? 0 : lm_size_opt;
     std::vector<lm_group> lm_groups;
     // GLM5-Next: a shared-indexer layer reads the selection of the full-indexer layer before it, which a group's start would not have; such a model runs no
     // layer-major (shortcut: refused whole, cut groups only before full-indexer layers if one ships)
