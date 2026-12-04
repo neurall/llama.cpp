@@ -4,6 +4,7 @@
 #include <csignal>
 #include "../ggml/src/ggml-read-fork.h"
 #include "llama-readruns-fork.h"
+#include "llama-overlap-fork.h"
 #include "../ggml/src/ggml-rampool-fork.h"
 #include "../ggml/src/ggml-rampool-tune-fork.h"   // rp_start_pick, rp_grow_cap, rp_need_now
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
@@ -262,6 +263,7 @@ struct layer_state {
     std::vector<uint64_t> dec_count;      // expert id -> decode uses only (the hot map's dhot.<layer> lines, then this run's decode steps; user 2026-12-03: two counters,
                                           // the prompt's experts, a short prompt's chat template among them, say little about decode)
     std::vector<uint64_t> pp_count;       // expert id -> prompt uses only (phot.<layer>): the prompt's own map, the decode's twin
+    std::vector<uint8_t>  ovl;            // expert id -> in the overlap hot set (--moe overlap=1, ovl_pick): the RAM pool evicts it last during a prompt
     std::vector<uint64_t> glob_base;      // the counts a profile preloaded at start (research emb=1 records this run's counts: glob_count - glob_base)
     std::vector<uint32_t> topic_cnt;      // expert id -> uses in the request being served (prompt and answer): its own term of the eviction score (hot maps per topic, --moe dynhot)
     std::vector<uint32_t> topic_dec;      // expert id -> uses in its answer (the decode steps the hit rate counts): its record keeps the hottest of these (topic_hottest)
@@ -1757,6 +1759,48 @@ static double vis_next(const moe_cache * mc, const layer_state & ls, int32_t e) 
 // own rules. --moe rp-steer=0: neither (the A/B arm); rp-pre=0: not the prompt start's
 static bool rp_steer_on() { static const bool on = [] { const char * v = moe_opt("rp-steer"); return !v || atoi(v) != 0; }(); return on; }
 static bool rp_pre_on() { static const bool on = [] { const char * v = moe_opt("rp-pre"); return !v || atoi(v) != 0; }(); return on; }
+// --moe overlap=1 (A/B, user 2026-12-03 "overlap hot set"): per layer the experts hot in both the prompt (pp_count) and decode (dec_count), ovl_pick with k = the
+// RAM pool's share of the layer (pool bytes / layers / an expert's bytes), at most a quarter of it. Set at a prompt call's start; rp_heat keeps them through the prompt
+static bool ovl_on() { static const bool on = [] { const char * v = moe_opt("overlap"); return v && atoi(v) != 0; }(); return on; }
+static void ovl_set(moe_cache * mc) {
+    struct ggml_rampool_stats st; ggml_rampool_stats_fork(&st, false);
+    if (st.bytes == 0 || mc->layers.empty()) { return; }
+    std::lock_guard<std::mutex> lk(mc->mtx);
+    size_t n_set = 0, n_lay = 0; double gib = 0.0;
+    for (auto & ls : mc->layers) {
+        std::fill(ls.ovl.begin(), ls.ovl.end(), 0);
+        const double eb = (double) (ls.src_stride[0] + ls.src_stride[1] + ls.src_stride[2]);
+        const int32_t n = (int32_t) ls.ovl.size();
+        if (eb <= 0.0 || n == 0 || ls.pp_count.size() != (size_t) n || ls.dec_count.size() != (size_t) n) { continue; }
+        const int32_t k = (int32_t) std::min<double>(n, (double) st.bytes / (double) mc->layers.size() / eb);
+        for (int32_t e : ovl_pick(ls.pp_count.data(), ls.dec_count.data(), n, k, std::max(1, k / 4))) { ls.ovl[(size_t) e] = 1; n_set++; gib += eb / 1073741824.0; }
+        n_lay++;
+    }
+    static int said = 0;
+    if (said++ < 4) { LLAMA_LOG_WARN("moe-cache: overlap hot set: %zu experts over %zu layers, %.2f GiB (the RAM pool keeps them through the prompt)\n", n_set, n_lay, gib); }
+}
+extern "C" GGML_API bool ggml_rampool_has_fork(const void * key, int64_t e);   // ggml-rampool-fork.cpp
+// the decode start: where the overlap hot set is now (card, RAM, neither) in GiB: the line proves the arm ran, and with overlap=0 it is the ceiling of what it can save
+static void ovl_where_log(moe_cache * mc) {
+    double c = 0, r = 0, x = 0;
+    for (auto & ls : mc->layers) {
+        const double eb = (double) (ls.src_stride[0] + ls.src_stride[1] + ls.src_stride[2]) / 1073741824.0;
+        const int32_t n = (int32_t) ls.ovl.size();
+        std::vector<int32_t> set;
+        if (ovl_on()) { for (int32_t e = 0; e < n; ++e) { if (ls.ovl[(size_t) e]) { set.push_back(e); } } }
+        else if (ls.pp_count.size() == (size_t) n && ls.dec_count.size() == (size_t) n && n > 0) {   // overlap=0: the set it would have kept (k as ovl_set, pool bytes now)
+            struct ggml_rampool_stats st; ggml_rampool_stats_fork(&st, false);
+            const int32_t k = eb > 0 ? (int32_t) std::min<double>(n, (double) st.bytes / (double) mc->layers.size() / (eb * 1073741824.0)) : 0;
+            set = ovl_pick(ls.pp_count.data(), ls.dec_count.data(), n, k, std::max(1, k / 4));
+        }
+        for (int32_t e : set) {
+            if (ls.expert_slot[(size_t) e] >= 0) { c += eb; }
+            else if (ggml_rampool_has_fork(ls.pub.up_src, e)) { r += eb; }
+            else { x += eb; }
+        }
+    }
+    LLAMA_LOG_WARN("moe-cache: decode start: overlap hot set%s: %.2f GiB on a card, %.2f GiB in RAM, %.2f GiB on neither\n", ovl_on() ? "" : " (overlap=0: the set it would keep)", c, r, x);
+}
 static std::atomic<int64_t> g_rf_n{0}, g_rf_b{0}, g_rf_busy{0}, g_rf_gw{0}, g_rf_t0{0}, g_rf_t1{0}, g_rf_lk{0}, g_rf_cv{0}, g_rf_pk{0}, g_rf_post{0}, g_rf_on{0}, g_rf_ob{0}, g_rf_sk{0}, g_rf_os{0}, g_rf_ou{0}, g_rf_or{0}, g_rf_og{0}, g_rf_orp{0}, g_rf_opin{0}, g_rf_ord{0}, g_rf_rrd{0}, g_rf_obb{0}, g_rf_osy{0}, g_rf_rsy{0}, g_rf_obn{0}, g_rf_obs{0}, g_rf_rbn{0}, g_rf_rbs{0}, g_rf_nb{0}, g_rf_nbj{0};
 static thread_local bool t_rp_fill = false;   // a preheat's reads ahead are being queued: the admission lets each take a resident's block (rp_admit)
 static double rp_next(const moe_cache * mc, const layer_state & ls, int32_t e) { return vis_next(mc, ls, e); }
@@ -1772,6 +1816,8 @@ static double rp_heat(const void * key, int64_t e, void * ud) {   // a pool read
     if (mc->rp_evict && mc->rp_filling && (ls.expert_slot[e] >= 0 || ls.queued[e])) { return HUGE_VAL; }
     // layer-major: the running group's experts come back with its next super-chunk: the last a pool reader may evict (each layer read from the SSD once a prompt)
     if (llama_lm_cur_layer_fork(ls.pub.il)) { return -1.0; }
+    // --moe overlap=1: during a prompt the overlap hot set goes last (decode needs it back first; ovl_set at the prompt call's start)
+    if (g_prompt_call.load(std::memory_order_relaxed) && (size_t) e < ls.ovl.size() && ls.ovl[(size_t) e]) { return -1.0; }
     if (mc->rp_filling && mc->fill_layers) { return (double) ls.pub.il * 1e6 + (double) e; }   // --moe fill=layers: whole layers from model layer 0 on (mc->layers runs per card group), after what the cards took
     return rp_next(mc, ls, (int32_t) e);
 }
@@ -13335,6 +13381,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             ls.glob_count.assign(n_expert, 0);
             ls.dec_count.assign(n_expert, 0);
             ls.pp_count.assign(n_expert, 0);
+            ls.ovl.assign(n_expert, 0);
             if (const char * rv = moe_opt("rampool"); rv && atoi(rv) != 0) { ls.vis.assign((size_t) n_expert * RP_VIS, 0); }
             ls.topic_cnt.assign(n_expert, 0);
             ls.topic_dec.assign(n_expert, 0);
@@ -19152,6 +19199,7 @@ void llama_moe_cache_step_fork() {
         g_reheat_all_once = false;
         t_dec_rank = false;
         // every model and prompt kind (user 2026-12-04: "do it for all models including ram refill"), not only after layer-major
+        if (mc->rp_on) { ovl_where_log(mc); }
         if (mc->rp_on && dec_refill_on()) {   // after the cards' refill is queued (their experts count as held): the next hottest by decode score into the RAM pool
             g_rp_rehot_due = false;
             uint64_t q = 0;
@@ -19885,6 +19933,7 @@ void llama_moe_cache_prompt_call_fork(bool on) {
     // a prompt call starts: the RAM pool leaves the decode phase now, not at this call's first step's end (a layer-major call is ONE step: the whole walk ran
     // under decode's read-ahead cap after a request, W10 Qwen3.8 run 2: 281-285 against 305-322 prompt t/s; with rp-dec-ahead=0 no read ahead at all, 233)
     if (on && g_cache && g_cache->rp_on) { ggml_rampool_phase_fork(false); }
+    if (on && g_cache && g_cache->rp_on && ovl_on() && !g_prompt_call.load(std::memory_order_relaxed)) { ovl_set(g_cache); }   // once a prompt, at its first call
     g_prompt_call.store(on, std::memory_order_relaxed);
     g_pp_dec = false;
     if (on) { g_pp_short = false; g_pp_ns_redo = false; } else { ggml_backend_pred_set_fork(0.0); }
