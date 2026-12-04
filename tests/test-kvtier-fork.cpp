@@ -250,6 +250,15 @@ static void test_keep_experts() {
     printf("kv-keep-experts:\n");
     // W10 Inkling 12k request 2: f16 needs 290 blocks of experts more, q8_0 none (the zone already holds it)
     const size_t blk = 3u << 20;
+    {   // q8_0 from the start when a quarter of the context takes more than a quarter of the card (user 2026-12-04)
+        const size_t GiB = (size_t) 1 << 30;
+        report("Ergo on a 24 GiB card: 262144 tokens x 32768 B + 1.6 GiB ring = 9.6 GiB > 6 GiB: q8_0 from the start", kvx_start_tier(262144ull * 32768 + 1650ull * 1048576, 24 * GiB) == 1);
+        report("256k model, 65536 tokens x 15360 B = 0.94 GiB on 24 GiB: f16", kvx_start_tier(65536ull * 15360, 24 * GiB) == 0);
+        report("the same on an 8 GiB card (25% = 2 GiB): f16", kvx_start_tier(65536ull * 15360, 8 * GiB) == 0);
+        report("65536 tokens x 32768 B = 2 GiB on 8 GiB: exactly a quarter is not more: f16", kvx_start_tier(65536ull * 32768, 8 * GiB) == 0);
+        report("one byte more than a quarter: q8_0", kvx_start_tier(2 * GiB + 1, 8 * GiB) == 1);
+        report("no card size known: f16", kvx_start_tier(9 * GiB, 0) == 0);
+    }
     report("f16 that evicts experts gives q8_0", kvx_keep_experts(0, 290 * blk, 0, true) == 1);
     report("old rule kept f16 there (tier unchanged when off)", kvx_keep_experts(0, 0, 0, true) == 0);
     report("f16 in free blocks stays f16", kvx_keep_experts(0, 0, 0, true) == 0);
