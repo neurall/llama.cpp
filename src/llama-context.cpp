@@ -6001,6 +6001,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         for (uint32_t l = 0; l < L; ++l) { for (int ph : { 1, 2 }) { lm_group g; g.a = l; g.b = l + 1; lm_groups.push_back(g); lm_phase.push_back(ph); } }
         lm_group h; h.a = L; h.b = L; lm_groups.push_back(h); lm_phase.push_back(0);
     }
+    lm_phase.resize(lm_groups.size(), 0);   // whole layers (--moe lm-experts=0): phase 0 each; the group loop reads lm_phase[lm_g - 1] (an empty vector: SIGSEGV at the second group)
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call); }   // fork: the planner's features follow the pass size that runs
     if (cparams.moe_cache && memory && !cparams.ctx_other && n_tokens_all >= 64) { llama_moe_cache_call_lend_fork(sched.get(), (uint32_t) n_tokens_all, n_ubatch_call); }   // fork: the lend kept from the call before comes down to this call's pass
     if (pass_call) { llama_moe_prompt_begin_fork((uint32_t) n_tokens_all, n_ubatch_call); }
