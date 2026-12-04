@@ -40,24 +40,32 @@ struct ggml_tensor;
 struct llama_moe_cache_layer_fork {
     int il = -1;
 
+    struct span { ggml_tensor * const * b; int n; ggml_tensor * const * begin() const { return b; } ggml_tensor * const * end() const { return b + n; } };
+    span srcs() const { return { src, n_sl }; }
+    span cs()   const { return { c, n_sl }; }
+    // the slot of a source tensor among the layer's slices, -1 when it is none of them
+    int slice_of(const ggml_tensor * t) const { for (int k = 0; k < n_sl; ++k) { if (t && src[k] == t) { return k; } } return -1; }
+    // the view of a source tensor in an array of the layer's (c, m or jit_c), nullptr when the tensor is not a slice
+    ggml_tensor * view_of(ggml_tensor * const * arr, const ggml_tensor * t) const { const int k = slice_of(t); return k < 0 ? nullptr : arr[k]; }
+    size_t nb2_sum() const;      // one expert's bytes over its slices
+    size_t nbytes_sum() const;   // the slices' whole tensors
+
     int32_t n_slots = 0;
 
     // host-resident source weights (the authoritative experts)
-    ggml_tensor * up_src   = nullptr;
-    ggml_tensor * gate_src = nullptr;
-    ggml_tensor * down_src = nullptr;
+    // the layer's expert tensors as the cache stores them: n_sl slices an expert, each with its own ggml type and bytes, in the layer's order. The cache does
+    // not know what a slice means (user 2026-12-04: a file system stores blobs and their extension); the graph asks for its own tensor's view (view_of)
+    static constexpr int MAX_SL = 4;
+    int n_sl = 0;
+    ggml_tensor * src[MAX_SL] = {};
 
     // --moe miss-dev: the same host weights imported into another device (no copy); set: the misses are computed there instead of on the CPU
-    ggml_tensor * up_m   = nullptr;
-    ggml_tensor * gate_m = nullptr;
-    ggml_tensor * down_m = nullptr;
+    ggml_tensor * m[MAX_SL] = {};
     // --moe pp-off: per expert, set by the prompt upload: 1 = this pass's miss runs on the up_m device, 0 = on the CPU
     std::vector<uint8_t> miss_on_dev;
 
     // device-resident cache slots, ne[2] == n_slots + 1 (last slot all zeros)
-    ggml_tensor * up_c   = nullptr;
-    ggml_tensor * gate_c = nullptr;
-    ggml_tensor * down_c = nullptr;
+    ggml_tensor * c[MAX_SL] = {};
 
     // expert id -> slot (or n_slots when uncached); I32 [1, n_expert]
     ggml_tensor * dev_table  = nullptr;
@@ -78,9 +86,7 @@ struct llama_moe_cache_layer_fork {
     // JIT pool (layers cached on a slower-link GPU): jit_n expert slots (+1 zero slot) on the fastest-link GPU, filled
     // just in time with this token's misses and computed there by a second small chain; jit_table maps expert -> pool slot
     int32_t       jit_n      = 0;
-    ggml_tensor * jit_up_c   = nullptr;
-    ggml_tensor * jit_gate_c = nullptr;
-    ggml_tensor * jit_down_c = nullptr;
+    ggml_tensor * jit_c[MAX_SL] = {};
     ggml_tensor * jit_table  = nullptr;
 };
 
@@ -243,6 +249,9 @@ int32_t llama_moe_cache_cpu_sat_threads_fork();
 bool    llama_moe_cache_get_info_fork(struct llama_tuning_info * info);
 
 // nullptr when the cache is disabled or this tensor has no cached layer
+// the leading non-null keys of a slice list (the RAM pool calls take the count)
+static inline int rp_n_keys(const void * const * k) { int n = 0; while (n < llama_moe_cache_layer_fork::MAX_SL && k[n]) { ++n; } return n; }
+
 const llama_moe_cache_layer_fork * llama_moe_cache_lookup_fork(const ggml_tensor * up_exps);
 // JIT miss offload (LLAMA_MOE_CACHE_UPLOAD_NOW): called with a layer's router ids on the host before its cache chain launches
 void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids);
