@@ -2436,7 +2436,7 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
             special_sep_id = LLAMA_TOKEN_NULL;
             special_pad_id = 3;  // <|plamo:pad|>
             special_mask_id = LLAMA_TOKEN_NULL;
-        } else if (tokenizer_model == "gemma4") {
+        } else if (tokenizer_model == "gemma4" || tokenizer_model == "ergo") {   // fork: magnitudedev's Ergo GGUFs name their vocab "ergo": the Gemma 4 layout (262144 pieces with ▁, BPE merges, <ctrl100> ends a turn)
             type = LLAMA_VOCAB_TYPE_BPE;
 
             // read bpe merges and populate bpe ranks
