@@ -32,7 +32,8 @@ static thread_local bool g_kv_restoring = false;
 bool llama_moe_cache_kv_tail_grow_fork(ggml_backend_sched_t sched, uint32_t n);   // llama-moecache-fork.cpp: the zone holds n more cells (declared here, no header edit)
 
 #include "llama-kvpad-fork.h"
-uint64_t llama_moe_cache_kv_backed_fork(void);   // fork: llama-moecache-fork.cpp: the cells every growing KV record backs with finite rows now (declared here, no header edit)
+uint64_t llama_moe_cache_kv_backed_fork(void);
+uint64_t llama_moe_cache_kv_backed_of_fork(const void * owner);   // fork: the same for one cache: a sliding-window ring backs only the rows laid out for it   // fork: llama-moecache-fork.cpp: the cells every growing KV record backs with finite rows now (declared here, no header edit)
 // fork: the pad of a one-token pass (llama-kvpad-fork.h): 1024 until the context measured what a rebuild of its decode graph costs against a token
 // (llama_kv_decode_pad_next_fork); LLAMA_KV_DECODE_PAD=0: 256 like every other pass
 static std::atomic<uint32_t> g_kv_decode_pad_fork { [] { const char * e = getenv("LLAMA_KV_DECODE_PAD"); return e && atoi(e) == 0 ? 256u : 1024u; }() };
@@ -3896,7 +3897,7 @@ uint32_t llama_kv_cache_context::get_n_kv() const {
     // fork: a one-token pass reads further cells while the cache backs them, so its graph lasts for more tokens (llama-kvpad-fork.h). Worked out at every
     // use, not kept from apply(): the pass's lend may move the zone before its graph is built, and the graph must read what the zone backs then.
     if (i_cur >= ubatches.size() || ubatches[i_cur].n_tokens != 1) { return n_kv; }
-    return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_fork());
+    return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_of_fork((const void *) kv));
 }
 
 uint32_t llama_kv_cache_context::get_n_kv_rows() const {
