@@ -1,3 +1,6 @@
+#if defined(__linux__)
+#include <malloc.h>
+#endif
 #include "llama-misssplit-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"
 #include <array>
@@ -11100,6 +11103,9 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     {   // the reserve after the fill (user 2026-12-04: "reserve 8g"): pinning the pool costs RAM beside its blocks (page tables, the driver's page lists: 3.2 GiB at 226 GiB on
         // Ergo, rel_q4t, where run.py's guard then killed the server at its warmup) and the context's compute buffers pin after this (--moe pass-buf, common_auto_pin). So
         // free blocks go back until both fit with the reserve left; their chunks' experts move down into free blocks (nothing reads the pool before the first graph).
+#if defined(__GLIBC__)
+        malloc_trim(0);   // what the loader's and probes' threads freed into their arenas goes back before the reserve is measured
+#endif
         const char * pbv = moe_opt("pass-buf");
         const size_t later = pbv ? (size_t) strtoull(pbv, nullptr, 10) : 0, keep = rp_grow_floor() + later, now = ram_avail_bytes();
         if (now < keep) {

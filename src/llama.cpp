@@ -31,6 +31,9 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#if defined(__GLIBC__)
+#include <malloc.h>   // fork: mallopt (llama_backend_init)
+#endif
 
 #if defined(_MSC_VER)
 #pragma warning(disable: 4244 4267) // possible loss of data
@@ -126,6 +129,11 @@ const char * llama_version(void) {
 
 void llama_backend_init(void) {
     ggml_time_init();
+#if defined(__GLIBC__)
+    // fork: a fixed mmap threshold (user 2026-12-05 "find the leak and forgotten free"): glibc raises it after each large free (up to 32 MiB), so later buffers of
+    // that size came from the ~200 threads' arenas and stayed resident after their free. At 1 MiB every big buffer is its own mapping and goes back on free.
+    mallopt(M_MMAP_THRESHOLD, 1 << 20);
+#endif
 
     // needed to initialize f16 tables
     {
