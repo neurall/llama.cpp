@@ -14665,3 +14665,4 @@ rel_q4d-q4p-dec-tetrisc,2026-12-04 16:46:59,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ
 rel_q4d-q4p-stream-tetrisc,2026-12-04 16:48:03,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test tetrisc n=2,,
 rel_q4d-q4p-def-eager-tetrisc,2026-12-04 16:49:09,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test tetrisc n=2,,
 rel_q4d-q4p-forkoff-eager-tetrisc,2026-12-04 16:50:13,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test tetrisc n=2,,
+rel_q4d-q4v-def-tetrisc,2026-12-04 16:51:41,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4d variants v test tetrisc n=2,,
