@@ -334,6 +334,7 @@ void rp_take_stats(uint64_t * out8, bool reset) {
 static thread_local bool t_take_ahead = false;
 static std::atomic<bool> g_ahead_nores{false};   // set by the engine: decode only (ggml_rampool_ahead_nores_fork), a prompt's reads ahead keep the old rule
 static bool rp_ahead_nores() { return g_ahead_nores.load(std::memory_order_relaxed); }
+static std::atomic<bool> g_ahead_qcap{false};   // --moe rp-ahead-q=1 (ggml_rampool_ahead_qcap_fork): decode's reads-ahead queue capped at 2 ledger windows
 int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_tensor & nt, int64_t ne, bool & prob) {
     prob = false;
     t_take_kind = 3;
@@ -944,7 +945,12 @@ GGML_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const in
     const uint32_t g = p->graph.load(std::memory_order_relaxed);
     int started = 0, refused = 0;
     std::lock_guard<std::mutex> lk(p->mu);
+    // --moe rp-ahead-q=1 (A/B): during decode the queue of reads ahead holds at most what the ledger lets read in 2 windows. A queued read takes its block (a
+    // resident's, stamped unevictable) now, its read starts only inside the budget: W10 Qwen3.8 decode bursts queued 13-28k reads ahead per 100 tokens, 2-4k normally
+    const double qcap = g_ahead_qcap.load(std::memory_order_relaxed) && p->decode.load(std::memory_order_relaxed) && p->bw_total > 0
+        ? 2.0 * rp_ahead_budget(p->bw_total, p->bw_dem, 0.1, 0.1) : -1.0;
     for (int i = 0; i < n; ++i) {
+        if (qcap >= 0.0 && (double) p->pf.size() * (double) p->cls[ts[0]->cls].size >= qcap) { refused += n - i; break; }
         const int64_t e = ids[i];
         int begun[8]; int nb = 0; bool fail = false;
         for (int k = 0; k < nt && !fail; ++k) {
@@ -1660,3 +1666,4 @@ void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole) { g_s
 
 extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) { rp_take_stats(out8, reset); }   // declared where it is used, no header edit (outside the anonymous namespace: dllexport)
 extern "C" GGML_API void ggml_rampool_ahead_nores_fork(bool on) { g_ahead_nores.store(on, std::memory_order_relaxed); }
+extern "C" GGML_API void ggml_rampool_ahead_qcap_fork(bool on) { g_ahead_qcap.store(on, std::memory_order_relaxed); }
