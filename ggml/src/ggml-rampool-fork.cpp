@@ -112,6 +112,7 @@ struct rp_class {
 
 struct rp_job { rp_tensor * t; int64_t e; };
 
+static void (*g_rp_wait_hook)(void) = nullptr;   // ggml_rampool_wait_hook_fork
 static std::atomic<bool> g_rp_dec_ahead{true};   // --moe rp-dec-ahead=0: no read ahead starts while decode runs (the A/B arm of the decode ledger)
 struct rp_pool {
     std::vector<std::pair<struct rp_tensor *, int64_t>> on_card;   // elements a card took (ggml_rampool_free_fork): their blocks go free once no graph can read them
@@ -1080,6 +1081,7 @@ void ggml_rampool_put_end_fork(const void * key, int64_t e, bool ok) {
         r.state = RP_IN; r.claimed = false;
         r.graph = g_rp->graph.load(std::memory_order_relaxed);
         g_rp->st_from_card++;
+        g_rp->done_cv.notify_all();   // a reader may wait for it (rp_need)
     } else {
         const uint32_t s = (uint32_t) r.slot;
         c.owner[s] = rp_owner(); c.free.push_back(s);
@@ -1145,14 +1147,21 @@ static void rp_need(const void * const * keys, int nk, const int32_t * ids, int 
     if (reading > 0) {
         const int64_t t0 = rp_now_us();
         int k = 0, i = 0;
-        p->done_cv.wait(lk, [&]() {
+        auto done = [&]() {
             for (; k < nt; ++k, i = 0) {
                 const rp_tensor * t = ts[k];
                 while (i < n && (ids[i] < 0 || ids[i] >= t->n || t->rec[ids[i]].state != RP_READING)) { ++i; }
                 if (i < n) { return false; }
             }
             return true;
-        });
+        };
+        // an element a card is putting back (put_begin, its copy in flight) is RP_READING until its put_end, which the evicting side calls once its copy landed: the
+        // hook lands those here. Without it the cstream worker waited for an expert whose put_end only the main thread's next step would call, and the main thread
+        // waited for the worker (Ergo 12k / Paris 2nd request, rel_q4q..rel_q4w: log silent, GPUs idle)
+        while (!done()) {
+            if (g_rp_wait_hook) { lk.unlock(); g_rp_wait_hook(); lk.lock(); if (done()) { break; } }
+            p->done_cv.wait_for(lk, std::chrono::milliseconds(20));
+        }
         const uint64_t w = (uint64_t) (rp_now_us() - t0);
         p->st_wait_us += w; p->wait_total_us += w;
     }
@@ -1500,6 +1509,8 @@ GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(vo
 // after the fill, before any graph (llama-moecache-fork.cpp rp_setup): the reserve's trim, every block may move
 GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, false, true, true); }
 // what shrinks did to the experts in their chunks: moved down into free blocks, dropped (none while the class has free blocks below)
+// the hook rp_need runs while it waits (llama-moecache-fork.cpp: evict_drain, the card -> RAM copies' put_end)
+GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void)) { g_rp_wait_hook = f; }
 GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset) {
     *moved = *dropped = 0;
     if (!g_rp) { return; }
