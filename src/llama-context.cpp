@@ -5934,9 +5934,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 for (const auto & x : in.layers) { M += x.M; }
                 const uint32_t passes = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call);
                 // what the RAM pool can still keep is read once by the passes as well (the first pass fills it): only the rest is read again every pass
-                const bool take = lm_default_take(M, in.hold_b, passes);
-                if (take) { lm_groups = lm_fixed_groups(L, 1); }
-                double ms_lm = 0.0, ms_pass = 0.0;   // the estimators' ms per prompt token of both ways (logged only, the rule above decides): the token time a cut run stores
+                double ms_lm = 0.0, ms_pass = 0.0;   // the estimators' ms per prompt token of both ways: the rule takes the passes when they are estimated faster
                 {
                     lm_in e = in;
                     e.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
@@ -5946,6 +5944,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     const double t_l = estimate_layermajor_time(e, (uint32_t) ((n_tokens_all + ch - 1) / ch), &pl), t_p = lm_passes_time(e, n_ubatch_call, 0);
                     ms_lm = t_l > 0.0 ? t_l / 1e3 / (double) n_tokens_all : 0.0; ms_pass = t_p > 0.0 ? t_p / 1e3 / (double) n_tokens_all : 0.0;
                 }
+                const bool take = lm_default_take(M, in.hold_b, passes, ms_lm * 1e3 * (double) n_tokens_all, ms_pass * 1e3 * (double) n_tokens_all);
+                if (take) { lm_groups = lm_fixed_groups(L, 1); }
                 lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=default tokens=%lld passes=%u drive_gb=%.2f hold_gb=%.2f est_ms_tok_layer=%.3f est_ms_tok_passes=%.3f mode=%s\n", (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, ms_lm, ms_pass, take ? "layer" : "passes");
                 LLAMA_LOG_WARN("%s: layer-major default: %lld tokens in %u passes, %.2f GB of experts on the drives only, %.2f GB of room in the RAM pool: %s\n", __func__,
                         (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer by layer (--moe layer-major=0: passes)" : "passes");
