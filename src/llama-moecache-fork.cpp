@@ -10911,6 +10911,7 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 
 // decode stats (user 2026-12-03: the cache size and hit rates at decode start, per request into runs.db, run.py DECISION_COLS dec_*): a snapshot at the first decode
 // step after a prompt, the line at the request's end. The shares are of all expert asks of the decode steps: on the card, else in the RAM pool, else from the SSD
+extern "C" GGML_API void ggml_rampool_ahead_nores_fork(bool on);
 extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
 struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
 static dec_snap g_ds;
@@ -19872,6 +19873,10 @@ void llama_moe_cache_prompt_call_fork(bool on) {
     }
     if (!on) { g_pp_cstream_call = false; }
     if (!on && g_prompt_call.load(std::memory_order_relaxed) && g_cache && g_cache->rp_on) { rp_dec_mark(); }   // a prompt call ended: the decode part of the request starts
+    {   // --moe rp-ahead-res=0 (A/B): decode's reads ahead take free and probation blocks only, never an admitted resident's (a prompt keeps the old rule)
+        static const bool nores = [] { const char * v = moe_opt("rp-ahead-res"); return v && atoi(v) == 0; }();
+        if (nores) { ggml_rampool_ahead_nores_fork(!on); }
+    }
     g_prompt_call.store(on, std::memory_order_relaxed);
     g_pp_dec = false;
     if (on) { g_pp_short = false; g_pp_ns_redo = false; } else { ggml_backend_pred_set_fork(0.0); }
