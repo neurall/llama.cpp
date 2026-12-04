@@ -29,13 +29,13 @@ static constexpr size_t PV2_NONE = SIZE_MAX;
 // a multiple of each slice type's block bytes (the kernels step a view by nb[2] / block bytes) and of 16 (vector loads; test-backend-ops MUL_MAT_ID unit
 // cases pass on CUDA and Vulkan at units of whole blocks). The slices keep today's offsets in a block (each at a multiple of 128 from the expert's start);
 // n ends behind down's slice and the largest read past a row (poolx_block_class), without today's rounding of a block to lcm(128, block bytes).
-struct pv2_shape { size_t n = 0, u = 0, off[3] = { 0, 0, 0 }; };
-static inline pv2_shape pv2_shape_of(const poolx_slice s[3]) {
-    const poolx_block b = poolx_block_class(s);
+struct pv2_shape { size_t n = 0, u = 0, off[POOLX_MAXS] = {}; };
+static inline pv2_shape pv2_shape_of(const poolx_slice * s, int n = 3) {
+    const poolx_block b = poolx_block_class(s, n);
     pv2_shape sh;
     sh.u = 16;
-    for (int k = 0; k < 3; ++k) { sh.u = std::lcm(sh.u, s[k].ts); sh.off[k] = b.off[k]; }
-    sh.n = b.off[2] + b.len[2] + b.past[2];   // down's slice and its read past (up's and gate's reads past sit behind their own slices, inside off[2])
+    for (int k = 0; k < b.n; ++k) { sh.u = std::lcm(sh.u, s[k].ts); sh.off[k] = b.off[k]; }
+    sh.n = b.end();   // the last slice and its read past (the others' reads past sit behind their own slices, before it)
     return sh;
 }
 
