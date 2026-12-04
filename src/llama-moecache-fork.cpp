@@ -10724,7 +10724,7 @@ static std::string rp_need_key() { return "rampool2.need.ram" + std::to_string(r
 // budget), and the largest pass's buffer was kept free at the start (common_auto_pin, --moe pass-buf). shortcut: below ~40 GiB of RAM this leaves nothing to grow into
 // (the start keeps max(4 GiB, RAM/10) + that buffer); upgrade when the pool gives chunks back before a long prompt's pin, then the floor alone.
 static size_t rp_grow_floor() {
-    return std::max(ram_floor_bytes(), (size_t) 6 << 30);   // 6 GiB, that is all (user 2026-12-04); a long prompt's pass buffer takes its RAM from the pool's loan
+    return std::max(ram_floor_bytes(), (size_t) 8 << 30);   // a grow leaves 8 GiB, as the start (user 2026-12-04: "or reserve 8g")
 }
 // The pool's start size: the pin budget less what the loader pinned (common_auto_pin's equation, the loader's freeze guard), or, once a session on this model and RAM size
 // resized its pool, the RAM available now less what that session needed beside its pool (stored by rp_learn; user 2026-11-02: "learned share stored per model + RAM
@@ -18791,7 +18791,7 @@ static void rp_floor_guard(moe_cache * mc) {
     const int64_t now = ggml_time_us();
     if (!mc->rp_on || now - last < 100000) { return; }
     last = now;
-    const size_t avail = ram_avail_bytes(), floor = rp_grow_floor();
+    const size_t avail = ram_avail_bytes(), floor = std::max(ram_floor_bytes(), (size_t) 4 << 30);   // the last line: 4 GiB (the 8 GiB start reserve is for what comes after the pool; run.py kills under 3.5)
     if (avail >= floor) { return; }
     const size_t freed = ggml_rampool_shrink_now_fork(floor - avail, rp_chunk_free);   // between calls: no graph reads the pool
     LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f: the pool gave back %.2f GiB\n", avail / 1073741824.0, floor / 1073741824.0, freed / 1073741824.0);
