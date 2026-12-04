@@ -1216,12 +1216,6 @@ GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_
             const uint32_t s = (uint32_t) in[i].t->rec[in[i].e].slot;
             rp_drop_owner(p, c, s);
             c.free.push_back(s);
-        }
-        // queued in file order, not score order: the reader joins neighbours among the next 64 jobs into one read (rr_pick_next); in score order none were
-        // neighbours (W10 Qwen3.8 decode refill pass: 3444 reads of 0.9 MB, 1.5 GiB/s of a 3.7 GB/s drive)
-        std::sort(out.begin(), out.begin() + (std::ptrdiff_t) n, [](const el & a, const el & b) {
-            return a.t->fd != b.t->fd ? a.t->fd < b.t->fd : a.t->off + (uint64_t) a.e * a.t->fst < b.t->off + (uint64_t) b.e * b.t->fst; });
-        for (size_t i = 0; i < n; ++i) {
             *queued += rp_start(p, *out[i].t, out[i].e, true, false, true) ? 1 : 0;   // force: the pool's heat gate would refuse what the decode order wants
         }
         swaps += n;
