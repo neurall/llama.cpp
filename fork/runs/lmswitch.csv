@@ -56,3 +56,6 @@ sw-ds-v12r24-pploff,ds,1,pf14k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major
 sw-ds-v12r24-pplon,ds,1,pf14k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=1,lm-experts=1",--env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
 sw-glm35-v16r24-on-dbg,glm35,1,pf14k1k,16,"--moe sim-vram=15155,sim-ram=24576,layer-major=1,lm-experts=1",--env CUDA_LAUNCH_BLOCKING=1 --env CUDA_VISIBLE_DEVICES=0
 sw-glm35-v16r24-on-c0,glm35,1,pf14k1k,16,"--moe sim-vram=15155,sim-ram=24576,layer-major=1,lm-experts=1",--env CUDA_VISIBLE_DEVICES=0
+sw-ds-dbg-off,ds,2,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=0,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
+sw-ds-dbg-on1,ds,2,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=1,lm-experts=1,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
+sw-ds-dbg-on0,ds,2,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=1,lm-experts=0,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
