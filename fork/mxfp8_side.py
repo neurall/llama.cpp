@@ -62,8 +62,24 @@ def main():
     if not todo:
         sys.exit('no F8_E4M3 tensor with a .scale tensor: not a Magnitude MXFP8 file')
     arch = readers[0].fields['general.architecture'].contents()
+    # the residual gate as upstream's converter folds it (conversion/ergo.py): Magnitude keeps the raw gate w in post_<branch>_res_scale.
+    #   out = sigmoid(w) * branch + sqrt(1 + sigmoid(w)) * exp(-0.5 * softplus(w)) * residual; sigmoid(w) goes into the post norm weight.
+    # Written under the names the loader gives them (attn_resid_scale, ffn_resid_scale) and the post norms' own names.
+    fold = {}
+    for n, t in ts.items():
+        m = re.match(r'blk\.(\d+)\.post_(attention|ffw)_res_scale\.weight$', n)
+        if not m:
+            continue
+        b, br = m.group(1), m.group(2)
+        g = np.asarray(t.data, dtype=np.float64)
+        sg = 1.0 / (1.0 + np.exp(-g))
+        norm = f'blk.{b}.post_{"attention" if br == "attention" else "ffw"}_norm.weight'
+        fold[norm] = (np.asarray(ts[norm].data, dtype=np.float64) * sg).astype(np.float32)
+        fold[f'blk.{b}.{"attn" if br == "attention" else "ffn"}_resid_scale.weight'] = (np.sqrt(1.0 + sg) * np.exp(-0.5 * np.logaddexp(0.0, g))).astype(np.float32)
     w = gguf.GGUFWriter(out + '.part', arch=arch)
     shapes = {}
+    for n, a in fold.items():
+        w.add_tensor_info(n, a.shape, a.dtype, a.nbytes, gguf.GGMLQuantizationType.F32)
     for n in todo:
         rows, ne0 = ts[n].data.shape
         assert ne0 % 32 == 0 and ts[n[:-7] + '.scale'].data.shape == (rows, ne0 // 32), n
@@ -72,6 +88,8 @@ def main():
     w.write_header_to_file()
     w.write_kv_data_to_file()
     w.write_ti_data_to_file()
+    for n, a in fold.items():
+        w.write_tensor_data(a)
     for i, n in enumerate(todo):
         c, s = ts[n].data, ts[n[:-7] + '.scale'].data.view(np.uint8)
         q = np.empty(shapes[n], dtype=np.uint8)
@@ -82,7 +100,7 @@ def main():
         print(f'{i + 1}/{len(todo)} {n} {list(c.shape)}', flush=True)
     w.close()
     os.replace(out + '.part', out)
-    print(f'wrote {out}: {len(todo)} tensors, {os.path.getsize(out) / 2**30:.2f} GiB')
+    print(f'wrote {out}: {len(todo)} tensors (+{len(fold)} folded gate tensors), {os.path.getsize(out) / 2**30:.2f} GiB')
 
 
 def selftest():
