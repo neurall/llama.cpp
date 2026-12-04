@@ -203,6 +203,7 @@ add_library(ggml-base
             ggml-evlog-fork.cpp
             ggml-evlog-fork.h
             ggml-rampool-fork.cpp
+            ggml-malloc-track-fork.cpp
             ggml-rampool-fork.h
             gguf.cpp)
 
