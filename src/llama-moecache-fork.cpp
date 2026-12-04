@@ -2629,7 +2629,6 @@ slot_pick pick_slot(moe_cache * mc, size_t li, Rank rank, double & best) {
 // block b now belongs to layer li (the expert its previous owner cached there must be evicted first)
 static void evict_drain();   // below: evictions' copies card -> RAM
 void pool_take(moe_cache * mc, size_t li, int32_t b) {   // li: a layer, or a cstream shadow (csl)
-    evict_drain();   // a new owner writes this block: an eviction's copy out of it is done first
     layer_state & ls = csl(mc, li);
     if (ls.pcls < 0 || ls.v2u) {   // pool-v2: no block of a class holds an expert (the heap does, pv2_put)
         return;
@@ -2669,24 +2668,45 @@ void pool_release(moe_cache * mc, size_t li, int32_t b) {
 // the SSD. Only a published slot (its table entry points at it: no upload into it on its way); one copy per slice, ~1 ms for 8.65 MB over PCIe against ~10+ ms from the SSD.
 thread_local int32_t t_swap_victim = -1;   // set by evict_slot when the caller turns the eviction into a swap (t_swap_defer): the upload job carries the copy
 thread_local bool    t_swap_defer  = false;
-// Every other eviction: the copy runs on the card's own evict stream (async: the eviction itself stays fast); the bytes land before anyone can write
-// the block: evict_drain() waits for them in pool_take / cls_claim (a new owner) and before each step and call (a graph may write a lent block).
-struct evict_pend { const ggml_tensor * src; int32_t e; };
+// Every other eviction (user 2026-12-04: "use tmp moe slot"): the slices go device -> device into a small ring of temporary slots on the same card (fast: the
+// block is free for its next owner once that copy is done, a few us), then card -> RAM from the ring on a second stream, async. A ring slot is taken again
+// after its copy out landed; evict_drain() publishes what landed (each step and call).
+static ggml_tensor expert_past_view(const ggml_tensor * dst, size_t off, size_t n);   // below: a byte view of a tensor
+struct evict_ring {
+    ggml_backend_dev_t dev = nullptr;
+    ggml_backend_t d2d = nullptr, d2h = nullptr;
+    ggml_backend_buffer_t buf = nullptr;
+    size_t slot_b = 0;
+    int next = 0;
+    std::vector<ggml_backend_event_t> ev;
+    std::vector<std::vector<std::pair<const ggml_tensor *, int32_t>>> pend;   // per ring slot: the element its copy out publishes
+};
 static std::mutex g_ev_mtx;
-static std::vector<evict_pend> g_ev_pend;
-static std::vector<std::pair<ggml_backend_dev_t, ggml_backend_t>> g_ev_be;   // one stream per card
-static ggml_backend_t evict_be(ggml_backend_dev_t dev) {
-    for (auto & x : g_ev_be) { if (x.first == dev) { return x.second; } }
-    ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
-    g_ev_be.push_back({ dev, be });
-    return be;
+static std::vector<evict_ring> g_ev_rings;
+static constexpr int EVICT_RING = 8;   // shortcut: 8 slices in flight per card, raise if evictions wait on the ring
+static evict_ring * evict_ring_of(moe_cache * mc, ggml_backend_dev_t dev) {
+    for (auto & r : g_ev_rings) { if (r.dev == dev) { return r.buf ? &r : nullptr; } }
+    g_ev_rings.emplace_back();
+    evict_ring & r = g_ev_rings.back();
+    r.dev = dev;
+    for (auto & l : mc->layers) { for (int k = 0; k < l.pub.n_sl; ++k) { if (l.pub.src[k]) { r.slot_b = std::max(r.slot_b, (size_t) l.pub.src[k]->nb[2]); } } }
+    r.d2d = ggml_backend_dev_init(dev, nullptr);
+    r.d2h = ggml_backend_dev_init(dev, nullptr);
+    r.buf = r.d2d && r.d2h && r.slot_b ? ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), r.slot_b * EVICT_RING) : nullptr;
+    if (!r.buf) { LLAMA_LOG_WARN("moe-cache: evict ring: no %.0f MiB on the card: evicted experts copy straight card -> RAM\n", r.slot_b * EVICT_RING / 1048576.0); return nullptr; }
+    r.ev.resize(EVICT_RING, nullptr); r.pend.resize(EVICT_RING);
+    for (auto & e : r.ev) { e = ggml_backend_event_new(dev); }
+    return &r;
+}
+static void evict_ring_land(evict_ring & r, int i) {   // g_ev_mtx held
+    if (r.pend[i].empty()) { return; }
+    ggml_backend_event_synchronize(r.ev[i]);
+    for (const auto & p : r.pend[i]) { ggml_rampool_put_end_fork(p.first, p.second, true); }
+    r.pend[i].clear();
 }
 static void evict_drain() {
     std::lock_guard<std::mutex> lk(g_ev_mtx);
-    if (g_ev_pend.empty()) { return; }
-    for (auto & x : g_ev_be) { if (x.second) { ggml_backend_synchronize(x.second); } }
-    for (const auto & p : g_ev_pend) { ggml_rampool_put_end_fork(p.src, p.e, true); }
-    g_ev_pend.clear();
+    for (auto & r : g_ev_rings) { for (int i = 0; i < (int) r.pend.size(); ++i) { evict_ring_land(r, i); } }
 }
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     if (!mc->rp_on || !lo.pub.host_table) { return; }
@@ -2698,11 +2718,24 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
         const ggml_tensor * src = lo.pub.src[k];
         ggml_tensor * c = lo.pub.c[k];
         if (!src || !c || !c->buffer) { continue; }
-        ggml_backend_t be = evict_be(ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)));
-        char * dst = be ? ggml_rampool_put_begin_fork(src, v) : nullptr;
+        const size_t n = src->nb[2];
+        evict_ring * r = evict_ring_of(mc, ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer)));
+        char * dst = ggml_rampool_put_begin_fork(src, v);
         if (!dst) { continue; }
-        ggml_backend_tensor_get_async(be, c, dst, slot_off(c, lo, b), src->nb[2]);
-        g_ev_pend.push_back({ src, v });
+        if (!r || n > r->slot_b) {   // no ring: straight card -> RAM, waited for (the block's next owner writes it right after)
+            ggml_backend_tensor_get(c, dst, slot_off(c, lo, b), n);
+            ggml_rampool_put_end_fork(src, v, true);
+            continue;
+        }
+        const int i = r->next; r->next = (r->next + 1) % EVICT_RING;
+        evict_ring_land(*r, i);   // its last copy out is done before the slot is reused
+        ggml_tensor rt = {}; rt.buffer = r->buf; rt.data = ggml_backend_buffer_get_base(r->buf);
+        ggml_tensor from = expert_past_view(c, slot_off(c, lo, b), n), to = expert_past_view(&rt, (size_t) i * r->slot_b, n);
+        ggml_backend_tensor_copy_async(r->d2d, r->d2d, &from, &to);
+        ggml_backend_synchronize(r->d2d);   // the block is free now
+        ggml_backend_tensor_get_async(r->d2h, &to, dst, 0, n);
+        ggml_backend_event_record(r->ev[i], r->d2h);
+        r->pend[i].push_back({ src, v });
     }
 }
 // the worker's half of a swap: the replaced expert's slices card -> RAM block, before the upload overwrites its slot
@@ -15226,7 +15259,6 @@ static void cls_take_bytes(moe_cache * mc, int32_t pc, int32_t b) {
     }
 }
 static void cls_claim(moe_cache * mc, int32_t pc, int32_t b) {   // cache lock held, after cls_claimable
-    evict_drain();
     cls_take_bytes(mc, pc, b);
     mc->pool[pc].owner[b] = -1;
     mc->pool[pc].free.push_back(b);
