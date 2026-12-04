@@ -14,6 +14,9 @@ struct moe_miss_split_in_fork {
     double rc   = 0.0;            // CPU read rate alone, bytes/us (0: not measured)
     double rcc  = 0.0;            // CPU read rate while uploads run, bytes/us
     double bias = 1.0;            // the split's A/B multiplier on the CPU side (decode token times tune it)
+    bool   decode = false;        // a decode token: an expert serves one token, its upload reads the same RAM bytes the CPU would and then crosses the link,
+                                  // so it is never the cheaper way; only what the CPU cannot compute (cpu_eq 1e300) goes up. Qwen4 8 GB 2026-12-04: all
+                                  // misses on the CPU 107.6/107.9 o/s vs the time model's split 106.1/89.4 (--moe decode-up=1: the time model in decode too)
 };
 
 // cpu_tail[k] bytes left on the CPU when the first k are uploaded; up_head[k] the first k's upload time
@@ -35,6 +38,7 @@ static inline void moe_miss_tails_fork(const moe_miss_split_in_fork & in, std::v
 static inline int moe_miss_split_fork(const moe_miss_split_in_fork & in) {
     const int m = (int) in.cpu_eq.size();
     if (in.rc <= 0.0) { return m; }   // the CPU's rate unmeasured: nothing is computed there
+    if (in.decode) { int k = 0; while (k < m && in.cpu_eq[k] >= 1e300) { ++k; } return k; }   // sorted: the ones the CPU cannot do come first
     std::vector<double> cpu_tail, up_head;
     moe_miss_tails_fork(in, cpu_tail, up_head);
     int k0 = 0;

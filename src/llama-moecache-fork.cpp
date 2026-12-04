@@ -14482,6 +14482,8 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     sp.cpu_eq.resize(m); sp.up_us.resize(m);
     for (int i = 0; i < m; ++i) { sp.cpu_eq[i] = cpu_eq(miss[i]); sp.up_us[i] = S / (mapped(miss[i]) ? rdm : rlb); }
     sp.rc = rc; sp.rcc = rcc; sp.bias = bias;
+    static const bool decode_up = [] { const char * v = moe_opt("decode-up"); return v && atoi(v) > 0; }();
+    sp.decode = !prompt && !decode_up;
     std::vector<double> cpu_tail, up_head;
     moe_miss_tails_fork(sp, cpu_tail, up_head);
     auto T = [&](int k) { return moe_miss_layer_us_fork(sp, k, cpu_tail, up_head); };
