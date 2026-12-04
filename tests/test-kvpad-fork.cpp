@@ -67,6 +67,13 @@ int main() {
     CHECK(llama_kq_mask_trim_ok_fork(false, true));
     CHECK(!llama_kq_mask_trim_ok_fork(true, false));    // Inkling 2, the fork's folded mask: the whole mask
     CHECK(llama_kq_mask_trim_ok_fork(true, true));      // Inkling 2 with --moe ink-fa-bias=1: the kernel reads table and distances for every key
+    {   // a sliding-window ring sized on its own (768 rows laid out) inside a zone whose growing part backs 4096 cells (2026-12-04): its one-token graph read
+        // 1024 rows with the zone's backed count (256 rows of the next region as K/V); with its own laid rows as the cap it reads no row past them
+        const uint32_t ring_base = 768, ring_size = 16896;
+        CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 4096) == 1024);   // the old cap: past the ring's 768 rows
+        CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 768) == 768);     // the ring's own laid rows: none past them
+        CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 768) <= 768);
+    }
     printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias\n");
     return 0;
 }
