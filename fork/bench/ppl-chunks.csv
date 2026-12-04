@@ -7854,3 +7854,11 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-04 12:15:50,rel_q4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1313
 2026-12-04 12:17:04,rel_q4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1404
 2026-12-04 12:17:04,rel_q4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1332
+2026-12-04 12:18:29,rel_q4 -np 1 -ub 512 -b 512,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-04 12:18:29,rel_q4 -np 1 -ub 512 -b 512,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-04 12:19:09,rel_q4 -np 1 -ub 512 -b 512,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-04 12:19:09,rel_q4 -np 1 -ub 512 -b 512,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-04 12:20:03,rel_q4 -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-04 12:20:03,rel_q4 -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-04 12:20:42,rel_q4 -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-04 12:20:42,rel_q4 -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
