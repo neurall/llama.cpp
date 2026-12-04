@@ -1018,7 +1018,7 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
             inp41->engram_lates[e].part = (int) e;
         }
     }
-    llm_graph_input_dsv41::engram_late * engram_lates = inp41->engram_lates.empty() ? nullptr : inp41->engram_lates.data();   // stays put: the input owns them
+    llm_graph_input_dsv41::engram_late * engram_lates = !inp41 || inp41->engram_lates.empty() ? nullptr : inp41->engram_lates.data();   // fork (layer-major): a head-only group has no inp41   // stays put: the input owns them
     for (int il = 0; lm_eng && ubatch.token && hparams.ple_n_heads > 0 && il < n_layer; ++il) {
         if (!hparams.is_ple(il)) {
             continue;
