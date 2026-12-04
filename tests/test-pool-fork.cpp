@@ -1715,6 +1715,20 @@ static void test_shadow_drop() {
     report("held as one entry: 22 super-chunks -> 1 x", std::fabs(r1 - 1.0) < 1e-9, fmt("%.2f", r1));
 }
 
+// a sliding-window ring grows with the zone's horizon and stops at its own size (Ergo: 16896 cells of 102400 B, 1.65 GiB from the first token before 2026-12-04)
+static int test_ring_grows() {
+    int bad = 0;
+    auto check = [&](bool ok, const char * what) { if (!ok) { fprintf(stderr, "FAIL ring: %s\n", what); bad++; } };
+    check(kvz_ring_bytes(0, 16896, 102400) == 0, "no horizon: no bytes");
+    check(kvz_ring_bytes(256, 16896, 102400) == 256 * 102400, "a short context takes only its cells");
+    check(kvz_ring_bytes(10240, 16896, 102400) == 10240ull * 102400, "below the window: the horizon's cells");
+    check(kvz_ring_bytes(16896, 16896, 102400) == 16896ull * 102400, "at the window: full size");
+    check(kvz_ring_bytes(300000, 16896, 102400) == 16896ull * 102400, "past the window: never more than full size");
+    check(kvz_ring_bytes((size_t) -1, 16896, 102400) == 16896ull * 102400, "a plan: full size");
+    check(kvz_ring_bytes(3, 7, 10) % 256 == 0 && kvz_ring_bytes(3, 7, 10) >= 30, "on a 256-byte edge");
+    return bad;
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1759,6 +1773,7 @@ int main(int argc, char ** argv) {
     test_regress_pool_holds_every_expert();
     test_regress_room_keeps_while_cache_free();
     test_regress_guard_owner();
+    n_failed += test_ring_grows();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
