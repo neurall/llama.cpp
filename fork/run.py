@@ -2617,8 +2617,9 @@ def stall_dump():
                     out += [f"STALL   kstack {l}" for l in k.stdout.splitlines()][:40]
             # ptrace_scope=1 keeps a plain gdb out: sudo -n when it works without a password, else plain gdb (which then says why)
             sudo = ["sudo", "-n"] if subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=10).returncode == 0 else []
-            g = subprocess.run(sudo + ["gdb", "-p", d[6:], "-batch", "-ex", "thread apply all bt 25"], capture_output=True, text=True, timeout=120)
-            out += ["STALL  gdb " + l for l in (g.stdout + g.stderr).splitlines() if l.strip()][:400]
+            # the main thread first (gdb lists all threads from the highest: at 400 lines the 208 threads of Ergo cut it off, rel_q4v 2026-12-04)
+            g = subprocess.run(sudo + ["gdb", "-p", d[6:], "-batch", "-ex", "thread apply 1 bt 40", "-ex", "thread apply all bt 25"], capture_output=True, text=True, timeout=120)
+            out += ["STALL  gdb " + l for l in (g.stdout + g.stderr).splitlines() if l.strip()][:3000]
         except (OSError, ValueError, IndexError, subprocess.SubprocessError): continue
     try:   # the kernel log of the last 3 minutes: OOM kills, hung tasks, and the NVIDIA driver's "Cannot map memory" (a pinned host buffer that could not be mapped, seen with every GLM stall 2026-11-03)
         k = subprocess.run(["journalctl", "-k", "--since", "-3min", "--no-pager"], capture_output=True, text=True, timeout=20).stdout
