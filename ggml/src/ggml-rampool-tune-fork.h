@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstddef>
 #include <vector>
 #include <utility>
 
@@ -116,4 +118,35 @@ static inline void rp_fill_pick(std::vector<rp_fill_el> & v, size_t n_free) {
 static inline double rp_ahead_budget(double total_gbs, double dem_gbs, double reserve, double win_s) {
     const double free_gbs = total_gbs * (1.0 - reserve) - dem_gbs;
     return free_gbs > 0 ? free_gbs * 1e9 * win_s : 0.0;
+}
+
+// Blocks per size class at the pool's open (user 2026-12-04: "by subtracting the top 2x24g of hottest you know exactly what moes and what classes and thus ram
+// classes ratios", "even for models not fitting in ram"). Was: every class the same share of its GGUF elements, but the cards hold the classes in another ratio, so
+// on Ergo one class kept free blocks and the other was short (269 slices from the SSD with everything fitting RAM + VRAM).
+// v: every element's heat (h, lower = sooner back, HUGE_VAL = a card holds it or has it queued) and class. A card's element takes no block; each class keeps its
+// floor (a layer's worth, capped at what it needs); then the hottest others until bytes; bytes left when all of them fit go to the classes the cards hold (the
+// VRAM victims come back there), by their card bytes. Returns blocks per class, at most the class's elements.
+struct rp_want_el { double h; int32_t c; };
+static inline std::vector<uint64_t> rp_class_want(std::vector<rp_want_el> v, const std::vector<size_t> & size, size_t bytes, const std::vector<uint64_t> & floor_e) {
+    const size_t n = size.size();
+    std::vector<uint64_t> want(n, 0), card(n, 0), need(n, 0), fl(n, 0);
+    for (const auto & x : v) { (x.h == HUGE_VAL ? card : need)[(size_t) x.c]++; }
+    uint64_t used = 0;
+    for (size_t c = 0; c < n; ++c) { fl[c] = std::min(c < floor_e.size() ? floor_e[c] : 0, need[c]); used += fl[c] * size[c]; }
+    v.erase(std::remove_if(v.begin(), v.end(), [](const rp_want_el & x) { return x.h == HUGE_VAL; }), v.end());
+    std::stable_sort(v.begin(), v.end(), [](const rp_want_el & a, const rp_want_el & b) { return a.h < b.h; });
+    for (const auto & x : v) {
+        const size_t c = (size_t) x.c;
+        if (want[c] < fl[c]) { want[c]++; continue; }   // inside the floor already counted
+        if (used + size[c] > bytes) { continue; }        // a smaller class's element may still fit
+        want[c]++; used += size[c];
+    }
+    uint64_t cb = 0;
+    for (size_t c = 0; c < n; ++c) { cb += card[c] * size[c]; }
+    const uint64_t left = bytes > used ? bytes - used : 0;
+    for (size_t c = 0; c < n; ++c) {
+        if (want[c] < need[c] || cb == 0) { continue; }   // a class short of its own elements gets no swap room before them
+        want[c] += std::min<uint64_t>(card[c], (uint64_t) ((double) left * (double) (card[c] * size[c]) / (double) cb) / size[c]);
+    }
+    return want;
 }

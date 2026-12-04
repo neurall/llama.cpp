@@ -646,10 +646,25 @@ bool ggml_rampool_open_fork(size_t bytes, ggml_rampool_alloc_t alloc, ggml_rampo
     } else {
         std::fill(floor_e.begin(), floor_e.end(), 0);
     }
+    // blocks per class from the heat (rp_class_want): the cards' elements need none, the hottest others fill the bytes. The same share for all (above) only without heat
+    std::vector<uint64_t> by_heat;
+    if (heat != nullptr) {
+        std::vector<rp_want_el> v;
+        for (const auto & t : p->tensors) { for (int64_t e = 0; e < t->n; ++e) { v.push_back({ heat(t->key, e, ud), t->cls }); } }
+        std::vector<size_t> sz;
+        for (const auto & c : p->cls) { sz.push_back(c.size); }
+        by_heat = rp_class_want(std::move(v), sz, bytes, floor_e);
+        for (size_t i = 0; i < p->cls.size(); ++i) {
+            GGML_LOG_WARN("rampool: class %zu (%zu B, %llu elements): %llu blocks by heat (the same share for all gave %llu)\n", i, p->cls[i].size,
+                    (unsigned long long) p->cls[i].elems, (unsigned long long) by_heat[i],
+                    (unsigned long long) std::min<uint64_t>(p->cls[i].elems, std::max<uint64_t>(floor_e[i], (uint64_t) ((double) p->cls[i].elems * share))));
+        }
+    }
     bool any = false;
     size_t ci = 0;
     for (auto & c : p->cls) {
-        uint64_t want = std::min<uint64_t>(c.elems, std::max<uint64_t>(floor_e[ci++], (uint64_t) ((double) c.elems * share)));
+        uint64_t want = std::min<uint64_t>(c.elems, by_heat.empty() ? std::max<uint64_t>(floor_e[ci], (uint64_t) ((double) c.elems * share)) : by_heat[ci]);
+        ci++;
         // chunks of at most 1 GiB: an allocation unit, not a limit (a big register stalled at 25.9 GiB, project_ssd_reader_pinned_slots); a full chunk with its extra block
         // fits the caller's 1 GiB prepinned piece, which the CUDA host allocator pins through its fast path (>= 1 GiB: populate + register, not cudaMallocHost)
         c.per_chunk = (uint32_t) std::max<uint64_t>(1, std::min<uint64_t>(std::max<uint64_t>(want, 1), (rp_chunk_bytes() - std::min(rp_chunk_bytes() - 1, (size_t) c.size)) / c.size));

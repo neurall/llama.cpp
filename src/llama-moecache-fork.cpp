@@ -11007,7 +11007,9 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     }
     mc->pin_buft = ggml_backend_dev_host_buffer_type(gpu);
     const int64_t t0 = ggml_time_us();
+    mc->rp_filling = true;   // the open sizes its classes by rp_heat too: the preload's queued experts count as the cards' (rp_class_want)
     if (!ggml_rampool_open_fork(want, rp_alloc, rp_heat, mc, mc->rd_threads)) {
+        mc->rp_filling = false;
         LLAMA_LOG_WARN("moe-cache: rampool: off (no pinned memory for it, %.1f GiB available)\n", avail / 1073741824.0);
         rp_pre_free(mc);
         rp_raw_free(mc);
