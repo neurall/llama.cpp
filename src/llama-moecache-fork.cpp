@@ -21767,6 +21767,18 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         g_pp_mix_call = false; g_pp_lp_call = false;
         if (!dec) { g_pp_mb = ub_max; }
     }
+    // every layer holds all its experts: no path has anything to fetch, and a stream would evict resident experts for nothing (Qwen4 full card, 35-token call
+    // streamed: 10240 -> 7079 experts on the card after it, 2026-12-04). The chain then builds no chain (llama_moe_cache_pp_chain_fork: one batched graph).
+    // shortcut: reads the slot tables without mc->mtx (ints, a stale view only picks the old rules), take the lock if a path ever writes them here
+    if (!force) {
+        std::vector<std::vector<int32_t>> sl;
+        for (const auto & l : mc->layers) { sl.push_back(l.expert_slot); }
+        if (moe_all_resident_fork(sl)) {
+            chain = true; dec = false; mix = false; lp = false; m = 0.0;
+            g_pp_dec = false; g_pp_mb = ub_max; g_pp_mix_call = false; g_pp_lp_call = false;
+            why = "every expert is on the card: nothing to fetch, one batched graph";
+        }
+    }
     // The stream into the cache's blocks (cs_begin, cs_layer): the stream's own copies (whole layers, ahead of compute, on the expert card's upload stream) with the cache's
     // blocks as their destination, the kernels reading the tables. --moe pp-path=cstream forces it; with --moe staging=0 every stream pick is it (user 2026-11-12: the
     // staging removal changes only where the stream uploads to; 11-11 had dropped the stream for the chains instead, which upload one expert at a time, 3x slower at 12k).
