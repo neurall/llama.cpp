@@ -10887,6 +10887,7 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 
 // decode stats (user 2026-12-03: the cache size and hit rates at decode start, per request into runs.db, run.py DECISION_COLS dec_*): a snapshot at the first decode
 // step after a prompt, the line at the request's end. The shares are of all expert asks of the decode steps: on the card, else in the RAM pool, else from the SSD
+extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
 struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
 static dec_snap g_ds;
 static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
@@ -10909,6 +10910,14 @@ static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock he
         ggml_rampool_ahead_stats_fork(&d.ra, &d.ru, false);
     }
 }
+static dec_snap g_ds_w;   // the last 100-token window's start
+static void dec_window_log(const dec_snap & e) {
+    const dec_snap & s = g_ds_w;
+    const double h = (double) (e.h - s.h), m = (double) (e.m - s.m), tok = (double) std::max<uint64_t>(1, e.steps - s.steps), sec = (double) std::max<int64_t>(1, e.t_us - s.t_us) / 1e6;
+    LLAMA_LOG_WARN("moe-cache: decode window: tokens %llu-%llu: %.2f o/s, card hit %.1f%%, reads ahead %llu (used %llu), SSD %.2f GiB, waited %.1f ms a token, card uploads %.2f GB\n",
+            (unsigned long long) (s.steps - g_ds.steps), (unsigned long long) (e.steps - g_ds.steps), tok / sec, 100.0 * h / std::max(1.0, h + m),
+            (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9);
+}
 static void dec_stats_log(moe_cache * mc) {
     if (!mc || !g_ds.on) { return; }
     dec_snap e;
@@ -10927,6 +10936,9 @@ static void dec_stats_log(moe_cache * mc) {
     LLAMA_LOG_WARN("moe-cache: decode reads ahead by source: predictor %llu, map fill %llu, layer-major walk %llu, cstream %llu, prediction bell %llu\n",
             (unsigned long long) g_ra_src[0].load(), (unsigned long long) g_ra_src[1].load(), (unsigned long long) g_ra_src[2].load(), (unsigned long long) g_ra_src[3].load(),
             (unsigned long long) g_ra_src[4].load());
+    uint64_t tk[8]; ggml_rampool_take_stats_fork(tk, false);
+    LLAMA_LOG_WARN("moe-cache: decode pool blocks taken: demand free %llu, resident %llu, probation %llu, refused %llu; ahead free %llu, resident %llu, probation %llu, refused %llu\n",
+            (unsigned long long) tk[0], (unsigned long long) tk[1], (unsigned long long) tk[2], (unsigned long long) tk[3], (unsigned long long) tk[4], (unsigned long long) tk[5], (unsigned long long) tk[6], (unsigned long long) tk[7]);
     g_ds.on = false;
 }
 
@@ -19068,7 +19080,8 @@ void llama_moe_cache_step_fork() {
     }   // the pool's reads ahead are capped during decode only
     g_dec_phase.store(decode_graph, std::memory_order_relaxed);   // and the links' background uploads (bg_link_ok)
     static bool ds_due = false;   // a prompt graph ran: the next decode step takes the decode stats' snapshot (dec_stats_log)
-    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); for (auto & x : g_ra_src) { x = 0; } }
+    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); g_ds_w = g_ds; for (auto & x : g_ra_src) { x = 0; } uint64_t tk[8]; ggml_rampool_take_stats_fork(tk, true); }
+    else if (g_ds.on && mc->n_steps - g_ds_w.steps >= 100) { dec_snap e; dec_snap_take(mc, e); dec_window_log(e); g_ds_w = e; }   // decode diagnostic: traffic per 100 tokens
     size_t n_drop = 0;
     if (g_topic.after_prompt && decode_graph && !g_rp.active) {
         g_topic.after_prompt = false;
