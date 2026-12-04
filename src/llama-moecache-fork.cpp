@@ -10725,6 +10725,8 @@ extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, voi
 extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
 extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
 extern "C" GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
 extern "C" GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
 extern "C" GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
@@ -11089,6 +11091,21 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
             st.bytes / 1073741824.0, bytes / 1073741824.0, st.used / 1073741824.0, st.classes, n_t, budget / 1073741824.0, used / 1073741824.0,
             want != (budget > used ? budget - used : 0) ? tr_fmt(" (learned start %.1f GiB, rp_start_want)", want / 1073741824.0).c_str() : "", avail / 1073741824.0, (ggml_time_us() - t0) / 1e6,
             heat_src.c_str(), ringed, fill_best ? mc->best_clock : mc->vis_now.load(), n_past);
+    {   // the reserve after the fill (user 2026-12-04: "reserve 8g"): pinning the pool costs RAM beside its blocks (page tables, the driver's page lists: 3.2 GiB at 226 GiB on
+        // Ergo, rel_q4t, where run.py's guard then killed the server at its warmup) and the context's compute buffers pin after this (--moe pass-buf, common_auto_pin). So
+        // free blocks go back until both fit with the reserve left; their chunks' experts move down into free blocks (nothing reads the pool before the first graph).
+        const char * pbv = moe_opt("pass-buf");
+        const size_t later = pbv ? (size_t) strtoull(pbv, nullptr, 10) : 0, keep = rp_grow_floor() + later, now = ram_avail_bytes();
+        if (now < keep) {
+            uint64_t mv = 0, dr = 0;
+            ggml_rampool_shrink_stats_fork(&mv, &dr, true);
+            const size_t freed = ggml_rampool_trim_idle_fork(keep - now, rp_chunk_free);
+            ggml_rampool_shrink_stats_fork(&mv, &dr, true);
+            LLAMA_LOG_WARN("moe-cache: rampool: after the fill RAM available %.2f GiB < reserve %.1f + the compute buffers' pin %.2f GiB: the pool gave back %.2f GiB (%llu expert "
+                    "slices moved down into free blocks, %llu dropped), RAM available now %.2f GiB\n", now / 1073741824.0, rp_grow_floor() / 1073741824.0, later / 1073741824.0,
+                    freed / 1073741824.0, (unsigned long long) mv, (unsigned long long) dr, ram_avail_bytes() / 1073741824.0);
+        }
+    }
     llama_moe_decision_fork("stage", "rampool fill", "");
 }
 // stats.log RPL and the log: what the pool served since the last line (per request, at exit). RAM share = asked found in the pool; SSD = read into the pool now + refused (old path)
@@ -18917,8 +18934,12 @@ static void rp_floor_guard(moe_cache * mc) {
     if (avail >= floor) { return; }
     // never forced: the step runs while graphs and the bell chain still read blocks of the graph before; the forced shrink (6f11234c85) freed those and the
     // first decode after it hung (rel_q4q, rel_q4r eh-1-paris: "gave back 2.97 / 1.10 GiB", then the decode graph waited for good)
+    uint64_t mv = 0, dr = 0;
+    ggml_rampool_shrink_stats_fork(&mv, &dr, true);
     const size_t freed = ggml_rampool_shrink_fork(floor - avail, rp_chunk_free);
-    LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f: the pool gave back %.2f GiB\n", avail / 1073741824.0, floor / 1073741824.0, freed / 1073741824.0);
+    ggml_rampool_shrink_stats_fork(&mv, &dr, true);
+    LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f: the pool gave back %.2f GiB (%llu expert slices moved down into free blocks, %llu dropped)\n",
+            avail / 1073741824.0, floor / 1073741824.0, freed / 1073741824.0, (unsigned long long) mv, (unsigned long long) dr);
 }
 void llama_moe_cache_step_fork() {
     moe_cache * mc = g_cache;

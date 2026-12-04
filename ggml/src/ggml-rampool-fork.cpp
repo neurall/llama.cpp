@@ -151,7 +151,7 @@ struct rp_pool {
     size_t                  rq = 0;      // bytes of one read request (the device's own limit, see rp_request_bytes)
     bool                    evict = false;   // ggml_rampool_evict_fork: blocks change owner during the run; off: the fill's set stays, a slice out of it is read the old way
 
-    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0};
+    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0}, st_shrink_moved{0}, st_shrink_drop{0};
     std::atomic<uint64_t> wait_total_us{0};   // st_wait_us without the per-request reset (ggml_rampool_wait_us_fork)
     std::atomic<uint64_t> rd_kept_b{0}, rd_hit_b{0}, rd_cold_b{0}, rd_ppmiss_b{0};   // bytes served since open, never reset (ggml_rampool_live_fork): hits on kept blocks, all hits, file reads, prompt-pass misses left to the SSD path
     bool (*admit)(const void * key, int64_t e, double victim, void * ud) = nullptr;   // ggml_rampool_admit_fork: may element e evict a block expected back at `victim`
@@ -1394,15 +1394,21 @@ GGML_API size_t ggml_rampool_ahead_drop_fork(void) {   // declared where it is u
     return n;
 }
 
-static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud), bool lend, bool force = false) {
+// A chunk goes back whole: its experts first move into free blocks of their class below it (a RAM copy), so a shrink with free blocks drops nothing (one tier per
+// expert, user 2026-12-04: "all must be swapped to ram", "otherwise they go from ssd next time"; rel_q4t Ergo: the guard and a resize dropped 2.8 GiB while the pool had
+// 25.7 GiB free, the next request read them from the SSD). Pass 0 takes only chunks whose experts all find a free block below; pass 1 (still short) drops the rest of
+// a chunk as before. shortcut: pass 1 drops the chunk's experts, not the class's coldest; upgrade: evict the coldest below (rp_take_block's sample) and move into them.
+// idle: no graph ran yet and no reader holds a block (the trim after the fill): every block in RAM may move.
+static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud), bool lend, bool force = false, bool idle = false) {
     rp_pool * p = g_rp;
     if (p == nullptr || free_chunk == nullptr || bytes == 0) { return 0; }
     size_t freed = 0;
     std::vector<char *> gone;
     {
         std::lock_guard<std::mutex> lk(p->mu);
-        std::vector<uint8_t> skip(p->cls.size(), 0);
-        while (freed < bytes) {
+        for (int pass = 0; pass < 2 && freed < bytes; ++pass) {
+          std::vector<uint8_t> skip(p->cls.size(), 0);
+          while (freed < bytes) {
             std::vector<std::pair<size_t, double>> cand(p->cls.size(), { (size_t) 0, 0.0 });   // the smallest last chunk that covers the rest, else the lowest pressure
             for (size_t i = 0; i < p->cls.size(); ++i) {
                 const rp_class & c = p->cls[i];
@@ -1414,23 +1420,49 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
             rp_class & c = p->cls[best];
             const uint32_t base = (uint32_t) (c.chunks.size() - 1) * c.per_chunk, k = c.chunk_n.back();
             bool ok = true;
+            uint32_t nres = 0;
             for (uint32_t s = base; s < base + k && ok; ++s) {   // the last chunk goes whole or not at all: no block of it read by this graph or the one before, held or being read
                 const rp_owner o = c.owner[s];
-                ok = o.t < 0 || rp_evictable(p, p->tensors[o.t]->rec[o.e], force);
+                if (o.t < 0) { continue; }
+                const rp_rec & r = p->tensors[o.t]->rec[o.e];
+                ok = idle ? r.state == RP_IN && r.holds == 0 : rp_evictable(p, r, force);
+                nres++;
             }
             if (!ok) { skip[best] = 1; continue; }
+            std::vector<uint32_t> below;
+            for (const uint32_t f : c.free) { if (f < base) { below.push_back(f); } }
+            if (pass == 0 && below.size() < nres) { skip[best] = 1; continue; }
+            std::sort(below.begin(), below.end());   // the lowest first: the experts pack down, the next shrink finds its top chunk emptier
+            std::vector<uint8_t> took(nres ? base : 0, 0);
+            size_t bi = 0;
             for (uint32_t s = base; s < base + k; ++s) {
                 const rp_owner o = c.owner[s];
                 if (o.t < 0) { continue; }
                 rp_tensor & t = *p->tensors[o.t];
+                rp_rec & r = t.rec[o.e];
+                if (bi < below.size()) {
+                    const uint32_t f = below[bi++];
+                    took[f] = 1;
+                    memcpy(c.at(f), c.at(s), c.size);
+                    c.owner[f] = o;
+                    if (f < c.left.size() && s < c.left.size()) { c.left[f] = c.left[s]; }
+                    if (f < c.t_in.size() && s < c.t_in.size()) { c.t_in[f] = c.t_in[s]; }
+                    if (r.prob) { for (auto & q : c.prob) { if (q == s) { q = f; } } }
+                    r.slot = (int32_t) f;
+                    t.ptr[o.e].store(c.at(f), std::memory_order_release);
+                    p->st_shrink_moved++;
+                    continue;
+                }
                 t.ptr[o.e].store(nullptr, std::memory_order_release);
-                t.rec[o.e].slot  = -1;
-                t.rec[o.e].state = RP_OUT;
+                r.slot  = -1;
+                r.state = RP_OUT;
                 p->st_evicted++;
+                p->st_shrink_drop++;
             }
-            c.free.erase(std::remove_if(c.free.begin(), c.free.end(), [base](uint32_t s) { return s >= base; }), c.free.end());
+            c.free.erase(std::remove_if(c.free.begin(), c.free.end(), [base, &took](uint32_t s) { return s >= base || (s < took.size() && took[s]); }), c.free.end());
             c.owner.resize(base);
             c.left.resize(base);
+            if (c.t_in.size() > base) { c.t_in.resize(base); }
             c.n_slots -= k;
             p->pool_bytes -= (uint64_t) k * c.size;
             gone.push_back(c.chunks.back());
@@ -1438,6 +1470,7 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
             c.chunk_n.pop_back();
             freed += (size_t) k * c.size;
             if (lend) { c.lent += (uint64_t) k * c.size; }
+          }
         }
         for (auto & c : p->cls) { c.cold = 0; }
     }
@@ -1449,6 +1482,15 @@ GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void *
 GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, true); }
 // between calls (no graph runs): the last two graphs' blocks may go too, only held ones stay (the RAM floor guard: a decode touches a block of every chunk)
 GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, false, true); }
+// after the fill, before any graph (llama-moecache-fork.cpp rp_setup): the reserve's trim, every block may move
+GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, false, true, true); }
+// what shrinks did to the experts in their chunks: moved down into free blocks, dropped (none while the class has free blocks below)
+GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset) {
+    *moved = *dropped = 0;
+    if (!g_rp) { return; }
+    *moved   = reset ? g_rp->st_shrink_moved.exchange(0) : g_rp->st_shrink_moved.load();
+    *dropped = reset ? g_rp->st_shrink_drop.exchange(0)  : g_rp->st_shrink_drop.load();
+}
 
 uint64_t ggml_rampool_wait_us_fork(void) {
     return g_rp ? g_rp->wait_total_us.load(std::memory_order_relaxed) : 0;
