@@ -13800,6 +13800,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 ggml_backend_tensor_set(&z, pc + sz, 0, pb);
                             }
                             ggml_rampool_drop_fork(srcs[k], j.expert);
+                            if (!j.stream) { ggml_rampool_free_fork(srcs[k], j.expert); }   // the card holds it now: one tier per expert, the RAM block goes free
                             n_rp++; continue;
                         }
                     }

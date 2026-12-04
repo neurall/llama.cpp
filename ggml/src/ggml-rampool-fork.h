@@ -48,6 +48,8 @@ GGML_API const char * ggml_rampool_use_fork(const void * key, int64_t e);
 // one element for a reader outside any graph (an upload worker): read now if it is out, never evicted until the drop. NULL: stays out, read it the old way
 GGML_API const char * ggml_rampool_take_fork(const void * key, int64_t e);
 GGML_API void ggml_rampool_drop_fork(const void * key, int64_t e);
+// a card holds the element now (an upload into the cache finished): its RAM block goes free once no graph can read it (one tier per expert)
+GGML_API void ggml_rampool_free_fork(const void * key, int64_t e);
 
 struct ggml_rampool_stats {
     uint64_t asked, hit, cold, refused, evicted;   // elements asked for; found in the pool; read from the file; left out (no block); blocks taken from another element
