@@ -19093,7 +19093,9 @@ void llama_moe_cache_step_fork() {
                 n_drop, (ggml_time_us() - t0) / 1e3);
     }
     const bool lm_end = decode_graph && !g_rp.active && g_lm_ended.exchange(false);
-    static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"); return !(v && strcmp(v, "dec") == 0); }();   // the card refill ranks by the decode counts only with rp-rehot=dec
+    // the card refill ranks by the decode counts too, unless --moe rp-rehot=swap (the same switch as the RAM re-hot, rp_dec_score: the default flipped there alone left
+    // the cards on the prompt-fed score, W10 Qwen3.8 rel_lm9/10 run 2: 4.75 / 5.77 o/s against 7.61 / 8.10 with the explicit rp-rehot=dec)
+    static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
     t_dec_rank = lm_end && dec_refill_on() && !rank_swap;
     if (lm_end) {
         if (dec_refill_on()) {
