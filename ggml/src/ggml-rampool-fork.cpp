@@ -1255,18 +1255,6 @@ GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us) {   // declared
     return n;
 }
 
-// A layer-major prompt asks each expert once a call, so what it read in stays on probation (a token-major prompt asks it again every pass: rp_promote); decode then
-// found the pool full of probation blocks and the prediction bell's guesses churned through them (W10 Qwen3.8 14k: 180k reads ahead in decode against 17k).
-// Off probation here, as the passes would have left them; returns the count
-GGML_API size_t ggml_rampool_promote_all_fork(void) {   // declared where it is used, no header edit
-    rp_pool * p = g_rp;
-    if (p == nullptr) { return 0; }
-    std::lock_guard<std::mutex> lk(p->mu);
-    size_t n = 0;
-    for (auto & tp : p->tensors) { for (int64_t e = 0; e < tp->n; ++e) { rp_rec & r = tp->rec[e]; if (r.prob && r.state == RP_IN) { r.prob = false; n++; } } }
-    return n;
-}
-
 GGML_API size_t ggml_rampool_ahead_drop_fork(void) {   // declared where it is used, no header edit
     rp_pool * p = g_rp;
     if (p == nullptr) { return 0; }
