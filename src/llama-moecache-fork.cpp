@@ -7138,7 +7138,7 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
     if (led_on()) {
         const std::string who = tr_fmt("%zu -> %zu cells, %zu in use, row %zu B, fixed %zu B", h_old, h, cells, ap.kv_row, ap.kv_fixed);
         led_line(led_card(ap), "kv-zone", lo, hi, who);
-        if (lo != lo_old && n_used > 0) { led_line(led_card(ap), "kv-move", lo, lo + n_used, tr_fmt("rows from [%zu, %zu)", lo_old, lo_old + n_used)); }
+        if ((lo != lo_old || F_new != F_old) && n_used > 0) { led_line(led_card(ap), "kv-move", lo, lo + n_used, tr_fmt("rows from [%zu, %zu), rings %zu -> %zu B", lo_old, lo_old + F_old + rows_used, F_old, F_new)); }
     }
     // the rings and the rows each shift by (lo - lo_old) + (their new prefix - the old): later regions shift more when the rings grow, less when they shrink,
     // so moves up run from the top region down and moves down from the bottom up, and no region lands on one not yet moved
@@ -7202,15 +7202,16 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
     for (auto & sg : ap.segs) { mc->pool[sg.pcls].active_end = -1; }   // the zone sits between the lend and the experts: scans cover the whole class (they skip -3)
     g_kvs.claim_n += n_take; g_kvs.release_n += n_give; g_kvs.evicted += n_evict;
     if (n_give > 0) { mc->kv_gave_back = true; }
-    if (lo != lo_old) { g_kv_epoch++; }
+    if (lo != lo_old || F_new != F_old) { g_kv_epoch++; }   // the zone moved, or its rings grew or shrank and the rows behind them moved: graphs built before read the old places
     if (moe_log_has("k") || lo != lo_old || h != h_old) {   // every change of place or size: growth in place was silent and hid the zone's size from the 8 GB KV diagnosis (2026-11-29)
         const size_t d_mv = lo > lo_old ? lo - lo_old : lo_old - lo;
-        const std::string mv = lo == lo_old ? std::string(", in place") : n_used > d_mv
+        const std::string rings = F_new != F_old ? tr_fmt(", rings %.1f -> %.1f MiB (the rows behind them moved)", F_old / 1048576.0, F_new / 1048576.0) : std::string();
+        const std::string mv = rings + (lo == lo_old ? std::string(", in place") : n_used > d_mv
                 ? tr_fmt(", %.1f MiB of rows moved %s by %.1f MiB, ranges overlap: copied %s in chunks of %.1f MiB", n_used / 1048576.0, lo > lo_old ? "up" : "down", d_mv / 1048576.0,
                          lo > lo_old ? "from the end" : "from the start", std::min<size_t>(d_mv, (size_t) 256 << 20) / 1048576.0)
-                : tr_fmt(", %.1f MiB of rows moved %s by %.1f MiB", n_used / 1048576.0, lo > lo_old ? "up" : "down", d_mv / 1048576.0);
+                : tr_fmt(", %.1f MiB of rows moved %s by %.1f MiB", n_used / 1048576.0, lo > lo_old ? "up" : "down", d_mv / 1048576.0));
         const std::string zone = format("kv-tail %s: zone %zu -> %zu cells at %.1f -> %.1f MiB, ends %.1f -> %.1f MiB (%zu B per cell, %zu cells in use%s), %zu blocks taken (%zu experts evicted), %zu given back",
-                ggml_backend_dev_name(ap.dev), h_old, h, lo_old / 1048576.0, lo / 1048576.0, (lo_old + kvz_bytes(ap, h_old)) / 1048576.0, hi / 1048576.0, ap.kv_row, cells,
+                ggml_backend_dev_name(ap.dev), h_old, h, lo_old / 1048576.0, lo / 1048576.0, (lo_old + F_old + h_old * ap.kv_row) / 1048576.0, hi / 1048576.0, ap.kv_row, cells,
                 mv.c_str(), n_take, n_evict, n_give);
         LLAMA_LOG_WARN("moe-cache: %s\n", zone.c_str());
         llama_moe_stats_log_fork("KVZ", zone.c_str());
