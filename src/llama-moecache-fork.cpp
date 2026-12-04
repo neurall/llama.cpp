@@ -5049,6 +5049,9 @@ void pred_loop(moe_cache * mc) {
             r = std::move(mc->preq.front());
             mc->preq.pop_front();
         }
+        // a prompt pass's request left over when the prompt ended (a layer-major prompt queues one per graph, the thread lags behind): its reads ahead are for
+        // the prompt's tokens and would land in decode, beside its own reads (W10 Qwen3.8 14k: 188k reads ahead in decode against 17k token-major)
+        if (r.pp && !g_prompt_call.load(std::memory_order_relaxed)) { continue; }
         const int64_t t_pop = ggml_time_us();
         const int64_t ne = (int64_t) mc->layers[r.li + 1].expert_slot.size();
         if (r.pp || mc->rp_on || !mc->pool.empty()) {   // block pool (--moe pred-pool=1): no per-layer stream slots, the lists only read ahead
