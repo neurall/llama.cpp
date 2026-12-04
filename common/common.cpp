@@ -2229,9 +2229,9 @@ static void common_auto_pin(common_params & params) {
         // the model fitted and 4 GiB when it did not until 2026-10-21), plus the largest prompt pass's pinned host buffer (user 2026-10-22: a full-size pass comes before how much of the model is pinned)
         const size_t pass_buf = common_pass_buffer_reserve(params);
         const size_t ram_total = common_ram_total();
-        const size_t margin = std::max((size_t) 4 << 30, ram_total / 10) + pass_buf;
+        const size_t margin = (size_t) 6 << 30;   // 6 GiB kept free, that is all (user 2026-12-04: "keep 4g thats it", then "no 6g"; RAM/10 + the pass buffer kept 25+ GiB idle on 256 GB, Ergo lost 18 GiB of experts to the SSD)
         llama_moe_set_opt("pass-buf", std::to_string(pass_buf).c_str());   // the RAM pool's grow keeps it free too (llama-moecache-fork.cpp, rp_grow_floor)
-        LOG_INF("%s: %.1f GiB of RAM kept free for the pinned host buffer of the largest prompt pass\n", __func__, pass_buf / 1073741824.0);
+        LOG_INF("%s: the largest prompt pass needs a %.1f GiB pinned host buffer (not kept free: RAM keeps 6 GiB)\n", __func__, pass_buf / 1073741824.0);
         if (avail && model_size + margin <= avail) {
             params.load_mode        = LLAMA_LOAD_MODE_NONE;
             params.load_pinned_auto = true;

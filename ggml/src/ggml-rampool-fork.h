@@ -50,7 +50,11 @@ GGML_API const char * ggml_rampool_take_fork(const void * key, int64_t e);
 GGML_API void ggml_rampool_drop_fork(const void * key, int64_t e);
 // a card holds the element now (an upload into the cache finished): its RAM block goes free once no graph can read it (one tier per expert)
 GGML_API void ggml_rampool_free_fork(const void * key, int64_t e);
-GGML_API uint64_t ggml_rampool_on_card_freed_fork(bool reset);   // blocks given back because a card took their element, since the last reset
+GGML_API uint64_t ggml_rampool_on_card_freed_fork(bool reset);
+// a card gives the element back: its bytes move into a RAM block (begin: the block to copy the element's bytes into, NULL: in already / no block; then end)
+GGML_API char * ggml_rampool_put_begin_fork(const void * key, int64_t e);
+GGML_API void   ggml_rampool_put_end_fork(const void * key, int64_t e, bool ok);
+GGML_API uint64_t ggml_rampool_from_card_fork(bool reset);   // elements moved card -> RAM since the last reset   // blocks given back because a card took their element, since the last reset
 
 struct ggml_rampool_stats {
     uint64_t asked, hit, cold, refused, evicted;   // elements asked for; found in the pool; read from the file; left out (no block); blocks taken from another element

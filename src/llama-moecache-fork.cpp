@@ -2662,11 +2662,28 @@ void pool_release(moe_cache * mc, size_t li, int32_t b) {
 }
 
 // evict the expert layer lo caches in block b; its table entry goes back to uncached now (call at a sync point)
+// one tier per expert (user 2026-12-04: "this shall never happen"): an expert the card gives back moves into the RAM pool when it is not there, never dropped to
+// the SSD. Only a published slot (its table entry points at it: no upload into it on its way); one copy per slice, ~1 ms for 8.65 MB over PCIe against ~10+ ms from the SSD.
+static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
+    if (!mc->rp_on || !lo.pub.host_table) { return; }
+    const int32_t tv = ((const int32_t *) lo.pub.host_table->data)[v];
+    if (tv < 0 || tv == lo.pub.n_slots || tv == lo.pub.n_slots + 1) { return; }   // on the CPU / in the JIT pool: no card copy
+    for (int k = 0; k < lo.pub.n_sl; ++k) {
+        const ggml_tensor * src = lo.pub.src[k];
+        ggml_tensor * c = lo.pub.c[k];
+        if (!src || !c || !c->buffer) { continue; }
+        char * dst = ggml_rampool_put_begin_fork(src, v);
+        if (!dst) { continue; }
+        ggml_backend_tensor_get(c, dst, slot_off(c, lo, b), src->nb[2]);
+        ggml_rampool_put_end_fork(src, v, true);
+    }
+}
 void evict_slot(moe_cache * mc, layer_state & lo, int32_t b) {
     const int32_t v = lo.slot_expert[b];
     if (v < 0) {
         return;
     }
+    evict_to_ram(mc, lo, b, v);
     lo.expert_slot[v] = -1;
     lo.slot_expert[b] = -1;
     set_table_entry(lo.pub, v, lo.pub.n_slots);
@@ -10629,8 +10646,7 @@ static std::string rp_need_key() { return "rampool2.need.ram" + std::to_string(r
 // budget), and the largest pass's buffer was kept free at the start (common_auto_pin, --moe pass-buf). shortcut: below ~40 GiB of RAM this leaves nothing to grow into
 // (the start keeps max(4 GiB, RAM/10) + that buffer); upgrade when the pool gives chunks back before a long prompt's pin, then the floor alone.
 static size_t rp_grow_floor() {
-    const char * pb = moe_opt("pass-buf");
-    return std::max(ram_floor_bytes(), (size_t) 4 << 30) + (pb ? (size_t) strtoull(pb, nullptr, 10) : 0);
+    return std::max(ram_floor_bytes(), (size_t) 6 << 30);   // 6 GiB, that is all (user 2026-12-04); a long prompt's pass buffer takes its RAM from the pool's loan
 }
 // The pool's start size: the pin budget less what the loader pinned (common_auto_pin's equation, the loader's freeze guard), or, once a session on this model and RAM size
 // resized its pool, the RAM available now less what that session needed beside its pool (stored by rp_learn; user 2026-11-02: "learned share stored per model + RAM
@@ -10892,7 +10908,8 @@ static void rp_log(const char * when) {
     llama_moe_stats_log_fork("RPL", line.c_str());
     {   // one tier per expert: RAM blocks the uploads gave back (ggml_rampool_free_fork)
         const uint64_t fr = ggml_rampool_on_card_freed_fork(true);
-        LLAMA_LOG_WARN("rampool: %s: %llu blocks given back after their expert went to a card\n", when, (unsigned long long) fr);
+        const uint64_t fc = ggml_rampool_from_card_fork(true);
+        LLAMA_LOG_WARN("rampool: %s: %llu blocks given back after their expert went to a card, %llu experts' slices moved card -> RAM on eviction\n", when, (unsigned long long) fr, (unsigned long long) fc);
     }
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }

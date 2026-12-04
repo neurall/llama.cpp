@@ -151,7 +151,7 @@ struct rp_pool {
     size_t                  rq = 0;      // bytes of one read request (the device's own limit, see rp_request_bytes)
     bool                    evict = false;   // ggml_rampool_evict_fork: blocks change owner during the run; off: the fill's set stays, a slice out of it is read the old way
 
-    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0};
+    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0};
     std::atomic<uint64_t> wait_total_us{0};   // st_wait_us without the per-request reset (ggml_rampool_wait_us_fork)
     std::atomic<uint64_t> rd_kept_b{0}, rd_hit_b{0}, rd_cold_b{0}, rd_ppmiss_b{0};   // bytes served since open, never reset (ggml_rampool_live_fork): hits on kept blocks, all hits, file reads, prompt-pass misses left to the SSD path
     bool (*admit)(const void * key, int64_t e, double victim, void * ud) = nullptr;   // ggml_rampool_admit_fork: may element e evict a block expected back at `victim`
@@ -1037,6 +1037,44 @@ void ggml_rampool_free_fork(const void * key, int64_t e) {
     g_rp->on_card.emplace_back(t, e);
     rp_free_on_card(g_rp);
 }
+// a card gives an element back (its VRAM block goes to another expert): the bytes move into a RAM block, never dropped (one tier per expert, user 2026-12-04).
+// begin: a block for it (a free one, else the coldest evictable), NULL when it is in already or no block can be had; the caller copies esz bytes in, then end.
+char * ggml_rampool_put_begin_fork(const void * key, int64_t e) {
+    rp_tensor * t = rp_find(key);
+    if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return nullptr; }
+    std::lock_guard<std::mutex> lk(g_rp->mu);
+    rp_rec & r = t->rec[e];
+    if (r.state != RP_OUT) { return nullptr; }
+    rp_class & c = g_rp->cls[t->cls];
+    bool prob = false;
+    const int32_t s = rp_take_block(g_rp, c, true, false, *t, e, prob);
+    if (s < 0) { return nullptr; }
+    r.slot = s; r.state = RP_READING; r.claimed = true; r.prob = false; r.ahead = false;
+    c.owner[s] = { t->idx, (int32_t) e };
+    rp_tin(c, s);
+    char * dst = c.at((uint32_t) s);
+    if (t->pad) { memset(dst + t->esz, 0, t->pad); }
+    return dst;
+}
+void ggml_rampool_put_end_fork(const void * key, int64_t e, bool ok) {
+    rp_tensor * t = rp_find(key);
+    if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return; }
+    std::lock_guard<std::mutex> lk(g_rp->mu);
+    rp_rec & r = t->rec[e];
+    if (r.state != RP_READING || r.slot < 0) { return; }
+    rp_class & c = g_rp->cls[t->cls];
+    if (ok) {
+        t->ptr[e].store(c.at((uint32_t) r.slot), std::memory_order_release);
+        r.state = RP_IN; r.claimed = false;
+        r.graph = g_rp->graph.load(std::memory_order_relaxed);
+        g_rp->st_from_card++;
+    } else {
+        const uint32_t s = (uint32_t) r.slot;
+        c.owner[s] = rp_owner(); c.free.push_back(s);
+        r.slot = -1; r.state = RP_OUT; r.claimed = false;
+    }
+}
+uint64_t ggml_rampool_from_card_fork(bool reset) { return !g_rp ? 0 : reset ? g_rp->st_from_card.exchange(0) : g_rp->st_from_card.load(); }
 uint64_t ggml_rampool_on_card_freed_fork(bool reset) {
     if (!g_rp) { return 0; }
     return reset ? g_rp->st_on_card_freed.exchange(0) : g_rp->st_on_card_freed.load();
