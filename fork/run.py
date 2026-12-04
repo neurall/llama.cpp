@@ -10021,8 +10021,23 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
               + "  ".join(f"{s['card']}.{s['k']}:{s['cpus']}" for s in slots)), flush=True)
     run, bad, stop_new, t_short = {}, [], False, {}   # run: slot index -> dict(p, tag, r, t0, logf, ino, ready, results)
     ino = lambda f: (os.stat(f).st_ino if os.path.exists(f) else None)
+    done0 = len(todo)
+
+    def slot_frame():   # the live frame of the bare `run` view: one line per running slot with the last line its cell wrote (user 2026-12-04: show the parallel runs)
+        rows = []
+        for i, x in sorted(run.items()):
+            try:
+                with open(f"{QDIR}/{x['tag']}.list.log", "rb") as f: f.seek(max(0, os.path.getsize(f.name) - 6000)); t = f.read().decode("utf-8", "replace")
+            except OSError: t = ""
+            last = next((l.strip() for l in reversed(ANSI_RE.sub("", ViewFilter.CLEAR.sub("\n", t)).replace("\r", "\n").replace("\x1e", "").split("\n")) if l.strip()), "starting")
+            el = time.time() - x["t0"]
+            rows.append(f"  {slots[i]['card']}.{slots[i]['k']} {x['r']['name'][:NAMEW[0]]:<{NAMEW[0]}} {int(el // 60):>3}:{int(el % 60):02d}  {last[:LIVE_W - NAMEW[0] - 16]}")
+        txt = col(1, f"--slots: {len(run)} running, {len(todo)} queued, {done0 - len(todo) - len(run)} done, {len(bad)} failed") + ("\n" + "\n".join(rows) if rows else "")
+        print(("\x1e" if os.environ.get("RUN_DAEMON") else "") + txt, flush=True); LIVE_UP[0] = txt.count("\n") + 1 if live_tty() else 0
+
     try:
         while (todo and not stop_new) or run:
+            live_clear()
             for i, x in list(run.items()):
                 if not x["ready"] and (x["p"].poll() is not None or (ino(x["logf"]) not in (None, x["ino"]) and "listening on" in open(x["logf"], errors="replace").read())):
                     x["ready"] = True   # a new server log (a start renames the old one) that says it listens: the next server of this card may start
@@ -10036,7 +10051,7 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                 CELL_REC.append(dict(args=r.get("args") or "", tag=x["tag"], asked=int(r["tokens"]) if r.get("tokens") else 0, ref=None, sbno=own_build_no(r["_b"]), xfer="", sdate="", rid=run_id(f"{x['tag']}-{r['test']}"), build=r["_b"],
                                      prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"], name=r["name"], el=el, lt="", rc=rc or (0 if res else 1), res=res, st=None, stock_row=False))
                 del run[i]
-            if stop_new or not todo: time.sleep(2); continue
+            if stop_new or not todo: slot_frame(); time.sleep(2); continue
             free = smi()
             for i, s in enumerate(slots):
                 if i in run or any(run[j]["card"] == s["card"] and not run[j]["ready"] for j in run): continue   # one server start at a time per card
@@ -10064,7 +10079,8 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                 with open(f"{QDIR}/{tag}.list.log", "w") as lf:
                     run[i] = dict(p=subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT), tag=tag, r=r, t0=time.time(), logf=logf, ino=ino(logf), ready=False, card=s["card"], results=f"{QDIR}/{tag}-{r['test']}.run.out")
                 print(col(90, f"  slot {s['card']}.{s['k']} port {s['port']} cpus {s['cpus']}: {tag} {r['test']}"), flush=True)
-            time.sleep(2)
+            slot_frame(); time.sleep(2)
+        live_clear()
     finally:
         for x in run.values(): kill_tree(x["p"].pid)   # Ctrl-C / an error: the cells, their benches and servers go with the list
         if lk: lk.close()

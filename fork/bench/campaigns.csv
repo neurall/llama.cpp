@@ -14562,3 +14562,5 @@ rel_q4-rg-qwen38-iq3-ppl,2026-12-04 12:04:22,bench /m/q/1/Qwen3.8-Flash-Next-GSQ
 rel_q4-rg-glm-ppl,2026-12-04 12:06:19,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf builds rel_q4 variants v test ppl n=2,,
 rel_q4-rg-mimo-ppl,2026-12-04 12:10:02,bench /m/m/3/MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf builds rel_q4 variants v test ppl n=2,,
 rel_q4-rg-q27-iq4nl-ppl,2026-12-04 12:13:21,bench /m/q/4/Qwen3.8-27B-IQ4_NL.gguf builds rel_q4 variants v test ppl n=2,,
+rel_q4-rg-qni4-ppl,2026-12-04 12:15:44,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf builds rel_q4 variants v test ppl n=2,,
+rel_q4-rg-ink2m-ub512-ppl,2026-12-04 12:18:23,bench /m/i/3/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf builds rel_q4 variants v test ppl n=2,,
