@@ -3220,7 +3220,7 @@ def cut_request(path, body, cut_s, port, logf=None):
     import http.client
     b1 = dict(body); b1["n_predict"] = 1; b1["max_tokens"] = 1
     b1["cache_prompt"] = False   # run 2 must run the prompt again (a cached prompt is a few tokens: no decision, no token time)
-    c = http.client.HTTPConnection("127.0.0.1", port, timeout=cut_s + 5)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=max(cut_s, float(os.environ.get("PERF_CUT_MAX") or 900)) + 5)
     pos = os.path.getsize(logf) if logf and os.path.exists(logf) else 0
     # a kept server still runs the call the last cut left (a 15k layer-major call runs on for a minute after the disconnect): this request would queue behind it and
     # see nothing in its cap (rel_lm8 sw-qn v8r24-on run 2, 2026-12-04). Wait for an idle slot first; a dead server or 600 s ends the wait
@@ -3240,7 +3240,10 @@ def cut_request(path, body, cut_s, port, logf=None):
     threading.Thread(target=_rd, daemon=True).start()
     seen = False; n = 0; ms = None; t_dec = None; samples = []; ms_log = None
     pat = os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:"   # without --cut-at: only recorded (the row is ok when it showed), the cut comes at cut_s
-    while time.time() - t0 < cut_s and "r" not in done:
+    # past cut_s the cut waits on for the decision and the engine's first token time, at most PERF_CUT_MAX s (K3.1 full, 24 i/s: its first layer line came after
+    # 30 s, the row had no token time and failed, rel_lm8 sw-k31-full-on 2026-12-04)
+    cut_max = max(cut_s, float(os.environ.get("PERF_CUT_MAX") or 900))
+    while "r" not in done and (time.time() - t0 < cut_s or (time.time() - t0 < cut_max and not (seen and ms_log))):
         time.sleep(0.2)
         try:   # the decision line, and the engine's latest token time: a layer-major layer's line or a finished pass's line (the slot shows nothing inside a long call)
             with open(logf, errors="replace") as f: f.seek(pos); txt = f.read()
