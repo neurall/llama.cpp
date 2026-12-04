@@ -8351,6 +8351,22 @@ bool llama_moe_cache_kv_ram_fork(ggml_backend_sched_t sched, size_t n_cells, cha
 // when made); layers in host memory: their arrays. A record laid out whole (a sliding-window ring) limits nobody: its cache stops at its own size. One number
 // for every cache of the process, so the caches of one context keep reading the same cells (a hybrid memory's index cache points at the attention's rows).
 // shortcut: a draft context's arena limits the target too, per-context numbers when a draft model's decode matters
+// the same for one cache (owner): a sliding-window ring in the pool backs the rows it is laid out with (kv_layout sizes it to what its calls reach, not to the
+// zone's horizon), so its one-token graph never reads past them (the decode pad widened its reads to the growing part's horizon: 1024 rows over a ring of 768,
+// 256 rows of the next region read as K/V). Other caches: the cells every growing record backs (below).
+uint64_t llama_moe_cache_kv_backed_fork(void);
+uint64_t llama_moe_cache_kv_backed_of_fork(const void * owner) {
+    moe_cache * mc = g_cache;
+    if (mc && owner) {
+        uint64_t res = (uint64_t) -1;
+        bool ring = false;
+        for (auto & ap : mc->alias) {
+            for (auto & r : ap.kvt) { if (r.owner == owner && r.fixed) { ring = true; res = std::min<uint64_t>(res, r.laid); } }
+        }
+        if (ring) { return res; }
+    }
+    return llama_moe_cache_kv_backed_fork();
+}
 uint64_t llama_moe_cache_kv_backed_fork(void) {
     uint64_t res = (uint64_t) -1;
     for (auto & ar : g_kv_arena) {
