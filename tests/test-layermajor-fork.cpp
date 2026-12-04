@@ -232,6 +232,8 @@ static void test_passes_two_cards() {
     // the default's pick with the estimates (DECISION lines, ms a token x tokens): W10 Qwen3.8 13782 tokens 5 passes est layer 1.92 / passes 5.67 -> layer;
     // PC1 15543 tokens 2 passes, the passes now estimated under the layer walk -> passes; no estimates -> the bytes decide as before
     check("default: W10 Qwen3.8 (layer estimated 3x faster) takes layer-major", lm_default_take(37.6e9, 0.6e9, 5, 1.92 * 13782e3, 5.67 * 13782e3));
+    check("default: W10 Qwen3.8 run 1 (3 passes, passes estimated 2.06 against layer 2.16, measured 7.4 against 3.3) takes layer-major",
+          lm_default_take(35.8e9, 1.38e9, 3, 2.162 * 13782e3, 2.063 * 13782e3));
     check("default: passes estimated faster keep the passes", !lm_default_take(35.5e9, 1.35e9, 2, 3.54 * 15543e3, 2.4 * 15543e3));
     check("default: no estimates, the bytes decide", lm_default_take(35.5e9, 1.35e9, 2) && !lm_default_take(1e9, 2e9, 2) && !lm_default_take(35.5e9, 1e9, 1));
     check("two cards with equal links: half the upload time of one", one > 0.0 && std::fabs(two - 0.5 * one) < 0.02 * one, fmt("one %.1f s, two %.1f s", one / 1e6, two / 1e6));

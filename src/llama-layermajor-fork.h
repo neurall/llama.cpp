@@ -233,9 +233,12 @@ static inline uint32_t lm_hold_super(uint32_t n, double room_b, double b_tok, do
 // Else passes: a model that fits RAM gains nothing and pays the layer walk (Qwen3.8 on PC1 forced on: 289 vs 393 i/s, 2026-12-03).
 // t_layer_us / t_passes_us: both estimators' time for the call (estimate_layermajor_time, lm_passes_time; <= 0: not known): with both known the passes stay when
 // they are estimated faster (PC1 2x3090 Qwen3.8 14k at 8 GB / 24 GB: two passes over both cards' links 2.48 ms a token, layer by layer 4.4; the bytes alone took it)
+// The passes override the bytes only when estimated LM_PASS_MARGIN x faster: their estimate leaves out the RAM pool's churn between passes (W10 Qwen3.8 13782
+// tokens, 3 passes: estimated 2.06 ms a token against 2.16 for the layer walk, measured 7.4 against 3.3; a plain "faster" would have halved its prompt speed)
+static constexpr double LM_PASS_MARGIN = 1.3;
 static inline bool lm_default_take(double drive_b, double hold_b, uint32_t passes, double t_layer_us = 0.0, double t_passes_us = 0.0) {
     if (passes <= 1 || drive_b <= hold_b) { return false; }
-    return !(t_layer_us > 0.0 && t_passes_us > 0.0 && t_passes_us < t_layer_us);
+    return !(t_layer_us > 0.0 && t_passes_us > 0.0 && t_passes_us * LM_PASS_MARGIN < t_layer_us);
 }
 
 // ---- the run order of a call: the (group, pass) steps the prompt loop walks, and the hidden-state rows each step reads and writes ----
