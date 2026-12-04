@@ -45,3 +45,10 @@ static inline int moe_miss_split_fork(const moe_miss_split_in_fork & in) {
     for (int k = 1; k <= m; ++k) { if (moe_miss_layer_us_fork(in, k, cpu_tail, up_head) < moe_miss_layer_us_fork(in, k0, cpu_tail, up_head)) { k0 = k; } }
     return k0;
 }
+
+// a prompt call with nothing to fetch: every cached layer holds all its experts (slot >= 0 for each id). The prompt chain then has no upload to place
+// between layers and must not cut the graph per layer (Qwen4 full card, 25-token call: 41 graph pieces, 207.6 ms against 111.1 for --fork off, 2026-12-04)
+static inline bool moe_all_resident_fork(const std::vector<std::vector<int32_t>> & slots) {
+    for (const auto & s : slots) { for (int32_t v : s) { if (v < 0) { return false; } } }
+    return true;
+}

@@ -14974,6 +14974,11 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
     }
     if (!g_pp_graph) { pp_settle(mc); }
     std::lock_guard<std::mutex> lock(mc->mtx);
+    {   // nothing to fetch in any layer (all experts resident): no chain, the layer reads its blocks in the one batched graph (--fork off's shape)
+        std::vector<std::vector<int32_t>> sl;
+        for (const auto & l : mc->layers) { sl.push_back(l.expert_slot); }
+        if (moe_all_resident_fork(sl)) { return 0; }
+    }
     for (auto & l : mc->layers) {
         if (&l.pub != pub) {
             continue;
