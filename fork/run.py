@@ -3219,6 +3219,7 @@ def cut_request(path, body, cut_s, port, logf=None):
     rate is only what the slot showed by then (0 when a streamed pass reports at its end). No answer text"""
     import http.client
     b1 = dict(body); b1["n_predict"] = 1; b1["max_tokens"] = 1
+    b1["cache_prompt"] = False   # run 2 must run the prompt again (a cached prompt is a few tokens: no decision, no token time)
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=cut_s + 5)
     pos = os.path.getsize(logf) if logf and os.path.exists(logf) else 0
     t0 = time.time(); c.request("POST", path, json.dumps(b1), {"Content-Type": "application/json"})
@@ -3228,15 +3229,18 @@ def cut_request(path, body, cut_s, port, logf=None):
         try: done["r"] = json.loads(c.getresponse().read())
         except Exception: pass
     threading.Thread(target=_rd, daemon=True).start()
-    seen = False; n = 0; ms = None; t_dec = None; samples = []
+    seen = False; n = 0; ms = None; t_dec = None; samples = []; ms_log = None
     pat = os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:"   # without --cut-at: only recorded (the row is ok when it showed), the cut comes at cut_s
     while time.time() - t0 < cut_s and "r" not in done:
         time.sleep(0.2)
-        if not seen:
-            try:
-                with open(logf, errors="replace") as f: f.seek(pos); seen = re.search(pat, f.read()) is not None
-            except (OSError, TypeError): pass
-            if seen: t_dec = time.time() - t0
+        try:   # the decision line, and the engine's latest token time: a layer-major layer's line or a finished pass's line (the slot shows nothing inside a long call)
+            with open(logf, errors="replace") as f: f.seek(pos); txt = f.read()
+            if not seen and re.search(pat, txt): seen = True; t_dec = time.time() - t0
+            lg = None
+            for m in re.finditer(r"layer-major layer \d+/\d+ after [\d.]+ s: ([\d.]+) ms a token|prompt pass \d+/\d+: (\d+) tokens in ([\d.]+) s", txt):
+                lg = float(m.group(1)) if m.group(1) else float(m.group(3)) * 1000 / max(1, int(m.group(2)))
+            if lg: ms_log = lg
+        except (OSError, TypeError): pass
         try:   # the token time too (user 2026-12-04: "log token time on cut too"): the engine's per-token estimate, else tokens counted over time
             sl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))
             x = next((y for y in sl if y.get("is_processing")), None)   # an idle slot shows the last call's or nothing: not sampled
@@ -3257,6 +3261,7 @@ def cut_request(path, body, cut_s, port, logf=None):
     try: c.sock.shutdown(2); c.close()
     except Exception: pass
     # no wait for the slot to empty: the next cell starts its own server (a kept server would serve the next request after this one's step)
+    if ms_log: ms = ms_log   # the engine's own latest token time first
     if not ms:   # the last token time, not an average (user 2026-12-04): the last two samples whose counts differ
         mv = [(a, b) for a, b in zip(samples, samples[1:]) if b[1] > a[1]]
         if mv: (ta, na), (tb, nb) = mv[-1]; ms = (tb - ta) * 1000 / (nb - na)
