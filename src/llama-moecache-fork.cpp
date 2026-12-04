@@ -11159,7 +11159,10 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     llama_moe_decision_fork("stage", "rampool fill", "");
 }
 // stats.log RPL and the log: what the pool served since the last line (per request, at exit). RAM share = asked found in the pool; SSD = read into the pool now + refused (old path)
+extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
+static void mt_line(const char * l) { LLAMA_LOG_WARN("%s\n", l); }
 static void rp_log(const char * when) {
+    ggml_malloc_track_report_fork(mt_line);
     moe_cache * mc = g_cache;
     if (!mc || !mc->rp_on) { return; }
     struct ggml_rampool_stats st;
