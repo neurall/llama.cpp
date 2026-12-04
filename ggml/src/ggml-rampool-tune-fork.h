@@ -150,3 +150,4 @@ static inline std::vector<uint64_t> rp_class_want(std::vector<rp_want_el> v, con
     }
     return want;
 }
+

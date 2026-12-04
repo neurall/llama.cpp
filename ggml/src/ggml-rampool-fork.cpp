@@ -723,8 +723,10 @@ void ggml_rampool_fill_fork(void) {
         }
         rp_fill_pick(v, c.free.size());
         for (const rp_fill_el & x : v) { n_card_in += x.h == HUGE_VAL; }   // 0: the check that no card's slice is read
-        // blocks in ascending order: file neighbours become pool neighbours
-        std::sort(c.free.begin(), c.free.end(), std::greater<uint32_t>());
+        // by heat (user 2026-12-05: "keep heap at start but fill hottest moes from bottom", "no need to keep sorted"): the hottest take the highest blocks, the
+        // coldest the lowest, where the front heap grows: it eats the coldest without a swap
+        std::stable_sort(v.begin(), v.end(), [](const rp_fill_el & a, const rp_fill_el & b) { return a.h < b.h; });
+        std::sort(c.free.begin(), c.free.end());   // pop_back: the highest block first
         for (const rp_fill_el & x : v) {
             const uint32_t s = c.free.back();
             c.free.pop_back();
