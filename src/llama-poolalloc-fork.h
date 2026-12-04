@@ -28,16 +28,21 @@ static constexpr int32_t POOLX_ROOM    = -5;   // CUDA's room: a tail-area block
 static constexpr int32_t POOLX_SHADOW0 = -6;   // the first stream shadow's tag; shadow k owns its blocks as POOLX_SHADOW0 - k
 
 // ---- block sizing ----------------------------------------------------------------------------------------------------------------------------
-// One slice (up, gate or down) of an expert: its bytes (nb2), the type's block bytes (ts) and values per block (blck), values per row (ne0).
+// One slice of an expert: one of its layer's expert tensors, whatever its role (the cache stores bytes, user 2026-12-04: "universal buffers of various
+// sizes"): its bytes (nb2), the type's block bytes (ts) and values per block (blck), values per row (ne0). An expert has 1..POOLX_MAXS slices
+// (Ergo: up and down; most models: up, gate and down).
+static constexpr int POOLX_MAXS = 4;
 struct poolx_slice { size_t nb2, ts, blck, ne0; };
-struct poolx_block { size_t B = 0, off[3] = { 0, 0, 0 }, len[3] = { 0, 0, 0 }, past[3] = { 0, 0, 0 }; };
+struct poolx_block { int n = 0; size_t B = 0, off[POOLX_MAXS] = {}, len[POOLX_MAXS] = {}, past[POOLX_MAXS] = {};
+                     size_t end() const { return n > 0 ? off[n - 1] + len[n - 1] + past[n - 1] : 0; } };   // the last slice's end and its read past
 // A block holds the three slices one after the other, each at a multiple of 128 (the CUDA buffer alignment); a quantized matmul reads whole 512-wide tiles of a row, so for rows
 // that are not a multiple of 512 values it reads past the slice end: the block keeps that read behind each slice, before the next one starts. B is a multiple of the least common
 // multiple of the type sizes (the kernels take the expert stride as nb[2] / type size).
-static inline poolx_block poolx_block_class(const poolx_slice s[3]) {
+static inline poolx_block poolx_block_class(const poolx_slice * s, int n = 3) {
     poolx_block c;
+    c.n = n < 1 ? 1 : n > POOLX_MAXS ? POOLX_MAXS : n;
     size_t off = 0, q = 128;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < c.n; ++k) {
         c.off[k] = off;
         c.len[k] = s[k].nb2;
         q = q / std::gcd(q, s[k].ts) * s[k].ts;

@@ -173,6 +173,15 @@ static void test_block_sizing() {
     poolx_slice ik[3] = { { 1492992, 136, 256, 2304 }, { 1492992, 136, 256, 2304 }, { 1492992, 136, 256, 2304 } };
     const poolx_block ci = poolx_block_class(ik);
     report("2304-value up and gate rows: the next slice starts behind the read past", ci.past[0] > 0 && ci.off[1] >= ci.off[0] + ci.len[0] + ci.past[0] && ci.off[2] >= ci.off[1] + ci.len[1] + ci.past[1]);
+    // [Ergo] two slices an expert (up 8192 -> 4096, down 4096 -> 8192, MXFP4: 17 bytes per 32 values): the block is the two slices, no third one sized in
+    poolx_slice eg[2] = { { 4096 * 8192 / 32 * 17, 17, 32, 8192 }, { 8192 * 4096 / 32 * 17, 17, 32, 4096 } };
+    const poolx_block ce = poolx_block_class(eg, 2);
+    report("2 slices: n 2, the block ends behind the second slice", ce.n == 2 && ce.end() == ce.off[1] + ce.len[1] + ce.past[1] && ce.B >= ce.end() && ce.B - ce.end() < 128 * 17 && ce.len[2] == 0);
+    poolx_slice e4[4] = { eg[0], eg[1], eg[0], eg[1] };
+    const poolx_block c4 = poolx_block_class(e4, 4);
+    report("4 slices: each after the one before, all in the block", c4.n == 4 && c4.off[3] >= c4.off[2] + c4.len[2] && c4.end() <= c4.B);
+    const poolx_block c3 = poolx_block_class(q);
+    report("default of 3 slices unchanged", c3.n == 3 && c3.B == c.B && c3.end() == c.off[2] + c.len[2] + c.past[2]);
 }
 
 // ---- lend granularity ---------------------------------------------------------------------------------------------------------------------------
