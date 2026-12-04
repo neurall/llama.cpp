@@ -813,7 +813,13 @@ void ggml_rampool_fill_fork(void) {
                 const bool ok = runbuf != nullptr && end - beg <= cap_run + pad_max + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (r.off + r.n - beg));
                 const size_t r0 = (size_t) (r.off - beg);
                 { g_rd_n[0].fetch_add(1, std::memory_order_relaxed); g_rd_b[0].fetch_add(end - beg, std::memory_order_relaxed); }
-                if (!ok) { bad++; }
+                if (!ok) {
+                    if (bad.fetch_add(1) < 3) {   // the first few: what failed (a whole fill failing at once named nothing)
+                        GGML_LOG_ERROR("rampool: fill read failed: fd %d, sectors %llu..%llu (%llu B), need %llu, run buffer %s (cap %llu), errno %d\n", t.dfd, (unsigned long long) beg,
+                                (unsigned long long) end, (unsigned long long) (end - beg), (unsigned long long) (r.off + r.n - beg), runbuf ? "ok" : "none",
+                                (unsigned long long) (cap_run + pad_max + 2 * RP_SECTOR), errno);
+                    }
+                }
                 done_b.fetch_add(r.n, std::memory_order_relaxed);
                 for (int64_t g = r.e0; g <= r.e1; ++g) {
                     if (t.rec[g].slot < 0) { continue; }
@@ -823,7 +829,12 @@ void ggml_rampool_fill_fork(void) {
                 }
                 continue;
             }
-            if (bounce == nullptr || !rp_read(p, r.t->dfd, r.t->fd, r.dst, r.n, r.off, bounce, bn)) { bad++; }
+            if (bounce == nullptr || !rp_read(p, r.t->dfd, r.t->fd, r.dst, r.n, r.off, bounce, bn)) {
+                if (bad.fetch_add(1) < 3) {
+                    GGML_LOG_ERROR("rampool: fill read failed: dfd %d fd %d, off %llu, %llu B, bounce %s, errno %d\n", r.t->dfd, r.t->fd, (unsigned long long) r.off,
+                            (unsigned long long) r.n, bounce ? "ok" : "none", errno);
+                }
+            }
             done_b.fetch_add(r.n, std::memory_order_relaxed);
             if (ck_left[r.ck].fetch_sub(1) == 1 && g_rp_chunk_done) {   // the chunk's last read: a failed one too (a failed fill drops the blocks below, the pin is harmless)
                 const rp_class & c = p->cls[r.t->cls];

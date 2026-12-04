@@ -5995,7 +5995,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork (--moe lm-experts=1, with layer-major on; qwen4exp): every layer in two halves, as a prompt engine that streams a layer's experts once for many
     // chunks: its attention half chunk by chunk (the memory replays each chunk), then its FFN half over super-chunks of the call's tokens (--moe lm-super=N,
     // default the whole call), so the experts of the layer go up once per super-chunk whatever the card holds; the head last. lm_phase: 0 whole, 1 attention, 2 FFN
-    static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : lm_size == -2; }();   // the default above: on
+    static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : lm_size_opt == -2; }();   // the default above: on
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
     if (lm_exp && lm_arch && !lm_groups.empty()) {
