@@ -10614,6 +10614,44 @@ void llama_tokheat_dump_fork(void);   // llama-context.cpp: --moe tokheat=DIR
 static void rp_log(const char * when);
 // --moe rampool (fork/docs/rampool.md): expert slices that stayed mapped (the loader pinned no expert tensor, see llama-model-loader.cpp) go to a pinned pool chosen by heat
 static constexpr size_t RP_PIECE = (size_t) 1 << 30;   // the pool's chunk ceiling (ggml_rampool_open_fork) and the prepin's piece: 1 GiB takes the CUDA host allocator's fast pin
+#ifndef _WIN32
+// The pool's raw chunks lie in ONE reserved address range, in order (user 2026-12-05: "the pool reserves one contiguous virtual range", the front heap grows
+// over it block by block): reserved PROT_NONE at the first chunk (as large as RAM, no memory behind it), a chunk is mapped in at the next 2 MiB step, a freed one
+// becomes reserved space again (no hole another mapping could take) and its place is reused by the next chunk it fits.
+static char * g_rp_va = nullptr;
+static size_t g_rp_va_size = 0, g_rp_va_top = 0;
+static std::vector<std::pair<size_t, size_t>> g_rp_va_holes;   // (offset, bytes) given back
+static size_t rp_va_round(size_t n) { return (n + ((size_t) 2 << 20) - 1) & ~(((size_t) 2 << 20) - 1); }
+static void * rp_va_map(size_t bytes) {
+    if (!g_rp_va) {
+        const size_t sz = rp_va_round((size_t) sysconf(_SC_PHYS_PAGES) * (size_t) sysconf(_SC_PAGE_SIZE) + ((size_t) 2 << 20));
+        void * r = mmap(nullptr, sz, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (r == MAP_FAILED) { return MAP_FAILED; }
+        g_rp_va = (char *) rp_va_round((uintptr_t) r); g_rp_va_size = sz - (size_t) (g_rp_va - (char *) r);
+    }
+    const size_t n = rp_va_round(bytes);
+    size_t off = SIZE_MAX;
+    for (size_t i = 0; i < g_rp_va_holes.size(); ++i) {
+        if (g_rp_va_holes[i].second < n) { continue; }
+        off = g_rp_va_holes[i].first;
+        if (g_rp_va_holes[i].second == n) { g_rp_va_holes.erase(g_rp_va_holes.begin() + (long) i); } else { g_rp_va_holes[i].first += n; g_rp_va_holes[i].second -= n; }
+        break;
+    }
+    if (off == SIZE_MAX) {
+        if (g_rp_va_top + n > g_rp_va_size) { return mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); }   // past the range: a mapping of its own
+        off = g_rp_va_top; g_rp_va_top += n;
+    }
+    return mmap(g_rp_va + off, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+}
+static void rp_va_unmap(void * p, size_t bytes) {
+    char * c = (char *) p;
+    if (!g_rp_va || c < g_rp_va || c >= g_rp_va + g_rp_va_size) { munmap(p, bytes); return; }
+    const size_t n = rp_va_round(bytes);
+    (void) mmap(c, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);   // the memory goes back, the range stays reserved
+    const size_t off = (size_t) (c - g_rp_va);
+    if (off + n == g_rp_va_top) { g_rp_va_top = off; } else { g_rp_va_holes.push_back({ off, n }); }
+}
+#endif
 static void * rp_alloc(size_t bytes, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
     if (bytes <= RP_PIECE && bytes > RP_PIECE / 2 && !mc->rp_pre.empty()) {   // a full chunk: a piece pinned before the VRAM sizing (rp_prepin); a class's small last chunk is pinned on its own
@@ -10625,7 +10663,7 @@ static void * rp_alloc(size_t bytes, void * ud) {
     if (ram_avail_bytes() < mc->rp_raw_bytes + bytes + ram_floor_bytes()) { return nullptr; }   // the raw chunks below hold no page yet: their bytes still count as available
 #ifndef _WIN32
     if (mc->rp_pin) {   // read first, pinned after (rp_pin_raw): the O_DIRECT read faults the pages in at the drive's speed, so no populate pass (90 GiB: 16.8 s against 27.3 s pinned first)
-        void * m = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void * m = rp_va_map(bytes);
         if (m == MAP_FAILED) { return nullptr; }
         // 2 MiB pages where THP allows (enabled=madvise/always): 4 KiB pages cost 2 MiB of page tables per GiB and slow the CPU's expert reads (THP +2.5% decode)
         (void) madvise(m, bytes, MADV_HUGEPAGE);
@@ -10720,7 +10758,7 @@ static void rp_raw_free(moe_cache * mc) {   // after ggml_rampool_close_fork: no
     for (auto & r : mc->rp_raw) {
         if (r.second == 0) { continue; }
         if (mc->rp_unpin) { mc->rp_unpin(r.first); }
-        munmap(r.first, r.second);
+        rp_va_unmap(r.first, r.second);
     }
 #endif
     mc->rp_raw.clear();
@@ -10759,7 +10797,7 @@ static void rp_chunk_free(void * chunk, void * ud) {
     for (auto & r : mc->rp_raw) {
         if (r.first != (char *) chunk || r.second == 0) { continue; }
         if (mc->rp_unpin) { mc->rp_unpin(r.first); }
-        munmap(r.first, r.second);
+        rp_va_unmap(r.first, r.second);
         mc->rp_raw_bytes -= r.second;
         r.second = 0;   // rp_raw_free passes it by
         return;
