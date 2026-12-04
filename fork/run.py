@@ -10378,7 +10378,7 @@ def run_list(name, argv):
         cur = {n for n in map(_bno, BUILDS) if n}   # the build numbers under test (one per -b build)
         try:
             for c, t, p, bn, nt in sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute(
-                    "select campaign, tps, pp, bno, note from runs where cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and date(coalesce(start_ts, ts))>=date('now','localtime','-%d days') and coalesce(env,'') not like '%%warmpass%%'" % (o.not_today - 1) + (HWF[0] if HW_TEXT[0] or o.gaps else " and hw='%s'" % (row_hw() if os.environ.get("RUN_SIMJOE") else HW)) + " order by ts"):   # -hw: the rows of that hardware line; --gaps: of the current hardware   # simjoe rows are stored under pc1joe...: -nrt must look there
+                    "select campaign, tps, pp, bno, note from runs where cast(ok as integer)=1" + ("" if os.environ.get("PERF_CUT") else cut_rows_sql()) + " and tps is not null and date(coalesce(start_ts, ts))>=date('now','localtime','-%d days') and coalesce(env,'') not like '%%warmpass%%'" % (o.not_today - 1) + (HWF[0] if HW_TEXT[0] or o.gaps else " and hw='%s'" % (row_hw() if os.environ.get("RUN_SIMJOE") else HW)) + " order by ts"):   # -hw: the rows of that hardware line; --gaps: of the current hardware   # simjoe rows are stored under pc1joe...: -nrt must look there
                 if cur and not o.gaps and not str(c).startswith("stock") and int(bn or 0) not in cur: continue   # --gaps: a run of any build fills the cell
                 done.setdefault(c, []).append((float(t), float(p or 0))); donepn.setdefault(c, []).append((re.search(r"bp2=(\S+)", nt or "") or [None, None])[1])
         except sqlite3.Error as e: print(f"-nrt: runs.db: {e}", flush=True)
@@ -10538,7 +10538,7 @@ def run_list(name, argv):
             _soc = ""
             _whole = _isst and ("PERF_BOX" not in (r.get("extra") or "") or "PERF_BOX=off" in (r.get("extra") or ""))   # a stock cell that runs its whole request
             if _isst and (o.stock_opt or _whole):   # the context a user would set for this prompt and answer (a whole cell too: --fit cut big models to 4096 and stock refused a 13k prompt)
-                _m = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""); _pt = int(_m.group(1)) if _m else int(TEST_IN.get(r["test"]) or 0)
+                _m = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""); _ti = str(TEST_IN.get(r["test"]) or 0); _pt = int(_m.group(1)) if _m else int(float(_ti[:-1]) * 1000) if _ti[-1:] in "kK" and _ti[:-1] else int(_ti)   # prompts.ini gives "14k"
                 _sc = __import__("runcheck").stock_full_ctx(_pt, r.get("tokens") or 0)
                 _soc = f" -c {_sc}" if _sc else ""
             tag = f"{r['_b']}{'-moe' if o.stock_moe else ''}{'-so' if o.stock_opt else ''}{'-res' if (o.stock_args or o.hog_gpu) else ''}-{r['name']}" if _isst and (o.stock_moe or o.stock_opt or o.stock_args or o.hog_gpu) else f"{r['_b']}-{r['name']}"
