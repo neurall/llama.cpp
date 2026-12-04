@@ -4020,9 +4020,10 @@ static bool ggml_backend_cuda_obs_trace_read_fork(int n_layer, int32_t * n_tok, 
 
 // every MUL_MAT_ID node of the graph loop (fused into gate/up/glu or not: the fused path never calls ggml_cuda_mul_mat_id), gate tensor only: one count
 // per router pick into the full counters, and the decode trace
-static void ggml_cuda_obs_full_count(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * ids) {
+static void ggml_cuda_obs_full_count(ggml_backend_cuda_context & ctx, const ggml_tensor * node, const ggml_tensor * ids) {
+    const ggml_tensor * src0 = node->src[0];
     const char * nm = strstr(src0->name, "blk.");   // staged passes read the scheduler's copy, CUDA1#blk.12...#0
-    if (nm == nullptr || !strstr(nm, "ffn_gate_exps") || ids->type != GGML_TYPE_I32 || ctx.device >= GGML_CUDA_MAX_DEVICES || !g_obs_full[ctx.device]) {
+    if (nm == nullptr || !ggml_fork_obs_node(node) || ids->type != GGML_TYPE_I32 || ctx.device >= GGML_CUDA_MAX_DEVICES || !g_obs_full[ctx.device]) {
         return;
     }
     const int il = atoi(nm + 4);
@@ -4038,9 +4039,10 @@ static void ggml_cuda_obs_full_count(ggml_backend_cuda_context & ctx, const ggml
     }
 }
 
-void ggml_cuda_obs_count(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * ids) {
+void ggml_cuda_obs_count(ggml_backend_cuda_context & ctx, const ggml_tensor * node, const ggml_tensor * ids) {
+    const ggml_tensor * src0 = node->src[0];
     const char * nm = strstr(src0->name, "blk.");   // a staged pass reads the scheduler's copy, named CUDA1#blk.12.ffn_gate_exps.weight#0: anchored on "blk." no staged pass was ever counted
-    if (nm == nullptr || !strstr(nm, "ffn_gate_exps") || ids->type != GGML_TYPE_I32) {
+    if (nm == nullptr || !ggml_fork_obs_node(node) || ids->type != GGML_TYPE_I32) {
         return;
     }
     if (ids->ne[1] > 8) {   // > 8 tokens: a prompt batch, not the answer: the prompt counters (when the expert cache asked for them)
@@ -4109,7 +4111,7 @@ static void ggml_backend_cuda_obs_enable(bool on) {
 // prompt mix's home card skips kept what the lent memory held and went into the experts' sum: '!!!!' or a wrong answer from the mix's first pass on (2026-11-02).
 void ggml_cuda_mul_mat_id_begin(ggml_backend_cuda_context & ctx, ggml_tensor * dst, const bool zero) {
     if (g_obs_on.load(std::memory_order_relaxed) || g_obs_prompt_on.load(std::memory_order_relaxed)) {
-        ggml_cuda_obs_count(ctx, dst->src[0], dst->src[2]);
+        ggml_cuda_obs_count(ctx, dst, dst->src[2]);
     }
     if (zero && dst->op_params[1] != 0) {
         // ids may be -1 (skipped experts, 2-GPU prefill): the kernels leave those rows unwritten
@@ -6577,7 +6579,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 const size_t check_saved = check_node ? ggml_cuda_scratch_check_begin_fork(cuda_ctx->device) : 0;
 
                 if (node->op == GGML_OP_MUL_MAT_ID && g_obs_full_on.load(std::memory_order_relaxed)) {
-                    ggml_cuda_obs_full_count(*cuda_ctx, node->src[0], node->src[2]);   // fork: --moe uniqdump (every router pick, fused or not)
+                    ggml_cuda_obs_full_count(*cuda_ctx, node, node->src[2]);   // fork: --moe uniqdump (every router pick, fused or not)
                 }
                 bool fused_was[16];
                 for (int k = 0; k < 16; ++k) { fused_was[k] = i + k < cgraph->n_nodes && nodes_fused[i + k]; }
