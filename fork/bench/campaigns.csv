@@ -14588,3 +14588,6 @@ rel_q4-sw-mimo-v12r24-def-pf14k1k,2026-12-04 12:44:26,bench /m/m/3/MiMo-V2.6-Fla
 rel_q4-sw-ds-v12r24-off-pf14k1k,2026-12-04 12:44:41,bench /m/ds/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf builds rel_q4 variants v test pf14k n=2,,
 rel_q4-sw-ds-v12r24-on-pf14k1k,2026-12-04 12:53:05,bench /m/ds/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf builds rel_q4 variants v test pf14k n=2,,
 rel_q4-sw-ds-v12r24-def-pf14k1k,2026-12-04 12:53:42,bench /m/ds/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf builds rel_q4 variants v test pf14k n=2,,
+rel_q4-sw-glm35-v16r24-off-pf14k1k,2026-12-04 13:02:56,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_q4 variants v test pf14k n=2,,
+rel_q4-sw-glm35-v16r24-on-pf14k1k,2026-12-04 13:02:56,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_q4 variants v test pf14k n=2,,
+rel_q4-sw-glm35-v16r24-def-pf14k1k,2026-12-04 13:04:56,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_q4 variants v test pf14k n=2,,
