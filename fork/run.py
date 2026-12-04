@@ -3240,11 +3240,7 @@ def cut_request(path, body, cut_s, port, logf=None):
         if seen and os.environ.get("PERF_CUT_AT"): break   # --cut-at REGEX: cut when it shows; without it the cut is by time (user 2026-12-04: "cut at 30s to have tokentimes and decision")
     try: c.sock.shutdown(2); c.close()
     except Exception: pass
-    for _ in range(600):   # the disconnected request leaves the slot at its next step: the next cell's server start must not race it
-        try:
-            if not any(y.get("is_processing") for y in json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10))): break
-        except Exception: break
-        time.sleep(0.5)
+    # no wait for the slot to empty: the next cell starts its own server (a kept server would serve the next request after this one's step)
     if not ms and len(samples) >= 2 and samples[-1][1] > samples[0][1]:
         ms = (samples[-1][0] - samples[0][0]) * 1000 / max(1, samples[-1][1] - samples[0][1])
     rate = 1000.0 / float(ms) if ms else 0.0
