@@ -1779,14 +1779,25 @@ static double rp_heat(const void * key, int64_t e, void * ud) {   // a pool read
 // in the last 64 tokens, and its expected next use (median gap of its last RP_VIS visits) before the victim's. A declined one goes on probation (ggml-rampool-fork.cpp
 // rp_take_block). Same thread and lock as rp_heat: racy reads of plain ints, never mc->mtx.
 static bool g_rp_partial = false;   // the RAM pool holds fewer expert slices than the model has (the fill): decode reads ahead (llama_moe_cache_bell_pred_fork)
+// the admission's decisions per decode window (dec_window_log, "decode admission" line): calls, admitted by the layer-major or fill rule, refused by the count,
+// refused by the next use, admitted by the rule; victims never visited (next >= 1e15); summed distances from now of victim and newcomer (both below 1e15)
+static std::atomic<uint64_t> g_adm[7];
+static std::atomic<int64_t>  g_adm_vd{0}, g_adm_nd{0};
 static bool rp_admit(const void * key, int64_t e, double victim, void * ud) {
     const moe_cache * mc = (const moe_cache *) ud;
     const auto it = mc->by_src.find((const ggml_tensor *) key);
     if (it == mc->by_src.end()) { return true; }
-    if (llama_lm_cur_layer_fork(mc->layers[it->second.first].pub.il)) { return true; }   // layer-major: read again by the group's next super-chunk (W10: layer 2 read 15.6 GiB, 13x)
-    if (t_rp_fill) { return true; }   // a preheat fills: the sampled coldest resident goes (its own reads are stamped, not evictable while it fills)
+    g_adm[0].fetch_add(1, std::memory_order_relaxed);
+    if (llama_lm_cur_layer_fork(mc->layers[it->second.first].pub.il)) { g_adm[1].fetch_add(1, std::memory_order_relaxed); return true; }   // layer-major: read again by the group's next super-chunk (W10: layer 2 read 15.6 GiB, 13x)
+    if (t_rp_fill) { g_adm[1].fetch_add(1, std::memory_order_relaxed); return true; }   // a preheat fills: the sampled coldest resident goes (its own reads are stamped, not evictable while it fills)
     const layer_state & ls = mc->layers[it->second.first];
-    return (double) ls.win_count[e] >= knobs().admit && rp_next(mc, ls, (int32_t) e) < victim;
+    if ((double) ls.win_count[e] < knobs().admit) { g_adm[2].fetch_add(1, std::memory_order_relaxed); return false; }
+    const double nx = rp_next(mc, ls, (int32_t) e), now = (double) mc->vis_now.load(std::memory_order_relaxed);
+    if (victim >= 1e15) { g_adm[5].fetch_add(1, std::memory_order_relaxed); }
+    else if (nx < 1e15) { g_adm[6].fetch_add(1, std::memory_order_relaxed); g_adm_vd.fetch_add((int64_t) (victim - now), std::memory_order_relaxed); g_adm_nd.fetch_add((int64_t) (nx - now), std::memory_order_relaxed); }
+    const bool ok = nx < victim;
+    g_adm[ok ? 4 : 3].fetch_add(1, std::memory_order_relaxed);
+    return ok;
 }
 
 // The heat file (user 2026-11-07: expert heat in its own file, not mixed with tuning values): <state dir>/<model>/globalhot.ini, lines clock=N, hot.<layer>=uses..., vis.<layer>=stamps...
@@ -10919,6 +10930,13 @@ static void dec_window_log(const dec_snap & e) {
     LLAMA_LOG_WARN("moe-cache: decode window: tokens %llu-%llu: %.2f o/s, card hit %.1f%%, reads ahead %llu (used %llu), SSD %.2f GiB, waited %.1f ms a token, card uploads %.2f GB\n",
             (unsigned long long) (s.steps - g_ds.steps), (unsigned long long) (e.steps - g_ds.steps), tok / sec, 100.0 * h / std::max(1.0, h + m),
             (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9);
+    uint64_t a[7];
+    for (int i = 0; i < 7; ++i) { a[i] = g_adm[i].exchange(0, std::memory_order_relaxed); }
+    const int64_t vd = g_adm_vd.exchange(0), nd = g_adm_nd.exchange(0);
+    LLAMA_LOG_WARN("moe-cache: decode admission: %llu asked, %llu by the layer-major/fill rule, refused %llu by count and %llu by next use, admitted %llu; victims never visited %llu; "
+            "both visited %llu: victim next %.0f, newcomer next %.0f steps from now (mean)\n",
+            (unsigned long long) a[0], (unsigned long long) a[1], (unsigned long long) a[2], (unsigned long long) a[3], (unsigned long long) a[4], (unsigned long long) a[5],
+            (unsigned long long) a[6], a[6] ? (double) vd / (double) a[6] : 0.0, a[6] ? (double) nd / (double) a[6] : 0.0);
 }
 static void dec_stats_log(moe_cache * mc) {
     if (!mc || !g_ds.on) { return; }
