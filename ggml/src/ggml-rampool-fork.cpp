@@ -114,6 +114,7 @@ struct rp_job { rp_tensor * t; int64_t e; };
 
 static std::atomic<bool> g_rp_dec_ahead{true};   // --moe rp-dec-ahead=0: no read ahead starts while decode runs (the A/B arm of the decode ledger)
 struct rp_pool {
+    std::vector<std::pair<struct rp_tensor *, int64_t>> on_card;   // elements a card took (ggml_rampool_free_fork): their blocks go free once no graph can read them
     std::vector<std::unique_ptr<rp_tensor>>      tensors;
     std::unordered_map<const void *, rp_tensor *> by_key;
     std::vector<rp_class> cls;
@@ -150,7 +151,7 @@ struct rp_pool {
     size_t                  rq = 0;      // bytes of one read request (the device's own limit, see rp_request_bytes)
     bool                    evict = false;   // ggml_rampool_evict_fork: blocks change owner during the run; off: the fill's set stays, a slice out of it is read the old way
 
-    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0};
+    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0};
     std::atomic<uint64_t> wait_total_us{0};   // st_wait_us without the per-request reset (ggml_rampool_wait_us_fork)
     std::atomic<uint64_t> rd_kept_b{0}, rd_hit_b{0}, rd_cold_b{0}, rd_ppmiss_b{0};   // bytes served since open, never reset (ggml_rampool_live_fork): hits on kept blocks, all hits, file reads, prompt-pass misses left to the SSD path
     bool (*admit)(const void * key, int64_t e, double victim, void * ud) = nullptr;   // ggml_rampool_admit_fork: may element e evict a block expected back at `victim`
@@ -1012,8 +1013,35 @@ GGML_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used,
     if (reset && g_rp) { g_rp->st_ahead = 0; g_rp->st_ahead_used = 0; }
 }
 
+// the blocks of elements a card took, once no graph can read them any more (rp_evictable's window): one tier per expert, the RAM copy is dead weight (user 2026-12-04)
+static void rp_free_on_card(rp_pool * p) {
+    auto & v = p->on_card;
+    size_t k = 0;
+    for (auto & x : v) {
+        rp_tensor & t = *x.first;
+        rp_rec & r = t.rec[x.second];
+        if (r.slot < 0 || r.state == RP_OUT) { continue; }                    // gone already
+        if (!rp_evictable(p, r)) { v[k++] = x; continue; }                     // a graph may still read it: next time
+        rp_class & c = p->cls[t.cls];
+        const uint32_t s = (uint32_t) r.slot;
+        rp_drop_owner(p, c, s);
+        c.free.push_back(s);
+        p->st_on_card_freed++;
+    }
+    v.resize(k);
+}
+void ggml_rampool_free_fork(const void * key, int64_t e) {
+    rp_tensor * t = rp_find(key);
+    if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return; }
+    std::lock_guard<std::mutex> lk(g_rp->mu);
+    g_rp->on_card.emplace_back(t, e);
+    rp_free_on_card(g_rp);
+}
 void ggml_rampool_graph_fork(void) {
-    if (g_rp) { g_rp->graph.fetch_add(1, std::memory_order_relaxed); }
+    if (g_rp) {
+        g_rp->graph.fetch_add(1, std::memory_order_relaxed);
+        if (!g_rp->on_card.empty()) { std::lock_guard<std::mutex> lk(g_rp->mu); rp_free_on_card(g_rp); }
+    }
 }
 
 static void rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force);
