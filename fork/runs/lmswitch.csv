@@ -39,7 +39,7 @@ sw-ergo-full-def,ergo,1,pf14k1k,256,,
 sw-ergo-v8r24-off,ergo,1,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=0",
 sw-ergo-v8r24-on,ergo,1,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1",
 sw-ergo-v8r24-def,ergo,1,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576",
-sw-qn_iq4xs-v8r24-prof,qn_iq4xs,3,pf14k1k,16,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1","--wrap ""nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none -o /p/bw/data/q5h/nsys_lm_qn --force-overwrite=true"""
-sw-qn_iq4xs-v8r24-ch64,qn_iq4xs,3,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1,lm-chunk=64",
+sw-qn_iq4xs-v8r24-prof,qn_iq4xs,1,pf14k1k,16,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1","--wrap ""nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none -o /p/bw/data/q5h/nsys_lm_qn --force-overwrite=true"""
+sw-qn_iq4xs-v8r24-ch64,qn_iq4xs,1,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1,lm-chunk=64",
 sw-qn_iq4xs-v8r24-ch512,qn_iq4xs,3,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1,lm-chunk=512",
 sw-qn_iq4xs-v8r24-ch2048,qn_iq4xs,3,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1,lm-chunk=2048",
