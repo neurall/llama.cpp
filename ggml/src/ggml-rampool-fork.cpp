@@ -429,6 +429,9 @@ void rp_promote(rp_rec & r, uint32_t last_graph, uint32_t g) {
 // element e leaves for a block and a reader. The caller holds the lock. false: no block (refused). force: a block is taken from the fill's set even with eviction
 // off (a CPU kernel's demand: the only other source is the mapping, ggml_rampool_demand_fork)
 bool rp_start(rp_pool * p, rp_tensor & t, int64_t e, bool force = false, bool cpu = false, bool ahead = false) {
+    // --moe rp-dec-ahead=0: no read ahead during decode, refused here where it would take its block (the reader's gate alone left them queued: their blocks were
+    // taken, residents evicted, and the reads never ran; W10 Qwen3.8 rel_lm15 noahead run 2: reads ahead took 15k free and 33k resident blocks)
+    if (ahead && p->decode.load(std::memory_order_relaxed) && !g_rp_dec_ahead.load(std::memory_order_relaxed)) { return false; }
     if (!force && p->heat(t.key, e, p->ud) == HUGE_VAL) { return false; }   // a card holds it (the fill): a RAM copy pays nothing
     rp_class & c = p->cls[t.cls];
     rp_rec & r = t.rec[e];
