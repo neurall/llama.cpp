@@ -76,6 +76,11 @@ int main() {
         CHECK(moe_miss_split_fork(pp) == 6);              // a prompt pass keeps the time model
     }
 
+    // nothing to fetch: all layers hold every expert -> no chain cut; one uncached expert anywhere -> the chain may be needed
+    CHECK(moe_all_resident_fork({ { 0, 1, 2 }, { 3, 4, 5 } }));
+    CHECK(!moe_all_resident_fork({ { 0, 1, 2 }, { 3, -1, 5 } }));
+    CHECK(moe_all_resident_fork({}));
+
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("test-misssplit-fork: OK\n");
     return 0;
