@@ -2196,13 +2196,13 @@ static void common_auto_pin(common_params & params) {
     // fork: a GPU that shares system RAM (measured: its memory not faster than RAM) pays for pinned host memory out of its own share: on Windows the Radeon 780M's 16 GB
     // (of 31.3) held the 14.7 GiB of pinned Inkling 2 Mini experts, the KV (200-320 MiB) and the compute buffers no longer fitted, Vulkan ended in a GPU page fault.
     // The weights go to plain RAM instead (no host buffer, read, not mapped): both backends then ran the 18642-token prompt (W10, 2026-11-26)
-    if (g_shared_ram_place && params.auto_pin && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
+    if (g_shared_ram_place && (params.auto_pin || params.pin_explicit) && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
         params.load_mode = LLAMA_LOAD_MODE_NONE;
         params.no_host   = true;
         llama_moe_decision_fork("pin", "off", "the GPU shares system RAM: pinned host memory comes out of its share; weights read into plain RAM (no host buffer, not mapped)");
         return;
     }
-    if (params.auto_pin && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
+    if ((params.auto_pin || params.pin_explicit) && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
         size_t avail = std::min(common_ram_available(true), common_cgroup_room());
 #if defined(_WIN32)
         {   // fork: the devices' allocations still to come are committed too (WDDM): the pin leaves them their share of the commit, free VRAM as their ceiling.

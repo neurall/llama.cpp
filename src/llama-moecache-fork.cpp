@@ -14552,6 +14552,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 ggml_backend_tensor_set_async(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), (size_t) ps*dsts[k]->nb[2], sz);
                 src_settle(be);
                 if (dr) { jit_direct_done(mc, be); }
+                if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
             }
             ls.pool_expert[ps] = id;
             ls.pool_slot[id]   = ps;
@@ -14626,6 +14627,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 ggml_backend_tensor_set_async(be, &z, rp ? rp + sz : dr && past_next ? dr + sz : from, 0, pb);   // the pool's block carries the past bytes
             }
             if (dr) { jit_direct_done(mc, be); }
+            if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
         }
         ls.slot_expert[slot]    = id;
         ls.expert_slot[id]      = slot;
@@ -17464,6 +17466,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                         ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, slot) + sz, pb);
                         ggml_backend_tensor_set_async(be, &z, rp ? rp + sz : from, 0, pb);
                     }
+                    if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
                 }
                 ls.slot_expert[slot]   = id;
                 ls.expert_slot[id]     = slot;
@@ -17559,6 +17562,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                     ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], *l, a.slot) + sz, pb);
                     ggml_backend_tensor_set_async(rb, &z, rp ? rp + sz : from, 0, pb);
                 }
+                if (rp) { ggml_rampool_free_fork(srcs[k], a.e); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
             }
         }
         ggml_backend_event_record(l->ring_ev, rb);
@@ -22943,6 +22947,10 @@ static bool bell_serve(bell_chain & c) {
     GGML_ASSERT(b->n_tok == c.x->ne[2] && n_pick <= GGML_BELL_MAX_PICKS && "moe-cache: bell: the card rang with another token count than the host chain's");
     int32_t miss[GGML_BELL_MAX_PICKS];
     const int n = ggml_bell_host_misses(b, miss);
+    // the host chain's tensors hold what the bell carries (Ergo 2026-12-04: SIGSEGV in this function's memcpy, no line said which)
+    GGML_ASSERT(ggml_nbytes(c.ids_all) >= sizeof(int32_t) * (size_t) n_pick && ggml_nbytes(c.ids) >= sizeof(int32_t) * (size_t) n_pick);
+    GGML_ASSERT(ggml_nbytes(c.x) >= sizeof(float) * (size_t) b->n_tok * (size_t) b->n_embd && "moe-cache: bell: the host chain's input is smaller than the bell's rows");
+    GGML_ASSERT(ggml_nbytes(c.out) >= sizeof(float) * (size_t) b->n_embd * (size_t) n_pick && "moe-cache: bell: the host chain's output is smaller than the picks' rows");
     memcpy(c.ids_all->data, b->ids, sizeof(int32_t) * (size_t) n_pick);
     if (n > 0) {
         memcpy(c.x->data, ggml_bell_x(b), sizeof(float) * (size_t) b->n_tok * (size_t) b->n_embd);

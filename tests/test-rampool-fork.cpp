@@ -430,6 +430,22 @@ int main() {
     for (size_t i = 0; i < 32; ++i) { CHECK(holds_own_bytes(out[i])); }
     for (size_t i = 32; i < out.size(); ++i) { CHECK(ggml_rampool_table_fork(&g_key)[out[i]] == nullptr); }   // nothing hotter was left out, nothing else came
 
+    // one tier per expert (user 2026-12-04): an element a card took gives its block back once no graph can read it; the next miss takes that block, evicting nothing
+    {
+        const int64_t up = out[0];
+        need(up, up + 1);   // this graph asked for it: the block stays while it may be read
+        ggml_rampool_free_fork(&g_key, up);
+        CHECK(ggml_rampool_table_fork(&g_key)[up] != nullptr);
+        next_graphs();
+        CHECK(ggml_rampool_table_fork(&g_key)[up] == nullptr);
+        const uint64_t ev = stats().evicted;
+        const int64_t miss = out[32];
+        need(miss, miss + 1);
+        CHECK(holds_own_bytes(miss));
+        ggml_rampool_free_fork(&g_key, -1);  // out of range: ignored
+        ggml_rampool_free_fork(&g_key, N);
+    }
+
     ggml_rampool_close_fork();
     for (void * p : g_live) { free(p); }
     g_live.clear();
