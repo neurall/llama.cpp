@@ -14625,3 +14625,5 @@ rel_q4c-sw-ds-dbg-on1-pf4k,2026-12-04 15:15:03,bench /m/ds/DeepSeek-V4.1-Flash-1
 rel_q4c-sw-ds-dbg-on0-pf4k,2026-12-04 15:23:35,bench /m/ds/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf builds rel_q4c variants v test pf4k n=2,,
 stock-unsloth-b12966-q4u-unsloth-pf12k1k,2026-12-04 15:25:42,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds stock-unsloth-b12966 variants v test pf12k n=2,,
 stock-bprs-prog-q4u-stock-pf12k1k,2026-12-04 15:26:53,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds stock-bprs-prog variants v test pf12k n=2,,
+stock-unsloth-b12966-q4u-unsloth-pf12k1k,2026-12-04 15:27:57,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds stock-unsloth-b12966 variants v test pf12k n=2,,
+stock-bprs-prog-q4u-stock-pf12k1k,2026-12-04 15:29:07,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds stock-bprs-prog variants v test pf12k n=2,,
