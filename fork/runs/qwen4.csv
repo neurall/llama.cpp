@@ -2,8 +2,8 @@ name,model,n,test,tokens,args,extra
 q4-paris,qwen4,1,paris,16,--reasoning off --reasoning-budget 0,
 q4-full-def,qwen4,1,pf14k1k,256,,
 q4-full-off,qwen4,1,pf14k1k,256,--moe layer-major=0,
-q4-v8r24-def,qwen4,1,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576",
-q4-v8r24-on,qwen4,1,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1",
-q4-v8r24-off,qwen4,1,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=0",
+q4-v8r24-def,qwen4,3,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576",
+q4-v8r24-on,qwen4,3,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1",
+q4-v8r24-off,qwen4,3,pf14k1k,256,"--moe sim-vram=6963,sim-ram=24576,layer-major=0",
 q4-ppl-off,qwen4,1,pf14k,8,"--moe sim-vram=6963,sim-ram=24576,layer-major=0",--env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off
 q4-ppl-on,qwen4,1,pf14k,8,"--moe sim-vram=6963,sim-ram=24576,layer-major=1,lm-experts=1",--env RUN_TRUE_PPL=4:12000 --env PERF_BOX=off

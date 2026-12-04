@@ -7826,3 +7826,27 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-03 14:28:05,lmk31a -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5258
 2026-12-03 14:28:46,lmk31a -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1314
 2026-12-03 14:28:46,lmk31a -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1147
+2026-12-04 12:02:37,"rel_q4 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9427
+2026-12-04 12:02:37,"rel_q4 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9431
+2026-12-04 12:02:52,"rel_q4 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.941
+2026-12-04 12:02:52,"rel_q4 -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9407
+2026-12-04 12:03:23,rel_q4 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6651
+2026-12-04 12:03:23,rel_q4 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5254
+2026-12-04 12:03:48,rel_q4 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6648
+2026-12-04 12:03:48,rel_q4 -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5212
+2026-12-04 12:04:28,rel_q4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1314
+2026-12-04 12:04:28,rel_q4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1147
+2026-12-04 12:05:19,rel_q4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1273
+2026-12-04 12:05:19,rel_q4 -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1119
+2026-12-04 12:06:25,rel_q4 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3692
+2026-12-04 12:06:25,rel_q4 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.418
+2026-12-04 12:08:03,rel_q4 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3822
+2026-12-04 12:08:03,rel_q4 -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4292
+2026-12-04 12:10:07,rel_q4 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.457
+2026-12-04 12:10:07,rel_q4 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5834
+2026-12-04 12:11:32,rel_q4 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4687
+2026-12-04 12:11:32,rel_q4 -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.586
+2026-12-04 12:13:27,rel_q4 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-12-04 12:13:27,rel_q4 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-12-04 12:14:28,rel_q4 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-12-04 12:14:28,rel_q4 -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
