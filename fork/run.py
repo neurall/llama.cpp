@@ -4956,7 +4956,7 @@ def save_output_file(ts, build, test, model, rid=None):
 
 def show_row(row, build, test):
     print(f"{row['ts']} {build:16s} {test:6s} {row.get('env')} "
-          + (f"{row['tps']:6.2f} o/s" if row.get("tps") else "FAIL")
+          + (f"{row['tps']:6.2f} o/s" if row.get("tps") else "CUT" if os.environ.get("PERF_CUT") and str(PROCSTAT.get("boxed", "")).startswith("cut: decided at") else "FAIL")   # a cut row has no decode by design (the cell check counts FAIL lines as lost runs)
           + (f" {row['s_per_pass']:.2f} s/pass" if row.get("s_per_pass") else "")
           + (f" hit {row['hit_rate']}%" if row.get("hit_rate") is not None else "")
           + (f"  {row['pp_tps']:.1f} i/s" if row.get("pp_tps") else "")
