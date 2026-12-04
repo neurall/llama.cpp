@@ -10729,6 +10729,7 @@ extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_ch
 extern "C" GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
+extern "C" GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void));
 extern "C" GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
 extern "C" GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
 extern "C" GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
@@ -11007,6 +11008,7 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     }
     mc->pin_buft = ggml_backend_dev_host_buffer_type(gpu);
     const int64_t t0 = ggml_time_us();
+    ggml_rampool_wait_hook_fork(evict_drain);   // a reader waiting for an expert a card puts back lands that copy itself (no wait on the main thread's step)
     mc->rp_filling = true;   // the open sizes its classes by rp_heat too: the preload's queued experts count as the cards' (rp_class_want)
     if (!ggml_rampool_open_fork(want, rp_alloc, rp_heat, mc, mc->rd_threads)) {
         mc->rp_filling = false;
