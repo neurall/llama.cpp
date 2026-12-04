@@ -59,3 +59,6 @@ sw-glm35-v16r24-on-c0,glm35,1,pf14k1k,16,"--moe sim-vram=15155,sim-ram=24576,lay
 sw-ds-dbg-off,ds,2,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=0,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
 sw-ds-dbg-on1,ds,2,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=1,lm-experts=1,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
 sw-ds-dbg-on0,ds,2,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=1,lm-experts=0,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
+sw-ds-dbg-g22,ds,1,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=22,lm-experts=1,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
+sw-ds-dbg-g11,ds,1,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=11,lm-experts=1,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
+sw-ds-dbg-g4,ds,1,pf4k,8,"--moe sim-vram=11059,sim-ram=24576,layer-major=4,lm-experts=1,lm-chunk=1024",--env RUN_TRUE_PPL=4:3000 --env PERF_BOX=off
