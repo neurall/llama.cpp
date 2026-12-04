@@ -329,6 +329,11 @@ static std::atomic<uint64_t> g_take[2][4];
 void rp_take_stats(uint64_t * out8, bool reset) {
     for (int a = 0; a < 2; ++a) { for (int k = 0; k < 4; ++k) { out8[a * 4 + k] = g_take[a][k].load(); if (reset) { g_take[a][k] = 0; } } }
 }
+// --moe rp-ahead-res=0 (A/B, decode only): a read ahead takes a free or a probation block, never an admitted resident's (W10 Qwen3.8 decode bursts: reads ahead
+// took 22-28k residents a request against 5-8k in the fast runs)
+static thread_local bool t_take_ahead = false;
+static std::atomic<bool> g_ahead_nores{false};   // set by the engine: decode only (ggml_rampool_ahead_nores_fork), a prompt's reads ahead keep the old rule
+static bool rp_ahead_nores() { return g_ahead_nores.load(std::memory_order_relaxed); }
 int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_tensor & nt, int64_t ne, bool & prob) {
     prob = false;
     t_take_kind = 3;
@@ -339,6 +344,22 @@ int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_
         return (int32_t) s;
     }
     if (!p->evict && !force) { return -1; }
+    if (t_take_ahead && !force && rp_ahead_nores()) {   // only the oldest probation block, as a declined newcomer takes
+        while (!c.prob.empty()) {
+            const uint32_t s = c.prob.front();
+            if (s >= c.owner.size() || c.owner[s].t < 0) { c.prob.pop_front(); continue; }
+            const rp_owner o = c.owner[s];
+            const rp_rec & r = p->tensors[o.t]->rec[o.e];
+            if (!r.prob || r.slot != (int32_t) s) { c.prob.pop_front(); continue; }
+            if (!rp_evictable(p, r, force)) { break; }
+            c.prob.pop_front();
+            rp_drop_owner(p, c, s);
+            prob = true;
+            t_take_kind = 2;
+            return (int32_t) s;
+        }
+        return -1;
+    }
     const uint32_t n = (uint32_t) c.owner.size();
     if (n == 0) { return -1; }
     int32_t best = -1;
@@ -412,7 +433,9 @@ bool rp_start(rp_pool * p, rp_tensor & t, int64_t e, bool force = false, bool cp
     rp_class & c = p->cls[t.cls];
     rp_rec & r = t.rec[e];
     bool prob = false;
+    t_take_ahead = ahead;
     const int32_t s = rp_take_block(p, c, force, cpu, t, e, prob);
+    t_take_ahead = false;
     g_take[ahead ? 1 : 0][t_take_kind].fetch_add(1, std::memory_order_relaxed);
     if (s < 0) { return false; }
     r.slot    = s;
@@ -1633,3 +1656,4 @@ GGML_API void ggml_rampool_rows_stats_fork(const void * key, uint64_t * v, doubl
 void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole) { g_sr_blk = blk; g_sr_gap = gap; g_sr_qd = qd; g_sr_hole = hole; }
 
 extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) { rp_take_stats(out8, reset); }   // declared where it is used, no header edit (outside the anonymous namespace: dllexport)
+extern "C" GGML_API void ggml_rampool_ahead_nores_fork(bool on) { g_ahead_nores.store(on, std::memory_order_relaxed); }
