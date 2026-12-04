@@ -1671,4 +1671,12 @@ void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole) { g_s
 
 extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) { rp_take_stats(out8, reset); }   // declared where it is used, no header edit (outside the anonymous namespace: dllexport)
 extern "C" GGML_API void ggml_rampool_ahead_nores_fork(bool on) { g_ahead_nores.store(on, std::memory_order_relaxed); }
+// expert e of the tensor `key` is in RAM now (the overlap hot set's decode-start line, llama-moecache-fork.cpp)
+extern "C" GGML_API bool ggml_rampool_has_fork(const void * key, int64_t e) {
+    rp_pool * p = g_rp;
+    rp_tensor * t = p ? rp_find(key) : nullptr;
+    if (t == nullptr || e < 0 || e >= t->n) { return false; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    return t->rec[e].state == RP_IN;
+}
 extern "C" GGML_API void ggml_rampool_ahead_qcap_fork(bool on) { g_ahead_qcap.store(on, std::memory_order_relaxed); }
