@@ -266,6 +266,24 @@ static void test_replay() {
           lm_pos_rows(998, 2995, 2) == 1498 && lm_pos_rows(998, 2995, 1) == 2996, fmt("%zu %zu", lm_pos_rows(998, 2995, 2), lm_pos_rows(998, 2995, 1)));
     check("rows written by position: outside a replay both parts agree (as the window alone); no position, no rows",
           lm_pos_rows(2995, 2995, 2) == 1498 && lm_pos_rows(0, 0, 2) == 0 && lm_pos_rows(1, -1, 2) == 1 && lm_pos_rows(-1, -1, 1) == 0);
+
+    // the class, not the instance (bug-log 2026-12-04, stale-number): over a whole layer-major walk (each group replays chunks 0..c with the window put back
+    // to chunk c's end) the rows in use never drop below what any chunk already wrote, for any chunk size, ratio and group order; a count that drops lets the
+    // pad zero / zone move cut rows a later layer still reads
+    {
+        bool mono = true;
+        for (int32_t chunk : { 1, 7, 256, 999 }) for (uint32_t ratio : { 1u, 2u, 4u, 128u }) for (int nch : { 1, 3, 9 }) {
+            int32_t written = -1; size_t most = 0;
+            for (int g = 0; g < 3; ++g) for (int c = 0; c < nch; ++c) {   // group g replays every chunk; group 0 writes them
+                const int32_t end = (c + 1) * chunk - 1;
+                if (g == 0) { written = std::max(written, end); }
+                const size_t r = lm_pos_rows(end, written, ratio);
+                mono = mono && r >= most && r == (size_t) (written + 1) / ratio;
+                most = std::max(most, r);
+            }
+        }
+        check("rows in use never drop over a walk's replays (any chunk, ratio, group): the pad zero only ever sees the furthest written row", mono);
+    }
 }
 
 // What makes an order the passes' math in another order ("" when it holds): every layer takes every pass once and its passes in token order (its KV and recurrent
