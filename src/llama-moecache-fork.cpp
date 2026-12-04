@@ -7108,7 +7108,9 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
     // cmax: the most cells any growing record has (a compressed cache has fewer rows than the context: it must not cap the others' horizon at its own rows)
     size_t pad = 1, cmax = 0, need = cells;   // need: the cells in use or planned for the prompt being laid out, whichever is more
     for (const auto & r : ap.kvt) { if (!r.fixed) { pad = std::max(pad, r.pad); cmax = std::max(cmax, r.cells_max); need = std::max(need, r.plan); } }
-    const size_t h_min = kvz_read_cells(need, pad, cmax);
+    size_t h_ring = 0;   // the rings grow with the horizon: it never drops under a ring's rows in use, padded (a shrink would cut them off)
+    for (const auto & r : ap.kvt) { if (r.fixed) { h_ring = std::max(h_ring, kvz_read_cells(r.rows ? r.rows() : 0, r.pad, r.cells_max)); } }
+    const size_t h_min = std::max(kvz_read_cells(need, pad, cmax), h_ring);
     const size_t h_pool = ap.kv_row > 0 ? kv_gap_fit(ap, bmax, lend_min, ap.kv_row) : (size_t) -1;   // the largest zone any gap can hold
     if (led_on()) { LLAMA_LOG_WARN("kv-gap %s: h %zu h_min %zu h_pool %zu lend_min %.1f MiB want %.1f MiB fixed %.1f MiB row %zu tail_end %.1f MiB segs %zu\n", led_card(ap), h, h_min, h_pool, lend_min / 1048576.0, l / 1048576.0, ap.kv_fixed / 1048576.0, ap.kv_row, ap.tail_end / 1048576.0, ap.segs.size()); }
     if (!dry && h_pool < h_min) {   // no gap behind this lend holds the padded rows of the cells in use: the pass is refused here, not written and aborted in set_input_k_idxs (Qwen3.6 on PC1 with 8 GiB, 13720 cells, gap of 13780, padded read 13824, 2026-10-18)
@@ -7244,7 +7246,11 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         size_t eff = 0, cells = 0, cells_max = 0, pad_g = 1;   // cells_max: the most cells of any growing record (a compressed cache's fewer rows never cap the others)
         size_t wide = 0;   // a one-token call: the cells its graph reads when they are backed (llama-kvpad-fork.h), past the pad every call gets
         for (auto & r : ap.kvt) {
-            if (r.fixed) { continue; }   // laid out at full size
+            if (r.fixed) {   // a sliding-window ring grows with the zone (kvz_fixed_at): the zone backs its rows in use and the call's, padded, never past its size
+                const size_t c = r.rows ? r.rows() : 0;
+                eff = std::max(eff, kvz_read_cells(c + (plan_extra > 0 ? plan_extra : 0), r.pad, r.cells_max));
+                continue;
+            }
             pad_g = std::max<size_t>(pad_g, r.pad);
             const size_t c = r.rows ? r.rows() : 0;
             if (!dry) {
@@ -7279,9 +7285,9 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         // the experts' floor is a hard limit (behind floor_end each size class keeps one layer's experts, past tail_end nothing is the KV's). When the cells this call
         // needs do not fit behind the lend, the lend shrinks (the call's passes get smaller: pp_cap_to_pool sees the zone), never below what a decode graph borrows.
         const size_t fe = ap.floor_end;
-        if (fe <= lr + kvz_bytes(ap, eff)) {
+        if (fe <= lr + kvz_zone_bytes(ap, eff)) {
             const size_t floor_l = kv_lend_round(ap, ap.dec_need);   // what a decode graph borrows (measured), on its block edge
-            const size_t zone_b  = kvz_bytes(ap, eff);
+            const size_t zone_b  = kvz_zone_bytes(ap, eff);
             if (fe > zone_b + floor_l) { lr = std::min(lr, std::max(floor_l, kvz_block_floor(ap, fe - zone_b))); }
         }
         const size_t Fm = kvz_fixed_at(ap, (size_t) -1), hard = fe > lr + Fm ? (fe - lr - Fm) / ap.kv_row : 0;
@@ -7293,7 +7299,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         if (wide > eff) {
             const size_t hw = std::max(h, std::min({ wide, cells_max, hard }));
             const size_t l_r = kv_lend_round(ap, lr), lm_r = std::min(l_r, kv_lend_round(ap, lend_min)), bm = std::max<size_t>(1, kv_bmax(ap));   // as kv_layout rounds them
-            if (hw > h && kv_gap_place(ap, bm, lm_r, l_r, kvz_bytes(ap, hw)) == kv_gap_place(ap, bm, lm_r, l_r, kvz_bytes(ap, h))) { h = hw; }
+            if (hw > h && kv_gap_place(ap, bm, lm_r, l_r, kvz_zone_bytes(ap, hw)) == kv_gap_place(ap, bm, lm_r, l_r, kvz_zone_bytes(ap, h))) { h = hw; }
         }
         if (eff > room && !dry) {
             LLAMA_LOG_WARN("moe-cache: kv-tail %s: %zu cells do not fit behind a lend of %.1f MiB in front of the experts' floor (room for %zu): the cache refuses the cells past it\n",
@@ -8398,7 +8404,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
             // zone read to 1536, 2026-10-18). The lend only grows with c and the gap only shrinks with the lend: bisection.
             auto fits = [&](size_t c) -> bool {
                 const size_t lend = lend_at(c);
-                return lend + kvz_bytes(ap, c) <= ap.floor_end && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c is in whole pads: the attention reads exactly c rows   // one pad of margin: the lend is a fit through measured sizes and the real graph came 0.3% bigger (Qwen3.6 PC1, gap 13780 for 13824 cells)
+                return lend + kvz_zone_bytes(ap, c) <= ap.floor_end && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c is in whole pads: the attention reads exactly c rows   // one pad of margin: the lend is a fit through measured sizes and the real graph came 0.3% bigger (Qwen3.6 PC1, gap 13780 for 13824 cells)
             };
             size_t lo = 0, hi = cap / pad;   // in pads: lo fits (0 cells), hi is the advertised limit
             while (lo < hi) {
@@ -8418,7 +8424,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
                     LLAMA_LOG_WARN("moe-cache: kv-tail %s: a %u-token pass ending at %zu cells is refused: its graph is sized %.1f MiB (%s; %zu sizes measured, %.1f MiB + %.4f MiB per token), "
                             "the KV zone %.1f MiB, the experts' floor at %.1f MiB, the gap behind the graph holds %zu cells; %zu cells fit\n",
                             ggml_backend_dev_name(ap.dev), n_tokens, want, lend / 1048576.0, need_exact(ap, (int32_t) n_tokens) != ap.need_tok.end() ? "measured at this size" : "from the line",
-                            pts.size(), a / 1048576.0, b / 1048576.0, kvz_bytes(ap, want) / 1048576.0, ap.floor_end / 1048576.0, kv_gap_fit(ap, bmax, lend, ap.kv_row), lo * pad);
+                            pts.size(), a / 1048576.0, b / 1048576.0, kvz_zone_bytes(ap, want) / 1048576.0, ap.floor_end / 1048576.0, kv_gap_fit(ap, bmax, lend, ap.kv_row), lo * pad);
                 }
             }
             break;
