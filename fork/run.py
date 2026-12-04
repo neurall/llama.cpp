@@ -10026,9 +10026,12 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
     def slot_frame():   # the live frame of the bare `run` view: one line per running slot with the last line its cell wrote (user 2026-12-04: show the parallel runs)
         rows = []
         for i, x in sorted(run.items()):
-            try:
-                with open(f"{QDIR}/{x['tag']}.list.log", "rb") as f: f.seek(max(0, os.path.getsize(f.name) - 6000)); t = f.read().decode("utf-8", "replace")
-            except OSError: t = ""
+            t = ""
+            for fn in (f"{QDIR}/{x['tag']}.list.log", x["logf"]):   # the cell's own lines, else its server log (a slot cell writes there)
+                try:
+                    with open(fn, "rb") as f: f.seek(max(0, os.path.getsize(fn) - 6000)); t = f.read().decode("utf-8", "replace")
+                except OSError: t = ""
+                if t.strip(): break
             last = next((l.strip() for l in reversed(ANSI_RE.sub("", ViewFilter.CLEAR.sub("\n", t)).replace("\r", "\n").replace("\x1e", "").split("\n")) if l.strip()), "starting")
             el = time.time() - x["t0"]
             rows.append(f"  {slots[i]['card']}.{slots[i]['k']} {x['r']['name'][:NAMEW[0]]:<{NAMEW[0]}} {int(el // 60):>3}:{int(el % 60):02d}  {last[:LIVE_W - NAMEW[0] - 16]}")
