@@ -14974,10 +14974,10 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
     }
     if (!g_pp_graph) { pp_settle(mc); }
     std::lock_guard<std::mutex> lock(mc->mtx);
-    {   // nothing to fetch in any layer (all experts resident): no chain, the layer reads its blocks in the one batched graph (--fork off's shape)
-        std::vector<std::vector<int32_t>> sl;
-        for (const auto & l : mc->layers) { sl.push_back(l.expert_slot); }
-        if (moe_all_resident_fork(sl)) { return 0; }
+    for (const auto & l : mc->layers) {   // nothing to fetch in this layer (all its experts resident): no chain, it reads its blocks in the one batched graph (--fork off's shape)
+        // per layer, not per call: the zone or a lend can take a few of the last layer's blocks after the call was decided; that layer then uploads its misses
+        // on the chain instead of running a CPU piece and a sync for its one output row (Qwen4 25-token call: layer 39 on the CPU 53.8 ms, 2026-12-04)
+        if (&l.pub == pub && moe_all_resident_fork({ l.expert_slot })) { return 0; }
     }
     for (auto & l : mc->layers) {
         if (&l.pub != pub) {
