@@ -14708,3 +14708,5 @@ rel_q4q-eh-1-paris-paris,2026-12-04 20:47:29,bench /mk1/ergo/Ergo-IQ2_XXS-onecar
 rel_q4q-eh-1-tet-tetrisc,2026-12-04 20:54:24,bench /mk1/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4q variants v test tetrisc n=2,,
 rel_q4q-eh-2-paris-dspark-paris,2026-12-04 21:06:27,bench /mk1/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4q variants v test paris n=2,,
 rel_q4q-eh-2-tet-dspark-tetrisc,2026-12-04 21:08:06,bench /mk1/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4q variants v test tetrisc n=2,,
+rel_q4r-eh-1-paris-paris,2026-12-04 21:25:05,bench /mk1/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4r variants v test paris n=2,,
+rel_q4r-eh-1-tet-tetrisc,2026-12-04 21:42:50,bench /mk1/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4r variants v test tetrisc n=2,,
