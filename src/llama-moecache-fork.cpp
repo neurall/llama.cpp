@@ -356,6 +356,7 @@ struct upload_job {
     bool    refill  = false; // any refill after a prompt (both parts of reheat_free_blocks): no DDR gate (upload_gate_for)
     bool    boot    = false; // the boot fill's job: no DDR gate and one sync per refill-batch MiB, as a refill (one sync a 288 KiB job left the link idle 73% of
                              // Qwen3.6's boot fill: 52779 copies in 2.59 s, 0.69 s busy, still running in request 1's prompt, 2026-11-29)
+    int32_t victim_li = -1, victim_e = -1;   // a swap (user 2026-12-04): the expert this upload replaces moves card -> RAM first, in the worker, not in the eviction
     ggml_backend_event_t wait_ev = nullptr;   // pool-v2 early refill: its victim's layer computes in the running prompt pass; the copy waits for that compute
 };
 
@@ -2664,8 +2665,11 @@ void pool_release(moe_cache * mc, size_t li, int32_t b) {
 // evict the expert layer lo caches in block b; its table entry goes back to uncached now (call at a sync point)
 // one tier per expert (user 2026-12-04: "this shall never happen"): an expert the card gives back moves into the RAM pool when it is not there, never dropped to
 // the SSD. Only a published slot (its table entry points at it: no upload into it on its way); one copy per slice, ~1 ms for 8.65 MB over PCIe against ~10+ ms from the SSD.
+thread_local int32_t t_swap_victim = -1;   // set by evict_slot when the caller turns the eviction into a swap (t_swap_defer): the upload job carries the copy
+thread_local bool    t_swap_defer  = false;
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     if (!mc->rp_on || !lo.pub.host_table) { return; }
+    if (t_swap_defer) { t_swap_victim = v; return; }   // the upload into this slot copies it out first (swap_out_victim)
     const int32_t tv = ((const int32_t *) lo.pub.host_table->data)[v];
     if (tv < 0 || tv == lo.pub.n_slots || tv == lo.pub.n_slots + 1) { return; }   // on the CPU / in the JIT pool: no card copy
     for (int k = 0; k < lo.pub.n_sl; ++k) {
@@ -2676,6 +2680,20 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
         if (!dst) { continue; }
         ggml_backend_tensor_get(c, dst, slot_off(c, lo, b), src->nb[2]);
         ggml_rampool_put_end_fork(src, v, true);
+    }
+}
+// the worker's half of a swap: the replaced expert's slices card -> RAM block, before the upload overwrites its slot
+static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) {
+    if (li >= mc->layers.size() || e < 0) { return; }
+    layer_state & lo = mc->layers[li];
+    for (int k = 0; k < lo.pub.n_sl; ++k) {
+        const ggml_tensor * src = lo.pub.src[k];
+        ggml_tensor * c = lo.pub.c[k];
+        if (!src || !c || !c->buffer) { continue; }
+        char * dst = ggml_rampool_put_begin_fork(src, e);
+        if (!dst) { continue; }
+        ggml_backend_tensor_get(c, dst, slot_off(c, lo, slot), src->nb[2]);
+        ggml_rampool_put_end_fork(src, e, true);
     }
 }
 void evict_slot(moe_cache * mc, layer_state & lo, int32_t b) {
@@ -9799,11 +9817,13 @@ static int replay_prefetch(moe_cache * mc, double * bud) {
                 }, best);
                 if (pk.slot < 0) { continue; }
                 layer_state & lo = pk.owner >= 0 ? mc->layers[pk.owner] : ls;
-                if (pk.owner >= 0 && lo.slot_expert[pk.slot] >= 0) { evict_slot(mc, lo, pk.slot); }
+                int32_t victim = -1;
+                if (pk.owner >= 0 && lo.slot_expert[pk.slot] >= 0) { t_swap_defer = true; t_swap_victim = -1; evict_slot(mc, lo, pk.slot); t_swap_defer = false; victim = t_swap_victim; }
                 pool_take(mc, li, pk.slot);
                 ls.slot_in_flight[pk.slot] = true;
                 ls.queued[id]              = 1;
                 upload_job j { li, id, pk.slot };
+                if (victim >= 0) { j.victim_li = pk.owner >= 0 ? pk.owner : (int32_t) li; j.victim_e = victim; }   // a swap: the worker moves it card -> RAM first
                 j.t_queued = ggml_time_us();
                 jobs.push_back(j);
                 bud[lk] -= S;
@@ -11942,7 +11962,9 @@ static size_t vram_margin(ggml_backend_dev_t dev, const std::string & section, b
 }
 
 // called by the decode path after every call (llama-context.cpp): prompt calls always, decode tokens every 32nd
+static void rp_floor_guard(moe_cache * mc);   // below: the pool keeps RAM at the floor
 void llama_moe_cache_vram_watch_fork(bool prompt) {
+    if (g_cache) { rp_floor_guard(g_cache); }   // every call, prompt passes too (Ergo's guard kill came in a prompt)
     static std::atomic<uint32_t> n_calls{0};
     const uint32_t k = ++n_calls;
     std::vector<int64_t> ran;   // the passes of this call whose class was not seen yet (room_lend)
@@ -13778,6 +13800,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 const int  gate       = upload_gate_for((int) knobs().gate, j.refill || j.boot, refill_gated);
                 ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.c, ls.pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
                 const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
+                if (j.victim_e >= 0) { swap_out_victim(mc, (size_t) j.victim_li, j.victim_e, j.slot); }   // the replaced expert card -> RAM, before this upload overwrites it
                 int64_t t_read = 0;
                 bool nosync_used = false;   // some tensor of this job was queued without a sync: wait for all of them once, after the loop
                 bool up_failed   = false;   // a tensor of this job could not be uploaded: the job is dropped (skipped), the slot must not be published as holding the expert
@@ -18702,11 +18725,24 @@ static void resdump_step(moe_cache * mc) {
     }
     fclose(f);
 }
+// RAM keeps the floor (6 GiB, user 2026-12-04) all the time, not only at the pool's start: what the server allocates after the pool (KV, staging, jit slots,
+// bells) took Ergo's last 3.3 GiB and run.py's guard killed it at 2.7 GiB free (rel_q4o eh-1-paris). The pool gives the shortfall back, checked every 100 ms.
+static void rp_floor_guard(moe_cache * mc) {
+    static int64_t last = 0;
+    const int64_t now = ggml_time_us();
+    if (!mc->rp_on || now - last < 100000) { return; }
+    last = now;
+    const size_t avail = ram_avail_bytes(), floor = rp_grow_floor();
+    if (avail >= floor) { return; }
+    const size_t freed = ggml_rampool_shrink_fork(floor - avail, rp_chunk_free);
+    LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f: the pool gave back %.2f GiB\n", avail / 1073741824.0, floor / 1073741824.0, freed / 1073741824.0);
+}
 void llama_moe_cache_step_fork() {
     moe_cache * mc = g_cache;
     if (!mc) {
         return;
     }
+    rp_floor_guard(mc);
     other_join();   // the step evicts, moves and publishes: a draft graph that reads the pool is done first
     resdump_step(mc);
     { static int ns = 0; if (g_optime_dec_t0 && ++ns % 128 == 0) { optime_report("128 decode steps", ggml_time_us() - g_optime_dec_t0); if (g_cache && g_cache->v2.on) { LLAMA_LOG_WARN("moe-cache: pool-v2: 128 decode steps: %llu swaps admitted by the global coldest fallback, %llu refused\n", (unsigned long long) g_pv2_fallback.exchange(0), (unsigned long long) g_pv2_refused.exchange(0)); } g_optime_dec_t0 = ggml_time_us(); } }
@@ -22808,7 +22844,7 @@ static void bell_pool_obs(bell_chain & c) {
     void * ud = nullptr;
     ggml_moe_obs_cb_t cb = ggml_get_moe_obs_callback(&ud);
     const ggml_tensor * g = c.gate;
-    if (cb && ggml_fork_obs_node(g) && strncmp(g->name, "ffn_moe_defer", 13) != 0) {   // the gate product, or the marked up of a chain without one (Ergo) cb(g->src[0]->name, g->src[5] ? g->src[5] : g->src[2], (ggml_tensor *) g, ud); }
+    if (cb && ggml_fork_obs_node(g) && strncmp(g->name, "ffn_moe_defer", 13) != 0) { cb(g->src[0]->name, g->src[5] ? g->src[5] : g->src[2], (ggml_tensor *) g, ud); }   // the gate product, or the marked up of a chain without one (Ergo)
 }
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 
