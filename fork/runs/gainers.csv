@@ -59,3 +59,4 @@ qwen36-o-8g,qwen36,2,tetrisc,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA
 k31-pp-def,k31,2,tetrisc,128,,--env CUDA_VISIBLE_DEVICES=0,
 k31-pp-dec,k31,2,tetrisc,128,--moe pp-path=dec,--env CUDA_VISIBLE_DEVICES=0,
 k31-pp-chain,k31,2,tetrisc,128,--moe pp-path=chain,--env CUDA_VISIBLE_DEVICES=0,
+k31-pp-def-4k,k31,1,pf4k,64,,--env CUDA_VISIBLE_DEVICES=0,
