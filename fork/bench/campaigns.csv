@@ -14553,3 +14553,5 @@ rel_lm14-sw-qn_iq4xs-v8r24-ch64-pf14k1k,2026-12-04 10:22:00,bench /m/q/4/Qwen3.8
 rel_lm5-glm35-pf12k1k,2026-12-04 10:25:45,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_lm5 variants v test pf12k n=2,,
 rel_lm12-glm35-pf12k1k,2026-12-04 10:28:26,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_lm12 variants v test pf12k n=2,,
 rel_lm14-ergo-paris-nm-paris,2026-12-04 10:31:35,bench /mk1/ergo/Ergo-MXFP4_MOE-00001-of-00013.gguf builds rel_lm14 variants v test paris n=2,,
+rel_lm14-ergo-paris-nm-paris,2026-12-04 10:42:22,bench /mk1/ergo/Ergo-MXFP4_MOE-00001-of-00013.gguf builds rel_lm14 variants v test paris n=2,,
+rel_lm14-ergo-paris-nan-paris,2026-12-04 10:49:07,bench /mk1/ergo/Ergo-MXFP4_MOE-00001-of-00013.gguf builds rel_lm14 variants v test paris n=2,,
