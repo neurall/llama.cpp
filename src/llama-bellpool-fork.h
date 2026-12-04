@@ -70,7 +70,7 @@ struct bellpool_layer {
     int n_x = 1;                                  // tokens of the exchange
     uint8_t xi[BELLPOOL_MAX_PICKS] = {};          // pick e reads input xi[e] (all 0: one token)
     float limit = 0.0f;                           // > 0: ggml_swiglu_clamp's (GLM 5.3 Flash, DeepSeek 4.1): min(gate, limit), clamp(up, -limit, limit) first
-    int   act   = 0;                              // 0: SwiGLU (limit above); 1: Kimi K3/K3.1's SITU, scales situ[0..3] (1/beta, beta, 1/lb, lb), situ_u: the up side's tanh
+    int   act   = 0;                              // 0: SwiGLU (limit above); 2: no gate, ReLU squared (Ergo); 1: Kimi K3/K3.1's SITU, scales situ[0..3] (1/beta, beta, 1/lb, lb), situ_u: the up side's tanh
     float situ[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     bool  situ_u  = false;
     bool  scaled  = false;                        // per-expert scales (NVFP4's second scale, Inkling 2): up and gate before the activation, down on the output
@@ -148,6 +148,14 @@ struct bellpool {
             const size_t xo = L.xi[e];   // the pick's token
             const void * qu = L.up.quant ? (const void *) (qx_up.data() + xo * L.up.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
             const void * qg = L.gate.quant ? (const void *) ((same_q ? qx_up.data() : qx_gate.data()) + xo * L.gate.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
+            if (L.act == 2) {   // no gate (Ergo): up, ReLU, square, as the CPU graph's RELU then SQR
+                float u = 0.0f;
+                L.up.dot(L.n_embd, &u, 0, L.w_up[e] + (size_t) r * L.up.w_row, 0, qu, 0, 1);
+                if (L.scaled) { u *= L.s_up[e]; }
+                const float a = u > 0.0f ? u : 0.0f;
+                hu[(size_t) t] = a * a;
+                continue;
+            }
             const bool two = L.upgate2 != nullptr && qu == qg;
             float u = 0.0f, g = 0.0f;
             if (two) {
