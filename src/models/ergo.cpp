@@ -174,6 +174,13 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
     for (int il = lm_lo; il < lm_hi; ++il) {
         const auto & layer = model.layers[il];
 
+        // the layer inputs a DFlash / DSpark draft reads (its GGUF's target_layers; Ergo-DSpark: 1, 16, 31, 46, 61)
+        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+            res->t_layer_inp[il] = inpL;
+            cb(res->t_layer_inp[il], "layer_inp", il);
+            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+        }
+
         ggml_tensor * inpSA = inpL;
 
         cur = build_norm(inpL, layer.attn_norm, NULL, LLM_NORM_RMS, il);
