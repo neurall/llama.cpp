@@ -1,7 +1,7 @@
 name,model,n,test,tokens,args,extra
-ergo-paris,ergo,1,paris,256,,
-ergo-paris-off,ergo,1,paris,256,--moe layer-major=0,
+ergo-paris,ergo,1,paris,16,--reasoning-budget 0,
+ergo-paris-off,ergo,1,paris,16,--moe layer-major=0 --reasoning-budget 0,
 ergo-i,ergo,2,pf12k1k,1024,,
-ergo-paris-nm,ergo,1,paris,256,--moe pool-nomap=0,
+ergo-paris-nm,ergo,1,paris,16,--moe pool-nomap=0 --reasoning-budget 0,
 ergo-paris-nan,ergo,1,paris,4,--moe pool-nomap=0,--env GGML_SCHED_NAN_CHECK=1 --env GGML_SCHED_NAN_CHECK_MIN_SPLITS=1
 ergo-i-off,ergo,2,pf12k1k,1024,--moe layer-major=0,
