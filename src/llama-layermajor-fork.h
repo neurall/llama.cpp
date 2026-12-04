@@ -206,6 +206,14 @@ template <class V, class F> static inline V lm_view_apply(lm_views<V> & vs, size
     vs.put(i, x);
     return x;
 }
+// The rows a cache written by position holds (DeepSeek V4's compressed caches: row pos / ratio, no cell marked used), from the furthest position of the
+// sliding window (p_window) and of the memory part a replay leaves alone (p_all). A replay puts the window's cells back to an earlier chunk for its mask, so
+// p_window goes back while the rows the later chunks wrote stay; the kv-tail pool zeroes every row past this count and moves only the rows under it (from the
+// window alone it zeroed the compressed rows of chunks 1+ before the layers after their source read them: DeepSeek V4.1 layer-major). < 0: no position.
+static inline size_t lm_pos_rows(int32_t p_window, int32_t p_all, uint32_t ratio) {
+    const int32_t p = std::max(p_window, p_all);
+    return p < 0 || ratio == 0 ? 0 : (size_t) (p + 1) / ratio;
+}
 
 // ---- the FFN half of a layer held on its card: its experts stay in their size class for all its super-chunks, uploaded once a call ----
 // The end (bytes from the pool's start) the FFN half's lend may reach with the layer held: its class (blocks of B bytes from gbase, ring_hi of them in front of the

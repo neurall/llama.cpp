@@ -260,6 +260,12 @@ static void test_replay() {
     check("a later group gets each chunk's own view back, chunk 0 reads 256 cells, not the 768 in use by now; nothing applied again", same && n_apply == 3);
     check("a chunk never applied has no view (its replay is refused)", vs.at(3) == nullptr && vs.at(2) != nullptr);
     check("views go in only for the next ubatch (applies come in order)", !vs.put(5, { 1, 1 }) && !vs.put(1, { 1, 1 }) && vs.at(1)->first == 512 && vs.put(3, { 1024, 0 }));
+
+    // DeepSeek V4.1, 2996 tokens in chunks of 999: a replay of chunk 0 shows the window at position 998, the call wrote rows up to position 2995
+    check("rows written by position count from the furthest position, not the window a replay put back (ratio 2: 1498, ratio 1: 2996)",
+          lm_pos_rows(998, 2995, 2) == 1498 && lm_pos_rows(998, 2995, 1) == 2996, fmt("%zu %zu", lm_pos_rows(998, 2995, 2), lm_pos_rows(998, 2995, 1)));
+    check("rows written by position: outside a replay both parts agree (as the window alone); no position, no rows",
+          lm_pos_rows(2995, 2995, 2) == 1498 && lm_pos_rows(0, 0, 2) == 0 && lm_pos_rows(1, -1, 2) == 1 && lm_pos_rows(-1, -1, 1) == 0);
 }
 
 // What makes an order the passes' math in another order ("" when it holds): every layer takes every pass once and its passes in token order (its KV and recurrent
