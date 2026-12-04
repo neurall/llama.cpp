@@ -323,11 +323,19 @@ void rp_drop_owner(rp_pool * p, rp_class & c, uint32_t s) {
 // probation: it takes the oldest probation block nobody reads, so a one-off miss pushes out another one-off miss, not a resident that keeps coming back. Without such a
 // block a CPU demand (cpu: its kernel reads the bytes from the pool) still takes the victim; an upload is refused and reads the file into its own buffer.
 // Kimi K3.1 12k decode, every miss admitted (2026-11-10): 834k reads and 834k evictions in 432 tokens (1708 GiB), the pool served 21% of the misses.
+// where a new block came from (decode diagnostic, 2026-12-04): 0 free, 1 a resident (admitted or sampled), 2 a probation block, 3 none (refused); [0] demand, [1] ahead
+static thread_local int t_take_kind = 3;
+static std::atomic<uint64_t> g_take[2][4];
+GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) {   // declared where it is used, no header edit
+    for (int a = 0; a < 2; ++a) { for (int k = 0; k < 4; ++k) { out8[a * 4 + k] = g_take[a][k].load(); if (reset) { g_take[a][k] = 0; } } }
+}
 int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_tensor & nt, int64_t ne, bool & prob) {
     prob = false;
+    t_take_kind = 3;
     if (!c.free.empty()) {
         const uint32_t s = c.free.back();
         c.free.pop_back();
+        t_take_kind = 0;
         return (int32_t) s;
     }
     if (!p->evict && !force) { return -1; }
@@ -362,6 +370,7 @@ int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_
                 if (!rp_evictable(p, r, force)) { break; }   // the oldest is still read: the newer ones were asked later
                 c.prob.pop_front();
                 rp_drop_owner(p, c, s);
+                t_take_kind = 2;
                 return (int32_t) s;
             }
             if (!cpu) { return -1; }
@@ -369,6 +378,7 @@ int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_
     }
     if (best < 0) { return -1; }
     rp_drop_owner(p, c, (uint32_t) best);
+    t_take_kind = 1;
     return best;
 }
 
@@ -403,6 +413,7 @@ bool rp_start(rp_pool * p, rp_tensor & t, int64_t e, bool force = false, bool cp
     rp_rec & r = t.rec[e];
     bool prob = false;
     const int32_t s = rp_take_block(p, c, force, cpu, t, e, prob);
+    g_take[ahead ? 1 : 0][t_take_kind].fetch_add(1, std::memory_order_relaxed);
     if (s < 0) { return false; }
     r.slot    = s;
     r.state   = RP_READING;
