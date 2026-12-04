@@ -3241,8 +3241,9 @@ def cut_request(path, body, cut_s, port, logf=None):
     try: c.sock.shutdown(2); c.close()
     except Exception: pass
     # no wait for the slot to empty: the next cell starts its own server (a kept server would serve the next request after this one's step)
-    if not ms and len(samples) >= 2 and samples[-1][1] > samples[0][1]:
-        ms = (samples[-1][0] - samples[0][0]) * 1000 / max(1, samples[-1][1] - samples[0][1])
+    if not ms:   # the last token time, not an average (user 2026-12-04): the last two samples whose counts differ
+        mv = [(a, b) for a, b in zip(samples, samples[1:]) if b[1] > a[1]]
+        if mv: (ta, na), (tb, nb) = mv[-1]; ms = (tb - ta) * 1000 / (nb - na)
     rate = 1000.0 / float(ms) if ms else 0.0
     PROCSTAT["boxed"] = f"cut: {'decided at ' + format(t_dec, '.1f') + ' s' if seen else 'pattern not seen in ' + format(cut_s, '.0f') + ' s'}, {n} tokens seen, token time {format(float(ms), '.2f') + ' ms' if ms else 'none'}: the row holds the planner's pick and that token time"
     return {"timings": {"prompt_n": n, "prompt_per_second": rate, "prompt_ms": (n / rate * 1000) if rate and n else 0.0, "predicted_n": 0, "predicted_per_second": 0.0, "predicted_ms": 0.0},
