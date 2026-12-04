@@ -1,3 +1,4 @@
+#include "llama-misssplit-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"
 #include <array>
 #include <bitset>
@@ -14472,26 +14473,19 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     for (int32_t e : miss) { n_mapped += mapped(e); }
     // the experts dearest on the CPU (most tokens, mapped ones first: their time grows with tokens and with faults, an upload's does not) are uploaded first
     std::sort(miss.begin(), miss.end(), [&](int32_t a, int32_t b) { const double ca = cpu_eq(a), cb = cpu_eq(b); return ca != cb ? ca > cb : score(ls, a) > score(ls, b); });
-    std::vector<double> cpu_tail(m + 1, 0.0);   // cpu_tail[k]: RAM-rate bytes the CPU still reads if the first k are uploaded (each expert once per token routed to it)
-    for (int i = m - 1; i >= 0; --i) { cpu_tail[i] = cpu_tail[i + 1] + cpu_eq(miss[i]); }
     // a mapped expert's upload runs at the O_DIRECT read rate when that is below the link's (jit_direct_src, measured), a pinned or pool one at the link's rate
     const double rdm = mc->jit_rd_gbs > 0 ? std::min(rlb, mc->jit_rd_gbs * 1e3) : rlb;
-    std::vector<double> up_head(m + 1, 0.0);   // up_head[k]: the upload time of the first k
-    for (int i = 0; i < m; ++i) { up_head[i + 1] = up_head[i] + S / (mapped(miss[i]) ? rdm : rlb); }
     // the CPU side weighed by the split's A/B multiplier (llama_moe_cache_split_feed_fork: decode token times decide it, user 2026-11-15 "or do abab every 100 tokens");
     // a prompt call takes the settled value, a decode token the one its A/B runs
     const double bias = (prompt ? g_split_base : g_split_now).load(std::memory_order_relaxed);
-    auto Tb = [&](int k, double b) {
-        const double tl = up_head[k], bc = cpu_tail[k] * b;
-        if (k == 0) { return bc / rc; }
-        return bc <= tl * rcc ? std::max(tl, rcc > 0 ? bc / rcc : 1e300) : tl + (bc - tl * rcc) / rc;
-    };
-    auto T = [&](int k) { return Tb(k, bias); };
-    auto best = [&](double b) {   // measured, not a rule: the k that finishes the layer first, for a prompt call or a decode step alike
-        int k0 = 0;
-        for (int k = 1; k <= m; ++k) { if (Tb(k, b) < Tb(k0, b)) { k0 = k; } }
-        return k0;
-    };
+    moe_miss_split_in_fork sp;   // the split itself: src/llama-misssplit-fork.h, tests/test-misssplit-fork.cpp
+    sp.cpu_eq.resize(m); sp.up_us.resize(m);
+    for (int i = 0; i < m; ++i) { sp.cpu_eq[i] = cpu_eq(miss[i]); sp.up_us[i] = S / (mapped(miss[i]) ? rdm : rlb); }
+    sp.rc = rc; sp.rcc = rcc; sp.bias = bias;
+    std::vector<double> cpu_tail, up_head;
+    moe_miss_tails_fork(sp, cpu_tail, up_head);
+    auto T = [&](int k) { return moe_miss_layer_us_fork(sp, k, cpu_tail, up_head); };
+    auto best = [&](double b) { moe_miss_split_in_fork o = sp; o.bias = b; return moe_miss_split_fork(o); };
     int kb = best(bias);
     // --moe jit-all=1 (user 2026-10-29: "no point until you achieve fully deterministic moe replay"): every miss of this token goes to the GPU, none to
     // the CPU: the CPU's float results differ from the GPU's, and greedy runs of one prompt diverged after a median 5 tokens when the CPU computed some
