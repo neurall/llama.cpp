@@ -22734,6 +22734,21 @@ static bool bell_pool_check(bell_chain & c) {
         return true;
     };
     c.act = 0;
+    if (!glu && n_mm == 2 && n_other == 2) {   // no gate (Ergo): up, RELU, SQR, down; the pool computes it as one job (was the CPU graph op by op: 2026-12-04)
+        ggml_tensor * up = nullptr, * down = nullptr;
+        for (int i = 0; i < 2; ++i) {
+            const ggml_tensor * s1 = mm[i]->src[1];
+            if (s1 && s1->op == GGML_OP_SQR && s1->src[0] && s1->src[0]->op == GGML_OP_UNARY && ggml_get_unary_op(s1->src[0]) == GGML_UNARY_OP_RELU) { down = mm[i]; } else { up = mm[i]; }
+        }
+        if (!up || !down || down->src[1]->src[0]->src[0] != up) { return false; }
+        const int64_t n_embd = up->src[0]->ne[0], n_ff = up->src[0]->ne[1];
+        if (down->src[0]->ne[0] != n_ff || down->src[0]->ne[1] != n_embd || c.b->n_embd != n_embd) { return false; }
+        bellpool_type tu, td;
+        if (!bell_pool_type(up->src[0], n_embd, tu) || !bell_pool_type(down->src[0], n_ff, td)) { return false; }
+        if (!scales_ok(up, nullptr, down)) { return false; }
+        c.up = up; c.gate = up; c.down = down; c.limit = 0.0f; c.act = 2;   // gate = up: the setup reads one tensor, the kernel never computes a gate
+        return true;
+    }
     if (!glu) {   // --moe bell-situ=0: Kimi's SITU keeps the CPU graph, as before 2026-11-20
         static const bool situ_ok = [] { const char * e = moe_opt("bell-situ"); return !e || atoi(e) != 0; }();
         ggml_tensor * gate = nullptr, * up = nullptr, * down = nullptr;
@@ -22793,7 +22808,7 @@ static void bell_pool_obs(bell_chain & c) {
     void * ud = nullptr;
     ggml_moe_obs_cb_t cb = ggml_get_moe_obs_callback(&ud);
     const ggml_tensor * g = c.gate;
-    if (cb && strstr(g->src[0]->name, "ffn_gate_exps") && strncmp(g->name, "ffn_moe_defer", 13) != 0) { cb(g->src[0]->name, g->src[5] ? g->src[5] : g->src[2], (ggml_tensor *) g, ud); }
+    if (cb && ggml_fork_obs_node(g) && strncmp(g->name, "ffn_moe_defer", 13) != 0) {   // the gate product, or the marked up of a chain without one (Ergo) cb(g->src[0]->name, g->src[5] ? g->src[5] : g->src[2], (ggml_tensor *) g, ud); }
 }
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 
@@ -22879,7 +22894,7 @@ static void bell_pool_cmp(bell_chain & c, bell_layer & bl, const int32_t * miss)
     }
     if (++bl.cmp_n == n_cmp) {
         LLAMA_LOG_WARN("moe-cache: bell pool check: layer %d (%s), %d tokens, %d rows: largest difference %.3g, largest value %.3g, %d rows bit-equal\n",
-                       c.pub->il, c.act == 1 ? "situ" : c.limit > 0.0f ? "swiglu clamp" : "swiglu", n_cmp, bl.cmp_rows, bl.cmp_diff, bl.cmp_ref, bl.cmp_same);
+                       c.pub->il, c.act == 1 ? "situ" : c.act == 2 ? "relu2" : c.limit > 0.0f ? "swiglu clamp" : "swiglu", n_cmp, bl.cmp_rows, bl.cmp_diff, bl.cmp_ref, bl.cmp_same);
     }
 }
 
