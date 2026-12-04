@@ -9071,7 +9071,10 @@ static bool reheat_bg() { static const bool v = [] { const char * e = moe_opt("r
 static bool fixed_on() { static const bool v = [] { const char * e = moe_opt("fixed"); return e && atoi(e) != 0; }(); return v; }
 // --moe reheat-all=1: every refill job at normal priority, not only each layer's top k. The background part waited behind the decode steps' own misses: after a
 // 15.5k prompt on one card the refill of 2.7-6.5 GB took ~1.1 s (2.4-5.9 GB/s of a 26.6 GB/s link) and its 68 tokens ran at 16.1 ms against 12.6 (Qwen3.8 IQ3_S, 2026-11-20)
-static bool g_reheat_all_once = false;   // the decode start after a layer-major call: every refill job at normal priority (--moe dec-refill, user 2026-12-03)
+static bool g_reheat_all_once = false;
+// no refill while a prompt runs (user 2026-12-04, said many times: "disable pp bg refill"): blocks a prompt gives back stay free until the decode start, where
+// one refill pass fills them all at normal priority (the decode step waits for it) instead of uploads beside the prompt's passes and decode's first tokens
+static bool g_refill_due = false;   // the decode start after a layer-major call: every refill job at normal priority (--moe dec-refill, user 2026-12-03)
 static bool reheat_all() { static const bool v = [] { const char * e = moe_opt("reheat-all"); return e && atoi(e) != 0; }(); return v || g_reheat_all_once; }
 // pool-v2: the missing experts by the decode score, each layer's top k first (poolx_refill_parts, as reheat_free_blocks), hottest first
 struct pv2_miss { int8_t part; double sc; size_t li; int32_t e; };
@@ -12155,6 +12158,7 @@ bool llama_moe_cache_rp_owed_fork() { return g_rp_pre.load(std::memory_order_rel
 extern "C" GGML_API size_t ggml_rampool_ahead_drop_fork(void);
 extern "C" GGML_API void ggml_rampool_dec_ahead_set_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-dec-ahead=0
 extern "C" GGML_API void ggml_rampool_phase_fork(bool decode);   // ggml-rampool-fork.cpp: the reads-ahead cap holds during decode   // ggml-rampool-fork.cpp: drop the queued reads ahead
+extern "C" GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp: the decode refill pass waits for the re-hot reads
 extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
 extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
 // fork: decode's first call after prompt passes that borrowed from the RAM pool (rp_give). The caller has released the passes' host buffer (released bytes); the
@@ -18614,8 +18618,7 @@ void llama_moe_cache_step_fork() {
         std::lock_guard<std::mutex> lock(mc->mtx);
         tail_refill_now(mc);
         const size_t n_back = alias_release(mc);
-        if (mc->kv_gave_back.exchange(false)) { reheat_free_blocks(mc, det, true); }
-        if (n_back > 0) { reheat_free_blocks(mc, det || !reheat_bg()); }
+        if (mc->kv_gave_back.exchange(false) || n_back > 0) { g_refill_due = true; }   // refilled by the decode start's pass, not beside the prompt
         return;
     }
     // wait for and publish the previous step's uploads (default; LLAMA_MOE_CACHE_WAIT_SWAPS=0
@@ -19031,7 +19034,7 @@ void llama_moe_cache_step_fork() {
     const size_t n_back = alias_release(mc);
     if (poison_on() && n_back > 0) { for (const auto & ap : mc->alias) { poison_free_blocks(mc, ap); } }   // the blocks given back hold nothing now
     if (mc->kv_gave_back.exchange(false)) {   // the expert cache grew at the start of a request: the freed blocks get the hottest experts the cache misses (scores seeded from the state ini)
-        reheat_free_blocks(mc, det, true);
+        if (g_prompt_call.load(std::memory_order_relaxed)) { g_refill_due = true; } else { reheat_free_blocks(mc, det, true); }
     }
     mc->gmax_all = 1;
     uint32_t tmax = 1;
@@ -19073,18 +19076,34 @@ void llama_moe_cache_step_fork() {
     }
     // blocks came back and the graph that just ran was a decode graph: the prompt is over (between the passes of a prompt nothing comes back, and
     // after a smaller pass that is still a prompt pass the next pass may take the blocks again)
-    if ((n_back > 0 || n_drop > 0) && (decode_graph || tail_now)) {
+    if (tail_now || (!decode_graph && n_back > 0)) { g_refill_due = true; }   // a prompt's blocks back: the decode start refills them
+    if (decode_graph && (n_back > 0 || n_drop > 0 || g_refill_due)) {
+        g_refill_due = false;
+        g_reheat_all_once = true;   // the refill pass: every job at normal priority, none in the background
         pool_fill_log(mc, tail_now ? "after the prompt's last big call (its blocks back before the checkpoint's tail)" : "after a prompt (its blocks back)");
         reheat_free_blocks(mc, det || !reheat_bg());
         g_reheat_all_once = false;
         t_dec_rank = false;
-        if (g_rp_rehot_due) {   // after the cards' refill is queued (their experts count as held): the next hottest by decode score into the RAM pool
+        // every model and prompt kind (user 2026-12-04: "do it for all models including ram refill"), not only after layer-major
+        if (mc->rp_on && dec_refill_on()) {   // after the cards' refill is queued (their experts count as held): the next hottest by decode score into the RAM pool
             g_rp_rehot_due = false;
             uint64_t q = 0;
             const int64_t t0 = ggml_time_us();
             const size_t sw = ggml_rampool_rehot_fork(rp_dec_score, mc, &q);
-            LLAMA_LOG_WARN("moe-cache: decode start after layer-major: RAM pool re-hot: %zu residents swapped for decode-hot experts no card holds, %llu reads queued (%.2f ms)\n",
+            LLAMA_LOG_WARN("moe-cache: decode start: RAM pool re-hot: %zu residents swapped for decode-hot experts no card holds, %llu reads queued (%.2f ms)\n",
                     sw, (unsigned long long) q, (ggml_time_us() - t0) / 1e3);
+            // the refill pass (--moe dec-refill-wait=0: off): decode waits once for the re-hot reads at the drive's full rate (no decode cap), instead of
+            // its tokens reading beside them for the first hundreds of steps (W10 Qwen3.8 14k: 3-6k reads trickled, decode 4.9-6.3 o/s against 7.1 token-major)
+            static const bool rf_wait = [] { const char * v = moe_opt("dec-refill-wait"); return !v || atoi(v) != 0; }();
+            if (rf_wait && q > 0) {
+                struct ggml_rampool_stats a; ggml_rampool_stats_fork(&a, false);
+                const int64_t t1 = ggml_time_us();
+                const size_t left = ggml_rampool_reads_wait_fork(60 * 1000 * 1000);
+                struct ggml_rampool_stats b; ggml_rampool_stats_fork(&b, false);
+                const double s = (ggml_time_us() - t1) / 1e6, gib = (double) (b.cold_bytes - a.cold_bytes) / 1073741824.0;
+                LLAMA_LOG_WARN("moe-cache: decode refill pass: %llu reads, %.2f GiB from the drive in %.2f s (%.2f GiB/s), %zu still in flight at the end\n",
+                        (unsigned long long) q, gib, s, s > 0 ? gib / s : 0.0, left);
+            }
         }
         mc->fill_from = (int64_t) mc->n_steps;
         mc->fill_t0   = ggml_time_us();
@@ -19786,11 +19805,7 @@ void llama_moe_cache_prompt_call_fork(bool on) {
         // (alias_release); MiMo V2.6 12k gives its blocks back through the classes' homes (cls_home) and the ring, so decode started with 1742 of 4748
         // blocks holding an expert and filled them one miss at a time: tokens 1-256 at 68.8 ms against 25.7 steady (2026-11-15)
         std::lock_guard<std::mutex> lk(g_cache->mtx);
-        if (reheat_free_blocks(g_cache, fixed_on() || !reheat_bg()) > 0 && g_cache->fill_from < 0) {
-            pool_fill_log(g_cache, "after a prompt call (its blocks back home)");
-            g_cache->fill_from = (int64_t) g_cache->n_steps;
-            g_cache->fill_t0   = ggml_time_us();
-        }
+        g_refill_due = true;   // the decode start's refill pass fills them (no refill beside the prompt)
     }
     if (!on) { g_pp_cstream_call = false; }
     if (!on && g_prompt_call.load(std::memory_order_relaxed) && g_cache && g_cache->rp_on) { rp_dec_mark(); }   // a prompt call ended: the decode part of the request starts

@@ -1224,6 +1224,29 @@ GGML_API void ggml_rampool_phase_fork(bool decode) {   // declared where it is u
     if (!decode) { p->work_cv.notify_all(); }   // the readers held back by the cap may go
 }
 
+// The decode refill pass (user 2026-12-04: "decode needs refill pass"): the reads the re-hot queued run at the drive's rate with the decode cap lifted, and
+// the caller waits for them before decode goes on; returns the reads still in flight at the timeout (0: all landed)
+GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us) {   // declared where it is used, no header edit
+    rp_pool * p = g_rp;
+    if (p == nullptr) { return 0; }
+    const bool dec = p->decode.load(std::memory_order_relaxed);
+    p->decode.store(false, std::memory_order_relaxed);
+    p->work_cv.notify_all();
+    const int64_t t0 = ggml_time_us();
+    size_t n = 0;
+    for (;;) {
+        n = 0;
+        {
+            std::lock_guard<std::mutex> lk(p->mu);
+            for (auto & tp : p->tensors) { for (int64_t e = 0; e < tp->n; ++e) { n += tp->rec[e].state == RP_READING ? 1 : 0; } }
+        }
+        if (n == 0 || ggml_time_us() - t0 > timeout_us) { break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    p->decode.store(dec, std::memory_order_relaxed);
+    return n;
+}
+
 GGML_API size_t ggml_rampool_ahead_drop_fork(void) {   // declared where it is used, no header edit
     rp_pool * p = g_rp;
     if (p == nullptr) { return 0; }
