@@ -19877,6 +19877,9 @@ void llama_moe_cache_prompt_call_fork(bool on) {
         static const bool nores = [] { const char * v = moe_opt("rp-ahead-res"); return v && atoi(v) == 0; }();
         if (nores) { ggml_rampool_ahead_nores_fork(!on); }
     }
+    // a prompt call starts: the RAM pool leaves the decode phase now, not at this call's first step's end (a layer-major call is ONE step: the whole walk ran
+    // under decode's read-ahead cap after a request, W10 Qwen3.8 run 2: 281-285 against 305-322 prompt t/s; with rp-dec-ahead=0 no read ahead at all, 233)
+    if (on && g_cache && g_cache->rp_on) { ggml_rampool_phase_fork(false); }
     g_prompt_call.store(on, std::memory_order_relaxed);
     g_pp_dec = false;
     if (on) { g_pp_short = false; g_pp_ns_redo = false; } else { ggml_backend_pred_set_fork(0.0); }
