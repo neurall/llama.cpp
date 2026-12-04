@@ -1397,7 +1397,7 @@ GGML_API size_t ggml_rampool_ahead_drop_fork(void) {   // declared where it is u
     return n;
 }
 
-static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud), bool lend) {
+static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud), bool lend, bool force = false) {
     rp_pool * p = g_rp;
     if (p == nullptr || free_chunk == nullptr || bytes == 0) { return 0; }
     size_t freed = 0;
@@ -1419,7 +1419,7 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
             bool ok = true;
             for (uint32_t s = base; s < base + k && ok; ++s) {   // the last chunk goes whole or not at all: no block of it read by this graph or the one before, held or being read
                 const rp_owner o = c.owner[s];
-                ok = o.t < 0 || rp_evictable(p, p->tensors[o.t]->rec[o.e]);
+                ok = o.t < 0 || rp_evictable(p, p->tensors[o.t]->rec[o.e], force);
             }
             if (!ok) { skip[best] = 1; continue; }
             for (uint32_t s = base; s < base + k; ++s) {
@@ -1450,6 +1450,8 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
 GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, false); }   // declared where used
 // a shrink for a prompt pass's host buffer (llama-moecache-fork.cpp rp_give): each class keeps what it lent, the repay at decode start gives it back there
 GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, true); }
+// between calls (no graph runs): the last two graphs' blocks may go too, only held ones stay (the RAM floor guard: a decode touches a block of every chunk)
+GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, false, true); }
 
 uint64_t ggml_rampool_wait_us_fork(void) {
     return g_rp ? g_rp->wait_total_us.load(std::memory_order_relaxed) : 0;

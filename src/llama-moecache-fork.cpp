@@ -10602,6 +10602,7 @@ static void rp_raw_free(moe_cache * mc) {   // after ggml_rampool_close_fork: no
 extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud));   // ggml-rampool-fork.cpp, declared here: no header edit
 extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
 extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
 extern "C" GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
 extern "C" GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
@@ -18792,7 +18793,7 @@ static void rp_floor_guard(moe_cache * mc) {
     last = now;
     const size_t avail = ram_avail_bytes(), floor = rp_grow_floor();
     if (avail >= floor) { return; }
-    const size_t freed = ggml_rampool_shrink_fork(floor - avail, rp_chunk_free);
+    const size_t freed = ggml_rampool_shrink_now_fork(floor - avail, rp_chunk_free);   // between calls: no graph reads the pool
     LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f: the pool gave back %.2f GiB\n", avail / 1073741824.0, floor / 1073741824.0, freed / 1073741824.0);
 }
 void llama_moe_cache_step_fork() {
