@@ -3223,7 +3223,7 @@ def cut_request(path, body, cut_s, port, logf=None):
     pos = os.path.getsize(logf) if logf and os.path.exists(logf) else 0
     t0 = time.time(); c.request("POST", path, json.dumps(b1), {"Content-Type": "application/json"})
     seen = False; n = 0; ms = None; t_dec = None; samples = []
-    pat = os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:"
+    pat = os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:"   # without --cut-at: only recorded (the row is ok when it showed), the cut comes at cut_s
     while time.time() - t0 < cut_s:
         time.sleep(0.2)
         if not seen:
@@ -3237,7 +3237,7 @@ def cut_request(path, body, cut_s, port, logf=None):
             n = int(x.get("n_prompt_tokens_processed", 0) or 0); ms = x.get("prompt_est_ms_per_token") or ms
             samples.append((time.time(), n))
         except Exception: pass
-        if seen: break   # the decision comes at the call's start (0.2 s, token 0): the token time is what the slot shows then, plus the planner's estimates in the DECISION line
+        if seen and os.environ.get("PERF_CUT_AT"): break   # --cut-at REGEX: cut when it shows; without it the cut is by time (user 2026-12-04: "cut at 30s to have tokentimes and decision")
     try: c.sock.shutdown(2); c.close()
     except Exception: pass
     for _ in range(600):   # the disconnected request leaves the slot at its next step: the next cell's server start must not race it
@@ -10066,7 +10066,7 @@ def run_list(name, argv):
     ap.add_argument("-day", "--day", action="store_true", help="the day power limits (x4 card 220 W, x16 card 280 W) for the whole run, also at night (the schedule drops to 200 W, the loud card 100 W, from 22:00): same as -pl 220/280")
     ap.add_argument("--status", "-status", action="store_true", help="print the table of the cells run today (the -nrt table: t/s, pp, stock, gains) and the cells still to run; nothing is run, started or touched (the web view calls this)")
     ap.add_argument("--cut-at", "-cutat", dest="cut_at", metavar="REGEX", help="every cell: send the prompt, disconnect once REGEX appears in the server log after the send (default with --cut-max alone: 'DECISION layer_major:'; every planner decision line starts DECISION <key>:); the row keeps the log's decisions, no speeds (PERF_CUT, user 2026-12-04)")
-    ap.add_argument("--cut-max", "-cutmax", dest="cut_max", type=float, metavar="S", help="--cut-at: the time cap in seconds (default 120)")
+    ap.add_argument("--cut-max", "-cutmax", dest="cut_max", type=float, metavar="S", help="the cut by time: send the prompt, disconnect after S seconds with the decision line and the token time seen by then (default 30); with --cut-at the cap")
     ap.add_argument("-stl", "--settle", dest="settle", action="store_true", help="every cell of ours on PC1: the prompt until its rate settles (then disconnected), then a short whole request: 64 in 64 out on slow models, 1k in 1024 out on the rest (PERF_SETTLE); the tables show settle-cut rows too (-stl). Off by default: every cell runs whole")
     ap.add_argument("-cut", dest="cut", action="store_true", help="cut runs on demand: every stock cell measured by the clock (PERF_BOX: our prompt and answer times), a slow cell of ours (answer over 5 min) in two phases (PERF_TWO); the tables show cut rows too (-cut). Off by default: every cell runs whole and the tables show only whole rows")
     ap.add_argument("-nrt", "--not-today", nargs="?", type=int, const=1, default=0, metavar="DAYS", help="skip cells (and so models) that already have their runs in runs.db from the last DAYS days (default 1 = today); a stock pulled within those days is not replaced by a newer release")
@@ -10168,7 +10168,7 @@ def run_list(name, argv):
     if o.clean_state: os.environ["RUN_CLEAN_STATE"] = "1"   # the W10 cells read it (remote run: an empty state file of their own); nothing set it before 2026-11-30, so -cs never reached W10 (an Inkling pool ratcheted 4.4 -> 1.2 GiB over a list)
     if o.hot_settle: os.environ["RUN_HOT_SETTLE"] = "1"
     if o.cut_at or o.cut_max:
-        os.environ["PERF_CUT"] = str(o.cut_max or 120)
+        os.environ["PERF_CUT"] = str(o.cut_max or 30)
         if o.cut_at: os.environ["PERF_CUT_AT"] = o.cut_at
     if o.n_gpus is not None and o.machine == "pc1":   # this host: the children (cells, servers) see the chosen cards only, numbered in the listed order
         _vis = pick_gpus(o.n_gpus, subprocess.run(GPU_Q_NG, shell=True, capture_output=True, text=True).stdout) if o.n_gpus > 0 else ""
