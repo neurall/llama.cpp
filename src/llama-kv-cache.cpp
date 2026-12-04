@@ -551,6 +551,15 @@ llama_kv_cache::llama_kv_cache(
                 if (const auto fn = tail_rows_get(this)) { return fn(); }   // a cache the graph writes by row (DSV4 compressed): its owner counts the rows
                 return v_cells.empty() ? 0 : (size_t) v_cells[0].used_max_p1();
             };
+            if (n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE && !tail_rows_get(this)) {
+                // a call of n tokens, its cells from cell 0 on (find_slot above): only the cells inside a window are not taken again (at most n_swa + 1 per
+                // sequence), so it reaches no row past those plus its n; never fewer than the rows in use (the attention reads them)
+                reg.need = [this, nsm = (size_t) n_seq_max, nsw = (size_t) n_swa](size_t n) -> size_t {
+                    const size_t used = v_cells.empty() ? 0 : (size_t) v_cells[0].used_max_p1();
+                    const size_t live = nsm * (nsw + 1) + n;
+                    return std::min<size_t>((size_t) get_size(), std::max(used, live));
+                };
+            }
             reg.detach = [this]() {
                 GGML_ASSERT((v_cells.empty() || v_cells[0].used_max_p1() == 0) && "kv-tail: the pool starts while the cache holds cells");
             };
@@ -1437,6 +1446,11 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
         // if we have enough unused cells before the current head ->
         //   better to start searching from the beginning of the cache, hoping to fill it
         if (head_cur > cells.get_used() + 2*n_tokens) {
+            head_cur = 0;
+        }
+        // fork, kv-tail: a sliding-window ring in the expert pool searches from cell 0, so the cells the window masked are taken again before the ring reaches
+        // new rows: it stays near the window plus a ubatch instead of filling all its cells (user 2026-12-04: the space is the experts' hit rate). need() below
+        if (kv_tail_on && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
             head_cur = 0;
         }
 

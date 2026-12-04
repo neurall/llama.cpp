@@ -1726,6 +1726,12 @@ static int test_ring_grows() {
     check(kvz_ring_bytes(300000, 16896, 102400) == 16896ull * 102400, "past the window: never more than full size");
     check(kvz_ring_bytes((size_t) -1, 16896, 102400) == 16896ull * 102400, "a plan: full size");
     check(kvz_ring_bytes(3, 7, 10) % 256 == 0 && kvz_ring_bytes(3, 7, 10) >= 30, "on a 256-byte edge");
+    // a ring sized to what a call reaches (find_slot from cell 0: window + call), not to the context
+    check(kvz_ring_want(513 + 1, 0, 256, 16896, true) == 768, "decode on a fresh ring: window + 1 padded");
+    check(kvz_ring_want(513 + 8608, 0, 256, 16896, true) == 9216, "a pass of 8608: window + pass padded");
+    check(kvz_ring_want(9121, 0, 256, 16896, true) <= 16896 && kvz_ring_want(40000, 0, 256, 16896, true) == 16896, "never past the ring");
+    check(kvz_ring_want(768, 9216, 256, 16896, false) == 9216, "no shrink inside a call");
+    check(kvz_ring_want(768, 9216, 256, 16896, true) == 768, "shrinks at a call's start to what it reaches");
     return bad;
 }
 
