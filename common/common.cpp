@@ -1861,7 +1861,7 @@ bool common_autotune_on(const common_params & params) {
 void common_fit_last_dry_run_times(double & t_model, double & t_ctx);   // common/fit.cpp: the split of the last dry run
 
 static uint32_t common_auto_ctx(common_params & params) {
-    const double   AUTO_CTX_SHARE = 0.30;
+    const double   AUTO_CTX_SHARE = 1.0;   // the cards' whole cache VRAM: the limit is the model's max or what the VRAM holds, no share (user 2026-12-04: "stop putting arbitrary random constrains"); the KV grows into it only as the context does (kv-tail)
     const uint32_t C1 = 8192, C2 = 32768;
     std::vector<int64_t> s1, s2, cache0;
     uint32_t trained = 0;
@@ -1901,7 +1901,7 @@ static uint32_t common_auto_ctx(common_params & params) {
     }
     uint32_t ctx = (uint32_t) std::min<double>(c, (double) trained);
     ctx = std::max<uint32_t>(C1, ctx / 256 * 256);
-    LOG_INF("%s: no -c: context %u tokens = min(model max %u, the size where the KV and the context-scaled graph buffers take %.0f%% of the expert cache VRAM)\n", __func__, ctx, trained, 100 * AUTO_CTX_SHARE);
+    LOG_INF("%s: no -c: context %u tokens = min(model max %u, the size where the KV and the context-scaled graph buffers fill %.0f%% of the expert cache VRAM)\n", __func__, ctx, trained, 100 * AUTO_CTX_SHARE);
     return std::min(ctx, trained);
 }
 
