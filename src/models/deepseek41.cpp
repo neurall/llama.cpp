@@ -8,6 +8,7 @@ void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-maj
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
 #include <algorithm>
+#include <array>
 #include <cinttypes>
 #include <cmath>
 #include <cstdlib>
@@ -495,6 +496,15 @@ ggml_tensor * llama_model_deepseek41::graph::build_engram(
     return ggml_add(ctx0, x, ggml_mul(ctx0, ggml_repeat_4d(ctx0, value, n_embd, hc, nt, 1), gate));
 }
 
+// fork (layer-major, llama-lmcarry-fork.h): a layer that reads the top-k (dsv41_topk_src) or the candidate blocks (dsv41_cand_src) of a layer in an
+// earlier group gets them as carried rows; the source layer's group writes them when a layer from its group's end on reads them
+static const char * dsv41_carry_name(int kind, int il) {   // kind 0: top-k of layer il, 1: candidate blocks
+    static std::array<std::array<std::string, LLAMA_MAX_LAYERS>, 2> names;
+    std::string & n = names[kind][il];
+    if (n.empty()) { n = (kind == 0 ? "dsv41_topk_" : "dsv41_cand_") + std::to_string(il); }
+    return n.c_str();
+}
+
 ggml_tensor * llama_model_deepseek41::graph::build_attention41(
         const llama_model_deepseek41 & model,
         llm_graph_input_dsv4 * inp_dsv4,
@@ -617,7 +627,17 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
         GGML_ASSERT(comp_all->ne[0] == n_embd_head + n_idx_embd && n_comp <= comp_all->ne[2]);
         const int64_t n_stream = comp_all->ne[3];
 
-        ggml_tensor * top_k = topk_of[hparams.dsv41_topk_src[il]];
+        int lw_lo = 0, lw_hi = (int) hparams.n_layer();
+        llama_lm_window_fork((int) hparams.n_layer(), lw_lo, lw_hi);   // fork (layer-major): this graph's layer group; the whole model otherwise
+        const int32_t tk_src = hparams.dsv41_topk_src[il];
+        ggml_tensor * top_k = topk_of[tk_src];
+        if (!top_k && tk_src >= 0 && tk_src != il && tk_src < lw_lo) {   // fork (layer-major): the source's top-k from its group, as carried rows
+            GGML_ASSERT(hparams.dsv4_compress_ratios[tk_src] == hparams.dsv4_compress_ratios[il] && "layer-major: a carried top-k of another compression");
+            const int64_t k = std::min<int64_t>(n_comp, hparams.indexer_top_k);
+            top_k = ggml_reshape_4d(ctx0, lm_carry_input_fork(*this, dsv41_carry_name(0, tk_src), (size_t) hparams.indexer_top_k * sizeof(int32_t), GGML_TYPE_I32, k),
+                                    k, nt/n_stream, 1, n_stream);
+            topk_of[tk_src] = top_k;
+        }
         if (hparams.dsv41_topk_src[il] == il) {
             ggml_tensor * ik = ggml_view_4d(ctx0, comp_all, n_idx_embd, 1, n_comp, n_stream,
                     comp_all->nb[1], comp_all->nb[2], comp_all->nb[3], ggml_row_size(comp_all->type, n_embd_head));
@@ -643,6 +663,14 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
                 std::max({ (n_tok + 63)/64, (INT64_C(1) << 26)/(n_idx_head*n_comp*n_stream), INT64_C(1) });
 
             const int32_t cand_src = hparams.dsv41_cand_src;
+            if (!cand_sel && cand_src >= 0 && cand_src < il && cand_src < lw_lo &&
+                hparams.dsv4_compress_ratios[cand_src] == hparams.dsv4_compress_ratios[il]) {   // fork (layer-major): the candidate blocks from the source's group
+                const int64_t n_blk_c = (n_comp + (int64_t) hparams.dsv41_cand_block_size - 1)/(int64_t) hparams.dsv41_cand_block_size;
+                const int64_t kb = std::min<int64_t>(hparams.dsv41_cand_topk_blocks, n_blk_c);
+                cand_sel = ggml_reshape_4d(ctx0, lm_carry_input_fork(*this, dsv41_carry_name(1, cand_src), (size_t) hparams.dsv41_cand_topk_blocks * sizeof(int32_t), GGML_TYPE_I32, kb),
+                                           kb, nt/n_stream, 1, n_stream);
+                cand_n_comp = n_comp;
+            }
             const bool    pick_blk = cand_src == il && cand_pin;              // level one: pick the candidate blocks
             const bool    use_blk  = cand_src >= 0 && cand_src < il && cand_sel; // level two: score inside them
             const int64_t bs       = hparams.dsv41_cand_block_size;
@@ -710,12 +738,25 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
                 return v[0];
             };
             if (pick_blk) {
-                cand_sel    = join(parts_sel);
+                cand_sel    = ggml_cont(ctx0, join(parts_sel));
                 cand_n_comp = n_comp;
+                bool read_later = false;   // fork (layer-major): a layer past this group scores inside these blocks
+                for (int j = lw_hi; j < (int) hparams.n_layer(); ++j) { read_later = read_later || (j > cand_src && hparams.dsv41_topk_src[j] == j); }
+                if (read_later) {
+                    lm_carry_output_fork(*this, dsv41_carry_name(1, il), (size_t) hparams.dsv41_cand_topk_blocks * sizeof(int32_t),
+                                         ggml_reshape_2d(ctx0, cand_sel, cand_sel->ne[0], nt));
+                }
             }
             top_k = ggml_cont(ctx0, join(parts_top_k));
             cb(top_k, "idx_top_k", il);
             topk_of[il] = top_k;
+            {   // fork (layer-major): a layer past this group reads this top-k
+                std::vector<int> src((size_t) hparams.n_layer());
+                for (size_t j = 0; j < src.size(); ++j) { src[j] = hparams.dsv41_topk_src[j]; }
+                if (lm_carry_out_fork(src, il, lw_hi)) {
+                    lm_carry_output_fork(*this, dsv41_carry_name(0, il), (size_t) hparams.indexer_top_k * sizeof(int32_t), ggml_reshape_2d(ctx0, top_k, top_k->ne[0], nt));
+                }
+            }
         }
         GGML_ASSERT(top_k && "DeepSeek-V4.1: top-k source layer produced no top-k");
 
