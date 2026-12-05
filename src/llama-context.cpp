@@ -91,7 +91,8 @@ static std::atomic<double>  g_cut_ms{0.0};
 // the request's tokens done over all its calls (a finished call counts whole, the running one by its marks): the row's speed is these over the time since the
 // request began, not the last mark's rate (that one is a single micro-batch or layer: Qwen4 128k passes showed 1058 i/s at the cut with 9152 tokens done in 30 s)
 static std::atomic<int64_t> g_cut_base{0}, g_cut_call_all{0}, g_cut_total{0};
-static std::atomic<bool>    g_cut_abort{false};   // set at the cut: the call stops at its next micro-batch end or layer boundary, the server stays up (one load, n modes)   // the last mark's token time (a micro-batch or a layer-major layer); the timer's cut line reports it   // the timer thread reads them
+static std::atomic<bool>    g_cut_abort{false};
+static std::atomic<bool>    g_req_new_fork{false};   // a request began (llama_cut_request_fork, every request): its first prompt call repays an open RAM pool loan   // set at the cut: the call stops at its next micro-batch end or layer boundary, the server stays up (one load, n modes)   // the last mark's token time (a micro-batch or a layer-major layer); the timer's cut line reports it   // the timer thread reads them
 // the cut at exactly S s: a timer thread, because one micro-batch can outlast S (K3.1 in stock placement, 512 tokens in 191 s: a check between micro-batches cut
 // at 191 s, user 2026-12-05 "why it didnt cut after 30s"); with no token time by then the line gives a bound: slower than S over the tokens done
 static void llama_cut_timer_fork() {
@@ -126,7 +127,7 @@ static void llama_cut_timer_fork() {
         }).detach();
     });
 }
-void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_abort = false; g_cut_ms = 0.0; g_cut_base = 0; g_cut_call_all = 0; g_cut_total = 0; g_cut_nm = 0; g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
+void llama_cut_request_fork() { g_req_new_fork = true; if (g_cut_get() > 0.0) { g_cut_abort = false; g_cut_ms = 0.0; g_cut_base = 0; g_cut_call_all = 0; g_cut_total = 0; g_cut_nm = 0; g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
 static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     if (g_cut_get() <= 0.0 || g_cut_t0 == 0) { return; }
     const int64_t now = ggml_time_us();
@@ -5829,7 +5830,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     uint32_t pass_tok_max = 0;   // the largest pass the resources allow (passes_min): VRAM cap (n_ubatch), RAM beside the margin plus what the RAM pool can lend
     // only for a call with a pass to size: a decode token opened and parsed /proc/meminfo and two hugepage files here, 35 to 40 us of every token with the
     // card idle (perf of the decode thread, Qwen3.8, 2026-11-19), for a limit that one token never reaches
-    if (cparams.moe_cache && memory && !pass_call) {   // what the block below keeps current for the RAM checks, without its file reads
+    const bool req_new = pass_call && g_req_new_fork.exchange(false);   // the first call of a request: a loan the last request never repaid comes back first
+    if (cparams.moe_cache && memory && (!pass_call || req_new)) {   // what the block below keeps current for the RAM checks, without its file reads
+        // a request that ended without decode (a prompt-only request, a cut test row) left its prompt passes' loan open (rp_give): repaid at the next request's
+        // start, or the RAM pool shrank with every such request (Qwen4 matrix 12-05: the first request 1904-2004 i/s, the later ones 1100-1600 on the same server)
         if (backend_cpu && llama_moe_cache_rp_owed_fork()) {
             // the prompt passes borrowed RAM from the RAM pool for their host buffer (rp_give): the scheduler kept that buffer at its prompt size into decode, and
             // the loan came back only between requests, by what RAM was left beside it (W10 8 GB Inkling 12k, 2026-11-29: pool 4.4 -> 1.0 GiB over five passes,
