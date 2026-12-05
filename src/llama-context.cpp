@@ -86,6 +86,9 @@ static double g_cut_s_v = -1.0;   // read at the first prompt (the --moe options
 static double g_cut_get() { if (g_cut_s_v < 0.0) { const char * x = llama_moe_get_opt("cut"); g_cut_s_v = x ? atof(x) : 0.0; } return g_cut_s_v; }
 static std::atomic<int64_t> g_cut_t0{0}, g_cut_tm{0}, g_cut_nm{0};
 static std::atomic<double>  g_cut_ms{0.0};
+// the request's tokens done over all its calls (a finished call counts whole, the running one by its marks): the row's speed is these over the time since the
+// request began, not the last mark's rate (that one is a single micro-batch or layer: Qwen4 128k passes showed 1058 i/s at the cut with 9152 tokens done in 30 s)
+static std::atomic<int64_t> g_cut_base{0}, g_cut_call_all{0}, g_cut_total{0};
 static std::atomic<bool>    g_cut_abort{false};   // set at the cut: the call stops at its next micro-batch end or layer boundary, the server stays up (one load, n modes)   // the last mark's token time (a micro-batch or a layer-major layer); the timer's cut line reports it   // the timer thread reads them
 // the cut at exactly S s: a timer thread, because one micro-batch can outlast S (K3.1 in stock placement, 512 tokens in 191 s: a check between micro-batches cut
 // at 191 s, user 2026-12-05 "why it didnt cut after 30s"); with no token time by then the line gives a bound: slower than S over the tokens done
@@ -99,10 +102,10 @@ static void llama_cut_timer_fork() {
                 if (t0 == 0) { continue; }
                 const double el = (ggml_time_us() - t0) / 1e6;
                 if (el < g_cut_get()) { continue; }
-                const int64_t n = g_cut_nm;
-                if (const double ms = g_cut_ms; ms > 0.0) {   // a mark came before the cut: its measured token time is the row's
-                    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token, %.1f i/s (the last mark's); the call stops, the server stays up\n",
-                            el, g_cut_get(), (long long) n, ms, 1e3 / ms);
+                const int64_t n = g_cut_total;
+                if (n > 0) {   // the request's tokens over its time (a call's fraction counted by its marks)
+                    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token, %.1f i/s (the request's, from its start; the last mark %.3f ms); the call stops, the server stays up\n",
+                            el, g_cut_get(), (long long) n, el * 1e3 / (double) n, (double) n / el, g_cut_ms.load());
                 } else {
                     LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token (a bound: no token time yet, slower than this); the call stops, the server stays up\n",
                             el, g_cut_get(), (long long) n, n > 0 ? el * 1e3 / (double) n : el * 1e3);
@@ -121,17 +124,23 @@ static void llama_cut_timer_fork() {
         }).detach();
     });
 }
-void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_abort = false; g_cut_ms = 0.0; g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
+void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_abort = false; g_cut_ms = 0.0; g_cut_base = 0; g_cut_call_all = 0; g_cut_total = 0; g_cut_nm = 0; g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
 static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     if (g_cut_get() <= 0.0 || g_cut_t0 == 0) { return; }
     const int64_t now = ggml_time_us();
+    if (n_all != g_cut_call_all || n_done < g_cut_nm) {   // a new call: the one before ran whole
+        g_cut_base += g_cut_call_all.load(); g_cut_call_all = n_all; g_cut_nm = 0; g_cut_tm = now;
+    }
     if (ms_tok <= 0.0 && n_done > g_cut_nm) { ms_tok = (now - g_cut_tm) / 1e3 / (double) (n_done - g_cut_nm); }
-    g_cut_tm = now; g_cut_nm = n_done;
+    g_cut_tm = now; g_cut_nm = n_done; g_cut_total = g_cut_base + n_done;
     if (ms_tok > 0.0) { g_cut_ms = ms_tok; }
     const double el = (now - g_cut_t0) / 1e6;
     if (el < g_cut_get() || ms_tok <= 0.0) { return; }
-    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld of %lld tokens of the call, %.3f ms a token, %.1f i/s; the call stops, the server stays up\n",
-            el, g_cut_get(), (long long) n_done, (long long) n_all, ms_tok, 1e3 / ms_tok);
+    {
+        const int64_t tot = g_cut_total;
+        LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token, %.1f i/s (the request's, from its start; the last mark %.3f ms); the call stops, the server stays up\n",
+                el, g_cut_get(), (long long) tot, el * 1e3 / (double) std::max<int64_t>(1, tot), (double) tot / el, ms_tok);
+    }
     g_cut_t0 = 0;
     g_cut_abort = true;
 }
