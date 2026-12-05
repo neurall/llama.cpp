@@ -10736,6 +10736,20 @@ static const void * rp_cpu_ptr(const ggml_tensor * src0, int64_t e) {
             }
         }
     }
+    // any other expert tensor in the no-access space (no cache layer lists it, or no pool): load the expert's slice from its file, the kernel runs on it,
+    // then the next expert (user 2026-12-05: "load data, run kernel on slice, repeat"). Registered for file reads at its first use, logged once.
+    bool llama_loader_noaccess_fork(const void * p);
+    if (src0->data && llama_loader_noaccess_fork(src0->data) && g_boot_model) {
+        if (!src_no_host(src0)) {
+            int fd = -1; size_t off = 0;
+            if (!file_location(*g_boot_model, src0, &fd, &off) || fd < 0) { return nullptr; }
+            std::lock_guard<std::mutex> lk(g_split_loc_mu);
+            if (g_split_loc.emplace(src0, split_loc{ fd, off, (size_t) src0->nb[2] }).second) {
+                LLAMA_LOG_WARN("moe-cache: %s: a CPU kernel reads its experts from the file one by one (no pool copy)\n", src0->name);
+            }
+        }
+        return src_expert_ptr(src0, (int32_t) e);
+    }
     return nullptr;
 }
 static void rp_pre_free(moe_cache * mc) {   // pieces the pool did not take go back
@@ -10970,7 +10984,17 @@ static void mem_ledger(const char * stage) {
     host_room_fork(&phys, &commit);
     LLAMA_LOG_WARN("moe-cache: memory ledger %s: free RAM %.2f GiB, commit left %.2f GiB\n", stage, phys / 1073741824.0, commit / 1073741824.0);
 #else
-    LLAMA_LOG_WARN("moe-cache: memory ledger %s: available %.2f GiB\n", stage, mem_available_bytes() / 1073741824.0);
+    size_t anon = 0, shm = 0;   // kB: what this process holds, for the sim-commit breakdown (the rest of the commit used is its VRAM)
+    if (FILE * f = fopen("/proc/self/status", "r")) {
+        char line[256]; size_t v = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "RssAnon: %zu kB", &v) == 1) { anon = v; } else if (sscanf(line, "RssShmem: %zu kB", &v) == 1) { shm = v; }
+        }
+        fclose(f);
+    }
+    const size_t left = ggml_sim_commit_left_fork();
+    LLAMA_LOG_WARN("moe-cache: memory ledger %s: available %.2f GiB (sim-commit left %.2f GiB; this process: RssAnon %.2f, RssShmem %.2f GiB)\n", stage,
+        mem_available_bytes() / 1073741824.0, left == SIZE_MAX ? -1.0 : left / 1073741824.0, anon / 1048576.0, shm / 1048576.0);
 #endif
 }
 static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string & section) {
