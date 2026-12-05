@@ -2239,7 +2239,7 @@ static void common_auto_pin(common_params & params) {
             size_t vram = 0;
             for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
                 ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-                if (!ggml_backend_dev_is_gpu(dev)) { continue; }
+                if (!ggml_backend_dev_is_gpu(dev) || (!params.devices.empty() && std::find(params.devices.begin(), params.devices.end(), dev) == params.devices.end())) { continue; }   // only the cards this run uses commit (-dev)
                 size_t fr = 0, tot = 0;
                 ggml_backend_dev_memory(dev, &fr, &tot);
                 vram += fr;
@@ -2263,7 +2263,7 @@ static void common_auto_pin(common_params & params) {
                 size_t vram = 0;
                 for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
                     ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-                    if (!ggml_backend_dev_is_gpu(dev)) { continue; }
+                    if (!ggml_backend_dev_is_gpu(dev) || (!params.devices.empty() && std::find(params.devices.begin(), params.devices.end(), dev) == params.devices.end())) { continue; }   // only the cards this run uses commit (-dev)
                     size_t fr = 0, tot = 0;
                     ggml_backend_dev_memory(dev, &fr, &tot);
                     vram += fr;
