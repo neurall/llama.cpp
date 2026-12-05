@@ -1193,7 +1193,7 @@ llama_model_loader::llama_model_loader(
     }
     {   // fork: the RAM pool owns the experts (the model past the pin budget): no mapping (g_pool_nomap above)
         const char * rp = llama_moe_get_opt("rampool"), * nm = llama_moe_get_opt("pool-nomap");
-        g_pool_nomap = this->use_mmap && rp && atoi(rp) != 0 && pin_budget > 0 && n_bytes > pin_budget && !(nm && atoi(nm) == 0);
+        g_pool_nomap = this->use_mmap && rp && atoi(rp) != 0 && (pin_budget > 0 || llama_moe_get_opt("pin-budget")) && n_bytes > pin_budget && !(nm && atoi(nm) == 0);
         if (g_pool_nomap) {
 #ifndef _WIN32
             { void * st[1]; (void) backtrace(st, 1); }   // loads libgcc now: its first call allocates, which a signal handler must not
