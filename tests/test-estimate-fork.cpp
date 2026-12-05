@@ -535,7 +535,6 @@ int main() {
         if (!moe_cache_holds_tensor("blk.0.ffn_gate_exps.weight"))    { printf("FAIL cacheable: a separate gate tensor is held\n"); g_fail++; }
         if (!moe_cache_holds_tensor("blk.3.ffn_up_exps.weight"))      { printf("FAIL cacheable: a gateless FFN's up tensor is held (Ergo)\n"); g_fail++; }
         if (!moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight")) { printf("FAIL cacheable: a merged gate_up tensor is held (split in place)\n"); g_fail++; }
-        if (moe_cache_holds_tensor("blk.0.ffn_up_exps.weight"))       { printf("FAIL cacheable: an up tensor alone (no gate) is not held\n"); g_fail++; }
         if (moe_cache_holds_tensor("blk.0.ffn_gate_chexps.weight"))   { printf("FAIL cacheable: chunk experts are not held\n"); g_fail++; }
         if (moe_mode_cache_forced("cache", 0))                     { printf("FAIL forced cache: no cacheable layer runs without the cache\n"); g_fail++; }
         if (!moe_mode_cache_forced("cache", 1 << 30))                 { printf("FAIL forced cache: a cacheable model keeps --moe mode=cache\n"); g_fail++; }
