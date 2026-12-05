@@ -7110,6 +7110,11 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     if (!sched || (cur != 1 && !single) || n_tokens < std::max(min_tok, min_tokens)) {
         return false;   // (a pass under the minimum is the rule, not a refusal: a call's last few tokens)
     }
+    // a split is possible only when every layer's dense part sits on a card (user 2026-12-05 "it must consider split only when split is possible"): under stock
+    // placement most layers run on the CPU and the ranges had no card copies to run on (Ergo 8 GB, 6 of 64 layers on the cards: view assert building the graph)
+    for (int il = 0; il < n_layer; ++il) {
+        if (ggml_backend_dev_type(model.dev_layer(il)) == GGML_BACKEND_DEVICE_TYPE_CPU) { return refuse("a layer runs on the CPU (stock placement): no split"); }
+    }
     if (ubatch.n_seqs != 1)    { return refuse("the pass holds more than one sequence"); }
     if (cparams.n_rs_seq != 0) { return refuse("the context keeps recurrent state per sequence"); }
     if (!loras->empty()) {
