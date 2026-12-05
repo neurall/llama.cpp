@@ -1,5 +1,10 @@
 #include "models.h"
 #include "llama-kv-cache-msa.h"
+#include "../llama-dsplit-fork.h"
+#include <algorithm>
+
+// fork (llama-graph.cpp): the index in ds_r of the expert card's range (as mimo2.cpp)
+size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
 #include <cmath>
 #include <vector>
 #include <cstdint>
@@ -310,11 +315,9 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
 
     const bool extract_last = (size_t) n_layer < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[n_layer];
 
-    for (int il = 0; il < n_layer; ++il) {
-        res->t_layer_inp[il] = inpL;
-
-        ggml_tensor * inpSA = inpL;
-
+    // the attention block of layer il on the residual x (norm, projections, MSA or dense attention, output projection): one code for both paths
+    auto attn_block = [&](ggml_tensor * inpL, int il) -> ggml_tensor * {
+        ggml_tensor * cur = nullptr;
         // self-attention
         {
             cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
@@ -540,6 +543,87 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                 }
             }
         }
+        return cur;
+    };
+
+    // ---- fork: dense split (token ranges, one per card; as deepseek4.cpp) --------------------------------------------------------------------------------
+    // The attention (MSA's block selection reads the whole cache) stays whole: the ranges are gathered on the layer's card, run there through attn_block and
+    // are cut again. Per range, on its card with its own copies of the dense weights: the residual adds, the FFN norm, the router, the shared expert and the
+    // leading dense FFNs. The routed experts are shared by id range (build_moe_ffn in range mode). Not when a layer's input is read out (a draft).
+    bool ds_done = false;
+    {
+        const bool ds_ok = !ubatch.embd && std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
+        if (ds_ok && ds_plan(64)) {
+            const size_t NR = ds_r.size();
+            std::vector<ggml_tensor *> x(NR), ffn_inp(NR), pn(NR), f(NR), lg(NR);
+            for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
+            for (int il = 0; il < n_layer; ++il) {
+                std::vector<llama_layer> L;
+                for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+                ggml_backend_t bl = ds_backend(model.dev_layer(il));
+                ds_skip();
+                ggml_tensor * all = x[0];
+                for (size_t r = 1; r < NR; ++r) { all = ggml_concat(ctx0, all, x[r], 1); }
+                ds_pin(bl);
+                ds_skip();
+                ggml_tensor * att = attn_block(all, il);
+                ds_pin(bl);
+                const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ffn_inp[r] = ggml_add(ctx0, ggml_cont(ctx0, ds_rows(att, r)), x[r]);
+                    pn[r] = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
+                    if (dense) {
+                        f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_up_s, L[r].ffn_gate, NULL, L[r].ffn_gate_s, L[r].ffn_down, NULL, L[r].ffn_down_s,
+                                NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+                    } else {
+                        lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]);
+                    }
+                    ds_pin(ds_r[r].b);
+                }
+                if (!dense) {
+                    const size_t xr = llama_ds_xr_fork(ds_r);
+                    ds_skip();
+                    ggml_tensor * logits = lg[0], * call = pn[0];
+                    for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, pn[r], 1); }
+                    ds_pin(ds_r[xr].b);
+                    moe_ranges.clear();
+                    for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, pn[r], nullptr }); }
+                    const auto & ml = model.layers[il];
+                    build_moe_ffn(call, llama_dsplit_mirror_fork(model, ml.ffn_gate_inp, ds_r[xr].dev), ml.ffn_up_exps, ml.ffn_gate_exps, ml.ffn_down_exps,
+                            llama_dsplit_mirror_fork(model, ml.ffn_exp_probs_b, ds_r[xr].dev), n_expert, n_expert_used, LLM_FFN_SWIGLU_OAI_MOE,
+                            hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
+                    std::vector<ggml_tensor *> mo(NR);
+                    for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+                    moe_ranges.clear();
+                    for (size_t r = 0; r < NR; ++r) {
+                        ds_skip();
+                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
+                                L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+                        f[r] = ggml_add(ctx0, mo[r], sh);
+                        ds_pin(ds_r[r].b);
+                    }
+                }
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    x[r] = build_cvec(ggml_add(ctx0, f[r], ffn_inp[r]), il);
+                    ds_pin(ds_r[r].b);
+                    ggml_build_forward_expand(gf, x[r]);
+                }
+            }
+            // the ranges back together on the output card; the output rows are taken here
+            inpL = ds_join(x, 1, ds_backend(model.dev_output()));
+            if (inp_out_ids) { inpL = ggml_get_rows(ctx0, inpL, inp_out_ids); }
+            ds_done = true;
+        }
+    }
+
+    for (int il = 0; il < n_layer && !ds_done; ++il) {
+        res->t_layer_inp[il] = inpL;
+
+        ggml_tensor * inpSA = inpL;
+
+        cur = attn_block(inpL, il);
 
         if (il == n_layer - 1 && inp_out_ids && !extract_last) {
             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
