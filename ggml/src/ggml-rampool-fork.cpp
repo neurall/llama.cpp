@@ -74,6 +74,7 @@ struct rp_rec {
     bool     claimed = false;   // a reader has it (the queue can hold a second job for it)
     bool     prob    = false;   // on probation: it came in without passing the admission rule (rp_take_block), asked again in a later graph it stays (rp_promote)
     bool     ahead   = false;   // read ahead for a predicted later layer (ggml_rampool_ahead_fork), not asked for yet
+    uint16_t rd_ep   = 0;       // the epoch of its last drive read (ggml_rampool_epoch_fork): read again in the same epoch = evicted and revisited (churn)
 };
 
 struct rp_tensor {
@@ -153,7 +154,8 @@ struct rp_pool {
     size_t                  rq = 0;      // bytes of one read request (the device's own limit, see rp_request_bytes)
     bool                    evict = false;   // ggml_rampool_evict_fork: blocks change owner during the run; off: the fill's set stays, a slice out of it is read the old way
 
-    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0}, st_shrink_moved{0}, st_shrink_drop{0}, st_heap_b{0};
+    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0}, st_shrink_moved{0}, st_shrink_drop{0}, st_heap_b{0}, st_churn_b{0};
+    std::atomic<uint32_t> ep{1};   // read epoch (ggml_rampool_epoch_fork; 0 in a record: never read)
     std::atomic<uint64_t> wait_total_us{0};   // st_wait_us without the per-request reset (ggml_rampool_wait_us_fork)
     std::atomic<uint64_t> rd_kept_b{0}, rd_hit_b{0}, rd_cold_b{0}, rd_ppmiss_b{0};   // bytes served since open, never reset (ggml_rampool_live_fork): hits on kept blocks, all hits, file reads, prompt-pass misses left to the SSD path
     bool (*admit)(const void * key, int64_t e, double victim, void * ud) = nullptr;   // ggml_rampool_admit_fork: may element e evict a block expected back at `victim`
@@ -557,6 +559,11 @@ void rp_reader(rp_pool * p) {
                 (pfd.on ? p->bw_ahead_b : p->bw_dem_b) += t.esz;   // the decode ledger (ahead_ok)
                 p->st_cold_b += t.esz;
                 p->rd_cold_b += t.esz;
+                {   // churn: an expert the drive read before in this epoch was evicted in between and is read again
+                    const uint16_t ep = (uint16_t) p->ep.load(std::memory_order_relaxed);
+                    if (r.rd_ep == ep) { p->st_churn_b += t.esz; }
+                    r.rd_ep = ep;
+                }
                 t.rd_b += t.esz + pad;
                 c.cold += t.esz;
                 if (!p->rd_tune.settled) {
@@ -1624,6 +1631,13 @@ GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * droppe
     *dropped = reset ? g_rp->st_shrink_drop.exchange(0)  : g_rp->st_shrink_drop.load();
 }
 
+void ggml_rampool_epoch_fork(void) {
+    if (rp_pool * p = g_rp) {
+        uint32_t e = p->ep.fetch_add(1, std::memory_order_relaxed) + 1;
+        if ((uint16_t) e == 0) { p->ep.fetch_add(1, std::memory_order_relaxed); }   // 0 marks a record never read
+    }
+}
+
 uint64_t ggml_rampool_wait_us_fork(void) {
     return g_rp ? g_rp->wait_total_us.load(std::memory_order_relaxed) : 0;
 }
@@ -1691,6 +1705,7 @@ void ggml_rampool_stats_fork(struct ggml_rampool_stats * s, bool reset) {
     rp_pool * p = g_rp;
     if (p == nullptr) { return; }
     s->asked = p->st_asked; s->hit = p->st_hit; s->cold = p->st_cold; s->refused = p->st_refused; s->evicted = p->st_evicted;
+    s->churn_bytes = p->st_churn_b;
     s->cold_bytes = p->st_cold_b; s->wait_us = p->st_wait_us; s->pp_hit = p->st_pp_hit; s->pp_miss = p->st_pp_miss;
     s->bytes = p->pool_bytes; s->classes = (int) p->cls.size();
     {
@@ -1701,7 +1716,7 @@ void ggml_rampool_stats_fork(struct ggml_rampool_stats * s, bool reset) {
         if (const std::string d = sr_drive_bytes(); !d.empty()) {   // after the fill, at each request's end and at exit: the split so far (--multissd)
             GGML_LOG_WARN("rampool: read by drive since the pool opened: %s\n", d.c_str());
         }
-        p->st_asked = 0; p->st_hit = 0; p->st_cold = 0; p->st_refused = 0; p->st_evicted = 0; p->st_cold_b = 0; p->st_wait_us = 0; p->st_pp_hit = 0; p->st_pp_miss = 0;
+        p->st_asked = 0; p->st_hit = 0; p->st_cold = 0; p->st_refused = 0; p->st_evicted = 0; p->st_cold_b = 0; p->st_churn_b = 0; p->st_wait_us = 0; p->st_pp_hit = 0; p->st_pp_miss = 0;
     }
 }
 

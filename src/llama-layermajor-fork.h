@@ -33,6 +33,7 @@ struct lm_in {
     double entry_us_tok = 0.0;    // what one further entry in every layer adds to a token (ppx_pick_chunks' entry_us_tok)
     double graph_us     = 0.0;    // one graph's host cost: build, lend, inputs (an attention layer's mask), launch
     double hold_b       = 0.0;    // RAM the stream may keep its drive reads in (the RAM pool's free and probation blocks)
+    double churn_fix    = 1.0;    // measured later-pass drive bytes over lm_passes_later_b's, from earlier passes calls (lm_churn_feed)
 };
 // LM_HELD2: the group stays in the ring for all chunks (uploaded once) and the next group's uploads fit beside it (they overlap this group's compute);
 // LM_HELD: it stays, the next group's uploads wait for its last chunk; LM_STREAMED: larger than the ring, every chunk streams it again in entries
@@ -175,27 +176,38 @@ static inline lm_plan lm_pick(const lm_in & in, uint32_t granule) {
 
 // Today's equal passes of the same call from the same inputs: passes of at most cap tokens, a layer in 1 + extra entries (the stream's pick, ppx_pick_chunks),
 // each pass uploading every expert over its layer's link beside the drives' bytes (ppx_stream_pass_us), the longer of that and its compute (ppx_stream_us).
-// The drive bytes a pass reads, on average over the call's k passes: the first pass reads the drive-only bytes M; when they exceed what the RAM pool can still
-// keep (hold), each read past it evicts another RAM resident that the next pass reads again, so every pass after the first reads M + (M - hold) (the RAM pool's
-// churn; W10 Qwen3.8 13782 tokens, 3 passes, M 35.8 GB, hold 1.38 GB: M alone estimated 2.06 ms a token against 2.16 layer by layer, measured 7.4 against 3.3)
-static inline double lm_passes_drive_b(double M, double hold, uint32_t n, uint32_t cap) {
+// The drive bytes a pass reads, on average over the call's k passes. The first pass reads the drive-only bytes M; the RAM pool keeps `hold` of them, every read past
+// that evicts a RAM resident the passes also use (R: the call's expert bytes the RAM pool holds, uploaded from it). A pass walks every layer in order, so the evicted
+// ones are read again by the next pass and evict others in turn (a cyclic walk over more than the cache): every later pass reads M + min(R, M - hold).
+// `fix` (> 0): measured later-pass bytes over this model's (lm_churn_feed). W10 Qwen3.8 13782 tokens, 3 passes, M 35.8 GB, R 15 GB, hold 1.38 GB: M alone
+// estimated 2.06 ms a token against 2.16 layer by layer, measured 7.4 against 3.3.
+static inline double lm_passes_later_b(double M, double R, double hold) { return M + std::min(std::max(0.0, R), std::max(0.0, M - std::max(0.0, hold))); }
+static inline double lm_passes_drive_b(double M, double R, double hold, uint32_t n, uint32_t cap, double fix = 1.0) {
     if (M <= 0.0 || n == 0 || cap == 0) { return std::max(0.0, M); }
     const uint32_t k = (n + cap - 1) / cap;
-    return M + (k > 1 ? std::max(0.0, M - std::max(0.0, hold)) * (double) (k - 1) / (double) k : 0.0);
+    if (k < 2 || M <= hold) { return M; }
+    return (M + (double) (k - 1) * lm_passes_later_b(M, R, hold) * (fix > 0.0 ? fix : 1.0)) / (double) k;
+}
+// The correction after a passes call of k passes that read `all` bytes from the drive, against the model's later-pass bytes `later`: (all - M) / (k - 1) / later,
+// within [0.25, 4], halfway from the last value. A call of one pass or with under 1 GB of later-pass bytes teaches nothing.
+static inline double lm_churn_feed(double prev, double all, double M, double later, uint32_t k) {
+    if (k < 2 || later < 1e9 || all < M) { return prev; }
+    const double r = std::min(4.0, std::max(0.25, (all - M) / (double) (k - 1) / later));
+    return 0.5 * prev + 0.5 * r;
 }
 static inline double lm_passes_time(const lm_in & in, uint32_t cap, int extra) {
     // each card's link uploads its own layers' experts beside the others': a pass's upload is the slowest card's sum, not all cards' (PC1 2x3090 Qwen3.8 14k at
     // 8 GB / 24 GB: the sum gave 4.79 ms a token, measured 2.48, and the default took layer-major at 4.4)
     std::vector<double> up_card(std::max<size_t>(1, in.cards.size()), 0.0);
-    double M = 0.0;
+    double M = 0.0, R = 0.0;
     for (const auto & x : in.layers) {
         const bool ok = x.card >= 0 && (size_t) x.card < in.cards.size();
         const double link = ok ? in.cards[(size_t) x.card].link_gbs * 1e3 : 0.0;
         if (link > 0.0) { up_card[(size_t) x.card] += x.S / link; }
-        M += x.M;
+        M += x.M; R += std::max(0.0, x.S - x.M);
     }
     const double up = *std::max_element(up_card.begin(), up_card.end());
-    return ppx_stream_us(in.n, cap, ppx_stream_pass_us(up, lm_passes_drive_b(M, in.hold_b, in.n, cap), in.ssd_gbs), in.tok_us + in.entry_us_tok * (double) extra);
+    return ppx_stream_us(in.n, cap, ppx_stream_pass_us(up, lm_passes_drive_b(M, R, in.hold_b, in.n, cap, in.churn_fix), in.ssd_gbs), in.tok_us + in.entry_us_tok * (double) extra);
 }
 
 // ---- the memory's replay of a chunk: the groups after the first go back to a chunk without applying it again ----

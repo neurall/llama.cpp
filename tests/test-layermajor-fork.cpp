@@ -232,16 +232,19 @@ static void test_passes_two_cards() {
     // the default's pick with the estimates (DECISION lines, ms a token x tokens): W10 Qwen3.8 13782 tokens 5 passes est layer 1.92 / passes 5.67 -> layer;
     // PC1 15543 tokens 2 passes, the passes now estimated under the layer walk -> passes; no estimates -> the bytes decide as before
     check("default: W10 Qwen3.8 (layer estimated 3x faster) takes layer-major", lm_default_take(37.6e9, 0.6e9, 5, 1.92 * 13782e3, 5.67 * 13782e3));
-    {   // W10 Qwen3.8 run 1 (3 passes, M 35.8 GB, hold 1.38 GB; measured passes 7.4 against layer 3.3 ms a token): M alone estimated the passes at 2.06 ms, under
-        // the layer walk's 2.16, and only a 1.3 margin took the walk. With the RAM pool's churn in the passes' drive bytes the estimate itself goes over it.
+    {   // W10 Qwen3.8 run 1 (3 passes, M 35.8 GB drive-only, R 15 GB in the RAM pool, hold 1.38 GB; measured passes 7.4 against layer 3.3 ms a token): M alone
+        // estimated the passes at 2.06 ms, under the layer walk's 2.16, and only a 1.3 margin took the walk. With the RAM residents the passes' reads evict (read
+        // again every later pass) the estimate itself goes over it.
         lm_in w; w.n = 13782; w.ssd_gbs = 3.7; w.hold_b = 1.38e9; w.tok_us = 400.0;
         w.cards.push_back(lm_card{ 7e9, 1e9, 1e5, 12.8 });
-        for (int l = 0; l < 48; ++l) { lm_layer x; x.card = 0; x.M = 35.8e9 / 48; x.S = x.M; w.layers.push_back(x); }
-        const double db = lm_passes_drive_b(35.8e9, 1.38e9, 13782, 4608), tp = lm_passes_time(w, 4608, 0), ms = tp / 1e3 / 13782.0;
-        check("passes' drive bytes: the first pass M, each later one M + (M - hold)", std::fabs(db - (35.8e9 + 34.42e9 * 2.0 / 3.0)) < 1e7, fmt("%.2f GB", db / 1e9));
+        for (int l = 0; l < 48; ++l) { lm_layer x; x.card = 0; x.M = 35.8e9 / 48; x.S = (35.8e9 + 15e9) / 48; w.layers.push_back(x); }
+        const double later = lm_passes_later_b(35.8e9, 15e9, 1.38e9), tp = lm_passes_time(w, 4608, 0), ms = tp / 1e3 / 13782.0;
+        check("later passes read M + the RAM residents they evict", std::fabs(later - 50.8e9) < 1e6, fmt("%.2f GB", later / 1e9));
         check("W10 Qwen3.8 run 1: the passes estimated over the layer walk's 2.16 ms a token", ms > 2.162, fmt("%.2f ms a token", ms));
         check("W10 Qwen3.8 run 1: takes layer-major (no margin)", lm_default_take(35.8e9, 1.38e9, 3, 2.162 * 13782e3, tp));
-        check("no churn when the RAM pool keeps the drive bytes, or one pass", lm_passes_drive_b(1e9, 2e9, 13782, 4608) == 1e9 && lm_passes_drive_b(5e9, 0, 4000, 4608) == 5e9);
+        check("no churn when the RAM pool keeps the drive bytes, or one pass", lm_passes_drive_b(1e9, 5e9, 2e9, 13782, 4608) == 1e9 && lm_passes_drive_b(5e9, 5e9, 0, 4000, 4608) == 5e9);
+        const double f1 = lm_churn_feed(1.0, 35.8e9 + 2 * 25.4e9, 35.8e9, 50.8e9, 3);
+        check("churn feed: half the modelled re-reads -> halfway to 0.5; small or one-pass calls teach nothing", std::fabs(f1 - 0.75) < 1e-9 && lm_churn_feed(0.8, 9e9, 1e9, 0.5e9, 3) == 0.8 && lm_churn_feed(0.8, 90e9, 9e9, 9e9, 1) == 0.8);
     }
     // PC1 Ergo 10752 tokens 2 passes (M 0.46 GB, hold 0): layer 4.80 against passes 3.77 ms a token estimated, measured 44-59 against 60-72 i/s: the passes
     check("default: PC1 Ergo, passes estimated faster (1.27x, under the old 1.3 margin) keep the passes", !lm_default_take(0.46e9, 0.0, 2, 4.80 * 10752e3, 3.77 * 10752e3));

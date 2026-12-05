@@ -62,10 +62,13 @@ struct ggml_rampool_stats {
     uint64_t pp_hit, pp_miss;                      // prompt-pass copies found in the pool / left to the SSD path
     uint64_t bytes, used;                          // pool bytes, bytes holding an element
     int      classes;
+    uint64_t churn_bytes;                          // of cold_bytes, re-reads of experts the drive read before in the same epoch (evicted, then revisited)
 };
 GGML_API void ggml_rampool_stats_fork(struct ggml_rampool_stats * s, bool reset);
 // time callers waited for demand reads since the pool opened, never reset (the decode thread tuner takes it out of the token time); 0 without a pool
 GGML_API uint64_t ggml_rampool_wait_us_fork(void);
+// a new read epoch: churn_bytes counts drive reads of experts already read in the current epoch (a prompt call starts one)
+GGML_API void ggml_rampool_epoch_fork(void);
 
 #ifdef __cplusplus
 }
