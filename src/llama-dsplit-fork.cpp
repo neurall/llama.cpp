@@ -148,8 +148,17 @@ void llama_dsplit_mirror_build_fork(llama_model & model) {
         if (dsplit_card(model, d.dev)) { gpus.push_back(d.dev); }
     }
     if (gpus.size() < 2) {
-        if (llama_moe_get_opt("dense-split")) {   // a default-on switch is not worth a warning on a one-GPU machine
-            LLAMA_LOG_WARN("%s: dense split needs two GPUs, %zu found: off\n", __func__, gpus.size());
+        size_t n_gpu = 0;
+        std::string rates;
+        for (const auto & d : model.devices) {
+            if (!ggml_backend_dev_is_gpu(d.dev)) { continue; }
+            n_gpu++;
+            const auto * r = llama_gpu_probe_find_fork(d.dev);
+            rates += format(" %s %.1f", ggml_backend_dev_name(d.dev), r ? r->compute : -1.0);
+        }
+        // two GPUs and one left out by its probe (under 1/4 of the fastest): said, a contended probe silently cost Ergo its split (ergo2g e2g-def p1u, 2026-12-05)
+        if (llama_moe_get_opt("dense-split") || n_gpu >= 2) {
+            LLAMA_LOG_WARN("%s: dense split needs two GPUs, %zu of %zu qualify (probe compute:%s): off\n", __func__, gpus.size(), n_gpu, rates.c_str());
         }
         return;
     }
