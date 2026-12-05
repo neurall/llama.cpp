@@ -12312,7 +12312,18 @@ def cmd_stop(a):
         pick.add(tops.index(top_of(q)) + 1)
     if a.last:
         pick |= set(range(len(tops) - a.last + 1, len(tops) + 1))
-    if pick:
+    if pick:   # a picked list's kept servers are tasks of their own (setsid): they go with it (a kept server outlived `stop --match` 12-05 and hung the restarted list 12 min)
+        builds = set()
+        for n in list(pick):
+            if not 1 <= n <= len(tops): continue
+            for p in targets:
+                if top_of(p) != tops[n - 1]: continue
+                av = procs[p][0]
+                for k, x in enumerate(av):
+                    if x in ("-b", "--build") and k + 1 < len(av): builds |= {b for b in av[k + 1].split(",") if b}
+        for p in targets:
+            if builds and is_tool(procs[p][0]) and any(f"/{b}/" in procs[p][0][0] for b in builds):
+                pick.add(tops.index(top_of(p)) + 1)
         bad = sorted(n for n in pick if not 1 <= n <= len(tops))
         if bad:
             print(f"stop: no task {bad} (running: 1..{len(tops)}); nothing stopped")
