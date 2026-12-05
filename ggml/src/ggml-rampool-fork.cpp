@@ -1399,6 +1399,7 @@ GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us) {   // declared
             for (auto & tp : p->tensors) { for (int64_t e = 0; e < tp->n; ++e) { n += tp->rec[e].state == RP_READING ? 1 : 0; } }
         }
         if (n == 0 || ggml_time_us() - t0 > timeout_us) { break; }
+        if (g_rp_wait_hook) { g_rp_wait_hook(); }   // a card's eviction into RAM (put_begin) stays RP_READING until the moecache drains it: the same wait as rp_need's (Ergo lm 12k stall 2026-12-05)
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     p->decode.store(dec, std::memory_order_relaxed);
