@@ -11,6 +11,7 @@ ggml_tensor * llama_moe_side_take_fork();
 llm_graph_get_rows_fn llama_rs_inplace_getter_fork(llm_graph_input_rs * inp, const llama_ubatch & ub, uint32_t n_rs_seq);
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+bool llama_lm_split_fork();                                    // fork: --moe lm-split (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
 
@@ -548,6 +549,56 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         llama_lm_window_fork(n_layer, lo, hi);
         const int il = lo;
         GGML_ASSERT(il < n_layer && hi == il + 1 && "layer-major: the FFN half runs one layer");
+        // --moe lm-split=1 (research, user 2026-12-05): the FFN half over both cards, each a token range of the super-chunk with its copies of the dense
+        // weights (hc mix, router, shared expert, hc combine); the routed experts for all tokens on the layer's home card, where the walk holds the layer
+        if (llama_lm_split_fork() && ds_plan(64)) {
+            ggml_tensor * h = lm_rows_input_fork(*this, n_embd * hc);
+            const size_t NR = ds_r.size();
+            size_t xr = NR - 1;
+            for (size_t r = 0; r < NR; ++r) { if (ds_r[r].dev == model.dev_layer(il)) { xr = r; } }
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+            std::vector<ggml_tensor *> rh(NR), cr(NR), inj(NR), lg(NR), y(NR);
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * xr_rows = ggml_cont(ctx0, ds_rows(h, r));
+                rh[r] = ggml_reshape_3d(ctx0, xr_rows, n_embd, hc, xr_rows->ne[1]);
+                hc_mix m = build_hc_mix(rh[r], L[r].hc_ffn_norm, L[r].hc_ffn_down, L[r].hc_ffn_up, L[r].hc_ffn_inject, L[r].hc_ffn_down_inject, il);
+                cr[r] = m.cur; inj[r] = m.inject;
+                lg[r] = build_lora_mm(L[r].ffn_gate_inp, cr[r]);
+                ds_pin(ds_r[r].b);
+            }
+            ds_skip();
+            ggml_tensor * logits = lg[0], * call = cr[0];
+            for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, cr[r], 1); }
+            ds_pin(ds_r[xr].b);
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, cr[r], nullptr }); }
+            build_moe_ffn(call, llama_dsplit_mirror_fork(model, model.layers[il].ffn_gate_inp, ds_r[xr].dev),
+                    model.layers[il].ffn_up_exps, model.layers[il].ffn_gate_exps, model.layers[il].ffn_down_exps, nullptr,
+                    n_expert, n_expert_used, LLM_FFN_SILU, true, hparams.expert_weights_scale, LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+                    logits, model.layers[il].ffn_gate_up_exps);
+            for (size_t r = 0; r < NR; ++r) { y[r] = moe_ranges[r].out; }
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * f = y[r];
+                if (L[r].ffn_up_shexp != nullptr) {
+                    ggml_tensor * sh = build_ffn(cr[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
+                            L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    f = ggml_add(ctx0, f, ggml_mul(ctx0, sh, ggml_sigmoid(ctx0, build_lora_mm(L[r].ffn_gate_inp_shexp, cr[r]))));
+                }
+                ggml_tensor * o = build_hc_combine(rh[r], f, inj[r], il);
+                y[r] = ggml_reshape_2d(ctx0, o, n_embd * hc, o->ne[2]);
+                ds_pin(ds_r[r].b);
+            }
+            ggml_tensor * out = ds_join(y, 1, ds_backend(model.dev_layer(il)));
+            ggml_set_output(out);
+            cb(out, "lm_state_out", -1);
+            res->t_embd = out;
+            ggml_build_forward_expand(gf, out);
+            return;
+        }
         // the experts' intermediates per sub-chunk (lm-half-fork.h): as Strata's walk, the rows parked, the experts run once over all of them
         lm_ffn_half_fork(*this, n_embd * hc, [&](ggml_tensor * x, int64_t nt) {
             ggml_tensor * rh = ggml_reshape_3d(ctx0, x, n_embd, hc, nt);
