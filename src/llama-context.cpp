@@ -128,9 +128,7 @@ void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_abort = false; g_
 static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     if (g_cut_get() <= 0.0 || g_cut_t0 == 0) { return; }
     const int64_t now = ggml_time_us();
-    if (n_all != g_cut_call_all || n_done < g_cut_nm) {   // a new call: the one before ran whole
-        g_cut_base += g_cut_call_all.load(); g_cut_call_all = n_all; g_cut_nm = 0; g_cut_tm = now;
-    }
+    g_cut_call_all = n_all;   // the call's size (its start adds the call before to the base)
     if (ms_tok <= 0.0 && n_done > g_cut_nm) { ms_tok = (now - g_cut_tm) / 1e3 / (double) (n_done - g_cut_nm); }
     g_cut_tm = now; g_cut_nm = n_done; g_cut_total = g_cut_base + n_done;
     if (ms_tok > 0.0) { g_cut_ms = ms_tok; }
@@ -5806,6 +5804,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     g_decode_pass = pass_call;
     if (g_cut_get() > 0.0 && pass_call) {   // --moe cut: the clock starts at the request (llama_cut_request_fork, the server's slot launch); without a server at the first pass
         if (g_cut_t0 == 0) { g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); }
+        if (g_cut_call_all > 0) { g_cut_base += g_cut_call_all.load(); g_cut_call_all = 0; }   // a call starts: the one before ran whole
         g_cut_nm = 0; g_cut_tm = ggml_time_us();
     }
     if (const uint64_t tc = g_oom_tc.load(); tc > 0 && memory && n_tokens_all > 1) {   // after a CUDA out-of-memory (g_oom_tc): at most tc / cells tokens a pass
