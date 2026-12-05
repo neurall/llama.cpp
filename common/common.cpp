@@ -2245,7 +2245,11 @@ static void common_auto_pin(common_params & params) {
             }
             size_t phys = 0, commit = 0;
             host_room_fork(&phys, &commit);
-            const size_t room = host_room_fork_calc(phys, commit, host_job_room_fork(), vram);
+            // in MemAvailable terms (host_room_equiv_calc): the margin below is RAM for the OS, taken off the free RAM; the commit left is net of what others
+            // committed and keeps only a 0.5 GiB reserve. Taken off both, W10 without a page file (12-05: 21.6 GiB commit, 6.9 GiB VRAM) could not pin Inkling's
+            // 10.6 GiB whole (14.7 < 10.6 + 4 + 0.4) and ran it from a part-filled RAM pool: 250-410 instead of 525-538 prompt i/s
+            const auto back = [](size_t x) { return x == SIZE_MAX ? x : x + HOST_COMMIT_MARGIN_BACK; };
+            const size_t room = host_room_fork_calc(phys, back(commit), back(host_job_room_fork()), vram);
             if (room < avail) {
                 LOG_INF("%s: %.1f GiB of host memory for the pin: %.1f GiB of commit left less %.1f GiB of free VRAM the devices commit too (RAM %.1f GiB free)\n", __func__,
                         room / 1073741824.0, commit / 1073741824.0, vram / 1073741824.0, phys / 1073741824.0);
