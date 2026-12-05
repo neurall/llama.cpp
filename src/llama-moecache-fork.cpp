@@ -10960,6 +10960,17 @@ static void rp_learn(moe_cache * mc, size_t pool_bytes) {
 }
 // Pinned host memory costs every card VRAM for its mapping (GLM 3.5, 101.9 GiB pinned: ~150 MiB per card). Pinned after the expert pool was sized, it ate the
 // margin and cuBLAS found no memory at the first prompt (2026-11-07). So the pool's bytes are pinned here, before the sizing, whose free VRAM then includes that cost.
+// the memory ledger (user 2026-12-05: "right order, right api on each os"): free RAM and what this process may still allocate, from the OS at that moment
+// (Windows: GlobalMemoryStatusEx ullAvailPhys / ullAvailPageFile, the commit left; Linux: MemAvailable less CMA). One line per stage of the pool's start.
+static void mem_ledger(const char * stage) {
+#ifdef _WIN32
+    size_t phys = 0, commit = 0;
+    host_room_fork(&phys, &commit);
+    LLAMA_LOG_WARN("moe-cache: memory ledger %s: free RAM %.2f GiB, commit left %.2f GiB\n", stage, phys / 1073741824.0, commit / 1073741824.0);
+#else
+    LLAMA_LOG_WARN("moe-cache: memory ledger %s: available %.2f GiB\n", stage, mem_available_bytes() / 1073741824.0);
+#endif
+}
 static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string & section) {
     const char * rv = moe_opt("rampool");
     if (!rv || atoi(rv) == 0 || !gpu) { return; }
@@ -10967,8 +10978,8 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
     if (want == 0) { return; }
     mc->pin_buft = ggml_backend_dev_host_buffer_type(gpu);
     const int64_t t0 = ggml_time_us();
+    ggml_backend_reg_t greg = ggml_backend_dev_backend_reg(gpu);   // the piece's cards: those of the pool's backend
 #ifndef _WIN32
-    ggml_backend_reg_t greg = ggml_backend_dev_backend_reg(gpu);
     mc->rp_pin   = (bool (*)(void *, size_t)) ggml_backend_reg_get_proc_address(greg, "ggml_backend_cuda_pin_range_fork");
     mc->rp_unpin = (void (*)(void *)) ggml_backend_reg_get_proc_address(greg, "ggml_backend_cuda_unpin_range_fork");
     if (!mc->rp_pin || !mc->rp_unpin) {   // a backend's own name (Vulkan: host-memory import of the pool pieces)
@@ -10976,7 +10987,16 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
         mc->rp_unpin = (void (*)(void *)) ggml_backend_reg_get_proc_address(greg, "ggml_backend_unpin_range_fork");
     }
     if (!mc->rp_unpin) { mc->rp_pin = nullptr; }
-    if (mc->rp_pin && want >= RP_PIECE) {
+#endif
+    // Windows too (user 2026-12-05: "right order, right api on each os"): one piece here, the chunks after the VRAM pool and the compute buffers (rp_alloc pins
+    // each one, checked against GlobalMemoryStatusEx's commit left at that moment). All pieces pinned before the sizing took the commit the VRAM pool needs under
+    // WDDM: Qwen3.8 14k W10 without page file, 13.0 GiB pinned, then "cudaMalloc failed: out of memory" for the 2470 MiB pool (b17509 the same at 10.0 GiB)
+#ifdef _WIN32
+    constexpr bool piece_only = true;
+#else
+    const bool piece_only = mc->rp_pin != nullptr;
+#endif
+    if (piece_only && want >= RP_PIECE) {
         // The pool's chunks are pinned after the fill (rp_alloc, rp_pin_raw), so after the sizing: one piece is pinned here, and what it took of each card's VRAM
         // (PC1: 2 MiB per GiB, a GPU page table entry per 4 KiB page) is left free at the sizing for every other GiB of the budget. shortcut: reserved for the
         // whole budget, a pool that turns out smaller leaves the difference unused (2 MiB per GiB per card), a reserve from the fill's own plan if that shows.
@@ -11020,7 +11040,6 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
         }
         mc->rp_pin = nullptr;   // no piece: the old way below (it stops at the first piece that fails too)
     }
-#endif
     // one piece per full chunk, never more than the budget (left over ones are freed after the open). The pieces are populated and pinned on several threads:
     // one thread took 35 s for GLM 3.0's 101 GiB (0.2 s populate + 0.07 s register per GiB, before the first token); --moe pin-threads=N (default 4, 1 = the old serial loop).
     // shortcut: a piece that fails ends the run of pieces after it too (the prefix that got a buffer stays), a refused pin falls back to pageable inside the allocator as before.
@@ -12834,7 +12853,9 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         // n_slots < 0: fill each device's free VRAM (called after KV/compute buffers
         // exist), leaving a margin for the compute graph growing by the cache chain.
         // ponytail: one slot count per device, uniform over that device's layers.
+        mem_ledger("before the pin piece");
         rp_prepin(mc, ggml_backend_buft_get_device(groups.begin()->first), profile_path(model));
+        mem_ledger("after the pin piece");
         ggml_backend_dev_t sz_dev = nullptr;   // the last sizing (slots_for): the block pool fills the rest of its last round from it
         size_t sz_free = 0, sz_margin = 0, sz_area = 0, sz_pins = 0;
         int64_t sz_stored = -1;
@@ -14365,7 +14386,9 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             LLAMA_LOG_WARN("moe-cache: nothing preloaded: the cache has no blocks to fill\n");
         }
         g_boot_model = &model;
+        mem_ledger("after the VRAM pool, before the RAM pool");
         rp_setup(mc, model);
+        mem_ledger("after the RAM pool");
         rp_leave_mapping(mc);
 #ifndef _WIN32
         if (moe_opt("pool-nomap")) {   // a read of the no-access expert space names its reader in the log, then the default crash
