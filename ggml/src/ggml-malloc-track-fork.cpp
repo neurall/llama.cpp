@@ -143,12 +143,20 @@ size_t ph_grow(char * at, size_t want, void *) {
     }
     return got;
 }
+// a big free range before the pool: its pages go back to the system (the heap's head and links at its start, the footer at its end stay). The pool's part is
+// pinned and locked: it stays (its blocks are the pool's, taken back by a later shrink of the heap).
+void ph_on_free(char * lo, char * hi) {
+    if (hi > g_fence) { hi = g_fence; }
+    char * a = (char *) (((uintptr_t) lo + 4096 + 4095) & ~(uintptr_t) 4095), * e = (char *) (((uintptr_t) hi - 4096) & ~(uintptr_t) 4095);
+    if (e > a) { (void) madvise(a, (size_t) (e - a), MADV_DONTNEED); }
+}
 bool ph_on() {
     if (g_ph_state == 0) {
         const char * v = getenv("LLAMA_PHEAP");
         g_ph_state = (v && v[0] == '0') ? 2 : 1;
         if (!va_setup()) { g_ph_state = 2; }
         g_ph.grow = ph_grow;
+        g_ph.on_free = ph_on_free;
     }
     return g_ph_state == 1;
 }

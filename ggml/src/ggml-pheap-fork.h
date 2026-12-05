@@ -16,6 +16,7 @@ struct heap {
     char * base = nullptr, * top = nullptr, * lim = nullptr;
     size_t (*grow)(char * at, size_t want, void * ud) = nullptr;   // bytes made usable at `at` (a contiguous prefix of want), 0: none
     void * ud = nullptr;
+    void (*on_free)(char * lo, char * hi) = nullptr;   // a free range of at least 4 MiB formed (its pages may go back to the system)
     char * bin[NB] = {};
     uint64_t map[NB / 64] = {};
     size_t used = 0, n_grow = 0;
@@ -89,12 +90,13 @@ inline void give(heap & h, char * b) {
         b -= ps; unlink(h, b); s += ps;
     }
     char * n = b + s;
-    if (n == h.top) { h.top = b; return; }   // into the wilderness
+    if (n == h.top) { h.top = b; if (h.on_free && (size_t) (h.lim - b) >= ((size_t) 4 << 20)) { h.on_free(b, h.lim); } return; }   // into the wilderness
     if (!(hd(n) & INUSE)) { unlink(h, n); s += bsize(n); }
     else { hd(n) &= ~PINUSE; }
     hd(b) = s | PINUSE;
     foot(b);
     link(h, b);
+    if (h.on_free && s >= ((size_t) 4 << 20)) { h.on_free(b, b + s); }
 }
 inline bool owns(const heap & h, const void * p) { return (const char *) p >= h.base && (const char *) p < h.top; }
 // user pointer -> block (an aligned allocation has a tag before its pointer)

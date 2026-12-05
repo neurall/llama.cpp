@@ -956,6 +956,21 @@ static size_t mem_available_bytes() {
 }
 
 // MemAvailable, or less where a container's limit (cgroup v2 memory.max - memory.current) leaves less: pinned pages count against that limit too
+// kernel memory pinning grows (kB): VmallocUsed + PageTables from /proc/meminfo; 0 elsewhere
+static size_t kernel_pin_kb() {
+    size_t kb = 0;
+#ifdef __linux__
+    if (FILE * f = fopen("/proc/meminfo", "r")) {
+        char line[256];
+        unsigned long long v = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "VmallocUsed: %llu kB", &v) == 1 || sscanf(line, "PageTables: %llu kB", &v) == 1) { kb += (size_t) v; }
+        }
+        fclose(f);
+    }
+#endif
+    return kb;
+}
 static size_t ram_avail_bytes() {
     size_t a = mem_available_bytes();
 #ifdef __linux__
@@ -10900,7 +10915,7 @@ static void rp_learn(moe_cache * mc, size_t pool_bytes) {
 static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string & section) {
     const char * rv = moe_opt("rampool");
     if (!rv || atoi(rv) == 0 || !gpu) { return; }
-    const size_t want = rp_start_want(mc, section);
+    const size_t want0 = rp_start_want(mc, section), want = want0;
     if (want == 0) { return; }
     mc->pin_buft = ggml_backend_dev_host_buffer_type(gpu);
     const int64_t t0 = ggml_time_us();
@@ -10921,8 +10936,19 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
             ggml_backend_dev_memory(d, &f, &t);
             f0.push_back({ d, f });
         }
+        const size_t k0 = kernel_pin_kb();
         ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, RP_PIECE);
         if (b) {
+            // what one pinned GiB costs the kernel (the driver's page arrays in vmalloc, page tables): PC1 580 driver ~12 MiB a GiB, 2.7 GiB for a 227 GiB pool,
+            // most of the 4 GiB reserve; uncounted, the pin under the fill drove the kernel into swap at 11 GiB free (Ergo rel_q4za, 2026-12-05). The start shrinks by it.
+            const size_t k1 = kernel_pin_kb(), cost = k1 > k0 ? (k1 - k0) * 1024 : 0;
+            if (cost > 0 && mc->rp_want0 != SIZE_MAX) {
+                const size_t cut = (size_t) ((double) mc->rp_want0 * cost / (double) (RP_PIECE + cost));
+                LLAMA_LOG_WARN("moe-cache: rampool: one pinned GiB costs the kernel %.1f MiB (vmalloc + page tables): start %.1f -> %.1f GiB so the reserve stays free\n",
+                        cost / 1048576.0, mc->rp_want0 / 1073741824.0, (mc->rp_want0 - cut) / 1073741824.0);
+                mc->rp_want0 -= cut;
+            }
+            const size_t want = mc->rp_want0 != SIZE_MAX ? mc->rp_want0 : want0;
             size_t per = 0;
             for (const auto & x : f0) {
                 size_t f = 0, t = 0;
