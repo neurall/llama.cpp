@@ -6038,7 +6038,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return true;
     }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
-    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
+    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || model.arch == LLM_ARCH_QWEN35MOE || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
     struct lm_meas_t {   // a passes call's drive bytes and re-reads (the RAM pool's per-expert read epoch: read twice in a call = evicted and revisited), at its end
         bool on = false; double c0 = 0.0, h0 = 0.0, M = 0.0, later = 0.0; uint32_t k = 0;
         ~lm_meas_t() {
