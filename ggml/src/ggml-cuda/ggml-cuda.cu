@@ -2667,7 +2667,9 @@ static void * ggml_cuda_host_malloc(size_t size) {
         return nullptr;
     }
 
-    if (void * hp = ggml_cuda_heap_pinned(size)) { return hp; }
+    // shortcut: pinned host buffers stay outside the pool heap: inside it the pool's chunks are registered in 64 MiB pieces and a copy across two of them fails
+    // ("invalid argument", Ergo rel_q4zc load 2026-12-05); a heap buffer needs its copies split at registration edges first. ggml_cuda_heap_pinned kept for that.
+    if (getenv("GGML_CUDA_HEAP_PINNED")) { if (void * hp = ggml_cuda_heap_pinned(size)) { return hp; } }
     void * ptr = nullptr;
     cudaError_t err = cudaMallocHost((void **) &ptr, size);
     if (err != cudaSuccess) {
@@ -3077,7 +3079,7 @@ static char * ggml_cuda_hugefs_map(size_t size, const std::string & key, std::un
 
 extern "C" bool ggml_pheap_on_fork(void);   // ggml-malloc-track-fork.cpp
 static void * ggml_cuda_host_malloc_registered(size_t size) {
-    if (ggml_pheap_on_fork()) { return nullptr; }   // the pool heap serves it (ggml_cuda_host_malloc: heap + register in place)
+    if (getenv("GGML_CUDA_HEAP_PINNED") && ggml_pheap_on_fork()) { return nullptr; }   // the pool heap serves it (ggml_cuda_host_malloc: heap + register in place)
     if (size < (1ull << 30) || getenv("GGML_CUDA_NO_PINNED") != nullptr || getenv("GGML_CUDA_NO_REGISTERED") != nullptr || g_cuda_pin_gave_up) {   // NO_REGISTERED: plain cudaMallocHost (experiment)
         return nullptr;
     }
