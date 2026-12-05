@@ -2,6 +2,7 @@
 #include "../ggml/src/ggml-evlog-fork.h"
 #include "llama-context.h"
 #include "llama-layermajor-fork.h"
+#include "llama-model.h"
 
 void llama_lm_window_set_fork(int lo, int hi);            // fork: layer-major (llama-graph.cpp)
 bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uint32_t n_layer, double state_b, lm_in & in);   // fork: layer-major planner inputs (llama-moecache-fork.cpp)
