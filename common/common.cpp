@@ -2612,10 +2612,17 @@ static void common_moe_cache_auto_impl(common_params & params) {
             // the pool's least: a stream ring, not a whole layer (Ergo: 4 GiB of experts a layer against 6.9 GiB free left no room and the spill never ran on W10)
             // --moe spill-hold=1 (dense_passes, user 2026-12-05 "split dense"): room for one whole layer of experts, so a layer-major prompt holds the layer over its
             // chunks (Ergo 8g, p1f: a 4.43 GB layer did not fit, 36 chunks copied it 36 times, 41 s a layer); with no room left beside it every layer's dense spills
+            // default on (2026-12-05: Ergo 8g p1m 104-126 ms a token held against 246-261 without; Qwen3.6 at 1.9-2.0 GB the hold was in the best group of every
+            // wave); spill-hold=0 = the stream ring. Unset and a whole layer does not fit even with every dense weight out: the stream ring (K3-size layers)
             const char * sh = llama_moe_get_opt("spill-hold");
-            const bool hold = sh && atoi(sh) != 0;
+            const bool hold_set = sh != nullptr;
             const double layer_exps = (double) expert_bytes / std::max<size_t>(1, dl.size());
-            const double expert_least = hold ? layer_exps : std::min(layer_exps, (double) ((size_t) 1 << 30));
+            const double ring_least = std::min(layer_exps, (double) ((size_t) 1 << 30));
+            bool hold = hold_set ? atoi(sh) != 0 : true;
+            if (hold && !hold_set && (double) vram_free - fixed - layer_exps <= 0) { hold = false; }
+            const double expert_least = hold ? layer_exps : ring_least;
+            LOG_WRN("%s: dense spill: %s (a layer of experts %.2f GiB%s)\n", __func__, hold ? "hold one whole layer of experts" : "stream ring",
+                    layer_exps / 1073741824.0, hold_set ? ", --moe spill-hold" : ", default");
             double room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least;
             // short of room (user 2026-12-05: "thats the whole point to create pressure, we need to solve smart"): the output weight goes to RAM too (a prompt
             // pass computes the logits of one row; Qwen3.6 35B on 2.0 GiB: 0.5 GiB of it was all the "outside the layers" that made the spill refuse)
