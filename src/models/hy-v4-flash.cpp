@@ -1,5 +1,6 @@
 #include "models.h"
 #include "lm-half-fork.h"
+#include "../llama-dsplit-fork.h"
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
@@ -8,7 +9,11 @@ int  llama_lm_phase_fork();                                    // fork: which ha
 #include "llama-kv-cache-dsa.h"
 #include "llama-kv-cache-dsa-iswa.h"
 
+#include <algorithm>
 #include <cmath>
+
+// fork (llama-graph.cpp): the index in ds_r of the expert card's range (as deepseek4.cpp)
+size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
 
 // hy_v4 iHC, gated MLA and sinks, plus: sparse and sliding-window layers over one MLA geometry,
 // sandwich norms, and routed experts at n_expert_latent instead of n_embd
@@ -1066,7 +1071,101 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
     }
     cb(inpL, "hc_init", -1);
 
-    for (int il = lm_lo; il < lm_hi; ++il) {
+    // ---- fork: dense split (token ranges, one per card; as deepseek4.cpp) --------------------------------------------------------------------------------
+    // The attention (its pools and the DSA selection read the whole cache) and Engram (its rows are the batch's) stay whole: the ranges are gathered on the
+    // layer's card, run there with the one-card builders and are cut again. Per range, on its card with its own copies of the dense weights: the
+    // hyper-connection mix and merge, the norms, the router, the latent down / up projections, the shared expert and the leading dense FFNs. The routed
+    // experts are shared by id range (build_moe_ffn in range mode with the ranges' router logits).
+    bool ds_done = false;
+    {
+        const bool ds_ok = lm_lo == 0 && lm_hi == n_layer && lm_phase == 0 && !ubatch.embd && !cparams.embeddings_nextn &&
+                std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
+        if (ds_ok && ds_plan(64)) {
+            const size_t NR = ds_r.size();
+            std::vector<ggml_tensor *> x(NR), residual(NR), post(NR), cur_r(NR), ffn_in(NR), f(NR), lg(NR), rin(NR);
+            for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
+            const auto gather = [&](const std::vector<ggml_tensor *> & v, int dim, ggml_backend_t b) {
+                ds_skip();
+                ggml_tensor * all = v[0];
+                for (size_t r = 1; r < v.size(); ++r) { all = ggml_concat(ctx0, all, v[r], dim); }
+                ds_pin(b);
+                return all;
+            };
+            for (int il = 0; il < n_layer; ++il) {
+                std::vector<llama_layer> L;
+                for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+                ggml_backend_t bl = ds_backend(model.dev_layer(il));
+                const int e = static_cast<const llama_model_hy_v4_flash &>(model).engram_index(il);
+                if (e >= 0 && !engram_rows.empty()) {
+                    ggml_tensor * all = gather(x, 2, bl);
+                    ds_skip();
+                    all = build_engram(model, all, engram_rows[e], engram_valid[e], il);
+                    ds_pin(bl);
+                    for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(all, r)); ds_pin(ds_r[r].b); }
+                }
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    residual[r] = x[r];
+                    { hc_pre hp = build_hc_pre(x[r], L[r].hc_attn_fn, L[r].hc_attn_scale, L[r].hc_attn_base, il); cur_r[r] = hp.cur; post[r] = hp.post; }
+                    cur_r[r] = build_norm(cur_r[r], L[r].attn_norm, nullptr, LLM_NORM_RMS, il);
+                    ds_pin(ds_r[r].b);
+                }
+                ggml_tensor * all = gather(cur_r, 1, bl);
+                ds_skip();
+                ggml_tensor * att = build_attention(model, inp_attn, inp_pool, all, inp_pos, il);
+                ds_pin(bl);
+                const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * h = build_hc_post(ggml_cont(ctx0, ds_rows(att, r)), residual[r], post[r], il);
+                    residual[r] = h;
+                    { hc_pre hp = build_hc_pre(h, L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il); cur_r[r] = hp.cur; post[r] = hp.post; }
+                    ffn_in[r] = build_norm(cur_r[r], L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
+                    if (dense) {
+                        f[r] = build_ffn(ffn_in[r], L[r].ffn_up, NULL, NULL, L[r].ffn_gate, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    } else {
+                        lg[r]  = build_lora_mm(L[r].ffn_gate_inp, ffn_in[r]);
+                        rin[r] = L[r].ffn_routed_down ? build_lora_mm(L[r].ffn_routed_down, ffn_in[r]) : ffn_in[r];
+                    }
+                    ds_pin(ds_r[r].b);
+                }
+                if (!dense) {
+                    const size_t xr = llama_ds_xr_fork(ds_r);
+                    ggml_tensor * logits = gather(lg, 1, ds_r[xr].b);
+                    ggml_tensor * call   = gather(rin, 1, ds_r[xr].b);
+                    moe_ranges.clear();
+                    for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, rin[r], nullptr }); }
+                    const auto & ml = model.layers[il];
+                    build_moe_ffn(call, nullptr, ml.ffn_up_exps, ml.ffn_gate_exps, ml.ffn_down_exps,
+                            llama_dsplit_mirror_fork(model, ml.ffn_exp_probs_b, ds_r[xr].dev), n_expert, n_expert_used, LLM_FFN_SILU,
+                            hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
+                    std::vector<ggml_tensor *> mo(NR);
+                    for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+                    moe_ranges.clear();
+                    for (size_t r = 0; r < NR; ++r) {
+                        ds_skip();
+                        ggml_tensor * m = L[r].ffn_routed_up ? build_lora_mm(L[r].ffn_routed_up, mo[r]) : mo[r];
+                        ggml_tensor * sh = build_ffn(ffn_in[r], L[r].ffn_up_shexp, NULL, NULL, L[r].ffn_gate_shexp, NULL, NULL, L[r].ffn_down_shexp, NULL, NULL,
+                                NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                        f[r] = ggml_add(ctx0, m, sh);
+                        ds_pin(ds_r[r].b);
+                    }
+                }
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * c = build_norm(f[r], L[r].ffn_post_norm, nullptr, LLM_NORM_RMS, il);
+                    x[r] = build_hc_post(c, residual[r], post[r], il);
+                    ds_pin(ds_r[r].b);
+                    ggml_build_forward_expand(gf, x[r]);
+                }
+            }
+            // the ranges back together (the hyper-connection stack is [n_embd, hc, tokens]) on the output card; the tail below takes the output rows
+            inpL = ds_join(x, 2, ds_backend(model.dev_output()));
+            ds_done = true;
+        }
+    }
+
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         const auto & layer = model.layers[il];
 
         // Engram writes into the streams before the attention pre-mix reads them
