@@ -207,12 +207,18 @@ extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
         fclose(f);
     }
 #endif
-    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+    // the VRAM this process took: free at the first reading less free now (total - free counted the real card past --moe sim-vram's: a 24 GiB 3090 at
+    // sim-vram 8 GiB read 16 GiB used before any allocation, the pin got 0 of a 20 GiB commit, Inkling rel_q5i 12-05)
+    static size_t base[64] = {};
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lk(mu);
+    for (size_t i = 0; i < ggml_backend_dev_count() && i < 64; ++i) {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
         if (ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
         size_t fr = 0, tot = 0;
         ggml_backend_dev_memory(d, &fr, &tot);
-        used += tot > fr ? tot - fr : 0;
+        if (base[i] == 0) { base[i] = fr; }
+        used += base[i] > fr ? base[i] - fr : 0;
     }
     return lim > used ? lim - used : 0;
 }
