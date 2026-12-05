@@ -838,3 +838,16 @@ Commits of these three days whose message did not say whether they fix a fault (
 - Cause: the spilled layers' experts run on the CPU (op offload off at ubatch 512) and each CPU thread reads its own copy from the file; the estimate assumes the card computes them. Plus VRAM ring fragmentation: "no run of 32 blocks in class 0 (45 usable, longest run 43)", whole entries left out.
 - Fix planned (dense_passes): GPU when tokens >= n* (CPU dot rate / link rate, measured), experts and streamed dense alike; one read per expert shared by the CPU threads.
 - Class: estimator ignores where the op actually runs.
+
+## 12-05 20:00 Ergo 8g: Windows commit reading left no commit after the pin (wave 2, all 6 cells failed)
+- Seen: p1i (0c42f71bad, sim-commit read as Windows reads it) on Ergo pf12k, `--pcs 3,6.8vram,28ram,20commit`: pin 9.7 GiB (p1h: 6.2). "sim-commit: CUDA_Host refuses 512.2 MiB, 140.6 MiB of commit left", then "pool-nomap: read of an expert tensor's no-access space ... by libcuda.so.1" from cuMemcpyHtoDAsync in ggml_backend_sched_upload_weight_file (4 cells); k2 `GGML_ASSERT(lb && "layer-major: no host memory for the state rows")` (493 MiB refused, 65 MiB left). W10 runs the same rule, so it would fail the same way.
+- Cause: the add-back of the 4 GiB RAM margin to the commit left (right for a whole pin, Inkling) also fed the part pin. A part pin means weights stream, and the scheduler's read ring (512 MiB), layer-major's state rows, the CPU-side graph buffers and the RAM pool's first piece all come after the pin. The ring's fallback copied from input->data (the no-access space).
+- Fix 805b85253e: part pin without the add-back (p1h's 6.2 GiB, 3.6 GiB left, ran); ring of 16/8/4 chunks, else a pageable chunk read from the file, never input->data; layer-major without state rows runs the call as passes (logged).
+- Open: the exact working set after the pin, computed (ring, state rows, CPU graph, KV host), so dense takes the rest (placement order: dense first in RAM).
+- Class: budget ignores buffers allocated after it; fallback reads memory with no bytes.
+
+## 12-05 20:00 kv-q8-start decided on the model's maximum context, not the request
+- Seen: Ergo p1h: "q8_0 from the first request (more than 25% ...)" with -c unset (context 1048576, the model maximum) for a 15778-token request whose f16 KV fits (kv-fit: f16 up to 26624 tokens).
+- Cause: the kv-q8-start rule compares the KV of the context (1M) with the room, not that of the request.
+- Fix: open (the rule takes the request's cells; the tier per request is already computed by kv-fit).
+- Class: estimator input (configured maximum instead of the actual request).
