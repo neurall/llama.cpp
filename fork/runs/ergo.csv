@@ -8,3 +8,4 @@ ergo-i-off,ergo,2,pf12k1k,1024,--moe layer-major=0,
 ergo-lm12k,ergo,1,pf12k1k,16,--moe layer-major=1,
 ergo-off12k,ergo,1,pf12k1k,16,--moe layer-major=0,
 ergo-lm12k-nan,ergo,2,pf12k1k,16,--moe layer-major=1,--env GGML_SCHED_NAN_CHECK=1 --env GGML_SCHED_NAN_CHECK_MIN_SPLITS=1
+ergo-lm12k-poison,ergo,2,pf12k1k,16,--moe layer-major=1 --moe poison=3,--env GGML_SCHED_NAN_CHECK=1 --env GGML_SCHED_NAN_CHECK_MIN_SPLITS=1
