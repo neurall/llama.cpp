@@ -19,6 +19,8 @@ void llama_lm_window_fork(int n_layer, int & lo, int & hi) {
 static std::atomic<int> g_lm_phase_fork{0};
 void llama_lm_phase_set_fork(int ph) { g_lm_phase_fork.store(ph); }
 int llama_lm_phase_fork() { return g_lm_phase_fork.load(); }
+// --moe lm-split=1 (research, user 2026-12-05): a layer-major FFN half splits its tokens over the cards (the model's builder decides whether it can, ds_plan)
+bool llama_lm_split_fork() { static const bool on = [] { const char * e = llama_moe_get_opt("lm-split"); return e && atoi(e) != 0; }(); return on; }
 int llama_lm_window_key_fork() { return g_lm_win_lo_fork.load() * 65536 + (g_lm_win_hi_fork.load() & 0xffff) + (g_lm_phase_fork.load() << 24); }
 #include "llama-router-fork.h"   // llm_router_weights_fork: the router behind a selection the model computed itself
 #include "llama-nextnrows-fork.h"
@@ -7087,7 +7089,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     // as a dense split while its graph had no ranges; the balance's "0 cards in the range" was the only trace.
     const auto refuse = [&](const char * why) {
         static int n_log = 0;
-        if (llama_dsplit_cur_fork() == 1 && n_log++ < 4) {
+        if ((llama_dsplit_cur_fork() == 1 || (llama_lm_phase_fork() == 2 && llama_lm_split_fork())) && n_log++ < 4) {
             LLAMA_LOG_WARN("DECISION dense_split: the planner chose it for this pass of %lld tokens, the graph is built without ranges: %s\n", (long long) n_tokens, why);
         }
         return false;
@@ -7107,7 +7109,8 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     const int cur = llama_dsplit_cur_fork();
     const bool single = cur == 0 && one_range && llama_dsplit_single_pays_fork(model, n_tokens);
     llama_dsplit_single_dev_fork(nullptr);   // set below when this graph is a one-range pass: it reads the copies, so it goes behind them
-    if (!sched || (cur != 1 && !single) || n_tokens < std::max(min_tok, min_tokens)) {
+    const bool lm_split = llama_lm_phase_fork() == 2 && llama_lm_split_fork();   // a layer-major FFN half under --moe lm-split: the switch is the choice
+    if (!sched || (cur != 1 && !single && !lm_split) || n_tokens < std::max(min_tok, min_tokens)) {
         return false;   // (a pass under the minimum is the rule, not a refusal: a call's last few tokens)
     }
     // a split is possible only when every layer's dense part sits on a card (user 2026-12-05 "it must consider split only when split is possible"): under stock
@@ -7115,6 +7118,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     for (int il = 0; il < n_layer; ++il) {
         if (ggml_backend_dev_type(model.dev_layer(il)) == GGML_BACKEND_DEVICE_TYPE_CPU) { return refuse("a layer runs on the CPU (stock placement): no split"); }
     }
+    if (lm_split && !llama_dsplit_ready_fork(model)) { return refuse("layer-major split: the dense copies are not on the cards"); }
     if (ubatch.n_seqs != 1)    { return refuse("the pass holds more than one sequence"); }
     if (cparams.n_rs_seq != 0) { return refuse("the context keeps recurrent state per sequence"); }
     if (!loras->empty()) {
