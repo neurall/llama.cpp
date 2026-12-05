@@ -71,6 +71,8 @@ void ggml_vk_buffer_copy_n(const vk_buffer_copy_region * regions, size_t n);
 void ggml_vk_buffer_memset_async(vk_context& ctx, vk_buffer& dst, size_t offset, uint32_t c, size_t size);
 void ggml_vk_buffer_memset(vk_buffer& dst, size_t offset, uint32_t c, size_t size);
 vk_buffer ggml_vk_buffer_from_host_ptr(vk_device & device, void * ptr, size_t size);
+bool ggml_vk_pin_range_fork(void * ptr, size_t size);
+void ggml_vk_unpin_range_fork(void * ptr);
 
 // pipelines
 size_t vk_tensor_offset(const ggml_tensor * tensor);
