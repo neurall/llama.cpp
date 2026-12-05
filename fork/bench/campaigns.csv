@@ -14730,3 +14730,6 @@ rel_q4z-ergo-i-pf12k1k,2026-12-05 01:09:20,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-
 rel_q4za-ergo-i-pf12k1k,2026-12-05 01:19:52,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4za variants v test pf12k n=2,,
 rel_q4zb-ergo-i-pf12k1k,2026-12-05 01:30:37,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4zb variants v test pf12k n=2,,
 rel_q4zb-ergo-i-pf12k1k,2026-12-05 01:37:18,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4zb variants v test pf12k n=2,,
+rel_q4zb-ergo-i-pf12k1k,2026-12-05 01:43:12,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4zb variants v test pf12k n=2,,
+rel_q4zc-ergo-i-pf12k1k,2026-12-05 01:55:13,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4zc variants v test pf12k n=2,,
+rel_q4zd-ergo-i-pf12k1k,2026-12-05 02:01:02,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4zd variants v test pf12k n=2,,
