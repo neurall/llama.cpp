@@ -10179,11 +10179,11 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
             el = time.time() - x["t0"]
             rows.append(f"  {slots[i]['card']}.{slots[i]['k']} {x['r']['name'][:NAMEW[0]]:<{NAMEW[0]}} {int(el // 60):>3}:{int(el % 60):02d}  {last[:LIVE_W - NAMEW[0] - 16]}")
         txt = col(1, f"--pcs: {len(run)} running, {len(todo)} queued, {done0 - len(todo) - len(run)} done, {len(bad)} failed") + ("\n" + "\n".join(rows) if rows else "")
+        live_clear()   # the old frame goes only now, after the new one is built (slot_render reads 6 logs: erased first, the screen was blank for seconds)
         print(("\x1e" if os.environ.get("RUN_DAEMON") else "") + txt, flush=True); LIVE_UP[0] = txt.count("\n") + 1 if live_tty() else 0
 
     try:
         while (todo and not stop_new) or run:
-            live_clear()
             for i, x in list(run.items()):
                 if not x["ready"] and (x["p"].poll() is not None or (ino(x["logf"]) not in (None, x["ino"]) and "listening on" in open(x["logf"], errors="replace").read())):
                     x["ready"] = True   # a new server log (a start renames the old one) that says it listens: the next server of this card may start
@@ -10191,9 +10191,9 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                 rc = x["p"].returncode; res = cell_results(x["results"], x["t0"]); el = time.time() - x["t0"]; r = x["r"]
                 if rc or not res:
                     bad.append(x["tag"])
-                    if not keep_going and not stop_new: stop_new = True; print(col(31, f"--pcs: {x['tag']} failed (log {QDIR}/{x['tag']}.list.log): no new cell starts, the running ones finish"), flush=True)
+                    if not keep_going and not stop_new: stop_new = True; live_clear(); print(col(31, f"--pcs: {x['tag']} failed (log {QDIR}/{x['tag']}.list.log): no new cell starts, the running ones finish"), flush=True)
                 line = col(1, f"{r['name'][:NAMEW[0]]:<{NAMEW[0]}}") + f" {int(el // 60):>3}:{int(el % 60):02d} slot {slots[i]['card']}.{slots[i]['k']}  " + (col(31, "FAILED ") if rc or not res else "") + "  ".join(speed_txt(t, p) for t, p, *_ in res)
-                print(line, flush=True); CELL_LINES.append(line)
+                live_clear(); print(line, flush=True); CELL_LINES.append(line)
                 CELL_REC.append(dict(args=r.get("args") or "", tag=x["tag"], asked=int(r["tokens"]) if r.get("tokens") else 0, ref=None, sbno=own_build_no(r["_b"]), xfer="", sdate="", rid=run_id(f"{x['tag']}-{r['test']}"), build=r["_b"],
                                      prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"], name=r["name"], el=el, lt="", rc=rc or (0 if res else 1), res=res, st=None, stock_row=False))
                 del run[i]
@@ -10208,7 +10208,7 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                     t_short.setdefault(s["card"], time.time())
                     if time.time() - t_short[s["card"]] > 600:   # nothing of ours on the card and still no room: another process holds it
                         stop_new = True; bad.append(todo[k][1])
-                        print(col(31, f"--pcs: card {s['card']} has {free.get(s['card'], (0, 0))[1]} MiB free of the {need} a slot needs for 10 min with no slot on it: held by " + (", ".join(f"pid {p} {m} MiB" for p, m, c in gpu_holders() if c == s["card"]) or "?") + "; stopping"), flush=True)
+                        live_clear(); print(col(31, f"--pcs: card {s['card']} has {free.get(s['card'], (0, 0))[1]} MiB free of the {need} a slot needs for 10 min with no slot on it: held by " + (", ".join(f"pid {p} {m} MiB" for p, m, c in gpu_holders() if c == s["card"]) or "?") + "; stopping"), flush=True)
                         break
                     continue
                 t_short.pop(s["card"], None)
@@ -10224,7 +10224,7 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                            RUN_SLOT=f"{s['card']}.{s['k']}/{len(slots)}", RUN_SLOT_CPUS=s["cpus"], RUN_SLOT_HOTMAPS=hdir, QUEUE_HOLDS_LOCK="1")
                 with open(f"{QDIR}/{tag}.list.log", "w") as lf:
                     run[i] = dict(p=subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT), tag=tag, r=r, t0=time.time(), logf=logf, ino=ino(logf), ready=False, card=s["card"], results=f"{QDIR}/{tag}-{r['test']}.run.out")
-                print(col(90, f"  slot {s['card']}.{s['k']} port {s['port']} cpus {s['cpus']}: {tag} {r['test']}"), flush=True)
+                live_clear(); print(col(90, f"  slot {s['card']}.{s['k']} port {s['port']} cpus {s['cpus']}: {tag} {r['test']}"), flush=True)
             slot_frame(); time.sleep(2)
         live_clear()
     finally:
