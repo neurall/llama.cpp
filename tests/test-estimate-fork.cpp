@@ -559,6 +559,11 @@ int main() {
         check("--moe off runs stock, by hand", !off.cache && off.why.find("--moe off") != std::string::npos);
         const moe_place nofit = moe_place_pick(1, false, "", true, 12.0 * G, 10.9 * G);
         check("no room for the cache runs stock", !nofit.cache && nofit.why.find("the cache cannot fit") == 0);
+        // dense spill: Ergo on W10 (6.9 GiB free): layers of 0.36 GiB dense each, 3.5 GiB of room keeps the first 9 on the card, the rest spill
+        std::vector<double> dl(60, 0.36 * 1073741824.0);
+        check("dense spill: the first layers that fit keep their dense weights", moe_spill_from(dl, 3.5 * 1073741824.0) == 9);
+        check("dense spill: room for all: none spilled", moe_spill_from(dl, 30.0 * 1073741824.0) == 60);
+        check("dense spill: no room: every layer spilled", moe_spill_from(dl, 0.1 * 1073741824.0) == 0);
         check("a model with no layer the cache holds runs stock, also with --moe on", !moe_place_pick(2, false, "", false, need(14.6 * G, 13.1 * G, 2), free2).cache &&
               !moe_place_pick(2, false, "cache", false, need(14.6 * G, 13.1 * G, 2), free2).cache);
         const bool ink = moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight");   // Inkling 2 Mini, merged gate_up: held, the pool always

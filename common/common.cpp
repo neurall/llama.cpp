@@ -1283,6 +1283,34 @@ static size_t common_model_expert_bytes(const std::string & path_model) {
     return common_model_tensor_bytes(path_model, [](const char * name) { return strstr(name, "_exps") != nullptr || strstr(name, "token_embd") != nullptr; });
 }
 
+// each layer's dense bytes (blk.N tensors that are not experts), over all splits; the vector's size is the layer count
+static std::vector<double> common_model_dense_per_layer(const std::string & path_model) {
+    std::vector<double> v;
+    gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context * g0 = gguf_init_from_file(path_model.c_str(), gp);
+    if (!g0) { return v; }
+    const int64_t id = gguf_find_key(g0, "split.count");
+    const uint32_t n_split = id < 0 ? 1 : std::max<uint32_t>(1, gguf_split_count(g0, id));
+    gguf_free(g0);
+    char prefix[4096], path[4096];
+    const bool split = n_split > 1 && llama_split_prefix(prefix, sizeof(prefix), path_model.c_str(), 0, n_split);
+    for (uint32_t k = 0; k < n_split; k++) {
+        if (split) { llama_split_path(path, sizeof(path), prefix, k, n_split); }
+        gguf_context * g = gguf_init_from_file(split ? path : path_model.c_str(), gp);
+        if (!g) { continue; }
+        for (int64_t t = 0; t < gguf_get_n_tensors(g); t++) {
+            const char * name = gguf_get_tensor_name(g, t);
+            int il = -1;
+            if (sscanf(name, "blk.%d.", &il) == 1 && il >= 0 && strstr(name, "_exps") == nullptr) {
+                if ((size_t) il >= v.size()) { v.resize((size_t) il + 1, 0.0); }
+                v[(size_t) il] += (double) gguf_get_tensor_size(g, t);
+            }
+        }
+        gguf_free(g);
+    }
+    return v;
+}
+
 // free memory summed over GPUs, of the largest GPU, and the GPU count
 static std::string g_gpu_id;       // the GPUs' names and PCI bus ids, hashed: identifies the hardware (and the slot, so the link) in the placement record
 static std::vector<ggml_backend_dev_t> g_gpu_used;   // the GPUs whose memory the placement counts
@@ -2536,6 +2564,30 @@ static void common_moe_cache_auto_impl(common_params & params) {
             model_size / 1073741824.0, path.c_str());
         use_cache = place.cache;
         g_moe_place_stock = !place.cache;
+        // dense spill (moe_spill_from): the cache cannot fit only because of the dense weights: the last layers' dense part in RAM, the cache runs
+        if (!place.cache && cacheable && n_gpu > 0 && !shared_ram && f != "stock" && cache_need > vram_free) {
+            const std::vector<double> dl = common_model_dense_per_layer(params.model.path);
+            const double fixed = (double) (((size_t) 3 << 29) + ((size_t) n_gpu << 28));   // KV and compute buffers, as cache_need counts them
+            const double non_layer = (double) (model_size - expert_bytes) - [&] { double t = 0; for (double x : dl) { t += x; } return t; }();   // output, norms
+            const double expert_least = (double) expert_bytes / std::max<size_t>(1, dl.size());   // the pool's least: one layer's experts
+            const double room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least;
+            const int k = moe_spill_from(dl, room);
+            if (!dl.empty() && k < (int) dl.size() && room > 0) {
+                std::string pat = "^blk\\.(";
+                for (int il = k; il < (int) dl.size(); ++il) { pat += (il > k ? "|" : "") + std::to_string(il); }
+                pat += ")\\.";
+                static std::vector<std::string> keep;   // the override keeps a pointer to its pattern
+                keep.push_back(pat);
+                auto & tbo = params.tensor_buft_overrides;
+                tbo.insert(std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; }),
+                        llama_model_tensor_buft_override{ keep.back().c_str(), ggml_backend_cpu_buffer_type() });
+                use_cache = true; g_moe_place_stock = false;
+                decide_fork("placement", "cache, dense spill", string_format("the dense weights of layers %d-%zu (%.1f GiB) stay in RAM, layers 0-%d keep theirs on the "
+                        "card (%.1f GiB of room beside %.1f GiB of KV and buffers and one layer's experts): prompt passes take the spilled dense part to the card, decode "
+                        "runs it on the CPU", k, dl.size() - 1, [&] { double t = 0; for (size_t i = k; i < dl.size(); ++i) { t += dl[i]; } return t / 1073741824.0; }(),
+                        k - 1, room / 1073741824.0, fixed / 1073741824.0));
+            }
+        }
         llama_moe_decision_fork("stage", "placement decided", "");
         if (!g_moe_auto_mode.empty()) {
             ggml_set_abort_callback(moe_auto_abort_cb);   // a decision that is recorded may also be recorded as failed
