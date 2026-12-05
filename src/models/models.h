@@ -1652,6 +1652,9 @@ struct llama_model_ernie5_5 : public llama_model_deepseek4 {
                 int il) const;
 
         ggml_tensor * build_latent_moe(ggml_tensor * cur, int il) const;
+        struct ernie_route { ggml_tensor * probs, * selected, * routed; };   // fork: the latent MoE's routing and input (dense split ranges route on their card)
+        ernie_route   ernie_route_of(const llama_layer & layer, ggml_tensor * cur, int il) const;
+        ggml_tensor * ernie_moe_post(const llama_layer & layer, ggml_tensor * moe_out, ggml_tensor * cur, int il) const;
         ggml_tensor * build_layer_ffn_hc(ggml_tensor * rh, int il);   // fork (layer-major): the FFN of one layer on the hc-wide residual
 
         ggml_tensor * build_multimax(ggml_tensor * logits) const;

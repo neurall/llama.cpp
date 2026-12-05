@@ -3,6 +3,10 @@
 
 #include "llama-kv-cache-dsv4.h"
 #include "lm-half-fork.h"
+#include "../llama-dsplit-fork.h"
+
+// fork (llama-graph.cpp): the index in ds_r of the expert card's range (as deepseek4.cpp)
+size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
 
 #include <algorithm>
 #include <cmath>
@@ -447,12 +451,11 @@ ggml_tensor * llama_model_ernie5_5::graph::build_mla_attention(
     return build_mla_out(qk.q, k, kq_mask, qk.gate, n_kv_max, il);
 }
 
-ggml_tensor * llama_model_ernie5_5::graph::build_latent_moe(ggml_tensor * cur, int il) const {
-    const auto & layer = model.layers[il];
-
+// the latent MoE's routing of `cur` with `layer`'s weights (a dense split range passes its card's copies): split-feature routing (sigmoid(router 0) +
+// sigmoid(router 1)); the bias-corrected scores pick the experts, the plain scores, renormalized over the selection and scaled per expert, weight them;
+// the experts read the latent down projection
+llama_model_ernie5_5::graph::ernie_route llama_model_ernie5_5::graph::ernie_route_of(const llama_layer & layer, ggml_tensor * cur, int il) const {
     const int64_t nt = cur->ne[1];
-
-    // split-feature routing: sigmoid(router 0) + sigmoid(router 1)
     ggml_tensor * gate_inp = layer.ffn_gate_inp;
     ggml_tensor * router0 = ggml_view_2d(ctx0, gate_inp, n_embd, n_expert, gate_inp->nb[1], 0);
     ggml_tensor * router1 = ggml_view_2d(ctx0, gate_inp, n_embd, n_expert, gate_inp->nb[1], n_expert*gate_inp->nb[1]);
@@ -462,12 +465,9 @@ ggml_tensor * llama_model_ernie5_5::graph::build_latent_moe(ggml_tensor * cur, i
             ggml_sigmoid(ctx0, ggml_mul_mat(ctx0, router1, cur)));
     cb(probs, "ffn_moe_probs_split", il);
 
-    // the bias-corrected scores pick the experts, the plain scores weight them
     ggml_tensor * selected = ggml_argsort_top_k(ctx0, ggml_add(ctx0, probs, layer.ffn_exp_probs_b), n_expert_used);
     cb(selected, "ffn_moe_topk_ernie", il);
 
-    // renormalize over the selection and apply the per-expert scale on the dense scores, so build_moe_ffn's
-    // gather yields the final weights
     ggml_tensor * w_sel = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, probs, 1, n_expert, nt), selected);
     ggml_tensor * w_sum = ggml_sum_rows(ctx0, ggml_reshape_2d(ctx0, w_sel, n_expert_used, nt));
     w_sum = ggml_clamp(ctx0, w_sum, 1e-20f, INFINITY);
@@ -477,22 +477,11 @@ ggml_tensor * llama_model_ernie5_5::graph::build_latent_moe(ggml_tensor * cur, i
 
     ggml_tensor * routed = build_lora_mm(layer.ffn_routed_down, cur);
     cb(routed, "ffn_routed_down", il);
+    return { probs, selected, routed };
+}
 
-    ggml_tensor * moe_out = build_moe_ffn(routed,
-            nullptr,
-            layer.ffn_up_exps,
-            layer.ffn_gate_exps,
-            layer.ffn_down_exps,
-            nullptr,
-            n_expert, n_expert_used,
-            LLM_FFN_SITU, false, 1.0f,
-            LLAMA_EXPERT_GATING_FUNC_TYPE_NONE,
-            il,
-            probs,
-            nullptr,      // fork: no per-expert scale tensors in this signature (upstream's up/gate/down_exps_s)
-            selected);
-    cb(moe_out, "ffn_moe_out", il);
-
+// after the experts: the latent up projection of their output and the shared expert on the layer input `cur`
+ggml_tensor * llama_model_ernie5_5::graph::ernie_moe_post(const llama_layer & layer, ggml_tensor * moe_out, ggml_tensor * cur, int il) const {
     moe_out = build_norm(moe_out, layer.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
     moe_out = build_lora_mm(layer.ffn_routed_up, moe_out);
     cb(moe_out, "ffn_routed_up", il);
@@ -505,6 +494,28 @@ ggml_tensor * llama_model_ernie5_5::graph::build_latent_moe(ggml_tensor * cur, i
     cb(shexp, "ffn_shexp", il);
 
     return ggml_add(ctx0, moe_out, shexp);
+}
+
+ggml_tensor * llama_model_ernie5_5::graph::build_latent_moe(ggml_tensor * cur, int il) const {
+    const auto & layer = model.layers[il];
+    const ernie_route rt = ernie_route_of(layer, cur, il);
+
+    ggml_tensor * moe_out = build_moe_ffn(rt.routed,
+            nullptr,
+            layer.ffn_up_exps,
+            layer.ffn_gate_exps,
+            layer.ffn_down_exps,
+            nullptr,
+            n_expert, n_expert_used,
+            LLM_FFN_SITU, false, 1.0f,
+            LLAMA_EXPERT_GATING_FUNC_TYPE_NONE,
+            il,
+            rt.probs,
+            nullptr,      // fork: no per-expert scale tensors in this signature (upstream's up/gate/down_exps_s)
+            rt.selected);
+    cb(moe_out, "ffn_moe_out", il);
+
+    return ernie_moe_post(layer, moe_out, cur, il);
 }
 
 ggml_tensor * llama_model_ernie5_5::graph::build_multimax(ggml_tensor * logits) const {
@@ -593,7 +604,89 @@ llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
     }
     cb(inpL, "hc_init", -1);
 
-    for (int il = lm_lo; il < lm_hi; ++il) {
+    // ---- fork: dense split (token ranges, one per card; as deepseek4.cpp) --------------------------------------------------------------------------------
+    // The attention block stays whole (its compressed caches keep a running state over the tokens): the ranges' attention input is gathered on the layer's card,
+    // runs there with the one-card builder and is cut again. Per range, on its card with its own copies of the dense weights: the hyper-connection mix and
+    // merge, the norms, the latent MoE's routing (split-feature routers, bias-corrected top-k, the per-expert scale) and its down / up projections, the shared
+    // expert and the leading dense FFNs. The routed experts are shared by id range (build_moe_ffn in range mode with the ranges' probabilities and selections).
+    bool ds_done = false;
+    {
+        const bool ds_ok = lm_lo == 0 && lm_hi == n_layer && lm_phase == 0 && !ubatch.embd && !cparams.embeddings_nextn &&
+                std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
+        if (ds_ok && ds_plan(64)) {
+            const size_t NR = ds_r.size();
+            std::vector<ggml_tensor *> x(NR), residual(NR), post(NR), comb(NR), cur_r(NR), ffn_in(NR), f(NR), probs(NR), sel(NR), routed(NR);
+            for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
+            for (int il = 0; il < n_layer; ++il) {
+                std::vector<llama_layer> L;
+                for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+                ggml_backend_t bl = ds_backend(model.dev_layer(il));
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    residual[r] = x[r];
+                    { hc_pre hp = build_hc_pre_ernie(x[r], L[r].hc_attn_fn, L[r].hc_attn_scale, L[r].hc_attn_base, il); cur_r[r] = hp.cur; post[r] = hp.post; comb[r] = hp.comb; }
+                    cur_r[r] = build_norm(cur_r[r], L[r].attn_norm, nullptr, LLM_NORM_RMS, il);
+                    ds_pin(ds_r[r].b);
+                }
+                ds_skip();
+                ggml_tensor * all = cur_r[0];
+                for (size_t r = 1; r < NR; ++r) { all = ggml_concat(ctx0, all, cur_r[r], 1); }
+                ds_pin(bl);
+                ds_skip();
+                ggml_tensor * att = hparams.is_swa(il) ? build_attention(inp_dsv4, all, inp_pos, il) : build_mla_attention(inp_dsv4, all, inp_pos, il);
+                ds_pin(bl);
+                const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * h = build_hc_post(ggml_cont(ctx0, ds_rows(att, r)), residual[r], post[r], comb[r], il);
+                    residual[r] = h;
+                    { hc_pre hp = build_hc_pre_ernie(h, L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il); cur_r[r] = hp.cur; post[r] = hp.post; comb[r] = hp.comb; }
+                    ffn_in[r] = build_norm(cur_r[r], L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
+                    if (dense) {
+                        f[r] = build_ffn(ffn_in[r], L[r].ffn_up, nullptr, nullptr, L[r].ffn_gate, nullptr, nullptr, L[r].ffn_down, nullptr, nullptr,
+                                nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
+                    } else {
+                        const ernie_route rt = ernie_route_of(L[r], ffn_in[r], il);
+                        probs[r] = rt.probs; sel[r] = rt.selected; routed[r] = rt.routed;
+                    }
+                    ds_pin(ds_r[r].b);
+                }
+                if (!dense) {
+                    const size_t xr = llama_ds_xr_fork(ds_r);
+                    ds_skip();
+                    ggml_tensor * p_all = probs[0], * s_all = sel[0], * call = routed[0];
+                    for (size_t r = 1; r < NR; ++r) {
+                        p_all = ggml_concat(ctx0, p_all, probs[r], 1); s_all = ggml_concat(ctx0, s_all, sel[r], 1); call = ggml_concat(ctx0, call, routed[r], 1);
+                    }
+                    ds_pin(ds_r[xr].b);
+                    moe_ranges.clear();
+                    for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, routed[r], nullptr }); }
+                    const auto & ml = model.layers[il];
+                    build_moe_ffn(call, nullptr, ml.ffn_up_exps, ml.ffn_gate_exps, ml.ffn_down_exps, nullptr, n_expert, n_expert_used,
+                            LLM_FFN_SITU, false, 1.0f, LLAMA_EXPERT_GATING_FUNC_TYPE_NONE, il, p_all, nullptr, s_all);
+                    std::vector<ggml_tensor *> mo(NR);
+                    for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+                    moe_ranges.clear();
+                    for (size_t r = 0; r < NR; ++r) {
+                        ds_skip();
+                        f[r] = ernie_moe_post(L[r], mo[r], ffn_in[r], il);
+                        ds_pin(ds_r[r].b);
+                    }
+                }
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    x[r] = build_cvec(build_hc_post(f[r], residual[r], post[r], comb[r], il), il);
+                    ds_pin(ds_r[r].b);
+                    ggml_build_forward_expand(gf, x[r]);
+                }
+            }
+            // the ranges back together (the hyper-connection stack is [n_embd, hc, tokens]) on the output card; the tail below takes the output rows
+            inpL = ds_join(x, 2, ds_backend(model.dev_output()));
+            ds_done = true;
+        }
+    }
+
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         const auto & layer = model.layers[il];
 
         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
