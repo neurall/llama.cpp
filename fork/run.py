@@ -10237,8 +10237,10 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                 # one drive serving all of them (user 2026-12-05: "we have multiple ssd drives, put 35b on each and spread loads from them")
                 mdirs = [d for d in (os.environ.get("PERF_SLOT_MODEL_DIRS") or "").split(":") if d]
                 if mdirs:
-                    mp = first_shard(r["model"]); alt = os.path.join(mdirs[i % len(mdirs)], os.path.basename(mp))
-                    if alt != mp and os.path.exists(alt) and os.path.getsize(alt) == os.path.getsize(mp): cmd = [alt if c == mp else c for c in cmd]
+                    mb_ = os.path.basename(first_shard(r["model"]))   # the bare name; the path is the cell command's argument that ends with it
+                    mp = next((c for c in cmd if isinstance(c, str) and os.path.basename(c) == mb_ and os.path.isfile(c)), None)
+                    alt = os.path.join(mdirs[i % len(mdirs)], mb_)
+                    if mp and alt != mp and os.path.isfile(alt) and os.path.getsize(alt) == os.path.getsize(mp): cmd = [alt if c == mp else c for c in cmd]
                 with open(f"{QDIR}/{tag}.list.log", "w") as lf:
                     run[i] = dict(p=subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT), tag=tag, r=r, t0=time.time(), logf=logf, ino=ino(logf), ready=False, card=s["card"], results=f"{QDIR}/{tag}-{r['test']}.run.out")
                 live_clear(); print(col(90, f"  slot {s['card']}.{s['k']} port {s['port']} cpus {s['cpus']}: {tag} {r['test']}"), flush=True)
