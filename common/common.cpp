@@ -2229,9 +2229,13 @@ static void common_auto_pin(common_params & params) {
         // the model fitted and 4 GiB when it did not until 2026-10-21), plus the largest prompt pass's pinned host buffer (user 2026-10-22: a full-size pass comes before how much of the model is pinned)
         const size_t pass_buf = common_pass_buffer_reserve(params);
         const size_t ram_total = common_ram_total();
-        const size_t margin = (size_t) 8 << 30;   // 8 GiB kept free at the pool's start (user 2026-12-04: "keep 4g", "no 6g", then "or reserve 8g": what the server allocates after the pool, ~3.3 GiB on Ergo, fits in it; RAM/10 + the pass buffer kept 25+ GiB idle on 256 GB, Ergo lost 18 GiB of experts to the SSD)
+        // kept free at the pool's start (user 2026-12-05: "keep only 4g reserved for os. rest pool", every other allocation lives in the pool heap; "no fixed no if
+        // it works"): the OS's 4 GiB (rp_grow_floor's) plus the largest prompt pass's pinned host buffer, the one allocation beside the pool. The 8 GiB of 12-04 cut
+        // W10 Inkling's pool from 7.8 to 4.0 GiB and its 12k prompt from 354-496 to 196-303 i/s (inkdecw10b, rel_q4zj_w10). A later start of the same model and RAM
+        // starts above this equation with the need it measured beside the pool (rp_start_want).
+        const size_t margin = ((size_t) 4 << 30) + pass_buf;
         llama_moe_set_opt("pass-buf", std::to_string(pass_buf).c_str());   // the RAM pool's grow keeps it free too (llama-moecache-fork.cpp, rp_grow_floor)
-        LOG_INF("%s: the largest prompt pass needs a %.1f GiB pinned host buffer (not kept free: RAM keeps 8 GiB at the start)\n", __func__, pass_buf / 1073741824.0);
+        LOG_INF("%s: the largest prompt pass needs a %.1f GiB pinned host buffer (kept free beside the OS's 4 GiB at the start)\n", __func__, pass_buf / 1073741824.0);
         if (avail && model_size + margin <= avail) {
             params.load_mode        = LLAMA_LOAD_MODE_NONE;
             params.load_pinned_auto = true;
