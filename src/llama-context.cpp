@@ -6030,7 +6030,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     lm_meas.on = true; lm_meas.c0 = (double) r0.cold_bytes; lm_meas.h0 = (double) r0.churn_bytes; lm_meas.k = passes;
                     lm_meas.M = M; lm_meas.later = M > in.hold_b ? lm_passes_later_b(M, R, in.hold_b) : 0.0;
                 }
-                lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=default tokens=%lld passes=%u drive_gb=%.2f hold_gb=%.2f est_ms_tok_layer=%.3f est_ms_tok_passes=%.3f mode=%s\n", (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, ms_lm, ms_pass, take ? "layer" : "passes");
+                lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=default tokens=%lld passes=%u drive_gb=%.2f hold_gb=%.2f est_ms_tok_layer=%.3f est_ms_tok_passes=%.3f mode=%s ssd_gbs=%.2f tok_us=%.1f pass_tokens=%u\n", (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, ms_lm, ms_pass, take ? "layer" : "passes", in.ssd_gbs, in.tok_us, n_ubatch_call);   // the last three: the gain curve's inputs (run.py lmcurve)
                 LLAMA_LOG_WARN("%s: layer-major default: %lld tokens in %u passes, %.2f GB of experts on the drives only, %.2f GB of room in the RAM pool: %s\n", __func__,
                         (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer by layer (--moe layer-major=0: passes)" : "passes");
             }
