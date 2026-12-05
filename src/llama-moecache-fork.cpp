@@ -21599,17 +21599,20 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
                     LLAMA_LOG_WARN("moe-cache: planner: %s ran on its prior (%.0f tokens a pass): %.0f ms estimated, took %.0f: the arms that never ran at this size x%.2f\n",
                             pp_path_name(path).c_str(), n1, est / 1e3, took / 1e3, took / est);
                 }
-                const double nis = learned > 0 || !streamed ? rp.nis : rls_update(rp, g_pp_phi[path], took);   // the passes taught the arm already (llama_moe_cache_pp_pass_learn_fork)
+                // a layer-major call ran no passes of this path: its time teaches the path nothing (its features were built for one chunk, the call is the whole prompt:
+                // INV phi fired on Qwen4 12k lm run 2, rel_q4zn 2026-12-05)
+                const bool lm_call = g_lm_ended.load();
+                const double nis = learned > 0 || !streamed || lm_call ? rp.nis : rls_update(rp, g_pp_phi[path], took);   // the passes taught the arm already (llama_moe_cache_pp_pass_learn_fork)
                 if (nis > 1.0) { g_pp_redraw = true; }   // the posterior moved more than it expected: the next call draws again
                 // stored only when determined and quiet (feedback_stored_values_policy): a next start begins from it as its prior
-                if (rp.storable()) { llama_dsplit_state_set_fork(("pp.rls." + std::to_string(path)).c_str(), rls_str(rp)); }
+                if (!lm_call && rp.storable()) { llama_dsplit_state_set_fork(("pp.rls." + std::to_string(path)).c_str(), rls_str(rp)); }
                 double lo = -1.0;   // the lowest predicted mean among this call's candidates AND the split's (C17: a one-card loss to the split is regret too)
                 for (int p = 0; p < PP_PATHS; ++p) { if (g_pp_phi[p][1] > 0.0 && (lo < 0.0 || g_pp_pmu[p] < lo)) { lo = g_pp_pmu[p]; } }
                 if (const double ms = llama_dsplit_split_mu_fork(g_pp_seen_c0); ms > 0.0 && (lo < 0.0 || ms < lo)) { lo = ms; }
                 // INV sure (I9): a path with two samples or fewer must not claim to know its time within ~20%
                 if (rp.n <= 2 && rp.nis <= 0.1 && g_pp_var[path] < 0.05 * mu * mu) { pp_inv("sure", format("%s after %d samples: %.0f +- %.0f ms", pp_path_name(path).c_str(), rp.n, mu / 1e3, sd / 1e3)); }
                 // INV phi (I6): the sample's pass size is the one the features were built for
-                if (rls_report_phi_off(g_pp_phi[path][1], (double) n_tokens / P, learned, streamed)) { pp_inv("phi",format("%s: features for %.0f tokens, the pass had %.0f", pp_path_name(path).c_str(), g_pp_phi[path][1], (double) n_tokens / P)); }
+                if (!lm_call && rls_report_phi_off(g_pp_phi[path][1], (double) n_tokens / P, learned, streamed)) { pp_inv("phi",format("%s: features for %.0f tokens, the pass had %.0f", pp_path_name(path).c_str(), g_pp_phi[path][1], (double) n_tokens / P)); }
                 const bool best = lo >= 0.0 && mu <= lo;
                 const double regret = best ? 0.0 : std::max(0.0, took - lo);
                 if (g_pp_pick == path) { llama_dsplit_plan_book_fork(regret * P, took <= lo + sd); }
