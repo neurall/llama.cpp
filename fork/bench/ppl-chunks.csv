@@ -7906,3 +7906,11 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-05 09:24:14,rel_q4zi -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
 2026-12-05 09:24:57,rel_q4zi -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
 2026-12-05 09:24:57,rel_q4zi -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-05 10:08:16,"rel_q4zj -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9374
+2026-12-05 10:08:16,"rel_q4zj -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9397
+2026-12-05 10:08:33,"rel_q4zj -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9404
+2026-12-05 10:08:33,"rel_q4zj -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9417
+2026-12-05 10:09:04,rel_q4zj -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.665
+2026-12-05 10:09:04,rel_q4zj -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5201
+2026-12-05 10:09:33,rel_q4zj -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6654
+2026-12-05 10:09:33,rel_q4zj -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5236
