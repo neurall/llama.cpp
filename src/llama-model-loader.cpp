@@ -1681,6 +1681,22 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                 buft = ggml_backend_dev_buffer_type(cpu_dev);
             }
         }
+        // fork: no mapping (the RAM pool owns the experts): a weight in host memory past the budget (pinned or plain RAM alike) has no RAM to land in. Without
+        // this it was read into plain RAM anyway: Ergo on 8 GB VRAM / 20 GiB commit read 16.4 GiB of spilled dense past a 5 GiB budget and every later
+        // allocation was refused (user 2026-12-05: "rest of dense in ram guaranteed never ssd ... if fitting that is", overflow from SSD). It goes to the
+        // no-access space; the scheduler reads it from the file into the card that computes with it (ggml-backend.cpp, "a dense weight streamed from its file").
+        // A table read by rows (GET_ROWS) is read by the CPU and stays in RAM.
+        // Plain RAM counts against the same budget as the pinned weights (pin_used): dense before experts, the pool gets what is left ("pin-used").
+        if (g_pool_nomap && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
+                buft == ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU))) {
+            if (pin_used + ggml_nbytes(t_meta) <= pin_budget) {
+                pin_used += ggml_nbytes(t_meta);
+                llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
+            } else {
+                buft = noaccess_buft();
+                LLAMA_LOG_DEBUG("%s: %s (%zu MiB) past the RAM budget: read from its file when a card computes with it\n", __func__, t_meta->name, ggml_nbytes(t_meta) >> 20);
+            }
+        }
 
         if (buft != buft_list->front().second) {
             if (n_tensors_moved == 0) {

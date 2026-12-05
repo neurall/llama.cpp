@@ -2360,6 +2360,13 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
             }
             if (src->buffer != NULL && src->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
                 int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
+                // fork: a dense weight streamed from its file (no host copy: its data is no-access) runs on the first GPU that can, whatever the batch
+                if (src_backend_id == sched->n_backends - 1 && tensor->op != GGML_OP_MUL_MAT_ID && src->ne[2] <= 1 && g_moe_read_fn &&
+                        g_moe_read_fn(src, 0, 0, NULL, 0, g_moe_read_ud) != NULL) {
+                    for (int b = 0; b < src_backend_id; b++) {
+                        if (ggml_backend_supports_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.strm"); return b; }
+                    }
+                }
                 // check if a backend with higher prio wants to offload the op
                 if (sched->op_offload && src_backend_id == sched->n_backends - 1 && ggml_backend_buffer_is_host(src->buffer)) {
                     for (int b = 0; b < src_backend_id; b++) {
@@ -3678,6 +3685,17 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         if (done) {
             return;
         }
+    }
+
+    // fork: a dense weight streamed from its file (the loader left it in the no-access space; the expert cache registered its file place, ggml_backend_set_moe_read_fn_fork):
+    // read from the file into the card's pinned ring and uploaded on the split's stream; nothing reads input->data (user 2026-12-05: dense beyond VRAM and RAM is seek-read)
+    if (ggml_backend_sched_is_host_weight(input) && g_moe_read_fn && g_moe_read_fn(input, 0, 0, NULL, 0, g_moe_read_ud) != NULL && input->ne[2] <= 1 &&
+            ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU && ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy)) {
+        int64_t * ue = ggml_backend_sched_up_begin(split_backend, ggml_nbytes(input));
+        ggml_backend_sched_upload_weight_file(sched, split_backend, input, input_cpy, 0, ggml_nbytes(input));
+        if (ggml_is_quantized(input_cpy->type)) { ggml_backend_tensor_zero_tail_fork(split_backend, input_cpy); }
+        ggml_backend_sched_up_end(split_backend, ue);
+        return;
     }
 
     // GGML_SCHED_D2H_ASYNC=0 turns off: a CPU split's inputs from a GPU are fetched async (ordered after their producers on that
