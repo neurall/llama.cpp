@@ -206,8 +206,16 @@ def w10_busy():
     except Exception: return False
 
 
+ONCE = "--once" in sys.argv   # user 2026-12-05: "run judges after run and wait for exit": read what is there, stop the server, exit (no resident server beside the runs)
+
+
+def server_stop():
+    subprocess.run(["schtasks", "/end", "/tn", "gensrv"], capture_output=True)
+    subprocess.run(["powershell", "-NoProfile", "-c", "Get-NetTCPConnection -LocalPort 8190 -State Listen -EA SilentlyContinue | ForEach-Object { Stop-Process -Force -Id $_.OwningProcess }"], capture_output=True)
+
+
 def main(d):
-    """reads forever: a new runs.db.new from PC1 takes over between batches, so new rows go first; with nothing to read it sleeps"""
+    """reads until nothing is left (--once: then stops its server and exits; else forever): a new runs.db.new from PC1 takes over between batches, so new rows go first"""
     url = "http://127.0.0.1:8190"
     db, new, vf, readme = (os.path.join(d, x) for x in ("runs.db", "runs.db.new", "verdicts.jsonl", "README.md"))
     done, by_text = set(), {}
@@ -219,7 +227,7 @@ def main(d):
             if v.get("sha"): by_text[v["sha"]] = v
     out = open(vf, "a", encoding="utf8")
     while True:
-        if w10_busy():   # a W10 cell runs (or ran in the last 10 min): the judge server must not share the card (it started mid-gate 2026-12-05 13:02)
+        if not ONCE and w10_busy():   # a W10 cell runs (or ran in the last 10 min): the judge server must not share the card (it started mid-gate 2026-12-05 13:02)
             time.sleep(60)
             continue
         if not server_up(url):
@@ -229,6 +237,7 @@ def main(d):
             continue
         if os.path.exists(new): os.replace(new, db)
         if not os.path.exists(db):
+            if ONCE: break
             time.sleep(60)
             continue
         con = sqlite3.connect(db)
@@ -244,9 +253,15 @@ def main(d):
             done.add(r[0])
             print(r[0], r[2][:26], r[3][:10], verdict_str(v) if v["verdict"] != "none" else "none: " + v["why"], flush=True)
         con.close()
-        if not todo: time.sleep(60)
+        if not todo:
+            if ONCE: break
+            time.sleep(60)
+    if ONCE:
+        server_stop()
+        print("all read: the server stopped, the judge exits", flush=True)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2: SINCE_HOURS = float(sys.argv[2])
-    main(sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__)))
+    args = [a for a in sys.argv[1:] if a != "--once"]
+    if len(args) > 1: SINCE_HOURS = float(args[1])
+    main(args[0] if args else os.path.dirname(os.path.abspath(__file__)))
