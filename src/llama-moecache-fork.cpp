@@ -6149,7 +6149,9 @@ static const void * moe_read_fn(const ggml_tensor * weight, size_t off, size_t n
         if (g_lmd.il >= 0) { std::lock_guard<std::mutex> lk(g_lmd.mu); if (g_lmd.il >= 0) { lm_dense_reset_locked(-1); } }
         return moe_read_fn_raw(weight, off, n, dst, cap, ud);
     }
-    if (il < 0 || il != lo) { return moe_read_fn_raw(weight, off, n, dst, cap, ud); }
+    // dense only: the layer's experts go through here too (the stream's reads, once a call when held) and filled the budget first (q8b: 4.3 GB of expert reads
+    // a layer from the drive, 0 GB of dense from RAM)
+    if (il < 0 || il != lo || strstr(weight->name, "_exps") != nullptr) { return moe_read_fn_raw(weight, off, n, dst, cap, ud); }
     const size_t a = direct_align();
     uint8_t * out = (uint8_t *) (((uintptr_t) dst + a - 1) & ~(uintptr_t) (a - 1));
     const bool fits = (size_t) (out - (uint8_t *) dst) + n <= cap;
