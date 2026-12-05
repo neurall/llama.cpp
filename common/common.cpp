@@ -2632,6 +2632,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 if (out_b > 0) { spill_out = true; non_layer -= out_b; room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least; }
             }
             if (room <= 0 && (double) vram_free - fixed - std::max(0.0, non_layer) > 0) { room = 1.0; }   // all dense spills, the stream ring (or held layer) still fits
+            // holding: no layer keeps its dense on the card. The fixed 1.75 GiB is a guess and the pool's own lend and KV come out of the same room (Ergo 8g p1r:
+            // output.weight to RAM left 1.2 GiB, layers 0-1 kept theirs, the held layer came out 1098 MiB short and layer-major copied its 4.43 GB once per chunk:
+            // 7 copies, ~25 s a layer)
+            if (hold && room > 1.0) { room = 1.0; }
             const int k = moe_spill_from(dl, room);
             LOG_WRN("%s: dense spill: %zu layers, %.1f GiB of dense weights in them, room %.1f GiB: spill from layer %d\n", __func__, dl.size(),
                     [&] { double t = 0; for (double x : dl) { t += x; } return t / 1073741824.0; }(), room / 1073741824.0, k);
