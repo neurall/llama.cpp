@@ -10233,6 +10233,12 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                     if f.startswith(mb): subprocess.run(["cp", "-a", "--reflink=auto", os.path.join(HOTMAPS, f), hdir], check=True)
                 env = dict(os.environ, PERF_BUILDS=DEVBUILDS, PERF_PORT=str(s["port"]), CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=str(s["card"]), GGML_SIM_SHARED="1",
                            RUN_SLOT=f"{s['card']}.{s['k']}/{len(slots)}", RUN_SLOT_CPUS=s["cpus"], RUN_SLOT_HOTMAPS=hdir, QUEUE_HOLDS_LOCK="1")
+                # PERF_SLOT_MODEL_DIRS=d1:d2:..: slot i reads the model from copy i mod n (same file name and size there), so the cells spread over drives instead of
+                # one drive serving all of them (user 2026-12-05: "we have multiple ssd drives, put 35b on each and spread loads from them")
+                mdirs = [d for d in (os.environ.get("PERF_SLOT_MODEL_DIRS") or "").split(":") if d]
+                if mdirs:
+                    mp = first_shard(r["model"]); alt = os.path.join(mdirs[i % len(mdirs)], os.path.basename(mp))
+                    if alt != mp and os.path.exists(alt) and os.path.getsize(alt) == os.path.getsize(mp): cmd = [alt if c == mp else c for c in cmd]
                 with open(f"{QDIR}/{tag}.list.log", "w") as lf:
                     run[i] = dict(p=subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT), tag=tag, r=r, t0=time.time(), logf=logf, ino=ino(logf), ready=False, card=s["card"], results=f"{QDIR}/{tag}-{r['test']}.run.out")
                 live_clear(); print(col(90, f"  slot {s['card']}.{s['k']} port {s['port']} cpus {s['cpus']}: {tag} {r['test']}"), flush=True)
