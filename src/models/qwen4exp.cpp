@@ -777,10 +777,26 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     for (size_t r = 0; r < NR; ++r) {
                         const int64_t nr = n_of(r);
                         ds_skip();
-                        qkv[r]  = ggml_reshape_3d(ctx0, build_lora_mm(L[r].wqkv, cr[r], L[r].wqkv_s), channels, nr, 1);
-                        z[r]    = build_lora_mm(L[r].wqkv_gate, cr[r], L[r].wqkv_gate_s);
-                        beta[r] = ggml_sigmoid(ctx0, ggml_reshape_4d(ctx0, build_lora_mm(L[r].ssm_beta, cr[r], L[r].ssm_beta_s), 1, num_v_heads, nr, 1));
-                        ggml_tensor * alpha = ggml_reshape_3d(ctx0, build_lora_mm(L[r].ssm_alpha, cr[r], L[r].ssm_alpha_s), num_v_heads, nr, 1);
+                        // fused weights (wqkv_z, ssm_beta_alpha_cat) as the one-card path reads them: the split ones are null then (Qwen4 GGUF: the dense split
+                        // crashed in ggml_mul_mat on a null wqkv / ssm_beta, 2026-12-05)
+                        if (L[r].wqkv_z) {
+                            ggml_tensor * qkvz = build_lora_mm(L[r].wqkv_z, cr[r]);
+                            const int64_t n_z = hparams.ssm_d_state * hparams.ssm_dt_rank, n_qkv = qkvz->ne[0] - n_z;
+                            qkv[r] = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_view_2d(ctx0, qkvz, n_qkv, nr, qkvz->nb[1], 0)), channels, nr, 1);
+                            z[r]   = ggml_cont(ctx0, ggml_view_2d(ctx0, qkvz, n_z, nr, qkvz->nb[1], ggml_row_size(qkvz->type, n_qkv)));
+                        } else {
+                            qkv[r]  = ggml_reshape_3d(ctx0, build_lora_mm(L[r].wqkv, cr[r], L[r].wqkv_s), channels, nr, 1);
+                            z[r]    = build_lora_mm(L[r].wqkv_gate, cr[r], L[r].wqkv_gate_s);
+                        }
+                        ggml_tensor * alpha = nullptr;
+                        if (L[r].ssm_beta_alpha_cat) {
+                            ggml_tensor * ba = build_lora_mm(L[r].ssm_beta_alpha_cat, cr[r]);
+                            beta[r] = ggml_sigmoid(ctx0, ggml_view_4d(ctx0, ba, 1, num_v_heads, nr, 1, ggml_element_size(ba), ba->nb[1], ba->nb[1] * nr, 0));
+                            alpha   = ggml_view_3d(ctx0, ba, num_v_heads, nr, 1, ba->nb[1], ba->nb[1] * nr, ggml_row_size(ba->type, num_v_heads));
+                        } else {
+                            beta[r] = ggml_sigmoid(ctx0, ggml_reshape_4d(ctx0, build_lora_mm(L[r].ssm_beta, cr[r], L[r].ssm_beta_s), 1, num_v_heads, nr, 1));
+                            alpha   = ggml_reshape_3d(ctx0, build_lora_mm(L[r].ssm_alpha, cr[r], L[r].ssm_alpha_s), num_v_heads, nr, 1);
+                        }
                         gate[r] = ggml_reshape_4d(ctx0, ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, alpha, L[r].ssm_dt)), L[r].ssm_a), 1, num_v_heads, nr, 1);
                         if (ggml_nbytes(z[r]) <= ((size_t) 4 << 20)) {
                             // a decode-sized graph (the CUDA two-stream planner takes graphs whose nodes are all within 4 MiB): the projections enter the graph
