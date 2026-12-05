@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ew-def,N:\m\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,2,pf12k,1024,-np 1,
+ew-off,N:\m\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,2,pf12k,1024,"-np 1 --moe layer-major=0",
+ew-on,N:\m\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,2,pf12k,1024,"-np 1 --moe layer-major=1",
