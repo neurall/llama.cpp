@@ -206,6 +206,7 @@ def w10_busy():
     except Exception: return False
 
 
+PAR = 4   # requests at once: gensrv.bat runs -np 4
 ONCE = "--once" in sys.argv   # user 2026-12-05: "run judges after run and wait for exit": read what is there, stop the server, exit (no resident server beside the runs)
 
 
@@ -244,14 +245,22 @@ def main(d):
         con.execute("CREATE INDEX IF NOT EXISTS i_outputs_judge ON outputs (build, test, model)")
         todo = queue(con, done, readme)
         print(f"{time.strftime('%F %T')} {len(todo)} rows to read, {len(done)} read", flush=True)
-        for r in todo[:20]:   # a small batch: a new copy from PC1 is seen soon, and nothing holds the file while it comes
-            v = read_row(con, r, url, by_text)
-            if v.get("down"):
-                print("server stopped answering:", v["why"], flush=True)
-                break
-            out.write(json.dumps(v, ensure_ascii=False) + "\n"); out.flush()
-            done.add(r[0])
-            print(r[0], r[2][:26], r[3][:10], verdict_str(v) if v["verdict"] != "none" else "none: " + v["why"], flush=True)
+        # N answers at once over the server's N slots (user 2026-12-05: "judge can check n answers at once ... via n req"); each worker its own db handle
+        from concurrent.futures import ThreadPoolExecutor
+        def one(r):
+            c2 = sqlite3.connect(db)
+            try: return r, read_row(c2, r, url, by_text)
+            finally: c2.close()
+        down = False
+        with ThreadPoolExecutor(PAR) as ex:
+            for r, v in ex.map(one, todo[:20 * PAR]):   # a small batch: a new copy from PC1 is seen soon
+                if v.get("down"):
+                    down = True; print("server stopped answering:", v["why"], flush=True)
+                    continue
+                out.write(json.dumps(v, ensure_ascii=False) + "\n"); out.flush()
+                done.add(r[0])
+                print(r[0], r[2][:26], r[3][:10], verdict_str(v) if v["verdict"] != "none" else "none: " + v["why"], flush=True)
+        if down: con.close(); continue
         con.close()
         if not todo:
             if ONCE: break
