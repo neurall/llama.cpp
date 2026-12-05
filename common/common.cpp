@@ -2268,7 +2268,10 @@ static void common_auto_pin(common_params & params) {
                     ggml_backend_dev_memory(dev, &fr, &tot);
                     vram += fr;
                 }
-                const size_t room = left > vram ? left - vram : 0;
+                // as Windows reads it (host_room_equiv_calc): the commit left is net of others, so the RAM margin taken below is added back to it, less a
+                // 0.5 GiB reserve. Without it the sim was 3.5 GiB stricter than W10 (12-05: Ergo's pin 5.0 instead of 8.5 GiB)
+                const size_t left_b = left + HOST_COMMIT_MARGIN_BACK;
+                const size_t room = left_b > vram ? left_b - vram : 0;
                 LOG_INF("%s: sim-commit: %.1f GiB for the pin (%.1f GiB of commit left less %.1f GiB of free VRAM)\n", __func__, room / 1073741824.0, left / 1073741824.0, vram / 1073741824.0);
                 avail = std::min(avail, room);
             }
