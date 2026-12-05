@@ -6038,9 +6038,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (!on || est_us <= 0.0 || g_cut_abort.load()) { return; }
             const double r = (double) (ggml_time_us() - t0) / est_us;
             if (!(r > 0.05 && r < 50.0)) { return; }
+            // the first prompt call of the process runs on an empty RAM pool (the fill and the drives' first reads): its time is no mode's. It set the passes'
+            // fix to 11.74 on Qwen4 128k (rel_q5b 12-05) and the planner then took layer-major for every later call (passes never ran again to correct it):
+            // 1073 i/s against passes' 1866. A fix is a blend from 1, within [0.5, 2]: one call never decides alone, and no mode is shut out by its fix
+            static int calls = 0;
+            if (calls++ == 0) { LLAMA_LOG_WARN("DECISION layer_major_timefix: mode=%s measured/estimated=%.2f skipped (the first prompt call: empty RAM pool)\n", layer ? "layer" : "passes", r); return; }
             double & f = layer ? g_lm_fix_lm : g_lm_fix_pass;
             const double prev = f;
-            f = prev == 1.0 ? r : 0.5 * prev + 0.5 * r;
+            f = std::min(2.0, std::max(0.5, 0.5 * prev + 0.5 * r));
             LLAMA_LOG_WARN("DECISION layer_major_timefix: mode=%s measured/estimated=%.2f fix=%.2f->%.2f\n", layer ? "layer" : "passes", r, prev, f);
         }
     } lm_tfix;
