@@ -1,5 +1,10 @@
 #include "models.h"
+#include "../llama-dsplit-fork.h"
+#include <algorithm>
 #include "lm-half-fork.h"   // fork: layer-major FFN half
+
+// fork (llama-graph.cpp): the index in ds_r of the expert card's range (as mimo2.cpp)
+size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
 
 void llama_model_ergo::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
@@ -171,7 +176,89 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
 
     const float kq_scale = 1.0f / sqrtf(float(n_embd_head));
 
-    for (int il = lm_lo; il < lm_hi; ++il) {
+    // ---- fork: dense split (token ranges, one per card; the shared kit in llama-graph.cpp, as mimo2.cpp) -----------------------------------------------------
+    // Every card computes its token range of every layer with its own copy of the dense weights (norms, q/k/v/o, the residual scales, the leading dense FFNs,
+    // the shared expert, the router); the attention writes each range's K / V and attends over the whole cache (ds_attn_kv); the routed experts are shared by
+    // id range (build_moe_ffn in range mode, the per-expert post norm included). Not with a DFlash / DSpark draft (it reads layer inputs) or a layer-major window.
+    bool ds_done = false;
+    {
+        const bool ds_ok = cparams.flash_attn && !lm_win &&
+                std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
+        if (ds_ok && ds_plan(64)) {
+            const size_t NR = ds_r.size();
+            std::vector<ggml_tensor *> x(NR), q(NR), k(NR), v(NR), ffn_inp(NR), pn(NR), f(NR);
+            const auto pos_r = ds_pos(inp_pos);
+            for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
+            for (int il = 0; il < n_layer; ++il) {
+                std::vector<llama_layer> L;
+                for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * c = build_norm(x[r], L[r].attn_norm, NULL, LLM_NORM_RMS, il);
+                    auto [Q, K, V] = build_qkv(L[r], c, n_embd_head, n_head, n_head_kv, il);
+                    Q = build_norm(Q, L[r].attn_q_norm, NULL, LLM_NORM_RMS, il);
+                    K = build_norm(K, L[r].attn_k_norm, NULL, LLM_NORM_RMS, il);
+                    q[r] = build_rope(Q, pos_r[r], il);
+                    k[r] = build_rope(K, pos_r[r], il);
+                    v[r] = ggml_cont(ctx0, V);
+                    ds_pin(ds_r[r].b);
+                }
+                const auto att = ds_attn_kv(inp_attn, q, k, v, {}, kq_scale, il);
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * a = build_norm(build_lora_mm(L[r].wo, att[r], L[r].wo_s), L[r].attn_post_norm, NULL, LLM_NORM_RMS, il);
+                    ffn_inp[r] = ggml_add(ctx0, a, ggml_mul(ctx0, x[r], L[r].attn_resid_scale));
+                    pn[r]      = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
+                    ds_pin(ds_r[r].b);
+                }
+                if ((uint32_t) il < hparams.n_layer_dense_lead) {
+                    for (size_t r = 0; r < NR; ++r) {
+                        ds_skip();
+                        f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, NULL, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
+                        ds_pin(ds_r[r].b);
+                    }
+                } else {
+                    // router logits per range on its card; the selection runs on the expert card's range for all tokens (the logits cross, not the hidden state)
+                    std::vector<ggml_tensor *> lg(NR);
+                    for (size_t r = 0; r < NR; ++r) { ds_skip(); lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]); ds_pin(ds_r[r].b); }
+                    ds_skip();
+                    ggml_tensor * logits = lg[0], * call = pn[0];
+                    for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, pn[r], 1); }
+                    const size_t xr = llama_ds_xr_fork(ds_r);
+                    ds_pin(ds_r[xr].b);
+                    moe_ranges.clear();
+                    for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, pn[r], nullptr }); }
+                    const auto & ml = model.layers[il];
+                    build_moe_ffn(call, llama_dsplit_mirror_fork(model, ml.ffn_gate_inp, ds_r[xr].dev), ml.ffn_up_exps, nullptr, ml.ffn_down_exps,
+                            llama_dsplit_mirror_fork(model, ml.ffn_exp_probs_b, ds_r[xr].dev), n_expert, n_expert_used, LLM_FFN_RELU_SQR,
+                            hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il,
+                            logits, nullptr, nullptr, llama_dsplit_mirror_fork(model, ml.ffn_post_exp_norm, ds_r[xr].dev), hparams.f_norm_rms_eps);
+                    for (size_t r = 0; r < NR; ++r) { f[r] = moe_ranges[r].out; }
+                    moe_ranges.clear();
+                    for (size_t r = 0; r < NR; ++r) {
+                        ds_skip();
+                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, NULL, NULL, NULL, NULL, L[r].ffn_down_shexp, NULL, NULL, NULL,
+                                LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
+                        f[r] = ggml_add(ctx0, f[r], build_norm(sh, L[r].ffn_post_shexp_norm, NULL, LLM_NORM_RMS, il));
+                        ds_pin(ds_r[r].b);
+                    }
+                }
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * c = build_norm(f[r], L[r].ffn_post_norm, NULL, LLM_NORM_RMS, il);
+                    x[r] = build_cvec(ggml_add(ctx0, c, ggml_mul(ctx0, ffn_inp[r], L[r].ffn_resid_scale)), il);
+                    ds_pin(ds_r[r].b);
+                    ggml_build_forward_expand(gf, x[r]);
+                }
+            }
+            // the ranges back together for the output head, on the output card; the output rows are taken here
+            inpL = ds_join(x, 1, ds_backend(model.dev_output()));
+            if (inp_out_ids) { inpL = ggml_get_rows(ctx0, inpL, inp_out_ids); }
+            ds_done = true;
+        }
+    }
+
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         const auto & layer = model.layers[il];
 
         // the layer inputs a DFlash / DSpark draft reads (its GGUF's target_layers; Ergo-DSpark: 1, 16, 31, 46, 61)
