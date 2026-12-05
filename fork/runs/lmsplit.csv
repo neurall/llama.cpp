@@ -1,3 +1,5 @@
 name,model,n,test,tokens,args,extra
+lms2-q4-passes,qwen4,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,sim-ram=14336,layer-major=0,lm-chunk=4096",
 lms2-q4-lm,qwen4,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,sim-ram=14336,layer-major=1,lm-chunk=4096",
 lms2-q4-lmsplit,qwen4,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,sim-ram=14336,layer-major=1,lm-chunk=4096,lm-split=1",
+lms2-q4-def,qwen4,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,sim-ram=14336,lm-chunk=4096",
