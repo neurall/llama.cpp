@@ -8883,6 +8883,17 @@ def run_times(rid):
     return float(r[0]), ("" if lv is None or lv < 0 else "l " + tf(lv) + (f" p {tf(ps)} g {tf(gs)}" if ps is not None and gs is not None else ""))   # l load, p prompt, g generation
 
 
+def stock_flag(rid):
+    """True when the stored run `rid` fell back to stock placement (note starts with 'STOCK:'): the table shows a yellow STOCK (user 2026-12-05: not a failure, a gap)"""
+    import sqlite3
+    try:
+        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        r = c.execute("select note from runs where rowid=?", (rid,)).fetchone() if rid else None
+        return bool(r and str(r[0] or "").startswith("STOCK:"))
+    except sqlite3.Error:
+        return False
+
+
 def loop_flag(rid):
     """True when the stored run `rid` (runs.db rowid) has a detected repetition loop (loop=1): the table shows LOOP next to FAIL, and its numbers are not comparable"""
     import sqlite3
@@ -8973,7 +8984,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         elif r.get("stock_row") and res:   # a stock cell and none of ours yet: the stock numbers in the stock columns, ours empty
             st = dict(t=t, p=p, ob="", od="", sb=r.get("sbno") or "?", sd=r.get("sdate") or "", sid=r.get("rid")); t = p = None; rid_show = None
         gt = t / st["t"] if st and t else None; gp = p / st["p"] if st and p and st["p"] else None
-        body.append(dict(name=r["name"] + cut_tag(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), xfer=r.get("xfer") or "", id=str(rid_show or ""), sid=str(st.get("sid") or "") if st else "", prompt=r.get("prompt") or "", out=out_len(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), time=f"{int(el // 60)}:{int(el % 60):02d}" + (f" {min(99, int(100 * el / r['exp']))}%" if el is not None and r.get("exp") else "") if el is not None else f"~{int(r['est'] // 60)}:{int(r['est'] % 60):02d}" if r.get("est") else "", load=r["lt"].split(" p ")[0].replace("l ", ""), fail=bool(r["rc"]), loop=loop_flag(rid_show), t=f(t, 2), p=f(p, 1), g=gpus_used(rid_show),
+        body.append(dict(name=r["name"] + cut_tag(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), xfer=r.get("xfer") or "", id=str(rid_show or ""), sid=str(st.get("sid") or "") if st else "", prompt=r.get("prompt") or "", out=out_len(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), time=f"{int(el // 60)}:{int(el % 60):02d}" + (f" {min(99, int(100 * el / r['exp']))}%" if el is not None and r.get("exp") else "") if el is not None else f"~{int(r['est'] // 60)}:{int(r['est'] % 60):02d}" if r.get("est") else "", load=r["lt"].split(" p ")[0].replace("l ", ""), fail=bool(r["rc"]), loop=loop_flag(rid_show), stock=stock_flag(rid_show), t=f(t, 2), p=f(p, 1), g=gpus_used(rid_show),
                          st=f(st["t"], 2) if st else "", sp=f(st["p"], 1) if st and st["p"] else "", gt=f(gt, 2), gp=f(gp, 2), gtv=gt, gpv=gp, ppl=(ppl_pair(r.get("model"), st.get("ob")) if st and st.get("ob") else ""), nost=(not st and not r["stock_row"])))
         pn_, og_, _pl = run_tokens(rid_show) if rid_show and t and p and not r.get("ref") and not r.get("stock_row") else (None, None, "")
         bb = best_by_time(r.get("model"), r.get("build"), (pn_, og_) if pn_ and og_ else None) if not r.get("ref") and not r.get("stock_row") and res else None   # this run against the best earlier run of ours, both timed at this run's token mix
@@ -9070,7 +9081,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         cell = lambda k: "  " + col(c[k][0], f"{c[k][1]:>{W[k]}}")
         gcell = lambda k, v: "  " + (col("1;91" if v < 1 else "37" if v < 2 else "1;97" if v < 10 else "1;93" if v < 40 else "1;92", f"{x[k]:>{W[k]}}") if v is not None else " " * W[k])   # below 1 red, 1-2 plain, 2x bold white, 10x yellow, 40x green
         vcell = lambda k: "  " + (col("1;91" if x[k + "v"] < 0.99 else "1;92" if x[k + "v"] > 1.01 else "37", f"{x[k]:>{W[k]}}") if x.get(k + "v") else col(90, f"{x[k]:>{W[k]}}") if x.get(k) == "first" else " " * W[k])   # against the best earlier run of ours: below 0.99 red (worse), above 1.01 green (better), "first" without one
-        ln = col(37 if x.get("is_old") else {"done": "1;92", "running": "1;97", "queued": "90"}.get(x.get("section"), 1), f"{x['name']:<{W['name']}}") + "".join(cell(k) for k in ours[1:]) + (col(31, " FAIL") if x["fail"] else "") + (col(33, " LOOP") if x.get("loop") else "")   # name colour = state (`run status`): green done, white running, grey next
+        ln = col(37 if x.get("is_old") else {"done": "1;92", "running": "1;97", "queued": "90"}.get(x.get("section"), 1), f"{x['name']:<{W['name']}}") + "".join(cell(k) for k in ours[1:]) + (col("1;31", " FAILED") if x["fail"] else "") + (col(33, " STOCK") if x.get("stock") else "") + (col(33, " LOOP") if x.get("loop") else "")   # name colour = state (`run status`): green done, white running, grey next
         bcell = lambda: "  " + col(90, f"{x.get('vp', ''):<{W['vp']}}")   # the best run: build, prompt, pp and t with ms per token, power limits
         part = {"st": lambda: cell("st"), "sp": lambda: cell("sp"), "gt": lambda: gcell("gt", x["gtv"]), "gp": lambda: gcell("gp", x["gpv"]), "vt": lambda: vcell("vt"), "vp": bcell,
                 "ppl": lambda: "  " + col(36, f"{x.get('ppl', ''):>{W['ppl']}}"), "bt": lambda: "  " + col(37 if x.get("is_old") else 36, f"{x['bt']:<{W['bt']}}"),
