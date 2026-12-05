@@ -3253,14 +3253,14 @@ def cut_request(path, body, cut_s, port, logf=None):
     done = {}   # a call that ends inside the cap: its own response (real timings), not the slot samples
     def _rd():
         try: done["r"] = json.loads(c.getresponse().read())
-        except Exception: pass
+        except Exception as e: done["err"] = e   # the server died or closed the call: the wait below ends (it waited PERF_CUT_MAX on a dead server, w8sub p1t 2026-12-05)
     threading.Thread(target=_rd, daemon=True).start()
     seen = False; n = 0; ms = None; t_dec = None; samples = []; ms_log = None
     pat = os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:"   # without --cut-at: only recorded (the row is ok when it showed), the cut comes at cut_s
     # past cut_s the cut waits on for the decision and the engine's first token time, at most PERF_CUT_MAX s (K3.1 full, 24 i/s: its first layer line came after
     # 30 s, the row had no token time and failed, rel_lm8 sw-k31-full-on 2026-12-04)
     cut_max = max(cut_s, float(os.environ.get("PERF_CUT_MAX") or 900))
-    while "r" not in done and (time.time() - t0 < cut_s or (time.time() - t0 < cut_max and not (seen and ms_log))):
+    while "r" not in done and "err" not in done and (time.time() - t0 < cut_s or (time.time() - t0 < cut_max and not (seen and ms_log))):
         time.sleep(0.2)
         try:   # the decision line, and the engine's latest token time: a layer-major layer's line or a finished pass's line (the slot shows nothing inside a long call)
             with open(logf, errors="replace") as f: f.seek(pos); txt = f.read()
@@ -3289,6 +3289,7 @@ def cut_request(path, body, cut_s, port, logf=None):
             if seen: t_dec = time.time() - t0
         except (OSError, TypeError): pass
     if "r" in done and isinstance(done["r"], dict) and "timings" not in done["r"]: done.pop("r")   # the cut landed as the call ended: an error body, no timings; the cut's token time is the row's (row 41820, 12-05)
+    if "err" in done: raise RuntimeError(f"cut: the server closed the call: {done['err']!r}")   # a dead server is the row's failure, not a cut
     if "r" in done:   # ended inside the cap: the whole prompt ran, its timings are the row's
         r = done["r"]; tm = r.get("timings") or {}
         PROCSTAT["boxed"] = f"cut: {'decided at ' + format(t_dec, '.1f') + ' s' if seen else 'pattern not seen'}, prompt ended inside the {cut_s:.0f} s cap: {tm.get('prompt_n', 0)} tokens, {tm.get('prompt_per_second', 0):.1f} i/s"
