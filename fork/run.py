@@ -2452,7 +2452,8 @@ def _server_start_once(build, env, args):
                              + f",hotmaps={os.environ.get('RUN_SLOT_HOTMAPS') or HOTMAPS}"   # (a slot cell, --slots: its private copy, it reads the maps and writes nothing shared) the hot maps per topic of every model (--moe dynhot) in the repo's fork/hotmaps, published with runs.db (branch runs-db); a cell's own hotmaps= comes after and wins
                              + (",ledger=1" if os.environ.get("PERF_LEDGER") == "1" else "")   # the pool write ledger (who writes which bytes of a card's pool): `run LIST --ledger` turns it on, see cmd_cell
                              + (",statsjson=1" if os.environ.get("POOL_LIVE") == "1" else "")   # the live pool view (livelist.py, port 7000): pool maps and ledger writes to /dev/shm
-                             + ("" if ENGLOG[0] else ",pass-stats=1")]   # -dbg: the split pass report per card (extra stream stamps, off in the engine by default)
+                             + ("" if ENGLOG[0] else ",pass-stats=1")
+                             + (f",cut={os.environ['PERF_CUT']}" if os.environ.get("PERF_CUT", "0") not in ("", "0") else "")]   # cut runs: the server ends itself at the cut (llama_cut_fork, user 2026-12-05 "bake cut to binary so it exits itself")   # -dbg: the split pass report per card (extra stream stamps, off in the engine by default)
     elif not build.startswith("stock") and cur_state():
         env = {**env, "LLAMA_MOE_STATE": cur_state()}   # the first releases (no --moe flag) read the environment variable
     env, args = drop_moe_flag(build, env, args)
@@ -3258,6 +3259,12 @@ def cut_request(path, body, cut_s, port, logf=None):
         try:   # the decision line, and the engine's latest token time: a layer-major layer's line or a finished pass's line (the slot shows nothing inside a long call)
             with open(logf, errors="replace") as f: f.seek(pos); txt = f.read()
             if not seen and re.search(pat, txt): seen = True; t_dec = time.time() - t0
+            mc = re.search(r"llama_cut_fork: prompt cut at ([\d.]+) s .*?, ([\d.]+) ms a token", txt)
+            if mc:   # the server cut itself and ended (--moe cut): its token time is the row's; the kept server is gone
+                ms_log = float(mc.group(2)); seen = seen or bool(re.search(pat, txt)); t_dec = t_dec or float(mc.group(1))
+                try: os.remove(KEPT)
+                except OSError: pass
+                break
             lg = None
             for m in re.finditer(r"layer-major layer \d+/\d+ after [\d.]+ s: ([\d.]+) ms a token|prompt pass \d+/\d+: (\d+) tokens in ([\d.]+) s", txt):
                 lg = float(m.group(1)) if m.group(1) else float(m.group(3)) * 1000 / max(1, int(m.group(2)))
@@ -5883,8 +5890,11 @@ def cmd_remote(a):
                 import hotglobal; print(hotglobal.before_start(lf, MODEL, a.test), flush=True)
             subprocess.run(["scp", "-q", lf, f'{m["ssh"]}:{(run + S + "state.ini").replace(chr(92), "/")}'], check=True)
             sf = f' --moe state={run}{S}state.ini'
+        if os.environ.get("PERF_CUT", "0") not in ("", "0") and not build.startswith(("stock", "strata", "adamant")):
+            sf += f' --moe cut={os.environ["PERF_CUT"]}'   # cut runs: the server ends itself at the cut (llama_cut_fork); each --moe occurrence sets its keys
         cmd_w = f'python "{m["root"]}{S}w10cell.py" "{run}" {a.n} {a.path} "{eng}" "{a.model}" {ng_args}{sf}'
         cmd_w = "".join(f'set "{kv}" && ' for kv in (getattr(a, "env", None) or []) if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[^\"&|<>^]*", kv)) + cmd_w   # cmd.exe: the server inherits them
+        cmd_w = "".join(f'set "{k}={os.environ[k]}" && ' for k in ("PERF_CUT", "PERF_CUT_AT", "PERF_CUT_MAX") if os.environ.get(k) and re.fullmatch(r'[^"&|<>^]*', os.environ[k])) + cmd_w   # cut runs on W10 (w10cell.py reads them)
         subprocess.run(["scp", "-q", os.path.join(os.path.dirname(os.path.abspath(__file__)), "w10cell.py"), f'{m["ssh"]}:{m["root"].replace(chr(92), "/")}/w10cell.py'], check=True)
         _th = []
         if getattr(a, "slots", None):   # the cell's /slots progress (w10cell.py writes stats.log there): each line stamped with THIS clock for slots_progress

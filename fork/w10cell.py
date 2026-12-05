@@ -4,7 +4,7 @@
 RUN = directory (holds req.json), N = requests, PATH = /v1/chat/completions, ENGINE = a llama-server.exe, or `strata` (Strata's terminal, N:\\Strata, its own defaults, one request at a time,
 32k context, like fork/strata/llama-server; the server arg `--plain` = no drafting, f16 KV). Writes server.log, run.log ("start T", "server ready T", "request R done T: <timings>",
 "script done"), resp-R.json, and a file `done`. The server of the cell is stopped at the end; no other llama-server (a judge) is touched."""
-import json, os, random, subprocess, sys, threading, time, urllib.request
+import json, os, random, re, subprocess, sys, threading, time, urllib.request
 
 def stale_servers(procs, root):
     """The pids of OUR llama-servers a stopped or killed cell left running (a stopped W10 list left one with 16.3 GB, so the next cells ran short of commit: 2026-11-26).
@@ -182,13 +182,44 @@ try:
                 if isinstance(m_.get("content"), str): m_["content"] = f"(run {r})\n" + m_["content"]
                 elif isinstance(m_.get("content"), list) and m_["content"] and "text" in m_["content"][0]: m_["content"][0]["text"] = f"(run {r})\n" + m_["content"][0]["text"]
                 body_ = json.dumps(j_).encode()
+            cut_end_ = False
+            cut_s = float(os.environ.get("PERF_CUT") or 0) if engine != "strata" else 0.0   # run.py --cut-max/--cut-at (user 2026-12-05: "cut runs on w10 too"): as run.py cut_request
+            if cut_s:
+                j_ = json.loads(body_); j_["n_predict"] = 1; j_["max_tokens"] = 1; j_["cache_prompt"] = False; body_ = json.dumps(j_).encode()
+                tw_ = time.time()   # the call the last cut left still runs on the server: wait for an idle slot first
+                while time.time() - tw_ < 600:
+                    try:
+                        if not any(y.get("is_processing") for y in json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/slots", timeout=10).read())): break
+                    except Exception: break
+                    time.sleep(1)
+                REQ_POS[0] = os.path.getsize(os.path.join(run, "server.log"))
             rq = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body_, headers={"Content-Type": "application/json"})
             res_ = {}
             def _req():
                 try: res_["b"] = urllib.request.urlopen(rq, timeout=7200).read()
                 except Exception as e: res_["b"] = json.dumps({"error": {"message": str(e)}}).encode()
             t0_ = time.time(); th_ = threading.Thread(target=_req, daemon=True); th_.start()
-            while th_.is_alive():   # a server that dies mid-request is seen within a second, not at the 7200 s timeout
+            if cut_s:   # the decision line and the engine's latest token time from the server log; disconnect (leave the thread) at the cap
+                pat_ = os.environ.get("PERF_CUT_AT") or "DECISION layer_major:|layer-major decision:"; cmax_ = max(cut_s, float(os.environ.get("PERF_CUT_MAX") or 900))
+                seen_ = False; t_dec_ = None; ms_ = None; cut_end_ = False
+                while th_.is_alive() and alive(srv) and (time.time() - t0_ < cut_s or (time.time() - t0_ < cmax_ and not (seen_ and ms_))):
+                    th_.join(0.5)
+                    try:
+                        with open(os.path.join(run, "server.log"), errors="replace") as f_: f_.seek(REQ_POS[0]); tx_ = f_.read()
+                    except OSError: continue
+                    if not seen_ and re.search(pat_, tx_): seen_ = True; t_dec_ = time.time() - t0_
+                    for m_ in re.finditer(r"layer-major layer \d+/\d+ after [\d.]+ s: ([\d.]+) ms a token|prompt pass \d+/\d+: (\d+) tokens in ([\d.]+) s", tx_):
+                        ms_ = float(m_.group(1)) if m_.group(1) else float(m_.group(3)) * 1000 / max(1, int(m_.group(2)))
+                    mc_ = re.search(r"llama_cut_fork: prompt cut at ([\d.]+) s .*?, ([\d.]+) ms a token", tx_)
+                    if mc_: ms_ = float(mc_.group(2)); t_dec_ = t_dec_ or float(mc_.group(1)); seen_ = True; cut_end_ = True; break   # the server cut itself and ends (--moe cut)
+                    if seen_ and os.environ.get("PERF_CUT_AT"): break
+                if (th_.is_alive() and alive(srv)) or cut_end_:   # cut: no answer, the prompt rate is the engine's last token time
+                    rate_ = 1000.0 / ms_ if ms_ else 0.0
+                    res_["b"] = json.dumps({"timings": {"prompt_n": 0, "prompt_per_second": rate_, "prompt_ms": 0.0, "predicted_n": 0, "predicted_per_second": 0.0, "predicted_ms": 0.0},
+                                            "content": "", "choices": [{"message": {"content": ""}, "finish_reason": "box"}],
+                                            "cut": f"decided at {t_dec_:.1f} s" if seen_ else f"pattern not seen in {time.time() - t0_:.0f} s", "cut_ms_token": ms_}).encode()
+                    log(f"request {r} cut after {time.time() - t0_:.1f} s: decision {'seen' if seen_ else 'not seen'}, token time {ms_}")
+            while th_.is_alive() and "b" not in res_:   # a server that dies mid-request is seen within a second, not at the 7200 s timeout
                 th_.join(1)
                 if th_.is_alive() and engine != "strata" and not alive(srv): res_["b"] = json.dumps({"error": {"message": f"server died during request {r}"}}).encode(); break
             body = res_["b"]
@@ -204,6 +235,7 @@ try:
                 t["timed_by_client"] = 1; j_["timings"] = t; body = json.dumps(j_).encode()
             open(os.path.join(run, f"resp-{r}.json"), "wb").write(body)
             log(f"request {r} done {time.time():.2f}: \"prompt_per_second\":{t.get('prompt_per_second')} \"predicted_per_second\":{t.get('predicted_per_second')} \"cache_n\":{t.get('cache_n') or 0} \"prompt_n\":{t.get('prompt_n') or 0}")   # cache_n: Strata reuses its prefix even with cache_prompt false, run 2 then computes 5 tokens
+            if cut_s and cut_end_: log("cut: the server ended itself, no further requests"); break
 finally:
     stop()
     time.sleep(2)
