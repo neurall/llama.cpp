@@ -20,7 +20,18 @@ static std::atomic<int> g_lm_phase_fork{0};
 void llama_lm_phase_set_fork(int ph) { g_lm_phase_fork.store(ph); }
 int llama_lm_phase_fork() { return g_lm_phase_fork.load(); }
 // --moe lm-split=1 (research, user 2026-12-05): a layer-major FFN half splits its tokens over the cards (the model's builder decides whether it can, ds_plan)
-bool llama_lm_split_fork() { static const bool on = [] { const char * e = llama_moe_get_opt("lm-split"); return e && atoi(e) != 0; }(); return on; }
+// --moe lm-split: 0 off (default until measured), 1 every layer, auto: the walk picks per layer by measured layer times (lm_next_pick, llama-context.cpp)
+static std::atomic<int> g_lm_split_now{-1};   // the walk's pick for the layer whose FFN half is built now; -1: none (the option decides)
+int llama_lm_split_opt_fork() {   // 0 off, 1 forced, 2 auto
+    static const int v = [] { const char * e = llama_moe_get_opt("lm-split"); return !e ? 0 : strcmp(e, "auto") == 0 ? 2 : atoi(e) != 0 ? 1 : 0; }();
+    return v;
+}
+void llama_lm_split_now_fork(int on) { g_lm_split_now = on; }
+bool llama_lm_split_fork() {
+    const int o = llama_lm_split_opt_fork();
+    if (o == 2) { return g_lm_split_now.load() == 1; }
+    return o == 1;
+}
 int llama_lm_window_key_fork() { return g_lm_win_lo_fork.load() * 65536 + (g_lm_win_hi_fork.load() & 0xffff) + (g_lm_phase_fork.load() << 24); }
 #include "llama-router-fork.h"   // llm_router_weights_fork: the router behind a selection the model computed itself
 #include "llama-nextnrows-fork.h"

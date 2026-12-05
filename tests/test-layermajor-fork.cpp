@@ -509,6 +509,34 @@ static void test_default_take() {
     check("drive-only bytes the RAM pool can keep: passes", !lm_default_take(1.0 * GB, 1.35 * GB, 8));
 }
 
+static void test_next_pick() {
+    lm_next_in in;
+    in.split_ok = true;
+    check("next: no layer walked yet: layer-major", lm_next_pick(in) == LM_NEXT_LM);
+    in.done.push_back({ 100.0, 1.0, false });
+    check("next: split not measured yet: probe it", lm_next_pick(in) == LM_NEXT_SPLIT);
+    in.done.push_back({ 70.0, 1.0, true });
+    check("next: split measured faster (70 vs 100): split", lm_next_pick(in) == LM_NEXT_SPLIT);
+    lm_next_in in2 = in; in2.done[1].us = 130.0;
+    check("next: split measured slower (130 vs 100): layer-major", lm_next_pick(in2) == LM_NEXT_LM);
+    lm_next_in in3 = in; in3.split_ok = false;
+    check("next: no split possible: layer-major", lm_next_pick(in3) == LM_NEXT_LM);
+    // weights: a dense-lead layer (w 0.25) at 40 us is a rate of 160, worse than 100 per unit
+    lm_next_in in4; in4.split_ok = true; in4.done = { { 100.0, 1.0, false }, { 40.0, 0.25, true } };
+    check("next: rates per unit of work (split 160/unit vs 100): layer-major", lm_next_pick(in4) == LM_NEXT_LM);
+    // probe: every 8th layer the losing kind again
+    lm_next_in in5; in5.split_ok = true;
+    for (int i = 0; i < 7; ++i) { in5.done.push_back({ 100.0, 1.0, false }); }
+    in5.done.push_back({ 70.0, 1.0, true });
+    check("next: 8 layers walked, split wins: the 8th boundary probes layer-major", lm_next_pick(in5) == LM_NEXT_LM);
+    // passes for the rest: walk measured 2x its estimate; passes estimated 300 for 10 units -> 600 corrected vs walk 100/unit x 10 = 1000: passes
+    lm_next_in in6; in6.done = { { 200.0, 1.0, false }, { 200.0, 1.0, false } };
+    in6.est_lm_done = 200.0; in6.w_rest = 10.0; in6.est_pass_rest = 300.0;
+    check("next: passes estimate (corrected) below the walk's rest: passes", lm_next_pick(in6) == LM_NEXT_PASSES);
+    in6.est_pass_rest = 1200.0;
+    check("next: passes estimate (corrected 2400) above the walk's rest (2000): keep walking", lm_next_pick(in6) == LM_NEXT_LM);
+}
+
 int main() {
     test_groups();
     test_time();
@@ -519,6 +547,7 @@ int main() {
     test_hold();
     test_replay();
     test_order();
+    test_next_pick();
     if (g_fail > 0) {
         printf("%d tests failed\n", g_fail);
         return 1;
