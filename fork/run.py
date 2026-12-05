@@ -10156,6 +10156,15 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
             pl = peek_line(x["pexp"]) if x["pexp"] else ""
             txt = cell_status(x["t0"], x["expect"], r["name"])
             if pl: txt += "\n" + pl
+            # the engine's cut lines of this cell (user 2026-12-05: "i dont see any perf no in run run output"): the cell's runs keep them in its run.out
+            # (CUT x i/s) and the live server log (ms a token); shown under the block, newest last
+            try:
+                cuts = re.findall(r"prompt cut at ([\d.]+) s \(--moe cut=[\d.]+\): (\d+) tokens done, ([\d.]+) ms a token(?:, ([\d.]+) i/s)?", open(x["logf"], errors="replace").read())
+                v.setdefault("cuts", [])
+                for c in cuts:
+                    if c not in v["cuts"]: v["cuts"].append(c)
+                if v["cuts"]: txt += "\n    cut: " + "  ".join(f"{float(ms):.1f} ms/tok {ips or '-'} i/s ({n} tok at {el} s)" for el, n, ms, ips in v["cuts"][-3:])
+            except OSError: pass
             v.update(LR=dict(LIVE_RATE), SE=SLOT_EXACT[0], PK=PEEK[0], LP=list(LIVE_PASS), LD=LIVE_DONE[0]); x["strip"] = dict(STRIP)
             return txt
         finally:
