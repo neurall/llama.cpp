@@ -2478,8 +2478,8 @@ def _server_start_once(build, env, args):
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     if os.environ.get("RUNPY_KSTACK"):   # who makes the kernel compact/reclaim (user 2026-12-05 RAM pressure at 13 GiB free): kernel stacks of direct compaction and reclaim, any process, every 30 s
         ksf = os.path.join(QDIR, f"kstack-{os.path.basename(logf).rsplit('.', 1)[0]}-{time.strftime('%H%M%S')}.txt")
-        subprocess.Popen(["sudo", "-n", "timeout", "1800", "stackcount-bpfcc", "-K", "-P", "-i", "30", "-r", "^(try_to_compact_pages|__alloc_pages_direct_reclaim|split_huge_page_to_list_to_order)$"],
-                         stdin=subprocess.DEVNULL, stdout=open(ksf, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+        subprocess.Popen(["sudo", "-n", "PYTHONUNBUFFERED=1", "timeout", "1800", "stackcount-bpfcc", "-K", "-P", "-i", "30", "-r", "^(try_to_compact_pages|__alloc_pages_direct_reclaim|split_huge_page_to_list_to_order)$"],
+                         stdin=subprocess.DEVNULL, stdout=open(ksf, "w"), stderr=subprocess.DEVNULL, start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})   # unbuffered: a timeout kill lost every interval
     if os.environ.get("RUNPY_MEMLEAK"):   # who allocates outside the RAM pool (user 2026-12-05): eBPF memleak on the server, allocations >= 1 MiB still outstanding, by call stack, every 30 s
         mlf = os.path.join(QDIR, f"memleak-{os.path.basename(logf).rsplit('.', 1)[0]}-{time.strftime('%H%M%S')}.txt")
         subprocess.Popen(["sudo", "-n", "timeout", "1800", "memleak-bpfcc", "-p", str(p.pid), "-z", "1048576", "--combined-only", "-T", "15", "30"], stdin=subprocess.DEVNULL,
