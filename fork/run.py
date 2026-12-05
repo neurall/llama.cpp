@@ -6952,6 +6952,9 @@ def build_progress(log, done, label):
     threading.Thread(target=loop, daemon=True).start()
 
 
+W10_REL_BUILD = "pkg_mtp_w10"   # the last published release built on W10 (b17509): w10reg runs against it
+
+
 def cmd_build(a):
     r"""Builds, in containers (pc1) or on the W10 laptop (pc3), with ccache.
     default: dev build (the release container and flags, llama-server / llama-cli / llama-perplexity only) of a worktree as it is (--tree) or of a commit
@@ -7033,6 +7036,11 @@ def cmd_build(a):
         if ok and a.release:   # N:\dev\fork\rel\latest always points at the newest release build (a junction, no admin rights needed)
             subprocess.run(ssh + [f"if exist N:\\dev\\fork\\rel\\latest rmdir N:\\dev\\fork\\rel\\latest & mklink /J N:\\dev\\fork\\rel\\latest N:\\dev\\fork\\build\\{name}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(f"build {name} on pc3 ({short}): {'OK, N:\\dev\\fork\\build\\' + name if ok else 'FAILED, see ' + log}", flush=True)
+        if ok and not a.no_regress:
+            # W10 regression (user 2026-12-05 "do both"): the short Windows list against the last release's W10 build in the same session; a page file change
+            # on W10 showed only at the next gate and was first read as a code regression. shortcut: the release build is named here, move it at each release
+            r = subprocess.run([sys.executable, os.path.abspath(__file__), "run", "w10reg", "-b", f"{W10_REL_BUILD},{name}", "-pc", "pc3", "-ns", "-cs", "-gh", "--keep-going"])
+            sys.exit(r.returncode)
         sys.exit(0 if ok else 1)
     tmp = None
     if a.commit:
