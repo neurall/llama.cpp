@@ -14974,3 +14974,4 @@ rel_q5f-qwen4-32k-ssd90-passes-only-pf32k,2026-12-05 16:25:08,bench /mk1/qwen4/Q
 rel_q5f-qwen4-32k-ssd90-layer-major-pf32k,2026-12-05 16:26:15,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q5f variants v test pf32k n=2,,
 rel_q5f-qwen4-32k-ssd90-layer-major+dense-split-pf32k,2026-12-05 16:27:33,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q5f variants v test pf32k n=2,,
 rel_q5f-qwen4-32k-ssd90-planner-auto+replan-pf32k,2026-12-05 16:28:50,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q5f variants v test pf32k n=2,,
+pkg_mtp-glm35-pf12k1k,2026-12-05 16:38:22,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds pkg_mtp variants v test pf12k n=2,,
