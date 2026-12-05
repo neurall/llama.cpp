@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+q38pb-6g,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe pin-budget=6442450944,
+q38pb-8g,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe pin-budget=8589934592,
+q38pb-10g,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,--moe pin-budget=10737418240,
