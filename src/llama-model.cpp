@@ -1,4 +1,5 @@
 #include "llama-model.h"
+bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 
 #ifdef _WIN32
 #include <io.h>   // _dup, _close (the expert tensors' file descriptors)
@@ -2784,6 +2785,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 }
                 exps_file_locs[t] = { fd_of[w->idx], w->offs };
             }
+        }
+        // a dense weight the loader put in the no-access space (past the RAM budget, no mapping): its file place too, read when a card computes with it
+        // (dense_passes, user 2026-12-05; the expert cache registers it for the scheduler's file reads)
+        for (auto & [name, t] : tensors_by_name) {
+            if (!t || !t->data || t->ne[2] > 1 || !llama_loader_noaccess_fork(t->data) || exps_file_locs.count(t)) { continue; }
+            const auto * w = ml.get_weight(name.c_str());
+            if (!w) { continue; }
+            if (fd_of[w->idx] < 0) {
+#ifdef _WIN32
+                fd_of[w->idx] = reopen_fd(ml.files[w->idx]->file_id(), FILE_FLAG_OVERLAPPED);
+                if (fd_of[w->idx] < 0) { fd_of[w->idx] = _dup(ml.files[w->idx]->file_id()); }
+#else
+                fd_of[w->idx] = dup(ml.files[w->idx]->file_id());
+#endif
+                exps_fds.push_back(fd_of[w->idx]);
+            }
+            exps_file_locs[t] = { fd_of[w->idx], w->offs };
         }
     }
 
