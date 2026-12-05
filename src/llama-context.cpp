@@ -6122,6 +6122,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     const double t_l = estimate_layermajor_time(e, (uint32_t) ((n_tokens_all + ch - 1) / ch), &pl), t_p = lm_passes_time(e, n_ubatch_call, 0);
                     lm_est_total_us = t_l;
                     ms_lm = t_l > 0.0 ? t_l / 1e3 / (double) n_tokens_all : 0.0; ms_pass = t_p > 0.0 ? t_p / 1e3 / (double) n_tokens_all : 0.0;
+                    // the walk's estimate by part, as the auto rule says it (the default rule's pick showed totals only: Qwen3.6 1.2 GiB picked passes, the walk measured 28% faster, q36p 2026-12-06)
+                    LLAMA_LOG_WARN("decode: layer-major estimate: %u chunks of %u: drives %.1f, uploads %.1f, compute %.1f, graphs %.1f s (%zu groups) vs passes of %u %.1f s\n",
+                            pl.k, pl.chunk, pl.ssd_us / 1e6, pl.link_us / 1e6, pl.comp_us / 1e6, pl.fixed_us / 1e6, pl.groups.size(), n_ubatch_call, t_p / 1e6);
                 }
                 const double raw_lm = ms_lm, raw_pass = ms_pass;
                 ms_lm *= g_lm_fix_lm; ms_pass *= g_lm_fix_pass;   // each mode's measured / estimated time of earlier calls
