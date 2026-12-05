@@ -566,6 +566,8 @@ ggml_tensor * llama_model_ernie5_5::graph::build_layer_ffn_hc(ggml_tensor * rh, 
     return out;
 }
 
+bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
+
 llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
     llama_model_deepseek4::graph(params, no_build{}) {
     ggml_tensor * cur;
@@ -580,6 +582,63 @@ llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
     if (lm_phase == 2) {
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        // --moe lm-split (user 2026-12-05): the FFN half over the cards, a token range each with its copies of the dense weights (hc mix and merge, norm,
+        // routers, latent down / up, shared expert, dense-lead FFN); the routed experts for all tokens on the layer's home card, where the walk holds the layer
+        if (llama_lm_split_fork() && ds_plan(64)) {
+            ggml_tensor * h = lm_rows_input_fork(*this, hc_w);
+            const size_t NR = ds_r.size();
+            size_t xr = NR - 1;
+            for (size_t r = 0; r < NR; ++r) { if (ds_r[r].dev == model.dev_layer(il)) { xr = r; } }
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+            std::vector<ggml_tensor *> rh(NR), post(NR), comb(NR), ffn_in(NR), f(NR), probs(NR), sel(NR), routed(NR), y(NR);
+            const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * rows = ggml_cont(ctx0, ds_rows(h, r));
+                rh[r] = ggml_reshape_3d(ctx0, rows, n_embd, hc, rows->ne[1]);
+                const hc_pre hp = build_hc_pre_ernie(rh[r], L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il);
+                post[r] = hp.post; comb[r] = hp.comb;
+                ffn_in[r] = build_norm(hp.cur, L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
+                if (dense) {
+                    f[r] = build_ffn(ffn_in[r], L[r].ffn_up, nullptr, nullptr, L[r].ffn_gate, nullptr, nullptr, L[r].ffn_down, nullptr, nullptr,
+                            nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
+                } else {
+                    const ernie_route rt = ernie_route_of(L[r], ffn_in[r], il);
+                    probs[r] = rt.probs; sel[r] = rt.selected; routed[r] = rt.routed;
+                }
+                ds_pin(ds_r[r].b);
+            }
+            if (!dense) {
+                ds_skip();
+                ggml_tensor * p_all = probs[0], * s_all = sel[0], * call = routed[0];
+                for (size_t r = 1; r < NR; ++r) {
+                    p_all = ggml_concat(ctx0, p_all, probs[r], 1); s_all = ggml_concat(ctx0, s_all, sel[r], 1); call = ggml_concat(ctx0, call, routed[r], 1);
+                }
+                ds_pin(ds_r[xr].b);
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, routed[r], nullptr }); }
+                const auto & ml = model.layers[il];
+                build_moe_ffn(call, nullptr, ml.ffn_up_exps, ml.ffn_gate_exps, ml.ffn_down_exps, nullptr, n_expert, n_expert_used,
+                        LLM_FFN_SITU, false, 1.0f, LLAMA_EXPERT_GATING_FUNC_TYPE_NONE, il, p_all, nullptr, s_all);
+                std::vector<ggml_tensor *> mo(NR);
+                for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) { ds_skip(); f[r] = ernie_moe_post(L[r], mo[r], ffn_in[r], il); ds_pin(ds_r[r].b); }
+            }
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * o = build_cvec(build_hc_post(f[r], rh[r], post[r], comb[r], il), il);
+                y[r] = ggml_reshape_2d(ctx0, o, hc_w, o->ne[2]);
+                ds_pin(ds_r[r].b);
+            }
+            ggml_tensor * out = ds_join(y, 1, ds_backend(model.dev_layer(il)));
+            ggml_set_output(out);
+            cb(out, "lm_state_out", -1);
+            res->t_embd = out;
+            ggml_build_forward_expand(gf, out);
+            return;
+        }
         lm_ffn_half_fork(*this, hc_w, [&](ggml_tensor * x, int64_t nt) {
             return build_layer_ffn_hc(ggml_reshape_3d(ctx0, x, n_embd, hc, nt), il);
         });
