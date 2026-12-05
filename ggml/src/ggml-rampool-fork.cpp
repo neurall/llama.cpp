@@ -482,6 +482,10 @@ static void rp_bw_roll(rp_pool * p) {
     p->bw_dem_b = p->bw_ahead_b = 0; p->bw_t0 = now;
 }
 
+// The drive's rate the decode ledger splits between demand reads and reads ahead: the larger of the fill's saturated windows and the machine probe's best shape.
+// The fill reads 0.67 MiB slices a few at a time, so its windows show the reads' latency, not the drive (W10 Qwen3.8: fill 1.89 GB/s, probe 3.69): read-ahead got
+// 0.9 x 1.89 - 0.84 demand = 0.86 GB/s while decode waited 158 ms a token on its own misses.
+static double rp_ahead_total(const rp_pool * p);
 void rp_reader(rp_pool * p) {
     rp_thread_setup();
     const size_t bn = std::max<size_t>(p->rq, RP_SECTOR);
@@ -503,7 +507,7 @@ void rp_reader(rp_pool * p) {
                 if (!g_rp_dec_ahead.load(std::memory_order_relaxed)) { return false; }
                 rp_bw_roll(p);
                 if (p->bw_total <= 0) { return p->pf_busy == 0; }   // the drive's rate unknown: one at a time
-                return (double) p->bw_ahead_b < rp_ahead_budget(p->bw_total, p->bw_dem, 0.1, 0.1);
+                return (double) p->bw_ahead_b < rp_ahead_budget(rp_ahead_total(p), p->bw_dem, 0.1, 0.1);
             };
             while (!(p->stop || !p->demand.empty() || (!p->pf.empty() && ahead_ok()))) {
                 if (p->pf.empty() || !p->decode.load(std::memory_order_relaxed)) { p->work_cv.wait(lk); } else { p->work_cv.wait_for(lk, std::chrono::milliseconds(10)); }   // the next window frees bytes
@@ -993,7 +997,7 @@ GGML_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const in
     if (p->decode.load(std::memory_order_relaxed) && !g_rp_dec_ahead.load(std::memory_order_relaxed)) { return n; }
     const bool qon = g_ahead_qcap.load(std::memory_order_relaxed) && p->decode.load(std::memory_order_relaxed) && p->bw_total > 0;
     if (qon) { rp_bw_roll(p); }
-    const double qcap = qon ? 2.0 * rp_ahead_budget(p->bw_total, p->bw_dem, 0.1, 0.1) : -1.0;
+    const double qcap = qon ? 2.0 * rp_ahead_budget(rp_ahead_total(p), p->bw_dem, 0.1, 0.1) : -1.0;
     for (int i = 0; i < n; ++i) {
         if (qcap >= 0.0 && (double) p->pf.size() * (double) p->cls[ts[0]->cls].size >= qcap) { refused += n - i; break; }
         const int64_t e = ids[i];
@@ -1940,6 +1944,9 @@ GGML_API void ggml_rampool_rows_stats_fork(const void * key, uint64_t * v, doubl
 } // extern "C"
 
 void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole) { g_sr_blk = blk; g_sr_gap = gap; g_sr_qd = qd; g_sr_hole = hole; }
+// the drive's rate at its best read shape (the machine probe), GB/s; the decode ledger's total when above the fill's windows (rp_ahead_total)
+static std::atomic<double> g_rp_drive_gbs{0.0};
+void ggml_rampool_drive_gbs_fork(double gbs) { g_rp_drive_gbs.store(gbs, std::memory_order_relaxed); }
 
 extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) { rp_take_stats(out8, reset); }   // declared where it is used, no header edit (outside the anonymous namespace: dllexport)
 extern "C" GGML_API void ggml_rampool_ahead_nores_fork(bool on) { g_ahead_nores.store(on, std::memory_order_relaxed); }
@@ -1952,3 +1959,5 @@ extern "C" GGML_API bool ggml_rampool_has_fork(const void * key, int64_t e) {
     return t->rec[e].state == RP_IN;
 }
 extern "C" GGML_API void ggml_rampool_ahead_qcap_fork(bool on) { g_ahead_qcap.store(on, std::memory_order_relaxed); }
+
+static double rp_ahead_total(const rp_pool * p) { return std::max(p->bw_total, g_rp_drive_gbs.load(std::memory_order_relaxed)); }
