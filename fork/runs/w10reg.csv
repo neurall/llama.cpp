@@ -1,4 +1,2 @@
 name,model,n,test,tokens,args,extra
 w10reg-ink2m-12k,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
-w10reg-qwen38-14k,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,1,14k-1k,1024,,
-w10reg-ergo-12k,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,pf12k1k,1024,-np 1,
