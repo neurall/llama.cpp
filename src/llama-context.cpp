@@ -5984,9 +5984,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return std::max<int>(1, (int) devs.size());
     }();
     const uint32_t pipe_cap = [&] { const auto it = g_pipe_pass_cap.find(this); return it == g_pipe_pass_cap.end() ? 0u : it->second; }();
+    // fork: the fewest-passes ceiling is what every card's pool can lend the last pass of the call (it ends at the most cells), the dense split's copies
+    // included (pp_cap_to_pool counts mirror_b), not the pinned-mask budget alone: Qwen4 128k 12-05, ceiling 16384 gave 3 passes of 15296, the kv-tail refused
+    // them (graph 5744 MiB over a 5552 MiB floor), "failed to prepare attention ubatches", and the call fell back to 11456 (layer-major forced: 718-token pieces)
+    const uint32_t pool_ceil = cparams.moe_cache && memory && n_tokens_all >= 1024 && n_ubatch_split == 0
+        ? std::min(n_ubatch_lim, llama_moe_cache_pass_fit_fork((uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1 + n_tokens_all), n_ubatch_lim))
+        : n_ubatch_lim;
     uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split
         : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pipe_stages), 0))
-        : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), n_ubatch_lim) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim, pipe_stages), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
+        : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pool_ceil) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim, pipe_stages), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     // --moe lm-chunk=N (an experiment's knob beside a fixed --moe layer-major=N): the call's chunks at most N tokens, equal; the ubatch sweep of a layer-major row
     static const uint32_t lm_chunk_opt = [] { const char * x = llama_moe_get_opt("lm-chunk"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
