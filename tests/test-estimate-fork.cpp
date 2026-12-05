@@ -533,6 +533,7 @@ int main() {
     {   // --moe mode=cache only where the cache can hold a layer (Inkling 2 Mini, merged ffn_gate_up_exps, one card 2026-11-25, before the cache split it in
         // place: the forced cache left every expert in RAM with 0 cache slots, decode 31.5 o/s against 79 without it)
         if (!moe_cache_holds_tensor("blk.0.ffn_gate_exps.weight"))    { printf("FAIL cacheable: a separate gate tensor is held\n"); g_fail++; }
+        if (!moe_cache_holds_tensor("blk.3.ffn_up_exps.weight"))      { printf("FAIL cacheable: a gateless FFN's up tensor is held (Ergo)\n"); g_fail++; }
         if (!moe_cache_holds_tensor("blk.0.ffn_gate_up_exps.weight")) { printf("FAIL cacheable: a merged gate_up tensor is held (split in place)\n"); g_fail++; }
         if (moe_cache_holds_tensor("blk.0.ffn_up_exps.weight"))       { printf("FAIL cacheable: an up tensor alone (no gate) is not held\n"); g_fail++; }
         if (moe_cache_holds_tensor("blk.0.ffn_gate_chexps.weight"))   { printf("FAIL cacheable: chunk experts are not held\n"); g_fail++; }
