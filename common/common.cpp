@@ -2565,6 +2565,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
         use_cache = place.cache;
         g_moe_place_stock = !place.cache;
         // dense spill (moe_spill_from): the cache cannot fit only because of the dense weights: the last layers' dense part in RAM, the cache runs
+        if (!place.cache) {
+            LOG_WRN("%s: dense spill check: cacheable %d, GPUs %d, shared RAM %d, mode '%s', need %.1f GiB, free VRAM %.1f GiB\n", __func__, (int) cacheable, n_gpu,
+                    (int) shared_ram, f.c_str(), cache_need / 1073741824.0, vram_free / 1073741824.0);
+        }
         if (!place.cache && cacheable && n_gpu > 0 && !shared_ram && f != "stock" && cache_need > vram_free) {
             const std::vector<double> dl = common_model_dense_per_layer(params.model.path);
             const double fixed = (double) (((size_t) 3 << 29) + ((size_t) n_gpu << 28));   // KV and compute buffers, as cache_need counts them
@@ -2573,6 +2577,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const double expert_least = std::min((double) expert_bytes / std::max<size_t>(1, dl.size()), (double) ((size_t) 1 << 30));
             const double room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least;
             const int k = moe_spill_from(dl, room);
+            LOG_WRN("%s: dense spill: %zu layers, %.1f GiB of dense weights in them, room %.1f GiB: spill from layer %d\n", __func__, dl.size(),
+                    [&] { double t = 0; for (double x : dl) { t += x; } return t / 1073741824.0; }(), room / 1073741824.0, k);
             if (dl.empty() || room <= 0) {
                 LOG_WRN("%s: dense spill: not possible: %.1f GiB free VRAM, %.1f GiB of KV and buffers, %.1f GiB outside the layers, %.1f GiB for the stream ring\n", __func__,
                         vram_free / 1073741824.0, fixed / 1073741824.0, std::max(0.0, non_layer) / 1073741824.0, expert_least / 1073741824.0);
