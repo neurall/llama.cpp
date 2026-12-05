@@ -17272,7 +17272,9 @@ static void pv2_early_refill(moe_cache * mc, int k);
 static std::atomic<int64_t> g_cs_hook_us{0}, g_cs_hook_n{0}, g_cs_plan_us{0};   // fork: time in the stream hook and in its planning, read by layer-major's call line
 void llama_moe_cache_hook_stats_fork(int64_t out[3], bool reset) { out[0] = g_cs_hook_n.load(); out[1] = g_cs_hook_us.load(); out[2] = g_cs_plan_us.load(); if (reset) { g_cs_hook_n = 0; g_cs_hook_us = 0; g_cs_plan_us = 0; } }
 struct cs_hook_timer { int64_t t0 = ggml_time_us(); ~cs_hook_timer() { g_cs_hook_us += ggml_time_us() - t0; g_cs_hook_n++; } };
-static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {   // shadow: -1 the layer itself, else the index of its shadow (another card's part of an expert split, a further chunk)
+void llama_cut_layer_fork(int il);   // llama-context.cpp: the cut's mark per layer inside a prompt pass
+static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
+    if (shadow < 0) { llama_cut_layer_fork(il); }   // shadow: -1 the layer itself, else the index of its shadow (another card's part of an expert split, a further chunk)
     cs_hook_timer hook_t;
     std::vector<cs_job> jobs;
     size_t li = 0;

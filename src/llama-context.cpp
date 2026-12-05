@@ -151,6 +151,14 @@ static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     g_cut_t0 = 0;
     g_cut_abort = true;
 }
+// a mark per layer inside a prompt pass (cs_layer calls it): a pass of an SSD-bound model takes minutes, so a 30 s cut had no mark and reported only a bound
+// (Ergo 8g p1k/p1l: 500-1300-token passes, 6 cells on one drive). Tokens done = the passes before + this pass's share of the layers done.
+static std::atomic<bool> g_pass_on{false};
+static std::atomic<int64_t> g_pass_prev{0}, g_pass_n{0}, g_pass_all{0}, g_pass_L{0};
+void llama_cut_layer_fork(int il) {
+    if (!g_pass_on || g_pass_L <= 0 || il < 0) { return; }
+    llama_cut_mark_fork(g_pass_prev + g_pass_n * (int64_t) (il + 1) / g_pass_L, g_pass_all, 0.0);
+}
 // fork: where the decode token of the pass that just ran sits (the main context's one-token passes): the token after it gets its lazy-table rows read
 // ahead when its candidates arrive (llama_context::synchronize)
 static bool         g_row_cand_ok  = false;
@@ -6627,6 +6635,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             else       { lm_ub.token = nullptr; lm_ub.embd = st; }
         }
         const auto & ubatch = lm_on && lm_g > 0 ? lm_ub : ubatch_m;
+        g_pass_on = pass_call && !lm_on; g_pass_prev = n_tokens_prev; g_pass_n = ubatch.n_tokens; g_pass_all = n_tokens_all; g_pass_L = (int64_t) model.hparams.n_layer();
         llama_moe_last_pass_fork(!g_split_sub && (!lm_on || lm_last) && (int64_t) n_tokens_prev + (int64_t) ubatch.n_tokens >= (int64_t) n_tokens_all);
 
         // count the outputs in this ubatch
