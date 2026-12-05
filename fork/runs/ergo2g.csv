@@ -5,3 +5,4 @@ e2g-lm-split,ergo,1,pf12k1k,256,"--moe layer-major=1",--clean-state
 e2g-passes-split,ergo,1,pf12k1k,256,"--moe layer-major=0",--clean-state
 e2g-lm-jit,ergo,1,pf12k1k,256,"--moe layer-major=1,jit-cpu=1",--clean-state
 e2g-lm-split-jit,ergo,1,pf12k1k,256,"--moe layer-major=1,dense-split=1,jit-cpu=1",--clean-state
+e2g-lm-jitall,ergo,1,pf12k1k,256,"--moe layer-major=1,jit-all=1",--clean-state
