@@ -25,6 +25,13 @@ int main() {
     CHECK(host_room_fork_calc(gib(22.2), gib(21.8), gib(10.0), gib(2.0)) == gib(8.0));
     // no device term and plenty of commit: free RAM rules (Linux readers never pass a commit)
     CHECK(host_room_fork_calc(gib(5.0), gib(40.0), SIZE_MAX) == gib(5.0));
+    // the budget beside a margin: the margin off the free RAM only. W10 without a page file 12-05: 13 GiB RAM free, 5 GiB commit left after our pins: the old
+    // rule (min - 4 GiB) gave 1 GiB, the pass budget's floor (passes of 1280, prompt 250 i/s); the commit keeps a 0.5 GiB reserve: 4.5 GiB
+    CHECK(host_budget_calc(gib(13.0), gib(5.0), SIZE_MAX, gib(4.0), gib(0.5)) == gib(4.5));
+    CHECK(std::min(gib(13.0), gib(5.0)) - gib(4.0) == gib(1.0));   // the old rule, for the record
+    CHECK(host_budget_calc(gib(5.0), gib(40.0), SIZE_MAX, gib(4.0), gib(0.5)) == gib(1.0));   // RAM short: the margin binds
+    CHECK(host_budget_calc(gib(3.0), gib(40.0), SIZE_MAX, gib(4.0), gib(0.5)) == 0);          // never below 0
+    CHECK(host_budget_calc(gib(30.0), SIZE_MAX, SIZE_MAX, gib(4.0), gib(0.5)) == gib(26.0));  // no commit reading (Linux): RAM less margin
     // devices that take more than the commit left: no room, never a wrapped huge number
     CHECK(host_room_fork_calc(gib(22.2), gib(3.0), SIZE_MAX, gib(6.9)) == 0);
     CHECK(host_room_fork_calc(gib(22.2), gib(21.8), gib(1.0), gib(6.9)) == 0);
