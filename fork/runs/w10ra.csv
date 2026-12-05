@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ra-def,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,-np 1,
+ra-old,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"-np 1 --moe ahead-drive=0",
+ra-d3,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"-np 1 --moe predict-ahead=3",
+ra-d4,N:\m\Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,2,14k-1k,1024,"-np 1 --moe predict-ahead=4",
