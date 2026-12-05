@@ -10969,6 +10969,10 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
     ggml_backend_reg_t greg = ggml_backend_dev_backend_reg(gpu);
     mc->rp_pin   = (bool (*)(void *, size_t)) ggml_backend_reg_get_proc_address(greg, "ggml_backend_cuda_pin_range_fork");
     mc->rp_unpin = (void (*)(void *)) ggml_backend_reg_get_proc_address(greg, "ggml_backend_cuda_unpin_range_fork");
+    if (!mc->rp_pin || !mc->rp_unpin) {   // a backend's own name (Vulkan: host-memory import of the pool pieces)
+        mc->rp_pin   = (bool (*)(void *, size_t)) ggml_backend_reg_get_proc_address(greg, "ggml_backend_pin_range_fork");
+        mc->rp_unpin = (void (*)(void *)) ggml_backend_reg_get_proc_address(greg, "ggml_backend_unpin_range_fork");
+    }
     if (!mc->rp_unpin) { mc->rp_pin = nullptr; }
     if (mc->rp_pin && want >= RP_PIECE) {
         // The pool's chunks are pinned after the fill (rp_alloc, rp_pin_raw), so after the sizing: one piece is pinned here, and what it took of each card's VRAM

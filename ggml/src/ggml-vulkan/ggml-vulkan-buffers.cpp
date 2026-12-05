@@ -376,6 +376,38 @@ void ggml_vk_host_free(void * ptr) {
     }
 }
 
+// fork: the expert RAM pool's pieces imported as pinned host memory (VK_EXT_external_memory_host) on every created device that can import, so uploads
+// from the pool copy straight from it (ggml_vk_host_get finds them like ggml_vk_host_malloc's) instead of a memcpy into the staging buffer first.
+// The pool owns the memory: unpin only drops the views. A piece no device imports is refused (the pool uploads it through the staging path as before).
+// shortcut: host_allocations is a linear list, a few thousand 64 MiB pieces make every lookup walk them; a sorted map if lookups show in a profile.
+bool ggml_vk_pin_range_fork(void * ptr, size_t size) {
+    vk_host_allocation entry;
+    entry.base = ptr;
+    entry.size = size;
+    bool any = false;
+    for (size_t i = 0; i < GGML_VK_MAX_DEVICES; ++i) {
+        vk_device & d = vk_instance.devices[i];
+        if (!d || !d->external_memory_host || d->uma) { continue; }   // an iGPU reads host memory in place already
+        entry.views[d->idx] = ggml_vk_buffer_from_host_ptr(d, ptr, size);
+        any = any || entry.views[d->idx] != nullptr;
+    }
+    if (!any) { return false; }
+    std::unique_lock<std::shared_mutex> guard(vk_instance.host_allocations_mutex);
+    vk_instance.host_allocations.push_back(std::move(entry));
+    return true;
+}
+void ggml_vk_unpin_range_fork(void * ptr) {
+    vk_host_allocation entry;
+    {
+        std::unique_lock<std::shared_mutex> guard(vk_instance.host_allocations_mutex);
+        const size_t index = ggml_vk_host_allocation_find(ptr);
+        if (index == SIZE_MAX || vk_instance.host_allocations[index].base != ptr) { return; }
+        entry = std::move(vk_instance.host_allocations[index]);
+        vk_instance.host_allocations.erase(vk_instance.host_allocations.begin() + index);
+    }
+    for (auto & view : entry.views) { ggml_vk_destroy_buffer(view); }
+}
+
 void ggml_vk_host_get(const vk_device& device, const void * ptr, vk_buffer& buf, size_t& buf_offset) {
     buf = nullptr;
     buf_offset = 0;

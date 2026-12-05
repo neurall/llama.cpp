@@ -18743,6 +18743,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     if (strcmp(name, "ggml_backend_fork_buft_limits_fork") == 0) {
         return (void *) ggml_backend_vk_fork_buft_limits;
     }
+    if (strcmp(name, "ggml_backend_pin_range_fork") == 0) {     // fork: the expert RAM pool imported as pinned host memory (VK_EXT_external_memory_host)
+        return (void *) ggml_vk_pin_range_fork;
+    }
+    if (strcmp(name, "ggml_backend_unpin_range_fork") == 0) {
+        return (void *) ggml_vk_unpin_range_fork;
+    }
     if (strcmp(name, "ggml_backend_fork_scratch_fork") == 0) {         // fork: the temporaries in a region the expert pool lends (ggml_vk_scratch_bind)
         return (void *) ggml_backend_vk_scratch_fork;
     }
