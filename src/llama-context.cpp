@@ -78,6 +78,25 @@ static double g_lm_churn = 1.0;   // fork: the passes' later-pass drive bytes, m
 static uint32_t g_decode_n_tokens = 0;   // tokens of the decode call in progress, for the stats of llama_process
 static bool     g_decode_pass = false;   // that call runs prompt passes (call_is_pass, src/llama-estimate-fork.h); false: a token, or a decode call of a few tokens
 static constexpr uint32_t k_pass_granule = 32;    // prompt passes are sized in steps of this many tokens: the smallest pass, the one that cannot shrink any more
+// fork: --moe cut=S (user 2026-12-05 "bake cut to binary so it exits itself"): a cut run's server ends itself S seconds into a prompt, after one log line with the
+// token time seen by then (a cut that only disconnects left the call running on for a minute and the next request queued behind it). The clock starts at the
+// first prompt pass after a token step (a request's prompt can be several calls); the token time is the last mark's (a ubatch, or a layer-major layer)
+const char * llama_moe_get_opt(const char * key);
+static double g_cut_s_v = -1.0;   // read at the first prompt (the --moe options are parsed after the library loads)
+static double g_cut_get() { if (g_cut_s_v < 0.0) { const char * x = llama_moe_get_opt("cut"); g_cut_s_v = x ? atof(x) : 0.0; } return g_cut_s_v; }
+static int64_t g_cut_t0 = 0, g_cut_tm = 0, g_cut_nm = 0;
+static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
+    if (g_cut_get() <= 0.0 || g_cut_t0 == 0) { return; }
+    const int64_t now = ggml_time_us();
+    if (ms_tok <= 0.0 && n_done > g_cut_nm) { ms_tok = (now - g_cut_tm) / 1e3 / (double) (n_done - g_cut_nm); }
+    g_cut_tm = now; g_cut_nm = n_done;
+    const double el = (now - g_cut_t0) / 1e6;
+    if (el < g_cut_get() || ms_tok <= 0.0) { return; }
+    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld of %lld tokens of the call, %.3f ms a token, %.1f i/s; the server ends itself\n",
+            el, g_cut_get(), (long long) n_done, (long long) n_all, ms_tok, 1e3 / ms_tok);
+    fflush(stdout); fflush(stderr);
+    std::_Exit(0);
+}
 // fork: where the decode token of the pass that just ran sits (the main context's one-token passes): the token after it gets its lazy-table rows read
 // ahead when its candidates arrive (llama_context::synchronize)
 static bool         g_row_cand_ok  = false;
@@ -5738,6 +5757,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     for (const auto & t : batch_inp.tokens) { n_out_call += t.output ? 1 : 0; }
     const bool pass_call = call_is_pass((int64_t) n_tokens_all, (int64_t) n_out_call, cparams.ctx_other != nullptr, k_pass_granule);
     g_decode_pass = pass_call;
+    if (g_cut_get() > 0.0) {   // --moe cut: the clock of a prompt starts at its first pass call; a token step ends it
+        if (!pass_call) { g_cut_t0 = 0; }
+        else if (g_cut_t0 == 0 || ggml_time_us() - g_cut_tm > 2000000) { g_cut_t0 = g_cut_tm = ggml_time_us(); g_cut_nm = 0; }   // the prompt's start (a gap: a new one)
+        else { g_cut_nm = 0; g_cut_tm = ggml_time_us(); }
+    }
     if (const uint64_t tc = g_oom_tc.load(); tc > 0 && memory && n_tokens_all > 1) {   // after a CUDA out-of-memory (g_oom_tc): at most tc / cells tokens a pass
         const uint64_t n_kv_end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
         const uint32_t lim = (uint32_t) std::min<uint64_t>(n_ubatch_lim, std::max<uint64_t>(k_pass_granule, tc / std::max<uint64_t>(1, n_kv_end) / k_pass_granule * k_pass_granule));
@@ -6283,6 +6307,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 const double el = (ggml_time_us() - lm_t0) / 1e6, L = (double) model.hparams.n_layer(), done = (double) lm_groups[lm_g - 1].b;
                 LLAMA_LOG_WARN("llama_moe_prompt_progress_fork: layer-major layer %u/%u after %.1f s: %.3f ms a token (the call's %lld tokens at this rate)\n",
                         (unsigned) lm_groups[lm_g - 1].b, (unsigned) model.hparams.n_layer(), el, el * 1e3 * (L / done) / (double) n_tokens_all, (long long) n_tokens_all);
+                llama_cut_mark_fork((int64_t) n_tokens_all * (int64_t) done / (int64_t) L, (int64_t) n_tokens_all, el * 1e3 * (L / done) / (double) n_tokens_all);
             }
         }
         if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
@@ -6792,6 +6817,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
         if (pass_call && !lm_on) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }   // layer-major: no per-pass learning from group graphs
+        if (pass_call && !lm_on) { llama_cut_mark_fork((int64_t) n_tokens_prev, (int64_t) n_tokens_all, 0.0); }
     } while (mctx->next());
     }   // layer-major groups
 
