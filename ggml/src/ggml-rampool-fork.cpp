@@ -389,6 +389,11 @@ int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_
         } else {
             prob = true;
             p->st_declined++;
+            // an upload on probation reads straight from the drive into its own buffer and on to the card, no RAM block (user 2026-12-05: "direct ssd to vram are
+            // moes in probation that didnt earn their ram hot place", "implement that way so ram is not churned"): its uses still count, the next admission check
+            // can let it in. A CPU demand still takes a probation block (its kernel reads the pool). GGML_RAMPOOL_PROB_RAM=1: the old way, probation in RAM
+            static const bool prob_ram = [] { const char * e = getenv("GGML_RAMPOOL_PROB_RAM"); return e && atoi(e) != 0; }();
+            if (!cpu && !force && !prob_ram) { return -1; }   // force: a VRAM victim swapping down (put_begin) or a CPU demand keeps its block (one tier, never dropped)
             while (!c.prob.empty()) {
                 const uint32_t s = c.prob.front();
                 if (s >= c.owner.size() || c.owner[s].t < 0) { c.prob.pop_front(); continue; }   // gone since: a shrink, the sampled rule, a failed read
