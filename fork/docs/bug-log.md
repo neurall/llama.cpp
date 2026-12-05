@@ -821,3 +821,14 @@ Commits of these three days whose message did not say whether they fix a fault (
 | 2026-12-05 | Qwen4 128k ssd90, layer-major forced on a dense-split server (rel_q5f, row 128k-ssd90-layer-major run 2): 420 i/s against 1134 in run 1. Log: "init_batch: failed to prepare attention ubatches" at the call's start, then the call ran in 718-token pieces (split balance 359 tokens a card, 640-675 ms waits before experts each). Same root as the 15296-pass failure: the copies' pool room leaves the hybrid KV too little; the fallback halves instead of taking the copies-aware size. Open, todo 3b. Planner default not hit (1432 i/s). | estimator (room) |
 | 2026-12-05 | Release b17509 (pkg_mtp) on PC1 GLM 3.5 12k (relgate1k, -cs -gh): both runs die at the first 2-token graph after the prompt, "CUDA error: invalid argument, current device: 1, in function operator() at ggml-cuda.cu:5046" (rows 41839, 41840). The gate list stopped there (no --keep-going), the candidate rel_q5h never ran. Reproduced 16:56/17:00 with no judge server on the GPUs (rows 41843, 41848) and on MiMo 12k too (41851, same line, after "scratch plan ... a 2-token graph of a shape class not seen yet"). Candidate rel_q5h runs both: GLM 3.5 1021-1060 i/s 31.3-31.8 o/s (41849-41850). So b17509 crashes at the first decode graph on PC1 (driver 580.173.02); fixed in the candidate: a release fix. | public release |
 | 2026-12-05 | W10 build rel_q5j_w10: "tar: Write error", release zip FAILED: N: had 0 bytes free (52 release zips, 27.6 GB, in N:\dev\fork\llama.cpp\release-out). Deleted all but b17791 (26 GB free). Open: run.py build --machine pc3 --release prunes zips (keep the last two). | harness |
+
+## 12-05 19:10 pin room counted unused cards' VRAM (sim and W10 alike)
+- Seen: lmmodes1 on p1d (-dev CUDA1, -sim 8g, 20 GiB sim-commit): "19.7 GiB of commit left less 16.0 GiB of free VRAM" -> pin 0 -> the loader's no-mapping mode needs pin_budget > 0 -> 16.2 GiB of experts stayed mapped (harness: MMAP, ok=0).
+- Cause: common_auto_pin summed the free VRAM of every GPU, not only the -dev ones. W10's 780M iGPU (Vulkan builds) is the same case.
+- Fix b2a79723aa: only params.devices count; a pin budget of 0 keeps the no-mapping mode.
+- Class: estimator input (resources of devices the run does not use).
+
+## 12-05 19:10 Ergo on 8g/20g commit: three causes in a row (dense_passes)
+- p1c: 16.4 GiB of spilled dense read into plain RAM past a 5 GiB budget -> commit out. Fix 986bb9c523 (past the budget -> no-access space, streamed).
+- p1d: streamed dense had no file place (only experts were registered) -> ops stayed on CPU -> read of the no-access space. Fix b5cdc4b85a.
+- p1d: CPU mul_mat_id on an expert tensor no cache layer lists, pool off -> the hook returned NULL -> read of the no-access space. Fix 3d1628a7df (file read per expert).
