@@ -3282,6 +3282,7 @@ def cut_request(path, body, cut_s, port, logf=None):
             with open(logf, errors="replace") as f: f.seek(pos); seen = re.search(pat, f.read()) is not None
             if seen: t_dec = time.time() - t0
         except (OSError, TypeError): pass
+    if "r" in done and isinstance(done["r"], dict) and "timings" not in done["r"]: done.pop("r")   # the cut landed as the call ended: an error body, no timings; the cut's token time is the row's (row 41820, 12-05)
     if "r" in done:   # ended inside the cap: the whole prompt ran, its timings are the row's
         r = done["r"]; tm = r.get("timings") or {}
         PROCSTAT["boxed"] = f"cut: {'decided at ' + format(t_dec, '.1f') + ' s' if seen else 'pattern not seen'}, prompt ended inside the {cut_s:.0f} s cap: {tm.get('prompt_n', 0)} tokens, {tm.get('prompt_per_second', 0):.1f} i/s"
