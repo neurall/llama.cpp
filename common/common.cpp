@@ -2613,7 +2613,9 @@ static void common_moe_cache_auto_impl(common_params & params) {
             if (!dl.empty() && k < (int) dl.size() && room > 0) {
                 std::string pat = "^blk\\.(";
                 for (int il = k; il < (int) dl.size(); ++il) { pat += (il > k ? "|" : "") + std::to_string(il); }
-                pat += ")\\.";
+                // the router stays on the card (a few MiB a layer): the expert cache runs only layers whose router is there ("moe-cache: OFF, no expert layer can be
+                // cached: 63 with the router on the host", Ergo spill from layer 0, p1g; spilled layers 9-63 of p1f ran their experts on the CPU for the same reason)
+                pat += ")\\.(?!ffn_gate_inp|exp_probs_b)";
                 static std::vector<std::string> keep;   // the override keeps a pointer to its pattern
                 keep.push_back(pat);
                 auto & tbo = params.tensor_buft_overrides;
