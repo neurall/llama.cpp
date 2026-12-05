@@ -1428,6 +1428,7 @@ static size_t common_ram_total() {
     return t;
 }
 
+extern "C" size_t ggml_sim_commit_left_fork(void);   // ggml-backend.cpp: GGML_SIM_COMMIT_MB, Windows' commit limit emulated (tests)
 static size_t common_ram_available(bool with_pool = false) {
 #if defined(_WIN32)
     GGML_UNUSED(with_pool);
@@ -2254,6 +2255,22 @@ static void common_auto_pin(common_params & params) {
                 LOG_INF("%s: %.1f GiB of host memory for the pin: %.1f GiB of commit left less %.1f GiB of free VRAM the devices commit too (RAM %.1f GiB free)\n", __func__,
                         room / 1073741824.0, commit / 1073741824.0, vram / 1073741824.0, phys / 1073741824.0);
                 avail = room;
+            }
+        }
+#else
+        {   // GGML_SIM_COMMIT_MB (tests): the Windows rule above under an emulated commit limit, the free VRAM still to be committed taken off
+            if (const size_t left = ggml_sim_commit_left_fork(); left != SIZE_MAX) {
+                size_t vram = 0;
+                for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+                    ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+                    if (!ggml_backend_dev_is_gpu(dev)) { continue; }
+                    size_t fr = 0, tot = 0;
+                    ggml_backend_dev_memory(dev, &fr, &tot);
+                    vram += fr;
+                }
+                const size_t room = left > vram ? left - vram : 0;
+                LOG_INF("%s: sim-commit: %.1f GiB for the pin (%.1f GiB of commit left less %.1f GiB of free VRAM)\n", __func__, room / 1073741824.0, left / 1073741824.0, vram / 1073741824.0);
+                avail = std::min(avail, room);
             }
         }
 #endif
