@@ -5826,6 +5826,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
     double   mask_budget_mib = 0.0;
+    uint32_t pass_tok_max = 0;   // the largest pass the resources allow (passes_min): VRAM cap (n_ubatch), RAM beside the margin plus what the RAM pool can lend
     // only for a call with a pass to size: a decode token opened and parsed /proc/meminfo and two hugepage files here, 35 to 40 us of every token with the
     // card idle (perf of the decode thread, Qwen3.8, 2026-11-19), for a limit that one token never reaches
     if (cparams.moe_cache && memory && !pass_call) {   // what the block below keeps current for the RAM checks, without its file reads
@@ -5901,6 +5902,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 const uint64_t ram_margin = ram_margin_bytes();
                 double room = ram > ram_margin ? (double) (ram - ram_margin) : 0.0;   // grows by what the RAM pool gives back below
                 auto need = [&](uint32_t u) { return (double) u * per_tok + g_host_d * (double) n_kv_end + g_host_c; };
+                {   // the check's bound: the same buffer fit, before any cut, with the whole pool as lendable (rp_give)
+                    struct ggml_rampool_stats rs; ggml_rampool_stats_fork(&rs, false);
+                    pass_room pr; pr.n_tokens = (uint32_t) n_tokens_all; pr.granule = k_pass_granule; pr.ub_max = n_ubatch_lim;
+                    pr.ram_room = room; pr.pool_lend = (double) rs.bytes; pr.host_fixed = g_host_d * (double) n_kv_end + g_host_c; pr.host_per_tok = per_tok;
+                    pass_tok_max = pass_tokens_max(pr);
+                }
                 uint32_t lim = n_ubatch_lim;
                 if (need(lim) > room && cparams.moe_cache) {
                     size_t llama_moe_cache_rp_give_fork(size_t bytes);   // llama-moecache-fork.cpp (no header edit): the RAM pool gives way before the pass is cut
@@ -6127,6 +6134,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint64_t mask_b = (uint64_t) GGML_PAD(n_ubatch_call, 64) * GGML_PAD(kv_end, 256) * 2;
         LLAMA_LOG_WARN("%s: pass size: %u tokens in this call, %llu cells at its end, pass of %u (limit %u from the pinned-mask budget %.0f MiB), the mask of a full pass %.0f MiB\n", __func__,
                 n_tokens_all, (unsigned long long) kv_end, n_ubatch_call, n_ubatch_lim, mask_budget_mib, mask_b / 1048576.0);
+        if (pass_tok_max > 0 && lm_groups.empty()) {   // fewer passes than the resources allow is waste: every pass re-reads the experts (user 2026-12-05)
+            const uint32_t k = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), k0 = (uint32_t) ((n_tokens_all + pass_tok_max - 1) / pass_tok_max);
+            LLAMA_LOG_WARN("DECISION pass_count: tokens=%lld passes=%u min=%u pass=%u pass_max=%u%s\n", (long long) n_tokens_all, k, k0, n_ubatch_call, pass_tok_max,
+                    k > k0 ? " WASTE (a pass smaller than VRAM, RAM and the RAM pool's loan allow)" : "");
+        }
         // the startup fit checked against the real graphs, every model: the host buffer the scheduler holds now (the largest graph reserved so far) against
         // the fit at this call's pass and cells. Actual well above predicted = an input the fit does not see (it grows with something the calibration did not vary).
         if (g_host_ok && backend_cpu) {

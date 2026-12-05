@@ -373,3 +373,29 @@ static inline lm_next_mode lm_next_pick(const lm_next_in & in) {
     }
     return kind;
 }
+
+// ---- fewest passes the resources allow (user 2026-12-05: "write robust unit case measuring we are not wasting time on unnecessary passes given vram ubatch space,
+// lm or not"). Outside layer-major every pass re-reads and re-uploads the experts, so a pass smaller than the resources allow is waste. A pass of u tokens needs:
+//   VRAM: the graph at u tokens (vram_fixed + vram_per_tok x u) within vram_room (the card's room beside its pool's floor);
+//   RAM:  the host buffer at u tokens (host_fixed + host_per_tok x u) within ram_room + pool_lend (the RAM pool lends before a pass is cut, rp_give).
+// Layer-major counts its chunks the same way: it reads the experts once, but each chunk costs an attention half, a graph and an entry per layer (user
+// 2026-12-05: "less passes with lm is faster too"), so its chunks are as large as the same resources allow.
+struct pass_room {
+    uint32_t n_tokens = 0, granule = 256, ub_max = 0;   // the call's tokens, the pass granule, the context's n_ubatch (0: none)
+    double vram_room = 0.0, vram_fixed = 0.0, vram_per_tok = 0.0;
+    double ram_room = 0.0, pool_lend = 0.0, host_fixed = 0.0, host_per_tok = 0.0;
+};
+static inline uint32_t pass_tokens_max(const pass_room & r) {
+    double u = r.ub_max > 0 ? (double) r.ub_max : (double) r.n_tokens;
+    if (r.vram_per_tok > 0.0) { u = std::min(u, (r.vram_room - r.vram_fixed) / r.vram_per_tok); }
+    if (r.host_per_tok > 0.0) { u = std::min(u, (r.ram_room + r.pool_lend - r.host_fixed) / r.host_per_tok); }
+    const uint32_t g = std::max<uint32_t>(1, r.granule);
+    if (u >= (double) r.n_tokens) { return std::max<uint32_t>(1, r.n_tokens); }   // the whole call fits: no rounding below it
+    const uint32_t ut = (uint32_t) std::max(0.0, u) / g * g;
+    return std::max(g, ut);
+}
+static inline uint32_t passes_min(const pass_room & r) {
+    if (r.n_tokens == 0) { return 0; }
+    const uint32_t u = pass_tokens_max(r);
+    return (r.n_tokens + u - 1) / u;
+}
