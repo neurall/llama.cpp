@@ -6118,7 +6118,59 @@ static int read_threads_probe(const std::map<int, int> & fds, const std::string 
 
 // The scheduler's prompt uploads (ggml_backend_sched_upload_weight): the same read as read_direct in 1 MiB blocks on several threads. Threads start per chunk, as pin_prefetch_run does per tensor.
 // ponytail: 7 thread starts per 32 MiB, about 2% of a core at 5 GB/s; a pool if that ever shows.
+// layer-major walk (Ergo 8g, wave 3 p1t 2026-12-05): with every dense weight spilled, each token chunk of a layer read the layer's dense (~0.3 GiB) again from
+// the SSD: 55 chunks of 288 tokens took ~38 s a layer against ~3.5 s for its experts. While a walk runs, the walking layer's dense reads stay in RAM over its
+// chunks: the first chunk reads the drive, the next ones copy from RAM; the cache empties when the walk moves to another layer or ends. --moe lm-dense-cache=MiB
+// (default 1024, 0 off). A refused allocation (commit short) just reads the drive as before.
+static int lm_walk_lo();   // the walking group's first layer, -1: no walk (defined beside g_lm_lo)
+static int blk_of(const ggml_tensor * w) { int il = -1; return w && sscanf(w->name, "blk.%d.", &il) == 1 ? il : -1; }
+struct lm_dense_key { const ggml_tensor * w; size_t off, n; bool operator==(const lm_dense_key & o) const { return w == o.w && off == o.off && n == o.n; } };
+struct lm_dense_hash { size_t operator()(const lm_dense_key & k) const { return std::hash<const void *>()(k.w) ^ (k.off * 1000003u) ^ (k.n * 7919u); } };
+static struct {
+    std::mutex mu;
+    int il = -1;
+    size_t bytes = 0;
+    uint64_t hit_b = 0, miss_b = 0;
+    std::unordered_map<lm_dense_key, std::vector<uint8_t>, lm_dense_hash> m;
+} g_lmd;
+static size_t lm_dense_budget() { static const size_t b = [] { const char * e = moe_opt("lm-dense-cache"); return (size_t) (e ? std::max(0, atoi(e)) : 1024) << 20; }(); return b; }
+static void lm_dense_reset_locked(int il) {
+    if (g_lmd.il >= 0 && (g_lmd.hit_b > 0 || g_lmd.miss_b > 0)) {
+        static int said = 0;
+        if (said++ < 8) { LLAMA_LOG_WARN("moe-cache: layer-major dense cache: layer %d: %.2f GB from RAM, %.2f GB from the drive\n", g_lmd.il, g_lmd.hit_b / 1e9, g_lmd.miss_b / 1e9); }
+    }
+    g_lmd.m.clear(); g_lmd.bytes = 0; g_lmd.il = il; g_lmd.hit_b = g_lmd.miss_b = 0;
+}
+static const void * moe_read_fn_raw(const ggml_tensor * weight, size_t off, size_t n, void * dst, size_t cap, void * ud);
 static const void * moe_read_fn(const ggml_tensor * weight, size_t off, size_t n, void * dst, size_t cap, void * ud) {
+    if (!dst || lm_dense_budget() == 0) { return moe_read_fn_raw(weight, off, n, dst, cap, ud); }
+    const int lo = lm_walk_lo(), il = blk_of(weight);
+    if (lo < 0) {
+        if (g_lmd.il >= 0) { std::lock_guard<std::mutex> lk(g_lmd.mu); if (g_lmd.il >= 0) { lm_dense_reset_locked(-1); } }
+        return moe_read_fn_raw(weight, off, n, dst, cap, ud);
+    }
+    if (il < 0 || il != lo) { return moe_read_fn_raw(weight, off, n, dst, cap, ud); }
+    const size_t a = direct_align();
+    uint8_t * out = (uint8_t *) (((uintptr_t) dst + a - 1) & ~(uintptr_t) (a - 1));
+    const bool fits = (size_t) (out - (uint8_t *) dst) + n <= cap;
+    {
+        std::lock_guard<std::mutex> lk(g_lmd.mu);
+        if (g_lmd.il != il) { lm_dense_reset_locked(il); }
+        const auto f = g_lmd.m.find({ weight, off, n });
+        if (f != g_lmd.m.end() && fits) { memcpy(out, f->second.data(), n); g_lmd.hit_b += n; return out; }
+    }
+    const void * got = moe_read_fn_raw(weight, off, n, dst, cap, ud);
+    if (got) {
+        std::lock_guard<std::mutex> lk(g_lmd.mu);
+        g_lmd.miss_b += n;
+        if (g_lmd.il == il && g_lmd.bytes + n <= lm_dense_budget() && !g_lmd.m.count({ weight, off, n })) {
+            try { g_lmd.m.emplace(lm_dense_key{ weight, off, n }, std::vector<uint8_t>((const uint8_t *) got, (const uint8_t *) got + n)); g_lmd.bytes += n; }
+            catch (const std::bad_alloc &) {}
+        }
+    }
+    return got;
+}
+static const void * moe_read_fn_raw(const ggml_tensor * weight, size_t off, size_t n, void * dst, size_t cap, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
     const auto it = mc->rd_src.find(weight);
     if (it == mc->rd_src.end() || it->second.first < 0) { return nullptr; }
@@ -12635,6 +12687,7 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
 // layer-major prompt (fork/docs/layer-major-prompt.md): the layers [g_lm_lo, g_lm_hi) of the group this call runs now; the layers below g_lm_lo belong to groups it
 // finished (cs_plan takes their blocks first, POOLX_TIER_LM_DONE). -1: no layer-major call (every layer outside the graph keeps its blocks, as before)
 static std::atomic<int> g_lm_lo{-1}, g_lm_hi{-1};
+static int lm_walk_lo() { return g_lm_lo.load(std::memory_order_relaxed); }
 // il < 0: the hold ends. Returns whether a hold was in force (false after a lend ended it: llama_moe_cache_pp_short_fork)
 bool llama_moe_cache_lm_hold_fork(int il) { g_lm_held_il.store(il); return g_lm_held.exchange(il >= 0); }
 int  llama_moe_cache_cs_built_fork() { return g_cs_n_built; }   // the entries a layer the last graph was built with (1: held whole, or a layer that fits)
