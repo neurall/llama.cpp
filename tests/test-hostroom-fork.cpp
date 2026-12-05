@@ -8,6 +8,15 @@ static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 
 int main() {
+    {   // W10 without page file, Qwen3.8 12-05: the dGPU's free VRAM comes off the commit side (WDDM commits it later)
+        const size_t G = (size_t) 1 << 30;
+        const size_t r = host_room_equiv_calc(24 * G, 13 * G, SIZE_MAX, 7 * G);
+        if (r != 13 * G + HOST_COMMIT_MARGIN_BACK - 7 * G) { printf("FAIL room: free VRAM off the commit (%zu)\n", r); return 1; }
+        // the pin loop stops at room < 1 GiB piece + 4 GiB floor: commit left at its end covers the VRAM
+        size_t c = 21 * G; while (host_room_equiv_calc(24 * G, c, SIZE_MAX, 7 * G) >= 5 * G) { c -= G; }
+        if (c < 7 * G) { printf("FAIL room: pin leaves %zu GiB commit for 7 GiB of VRAM\n", c / G); return 1; }
+        if (host_room_equiv_calc(24 * G, 13 * G, SIZE_MAX) != host_room_equiv_calc(24 * G, 13 * G, SIZE_MAX, 0)) { printf("FAIL room: default dev 0\n"); return 1; }
+    }
     const double GiB = 1073741824.0;
     const auto gib = [&](double g) { return (size_t) (g * GiB); };
     // W10 2026-11-26 (RTX 4060 8 GB, Inkling 2 Mini 14.7 GiB): 22.2 GiB RAM free, 21.8 GiB of commit left (25.5 of 47.3 in use, the page file unable to grow),

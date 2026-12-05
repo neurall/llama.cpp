@@ -49,9 +49,9 @@ static inline size_t host_budget_calc(size_t avail_phys, size_t avail_commit, si
 // net of what others committed, so the margin is added back to it (less a 0.5 GiB reserve): min(RAM, commit) less the margin counted the OS twice on a box
 // without a page file (W10 12-05: the pool gave back 2.1 of 7.3 GiB after its fill, "RAM available 2.58 < reserve 4.0", with 13 GiB of RAM free)
 static constexpr size_t HOST_COMMIT_MARGIN_BACK = ((size_t) 4 << 30) - ((size_t) 512 << 20);
-static inline size_t host_room_equiv_calc(size_t avail_phys, size_t avail_commit, size_t job_room) {
+static inline size_t host_room_equiv_calc(size_t avail_phys, size_t avail_commit, size_t job_room, size_t dev_commit = 0) {
     const auto plus = [](size_t a) { return a == SIZE_MAX ? a : a + HOST_COMMIT_MARGIN_BACK; };
-    return host_room_fork_calc(avail_phys, plus(avail_commit), plus(job_room));
+    return host_room_fork_calc(avail_phys, plus(avail_commit), plus(job_room), dev_commit);
 }
 
 // what a page file can still grow by: up to its maximum, as far as its drive's free space reaches beyond a reserve the system keeps (W10 2026-11-26: the commit
@@ -105,7 +105,9 @@ static inline size_t host_job_room_fork() {
 }
 
 // free RAM, commit left, job room (one reading of each)
-static inline size_t host_room_fork(size_t * avail_phys = nullptr, size_t * avail_commit = nullptr) {
+// dev_commit: what the devices will still commit (WDDM backs VRAM allocations with commit: the free VRAM our pool and compute buffers take later). Without it the
+// RAM pool pinned until commit was nearly gone, then the VRAM pool's cudaMalloc failed (Qwen3.8 14k, W10 without page file, 12-05)
+static inline size_t host_room_fork(size_t * avail_phys = nullptr, size_t * avail_commit = nullptr, size_t dev_commit = 0) {
     MEMORYSTATUSEX ms = {};
     ms.dwLength = sizeof(ms);
     if (!GlobalMemoryStatusEx(&ms)) {
@@ -114,7 +116,7 @@ static inline size_t host_room_fork(size_t * avail_phys = nullptr, size_t * avai
     if (avail_phys)   { *avail_phys   = (size_t) ms.ullAvailPhys; }
     const size_t commit = (size_t) ms.ullAvailPageFile + host_pagefile_growth_fork();   // the limit grows with the page file while its drive has room
     if (avail_commit) { *avail_commit = commit; }
-    return host_room_equiv_calc((size_t) ms.ullAvailPhys, commit, host_job_room_fork());
+    return host_room_equiv_calc((size_t) ms.ullAvailPhys, commit, host_job_room_fork(), dev_commit);
 }
 
 // the budget beside a RAM margin, read now (host_budget_calc; commit reserve 512 MiB)
