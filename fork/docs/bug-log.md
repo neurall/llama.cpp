@@ -851,3 +851,9 @@ Commits of these three days whose message did not say whether they fix a fault (
 - Cause: the kv-q8-start rule compares the KV of the context (1M) with the room, not that of the request.
 - Fix: open (the rule takes the request's cells; the tier per request is already computed by kv-fit).
 - Class: estimator input (configured maximum instead of the actual request).
+
+## 12-05 23:10 Ergo 8g p1t default placement: GPU copy-engine MMU fault, server dies silently
+- Seen: w8sub p1t (fc169c54dd), cells k1 and k5 (no knobs), Ergo pf12k, sim 6.8 GB VRAM: kernel "NVRM: Xid 31 ... MMU Fault: ENGINE CE2 HUBCLIENT_CE0 faulted" for pid 1504890 at 23:10:24, about 1:03 into the prompt after a 7936-token graph. No error line in the server log; the servers stayed defunct and the harness showed the cells running for 10 min.
+- Likely class: an async H2D copy from a host buffer that was freed, unpinned or is no-access (dense spill / stream ring changes c6f24ef9d7..fc169c54dd).
+- Harness: run.py did not notice the dead server (zombie unreaped); and `run.py stop --match <cell tag>` ended the whole wave (29 processes), not the cell.
+- Open: repro with GGML_SCHED_D2H_ASYNC/map-guard on k1 config; fix; harness checks server liveness and stop --match per cell.
