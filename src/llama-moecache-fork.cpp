@@ -10738,11 +10738,41 @@ static void rp_pre_free(moe_cache * mc) {   // pieces the pool did not take go b
     for (auto * b : mc->rp_pre) { ggml_backend_buffer_free(b); }
     mc->rp_pre.clear();
 }
+// A chunk is pinned in pieces of whole blocks, 64 MiB by default (--moe pin-piece=MiB, 0 = the chunk at once): the driver keeps ~56 B a 4 KiB page for a
+// registration (nv_register_user_pages -> kvmalloc), and from 2 MiB on the kernel backs that array with huge pages, compacting and reclaiming for them. A 1 GiB
+// chunk's 14 MiB array drove PC1 into swap at 13 GiB free under the pin (Ergo rel_q4zb 2026-12-05: every stall's stack in nvos_create_alloc). Whole blocks: no
+// expert lies across two registrations (a copy across two would be staged).
+extern "C" GGML_API size_t ggml_rampool_block_of_fork(const void * chunk);
+static std::mutex g_rp_piece_mu;
+static std::unordered_map<char *, size_t> g_rp_piece;   // chunk -> its piece size
+static bool rp_pin_pieces(moe_cache * mc, char * p, size_t n) {
+    const char * v = moe_opt("pin-piece");
+    const size_t want = (v ? (size_t) strtoull(v, nullptr, 10) : 64) << 20, blk = std::max<size_t>(4096, ggml_rampool_block_of_fork(p));
+    const size_t pc = want == 0 ? n : std::max(blk, want / blk * blk);
+    { std::lock_guard<std::mutex> lk(g_rp_piece_mu); g_rp_piece[p] = pc; }
+    for (size_t off = 0; off < n; off += pc) {
+        if (!mc->rp_pin(p + off, std::min(pc, n - off))) {
+            for (size_t o = 0; o < off; o += pc) { mc->rp_unpin(p + o); }
+            return false;
+        }
+    }
+    return true;
+}
+static void rp_unpin_pieces(moe_cache * mc, char * p, size_t n) {
+    if (!mc->rp_unpin) { return; }
+    size_t pc = n;
+    {
+        std::lock_guard<std::mutex> lk(g_rp_piece_mu);
+        auto it = g_rp_piece.find(p);
+        if (it != g_rp_piece.end()) { pc = it->second; g_rp_piece.erase(it); }
+    }
+    for (size_t off = 0; off < n; off += pc) { mc->rp_unpin(p + off); }
+}
 static void rp_raw_free(moe_cache * mc) {   // after ggml_rampool_close_fork: no reader left
 #ifndef _WIN32
     for (auto & r : mc->rp_raw) {
         if (r.second == 0) { continue; }
-        if (mc->rp_unpin) { mc->rp_unpin(r.first); }
+        rp_unpin_pieces(mc, r.first, r.second);
         rp_va_unmap(r.first, r.second);
     }
 #endif
@@ -10781,7 +10811,7 @@ static void rp_chunk_free(void * chunk, void * ud) {
 #ifndef _WIN32
     for (auto & r : mc->rp_raw) {
         if (r.first != (char *) chunk || r.second == 0) { continue; }
-        if (mc->rp_unpin) { mc->rp_unpin(r.first); }
+        rp_unpin_pieces(mc, r.first, r.second);
         rp_va_unmap(r.first, r.second);
         mc->rp_raw_bytes -= r.second;
         r.second = 0;   // rp_raw_free passes it by
@@ -10828,7 +10858,7 @@ static void rp_pin_start(moe_cache * mc, rp_pinner & pp) {
                     i = pp.q.front();
                     pp.q.pop_front();
                 }
-                if (!mc->rp_pin(mc->rp_raw[i].first, mc->rp_raw[i].second)) { pp.refused++; }
+                if (!rp_pin_pieces(mc, mc->rp_raw[i].first, mc->rp_raw[i].second)) { pp.refused++; }
                 pp.done[i] = 1;
                 pp.under += mc->rp_raw[i].second;
             }
@@ -10846,7 +10876,7 @@ static void rp_pin_raw(moe_cache * mc, rp_pinner & pp) {
     std::atomic<size_t> next{0};
     auto work = [&] {
         for (size_t i; (i = next++) < mc->rp_raw.size(); ) {
-            if (!pp.done[i] && !mc->rp_pin(mc->rp_raw[i].first, mc->rp_raw[i].second)) { pp.refused++; }
+            if (!pp.done[i] && !rp_pin_pieces(mc, mc->rp_raw[i].first, mc->rp_raw[i].second)) { pp.refused++; }
         }
     };
     std::vector<std::thread> th;

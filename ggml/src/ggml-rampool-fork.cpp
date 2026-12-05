@@ -1607,6 +1607,13 @@ static size_t rp_heap_take(char * at, size_t want) {
     }
     return 0;
 }
+GGML_API size_t ggml_rampool_block_of_fork(const void * chunk) {   // the block size of the class that owns this chunk, 0: none
+    rp_pool * p = g_rp;
+    if (p == nullptr) { return 0; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    for (const auto & c : p->cls) { for (char * b : c.chunks) { if (b == chunk) { return c.size; } } }
+    return 0;
+}
 GGML_API void ggml_rampool_heap_on_fork(void) { ggml_pheap_take_fn_fork(rp_heap_take); }   // after the fill: the heap may take blocks
 GGML_API uint64_t ggml_rampool_heap_bytes_fork(void) { return g_rp ? g_rp->st_heap_b.load() : 0; }
 GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset) {
