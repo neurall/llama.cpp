@@ -265,7 +265,9 @@ static inline uint32_t lm_hold_super(uint32_t n, double room_b, double b_tok, do
 // walk on PC1 Ergo where it measured slower: estimated 4.80 against 3.77 ms a token, measured 44-59 against 60-72 i/s, 2026-12-05)
 static inline bool lm_default_take(double drive_b, double hold_b, uint32_t passes, double t_layer_us = 0.0, double t_passes_us = 0.0) {
     if (passes <= 1 || drive_b <= hold_b) { return false; }
-    return !(t_layer_us > 0.0 && t_passes_us > 0.0 && t_passes_us < t_layer_us);
+    // a tie keeps the passes (no layer walk for nothing; Qwen4 32k rel_q5f 12-05: estimates 0.565 = 0.565 ms a token took the walk, 1186 i/s against the
+    // passes' 2084 the call before)
+    return !(t_layer_us > 0.0 && t_passes_us > 0.0 && t_passes_us <= t_layer_us);
 }
 
 // ---- the run order of a call: the (group, pass) steps the prompt loop walks, and the hidden-state rows each step reads and writes ----

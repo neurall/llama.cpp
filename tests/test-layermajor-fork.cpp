@@ -557,6 +557,10 @@ static void test_passes_min() {
 }
 
 int main() {
+    {   // a tie keeps the passes (Qwen4 32k 12-05: 0.565 = 0.565 took the walk, 1186 vs 2084 i/s)
+        if (lm_default_take(8.6e9, 0.7e9, 3, 20.2e6, 20.2e6)) { printf("FAIL default: a tie keeps the passes\n"); return 1; }
+        if (!lm_default_take(8.6e9, 0.7e9, 3, 19.0e6, 20.2e6)) { printf("FAIL default: a faster walk is taken\n"); return 1; }
+    }
     test_groups();
     test_time();
     test_pick();
