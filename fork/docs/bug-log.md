@@ -832,3 +832,9 @@ Commits of these three days whose message did not say whether they fix a fault (
 - p1c: 16.4 GiB of spilled dense read into plain RAM past a 5 GiB budget -> commit out. Fix 986bb9c523 (past the budget -> no-access space, streamed).
 - p1d: streamed dense had no file place (only experts were registered) -> ops stayed on CPU -> read of the no-access space. Fix b5cdc4b85a.
 - p1d: CPU mul_mat_id on an expert tensor no cache layer lists, pool off -> the hook returned NULL -> read of the no-access space. Fix 3d1628a7df (file read per expert).
+
+## 12-05 19:20 Ergo p1f prompt: pass estimate 35x too low (estimator failure)
+- DECISION pass_count: 7936 tokens in 16 passes of 512; prompt_path "stream" calculated 6.8 s a pass. Measured: ~240 s a pass (cstream pass 3 at 12:53, 4 at 16:53, 5 at 21:05 server time), GPU 0%, CPU 30 cores busy, SSD 0.08-0.76 GB/s.
+- Cause: the spilled layers' experts run on the CPU (op offload off at ubatch 512) and each CPU thread reads its own copy from the file; the estimate assumes the card computes them. Plus VRAM ring fragmentation: "no run of 32 blocks in class 0 (45 usable, longest run 43)", whole entries left out.
+- Fix planned (dense_passes): GPU when tokens >= n* (CPU dot rate / link rate, measured), experts and streamed dense alike; one read per expert shared by the CPU threads.
+- Class: estimator ignores where the op actually runs.
