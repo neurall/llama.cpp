@@ -10129,9 +10129,61 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
     ino = lambda f: (os.stat(f).st_ino if os.path.exists(f) else None)
     done0 = len(todo)
 
-    def slot_frame():   # the live frame of the bare `run` view: one line per running slot with the last line its cell wrote (user 2026-12-04: show the parallel runs)
+    def slot_status(x):   # one useful line from the slot's server log (user 2026-12-05: the last raw line was "not useful, ugly"): phase, progress, rate, ETA, errors
+        try:
+            with open(x["logf"], "rb") as f: t = f.read().decode("utf-8", "replace")
+        except OSError: return None
+        if x.get("ino") is not None and ino(x["logf"]) == x["ino"]: return None   # still the previous cell's log
+        err = re.search(r"GGML_ASSERT[^\n]*|pool-nomap: read[^\n]*|moe-cache: OFF[^\n]*|finds too few blocks[^\n]*|ENGINE CHECK FAIL[^\n]*|CUDA error[^\n]*", t)
+        if err: return col(31, "ERR " + err.group(0)[:120])
+        sp = re.search(r"spill from layer (\d+)", t); spill = f"spill@{sp[1]}" if sp else "no spill"
+        dec = list(re.finditer(r"DECISION layer_major: rule=(\w+) tokens=(\d+) passes=(\d+)[^\n]*?mode=(\w+)", t))
+        if "listening on" not in t and not dec: return f"loading  {spill}"
+        if not dec: return f"loaded, waiting for the prompt  {spill}"
+        d = dec[-1]; tok, npass, mode = int(d[2]), int(d[3]), d[4]
+        lm = [(int(m[1]), int(m[2]), float(m[3]), float(m[4])) for m in re.finditer(r"layer-major layer (\d+)/(\d+) after ([\d.]+) s: ([\d.]+) ms a token", t[d.end():])]
+        if mode == "layer":
+            if not lm: return f"layer-major {tok} tok, {npass} chunks/layer, {spill}: layer 1 running"
+            n, m_, ts, _ = lm[-1]
+            per = (ts - lm[0][2]) / (n - lm[0][0]) if n > lm[0][0] else ts / n
+            eta = per * (m_ - n)
+            return f"layer-major {tok} tok, {npass} chunks/layer, {spill}: layer {n}/{m_} at {ts:.0f} s, {per:.1f} s/layer, prompt ETA {int(eta // 60)}:{int(eta % 60):02d} ({(ts + eta) / tok * 1e3:.0f} ms/tok)"
+        ps = [float(m[1]) * 60 + float(m[2]) for m in re.finditer(r"\n\d+\.(\d+)\.(\d+\.\d+) W moe-cache: cstream: pass \d+ bytes", t[d.end():])]
+        if len(ps) >= 2:
+            per = (ps[-1] - ps[0]) / (len(ps) - 1); eta = per * max(0, npass - len(ps))
+            return f"passes {npass} x {-(-tok // max(1, npass))} tok, {spill}: pass {len(ps)}/{npass}, {per:.0f} s/pass, prompt ETA {int(eta // 60)}:{int(eta % 60):02d}"
+        return f"passes {npass} x {-(-tok // max(1, npass))} tok, {spill}: pass {max(1, len(ps))}/{npass} running"
+
+    def slot_block(i, x):   # the single-cell view's block, once per slot (user 2026-12-05: "old format but 6 times", stacked): bar line, args, now: line
+        r = x["r"]; el = time.time() - x["t0"]
+        ex = float(os.environ.get("PERF_CUT_MAX") or 0) + 90 if os.environ.get("PERF_CUT", "0") not in ("", "0") else 0   # a cut row: load + its cap
+        fr = min(1.0, el / ex) if ex else 0.0
+        bar_ = "[" + col(32, "\u2588" * int(fr * 20)) + col(90, "\u2591" * (20 - int(fr * 20))) + "]"
+        left = f" - {int(max(0, ex - el) // 60):>2}:{int(max(0, ex - el) % 60):02d}" if ex else ""
+        l1 = col(1, f"{r['name'][:NAMEW[0]]:<{NAMEW[0]}}") + f" {bar_} {int(fr * 100):>3}%  {int(el // 60):>2}:{int(el % 60):02d}{left}  {prompt_txt(r['test'], r.get('tokens'))}  slot {slots[i]['card']}.{slots[i]['k']} :{slots[i]['port']}"
+        l2 = col(90, "    " + (r.get("args") or ""))[:LIVE_W + 12]
+        try:
+            sl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{slots[i]['port']}/slots", timeout=2))
+            b0 = ([s_ for s_ in sl if s_.get("is_processing")] or sl or [{}])[0]
+            nx = (b0.get("next_token") or [{}])[0]
+            pt, pd, nd = b0.get("n_prompt_tokens", 0), b0.get("n_prompt_tokens_processed", 0) + b0.get("n_prompt_tokens_cache", 0), nx.get("n_decoded", 0)
+            cnt = (col(96, f"{nd} tok out") if nd else col(32, f"prompt {pd}/{pt} tok")) + "  "
+        except Exception: cnt = ""
+        try:
+            with open(x["logf"], "rb") as f: t = f.read().decode("utf-8", "replace")
+        except OSError: t = ""
+        m = re.search(r"\n(\d+)\.(\d+)\.\d+\.\d+ [IW] [^\n]*listening on", t)
+        ld = col(32, f"loaded in {int(m[1]) * 60 + int(m[2])} s") + "  " if m else col(33, "loading  ")
+        st = slot_status(x) or ""
+        return [l1, l2, col(33, "    now: ") + ld + cnt + st[:LIVE_W]]
+
+    def slot_frame():   # the live frame of the bare `run` view: the single-cell block once per running slot (user 2026-12-04: show the parallel runs; 12-05: "old format but 6 times")
         rows = []
         for i, x in sorted(run.items()):
+            if True:
+                try: rows.extend(slot_block(i, x))
+                except Exception as ex_: rows.append(f"  slot {slots[i]['card']}.{slots[i]['k']}: {ex_}")
+                continue
             t = ""
             for fn in (f"{QDIR}/{x['tag']}.list.log", x["logf"]):   # the cell's own lines, else its server log (a slot cell writes there)
                 try:
