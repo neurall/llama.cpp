@@ -6,6 +6,12 @@ RUN = directory (holds req.json), N = requests, PATH = /v1/chat/completions, ENG
 "script done"), resp-R.json, and a file `done`. The server of the cell is stopped at the end; no other llama-server (a judge) is touched."""
 import json, os, random, re, subprocess, sys, threading, time, urllib.request
 
+
+def _busy():   # the judge (judge_w10.py) keeps its server off the card while this flag is fresh or a cell runs
+    try: open(r"N:\dev\fork\tmp\w10busy", "w").close()
+    except OSError: pass
+_busy()
+
 def stale_servers(procs, root):
     """The pids of OUR llama-servers a stopped or killed cell left running (a stopped W10 list left one with 16.3 GB, so the next cells ran short of commit: 2026-11-26).
     procs: [{pid, ppid, name, exe, cmd}] of every process. Ours: llama-server.exe under ROOT, started by this script (`--port P`, P in 20000-39999, no --host: the judge's
@@ -239,5 +245,6 @@ try:
 finally:
     stop()
     time.sleep(2)
+    _busy()
     log("script done")
     open(os.path.join(run, "done"), "w").close()
