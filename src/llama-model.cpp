@@ -2613,14 +2613,6 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 if (host_cache) { host_cache(0, nullptr); }
 #endif
             }
-            if (buf == nullptr && !ml.no_alloc && ggml_backend_buft_is_host(buft) && buft != ggml_backend_cpu_buffer_type()) {
-                // fork: a pinned host buffer the driver refused (W10 Ergo dense spill: CUDA_Host 4.25 GB for output + token_embd, 2026-12-05) is the same
-                // weights in plain RAM: slower uploads, but the model loads instead of failing
-                LLAMA_LOG_WARN("%s: %s buffer of %.2f GiB refused, the tensors go to plain RAM (%s)\n", __func__, ggml_backend_buft_name(buft),
-                        ggml_backend_buft_get_alloc_size(buft, ggml_get_first_tensor(ctx)) / 1073741824.0, ggml_backend_buft_name(ggml_backend_cpu_buffer_type()));
-                buft = ggml_backend_cpu_buffer_type();
-                buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
-            }
             if (buf == nullptr) {
                 throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
             }
