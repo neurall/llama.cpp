@@ -10129,59 +10129,44 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
     ino = lambda f: (os.stat(f).st_ino if os.path.exists(f) else None)
     done0 = len(todo)
 
-    def slot_status(x):   # one useful line from the slot's server log (user 2026-12-05: the last raw line was "not useful, ugly"): phase, progress, rate, ETA, errors
-        try:
+    def slot_render(i, x):   # the single-cell view's own block (cell_status + peek_line), once per slot (user 2026-12-05: "keep old, just 6 cells, above each other, updated live"):
+        # the view's globals (port, load file, live rates, /slots numbers) are this slot's while it draws, then restored
+        g = globals(); r = x["r"]; v = x.setdefault("view", dict(LR={}, SE=None, PK=None, LP=[0, 0], LD=0))
+        if "expect" not in x:
+            try: x["expect"] = cell_expect(r["model"], r["test"], r["n"], r.get("_b"), False)
+            except Exception: x["expect"] = None
+            try: x["pexp"] = gen_expect(r["model"], r["test"])
+            except Exception: x["pexp"] = None
+            try: x["drate"] = dec_rate(r["model"], r["test"])
+            except Exception: x["drate"] = None
+        loadf = f"{QDIR}/load-s-slot{slots[i]['card']}.{slots[i]['k']}.txt"
+        try:   # the load time from the slot's server log (the cells all write the one LOAD_FILE)
             with open(x["logf"], "rb") as f: t = f.read().decode("utf-8", "replace")
-        except OSError: return None
-        if x.get("ino") is not None and ino(x["logf"]) == x["ino"]: return None   # still the previous cell's log
-        err = re.search(r"GGML_ASSERT[^\n]*|pool-nomap: read[^\n]*|moe-cache: OFF[^\n]*|finds too few blocks[^\n]*|ENGINE CHECK FAIL[^\n]*|CUDA error[^\n]*", t)
-        if err: return col(31, "ERR " + err.group(0)[:120])
-        sp = re.search(r"spill from layer (\d+)", t); spill = f"spill@{sp[1]}" if sp else "no spill"
-        dec = list(re.finditer(r"DECISION layer_major: rule=(\w+) tokens=(\d+) passes=(\d+)[^\n]*?mode=(\w+)", t))
-        if "listening on" not in t and not dec: return f"loading  {spill}"
-        if not dec: return f"loaded, waiting for the prompt  {spill}"
-        d = dec[-1]; tok, npass, mode = int(d[2]), int(d[3]), d[4]
-        lm = [(int(m[1]), int(m[2]), float(m[3]), float(m[4])) for m in re.finditer(r"layer-major layer (\d+)/(\d+) after ([\d.]+) s: ([\d.]+) ms a token", t[d.end():])]
-        if mode == "layer":
-            if not lm: return f"layer-major {tok} tok, {npass} chunks/layer, {spill}: layer 1 running"
-            n, m_, ts, _ = lm[-1]
-            per = (ts - lm[0][2]) / (n - lm[0][0]) if n > lm[0][0] else ts / n
-            eta = per * (m_ - n)
-            return f"layer-major {tok} tok, {npass} chunks/layer, {spill}: layer {n}/{m_} at {ts:.0f} s, {per:.1f} s/layer, prompt ETA {int(eta // 60)}:{int(eta % 60):02d} ({(ts + eta) / tok * 1e3:.0f} ms/tok)"
-        ps = [float(m[1]) * 60 + float(m[2]) for m in re.finditer(r"\n\d+\.(\d+)\.(\d+\.\d+) W moe-cache: cstream: pass \d+ bytes", t[d.end():])]
-        if len(ps) >= 2:
-            per = (ps[-1] - ps[0]) / (len(ps) - 1); eta = per * max(0, npass - len(ps))
-            return f"passes {npass} x {-(-tok // max(1, npass))} tok, {spill}: pass {len(ps)}/{npass}, {per:.0f} s/pass, prompt ETA {int(eta // 60)}:{int(eta % 60):02d}"
-        return f"passes {npass} x {-(-tok // max(1, npass))} tok, {spill}: pass {max(1, len(ps))}/{npass} running"
-
-    def slot_block(i, x):   # the single-cell view's block, once per slot (user 2026-12-05: "old format but 6 times", stacked): bar line, args, now: line
-        r = x["r"]; el = time.time() - x["t0"]
-        ex = float(os.environ.get("PERF_CUT_MAX") or 0) + 90 if os.environ.get("PERF_CUT", "0") not in ("", "0") else 0   # a cut row: load + its cap
-        fr = min(1.0, el / ex) if ex else 0.0
-        bar_ = "[" + col(32, "\u2588" * int(fr * 20)) + col(90, "\u2591" * (20 - int(fr * 20))) + "]"
-        left = f" - {int(max(0, ex - el) // 60):>2}:{int(max(0, ex - el) % 60):02d}" if ex else ""
-        l1 = col(1, f"{r['name'][:NAMEW[0]]:<{NAMEW[0]}}") + f" {bar_} {int(fr * 100):>3}%  {int(el // 60):>2}:{int(el % 60):02d}{left}  {prompt_txt(r['test'], r.get('tokens'))}  slot {slots[i]['card']}.{slots[i]['k']} :{slots[i]['port']}"
-        l2 = col(90, "    " + (r.get("args") or ""))[:LIVE_W + 12]
+            m = re.search(r"\n(\d+)\.(\d+)\.(\d+)\.\d+ [IW] [^\n]*listening on", t) if not (x.get("ino") is not None and ino(x["logf"]) == x["ino"]) else None
+            if m: open(loadf, "w").write(str(int(m[1]) * 60 + int(m[2]) + int(m[3]) / 1000))
+            elif os.path.exists(loadf): os.remove(loadf)
+        except OSError: pass
+        sv = (g["PORT"], g["LOAD_FILE"], dict(LIVE_RATE), SLOT_EXACT[0], PEEK[0], list(LIVE_PASS), LIVE_DONE[0], CELL_GEN[0], DEC_RATE[0], CELL_TEST[0], dict(STRIP))
         try:
-            sl = json.load(urllib.request.urlopen(f"http://127.0.0.1:{slots[i]['port']}/slots", timeout=2))
-            b0 = ([s_ for s_ in sl if s_.get("is_processing")] or sl or [{}])[0]
-            nx = (b0.get("next_token") or [{}])[0]
-            pt, pd, nd = b0.get("n_prompt_tokens", 0), b0.get("n_prompt_tokens_processed", 0) + b0.get("n_prompt_tokens_cache", 0), nx.get("n_decoded", 0)
-            cnt = (col(96, f"{nd} tok out") if nd else col(32, f"prompt {pd}/{pt} tok")) + "  "
-        except Exception: cnt = ""
-        try:
-            with open(x["logf"], "rb") as f: t = f.read().decode("utf-8", "replace")
-        except OSError: t = ""
-        m = re.search(r"\n(\d+)\.(\d+)\.\d+\.\d+ [IW] [^\n]*listening on", t)
-        ld = col(32, f"loaded in {int(m[1]) * 60 + int(m[2])} s") + "  " if m else col(33, "loading  ")
-        st = slot_status(x) or ""
-        return [l1, l2, col(33, "    now: ") + ld + cnt + st[:LIVE_W]]
+            g["PORT"] = slots[i]["port"]; g["LOAD_FILE"] = loadf
+            LIVE_RATE.clear(); LIVE_RATE.update(v["LR"]); SLOT_EXACT[0] = v["SE"]; PEEK[0] = v["PK"]; LIVE_PASS[:] = v["LP"]; LIVE_DONE[0] = v["LD"]
+            CELL_GEN[0] = int(r["tokens"]) if str(r.get("tokens") or "").isdigit() else None; DEC_RATE[0] = x["drate"]
+            CELL_TEST[0] = f"{prompt_txt(r['test'], r.get('tokens'))}  {r.get('_b') or ''}  {(r.get('args') or '').strip()}  slot {slots[i]['card']}.{slots[i]['k']}"
+            STRIP.clear(); STRIP.update(x.setdefault("strip", {"t0": None, "cols": [], "last": None})); STRIP["vis"] = str(slots[i]["card"])
+            pl = peek_line(x["pexp"]) if x["pexp"] else ""
+            txt = cell_status(x["t0"], x["expect"], r["name"])
+            if pl: txt += "\n" + pl
+            v.update(LR=dict(LIVE_RATE), SE=SLOT_EXACT[0], PK=PEEK[0], LP=list(LIVE_PASS), LD=LIVE_DONE[0]); x["strip"] = dict(STRIP)
+            return txt
+        finally:
+            g["PORT"], g["LOAD_FILE"] = sv[0], sv[1]; LIVE_RATE.clear(); LIVE_RATE.update(sv[2]); SLOT_EXACT[0], PEEK[0] = sv[3], sv[4]; LIVE_PASS[:] = sv[5]
+            LIVE_DONE[0], CELL_GEN[0], DEC_RATE[0], CELL_TEST[0] = sv[6], sv[7], sv[8], sv[9]; STRIP.clear(); STRIP.update(sv[10])
 
     def slot_frame():   # the live frame of the bare `run` view: the single-cell block once per running slot (user 2026-12-04: show the parallel runs; 12-05: "old format but 6 times")
         rows = []
         for i, x in sorted(run.items()):
             if True:
-                try: rows.extend(slot_block(i, x))
+                try: rows.extend(slot_render(i, x).split("\n"))
                 except Exception as ex_: rows.append(f"  slot {slots[i]['card']}.{slots[i]['k']}: {ex_}")
                 continue
             t = ""
