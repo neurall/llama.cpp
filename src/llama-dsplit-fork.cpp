@@ -168,19 +168,26 @@ void llama_dsplit_mirror_build_fork(llama_model & model) {
     for (ggml_backend_dev_t D : gpus) {
         std::vector<ggml_tensor *> src;
         size_t bytes = 0;
+        int n_nobuf = 0, n_host = 0, n_same = 0, n_weak = 0;
         for (const auto & nt : model.tensors_by_name) {
             const std::string & name = nt.first;
             ggml_tensor * t = nt.second;
             int il = -1;
             if (sscanf(name.c_str(), "blk.%d.", &il) != 1 || il < 0 || il >= n_layer) { continue; }   // trunk layers only (no MTP head)
             if (name.find("_exps") != std::string::npos) { continue; }                               // routed experts stay shared by id range
-            if (t == nullptr || t->buffer == nullptr) { continue; }
+            if (t == nullptr || t->buffer == nullptr) { n_nobuf++; continue; }
             ggml_backend_dev_t td = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
-            if (td == nullptr || td == D || !dsplit_card(model, td)) { continue; }
+            if (td == nullptr || !ggml_backend_dev_is_gpu(td)) { n_host++; continue; }
+            if (td == D) { n_same++; continue; }
+            if (!dsplit_card(model, td)) { n_weak++; continue; }
             src.push_back(t);
             bytes += ggml_nbytes(t);
         }
-        if (src.empty()) { continue; }
+        if (src.empty()) {   // say why (Ergo 2026-12-05: no copies and no line, the prefill said only "dense split not set up")
+            LLAMA_LOG_WARN("%s: dense split: nothing to copy to %s: dense tensors without a buffer %d, in host memory %d, already on it %d, on a card too slow %d\n",
+                           __func__, ggml_backend_dev_name(D), n_nobuf, n_host, n_same, n_weak);
+            continue;
+        }
         ggml_init_params ip = { ggml_tensor_overhead() * (src.size() + 8), nullptr, true };
         ggml_context * ctx = ggml_init(ip);
         std::vector<ggml_tensor *> dst;
