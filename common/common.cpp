@@ -2619,7 +2619,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const double layer_exps = (double) expert_bytes / std::max<size_t>(1, dl.size());
             const double ring_least = std::min(layer_exps, (double) ((size_t) 1 << 30));
             bool hold = hold_set ? atoi(sh) != 0 : true;
-            if (hold && !hold_set && (double) vram_free - fixed - layer_exps <= 0) { hold = false; }
+            const double fixed_least = (double) (((size_t) 1 << 29) + ((size_t) n_gpu << 27));   // the KV and buffers' least: the first reserve shrinks the micro-batch to the card
+            if (hold && !hold_set && (double) vram_free - fixed_least - layer_exps <= 0) { hold = false; }
             const double expert_least = hold ? layer_exps : ring_least;
             LOG_WRN("%s: dense spill: %s (a layer of experts %.2f GiB%s)\n", __func__, hold ? "hold one whole layer of experts" : "stream ring",
                     layer_exps / 1073741824.0, hold_set ? ", --moe spill-hold" : ", default");
@@ -2631,7 +2632,9 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 const double out_b = (double) common_model_tensor_bytes(params.model.path, [](const char * name) { return strcmp(name, "output.weight") == 0; });
                 if (out_b > 0) { spill_out = true; non_layer -= out_b; room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least; }
             }
-            if (room <= 0 && (double) vram_free - fixed - std::max(0.0, non_layer) > 0) { room = 1.0; }   // all dense spills, the stream ring (or held layer) still fits
+            // all dense spills, the stream ring (or held layer) still fits. The last resort is judged on the KV and buffers' least (0.5 GiB + 0.125 a GPU), not
+            // the 1.75 GiB guess: the first reserve shrinks the micro-batch to the card (a 2048-wide model at 1.2 GiB went to the fork-off fallback, q36p 2026-12-06)
+            if (room <= 0 && (double) vram_free - fixed_least - std::max(0.0, non_layer) - expert_least > 0) { room = 1.0; }
             // holding: no layer keeps its dense on the card. The fixed 1.75 GiB is a guess and the pool's own lend and KV come out of the same room (Ergo 8g p1r:
             // output.weight to RAM left 1.2 GiB, layers 0-1 kept theirs, the held layer came out 1098 MiB short and layer-major copied its 4.43 GB once per chunk:
             // 7 copies, ~25 s a layer)
