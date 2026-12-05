@@ -2569,9 +2569,14 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const std::vector<double> dl = common_model_dense_per_layer(params.model.path);
             const double fixed = (double) (((size_t) 3 << 29) + ((size_t) n_gpu << 28));   // KV and compute buffers, as cache_need counts them
             const double non_layer = (double) (model_size - expert_bytes) - [&] { double t = 0; for (double x : dl) { t += x; } return t; }();   // output, norms
-            const double expert_least = (double) expert_bytes / std::max<size_t>(1, dl.size());   // the pool's least: one layer's experts
+            // the pool's least: a stream ring, not a whole layer (Ergo: 4 GiB of experts a layer against 6.9 GiB free left no room and the spill never ran on W10)
+            const double expert_least = std::min((double) expert_bytes / std::max<size_t>(1, dl.size()), (double) ((size_t) 1 << 30));
             const double room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least;
             const int k = moe_spill_from(dl, room);
+            if (dl.empty() || room <= 0) {
+                LOG_WRN("%s: dense spill: not possible: %.1f GiB free VRAM, %.1f GiB of KV and buffers, %.1f GiB outside the layers, %.1f GiB for the stream ring\n", __func__,
+                        vram_free / 1073741824.0, fixed / 1073741824.0, std::max(0.0, non_layer) / 1073741824.0, expert_least / 1073741824.0);
+            }
             if (!dl.empty() && k < (int) dl.size() && room > 0) {
                 std::string pat = "^blk\\.(";
                 for (int il = k; il < (int) dl.size(); ++il) { pat += (il > k ? "|" : "") + std::to_string(il); }
