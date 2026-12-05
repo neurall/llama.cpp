@@ -985,6 +985,21 @@ uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint3
         g_ub_cur = one;   // what the finished call reports as its pass size
         return one;
     }
+    // the fewest passes the ceiling allows (user 2026-12-05: "less passes always": every pass streams the experts again). The pass planner's size model chose
+    // more (Qwen4 128k: 4 passes of 11456 under a ceiling of 16384, 3 fit: DECISION pass_count WASTE); the ceiling carries the memory limits, so the pass is
+    // the call split evenly into ceil(n / ceil) passes. --moe ubadapt-fewest=0: the planner's size as before
+    static const bool fewest = [] { const char * e = moe_opt("ubadapt-fewest"); return !e || atoi(e) != 0; }();
+    if (fewest && ceil >= 512) {
+        const uint32_t pmin = (n_tokens + ceil - 1) / ceil;
+        const uint32_t size_min = std::min<uint32_t>(ceil, ((n_tokens + pmin - 1) / pmin + 31) / 32 * 32);
+        if (size_min > planned) {
+            char v[16], w[160]; snprintf(v, sizeof v, "%u", size_min);
+            snprintf(w, sizeof w, "%u passes for %u tokens, the fewest under the ceiling %u (the planner's size %u gave %u)", pmin, n_tokens, ceil, planned,
+                     (n_tokens + planned - 1) / planned);
+            g_tok_mu.unlock(); llama_moe_decision_fork("ubatch", v, w); g_tok_mu.lock();
+            planned = size_min;
+        }
+    }
     int bk = 0; while (n_tokens >> (bk + 1)) { bk++; }   // floor(log2), portable to MSVC
     ubc_t & b = g_ubc[bk];
     const uint32_t p0 = (n_tokens + planned - 1) / planned;
