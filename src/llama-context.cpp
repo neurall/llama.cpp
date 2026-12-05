@@ -6078,6 +6078,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
             lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
+            if (lm_size == 1) {   // forced, one layer a group: held as in the default rule
+                uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub);
+                const uint32_t c1 = llama_moe_cache_lm_one_entry_fork((uint32_t) n_tokens_all, n_ubatch_call);
+                if (c1 > 0) { n_ubatch_call = std::min(n_ubatch_call, c1); }
+            }
             lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=forced tokens=%lld passes=%lld group=%d mode=layer\n", (long long) n_tokens_all, (long long) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), lm_size);
         } else if (lm_size == -2) {
             lm_in in;
@@ -6103,7 +6108,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 ms_lm *= g_lm_fix_lm; ms_pass *= g_lm_fix_pass;   // each mode's measured / estimated time of earlier calls
                 const bool take = lm_default_take(M, in.hold_b, passes, ms_lm * 1e3 * (double) n_tokens_all, ms_pass * 1e3 * (double) n_tokens_all);
                 lm_tfix.on = true; lm_tfix.layer = take; lm_tfix.t0 = ggml_time_us(); lm_tfix.est_us = (take ? raw_lm : raw_pass) * 1e3 * (double) n_tokens_all;
-                if (take) { lm_groups = lm_fixed_groups(L, 1); }
+                if (take) {
+                    lm_groups = lm_fixed_groups(L, 1);
+                    // the layer held over its chunks: one stream entry, chunks at most what fits beside it (llama_moe_cache_lm_one_entry_fork)
+                    uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub);
+                    const uint32_t c1 = llama_moe_cache_lm_one_entry_fork((uint32_t) n_tokens_all, n_ubatch_call);
+                    if (c1 > 0) { n_ubatch_call = std::min(n_ubatch_call, c1); }
+                }
                 else {   // passes: the call's re-reads teach the churn share at its end (lm_meas)
                     ggml_rampool_epoch_fork();
                     struct ggml_rampool_stats r0; ggml_rampool_stats_fork(&r0, false);

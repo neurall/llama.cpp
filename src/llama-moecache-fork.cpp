@@ -21189,6 +21189,42 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     return true;
 }
 
+// layer-major walk (user 2026-12-05 "lm will be the solution here"): the layer held = ONE stream entry, so every token chunk of the layer reuses its blocks and the
+// layer goes up once a call. cs_pick weighs the passes (fewest passes) and took 4 entries on Ergo 8g (2688-token passes): the walk then copied the 4.43 GB layer
+// once per chunk (7 x 4.43 GB a layer, ~25 s). Here: the cap of a pass with one entry (cs_cap with the same floor and KV checks as cs_pick); > 0: the ring is set
+// to one entry and the walk's chunks are at most that. 0: one entry cannot run (a layer larger than the pool: K3.1 on 8 GB), the caller keeps its pick.
+uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub) {
+    moe_cache * mc = g_cache;
+    if (!mc || !pp_no_staging() || cs_forced() > 0 || g_cs_live.load() || n < 64 || ub == 0) { return 0; }
+    bool any = false;
+    for (const auto & a : mc->alias) { any = any || !a.rcls.empty(); }
+    if (!any) { return 0; }
+    std::vector<size_t> old;
+    for (const auto & a : mc->alias) { old.push_back(a.floor_end); }
+    std::vector<size_t> fe(mc->alias.size(), 0);
+    bool ok = true;
+    for (size_t k = 0; k < mc->alias.size() && ok; ++k) { fe[k] = old[k]; ok = mc->alias[k].rcls.empty() || cs_ring_floor(mc->alias[k], 1, fe[k]); }
+    uint32_t c = 0;
+    if (ok) {
+        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = fe[k]; }
+        for (const auto & a : mc->alias) {
+            if (a.kvt.empty()) { continue; }
+            size_t pad = 1, cells = (size_t) n;
+            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } }
+            if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
+        }
+        c = ok ? cs_cap(mc, n, ub, 0, 1) : 0;
+        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
+    }
+    if (c < 64 || !cs_apply(mc, 1)) {
+        LLAMA_LOG_WARN("moe-cache: layer-major hold: one entry a layer %s (the call keeps %d)\n", c < 64 ? "cannot run beside the graph and the KV" : "refused by the ring", g_cs_n.load());
+        return 0;
+    }
+    mc->cs_req_pick = 1;
+    LLAMA_LOG_WARN("moe-cache: layer-major hold: one entry a layer (the layer held over its chunks, uploaded once a call): chunks of at most %u tokens\n", c);
+    return c;
+}
+
 // Layer-major planner inputs (llama-layermajor-fork.h, lm_in) from the cache now: per layer the expert bytes no block of its card holds (S), of those the ones only the
 // drives have (M), its card; per card the ring room, the lend line and the link rate; the drives' rate and a token's compute. n_layer: the model's layers (a layer
 // without experts keeps the card of the layer before it). state_b: bytes a token's hidden state takes between groups. False: no cache.
