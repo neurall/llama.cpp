@@ -18267,6 +18267,10 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
     for (const combo & c : cs) { if (c.qd == pick->qd && c.gap == 0 && c.gbs > 0.0 && c.blk < small->blk) { small = &c; } }
     const size_t hole = rr_hole_bytes(small->blk, small->gbs, best, pick->blk);
     g_sr_blk = pick->blk; g_sr_gap = pick->gap; g_sr_qd = pick->qd; ggml_read_shape_set_fork(g_sr_blk, g_sr_gap, g_sr_qd, hole);
+    {   // --moe ahead-drive=0: the decode read-ahead budget from the fill's windows alone (as before 2026-12-05)
+        const char * ad = moe_opt("ahead-drive");
+        ggml_rampool_drive_gbs_fork(ad && atoi(ad) == 0 ? 0.0 : best);
+    }
     LLAMA_LOG_WARN("moe-cache: machine: SSD read hole: %zu KiB read through rather than a request of its own (%zuK at %.2f GB/s against the best %.2f)\n", hole >> 10, small->blk >> 10, small->gbs, best);
     LLAMA_LOG_WARN("moe-cache: machine: SSD read shape GB/s by block/gap/in flight%s -> %zuK/%zuK/%d (the %s within 7%% of the best %.2f GB/s)\n", row.c_str(), pick->blk >> 10, pick->gap >> 10, pick->qd,
 #ifdef _WIN32
