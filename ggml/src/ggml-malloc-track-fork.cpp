@@ -245,6 +245,7 @@ MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes) {
     pthread_mutex_unlock(&g_ph_mu);
     return ok;
 }
+MT_EXP bool ggml_pheap_on_fork(void) { pthread_mutex_lock(&g_ph_mu); const bool on = ph_on(); pthread_mutex_unlock(&g_ph_mu); return on; }
 MT_EXP void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want)) { pthread_mutex_lock(&g_ph_mu); g_ph_take = take; pthread_mutex_unlock(&g_ph_mu); }
 MT_EXP void ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b) {
     pthread_mutex_lock(&g_ph_mu);
@@ -298,6 +299,7 @@ MT_EXP void ggml_malloc_track_report_fork(void (*)(const char *)) {}
 MT_EXP void * ggml_pheap_chunk_map_fork(size_t bytes) { return malloc(bytes); }   // shortcut: no range on other systems, a plain allocation
 MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t) { free(p); return true; }
 MT_EXP void ggml_pheap_take_fn_fork(size_t (*)(char *, size_t)) {}
+MT_EXP bool ggml_pheap_on_fork(void) { return false; }
 MT_EXP void ggml_pheap_stats_fork(size_t * a, size_t * b, size_t * c, size_t * d) { *a = *b = *c = *d = 0; }
 }
 #endif
