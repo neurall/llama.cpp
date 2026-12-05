@@ -10209,7 +10209,9 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
             if stop_new or not todo: slot_frame(); time.sleep(2); continue
             free = smi()
             for i, s in enumerate(slots):
-                if i in run or any(run[j]["card"] == s["card"] and not run[j]["ready"] for j in run): continue   # one server start at a time per card
+                # PERF_SLOT_STARTS servers loading at once per card (default 1; sim-vram caps every server, so many small ones fit side by side: 12 per card at
+                # 2 GB took ~8 min one at a time, user 2026-12-05 "iterate as fast as we can")
+                if i in run or sum(1 for j in run if run[j]["card"] == s["card"] and not run[j]["ready"]) >= int(os.environ.get("PERF_SLOT_STARTS") or 1): continue
                 k = slot_pick(todo, s["card"])
                 if k is None: continue
                 if free.get(s["card"], (0, 0))[1] < need:
