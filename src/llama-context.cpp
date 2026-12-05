@@ -361,8 +361,7 @@ static const llm_fused_op_probe llm_fused_op_dsv4_hc_post_probe = {
 };
 
 // fork: nsys range hooks for the scheduler (GGML_NVTX=1), defined in ggml-backend.cpp
-GGML_API void ggml_backend_nvtx_set_fork(void (*)(const char *), void (*)(void));
-GGML_API void ggml_backend_sched_dense_gpu_fork(int on);
+#include "llama-sched-fork.h"
 
 void llama_kv_reserve_override_fork(uint32_t n);   // llama-kv-cache.cpp
 void llama_moe_cache_note_graph_cells_fork(ggml_backend_dev_t dev, uint32_t n_tokens, size_t bytes_step, size_t bytes_end, size_t cells_end);   // llama-moecache-fork.cpp
