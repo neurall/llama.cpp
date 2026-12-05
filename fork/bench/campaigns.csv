@@ -14822,3 +14822,6 @@ rel_q4zl-lmf-qwen4-on-pf128k,2026-12-05 12:01:12,bench /mk1/qwen4/Qwen4-35B-A3B-
 rel_q4zl-lmf-qwen4-off-pf128k,2026-12-05 12:03:57,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zl variants v test pf128k n=2,,
 rel_q4zl-lmf-ernie55-def-pf12k1k,2026-12-05 12:06:28,bench /m2/m/e/4/ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf builds rel_q4zl variants v test pf12k n=2,,
 rel_q4zl-lmf-ernie55-on-pf12k1k,2026-12-05 12:09:07,bench /m2/m/e/4/ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf builds rel_q4zl variants v test pf12k n=2,,
+rel_q4zl-lmf-ernie55-off-pf12k1k,2026-12-05 12:11:45,bench /m2/m/e/4/ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf builds rel_q4zl variants v test pf12k n=2,,
+rel_q4zl-lmf-ergo-def-pf12k1k,2026-12-05 12:14:27,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4zl variants v test pf12k n=2,,
+rel_q4zl-lmf-ergo-on-pf12k1k,2026-12-05 12:15:28,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4zl variants v test pf12k n=2,,
