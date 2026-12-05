@@ -10616,7 +10616,9 @@ static void stats_status_run(moe_cache * mc) {
     }
 }
 
+void llama_cut_request_fork();   // llama-context.cpp: --moe cut's clock starts with the request
 void llama_moe_request_begin_fork(const int32_t * prompt, int32_t n_prompt, bool own_text) {
+    llama_cut_request_fork();
     llama_moe_stats_log_fork("REQ", format("begin: %d prompt tokens", n_prompt).c_str());
     llama_moe_stats_log_fork("PHA", format("idle -> prefill: %d prompt tokens", n_prompt).c_str());
     g_req_prompt.assign(prompt, prompt + (prompt != nullptr ? std::max(0, n_prompt) : 0));

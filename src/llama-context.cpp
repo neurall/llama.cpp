@@ -80,11 +80,12 @@ static bool     g_decode_pass = false;   // that call runs prompt passes (call_i
 static constexpr uint32_t k_pass_granule = 32;    // prompt passes are sized in steps of this many tokens: the smallest pass, the one that cannot shrink any more
 // fork: --moe cut=S (user 2026-12-05 "bake cut to binary so it exits itself"): a cut run's server ends itself S seconds into a prompt, after one log line with the
 // token time seen by then (a cut that only disconnects left the call running on for a minute and the next request queued behind it). The clock starts at the
-// first prompt pass after a token step (a request's prompt can be several calls); the token time is the last mark's (a ubatch, or a layer-major layer)
+// request's start (the server's slot launch; a request's prompt can be several calls); the token time is the last mark's (a ubatch, or a layer-major layer)
 const char * llama_moe_get_opt(const char * key);
 static double g_cut_s_v = -1.0;   // read at the first prompt (the --moe options are parsed after the library loads)
 static double g_cut_get() { if (g_cut_s_v < 0.0) { const char * x = llama_moe_get_opt("cut"); g_cut_s_v = x ? atof(x) : 0.0; } return g_cut_s_v; }
 static int64_t g_cut_t0 = 0, g_cut_tm = 0, g_cut_nm = 0;
+void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_t0 = ggml_time_us(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
 static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     if (g_cut_get() <= 0.0 || g_cut_t0 == 0) { return; }
     const int64_t now = ggml_time_us();
@@ -5757,10 +5758,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     for (const auto & t : batch_inp.tokens) { n_out_call += t.output ? 1 : 0; }
     const bool pass_call = call_is_pass((int64_t) n_tokens_all, (int64_t) n_out_call, cparams.ctx_other != nullptr, k_pass_granule);
     g_decode_pass = pass_call;
-    if (g_cut_get() > 0.0) {   // --moe cut: the clock of a prompt starts at its first pass call; a token step ends it
-        if (!pass_call) { g_cut_t0 = 0; }
-        else if (g_cut_t0 == 0 || ggml_time_us() - g_cut_tm > 2000000) { g_cut_t0 = g_cut_tm = ggml_time_us(); g_cut_nm = 0; }   // the prompt's start (a gap: a new one)
-        else { g_cut_nm = 0; g_cut_tm = ggml_time_us(); }
+    if (g_cut_get() > 0.0 && pass_call) {   // --moe cut: the clock starts at the request (llama_cut_request_fork, the server's slot launch); without a server at the first pass
+        if (g_cut_t0 == 0) { g_cut_t0 = ggml_time_us(); }
+        g_cut_nm = 0; g_cut_tm = ggml_time_us();
     }
     if (const uint64_t tc = g_oom_tc.load(); tc > 0 && memory && n_tokens_all > 1) {   // after a CUDA out-of-memory (g_oom_tc): at most tc / cells tokens a pass
         const uint64_t n_kv_end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
