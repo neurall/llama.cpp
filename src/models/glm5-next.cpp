@@ -3,6 +3,8 @@
 #include "../llama-moecache-fork.h"
 #include "lm-half-fork.h"
 
+bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
+
 #include <algorithm>
 #include "llama-memory-hybrid-idx.h"
 
@@ -690,6 +692,66 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
         const int64_t hc_ = hparams.dsv4_hc_mult;
         const auto & layer = model.layers[il];
+        // --moe lm-split (user 2026-12-05): the FFN half over the cards by token range (hc mix and merge, norm, router, shared expert, dense-lead FFN per range
+        // with its copies); the routed experts for all tokens on the layer's home card, where the walk holds the layer
+        if (llama_lm_split_fork() && ds_plan(64)) {
+            const int64_t hc_w = n_embd * hc_;
+            ggml_tensor * h = lm_rows_input_fork(*this, hc_w);
+            const size_t NR = ds_r.size();
+            size_t xr = NR - 1;
+            for (size_t r = 0; r < NR; ++r) { if (ds_r[r].dev == model.dev_layer(il)) { xr = r; } }
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
+            std::vector<ggml_tensor *> rh(NR), post(NR), comb(NR), c(NR), lg(NR), f(NR), y(NR);
+            const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * rows = ggml_cont(ctx0, ds_rows(h, r));
+                rh[r] = ggml_reshape_3d(ctx0, rows, n_embd, hc_, rows->ne[1]);
+                hc_pre hp = build_hc_pre(rh[r], L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il);
+                post[r] = hp.post; comb[r] = hp.comb;
+                c[r] = build_norm(hp.cur, L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
+                if (dense) {
+                    f[r] = build_ffn(c[r], L[r].ffn_up, nullptr, nullptr, L[r].ffn_gate, nullptr, nullptr, L[r].ffn_down, nullptr, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                } else {
+                    lg[r] = build_lora_mm(L[r].ffn_gate_inp, c[r]);
+                }
+                ds_pin(ds_r[r].b);
+            }
+            if (!dense) {
+                ds_skip();
+                ggml_tensor * logits = lg[0], * call = c[0];
+                for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, c[r], 1); }
+                ds_pin(ds_r[xr].b);
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, c[r], nullptr }); }
+                build_moe_ffn(call, llama_dsplit_mirror_fork(model, layer.ffn_gate_inp, ds_r[xr].dev), layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps,
+                        llama_dsplit_mirror_fork(model, layer.ffn_exp_probs_b, ds_r[xr].dev), n_expert, n_expert_used, LLM_FFN_SILU, hparams.expert_weights_norm,
+                        hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
+                std::vector<ggml_tensor *> mo(NR);
+                for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * sh = build_ffn(c[r], L[r].ffn_up_shexp, nullptr, nullptr, L[r].ffn_gate_shexp, nullptr, nullptr, L[r].ffn_down_shexp, nullptr, nullptr,
+                            nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    f[r] = ggml_add(ctx0, mo[r], sh);
+                    ds_pin(ds_r[r].b);
+                }
+            }
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * o = build_cvec(build_hc_post(f[r], rh[r], post[r], comb[r], il), il);
+                y[r] = ggml_reshape_2d(ctx0, o, hc_w, o->ne[2]);
+                ds_pin(ds_r[r].b);
+            }
+            ggml_tensor * out = ds_join(y, 1, ds_backend(model.dev_layer(il)));
+            ggml_set_output(out);
+            cb(out, "lm_state_out", -1);
+            res->t_embd = out;
+            ggml_build_forward_expand(gf, out);
+            return;
+        }
         lm_ffn_half_fork(*this, n_embd * hc_, [&](ggml_tensor * x, int64_t nt) {
             ggml_tensor * inpL = ggml_reshape_3d(ctx0, x, n_embd, hc_, nt);
             ggml_tensor * residual = inpL;
