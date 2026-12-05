@@ -938,18 +938,7 @@ static size_t mem_available_bytes() {
 #ifdef _WIN32
     // /proc/meminfo is Linux only: on Windows this returned 0 and every pinning path (rampool, pinr, preheat) refused. The commit left and a job's limit count
     // too (llama-hostroom-fork.h): with the page file unable to grow (N: full, W10 2026-11-26) 22 GiB of free RAM stood beside little commit
-    // the dGPUs' free VRAM comes off the commit side: WDDM commits it when our pool and compute buffers take it (iGPUs share RAM and are not counted). Live
-    // each call: once the pool holds the VRAM the term is gone. Without it the pin left too little commit (Qwen3.8 14k, W10 without page file, 12-05: 13.0 GiB
-    // pinned, then "cudaMalloc failed: out of memory" for the 2470 MiB VRAM pool; user: "all pagefile reads must be fully replaced by optimized seek reads")
-    size_t dev_free = 0;
-    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-        ggml_backend_dev_t d = ggml_backend_dev_get(i);
-        if (ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
-        size_t f = 0, t = 0;
-        ggml_backend_dev_memory(d, &f, &t);
-        dev_free += f;
-    }
-    b = host_room_fork(nullptr, nullptr, dev_free);
+    b = host_room_fork();
 #else
     FILE * f = fopen("/proc/meminfo", "r");
     size_t kb = 0, cma = 0, v = 0;
