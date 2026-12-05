@@ -1552,7 +1552,7 @@ def other_cards(pid):
     """a llama-* process of another list, on cards this one does not use"""
     try: env = dict(x.split("=", 1) for x in open(f"/proc/{pid}/environ").read().split("\0") if "=" in x)
     except OSError: return False
-    # a slot cell (--slots, RUN_SLOT): a sibling slot on the same card is not an orphan of ours; a solo run still clears every slot's leftovers
+    # a slot cell (--pcs, RUN_SLOT): a sibling slot on the same card is not an orphan of ours; a solo run still clears every slot's leftovers
     return cards_disjoint(os.environ.get("CUDA_VISIBLE_DEVICES"), env.get("CUDA_VISIBLE_DEVICES")) or bool(os.environ.get("RUN_SLOT")) and env.get("RUN_SLOT") != os.environ["RUN_SLOT"]
 
 
@@ -1758,7 +1758,7 @@ def clear_gpu_holders(keep=(), limit_s=600):
 def wait_vram_free():
     apply_power_schedule()
     kill_leftovers()
-    if os.environ.get("RUN_SLOT"): return   # a slot cell (--slots): its siblings hold the card on purpose; the slots parent checked the card's free VRAM before it started this cell
+    if os.environ.get("RUN_SLOT"): return   # a slot cell (--pcs): its siblings hold the card on purpose; the slots parent checked the card's free VRAM before it started this cell
     t0 = time.time()
     while True:
         if time.time() - t0 > 60:  # something still holds VRAM: clean up again
@@ -2423,7 +2423,7 @@ def merge_moe(args):
         return args
     mine = [v for v in vals if v.startswith("log=")]
     return out + ["--moe", ",".join(mine + [v for v in vals if v not in mine])]
-assert merge_moe(["-np", "1", "--moe", "layer-major=0", "-lm", "pin", "--moe", "sim-vram=7065,sim-ram=25190"]) == ["-np", "1", "-lm", "pin", "--moe", "layer-major=0,sim-vram=7065,sim-ram=25190"]   # --slots: the sim keys join a row's own --moe, one argument
+assert merge_moe(["-np", "1", "--moe", "layer-major=0", "-lm", "pin", "--moe", "sim-vram=7065,sim-ram=25190"]) == ["-np", "1", "-lm", "pin", "--moe", "layer-major=0,sim-vram=7065,sim-ram=25190"]   # --pcs: the sim keys join a row's own --moe, one argument
 
 
 HOTMAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hotmaps")   # fork/hotmaps: one hot-map file per model (git-ignored, published on branch runs-db)
@@ -2449,7 +2449,7 @@ def _server_start_once(build, env, args):
         # TOK lines every 10 tokens, NVML samples every 100 ms) and the split pass stamps only on a dev run (-dbg); a plain run measures what users get
         args = list(args) + ["--moe", f"logdir={DATA}" + ("" if ENGLOG[0] else f",log={LOG_LETTERS}k") + (f",tag={TAGBOX['v']}" if TAGBOX["v"] else "") + (f",state={cur_state()}" if cur_state() else "")
                              + ("" if ENGLOG[0] else f",stats=/tmp/perf-{build}{LOGTAG}.stats.log")   # -dbg: every event and status sample of the run, one a line, with timestamps: tail -f it during a run; the cell keeps it as TAG.stats.log
-                             + f",hotmaps={os.environ.get('RUN_SLOT_HOTMAPS') or HOTMAPS}"   # (a slot cell, --slots: its private copy, it reads the maps and writes nothing shared) the hot maps per topic of every model (--moe dynhot) in the repo's fork/hotmaps, published with runs.db (branch runs-db); a cell's own hotmaps= comes after and wins
+                             + f",hotmaps={os.environ.get('RUN_SLOT_HOTMAPS') or HOTMAPS}"   # (a slot cell, --pcs: its private copy, it reads the maps and writes nothing shared) the hot maps per topic of every model (--moe dynhot) in the repo's fork/hotmaps, published with runs.db (branch runs-db); a cell's own hotmaps= comes after and wins
                              + (",ledger=1" if os.environ.get("PERF_LEDGER") == "1" else "")   # the pool write ledger (who writes which bytes of a card's pool): `run LIST --ledger` turns it on, see cmd_cell
                              + (",statsjson=1" if os.environ.get("POOL_LIVE") == "1" else "")   # the live pool view (livelist.py, port 7000): pool maps and ledger writes to /dev/shm
                              + ("" if ENGLOG[0] else ",pass-stats=1")
@@ -2471,7 +2471,7 @@ def _server_start_once(build, env, args):
     if joe:   # simjoe: the first chiplet only; ours probes its bandwidth there (the probe cache cannot see a cap); stock gets no thread switches (user 2026-11-15: it chooses its own, as for a user)
         env = {**env, "LLAMA_CPU_BW_PROBE": "fresh"}
     with open(logf, "w") as lf:
-        _cpus = joe["cpus"] if joe else os.environ.get("RUN_SLOT_CPUS")   # --slots: the slot's own whole cores (slot_cpus)
+        _cpus = joe["cpus"] if joe else os.environ.get("RUN_SLOT_CPUS")   # --pcs: the slot's own whole cores (slot_cpus)
         p = subprocess.Popen(WRAP + (["taskset", "-c", _cpus] if _cpus else []) + [os.path.join(HERE, build, "llama-server"), "-m", MODEL, "--port", str(PORT)] + ([] if BARE else ["-np", "1"])
                              + args, stdout=lf, stderr=subprocess.STDOUT, env=env, preexec_fn=None if DETACH[0] else _die_with_parent, start_new_session=DETACH[0])
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "memwatch", str(p.pid), logf]
@@ -3847,7 +3847,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             if _ff:   # a best-prompt cell must feed exactly its stored length: a different one measures another prompt (a pass more or less)
                 raise SystemExit(f"PROMPT LENGTH MISMATCH: the cell asked for {_want} prompt tokens, the server counted {t['prompt_n']}: stop, fix the feed, run again")
             row = {"tps": t["predicted_per_second"], "pp_tps": t["prompt_per_second"], "n_gen": t["predicted_n"], "bestpp": bestpp_run(t),
-                   "note": (f"boxed: {PROCSTAT['boxed']} " if PROCSTAT.get("boxed") else "") + (f"bp2={os.environ.get('PERF_PNAME') or os.environ.get('PERF_PMARK')} " if os.environ.get("PERF_PNAME") or os.environ.get("PERF_PMARK") else "") + f"prompt_n={t['prompt_n']} prompt_s={t['prompt_ms']/1e3:.1f} {row_layout(logf)}".rstrip() + (f" first_pp={PROCSTAT['rep_first_pp']:.1f}" if PROCSTAT.get("rep_first_pp") else "") + (f" clamped={PROCSTAT['clamped']}" if PROCSTAT.get("clamped") else "") + (f" slotrun={os.environ['RUN_SLOT']}" if os.environ.get("RUN_SLOT") else "")}   # slotrun=: a --slots row (siblings on the card), shown only with --slots (runcheck.cut_suffix -slots)
+                   "note": (f"boxed: {PROCSTAT['boxed']} " if PROCSTAT.get("boxed") else "") + (f"bp2={os.environ.get('PERF_PNAME') or os.environ.get('PERF_PMARK')} " if os.environ.get("PERF_PNAME") or os.environ.get("PERF_PMARK") else "") + f"prompt_n={t['prompt_n']} prompt_s={t['prompt_ms']/1e3:.1f} {row_layout(logf)}".rstrip() + (f" first_pp={PROCSTAT['rep_first_pp']:.1f}" if PROCSTAT.get("rep_first_pp") else "") + (f" clamped={PROCSTAT['clamped']}" if PROCSTAT.get("clamped") else "") + (f" slotrun={os.environ['RUN_SLOT']}" if os.environ.get("RUN_SLOT") else "")}   # slotrun=: a --pcs row (siblings on the card), shown only with --pcs (runcheck.cut_suffix -slots)
             # the answer text into runs.db outputs (every prompt test, 2026-10-18: before that only the md5 of fix12k was kept, so no long-context answer was ever checked);
             # a chat answer keeps its reasoning part too (a thinking model can put everything there and leave the content empty)
             _m = ((res.get("choices") or [{}])[0].get("message") or {})
@@ -6294,7 +6294,7 @@ def cmd_bench(a):
                     print("deadline reached: remaining cells skipped", flush=True)
                     return cmd_report(argparse.Namespace(campaign=camp, since=None, last=None, tol=None, md=False))
                 if (a.clean_state or a.cold_hot) and not build.startswith("stock"):
-                    sf = f"/tmp/runstate{LOGTAG}/" + re.sub("[^A-Za-z0-9._-]", "_", build + "-" + name + "-" + os.path.basename(model) + (f"-{a.test}-p{pp}" if a.cold_hot else "")) + ".ini"   # one file per build, variant and model (and prompt with --cold-hot); a folder per port: two --slots cells of one model at once keep apart their files and the model dirs beside them (state_paths)
+                    sf = f"/tmp/runstate{LOGTAG}/" + re.sub("[^A-Za-z0-9._-]", "_", build + "-" + name + "-" + os.path.basename(model) + (f"-{a.test}-p{pp}" if a.cold_hot else "")) + ".ini"   # one file per build, variant and model (and prompt with --cold-hot); a folder per port: two --pcs cells of one model at once keep apart their files and the model dirs beside them (state_paths)
                     os.makedirs(os.path.dirname(sf), exist_ok=True)
                     if i == (0 if a.cold_hot else a.rep_from):
                         if os.path.exists(sf): os.remove(sf)   # the run's own file, never ~/.cache/llama.cpp/moe-state.ini
@@ -10057,14 +10057,14 @@ def run_list_detached(name, argv, cmd=None, hw=None):
         return 0
 
 
-SLOT_CTX_MIB = int(os.environ.get("PERF_SLOT_CTX_MIB") or 1229)   # --slots: what a server holds beside its sim-vram (CUDA context, cuBLAS workspace, graphs: the sim counts none of it), ~1.2 GiB
+SLOT_CTX_MIB = int(os.environ.get("PERF_SLOT_CTX_MIB") or 1229)   # --pcs: what a server holds beside its sim-vram (CUDA context, cuBLAS workspace, graphs: the sim counts none of it), ~1.2 GiB
 
 
 def slot_cpus(n, cores):
-    """--slots: the CPU lists (taskset -c) of n slots, whole physical cores each and disjoint: cores = [[logical cpus of one core], ...] in core order,
+    """--pcs: the CPU lists (taskset -c) of n slots, whole physical cores each and disjoint: cores = [[logical cpus of one core], ...] in core order,
     len(cores) // n cores a slot, the rest idle"""
     k = len(cores) // n
-    if k < 1: raise ValueError(f"--slots: {n} slots on {len(cores)} cores")
+    if k < 1: raise ValueError(f"--pcs: {n} slots on {len(cores)} cores")
     return [",".join(str(c) for core in cores[i * k:(i + 1) * k] for c in core) for i in range(n)]
 assert slot_cpus(2, [[0, 4], [1, 5], [2, 6], [3, 7]]) == ["0,4,1,5", "2,6,3,7"] and slot_cpus(3, [[i] for i in range(8)]) == ["0,1", "2,3", "4,5"]
 
@@ -10086,7 +10086,7 @@ assert slot_pick([("a", 0, 0, 1), ("b", 0, 0, None), ("c", 0, 0, 0)], 0) == 2 an
 
 
 def run_slots(q, per_card, vram_mib, keep_going=False):
-    """run LIST --slots N (user 2026-12-03: "emulate 32g ram and 8g vram 6 times and do parallel runs each testing different variant or model, so we hide waiting"): the cells
+    """run LIST --pcs N (user 2026-12-03: "emulate 32g ram and 8g vram 6 times and do parallel runs each testing different variant or model, so we hide waiting"): the cells
     q [(row, tag, cmd)] run side by side, N slots per card. A slot = one cell at a time on its own port (PERF_PORT: LOGTAG logs), its card (CUDA_VISIBLE_DEVICES), whole CPU cores
     of its own (RUN_SLOT_CPUS -> taskset), a private copy of the model's hot maps (RUN_SLOT_HOTMAPS: read, never written back); the server fakes the W10's free memory
     (--moe sim-vram/sim-ram, with GGML_SIM_SHARED=1 only its own use counts, not its siblings'). A card starts its next server only after the last one it started listens
@@ -10097,14 +10097,14 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
         out = subprocess.run([NVSMI, "--query-gpu=index,memory.total,memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=30).stdout
         return {int(f[0]): (int(f[1]), int(f[2])) for f in (l.replace(" ", "").split(",") for l in out.splitlines()) if len(f) == 3 and f[0].isdigit() and card_is_mine(int(f[0]))}
     cards = smi(); need = vram_mib + SLOT_CTX_MIB
-    if not cards: sys.exit("--slots: no CUDA card")
-    if any(t < need for t, _ in cards.values()): sys.exit(f"--slots: a slot needs {need} MiB (sim-vram {vram_mib} + {SLOT_CTX_MIB}), a card has less in all")
+    if not cards: sys.exit("--pcs: no CUDA card")
+    if any(t < need for t, _ in cards.values()): sys.exit(f"--pcs: a slot needs {need} MiB (sim-vram {vram_mib} + {SLOT_CTX_MIB}), a card has less in all")
     for c, (t, _) in sorted(cards.items()):
-        if per_card * need > t: print(col(33, f"--slots: card {c}: {per_card} x {need} MiB > {t} MiB: its last slot starts only when the card has room (PERF_SLOT_CTX_MIB: the measured overhead)"), flush=True)
+        if per_card * need > t: print(col(33, f"--pcs: card {c}: {per_card} x {need} MiB > {t} MiB: its last slot starts only when the card has room (PERF_SLOT_CTX_MIB: the measured overhead)"), flush=True)
     todo = []
     for r, tag, cmd in q:
         v = next((str(x).split("=", 1)[1] for x in cmd if str(x).startswith("CUDA_VISIBLE_DEVICES=")), None)
-        if v is not None and not (v.isdigit() and int(v) in cards): sys.exit(f"--slots: {tag} is pinned to card(s) {v!r}: a slot runs on one of {sorted(cards)}")
+        if v is not None and not (v.isdigit() and int(v) in cards): sys.exit(f"--pcs: {tag} is pinned to card(s) {v!r}: a slot runs on one of {sorted(cards)}")
         todo.append((r, tag, cmd, int(v) if v is not None else None))
     cpus = slot_cpus(per_card * len(cards), host_cores())
     if os.path.ismount("/mnt/huge1g"):   # a mounted pool makes every cell pin into it (cmd_cell -lm pin, GGML_CUDA_HUGEFS): six servers in one pool, and a W10 has none
@@ -10112,12 +10112,12 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
         try:
             with contextlib.redirect_stdout(io.StringIO()): cmd_hugepool(argparse.Namespace(action="unmount", what=[]))
         except SystemExit: pass
-        if os.path.ismount("/mnt/huge1g"): sys.exit("--slots: the huge-page pool /mnt/huge1g is mounted and would not unmount (a server holds it?): run.py hugepool unmount")
+        if os.path.ismount("/mnt/huge1g"): sys.exit("--pcs: the huge-page pool /mnt/huge1g is mounted and would not unmount (a server holds it?): run.py hugepool unmount")
     slots = [dict(card=c, k=k, port=PORT + 1 + i, cpus=cpus[i]) for i, (c, k) in enumerate((c, k) for k in range(per_card) for c in sorted(cards))]   # slot i alternates the cards: the first cells spread over both
     try: lk = queue_lock(wait=False)
     except OSError:
-        print("--slots: /tmp/queue.lock is held (a build?): waiting for it ...", flush=True); lk = queue_lock(wait=True)
-    print(col("1;94", f"--slots: {len(slots)} slots ({per_card} per card {', '.join(map(str, sorted(cards)))}), sim-vram {vram_mib} MiB + {SLOT_CTX_MIB} free per server, {len(todo)} cells; cores "
+        print("--pcs: /tmp/queue.lock is held (a build?): waiting for it ...", flush=True); lk = queue_lock(wait=True)
+    print(col("1;94", f"--pcs: {len(slots)} PCs ({per_card} per card {', '.join(map(str, sorted(cards)))}), sim-vram {vram_mib} MiB + {SLOT_CTX_MIB} free per server, {len(todo)} cells; cores "
               + "  ".join(f"{s['card']}.{s['k']}:{s['cpus']}" for s in slots)), flush=True)
     run, bad, stop_new, t_short = {}, [], False, {}   # run: slot index -> dict(p, tag, r, t0, logf, ino, ready, results)
     ino = lambda f: (os.stat(f).st_ino if os.path.exists(f) else None)
@@ -10135,7 +10135,7 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
             last = next((l.strip() for l in reversed(ANSI_RE.sub("", ViewFilter.CLEAR.sub("\n", t)).replace("\r", "\n").replace("\x1e", "").split("\n")) if l.strip()), "starting")
             el = time.time() - x["t0"]
             rows.append(f"  {slots[i]['card']}.{slots[i]['k']} {x['r']['name'][:NAMEW[0]]:<{NAMEW[0]}} {int(el // 60):>3}:{int(el % 60):02d}  {last[:LIVE_W - NAMEW[0] - 16]}")
-        txt = col(1, f"--slots: {len(run)} running, {len(todo)} queued, {done0 - len(todo) - len(run)} done, {len(bad)} failed") + ("\n" + "\n".join(rows) if rows else "")
+        txt = col(1, f"--pcs: {len(run)} running, {len(todo)} queued, {done0 - len(todo) - len(run)} done, {len(bad)} failed") + ("\n" + "\n".join(rows) if rows else "")
         print(("\x1e" if os.environ.get("RUN_DAEMON") else "") + txt, flush=True); LIVE_UP[0] = txt.count("\n") + 1 if live_tty() else 0
 
     try:
@@ -10148,7 +10148,7 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                 rc = x["p"].returncode; res = cell_results(x["results"], x["t0"]); el = time.time() - x["t0"]; r = x["r"]
                 if rc or not res:
                     bad.append(x["tag"])
-                    if not keep_going and not stop_new: stop_new = True; print(col(31, f"--slots: {x['tag']} failed (log {QDIR}/{x['tag']}.list.log): no new cell starts, the running ones finish"), flush=True)
+                    if not keep_going and not stop_new: stop_new = True; print(col(31, f"--pcs: {x['tag']} failed (log {QDIR}/{x['tag']}.list.log): no new cell starts, the running ones finish"), flush=True)
                 line = col(1, f"{r['name'][:NAMEW[0]]:<{NAMEW[0]}}") + f" {int(el // 60):>3}:{int(el % 60):02d} slot {slots[i]['card']}.{slots[i]['k']}  " + (col(31, "FAILED ") if rc or not res else "") + "  ".join(speed_txt(t, p) for t, p, *_ in res)
                 print(line, flush=True); CELL_LINES.append(line)
                 CELL_REC.append(dict(args=r.get("args") or "", tag=x["tag"], asked=int(r["tokens"]) if r.get("tokens") else 0, ref=None, sbno=own_build_no(r["_b"]), xfer="", sdate="", rid=run_id(f"{x['tag']}-{r['test']}"), build=r["_b"],
@@ -10165,7 +10165,7 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                     t_short.setdefault(s["card"], time.time())
                     if time.time() - t_short[s["card"]] > 600:   # nothing of ours on the card and still no room: another process holds it
                         stop_new = True; bad.append(todo[k][1])
-                        print(col(31, f"--slots: card {s['card']} has {free.get(s['card'], (0, 0))[1]} MiB free of the {need} a slot needs for 10 min with no slot on it: held by " + (", ".join(f"pid {p} {m} MiB" for p, m, c in gpu_holders() if c == s["card"]) or "?") + "; stopping"), flush=True)
+                        print(col(31, f"--pcs: card {s['card']} has {free.get(s['card'], (0, 0))[1]} MiB free of the {need} a slot needs for 10 min with no slot on it: held by " + (", ".join(f"pid {p} {m} MiB" for p, m, c in gpu_holders() if c == s["card"]) or "?") + "; stopping"), flush=True)
                         break
                     continue
                 t_short.pop(s["card"], None)
@@ -10198,7 +10198,7 @@ def run_list(name, argv):
     ap = argparse.ArgumentParser(prog=f"run.py jobs {name}")
     ap.add_argument("-b", "--build", default="latest"); ap.add_argument("-onl", "-o", "--only", help="rows whose name contains TEXT; comma list: glm-,mimo-"); ap.add_argument("-t", "--test", help="rows whose test is TEXT (comma list): best1k = only the best-prompt input rows, edit4c, tetrisc"); ap.add_argument("-n", "--dry", action="store_true")
     ap.add_argument("-skp", "--skip", help="skip rows whose name contains TEXT; comma list: glm-,mimo-")
-    ap.add_argument("--knobs", help="variants of every row, '|' separated --moe option sets (user 2026-12-05: 6 at once on PC1's two cards with --slots 3): "
+    ap.add_argument("--knobs", help="variants of every row, '|' separated --moe option sets (user 2026-12-05: 6 at once on PC1's two cards with --pcs 3): "
                     "--knobs 'rampool=0|pin-threads=1' runs each row once per set, named ROW-k1, ROW-k2, ...; an empty set is the row as it is")
     ap.add_argument("--keep-going", "-kg", dest="keep_going", action="store_true", help="run every cell even after one failed (default: the list stops at the first failed cell and writes q5h/<list>.resume)")
     ap.add_argument("-ng", "--gpus", dest="n_gpus", type=int, metavar="N", help="use only N cards: the best N (fastest slot, then fastest card), the fastest one last; 0 = CPU only. Remote machines (-pc) and this host")
@@ -10261,19 +10261,19 @@ def run_list(name, argv):
     ap.add_argument("-from-smallest", "--from-smallest", dest="asc", action="store_true", help="smallest model files first: the first results come quickly")
     ap.add_argument("-pc", "--machine", default="pc1", help="run the cells on another machine over ssh (`run.py machine`): the builds must be there (`run.py remote ID push BUILD...`), the model is found there by file name, the server and the request run on that machine (`run.py remote`), run.py stays here; -nrt does not apply")
     ap.add_argument("-ssh", "--ssh", metavar="LINE", help="the ssh line of a rented box for this session, in quotes (\" -p 47086 root@93.91.156.104 -L 8080:localhost:8080\"): the machine named by -pc (cld when -pc is not given) is set to it first (~/.ssh/config and machines.csv), see `run.py machine add`")
-    ap.add_argument("--pcs", "-pcs", "--boxes", "--slots", "-slots", dest="slots", type=int, nargs="?", const=3, default=0, metavar="N", help="N emulated W10 PCs at once per card (not llama.cpp's -np slots; --boxes, --slots: old names) (default 3; both PC1 cards = 6), each a W10-sized box: --moe sim-vram=7065,sim-ram=25190 (the W10's free 6.9 / 24.6 GiB at server start; sim-vram at most a card / N - 1.2 GiB so N fit: 6963 for 3 on a 3090; -sim / -simram set others), GGML_SIM_SHARED=1, its own port, card and whole CPU cores, an empty learned state (-cs) and a private copy of the hot maps; a card starts its next server once the last one listens and the card has sim-vram + 1.2 GiB free. Prompt speed only: the whole prompt with 16 answer tokens (-stl: settle instead). Our build only; rows noted slotrun=, shown only with --slots")
+    ap.add_argument("--pcs", "-pcs", dest="slots", type=int, nargs="?", const=3, default=0, metavar="N", help="N emulated W10 PCs at once per card (not llama.cpp's -np slots) (default 3; both PC1 cards = 6), each a W10-sized box: --moe sim-vram=7065,sim-ram=25190 (the W10's free 6.9 / 24.6 GiB at server start; sim-vram at most a card / N - 1.2 GiB so N fit: 6963 for 3 on a 3090; -sim / -simram set others), GGML_SIM_SHARED=1, its own port, card and whole CPU cores, an empty learned state (-cs) and a private copy of the hot maps; a card starts its next server once the last one listens and the card has sim-vram + 1.2 GiB free. Prompt speed only: the whole prompt with 16 answer tokens (-stl: settle instead). Our build only; rows noted slotrun=, shown only with --pcs")
     o = ap.parse_args([x for x in argv if x not in ("desc", "simjoe")])   # `run gainers desc` works too, and `run gainers simjoe`
     o.argv = list(argv)   # a resume command repeats them (list_stop_now)
     NOSTATS[0] = bool(o.no_stats); ENGLOG[0] = not o.dbg; NGPU[0] = o.n_gpus   # -dbg: the engine's logs, stats.log and the samplers; the live status needs no switch (-ns: off)
     import resource; _hc = resource.getrlimit(resource.RLIMIT_CORE)[1]
     resource.setrlimit(resource.RLIMIT_CORE, (_hc if o.dbg else 0, _hc))   # user 2026-11-21: core files (2.2-2.5 GB each on the model SSD) only with -dbg; the engine prints its own backtrace
-    if o.slots:   # --slots N (run_slots): checked and set before -sim / -simram become cell arguments below
-        if o.global_hot or o.hot_settle: sys.exit("--slots: not with -gh / --hot-settle: those learn one shared hot map per (model, test) and write it; slot cells run side by side and may only read shared maps")
+    if o.slots:   # --pcs N (run_slots): checked and set before -sim / -simram become cell arguments below
+        if o.global_hot or o.hot_settle: sys.exit("--pcs: not with -gh / --hot-settle: those learn one shared hot map per (model, test) and write it; slot cells run side by side and may only read shared maps")
         if o.machine != "pc1" or o.stock or o.stock_first or o.simjoe or "simjoe" in argv or o.real_hold or o.pool or o.best_state:
-            sys.exit("--slots: PC1 and our build only (stock knows no --moe sim-vram); not with -pc, -s, -sc, simjoe, -rh, --pool or -bst")
+            sys.exit("--pcs: PC1 and our build only (stock knows no --moe sim-vram); not with -pc, -s, -sc, simjoe, -rh, --pool or -bst")
         _tot = [int(x) for x in subprocess.run([NVSMI, "--query-gpu=memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=30).stdout.split() if x.isdigit()]
         _fit = min(_tot) // o.slots - SLOT_CTX_MIB if _tot else 7065   # N slots must fit a card with their overhead: 3 x (7065 + 1229) is 24882 MiB, a 3090 has 24576 ("limiting vram pool to fraction so 3 fit")
-        if not o.hog_gpu: o.hog_gpu = f"{min(7065, _fit)}m"; print(col(90, f"--slots: sim-vram {min(7065, _fit)} MiB a server (the W10's 7065, at most a card / {o.slots} - {SLOT_CTX_MIB})"), flush=True)
+        if not o.hog_gpu: o.hog_gpu = f"{min(7065, _fit)}m"; print(col(90, f"--pcs: sim-vram {min(7065, _fit)} MiB a server (the W10's 7065, at most a card / {o.slots} - {SLOT_CTX_MIB})"), flush=True)
         o.hog_ram = o.hog_ram or "25190m"   # the W10 (8945HS, 4060 8 GiB, 32 GiB) at server start: 6.9 GiB free VRAM, 24.6 GiB free RAM (MiMo W10 log), not the nominal 8 / 32
         o.clean_state = True; o.kill = True   # -cs: no cell learns from another's state; no kept server: a slot gives its card memory back after each cell
         o.no_stock_gap = True   # -nrt adds no stock cells: a slot runs ours only
@@ -10436,10 +10436,10 @@ def run_list(name, argv):
     rows = [dict(r, _b=b) for r in rows for b in ((resolve_build(r['engine']),) if (r.get('engine') or '').strip() else (sb, o.build) if sb and (o.stock_first or stock_missing(r)) and not (r.get("args") or "").strip() else tuple(BUILDS))]   # a cell with forced server args (dense-split=0/1) is a test of our own settings: stock has none of them, no stock partner   # -sc: the stock cell, then ours; -nrt: the stock cell only where its comparison is missing
     _nd = lambda r: str(r["_b"]).startswith("stock") and re.search(r"(^|\s)(-md|--spec-type)\s", " " + (r.get("args") or "") + " ") and str((fcfg.models_ini().get(model_alias(r["model"]) or r["model"]) or {}).get("stock_draft", "1")).strip() == "0"
     for r in [r for r in rows if _nd(r)]: print(col(33, f"{r['name']}: no stock cell, the stock build cannot load this model's draft (models.ini stock_draft = 0)"), flush=True)
-    if o.slots:   # --slots: ours only (stock and the other engines cannot fake a W10's free memory); prompt speed only: the whole prompt, 16 answer tokens (settle needs the prompt's
+    if o.slots:   # --pcs: ours only (stock and the other engines cannot fake a W10's free memory); prompt speed only: the whole prompt, 16 answer tokens (settle needs the prompt's
         # progress between passes, and a layer-major prompt is ONE call with no progress until it ends: phase 1 ran whole and phase 2 only added a short request)
         _st = [r for r in rows if str(r["_b"]).startswith(("stock", "strata"))]
-        if _st: print(col(33, f"--slots: {len(_st)} stock/engine cell(s) left out: " + ", ".join(sorted({r['_b'] + '-' + r['name'] for r in _st}))), flush=True)
+        if _st: print(col(33, f"--pcs: {len(_st)} stock/engine cell(s) left out: " + ", ".join(sorted({r['_b'] + '-' + r['name'] for r in _st}))), flush=True)
         rows = [r for r in rows if r not in _st]
         if not o.settle:
             for r in rows: r["tokens"] = "16"
@@ -10689,7 +10689,7 @@ def run_list(name, argv):
             CELL_TEST[0] = (re.sub(r"^(\d+k)/(\w+)$", r"\1\2", CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k", r["test"]) else CELL_PROMPT[0]) if re.fullmatch(r"pf\d+k(1k)?", r["test"]) else r["test"] + "  " + (f"{tin}{'t' if tin[-1].isdigit() else ''} in" if tin and tin[0].isdigit() else tin or "") + (f" {tout // 1024}k out" if tout and tout % 1024 == 0 else f" {tout} out" if tout else "")   # "12k in 1k out", "64t in 1k out"
             CELL_TEST[0] += f"  {r['_b']}" + (f"  {r['args'].strip()}" if r.get("args") and r["args"].strip() else "")   # what runs: build, extra server args
             CELL_GEN[0] = r.get("tokens") or None
-            if o.slots and not o.dry: _slotq.append((r, tag, cmd)); continue   # --slots: run side by side after the loop (run_slots), no per-cell learning (bestpp, att)
+            if o.slots and not o.dry: _slotq.append((r, tag, cmd)); continue   # --pcs: run side by side after the loop (run_slots), no per-cell learning (bestpp, att)
             _t0 = time.time()
             if not o.dry and (_rc := run_watched(cmd, dict(os.environ, PERF_BUILDS=DEVBUILDS), ex, stock_prefix(r) + r["name"], total=(done_s, total_s, run_t0, rows.index(r) + 1, len(rows)), log=f"{QDIR}/{tag}.list.log", results=f"{QDIR}/{tag}-{r['test']}.run.out", peek=(r["model"], r["test"]))): bad.append(tag)
             if not o.dry: _res[f"{r['_b']}-{r['name']}"] = (_rc, *cell_rows(f"{tag}-{r['test']}", _t0, f"{QDIR}/{tag}-{r['test']}.run.out"), tag)
@@ -11289,7 +11289,7 @@ def cmd_cell(a):
     global KEPT
     KEPT = kept_path(next((kv.split("=", 1)[1] for kv in (a.env or []) if kv.startswith("CUDA_VISIBLE_DEVICES=")), os.environ.get("CUDA_VISIBLE_DEVICES")))
     if not kept_get(): kept_kill_port()   # a kept server of another card set on this port is no server for this cell and holds VRAM it waits for (fd-q38 after the guard cell on CUDA_VISIBLE_DEVICES=0, 2026-11-29)
-    while not kept_get() and not os.environ.get("RUN_SLOT"):   # (a --slots cell: its siblings hold the card; the slots parent checked its free VRAM) nothing may still hold GPU memory (a killed script leaves its children running); the kept server is meant to
+    while not kept_get() and not os.environ.get("RUN_SLOT"):   # (a --pcs cell: its siblings hold the card; the slots parent checked its free VRAM) nothing may still hold GPU memory (a killed script leaves its children running); the kept server is meant to
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True)
         used = [int(x) for i, x in enumerate(r.stdout.split()) if card_is_mine(i)]
         if used and max(used) < 600 + int(os.environ.get("VRAM_HELD_MIB") or 0): break   # (a list that really holds VRAM, -rh, leaves that much used)  strict: a stray GPU process is never mistaken for a hold (one GPU process at a time)
@@ -13773,7 +13773,7 @@ def _tool_selftest():
         check(runpy.run_path(RUN, run_name="forkselftest")["regress_list_verdict"]([rv("n", 8), rv("n", 8.1), rv("b", 10), rv("b", 10.1)], "n", "b", "/x", 0.97) == 1, "regress list: 20% slower is a regression")
         check(runpy.run_path(RUN, run_name="forkselftest")["regress_list_verdict"]([{"test": "ppl", "ok": "0", "model": "M", "args": "a", "build": "n", "tps": "5"}], "n", "b", "/x", 0.97) == 2, "regress list: no valid row fails")
         _g = runpy.run_path(RUN, run_name="forkselftest"); _sc = [set(x.split(",")) for x in _g["slot_cpus"](min(6, len(_g["host_cores"]())), _g["host_cores"]())]
-        check(all(_sc) and all(not (a & b) for i, a in enumerate(_sc) for b in _sc[i + 1:]), "--slots: this host's slot CPU lists are whole cores and disjoint")
+        check(all(_sc) and all(not (a & b) for i, a in enumerate(_sc) for b in _sc[i + 1:]), "--pcs: this host's slot CPU lists are whole cores and disjoint")
 
     # 4. markdown links
     bad = []
