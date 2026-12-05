@@ -9628,6 +9628,54 @@ def cmd_ssd(a):
     return ssd_place.main([a.model, a.dirs] + (["--trim"] if a.trim else []) + (["--dry"] if a.dry else []))
 
 
+def lm_gain(M_gb, D_gbs, C_us, P, N):
+    """layer-major gain over passes for a call of N tokens (user 2026-12-05: "estimate biggest gains restriction params upfront without bruteforce sweeps"):
+    passes read the drive part M every pass, layer-major once; each side takes the larger of its drive time and its compute. k = passes of P tokens"""
+    k = max(1, -(-N // max(1, P)))
+    drive = M_gb / D_gbs if D_gbs > 0 else 0.0
+    t_pass = k * max(drive, P * C_us / 1e6)
+    t_lm = max(drive, N * C_us / 1e6)
+    return (t_pass / t_lm if t_lm > 0 else 1.0), k
+assert abs(lm_gain(10, 2, 1, 1000, 4000)[0] - 4.0) < 1e-9   # drive-bound: the pass count
+assert abs(lm_gain(0, 2, 100, 1000, 4000)[0] - 1.0) < 1e-9  # all in RAM: no gain
+
+def cmd_lmcurve(a):
+    """the layer-major gain curve of each probed model: RAM limit x prompt length, from one probe row's decision line (a cut row: --cut-at 'DECISION layer_major:')"""
+    import glob
+    for f in sorted(glob.glob(os.path.join(QDIR, f"{a.build}-*.server.log"))):
+        t = open(f, errors="replace").read()
+        d = re.search(r"DECISION layer_major: rule=default tokens=(\d+) passes=(\d+) drive_gb=([\d.]+).*?est_ms_tok_layer=([\d.]+) est_ms_tok_passes=([\d.]+) mode=(\w+) ssd_gbs=([\d.]+) tok_us=([\d.]+) pass_tokens=(\d+)", t)
+        e = re.search(r"rampool: ([\d.]+) of ([\d.]+) GiB expert", t)
+        r = re.search(r"sim-ram: reports [\d.]+ GiB less RAM, about ([\d.]+) GiB available", t)
+        if not d or not e:
+            continue
+        N0, k0, M0, el, ep, mode, D, C, P = int(d[1]), int(d[2]), float(d[3]), float(d[4]), float(d[5]), d[6], float(d[7]), float(d[8]), int(d[9])
+        pool, E = float(e[1]) * 1.073741824, float(e[2]) * 1.073741824   # GB
+        ram0 = float(r[1]) * 1.073741824 if r else None
+        beside = ram0 - pool if ram0 else None   # what the server keeps beside the pool, GB
+        g0, _ = lm_gain(M0, D, C, P, N0)
+        name = os.path.basename(f)[len(a.build) + 1:-len(".server.log")]
+        print(f"\n{name}: experts {E:.1f} GB, pool {pool:.1f} GB, beside {beside:.1f} GB" if beside is not None else f"\n{name}: experts {E:.1f} GB, pool {pool:.1f} GB (no sim-ram line)")
+        print(f"  probe: {N0} tokens in {k0} passes of {P}, drive {M0:.1f} GB at {D:.2f} GB/s, {C:.1f} us a token: model gain {g0:.2f}x, the planner's estimate {ep / el if el else 0:.2f}x ({mode})")
+        if beside is None:
+            continue
+        Ns = [4096, 12288, 32768, 131072]
+        print("  RAM GiB  SSD%  " + "  ".join(f"{n // 1024:>4}k" for n in Ns))
+        best = (0.0, None, None)
+        for ram in (8, 12, 16, 24, 32, 48, 64, 96, 128, 192):
+            pl = max(0.0, ram * 1.073741824 - beside)
+            M = max(0.0, E - pl)
+            share = 100.0 * M / E if E else 0.0
+            gs = []
+            for n in Ns:
+                g, _ = lm_gain(M, D, C, P, n)
+                gs.append(g)
+                if share >= 50.0 and g > best[0]: best = (g, ram, n)
+            print(f"  {ram:7d}  {share:4.0f}  " + "  ".join(f"{g:5.2f}" for g in gs) + ("   (under 50% from the SSD: not a valid test)" if share < 50.0 else ""))
+        if best[1]:
+            print(f"  biggest valid gain: {best[0]:.2f}x at {best[1]} GiB RAM, {best[2] // 1024}k prompt (pass size {P} at this card limit)")
+
+
 def cmd_onepass(a):
     """`run.py onepass [-b BUILD] [--write]`: the best one-pass input prompt of every model, from the runs of the list `run onepass -b BUILD` (fork/runs/onepass.csv: every model at 12k down to 4k, two
     runs of 64 answer tokens each; the first run is cold, the last warm and decides). Per model: the sizes that ran in ONE pass (pf_passes = 1 in the last run), the biggest of them whose prompt
@@ -14254,6 +14302,8 @@ if __name__ == "__main__":
     sd.add_argument("model"); sd.add_argument("dirs"); sd.add_argument("--trim", action="store_true", help="punch the rest out of whole copies already there"); sd.add_argument("--dry", action="store_true")
     op = sp.add_parser("onepass", help="the best one-pass input prompt of every model from the runs of `run onepass -b BUILD` (pass count and prompt speed per size); --write stores it in models.ini")
     op.add_argument("-b", "--build", default="latest"); op.add_argument("--write", action="store_true")
+    lc = sp.add_parser("lmcurve", help="the layer-major gain curve (RAM limit x prompt length) of each probed model from its decision line; probe: `run LIST -b BUILD --cut-at 'DECISION layer_major:'`")
+    lc.add_argument("-b", "--build", default="latest")
     cb = sp.add_parser("calib", help="find every model's biggest one-pass input prompt by halving from 12k, then bisecting and store best_prompt.<N>gpu in models.ini")
     cb.add_argument("-b", "--build", default="latest"); cb.add_argument("-ng", "--gpus", dest="n_gpus", type=int); cb.add_argument("-m", "--models", help="comma list of model keys of runs/onepass.csv (default all)")
     cb.add_argument("--dry", action="store_true"); cb.add_argument("--nowrite", action="store_true"); cb.add_argument("--ceil", action="store_true", help="only read the engine's one-pass ceiling (one 2k probe) and store it as maxpp")
@@ -14311,7 +14361,7 @@ if __name__ == "__main__":
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
     rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
-     "show": cmd_show, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "ssd": cmd_ssd, "calib": cmd_calib,
+     "show": cmd_show, "lmcurve": cmd_lmcurve, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "ssd": cmd_ssd, "calib": cmd_calib,
      "exp": lambda a: runexp.run_exp(a.spec, sys.modules[__name__], a.dry, a.only.split(",") if a.only else None, a.rounds)}[a.cmd](a)
     # the command's result is the process's exit code: dropped, a failed cell exited 0 and every list said "failed: none" under FAIL rows (bug log, 4 times)
     sys.exit(rc if isinstance(rc, int) and not isinstance(rc, bool) else 0)
