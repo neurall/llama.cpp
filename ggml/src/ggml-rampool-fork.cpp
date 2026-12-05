@@ -91,6 +91,7 @@ struct rp_tensor {
 };
 
 struct rp_owner { int32_t t = -1, e = -1; };
+constexpr int32_t RP_HEAP = -2;   // owner.t of a block the pool heap took (rp_heap_take): never free, never evicted
 
 struct rp_class {
     size_t   size  = 0;
@@ -152,7 +153,7 @@ struct rp_pool {
     size_t                  rq = 0;      // bytes of one read request (the device's own limit, see rp_request_bytes)
     bool                    evict = false;   // ggml_rampool_evict_fork: blocks change owner during the run; off: the fill's set stays, a slice out of it is read the old way
 
-    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0}, st_shrink_moved{0}, st_shrink_drop{0};
+    std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0}, st_shrink_moved{0}, st_shrink_drop{0}, st_heap_b{0};
     std::atomic<uint64_t> wait_total_us{0};   // st_wait_us without the per-request reset (ggml_rampool_wait_us_fork)
     std::atomic<uint64_t> rd_kept_b{0}, rd_hit_b{0}, rd_cold_b{0}, rd_ppmiss_b{0};   // bytes served since open, never reset (ggml_rampool_live_fork): hits on kept blocks, all hits, file reads, prompt-pass misses left to the SSD path
     bool (*admit)(const void * key, int64_t e, double victim, void * ud) = nullptr;   // ggml_rampool_admit_fork: may element e evict a block expected back at `victim`
@@ -162,6 +163,7 @@ struct rp_pool {
 };
 
 rp_pool * g_rp = nullptr;
+extern "C" void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want));   // ggml-malloc-track-fork.cpp
 
 // file offsets of an O_DIRECT read in whole units of this: 4096 is a multiple of every sector size in use
 constexpr size_t RP_SECTOR = 4096;
@@ -938,6 +940,7 @@ void ggml_rampool_close_fork(void) {
 #ifndef _WIN32
     for (const auto & kv : p->dfd_of) { if (kv.second >= 0) { close(kv.second); } }
 #endif
+    ggml_pheap_take_fn_fork(nullptr);   // before the pool goes: no heap growth reads it
     delete p;
     g_rp = nullptr;
 }
@@ -1449,6 +1452,7 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
             uint32_t nres = 0;
             for (uint32_t s = base; s < base + k && ok; ++s) {   // the last chunk goes whole or not at all: no block of it read by this graph or the one before, held or being read
                 const rp_owner o = c.owner[s];
+                if (o.t == RP_HEAP) { ok = false; break; }   // the pool heap holds this block: the chunk stays
                 if (o.t < 0) { continue; }
                 const rp_rec & r = p->tensors[o.t]->rec[o.e];
                 ok = idle ? r.state == RP_IN && r.holds == 0 : rp_evictable(p, r, force);
@@ -1548,6 +1552,63 @@ GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(voi
 // what shrinks did to the experts in their chunks: moved down into free blocks, dropped (none while the class has free blocks below)
 // the hook rp_need runs while it waits (llama-moecache-fork.cpp: evict_drain, the card -> RAM copies' put_end)
 GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void)) { g_rp_wait_hook = f; }
+// The pool heap grows into the pool's lowest blocks (ggml-malloc-track-fork.cpp ph_grow; user 2026-12-05: "grow from mini heap ... by eating from pool
+// start", the fill put the coldest there). Called under the heap's lock with a malloc in flight: only try_lock here (a thread that holds the pool's lock
+// and allocates gets 0 and glibc serves it), and no allocation. Each block's expert moves into a free block above it, else it is dropped (the coldest).
+// Returns the bytes given from `at` on (whole blocks, contiguous), 0 when `at` is not a block start or the first block is being read.
+static size_t rp_heap_take(char * at, size_t want) {
+    rp_pool * p = g_rp;
+    if (p == nullptr) { return 0; }
+    std::unique_lock<std::mutex> lk(p->mu, std::try_to_lock);
+    if (!lk.owns_lock()) { return 0; }
+    for (auto & c : p->cls) {
+        for (size_t k = 0; k < c.chunks.size(); ++k) {
+            char * b = c.chunks[k];
+            const size_t n = (size_t) c.chunk_n[k] * c.size;
+            if (at < b || at >= b + n) { continue; }
+            if ((size_t) (at - b) % c.size) { return 0; }
+            uint32_t s = (uint32_t) (k * c.per_chunk + (size_t) (at - b) / c.size);
+            const uint32_t end = (uint32_t) (k * c.per_chunk + c.chunk_n[k]);
+            size_t got = 0;
+            for (; got < want && s < end; ++s, got += c.size) {
+                const rp_owner o = c.owner[s];
+                if (o.t == RP_HEAP) { break; }
+                if (o.t >= 0) {
+                    rp_tensor & t = *p->tensors[o.t];
+                    rp_rec & r = t.rec[o.e];
+                    if (!rp_evictable(p, r, false)) { break; }
+                    size_t fi = SIZE_MAX;
+                    for (size_t i = 0; i < c.free.size(); ++i) { if (c.free[i] > s && (fi == SIZE_MAX || c.free[i] < c.free[fi])) { fi = i; } }
+                    if (fi != SIZE_MAX) {   // a free block above: the expert moves there
+                        const uint32_t f = c.free[fi];
+                        c.free[fi] = c.free.back(); c.free.pop_back();
+                        memcpy(c.at(f), c.at(s), c.size);
+                        c.owner[f] = o;
+                        if (f < c.left.size() && s < c.left.size()) { c.left[f] = c.left[s]; }
+                        if (f < c.t_in.size() && s < c.t_in.size()) { c.t_in[f] = c.t_in[s]; }
+                        if (r.prob) { for (auto & q : c.prob) { if (q == s) { q = f; } } }
+                        r.slot = (int32_t) f;
+                        t.ptr[o.e].store(c.at(f), std::memory_order_release);
+                        p->st_shrink_moved++;
+                    } else {
+                        t.ptr[o.e].store(nullptr, std::memory_order_release);
+                        r.slot = -1; r.state = RP_OUT;
+                        p->st_evicted++; p->st_shrink_drop++;
+                    }
+                } else {
+                    for (size_t i = 0; i < c.free.size(); ++i) { if (c.free[i] == s) { c.free[i] = c.free.back(); c.free.pop_back(); break; } }
+                }
+                c.owner[s] = { RP_HEAP, RP_HEAP };
+            }
+            p->pool_bytes -= got;
+            p->st_heap_b += got;
+            return got;
+        }
+    }
+    return 0;
+}
+GGML_API void ggml_rampool_heap_on_fork(void) { ggml_pheap_take_fn_fork(rp_heap_take); }   // after the fill: the heap may take blocks
+GGML_API uint64_t ggml_rampool_heap_bytes_fork(void) { return g_rp ? g_rp->st_heap_b.load() : 0; }
 GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset) {
     *moved = *dropped = 0;
     if (!g_rp) { return; }
