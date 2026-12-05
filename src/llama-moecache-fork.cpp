@@ -19121,7 +19121,21 @@ static void rp_floor_guard(moe_cache * mc) {
     const int64_t now = ggml_time_us();
     if (!mc->rp_on || now - last < 100000) { return; }
     last = now;
-    const size_t avail = ram_avail_bytes(), floor = std::max(ram_floor_bytes(), (size_t) 4 << 30);   // the last line: 4 GiB (the 8 GiB start reserve is for what comes after the pool; run.py kills under 3.5)
+    size_t floor = std::max(ram_floor_bytes(), (size_t) 4 << 30);   // the last line: 4 GiB (the 8 GiB start reserve is for what comes after the pool; run.py kills under 3.5)
+    // memory pressure (PSI "some avg10", Linux): the box swaps out other processes long before MemAvailable reaches the floor. Ergo unrestricted on PC1 (256 GiB,
+    // pin 228.5 GiB, p1s e2g-def 2026-12-05): swap-out 26k pages/s and pressure 33-37 at 4.4-5.8 GiB available, run.py's guard killed both runs. Under pressure
+    // the floor rises 2 GiB a check (100 ms) while it lasts, so the pool gives back until the swapping stops
+    static size_t extra = 0;
+#if defined(__linux__)
+    {
+        double some10 = 0.0;
+        if (FILE * pf = fopen("/proc/pressure/memory", "r")) { if (fscanf(pf, "some avg10=%lf", &some10) != 1) { some10 = 0.0; } fclose(pf); }
+        if (some10 > 10.0) { extra = std::min(extra + ((size_t) 2 << 30), (size_t) 64 << 30); }
+        else if (some10 < 2.0 && extra > 0) { extra = 0; }
+    }
+#endif
+    floor += extra;
+    const size_t avail = ram_avail_bytes();
     if (avail >= floor) { return; }
     // never forced: the step runs while graphs and the bell chain still read blocks of the graph before; the forced shrink (6f11234c85) freed those and the
     // first decode after it hung (rel_q4q, rel_q4r eh-1-paris: "gave back 2.97 / 1.10 GiB", then the decode graph waited for good)
@@ -19129,8 +19143,8 @@ static void rp_floor_guard(moe_cache * mc) {
     ggml_rampool_shrink_stats_fork(&mv, &dr, true);
     const size_t freed = ggml_rampool_shrink_fork(floor - avail, rp_chunk_free);
     ggml_rampool_shrink_stats_fork(&mv, &dr, true);
-    LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f: the pool gave back %.2f GiB (%llu expert slices moved down into free blocks, %llu dropped)\n",
-            avail / 1073741824.0, floor / 1073741824.0, freed / 1073741824.0, (unsigned long long) mv, (unsigned long long) dr);
+    LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f (%.0f GiB of it for memory pressure): the pool gave back %.2f GiB (%llu expert slices moved down into free blocks, %llu dropped)\n",
+            avail / 1073741824.0, floor / 1073741824.0, extra / 1073741824.0, freed / 1073741824.0, (unsigned long long) mv, (unsigned long long) dr);
 }
 void llama_moe_cache_step_fork() {
     moe_cache * mc = g_cache;
