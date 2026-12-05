@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+q4m1-128k-ssd60-passes,qwen4,1,pf128k,64,"-np 1 -dev CUDA1 --moe sim-ram=14003,dense-split=0","--env PERF_MOE_OPTS=layer-major=0,lm-split=0,lm-replan=0"
+q4m1-128k-ssd60-lm,qwen4,1,pf128k,64,"-np 1 -dev CUDA1 --moe sim-ram=14003,dense-split=0","--env PERF_MOE_OPTS=layer-major=1,lm-split=0,lm-replan=0"
+q4m1-128k-ssd60-planner,qwen4,1,pf128k,64,"-np 1 -dev CUDA1 --moe sim-ram=14003","--env PERF_MOE_OPTS=layer-major=plan,lm-split=0,lm-replan=0"
+q4m1-128k-ssd90-passes,qwen4,1,pf128k,64,"-np 1 -dev CUDA1 --moe sim-ram=9011,dense-split=0","--env PERF_MOE_OPTS=layer-major=0,lm-split=0,lm-replan=0"
+q4m1-128k-ssd90-lm,qwen4,1,pf128k,64,"-np 1 -dev CUDA1 --moe sim-ram=9011,dense-split=0","--env PERF_MOE_OPTS=layer-major=1,lm-split=0,lm-replan=0"
+q4m1-128k-ssd90-planner,qwen4,1,pf128k,64,"-np 1 -dev CUDA1 --moe sim-ram=9011","--env PERF_MOE_OPTS=layer-major=plan,lm-split=0,lm-replan=0"
