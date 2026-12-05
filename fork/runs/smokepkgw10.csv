@@ -5,3 +5,5 @@ pk-low,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,,
 pk-hip,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-dev ROCm0,
 pk-vk-ud,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,paris,64,-dev Vulkan0,
 pk-vk-ud-nocuda,N:\m\Inkling-2-Mini-UD-IQ4_XS.gguf,1,paris,64,-dev Vulkan0,--env CUDA_VISIBLE_DEVICES=-1
+pk-vk1,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,paris,64,-dev Vulkan1,
+pk-vk1-12k,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-dev Vulkan1,--env CUDA_VISIBLE_DEVICES=-1
