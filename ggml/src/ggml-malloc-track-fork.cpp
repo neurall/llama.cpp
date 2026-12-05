@@ -305,7 +305,8 @@ MT_EXP void ggml_malloc_track_report_fork(void (*out)(const char * line)) {
 }
 #else
 #include <cstdlib>
-#define MT_EXP __attribute__((visibility("default")))
+#include "ggml.h"
+#define MT_EXP GGML_API   // dllexport on Windows (the Linux branch's visibility attribute exports nothing there)
 extern "C" {
 MT_EXP void ggml_malloc_track_report_fork(void (*)(const char *)) {}
 MT_EXP void * ggml_pheap_chunk_map_fork(size_t bytes) { return malloc(bytes); }   // shortcut: no range on other systems, a plain allocation
