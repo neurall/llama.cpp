@@ -175,6 +175,14 @@ static inline lm_plan lm_pick(const lm_in & in, uint32_t granule) {
 
 // Today's equal passes of the same call from the same inputs: passes of at most cap tokens, a layer in 1 + extra entries (the stream's pick, ppx_pick_chunks),
 // each pass uploading every expert over its layer's link beside the drives' bytes (ppx_stream_pass_us), the longer of that and its compute (ppx_stream_us).
+// The drive bytes a pass reads, on average over the call's k passes: the first pass reads the drive-only bytes M; when they exceed what the RAM pool can still
+// keep (hold), each read past it evicts another RAM resident that the next pass reads again, so every pass after the first reads M + (M - hold) (the RAM pool's
+// churn; W10 Qwen3.8 13782 tokens, 3 passes, M 35.8 GB, hold 1.38 GB: M alone estimated 2.06 ms a token against 2.16 layer by layer, measured 7.4 against 3.3)
+static inline double lm_passes_drive_b(double M, double hold, uint32_t n, uint32_t cap) {
+    if (M <= 0.0 || n == 0 || cap == 0) { return std::max(0.0, M); }
+    const uint32_t k = (n + cap - 1) / cap;
+    return M + (k > 1 ? std::max(0.0, M - std::max(0.0, hold)) * (double) (k - 1) / (double) k : 0.0);
+}
 static inline double lm_passes_time(const lm_in & in, uint32_t cap, int extra) {
     // each card's link uploads its own layers' experts beside the others': a pass's upload is the slowest card's sum, not all cards' (PC1 2x3090 Qwen3.8 14k at
     // 8 GB / 24 GB: the sum gave 4.79 ms a token, measured 2.48, and the default took layer-major at 4.4)
@@ -187,7 +195,7 @@ static inline double lm_passes_time(const lm_in & in, uint32_t cap, int extra) {
         M += x.M;
     }
     const double up = *std::max_element(up_card.begin(), up_card.end());
-    return ppx_stream_us(in.n, cap, ppx_stream_pass_us(up, M, in.ssd_gbs), in.tok_us + in.entry_us_tok * (double) extra);
+    return ppx_stream_us(in.n, cap, ppx_stream_pass_us(up, lm_passes_drive_b(M, in.hold_b, in.n, cap), in.ssd_gbs), in.tok_us + in.entry_us_tok * (double) extra);
 }
 
 // ---- the memory's replay of a chunk: the groups after the first go back to a chunk without applying it again ----
@@ -241,12 +249,11 @@ static inline uint32_t lm_hold_super(uint32_t n, double room_b, double b_tok, do
 // Else passes: a model that fits RAM gains nothing and pays the layer walk (Qwen3.8 on PC1 forced on: 289 vs 393 i/s, 2026-12-03).
 // t_layer_us / t_passes_us: both estimators' time for the call (estimate_layermajor_time, lm_passes_time; <= 0: not known): with both known the passes stay when
 // they are estimated faster (PC1 2x3090 Qwen3.8 14k at 8 GB / 24 GB: two passes over both cards' links 2.48 ms a token, layer by layer 4.4; the bytes alone took it)
-// The passes override the bytes only when estimated LM_PASS_MARGIN x faster: their estimate leaves out the RAM pool's churn between passes (W10 Qwen3.8 13782
-// tokens, 3 passes: estimated 2.06 ms a token against 2.16 for the layer walk, measured 7.4 against 3.3; a plain "faster" would have halved its prompt speed)
-static constexpr double LM_PASS_MARGIN = 1.3;
+// The faster estimate wins: the passes' estimate holds the RAM pool's churn (lm_passes_drive_b), so no margin (the 1.3 margin that stood in for it took the layer
+// walk on PC1 Ergo where it measured slower: estimated 4.80 against 3.77 ms a token, measured 44-59 against 60-72 i/s, 2026-12-05)
 static inline bool lm_default_take(double drive_b, double hold_b, uint32_t passes, double t_layer_us = 0.0, double t_passes_us = 0.0) {
     if (passes <= 1 || drive_b <= hold_b) { return false; }
-    return !(t_layer_us > 0.0 && t_passes_us > 0.0 && t_passes_us * LM_PASS_MARGIN < t_layer_us);
+    return !(t_layer_us > 0.0 && t_passes_us > 0.0 && t_passes_us < t_layer_us);
 }
 
 // ---- the run order of a call: the (group, pass) steps the prompt loop walks, and the hidden-state rows each step reads and writes ----
