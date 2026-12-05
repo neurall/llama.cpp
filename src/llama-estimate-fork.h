@@ -595,7 +595,9 @@ static inline int fits_one_card_pick(size_t model, size_t reserve, const size_t 
 
 // The expert cache holds layers with gate, up and down expert tensors (llama_moe_cache_init_fork); a model file has them where a tensor name holds
 // ffn_gate_exps, or the merged ffn_gate_up_exps of Inkling 2 (the cache splits it in place into gate and up halves at its start), not ffn_gate_chexps.
-static inline bool moe_cache_holds_tensor(const char * name) { return strstr(name, "ffn_gate_exps") != nullptr || strstr(name, "ffn_gate_up_exps") != nullptr; }
+// an expert tensor the cache holds: the gate, a merged gate_up, or the up of a gateless FFN (Ergo, ReLU^2: up and down only; without it Ergo counted as not
+// cacheable and the dense spill never ran on W10's 8 GB card, 2026-12-05)
+static inline bool moe_cache_holds_tensor(const char * name) { return strstr(name, "ffn_gate_exps") != nullptr || strstr(name, "ffn_gate_up_exps") != nullptr || strstr(name, "ffn_up_exps") != nullptr; }
 // --moe mode=cache is forced only on a model the cache can hold (cacheable_bytes: its gate expert bytes). Without one the cache placement left every expert
 // in RAM with 0 cache slots: Inkling 2 Mini on one card before the split, --moe on, decode 31.5 o/s against 79 without it (2026-11-25).
 static inline bool moe_mode_cache_forced(const char * mode, size_t cacheable_bytes) { return mode && std::string(mode) == "cache" && cacheable_bytes > 0; }
