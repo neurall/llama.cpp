@@ -1264,6 +1264,9 @@ typedef int (*ggml_backend_moe_where_fn_t)(const struct ggml_tensor * weight, in
 // weight can be read that way. Declared locally (no shared header, see g_xcopy_dst_ordered).
 typedef const void * (*ggml_backend_moe_read_fn_t)(const struct ggml_tensor * weight, size_t off, size_t n, void * dst, size_t cap, void * user_data);
 static ggml_backend_moe_read_fn_t g_moe_read_fn = NULL;
+// fork (--moe dense-gpu, default 1): a layer's dense weight in pinned host memory runs on the card when the backend would offload the op (CUDA: 32 tokens or more)
+static int g_sched_dense_gpu = 1;
+GGML_API void ggml_backend_sched_dense_gpu_fork(int on) { g_sched_dense_gpu = on; }
 static void *                     g_moe_read_ud = NULL;
 extern "C" {
     GGML_API void ggml_backend_set_moe_read_fn_fork(ggml_backend_moe_read_fn_t fn, void * user_data);
@@ -2366,6 +2369,15 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
                         g_moe_read_fn(src, 0, 0, NULL, 0, g_moe_read_ud) != NULL) {
                     for (int b = 0; b < src_backend_id; b++) {
                         if (ggml_backend_supports_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.strm"); return b; }
+                    }
+                }
+                // fork (--moe dense-gpu=1, default): a prompt pass uploads a layer's pinned dense weight at the link rate instead of computing it on the CPU, whatever
+                // op_offload says (it is off when the output weight's copy does not fit). Ergo 8g p1h: layer 0's dense FFN on the CPU took 7.4 s a 1440-token chunk,
+                // GPUs 0-8% busy. Decode (1 token) and the output weight (not blk.) stay on the CPU
+                if (g_sched_dense_gpu && src_backend_id == sched->n_backends - 1 && tensor->op == GGML_OP_MUL_MAT && src->ne[2] <= 1 &&
+                        ggml_backend_buffer_is_host(src->buffer) && strncmp(src->name, "blk.", 4) == 0) {
+                    for (int b = 0; b < src_backend_id; b++) {
+                        if (ggml_backend_supports_op(sched->backends[b], tensor) && ggml_backend_offload_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.dgpu"); return b; }
                     }
                 }
                 // check if a backend with higher prio wants to offload the op
