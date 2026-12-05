@@ -84,8 +84,29 @@ static constexpr uint32_t k_pass_granule = 32;    // prompt passes are sized in 
 const char * llama_moe_get_opt(const char * key);
 static double g_cut_s_v = -1.0;   // read at the first prompt (the --moe options are parsed after the library loads)
 static double g_cut_get() { if (g_cut_s_v < 0.0) { const char * x = llama_moe_get_opt("cut"); g_cut_s_v = x ? atof(x) : 0.0; } return g_cut_s_v; }
-static int64_t g_cut_t0 = 0, g_cut_tm = 0, g_cut_nm = 0;
-void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_t0 = ggml_time_us(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
+static std::atomic<int64_t> g_cut_t0{0}, g_cut_tm{0}, g_cut_nm{0};   // the timer thread reads them
+// the cut at exactly S s: a timer thread, because one micro-batch can outlast S (K3.1 in stock placement, 512 tokens in 191 s: a check between micro-batches cut
+// at 191 s, user 2026-12-05 "why it didnt cut after 30s"); with no token time by then the line gives a bound: slower than S over the tokens done
+static void llama_cut_timer_fork() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::thread([] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                const int64_t t0 = g_cut_t0;
+                if (t0 == 0) { continue; }
+                const double el = (ggml_time_us() - t0) / 1e6;
+                if (el < g_cut_get()) { continue; }
+                const int64_t n = g_cut_nm;
+                LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token (a bound: no token time yet, slower than this); the server ends itself\n",
+                        el, g_cut_get(), (long long) n, n > 0 ? el * 1e3 / (double) n : el * 1e3);
+                fflush(stdout); fflush(stderr);
+                std::_Exit(0);
+            }
+        }).detach();
+    });
+}
+void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
 static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     if (g_cut_get() <= 0.0 || g_cut_t0 == 0) { return; }
     const int64_t now = ggml_time_us();
@@ -5759,7 +5780,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const bool pass_call = call_is_pass((int64_t) n_tokens_all, (int64_t) n_out_call, cparams.ctx_other != nullptr, k_pass_granule);
     g_decode_pass = pass_call;
     if (g_cut_get() > 0.0 && pass_call) {   // --moe cut: the clock starts at the request (llama_cut_request_fork, the server's slot launch); without a server at the first pass
-        if (g_cut_t0 == 0) { g_cut_t0 = ggml_time_us(); }
+        if (g_cut_t0 == 0) { g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); }
         g_cut_nm = 0; g_cut_tm = ggml_time_us();
     }
     if (const uint64_t tc = g_oom_tc.load(); tc > 0 && memory && n_tokens_all > 1) {   // after a CUDA out-of-memory (g_oom_tc): at most tc / cells tokens a pass
