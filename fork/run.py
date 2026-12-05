@@ -14252,7 +14252,7 @@ if __name__ == "__main__":
     mw = sp.add_parser("memwatch", help="a server's memory to q5h/watch-DATE.log and the guard that stops it before the machine freezes (every server start runs this)")
     mw.add_argument("pid", type=int)
     mw.add_argument("log", help="the server's log file")
-    mw.add_argument("--min-avail", type=float, default=float(os.environ.get("PERF_GUARD_AVAIL_GB") or 3.0), help="GiB of MemAvailable under which the server is killed")
+    mw.add_argument("--min-avail", type=float, default=float(os.environ.get("PERF_GUARD_AVAIL_GB") or 1.0), help="GiB of MemAvailable under which the server is killed")   # 1: the engine keeps 4 GiB for the OS beside its pool (user 2026-12-05), MemAvailable sits at 2-4 GiB on a healthy machine (rel_q4zd killed at 2.4, PSI 0); pressure and swap rules guard the freeze
     gn = sp.add_parser("gen", help="write generated prompts ahead of a run (--gen SPEC on any run writes them on the fly): in=A:B,out=A:B,task=a|b,topic=a|b,seed=N,url=U")
     gn.add_argument("spec", nargs="?", default="", help="in=16:2000,out=32:1024,task=latin|french|german|medical|legal|equations|scifi|py|js|cpp|java|html|code|prose|explain|data|math|chat (or free text),topic=a|b (free text),seed=1,first=0,url=... (default [hosts] gen_url)")
     gn.add_argument("-n", type=int, default=1, help="how many prompts")
