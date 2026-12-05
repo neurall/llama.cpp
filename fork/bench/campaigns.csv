@@ -14773,3 +14773,7 @@ rel_q4zi-q4-v8r24-off-pf14k1k,2026-12-05 09:40:21,bench /mk1/qwen4/Qwen4-35B-A3B
 rel_q4zi-dsn-qwen4-on-pf12k1k,2026-12-05 09:45:05,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zi variants v test pf12k n=2,,
 rel_q4zi-dsn-qwen4-off-pf12k1k,2026-12-05 09:46:18,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zi variants v test pf12k n=2,,
 rel_q4zi-dsn-hy4-on-pf12k1k,2026-12-05 09:47:29,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds rel_q4zi variants v test pf12k n=2,,
+rel_q4zi-dsn-hy4-off-pf12k1k,2026-12-05 09:50:34,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds rel_q4zi variants v test pf12k n=2,,
+rel_q4zi-dsn-ernie55-on-pf12k1k,2026-12-05 09:53:29,bench /m2/m/e/4/ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf builds rel_q4zi variants v test pf12k n=2,,
+rel_q4zi-dsn-ernie55-off-pf12k1k,2026-12-05 09:59:10,bench /m2/m/e/4/ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf builds rel_q4zi variants v test pf12k n=2,,
+rel_q4zi-dsn-ergo-on-pf12k1k,2026-12-05 10:04:01,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_q4zi variants v test pf12k n=2,,

@@ -9,3 +9,6 @@ eh-3-14k-on,ergo,1,pf14k,128,"--moe sim-ram=65536,layer-major=1 --reasoning off 
 eh8-12k-def,ergo,1,pf12k1k,128,"--moe sim-vram=6963,sim-ram=24576",,
 eh8-12k-on,ergo,1,pf12k1k,128,"--moe sim-vram=6963,sim-ram=24576,layer-major=1",,
 eh8-12k-off,ergo,1,pf12k1k,128,"--moe sim-vram=6963,sim-ram=24576,layer-major=0",,
+eh70-12k-def,ergo,1,pf12k1k,128,"--moe sim-vram=6963,sim-ram=81920 --reasoning off --reasoning-budget 0",,
+eh70-12k-on,ergo,1,pf12k1k,128,"--moe sim-vram=6963,sim-ram=81920,layer-major=1 --reasoning off --reasoning-budget 0",,
+eh70-12k-off,ergo,1,pf12k1k,128,"--moe sim-vram=6963,sim-ram=81920,layer-major=0 --reasoning off --reasoning-budget 0",,
