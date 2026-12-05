@@ -567,3 +567,4 @@ rel_fix2-lrs-ink-paris,2026-12-02 05:00:47,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,par
 ramfloor-lrs-ink-paris,2026-12-02 05:01:52,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,paris,100+100,"-dev CUDA0 sim-ram=12000,sim-vram=7100",2,11.3,"-dev CUDA0 sim-ram=12000,sim-vram=7100",2,11.3,1
 rel_fix2-lr-5000-paris,2026-12-02 05:42:13,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,paris,100+100,"-dev CUDA0 sim-vram=7100,sim-ram=5000",6,6.3,"-dev CUDA0 sim-vram=7100,sim-ram=5000",6,6.3,1
 ramfloor-lr-5000-paris,2026-12-02 05:43:36,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,paris,100+100,"-dev CUDA0 sim-vram=7100,sim-ram=5000",4,6.9,"-dev CUDA0 sim-vram=7100,sim-ram=5000",4,6.9,1
+p1q-q4m1-128k-ssd60-passes-pf128k,2026-12-05 21:33:16,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,pf128k,100+100,"-dev CUDA1 sim-ram=14003,dense-split=0",2,482.7,"-dev CUDA1 sim-ram=14003,dense-split=0",2,482.7,1
