@@ -13940,6 +13940,22 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     for (size_t w = 0; w < mc->staging.size(); ++w) { mc->rd_staging.push_back(ggml_backend_buft_alloc_buffer(pinned_buft, mc->rd_size)); }
                 }
             }
+            if (gpu) {   // any non-expert weight the loader left in the no-access space (the placement put it beyond VRAM and RAM): read from its file when a card computes
+                // with it (ggml-backend.cpp: the scheduler reads it into the card's pinned ring and runs its op on the GPU). Model-agnostic: whatever the placement put there.
+                size_t n_strm = 0, b_strm = 0;
+                for (const auto & tn : model.tensors_by_name) {
+                    const ggml_tensor * t = tn.second;
+                    if (!t || !t->data || t->ne[2] > 1 || !llama_loader_noaccess_fork(t->data) || mc->rd_src.count(t)) { continue; }
+                    int fd = -1; size_t off = 0;
+                    if (!file_location(model, t, &fd, &off) || fd < 0) { LLAMA_LOG_WARN("moe-cache: dense stream: %s has no file place, it cannot run\n", tn.first.c_str()); continue; }
+                    auto it = mc->rd_fds.find(fd);
+                    if (it == mc->rd_fds.end()) { it = mc->rd_fds.emplace(fd, open_direct_fd(fd)).first; }
+                    if (it->second < 0) { LLAMA_LOG_WARN("moe-cache: dense stream: no O_DIRECT for %s\n", tn.first.c_str()); continue; }
+                    mc->rd_src[t] = { it->second, off };
+                    n_strm++; b_strm += ggml_nbytes(t);
+                }
+                if (n_strm) { LLAMA_LOG_WARN("moe-cache: dense stream: %zu weights (%.2f GiB) are read from their file when a card computes with them\n", n_strm, b_strm / 1073741824.0); }
+            }
 #ifndef _WIN32
             // --moe pin-mlock=1: pinned weights are locked as well. A pinned page cannot be evicted, but it stays on the LRU list: reclaim scans it again and again
             // (DeepSeek at 88 GiB pinned: 95 GiB on the inactive anon list, up to 8 M pages/s scanned) and each refault of the page cache pushes more of that pressure onto real anon pages.
