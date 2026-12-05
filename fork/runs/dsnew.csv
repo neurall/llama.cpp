@@ -7,3 +7,5 @@ dsn-ernie55-on,ernie55,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,sim-ram=24576,de
 dsn-ernie55-off,ernie55,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,sim-ram=24576,dense-split=0",
 dsn-ergo-on,ergo,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,dense-split=1 --reasoning off --reasoning-budget 0",
 dsn-ergo-off,ergo,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,dense-split=0 --reasoning off --reasoning-budget 0",
+dsn-mm31-on,mm31,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,sim-ram=24576,dense-split=1",
+dsn-mm31-off,mm31,1,pf12k1k,128,"-np 1 --moe sim-vram=6963,sim-ram=24576,dense-split=0",
