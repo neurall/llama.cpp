@@ -952,7 +952,10 @@ static size_t mem_available_bytes() {
     // CMA's free pages count in MemAvailable but take no pinned or anonymous page (K3 2026-11-11: 9.4 GiB of the 9.2 GiB "left" beside a 111.9 GiB pool were CMA, the
     // page cache of the mapped weights fell to 0.8 GiB, 7000 major faults/s, PC1 froze)
     b = (kb - std::min(kb, cma)) * 1024;
-    b = std::min(b, ggml_sim_commit_left_fork());   // GGML_SIM_COMMIT_MB: Windows' commit limit emulated (ggml-backend.cpp)
+    b -= ggml_sim_ram_sub_fork(b, sim_ram_held());   // --moe sim-ram first: the simulated machine's RAM
+    // GGML_SIM_COMMIT_MB: Windows' commit limit emulated (ggml-backend.cpp), after the RAM hold (12-05: clamped first, 13.7 GiB less 207.7 GiB held read 0: no pool, Ergo's
+    // experts on the CPU from the file)
+    return std::min(b, ggml_sim_commit_left_fork());
 #endif
     return b - ggml_sim_ram_sub_fork(b, sim_ram_held());
 }
@@ -8137,6 +8140,9 @@ static size_t kv_mem_available() {
     b = kb * 1024;
 #endif
     b -= ggml_sim_ram_sub_fork(b, sim_ram_held());
+#ifndef _WIN32
+    b = std::min(b, ggml_sim_commit_left_fork());   // GGML_SIM_COMMIT_MB: Windows' commit limit emulated, as the branch above reads it there
+#endif
     static bool warned = false;
     if (b == 0 && !warned) { warned = true; LLAMA_LOG_WARN("moe-cache: kv-ram: the free RAM could not be read: the RAM tier of the KV holds nothing\n"); }
     const size_t margin = (size_t) 4 << 30;
