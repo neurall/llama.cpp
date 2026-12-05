@@ -14924,3 +14924,5 @@ rel_q4zz-qwen4-32k-ssd90-layer-major+dense-split-pf32k,2026-12-05 15:00:26,bench
 rel_q4zz-qwen4-32k-ssd90-planner-auto+replan-pf32k,2026-12-05 15:01:37,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zz variants v test pf32k n=2,,
 rel_q4zz-qwen4-12k-answers-passes-only-pf12k1k,2026-12-05 15:04:47,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zz variants v test pf12k n=2,,
 rel_q4zz-qwen4-12k-answers-layer-major-pf12k1k,2026-12-05 15:06:35,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zz variants v test pf12k n=2,,
+rel_q4zz-qwen4-12k-answers-layer-major+dense-split-pf12k1k,2026-12-05 15:08:01,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zz variants v test pf12k n=2,,
+rel_q4zz-qwen4-12k-answers-planner-default-pf12k1k,2026-12-05 15:09:31,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zz variants v test pf12k n=2,,
