@@ -85,7 +85,8 @@ const char * llama_moe_get_opt(const char * key);
 static double g_cut_s_v = -1.0;   // read at the first prompt (the --moe options are parsed after the library loads)
 static double g_cut_get() { if (g_cut_s_v < 0.0) { const char * x = llama_moe_get_opt("cut"); g_cut_s_v = x ? atof(x) : 0.0; } return g_cut_s_v; }
 static std::atomic<int64_t> g_cut_t0{0}, g_cut_tm{0}, g_cut_nm{0};
-static std::atomic<double>  g_cut_ms{0.0};   // the last mark's token time (a micro-batch or a layer-major layer); the timer's cut line reports it   // the timer thread reads them
+static std::atomic<double>  g_cut_ms{0.0};
+static std::atomic<bool>    g_cut_abort{false};   // set at the cut: the call stops at its next micro-batch end or layer boundary, the server stays up (one load, n modes)   // the last mark's token time (a micro-batch or a layer-major layer); the timer's cut line reports it   // the timer thread reads them
 // the cut at exactly S s: a timer thread, because one micro-batch can outlast S (K3.1 in stock placement, 512 tokens in 191 s: a check between micro-batches cut
 // at 191 s, user 2026-12-05 "why it didnt cut after 30s"); with no token time by then the line gives a bound: slower than S over the tokens done
 static void llama_cut_timer_fork() {
@@ -100,20 +101,27 @@ static void llama_cut_timer_fork() {
                 if (el < g_cut_get()) { continue; }
                 const int64_t n = g_cut_nm;
                 if (const double ms = g_cut_ms; ms > 0.0) {   // a mark came before the cut: its measured token time is the row's
-                    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token, %.1f i/s (the last mark's); the server ends itself\n",
+                    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token, %.1f i/s (the last mark's); the call stops, the server stays up\n",
                             el, g_cut_get(), (long long) n, ms, 1e3 / ms);
+                } else {
+                    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token (a bound: no token time yet, slower than this); the call stops, the server stays up\n",
+                            el, g_cut_get(), (long long) n, n > 0 ? el * 1e3 / (double) n : el * 1e3);
+                }
+                g_cut_t0 = 0;
+                g_cut_abort = true;
+                // guard: a micro-batch longer than a minute past the cut (K3.1 in stock placement: 191 s) never reaches a boundary; the server ends then
+                const int64_t tc = ggml_time_us();
+                while (g_cut_abort.load() && ggml_time_us() - tc < 60000000) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
+                if (g_cut_abort.load()) {
+                    LLAMA_LOG_WARN("llama_cut_fork: the call reached no boundary 60 s after the cut: the server ends itself\n");
                     fflush(stdout); fflush(stderr);
                     std::_Exit(0);
                 }
-                LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token (a bound: no token time yet, slower than this); the server ends itself\n",
-                        el, g_cut_get(), (long long) n, n > 0 ? el * 1e3 / (double) n : el * 1e3);
-                fflush(stdout); fflush(stderr);
-                std::_Exit(0);
             }
         }).detach();
     });
 }
-void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_ms = 0.0; g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
+void llama_cut_request_fork() { if (g_cut_get() > 0.0) { g_cut_abort = false; g_cut_ms = 0.0; g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
 static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     if (g_cut_get() <= 0.0 || g_cut_t0 == 0) { return; }
     const int64_t now = ggml_time_us();
@@ -122,10 +130,10 @@ static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     if (ms_tok > 0.0) { g_cut_ms = ms_tok; }
     const double el = (now - g_cut_t0) / 1e6;
     if (el < g_cut_get() || ms_tok <= 0.0) { return; }
-    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld of %lld tokens of the call, %.3f ms a token, %.1f i/s; the server ends itself\n",
+    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld of %lld tokens of the call, %.3f ms a token, %.1f i/s; the call stops, the server stays up\n",
             el, g_cut_get(), (long long) n_done, (long long) n_all, ms_tok, 1e3 / ms_tok);
-    fflush(stdout); fflush(stderr);
-    std::_Exit(0);
+    g_cut_t0 = 0;
+    g_cut_abort = true;
 }
 // fork: where the decode token of the pass that just ran sits (the main context's one-token passes): the token after it gets its lazy-table rows read
 // ahead when its candidates arrive (llama_context::synchronize)
@@ -5955,8 +5963,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // default (no --moe layer-major): -2, the FFN halves (lm-experts) when the call takes more than one pass and its experts are not all in RAM: each pass
     // would read the drive part again, layer by layer reads it once (W10 4060 8 GB, 31 GiB RAM, Qwen3.8 14k: 120-135 i/s in passes, 305-320 layer by layer,
     // Strata 290); experts all in RAM: passes, as before (PC1)
-    static const int lm_size_opt = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? -2 : strcmp(x, "auto") == 0 ? -1 : strcmp(x, "plan") == 0 ? -2 : atoi(x); }();
-    static const bool lm_size_set = llama_moe_get_opt("layer-major") != nullptr;
+    const int lm_size_opt = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? -2 : strcmp(x, "auto") == 0 ? -1 : strcmp(x, "plan") == 0 ? -2 : atoi(x); }();
+    const bool lm_size_set = llama_moe_get_opt("layer-major") != nullptr;   // per call: /moe-opts may switch it between requests (cut runs)
     // DeepSeek V4.1: off unless --moe layer-major is given (user 2026-12-04): layer-major's true PPL still parts from token-major on 2 of 4 prompts after c21261ab23
     const int lm_size = !lm_size_set && model.arch == LLM_ARCH_DEEPSEEK41 ? 0 : lm_size_opt;
     std::vector<lm_group> lm_groups;
@@ -6076,7 +6084,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork (--moe lm-experts=1, with layer-major on; qwen4exp): every layer in two halves, as a prompt engine that streams a layer's experts once for many
     // chunks: its attention half chunk by chunk (the memory replays each chunk), then its FFN half over super-chunks of the call's tokens (--moe lm-super=N,
     // default the whole call), so the experts of the layer go up once per super-chunk whatever the card holds; the head last. lm_phase: 0 whole, 1 attention, 2 FFN
-    static const bool lm_exp = [] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : lm_size_opt == -2; }();   // the default above: on
+    const bool lm_exp = [&] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : lm_size_opt == -2; }();   // the default above: on
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
     if (lm_exp && lm_arch && !lm_groups.empty()) {
@@ -6275,6 +6283,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     void llama_lm_phase_set_fork(int ph);
     bool llama_moe_cache_lm_hold_fork(int il);
     struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(-1); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
+    // fork (--moe cut): the cut stops the call here, at a boundary: its positions leave the memory, the server frees the slot (decode returns 2)
+    auto cut_stop = [&]() -> bool {
+        if (!g_cut_abort.load()) { return false; }
+        ggml_backend_sched_synchronize(sched.get());
+        llama_dsplit_pass_abandon_fork();
+        for (auto & pm : call_pos_min) { memory->seq_rm(pm.first, pm.second, -1); }
+        n_queued_tokens = 0;
+        t_compute_start_us = 0;
+        g_cut_abort = false;
+        return true;
+    };
     for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
     const bool lm_on = lm_n > 1;
     bool lm_last = lm_g + 1 == lm_n;                            // both again after the re-planning below (it may replace this group)
@@ -6346,7 +6365,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // is measured (wall time from its attention half's start), the next layer's FFN kind (split or not, --moe lm-split=auto) and passes for the rest
         // (--moe lm-replan=1) are picked from measures (lm_next_pick, llama-layermajor-fork.h)
         if (lm_ph == 1) {
-            static const bool replan = [] { const char * x = llama_moe_get_opt("lm-replan"); return x && atoi(x) != 0; }();
+            const bool replan = [] { const char * x = llama_moe_get_opt("lm-replan"); return x && atoi(x) != 0; }();
             int  llama_lm_split_opt_fork();
             void llama_lm_split_now_fork(int on);
             static std::vector<lm_layer_meas> rp_done;
@@ -6405,6 +6424,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             }
         }
         lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0; lm_last = lm_g + 1 == lm_n;   // the re-planning may have changed this group
+        if (cut_stop()) { return 2; }   // --moe cut at a layer boundary
         if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
         llama_lm_window_set_fork((int) lm_groups[lm_g].a, lm_last ? -1 : (int) lm_groups[lm_g].b);
         llama_lm_phase_set_fork(lm_ph);
@@ -6913,6 +6933,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_tokens_prev  += ubatch.n_tokens;
         if (pass_call && !lm_on) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }   // layer-major: no per-pass learning from group graphs
         if (pass_call && !lm_on) { llama_cut_mark_fork((int64_t) n_tokens_prev, (int64_t) n_tokens_all, 0.0); }
+        if (pass_call && cut_stop()) { return 2; }
     } while (mctx->next());
     }   // layer-major groups
 

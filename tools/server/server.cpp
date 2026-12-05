@@ -225,6 +225,7 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     // Save & load slots
     ctx_http.get ("/slots",                    ex_wrapper(routes.get_slots));
     ctx_http.post("/slots/:id_slot",           ex_wrapper(routes.post_slots));
+    ctx_http.post("/moe-opts",                 ex_wrapper(routes.post_moe_opts));   // fork: test runs (--moe cut) switch modes between requests
 
     // Google Cloud Platform (Vertex AI) compat
     ctx_http.register_gcp_compat();

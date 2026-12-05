@@ -5104,7 +5104,10 @@ private:
                     err = "Compute error.";
                 }
 
-                // TODO: handle ret == 2 (abort) when we start aborting
+                if (ret == 2) {
+                    // fork: --moe cut stopped the prompt call (llama_cut_fork): the request ends with this error, the server stays up for the next one
+                    err = "Prompt cut (--moe cut).";
+                }
 
                 if (!err.empty()) {
                     SRV_ERR("%s off = %d, n_batch = %d, ret = %d\n", err.c_str(), off, n_batch, ret);
@@ -6295,6 +6298,32 @@ void server_routes::init_routes() {
         return res;
     };
 
+    // fork: POST /moe-opts {"set": "layer-major=1,lm-split=auto"}: the --moe keys for the next requests (user 2026-12-05: one load for n modes, each cut at 30 s,
+    // to tune the planner on many models). Only on a test server (--moe cut given): a served model takes no settings from its clients
+    this->post_moe_opts = [this](const server_http_req & req) {
+        auto res = create_response();
+        if (!llama_moe_get_opt("cut")) {
+            res->error(format_error_response("/moe-opts needs a test server (--moe cut=S)", ERROR_TYPE_NOT_SUPPORTED));
+            return res;
+        }
+        const json body = json::parse(req.body);
+        const std::string set = json_value(body, "set", std::string());
+        std::string done;
+        size_t i = 0;
+        while (i < set.size()) {
+            const size_t j = std::min(set.find(',', i), set.size());
+            const std::string kv = set.substr(i, j - i);
+            const size_t eq = kv.find('=');
+            if (eq != std::string::npos && eq > 0) {
+                llama_moe_set_opt(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str());
+                done += (done.empty() ? "" : ",") + kv;
+            }
+            i = j + 1;
+        }
+        SRV_WRN("moe-opts: %s\n", done.c_str());
+        res->ok({{"set", done}});
+        return res;
+    };
     this->get_slots = [this](const server_http_req & req) {
         auto res = create_response();
         if (!params.endpoint_slots) {
