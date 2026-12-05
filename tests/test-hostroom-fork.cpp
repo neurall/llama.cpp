@@ -32,6 +32,11 @@ int main() {
     CHECK(host_budget_calc(gib(5.0), gib(40.0), SIZE_MAX, gib(4.0), gib(0.5)) == gib(1.0));   // RAM short: the margin binds
     CHECK(host_budget_calc(gib(3.0), gib(40.0), SIZE_MAX, gib(4.0), gib(0.5)) == 0);          // never below 0
     CHECK(host_budget_calc(gib(30.0), SIZE_MAX, SIZE_MAX, gib(4.0), gib(0.5)) == gib(26.0));  // no commit reading (Linux): RAM less margin
+    // the reading in MemAvailable terms: W10 12-05 after the pool fill, 13 GiB RAM free, 2.58 GiB commit left: old reading 2.58 (< floor 4: the pool gave back
+    // 2.1 GiB); new 6.08, the floor leaves the pool; RAM short still binds; no commit reading: RAM
+    CHECK(host_room_equiv_calc(gib(13.0), gib(2.58), SIZE_MAX) == gib(2.58) + HOST_COMMIT_MARGIN_BACK);
+    CHECK(host_room_equiv_calc(gib(3.0), gib(20.0), SIZE_MAX) == gib(3.0));
+    CHECK(host_room_equiv_calc(gib(13.0), SIZE_MAX, SIZE_MAX) == gib(13.0));
     // devices that take more than the commit left: no room, never a wrapped huge number
     CHECK(host_room_fork_calc(gib(22.2), gib(3.0), SIZE_MAX, gib(6.9)) == 0);
     CHECK(host_room_fork_calc(gib(22.2), gib(21.8), gib(1.0), gib(6.9)) == 0);

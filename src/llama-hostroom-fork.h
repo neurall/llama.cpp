@@ -45,6 +45,15 @@ static inline size_t host_budget_calc(size_t avail_phys, size_t avail_commit, si
     return std::min(less(avail_phys, margin), std::min(less(avail_commit, commit_reserve), less(job_room, commit_reserve)));
 }
 
+// the room in MemAvailable terms: every caller takes a RAM margin (4 GiB floor, reserves) off this reading, as off Linux's MemAvailable. The commit left is already
+// net of what others committed, so the margin is added back to it (less a 0.5 GiB reserve): min(RAM, commit) less the margin counted the OS twice on a box
+// without a page file (W10 12-05: the pool gave back 2.1 of 7.3 GiB after its fill, "RAM available 2.58 < reserve 4.0", with 13 GiB of RAM free)
+static constexpr size_t HOST_COMMIT_MARGIN_BACK = ((size_t) 4 << 30) - ((size_t) 512 << 20);
+static inline size_t host_room_equiv_calc(size_t avail_phys, size_t avail_commit, size_t job_room) {
+    const auto plus = [](size_t a) { return a == SIZE_MAX ? a : a + HOST_COMMIT_MARGIN_BACK; };
+    return host_room_fork_calc(avail_phys, plus(avail_commit), plus(job_room));
+}
+
 // what a page file can still grow by: up to its maximum, as far as its drive's free space reaches beyond a reserve the system keeps (W10 2026-11-26: the commit
 // left read 19.7 GiB with the page file at 16 of its 32 GiB and 112 GB free on N:, so the pin took 8.3 instead of 14.7 GiB: 27.8 instead of 30.4 prompt t/s)
 static inline size_t host_pagefile_growth_fork_calc(size_t cur, size_t max, size_t disk_free, size_t reserve) {
@@ -105,7 +114,7 @@ static inline size_t host_room_fork(size_t * avail_phys = nullptr, size_t * avai
     if (avail_phys)   { *avail_phys   = (size_t) ms.ullAvailPhys; }
     const size_t commit = (size_t) ms.ullAvailPageFile + host_pagefile_growth_fork();   // the limit grows with the page file while its drive has room
     if (avail_commit) { *avail_commit = commit; }
-    return host_room_fork_calc((size_t) ms.ullAvailPhys, commit, host_job_room_fork());
+    return host_room_equiv_calc((size_t) ms.ullAvailPhys, commit, host_job_room_fork());
 }
 
 // the budget beside a RAM margin, read now (host_budget_calc; commit reserve 512 MiB)
