@@ -3604,6 +3604,13 @@ def server_run(build, env, args, path, body, render=None):
                 PROCSTAT["rep_first_pp"] = (res.get("timings") or {}).get("prompt_per_second")
         t_req[1] = time.time()
         return res, logf
+    except Exception as e:   # the server's own end in the row's note: a silent death showed only "Remote end closed connection" (w8sub p1t k1/k5, 2026-12-05)
+        rc = None
+        try: rc = p.wait(timeout=5) if isinstance(p, subprocess.Popen) else None
+        except Exception: pass
+        if rc is None: raise
+        why = f"signal {-rc} ({signal.Signals(-rc).name})" if rc < 0 and -rc in signal.Signals._value2member_map_ else f"exit code {rc}"
+        raise RuntimeError(f"{e} | server ended: {why}") from e
     finally:
         try:
             t_split = None
