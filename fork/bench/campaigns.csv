@@ -14869,3 +14869,6 @@ rel_q4zo-qwen4-128k-ssd50-layer-major-pf128k,2026-12-05 13:12:45,bench /mk1/qwen
 rel_q4zo-qwen4-128k-ssd50-layer-major+dense-split-pf128k,2026-12-05 13:14:05,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zo variants v test pf128k n=2,,
 rel_q4zo-qwen4-128k-ssd50-planner-auto+replan-pf128k,2026-12-05 13:15:24,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zo variants v test pf128k n=2,,
 rel_q4zo-qwen4-128k-ssd90-warmup-pf128k,2026-12-05 13:16:46,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zo variants v test pf128k n=2,,
+rel_q4zp-qwen4-128k-ssd50-warmup-pf128k,2026-12-05 13:18:10,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zp variants v test pf128k n=2,,
+rel_q4zp-qwen4-128k-ssd50-planner-default-pf128k,2026-12-05 13:20:03,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zp variants v test pf128k n=2,,
+rel_q4zq-qwen4-128k-ssd50-warmup-pf128k,2026-12-05 13:21:31,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_q4zq variants v test pf128k n=2,,
