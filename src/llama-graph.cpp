@@ -23,8 +23,8 @@ int llama_lm_phase_fork() { return g_lm_phase_fork.load(); }
 // --moe lm-split: 0 off (default until measured), 1 every layer, auto: the walk picks per layer by measured layer times (lm_next_pick, llama-context.cpp)
 static std::atomic<int> g_lm_split_now{-1};   // the walk's pick for the layer whose FFN half is built now; -1: none (the option decides)
 int llama_lm_split_opt_fork() {   // 0 off, 1 forced, 2 auto
-    static const int v = [] { const char * e = llama_moe_get_opt("lm-split"); return !e ? 0 : strcmp(e, "auto") == 0 ? 2 : atoi(e) != 0 ? 1 : 0; }();
-    return v;
+    const char * e = llama_moe_get_opt("lm-split");   // per call: /moe-opts may switch it between requests
+    return !e ? 0 : strcmp(e, "auto") == 0 ? 2 : atoi(e) != 0 ? 1 : 0;
 }
 void llama_lm_split_now_fork(int on) { g_lm_split_now = on; }
 bool llama_lm_split_fork() {
