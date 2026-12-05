@@ -36,6 +36,15 @@ static inline size_t host_room_fork_calc(size_t avail_phys, size_t avail_commit,
     return std::min(avail_phys, std::min(less(avail_commit, dev_commit), less(job_room, dev_commit)));
 }
 
+// room for a host allocation beside a margin: the margin (what the OS and other programs need in RAM) is taken off the free RAM only. The commit left is already
+// net of everything committed elsewhere, so it keeps only a small reserve: taking the RAM margin off it too counted the OS twice. W10 without a page file
+// (12-05, commit limit = RAM 31.3 GB, 11.7 GB committed by others): 5 GiB of commit left minus 4 GiB = the pass budget's 1 GiB floor, passes of 1280 instead
+// of 3200 tokens, prompt 525 -> 250 i/s with the same binary (user: "removing swap shall not drop our perf")
+static inline size_t host_budget_calc(size_t avail_phys, size_t avail_commit, size_t job_room, size_t margin, size_t commit_reserve) {
+    const auto less = [](size_t a, size_t b) { return a == SIZE_MAX ? a : a - std::min(a, b); };
+    return std::min(less(avail_phys, margin), std::min(less(avail_commit, commit_reserve), less(job_room, commit_reserve)));
+}
+
 // what a page file can still grow by: up to its maximum, as far as its drive's free space reaches beyond a reserve the system keeps (W10 2026-11-26: the commit
 // left read 19.7 GiB with the page file at 16 of its 32 GiB and 112 GB free on N:, so the pin took 8.3 instead of 14.7 GiB: 27.8 instead of 30.4 prompt t/s)
 static inline size_t host_pagefile_growth_fork_calc(size_t cur, size_t max, size_t disk_free, size_t reserve) {
@@ -97,6 +106,13 @@ static inline size_t host_room_fork(size_t * avail_phys = nullptr, size_t * avai
     const size_t commit = (size_t) ms.ullAvailPageFile + host_pagefile_growth_fork();   // the limit grows with the page file while its drive has room
     if (avail_commit) { *avail_commit = commit; }
     return host_room_fork_calc((size_t) ms.ullAvailPhys, commit, host_job_room_fork());
+}
+
+// the budget beside a RAM margin, read now (host_budget_calc; commit reserve 512 MiB)
+static inline size_t host_budget_fork(size_t margin) {
+    size_t phys = 0, commit = 0;
+    if (host_room_fork(&phys, &commit) == 0 && phys == 0) { return 0; }
+    return host_budget_calc(phys, commit, host_job_room_fork(), margin, (size_t) 512 << 20);
 }
 
 // --moe commit-cap=MiB (tests): this process may commit at most MiB, through a job object; the low-commit state of a box whose page file cannot grow,

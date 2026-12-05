@@ -417,6 +417,11 @@ LLAMA_API bool llama_moe_ram_short_fork(uint64_t n_cells, uint64_t bytes) {
     { const char * h = llama_moe_get_opt("sim-ram-held"); avail -= ggml_sim_ram_sub_fork((size_t) avail, h ? (size_t) strtoull(h, nullptr, 10) : 0); }   // --moe sim-ram: the simulated machine's RAM
     const double per_tok = std::max(1.0, g_host_a * (double) n_cells + g_host_b);
     const double need    = (double) g_host_ub * per_tok + g_host_d * (double) n_cells + g_host_c;
+#if defined(_WIN32)
+    if (!getenv("GGML_SIM_RAM_MB")) {   // the same rule as the pass budget: the margin off the free RAM only (host_budget_calc)
+        return (double) host_budget_fork((size_t) ram_margin_bytes()) + (double) g_host_held < need + (double) bytes;
+    }
+#endif
     return (double) avail + (double) (pool_free << 30) + (double) g_host_held < need + (double) ram_margin_bytes() + (double) bytes;
 }
 static const llm_fused_op_probe llm_fused_op_top_k_mask_probe = {
@@ -5883,8 +5888,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 const size_t hb = ggml_backend_sched_get_buffer_size(sched.get(), backend_cpu);
                 held_p = hb > ((size_t) 512 << 20) ? (uint64_t) ((hb + ((size_t) 1 << 30) - 1) >> 30) : 0;
             }
+#if defined(_WIN32)
+            // the margin off the free RAM only, the commit left keeps a small reserve (host_budget_calc: the margin taken off both counted the OS twice)
+            budget = std::max<uint64_t>((uint64_t) 1 << 30, (uint64_t) host_budget_fork((size_t) margin));
+#else
             budget = pool_total > 0 ? std::max<uint64_t>((uint64_t) 1 << 30, (pool_free + held_p > 1 ? pool_free + held_p - 1 : 0) << 30)
                                     : std::max<uint64_t>((uint64_t) 1 << 30, avail > margin ? avail - margin : 0);
+#endif
         }
         const uint64_t n_kv_end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
         mask_budget_mib = budget / 1048576.0;
