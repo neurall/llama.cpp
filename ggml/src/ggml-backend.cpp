@@ -190,6 +190,33 @@ extern "C" GGML_API void ggml_backend_vram_guard_note_fork(const char * what, si
     }
 }
 
+// fork: GGML_SIM_COMMIT_MB (tests, Linux): Windows' commit limit on this box, so W10's no-page-file failures reproduce on PC1 (user 2026-12-05: "fix on pc1 if
+// reproducible under same constraints"). Committed = the process's anonymous + shared RSS (pinned memory included) + every GPU's used VRAM (WDDM commits VRAM
+// allocations too). SIZE_MAX: no limit set, or not Linux. shortcut: RSS counts touched pages only (Windows commits at allocation); the allocation check below adds
+// the asked bytes, so a buffer is charged in full at its allocation.
+extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
+    static const size_t lim = [] { const char * e = getenv("GGML_SIM_COMMIT_MB"); return e ? (size_t) strtoull(e, nullptr, 10) << 20 : SIZE_MAX; }();
+    if (lim == SIZE_MAX) { return SIZE_MAX; }
+    size_t used = 0;
+#if defined(__linux__)
+    if (FILE * f = fopen("/proc/self/status", "r")) {
+        char line[256]; size_t kb = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "RssAnon: %zu kB", &kb) == 1 || sscanf(line, "RssShmem: %zu kB", &kb) == 1) { used += kb << 10; }
+        }
+        fclose(f);
+    }
+#endif
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        if (ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
+        size_t fr = 0, tot = 0;
+        ggml_backend_dev_memory(d, &fr, &tot);
+        used += tot > fr ? tot - fr : 0;
+    }
+    return lim > used ? lim - used : 0;
+}
+
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     GGML_ASSERT(buft);
     if (size > 0) {
@@ -198,6 +225,10 @@ ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t 
     if (size == 0) {
         // return a dummy buffer for zero-sized allocations
         return ggml_backend_buffer_init(buft, {}, NULL, 0);
+    }
+    if (const size_t left = ggml_sim_commit_left_fork(); size > left) {   // GGML_SIM_COMMIT_MB: refused as Windows refuses past its commit limit
+        GGML_LOG_WARN("%s: sim-commit: %s refuses %.1f MiB, %.1f MiB of commit left\n", __func__, ggml_backend_buft_name(buft), size / 1048576.0, left / 1048576.0);
+        return NULL;
     }
     if (getenv("GGML_SIM_VRAM_MB") && !ggml_backend_buft_is_host(buft)) {   // --moe sim-vram: the simulated card has no room for it
         ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);

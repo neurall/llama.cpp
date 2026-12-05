@@ -933,6 +933,7 @@ static size_t sim_ram_held() {
     return h ? (size_t) strtoull(h, nullptr, 10) : 0;
 }
 
+extern "C" GGML_API size_t ggml_sim_commit_left_fork(void);
 static size_t mem_available_bytes() {
     size_t b = 0;
 #ifdef _WIN32
@@ -951,6 +952,7 @@ static size_t mem_available_bytes() {
     // CMA's free pages count in MemAvailable but take no pinned or anonymous page (K3 2026-11-11: 9.4 GiB of the 9.2 GiB "left" beside a 111.9 GiB pool were CMA, the
     // page cache of the mapped weights fell to 0.8 GiB, 7000 major faults/s, PC1 froze)
     b = (kb - std::min(kb, cma)) * 1024;
+    b = std::min(b, ggml_sim_commit_left_fork());   // GGML_SIM_COMMIT_MB: Windows' commit limit emulated (ggml-backend.cpp)
 #endif
     return b - ggml_sim_ram_sub_fork(b, sim_ram_held());
 }
