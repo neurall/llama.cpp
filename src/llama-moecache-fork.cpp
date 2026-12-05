@@ -12688,6 +12688,7 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
 // finished (cs_plan takes their blocks first, POOLX_TIER_LM_DONE). -1: no layer-major call (every layer outside the graph keeps its blocks, as before)
 static std::atomic<int> g_lm_lo{-1}, g_lm_hi{-1};
 static int lm_walk_lo() { return g_lm_lo.load(std::memory_order_relaxed); }
+bool llama_moe_cache_file_weight_fork(const ggml_tensor * t) { moe_cache * mc = g_cache; if (!mc) { return false; } const auto it = mc->rd_src.find(t); return it != mc->rd_src.end() && it->second.first >= 0; }
 // il < 0: the hold ends. Returns whether a hold was in force (false after a lend ended it: llama_moe_cache_pp_short_fork)
 bool llama_moe_cache_lm_hold_fork(int il) { g_lm_held_il.store(il); return g_lm_held.exchange(il >= 0); }
 int  llama_moe_cache_cs_built_fork() { return g_cs_n_built; }   // the entries a layer the last graph was built with (1: held whole, or a layer that fits)

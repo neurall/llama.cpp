@@ -5,6 +5,24 @@
 
 void llama_lm_window_set_fork(int lo, int hi);            // fork: layer-major (llama-graph.cpp)
 bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uint32_t n_layer, double state_b, lm_in & in);   // fork: layer-major planner inputs (llama-moecache-fork.cpp)
+bool llama_moe_cache_file_weight_fork(const ggml_tensor * t);   // fork: the weight's bytes come from its file (llama-moecache-fork.cpp)
+// fork: the layer-major inputs with each layer's spilled dense (non-expert weights in host memory, D) and the part its file serves (Df): every graph of the
+// layer uploads D, a pass reads Df from the drives (Ergo 8g: 19.5 GiB of dense spilled, 32% pinned; the estimate without it took the walk at 26 ms a token
+// that measured 133)
+static bool lm_in_dense(const llama_model & model, uint32_t n, uint32_t cells_end, uint32_t ub, uint32_t n_layer, double state_b, lm_in & in) {
+    if (!llama_moe_cache_lm_in_fork(n, cells_end, ub, n_layer, state_b, in)) { return false; }
+    for (const auto & nt : model.tensors_by_name) {
+        const ggml_tensor * t = nt.second;
+        int il = -1;
+        if (!t || !t->buffer || sscanf(nt.first.c_str(), "blk.%d.", &il) != 1 || il < 0 || (size_t) il >= in.layers.size()) { continue; }
+        if (nt.first.find("_exps") != std::string::npos || nt.first.find("ffn_gate_inp") != std::string::npos || nt.first.find("exp_probs_b") != std::string::npos) { continue; }
+        if (!ggml_backend_buffer_is_host(t->buffer)) { continue; }
+        const double b = (double) ggml_nbytes(t);
+        in.layers[(size_t) il].D += b;
+        if (llama_moe_cache_file_weight_fork(t)) { in.layers[(size_t) il].Df += b; }
+    }
+    return true;
+}
 void llama_moe_cache_lm_group_fork(int il_lo, int il_hi);  // fork: layer-major (llama-moecache-fork.cpp)
 #include "llama-oomretry-fork.h"
 #include "llama-nextnrows-fork.h"
@@ -6087,7 +6105,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         } else if (lm_size == -2) {
             lm_in in;
             const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
-            if (lm_arch && cparams.moe_cache && !cparams.ctx_other && llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+            if (lm_arch && cparams.moe_cache && !cparams.ctx_other && lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
                 double M = 0.0;
                 for (const auto & x : in.layers) { M += x.M; }
                 const uint32_t passes = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call);
@@ -6129,7 +6147,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         } else {
             lm_in in;
             const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
-            if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+            if (lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
                 in.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
                 // the chunk: the largest at which a layer stays on the card with the next one's uploads beside it (each layer streams once a call), else the call's pass
                 const uint32_t c_max2 = lm_chunk_max(in), c_max = c_max2 > 0 ? c_max2 : lm_chunk_max(in, 1);   // a layer with the next beside it, else alone
@@ -6479,7 +6497,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 rp_w.assign(L, 1.0);
                 lm_in w;
                 const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
-                if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, w) && w.layers.size() == L) {
+                if (lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, w) && w.layers.size() == L) {
                     for (uint32_t i = 0; i < L; ++i) { rp_w[i] = w.layers[i].S; }   // a layer's work: its expert bytes (a dense-lead layer 0: left out of the rates)
                 }
             } else if (l > 0 && l <= L) {
@@ -6498,7 +6516,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     ni.est_lm_done = lm_est_total_us * w_done / w_all;
                     lm_in e;   // the environment now: the RAM pool's room, the cards, the drives (another program may have taken RAM since the call began)
                     const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
-                    if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, e) && e.layers.size() == L) {
+                    if (lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, e) && e.layers.size() == L) {
                         e.layers.erase(e.layers.begin(), e.layers.begin() + l);
                         e.tok_us *= (double) (L - l) / (double) L;
                         e.churn_fix = g_lm_churn;
