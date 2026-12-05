@@ -74,6 +74,8 @@ extern "C" {
 
 // check that each folded weight in the graph gets its Hadamard transform, and each latent lookup gets the inverse
 // without this check, an arch that skips the transform helpers loads and computes wrong results
+static double g_lm_fix_lm = 1.0, g_lm_fix_pass = 1.0;   // fork: measured over estimated call time of each mode (default rule), this process only (no stored state):
+// the estimators miss by mode-specific factors (Qwen4 128k 50% SSD 12-05: layer-major 2.1x, passes 3.7x slower than estimated), so the raw pick inverted
 static double g_lm_churn = 1.0;   // fork: the passes' later-pass drive bytes, measured over modelled (lm_churn_feed), on passes calls of this process
 static uint32_t g_decode_n_tokens = 0;   // tokens of the decode call in progress, for the stats of llama_process
 static bool     g_decode_pass = false;   // that call runs prompt passes (call_is_pass, src/llama-estimate-fork.h); false: a token, or a decode call of a few tokens
@@ -6006,6 +6008,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     k, all / 1e9, again / 1e9, (M + (double) (k - 1) * later * prev) / 1e9, prev, g_lm_churn);
         }
     } lm_meas;
+    struct lm_tfix_t {   // the call's measured time against the chosen mode's raw estimate, at its end (a cut call measures nothing)
+        bool on = false, layer = false; int64_t t0 = 0; double est_us = 0.0;
+        ~lm_tfix_t() {
+            if (!on || est_us <= 0.0 || g_cut_abort.load()) { return; }
+            const double r = (double) (ggml_time_us() - t0) / est_us;
+            if (!(r > 0.05 && r < 50.0)) { return; }
+            double & f = layer ? g_lm_fix_lm : g_lm_fix_pass;
+            const double prev = f;
+            f = prev == 1.0 ? r : 0.5 * prev + 0.5 * r;
+            LLAMA_LOG_WARN("DECISION layer_major_timefix: mode=%s measured/estimated=%.2f fix=%.2f->%.2f\n", layer ? "layer" : "passes", r, prev, f);
+        }
+    } lm_tfix;
     bool lm_said = false;   // this call's DECISION layer_major line went out (one a prompt call, user 2026-12-04: "all planner decisions logged with unique keywords")
     const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
     if (lm_size != 0 && !lm_replay && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {
@@ -6037,7 +6051,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     lm_est_total_us = t_l;
                     ms_lm = t_l > 0.0 ? t_l / 1e3 / (double) n_tokens_all : 0.0; ms_pass = t_p > 0.0 ? t_p / 1e3 / (double) n_tokens_all : 0.0;
                 }
+                const double raw_lm = ms_lm, raw_pass = ms_pass;
+                ms_lm *= g_lm_fix_lm; ms_pass *= g_lm_fix_pass;   // each mode's measured / estimated time of earlier calls
                 const bool take = lm_default_take(M, in.hold_b, passes, ms_lm * 1e3 * (double) n_tokens_all, ms_pass * 1e3 * (double) n_tokens_all);
+                lm_tfix.on = true; lm_tfix.layer = take; lm_tfix.t0 = ggml_time_us(); lm_tfix.est_us = (take ? raw_lm : raw_pass) * 1e3 * (double) n_tokens_all;
                 if (take) { lm_groups = lm_fixed_groups(L, 1); }
                 else {   // passes: the call's re-reads teach the churn share at its end (lm_meas)
                     ggml_rampool_epoch_fork();
