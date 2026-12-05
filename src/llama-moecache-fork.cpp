@@ -21260,7 +21260,7 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
 // layer goes up once a call. cs_pick weighs the passes (fewest passes) and took 4 entries on Ergo 8g (2688-token passes): the walk then copied the 4.43 GB layer
 // once per chunk (7 x 4.43 GB a layer, ~25 s). Here: the cap of a pass with one entry (cs_cap with the same floor and KV checks as cs_pick); > 0: the ring is set
 // to one entry and the walk's chunks are at most that. 0: one entry cannot run (a layer larger than the pool: K3.1 on 8 GB), the caller keeps its pick.
-uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub) {
+uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells_end) {   // cells_end: the call's cells at its end (0 read the context's end: 3.19 MiB a token on Ergo, chunks of 288)
     moe_cache * mc = g_cache;
     if (!mc || !pp_no_staging() || cs_forced() > 0 || g_cs_live.load() || n < 64 || ub == 0) { return 0; }
     bool any = false;
@@ -21276,11 +21276,11 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub) {
         for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = fe[k]; }
         for (const auto & a : mc->alias) {
             if (a.kvt.empty()) { continue; }
-            size_t pad = 1, cells = (size_t) n;
-            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } }
+            size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
             if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
         }
-        c = ok ? cs_cap(mc, n, ub, 0, 1) : 0;
+        c = ok ? cs_cap(mc, n, ub, cells_end, 1) : 0;
         for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
     }
     if (c < 64 || !cs_apply(mc, 1)) {
