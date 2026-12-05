@@ -362,6 +362,7 @@ static const llm_fused_op_probe llm_fused_op_dsv4_hc_post_probe = {
 
 // fork: nsys range hooks for the scheduler (GGML_NVTX=1), defined in ggml-backend.cpp
 GGML_API void ggml_backend_nvtx_set_fork(void (*)(const char *), void (*)(void));
+GGML_API void ggml_backend_sched_dense_gpu_fork(int on);
 
 void llama_kv_reserve_override_fork(uint32_t n);   // llama-kv-cache.cpp
 void llama_moe_cache_note_graph_cells_fork(ggml_backend_dev_t dev, uint32_t n_tokens, size_t bytes_step, size_t bytes_end, size_t cells_end);   // llama-moecache-fork.cpp
@@ -709,6 +710,7 @@ llama_context::llama_context(
     cparams.op_offload = params.op_offload;
     cparams.prefetch_experts_slots = params.prefetch_experts_slots;
     cparams.moe_cache = params.n_moe_cache_slots != 0;
+    if (const char * dg = llama_moe_get_opt("dense-gpu")) { ggml_backend_sched_dense_gpu_fork(atoi(dg)); }   // --moe dense-gpu=0: pinned dense on the CPU (A/B)
     {   // GGML_NVTX=1: the CUDA backend's nsys range functions for the scheduler (declared here, see ggml_backend_nvtx_set_fork in ggml-backend.cpp)
         const char * nv = getenv("GGML_NVTX");
         if (nv && atoi(nv) >= 1) {
