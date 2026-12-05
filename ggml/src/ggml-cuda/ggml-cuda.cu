@@ -2611,13 +2611,20 @@ static bool ggml_backend_buft_is_cuda_host(ggml_backend_buffer_type_t buft) {
 // fork: pinned host buffers come from the process's heap (the pool heap, ggml-malloc-track-fork.cpp; user 2026-12-05: every allocation in the pool) and are
 // registered in place; inside the RAM pool's chunks they are pinned already. ptr -> registered by us (false: the pool's registration covers it)
 static std::mutex g_cuda_heap_pin_mu;
-static std::unordered_map<void *, bool> g_cuda_heap_pins;
+static std::unordered_map<void *, size_t> g_cuda_heap_pins;   // bytes we registered (in 64 MiB pieces), 0: covered by the pool
 static void * ggml_cuda_heap_pinned(size_t size) {
 #if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     const size_t n = (size + 4095) & ~(size_t) 4095;
     void * ptr = aligned_alloc(4096, n);
     if (!ptr) { return nullptr; }
-    cudaError_t err = cudaHostRegister(ptr, n, cudaHostRegisterDefault);
+    // in 64 MiB pieces: from a 2 MiB page array on (~56 B a 4 KiB page, nv_register_user_pages) the kernel compacts and reclaims for huge pages
+    constexpr size_t PIECE = (size_t) 64 << 20;
+    cudaError_t err = cudaSuccess;
+    size_t done = 0;
+    for (; done < n && err == cudaSuccess; done += PIECE) { err = cudaHostRegister((char *) ptr + done, std::min(PIECE, n - done), cudaHostRegisterDefault); }
+    if (err != cudaSuccess && err != cudaErrorHostMemoryAlreadyRegistered) {
+        for (size_t o = 0; o + PIECE < done; o += PIECE) { (void) cudaHostUnregister((char *) ptr + o); }
+    }
     bool ours = err == cudaSuccess;
     if (err == cudaErrorHostMemoryAlreadyRegistered) {   // inside the pool's pinned chunks: both ends must be pinned host memory
         (void) cudaGetLastError();
@@ -2630,7 +2637,7 @@ static void * ggml_cuda_heap_pinned(size_t size) {
     }
     if (err != cudaSuccess) { (void) cudaGetLastError(); free(ptr); return nullptr; }
     std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
-    g_cuda_heap_pins[ptr] = ours;
+    g_cuda_heap_pins[ptr] = ours ? n : 0;
     return ptr;
 #else
     GGML_UNUSED(size);
@@ -2642,7 +2649,7 @@ static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buff
         std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
         auto it = g_cuda_heap_pins.find(buffer->context);
         if (it != g_cuda_heap_pins.end()) {
-            if (it->second) { (void) cudaHostUnregister(buffer->context); }
+            for (size_t o = 0; o < it->second; o += (size_t) 64 << 20) { (void) cudaHostUnregister((char *) buffer->context + o); }
             g_cuda_heap_pins.erase(it);
             free(buffer->context);
             return;
