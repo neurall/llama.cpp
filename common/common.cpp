@@ -2482,7 +2482,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
     double best_vram = 0.0;
     for (ggml_backend_dev_t d : g_gpu_used) { best_vram = std::max(best_vram, llama_moe_vram_gbs_fork(d)); }
     const bool measured = ram_gbs > 0.0 && best_vram > 0.0;
-    const bool shared_ram = !forced_cache && n_gpu > 0 && (measured ? best_vram < 2.0 * ram_gbs : g_gpu_shared_only);
+    // a discrete card's memory is never system RAM: the measurement can only clear an integrated GPU that reads fast, never mark a discrete one shared. Under
+    // contention (24 servers on 2 cards, 2026-12-05) the copy probe read a 3090 at 27-39 GB/s against RAM 19-20 and sent the cell to stock placement, which then
+    // failed its 11.4 GB CPU buffer under the commit cap
+    const bool shared_ram = !forced_cache && n_gpu > 0 && g_gpu_shared_only && (!measured || best_vram < 2.0 * ram_gbs);
     g_shared_ram_place = shared_ram;
     if (shared_ram) {
         decide_fork("placement", "stock (GPU memory not faster than RAM)", measured
