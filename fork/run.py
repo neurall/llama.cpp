@@ -10261,12 +10261,23 @@ def run_list(name, argv):
     ap.add_argument("-from-smallest", "--from-smallest", dest="asc", action="store_true", help="smallest model files first: the first results come quickly")
     ap.add_argument("-pc", "--machine", default="pc1", help="run the cells on another machine over ssh (`run.py machine`): the builds must be there (`run.py remote ID push BUILD...`), the model is found there by file name, the server and the request run on that machine (`run.py remote`), run.py stays here; -nrt does not apply")
     ap.add_argument("-ssh", "--ssh", metavar="LINE", help="the ssh line of a rented box for this session, in quotes (\" -p 47086 root@93.91.156.104 -L 8080:localhost:8080\"): the machine named by -pc (cld when -pc is not given) is set to it first (~/.ssh/config and machines.csv), see `run.py machine add`")
-    ap.add_argument("--pcs", "-pcs", dest="slots", type=int, nargs="?", const=3, default=0, metavar="N", help="N emulated W10 PCs at once per card (not llama.cpp's -np slots) (default 3; both PC1 cards = 6), each a W10-sized box: --moe sim-vram=7065,sim-ram=25190 (the W10's free 6.9 / 24.6 GiB at server start; sim-vram at most a card / N - 1.2 GiB so N fit: 6963 for 3 on a 3090; -sim / -simram set others), GGML_SIM_SHARED=1, its own port, card and whole CPU cores, an empty learned state (-cs) and a private copy of the hot maps; a card starts its next server once the last one listens and the card has sim-vram + 1.2 GiB free. Prompt speed only: the whole prompt with 16 answer tokens (-stl: settle instead). Our build only; rows noted slotrun=, shown only with --pcs")
+    ap.add_argument("--pcs", "-pcs", dest="slots", nargs="?", const="3", default="", metavar="N[,Gvram][,Gram][,Gcommit]", help="--pcs 3,8vram,28ram[,20commit]: N emulated PCs at once per card, each with that much VRAM / RAM / commit (GiB; omitted: the W10 values below); (user 2026-12-05) N emulated W10 PCs at once per card (not llama.cpp's -np slots) (default 3; both PC1 cards = 6), each a W10-sized box: --moe sim-vram=7065,sim-ram=25190 (the W10's free 6.9 / 24.6 GiB at server start; sim-vram at most a card / N - 1.2 GiB so N fit: 6963 for 3 on a 3090; -sim / -simram set others), GGML_SIM_SHARED=1, its own port, card and whole CPU cores, an empty learned state (-cs) and a private copy of the hot maps; a card starts its next server once the last one listens and the card has sim-vram + 1.2 GiB free. Prompt speed only: the whole prompt with 16 answer tokens (-stl: settle instead). Our build only; rows noted slotrun=, shown only with --pcs")
     o = ap.parse_args([x for x in argv if x not in ("desc", "simjoe")])   # `run gainers desc` works too, and `run gainers simjoe`
     o.argv = list(argv)   # a resume command repeats them (list_stop_now)
     NOSTATS[0] = bool(o.no_stats); ENGLOG[0] = not o.dbg; NGPU[0] = o.n_gpus   # -dbg: the engine's logs, stats.log and the samplers; the live status needs no switch (-ns: off)
     import resource; _hc = resource.getrlimit(resource.RLIMIT_CORE)[1]
     resource.setrlimit(resource.RLIMIT_CORE, (_hc if o.dbg else 0, _hc))   # user 2026-11-21: core files (2.2-2.5 GB each on the model SSD) only with -dbg; the engine prints its own backtrace
+    if o.slots:   # --pcs N[,Gvram][,Gram][,Gcommit]: the count, then each PC's memory
+        _pp = str(o.slots).replace(" ", "").split(",")
+        if not _pp[0].isdigit(): sys.exit(f"--pcs {o.slots}: N first, then e.g. 8vram,28ram,20commit")
+        for x in _pp[1:]:
+            m_ = re.fullmatch(r"([\d.]+)(vram|ram|commit)", x.lower())
+            if not m_: sys.exit(f"--pcs: {x!r} is not <GiB>vram, <GiB>ram or <GiB>commit")
+            if m_.group(2) == "vram": o.hog_gpu = m_.group(1) + "g"
+            elif m_.group(2) == "ram": o.hog_ram = m_.group(1) + "g"
+            else: os.environ["GGML_SIM_COMMIT_MB"] = str(int(float(m_.group(1)) * 1024))   # the cells' servers inherit it (Windows' commit limit, ggml-backend.cpp)
+        o.slots = int(_pp[0])
+        print(col(90, f"--pcs: {o.slots} per card, VRAM {o.hog_gpu or 'W10'}, RAM {o.hog_ram or 'W10'}, commit {os.environ.get('GGML_SIM_COMMIT_MB', 'unlimited') + (' MiB' if os.environ.get('GGML_SIM_COMMIT_MB') else '')}"), flush=True)
     if o.slots:   # --pcs N (run_slots): checked and set before -sim / -simram become cell arguments below
         if o.global_hot or o.hot_settle: sys.exit("--pcs: not with -gh / --hot-settle: those learn one shared hot map per (model, test) and write it; slot cells run side by side and may only read shared maps")
         if o.machine != "pc1" or o.stock or o.stock_first or o.simjoe or "simjoe" in argv or o.real_hold or o.pool or o.best_state:
