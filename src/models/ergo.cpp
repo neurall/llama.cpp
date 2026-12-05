@@ -81,6 +81,7 @@ void llama_model_ergo::load_arch_tensors(llama_model_loader &) {
 }
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+bool llama_lm_split_fork();                                    // fork: --moe lm-split (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
 std::unique_ptr<llm_graph_context> llama_model_ergo::build_arch_graph(const llm_graph_params & params) const {
@@ -148,6 +149,56 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
         return c;
     };
 
+    // fork (dense split): the FFN half of layer il over the token ranges ds_r (ds_plan), each range's rows ffn_inp[r] on its card with that card's copies of the
+    // dense weights; the routed experts run for all tokens on range xr's card (the full split: the expert card; the layer-major split: the layer's home card, where
+    // the walk holds the layer). One code for both paths (user 2026-12-05: the layer-major dense split variant). Returns each range's l_out rows.
+    auto ds_ffn = [&](const std::vector<ggml_tensor *> & ffn_inp, int il, size_t xr) {
+        const size_t NR = ds_r.size();
+        std::vector<llama_layer> L;
+        for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+        std::vector<ggml_tensor *> pn(NR), f(NR), x(NR);
+        for (size_t r = 0; r < NR; ++r) { ds_skip(); pn[r] = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il); ds_pin(ds_r[r].b); }
+        if ((uint32_t) il < hparams.n_layer_dense_lead) {
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, NULL, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
+                ds_pin(ds_r[r].b);
+            }
+        } else {
+            // router logits per range on its card; the selection runs on the expert card's range for all tokens (the logits cross, not the hidden state)
+            std::vector<ggml_tensor *> lg(NR);
+            for (size_t r = 0; r < NR; ++r) { ds_skip(); lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]); ds_pin(ds_r[r].b); }
+            ds_skip();
+            ggml_tensor * logits = lg[0], * call = pn[0];
+            for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, pn[r], 1); }
+            ds_pin(ds_r[xr].b);
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, pn[r], nullptr }); }
+            const auto & ml = model.layers[il];
+            build_moe_ffn(call, llama_dsplit_mirror_fork(model, ml.ffn_gate_inp, ds_r[xr].dev), ml.ffn_up_exps, nullptr, ml.ffn_down_exps,
+                    llama_dsplit_mirror_fork(model, ml.ffn_exp_probs_b, ds_r[xr].dev), n_expert, n_expert_used, LLM_FFN_RELU_SQR,
+                    hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il,
+                    logits, nullptr, nullptr, llama_dsplit_mirror_fork(model, ml.ffn_post_exp_norm, ds_r[xr].dev), hparams.f_norm_rms_eps);
+            for (size_t r = 0; r < NR; ++r) { f[r] = moe_ranges[r].out; }
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, NULL, NULL, NULL, NULL, L[r].ffn_down_shexp, NULL, NULL, NULL,
+                        LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
+                f[r] = ggml_add(ctx0, f[r], build_norm(sh, L[r].ffn_post_shexp_norm, NULL, LLM_NORM_RMS, il));
+                ds_pin(ds_r[r].b);
+            }
+        }
+        for (size_t r = 0; r < NR; ++r) {
+            ds_skip();
+            ggml_tensor * c = build_norm(f[r], L[r].ffn_post_norm, NULL, LLM_NORM_RMS, il);
+            x[r] = build_cvec(ggml_add(ctx0, c, ggml_mul(ctx0, ffn_inp[r], L[r].ffn_resid_scale)), il);
+            ds_pin(ds_r[r].b);
+            ggml_build_forward_expand(gf, x[r]);
+        }
+        return x;
+    };
+
     // fork (layer-major prompt, lm-half-fork.h, as MiMo): the layers [lm_lo, lm_hi) of a group; with the FFN halves each layer's attention (lm_phase 1,
     // chunk by chunk with the memory) and its FFN (lm_phase 2, over a super-chunk, no memory); the head alone last. A later group's input is the residual
     // stream through the embd rows
@@ -158,6 +209,23 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
     if (lm_phase == 2) {
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        // --moe lm-split=1 (research, user 2026-12-05): the layer's FFN half over both cards: each card a token range of the super-chunk (its dense weights'
+        // copies), the routed experts on the layer's home card for all tokens (the walk holds the layer there: no second upload). No sub-chunks here: the
+        // ranges split the super-chunk instead
+        if (llama_lm_split_fork() && ds_plan(64)) {
+            ggml_tensor * h = lm_rows_input_fork(*this, n_embd);
+            const size_t NR = ds_r.size();
+            size_t home = NR - 1;
+            for (size_t r = 0; r < NR; ++r) { if (ds_r[r].dev == model.dev_layer(il)) { home = r; } }
+            std::vector<ggml_tensor *> xin(NR);
+            for (size_t r = 0; r < NR; ++r) { ds_skip(); xin[r] = ggml_cont(ctx0, ds_rows(h, r)); ds_pin(ds_r[r].b); }
+            ggml_tensor * out = ds_join(ds_ffn(xin, il, home), 1, ds_backend(model.dev_layer(il)));
+            ggml_set_output(out);
+            cb(out, "lm_state_out", -1);
+            res->t_embd = out;
+            ggml_build_forward_expand(gf, out);
+            return;
+        }
         lm_ffn_half_fork(*this, n_embd, [&](ggml_tensor * x, int64_t nt) {
             GGML_UNUSED(nt);
             return ffn(x, il);
@@ -186,7 +254,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
                 std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         if (ds_ok && ds_plan(64)) {
             const size_t NR = ds_r.size();
-            std::vector<ggml_tensor *> x(NR), q(NR), k(NR), v(NR), ffn_inp(NR), pn(NR), f(NR);
+            std::vector<ggml_tensor *> x(NR), q(NR), k(NR), v(NR), ffn_inp(NR);
             const auto pos_r = ds_pos(inp_pos);
             for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
             for (int il = 0; il < n_layer; ++il) {
@@ -208,48 +276,9 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
                     ds_skip();
                     ggml_tensor * a = build_norm(build_lora_mm(L[r].wo, att[r], L[r].wo_s), L[r].attn_post_norm, NULL, LLM_NORM_RMS, il);
                     ffn_inp[r] = ggml_add(ctx0, a, ggml_mul(ctx0, x[r], L[r].attn_resid_scale));
-                    pn[r]      = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
                     ds_pin(ds_r[r].b);
                 }
-                if ((uint32_t) il < hparams.n_layer_dense_lead) {
-                    for (size_t r = 0; r < NR; ++r) {
-                        ds_skip();
-                        f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, NULL, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
-                        ds_pin(ds_r[r].b);
-                    }
-                } else {
-                    // router logits per range on its card; the selection runs on the expert card's range for all tokens (the logits cross, not the hidden state)
-                    std::vector<ggml_tensor *> lg(NR);
-                    for (size_t r = 0; r < NR; ++r) { ds_skip(); lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]); ds_pin(ds_r[r].b); }
-                    ds_skip();
-                    ggml_tensor * logits = lg[0], * call = pn[0];
-                    for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, pn[r], 1); }
-                    const size_t xr = llama_ds_xr_fork(ds_r);
-                    ds_pin(ds_r[xr].b);
-                    moe_ranges.clear();
-                    for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, pn[r], nullptr }); }
-                    const auto & ml = model.layers[il];
-                    build_moe_ffn(call, llama_dsplit_mirror_fork(model, ml.ffn_gate_inp, ds_r[xr].dev), ml.ffn_up_exps, nullptr, ml.ffn_down_exps,
-                            llama_dsplit_mirror_fork(model, ml.ffn_exp_probs_b, ds_r[xr].dev), n_expert, n_expert_used, LLM_FFN_RELU_SQR,
-                            hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il,
-                            logits, nullptr, nullptr, llama_dsplit_mirror_fork(model, ml.ffn_post_exp_norm, ds_r[xr].dev), hparams.f_norm_rms_eps);
-                    for (size_t r = 0; r < NR; ++r) { f[r] = moe_ranges[r].out; }
-                    moe_ranges.clear();
-                    for (size_t r = 0; r < NR; ++r) {
-                        ds_skip();
-                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, NULL, NULL, NULL, NULL, L[r].ffn_down_shexp, NULL, NULL, NULL,
-                                LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
-                        f[r] = ggml_add(ctx0, f[r], build_norm(sh, L[r].ffn_post_shexp_norm, NULL, LLM_NORM_RMS, il));
-                        ds_pin(ds_r[r].b);
-                    }
-                }
-                for (size_t r = 0; r < NR; ++r) {
-                    ds_skip();
-                    ggml_tensor * c = build_norm(f[r], L[r].ffn_post_norm, NULL, LLM_NORM_RMS, il);
-                    x[r] = build_cvec(ggml_add(ctx0, c, ggml_mul(ctx0, ffn_inp[r], L[r].ffn_resid_scale)), il);
-                    ds_pin(ds_r[r].b);
-                    ggml_build_forward_expand(gf, x[r]);
-                }
+                x = ds_ffn(ffn_inp, il, llama_ds_xr_fork(ds_r));
             }
             // the ranges back together for the output head, on the output card; the output rows are taken here
             inpL = ds_join(x, 1, ds_backend(model.dev_output()));
