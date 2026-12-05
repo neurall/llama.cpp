@@ -113,6 +113,7 @@ static bool ggml_cuda_q8_reuse_on() { static const bool on = !getenv("GGML_CUDA_
 #include <tuple>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -2607,7 +2608,46 @@ static bool ggml_backend_buft_is_cuda_host(ggml_backend_buffer_type_t buft) {
     return buft->iface.get_name == ggml_backend_cuda_host_buffer_type_name;
 }
 
+// fork: pinned host buffers come from the process's heap (the pool heap, ggml-malloc-track-fork.cpp; user 2026-12-05: every allocation in the pool) and are
+// registered in place; inside the RAM pool's chunks they are pinned already. ptr -> registered by us (false: the pool's registration covers it)
+static std::mutex g_cuda_heap_pin_mu;
+static std::unordered_map<void *, bool> g_cuda_heap_pins;
+static void * ggml_cuda_heap_pinned(size_t size) {
+#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    const size_t n = (size + 4095) & ~(size_t) 4095;
+    void * ptr = aligned_alloc(4096, n);
+    if (!ptr) { return nullptr; }
+    cudaError_t err = cudaHostRegister(ptr, n, cudaHostRegisterDefault);
+    bool ours = err == cudaSuccess;
+    if (err == cudaErrorHostMemoryAlreadyRegistered) {   // inside the pool's pinned chunks: both ends must be pinned host memory
+        (void) cudaGetLastError();
+        cudaPointerAttributes a0 = {}, a1 = {};
+        // shortcut: a buffer across two of the pool's chunks has two registrations; seen as pinned, the copies are assumed to take it
+        if (cudaPointerGetAttributes(&a0, ptr) == cudaSuccess && cudaPointerGetAttributes(&a1, (char *) ptr + n - 1) == cudaSuccess &&
+            a0.type == cudaMemoryTypeHost && a1.type == cudaMemoryTypeHost) {
+            err = cudaSuccess;
+        }
+    }
+    if (err != cudaSuccess) { (void) cudaGetLastError(); free(ptr); return nullptr; }
+    std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
+    g_cuda_heap_pins[ptr] = ours;
+    return ptr;
+#else
+    GGML_UNUSED(size);
+    return nullptr;
+#endif
+}
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+    {
+        std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
+        auto it = g_cuda_heap_pins.find(buffer->context);
+        if (it != g_cuda_heap_pins.end()) {
+            if (it->second) { (void) cudaHostUnregister(buffer->context); }
+            g_cuda_heap_pins.erase(it);
+            free(buffer->context);
+            return;
+        }
+    }
     CUDA_CHECK(cudaFreeHost(buffer->context));
 }
 
@@ -2620,6 +2660,7 @@ static void * ggml_cuda_host_malloc(size_t size) {
         return nullptr;
     }
 
+    if (void * hp = ggml_cuda_heap_pinned(size)) { return hp; }
     void * ptr = nullptr;
     cudaError_t err = cudaMallocHost((void **) &ptr, size);
     if (err != cudaSuccess) {
@@ -3027,7 +3068,9 @@ static char * ggml_cuda_hugefs_map(size_t size, const std::string & key, std::un
     return (char *) p;
 }
 
+extern "C" bool ggml_pheap_on_fork(void);   // ggml-malloc-track-fork.cpp
 static void * ggml_cuda_host_malloc_registered(size_t size) {
+    if (ggml_pheap_on_fork()) { return nullptr; }   // the pool heap serves it (ggml_cuda_host_malloc: heap + register in place)
     if (size < (1ull << 30) || getenv("GGML_CUDA_NO_PINNED") != nullptr || getenv("GGML_CUDA_NO_REGISTERED") != nullptr || g_cuda_pin_gave_up) {   // NO_REGISTERED: plain cudaMallocHost (experiment)
         return nullptr;
     }
