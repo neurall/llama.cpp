@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+bis-default,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
+bis-ahead-drive-off,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,"--moe ahead-drive=0",
+bis-rp-give-off,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,"--moe rp-give=0",
+bis-pass-fewest-off,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,"--moe ubadapt-fewest=0",
