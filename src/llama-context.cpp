@@ -106,6 +106,9 @@ static void llama_cut_timer_fork() {
                 const double el = (ggml_time_us() - t0) / 1e6;
                 if (el < g_cut_get()) { continue; }
                 const int64_t n = g_cut_total;
+                // no mark yet: wait for the first one (the mark cuts with a real token time), up to 10 x S. Ergo 8g p1k: passes of 500-1300 tokens take
+                // over 30 s, every cell of a wave cut with "0 tokens done" and the wave measured nothing (user 2026-12-05)
+                if (n == 0 && el < 10.0 * g_cut_get()) { continue; }
                 if (n > 0) {   // the request's tokens done at its last mark over the time to that mark: over the cut time instead, a pass that had not
                     // ended counted 0, so rows were steps of one pass (Qwen4 128k: 1526.7 = 45824 / 30.0 in rows of every mode and build, 2026-12-05)
                     const int64_t tm = g_cut_tm;
