@@ -122,3 +122,17 @@ static inline moe_cards_est moe_cards_estimate(const moe_cards_in & in, double n
         in.bounds, in.act_bytes, cross_p, in.cross, hand_g + cross_g, hand_g, cross_g, unk.empty() ? "" : "; unknown:", unk.empty() ? "" : unk.c_str() + 1);
     return { gap >= 0 || (in.p1 <= 0 && f > 1), gap, f, b };   // a slower card loses whatever one card's time is
 }
+
+// Dense spill (user 2026-12-05: Ergo on W10's 8 GB 4060 fell to stock and stock held no layer; "fix it", "look what we did k31"): when the non-expert weights
+// do not fit the free VRAM, the dense weights of the LAST layers stay in host memory (dense-host, dense-stream step 1) and the cache runs: prompt passes take
+// those layers' dense part to the card with the pass's own uploads, decode runs it on the CPU. The first layers keep theirs on the card as long as the room
+// beside the fixed part (KV, compute buffers) and the expert pool's least (one layer's experts) holds. Returns the first spilled layer; n: none spilled.
+static inline int moe_spill_from(const std::vector<double> & dense_layer, double room) {
+    const int n = (int) dense_layer.size();
+    double used = 0.0;
+    for (int i = 0; i < n; ++i) {
+        if (used + dense_layer[i] > room) { return i; }
+        used += dense_layer[i];
+    }
+    return n;
+}
