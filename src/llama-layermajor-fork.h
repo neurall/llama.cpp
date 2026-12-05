@@ -322,3 +322,54 @@ static inline std::vector<lm_step> lm_run_order(const std::vector<lm_group> & gr
     }
     return out;
 }
+
+// ---- re-planning at layer boundaries (user 2026-12-05: "implement it from the start properly") ----------------------------------------------------------------
+// A layer-major walk re-decides at the start of every layer's attention half: all tokens of the call sit at that layer, so the remaining layers can change mode
+// with no read lost (cutting the call would read every expert again). The choice for the next layer and the rest, from measurements:
+//   LM_NEXT_LM     layer-major, the FFN half on the layer's card
+//   LM_NEXT_SPLIT  layer-major with the FFN half's dense parts over the cards (--moe lm-split)
+//   LM_NEXT_PASSES the remaining layers as passes (token-major) in one group
+// Split or not: measured per-layer times of both kinds (each weighed by its layer's work w, so a dense-lead layer compares with an expert layer); the kind not
+// measured yet is probed once, and the losing kind again every `probe_every` layers (a card or drive that changed shows within that many layers). Passes for
+// the rest: when the passes estimate of the remaining layers, corrected by the walk's measured over estimated time so far, is below the measured layer-major
+// time of the remaining layers (no margin: both sides are the same call's measures).
+enum lm_next_mode { LM_NEXT_LM = 0, LM_NEXT_SPLIT = 1, LM_NEXT_PASSES = 2 };
+struct lm_layer_meas { double us = 0.0, w = 1.0; bool split = false; };   // a walked layer: wall time (attention + FFN half), its work weight, its FFN kind
+struct lm_next_in {
+    std::vector<lm_layer_meas> done;   // the walked layers, in order
+    double w_rest        = 0.0;        // the remaining layers' work, same unit as w
+    double est_lm_done   = 0.0;        // the estimator's layer-major time of the walked layers (us), 0: not known
+    double est_pass_rest = 0.0;        // the estimator's passes time of the remaining layers (us), 0: not known
+    bool   split_ok      = false;      // the split can run (two cards with copies, the model's builder has it)
+    uint32_t probe_every = 8;
+};
+// us per unit of work of the walked layers of one kind; -1: none of that kind (the last n of them: the newest show a change first)
+static inline double lm_rate_of(const std::vector<lm_layer_meas> & d, bool split, size_t n = 4) {
+    double us = 0.0, w = 0.0; size_t k = 0;
+    for (size_t i = d.size(); i-- > 0 && k < n;) { if (d[i].split == split && d[i].w > 0.0) { us += d[i].us; w += d[i].w; ++k; } }
+    return k > 0 && w > 0.0 ? us / w : -1.0;
+}
+static inline lm_next_mode lm_next_pick(const lm_next_in & in) {
+    const double r_lm = lm_rate_of(in.done, false), r_sp = lm_rate_of(in.done, true);
+    // the FFN kind for the next layer: probe the kind not measured yet, then the faster one, the slower probed again every probe_every layers
+    lm_next_mode kind = LM_NEXT_LM;
+    if (in.split_ok && !in.done.empty()) {
+        if (r_sp < 0.0)      { kind = LM_NEXT_SPLIT; }
+        else if (r_lm < 0.0) { kind = LM_NEXT_LM; }
+        else {
+            const bool sp_wins = r_sp < r_lm;
+            kind = sp_wins ? LM_NEXT_SPLIT : LM_NEXT_LM;
+            if (in.probe_every > 0 && in.done.size() % in.probe_every == 0) { kind = sp_wins ? LM_NEXT_LM : LM_NEXT_SPLIT; }
+        }
+    }
+    // passes for the rest: the measured walk rate (the better kind) against the passes estimate corrected by the walk's measured / estimated ratio
+    if (in.est_pass_rest > 0.0 && in.est_lm_done > 0.0 && in.w_rest > 0.0 && !in.done.empty()) {
+        double us_done = 0.0;
+        for (const auto & m : in.done) { us_done += m.us; }
+        const double corr = us_done / in.est_lm_done;
+        double r = r_lm;
+        if (r_sp >= 0.0 && (r < 0.0 || r_sp < r)) { r = r_sp; }
+        if (r > 0.0 && in.est_pass_rest * corr < r * in.w_rest) { return LM_NEXT_PASSES; }
+    }
+    return kind;
+}

@@ -5960,6 +5960,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // DeepSeek V4.1: off unless --moe layer-major is given (user 2026-12-04): layer-major's true PPL still parts from token-major on 2 of 4 prompts after c21261ab23
     const int lm_size = !lm_size_set && model.arch == LLM_ARCH_DEEPSEEK41 ? 0 : lm_size_opt;
     std::vector<lm_group> lm_groups;
+    double lm_est_total_us = 0.0;   // the estimator's layer-major time of the call (the default rule), the re-planning's reference (lm_next_pick)
     // GLM5-Next: a shared-indexer layer reads the selection of the full-indexer layer before it, which a group's start would not have; such a model runs no
     // layer-major (shortcut: refused whole, cut groups only before full-indexer layers if one ships)
     const bool lm_glm_ok = [&] {   // per call: the context of a draft model of another arch decodes too
@@ -6017,6 +6018,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     const uint32_t ch = cm > 0 ? std::min(cm, n_ubatch_call) : n_ubatch_call;
                     lm_plan pl;
                     const double t_l = estimate_layermajor_time(e, (uint32_t) ((n_tokens_all + ch - 1) / ch), &pl), t_p = lm_passes_time(e, n_ubatch_call, 0);
+                    lm_est_total_us = t_l;
                     ms_lm = t_l > 0.0 ? t_l / 1e3 / (double) n_tokens_all : 0.0; ms_pass = t_p > 0.0 ? t_p / 1e3 / (double) n_tokens_all : 0.0;
                 }
                 const bool take = lm_default_take(M, in.hold_b, passes, ms_lm * 1e3 * (double) n_tokens_all, ms_pass * 1e3 * (double) n_tokens_all);
@@ -6234,7 +6236,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // between groups is kept in host memory; logits come from the last group only. A model whose builder reads the window (llama_lm_window_fork): OLMoE.
     // --moe layer-major=auto (-1): the planner's groups (lm_in from the cache, estimate_layermajor_time at the context's micro-batch) when its time is below the
     // equal passes' (lm_passes_time) from the same inputs; the pick and both times are logged
-    const size_t lm_n = lm_groups.empty() ? 1 : lm_groups.size();
+    size_t lm_n = lm_groups.empty() ? 1 : lm_groups.size();   // the re-planning may replace the rest (lm_next_pick)
     // the state rows in pinned memory of the output card's host type (as buf_output): the group graphs' copies out of the card run async, and set_input reads
     // them without a pageable bounce. One buffer per context, kept between calls and grown to the largest call (host memory only: a grow frees and allocates once)
     float * lm_state_p = nullptr;
@@ -6274,8 +6276,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     bool llama_moe_cache_lm_hold_fork(int il);
     struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(-1); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
     for (size_t lm_g = 0; lm_g < lm_n; ++lm_g) {
-    const bool lm_on = lm_n > 1, lm_last = lm_g + 1 == lm_n;
-    const int  lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
+    const bool lm_on = lm_n > 1;
+    bool lm_last = lm_g + 1 == lm_n;                            // both again after the re-planning below (it may replace this group)
+    int  lm_ph   = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0;
     if (lm_on) {
         ggml_backend_sched_synchronize(sched.get());   // the group before has computed: its blocks may go, its state rows are in host memory
         {   // what each half uploaded this call (attention halves read no experts: what they upload is waste), said at the head
@@ -6339,6 +6342,69 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 llama_cut_mark_fork((int64_t) n_tokens_all * (int64_t) done / (int64_t) L, (int64_t) n_tokens_all, el * 1e3 * (L / done) / (double) n_tokens_all);
             }
         }
+        // fork: re-planning at a layer boundary (user 2026-12-05): the start of layer l's attention half; every token of the call is at layer l. The layer just walked
+        // is measured (wall time from its attention half's start), the next layer's FFN kind (split or not, --moe lm-split=auto) and passes for the rest
+        // (--moe lm-replan=1) are picked from measures (lm_next_pick, llama-layermajor-fork.h)
+        if (lm_ph == 1) {
+            static const bool replan = [] { const char * x = llama_moe_get_opt("lm-replan"); return x && atoi(x) != 0; }();
+            int  llama_lm_split_opt_fork();
+            void llama_lm_split_now_fork(int on);
+            static std::vector<lm_layer_meas> rp_done;
+            static int64_t rp_t = 0;
+            static bool    rp_split = false;
+            static std::vector<double> rp_w;
+            const uint32_t L = (uint32_t) model.hparams.n_layer(), l = lm_groups[lm_g].a;
+            const int64_t now = ggml_time_us();
+            if (lm_g == 0) {
+                rp_done.clear();
+                rp_w.assign(L, 1.0);
+                lm_in w;
+                const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
+                if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, w) && w.layers.size() == L) {
+                    for (uint32_t i = 0; i < L; ++i) { rp_w[i] = w.layers[i].S; }   // a layer's work: its expert bytes (a dense-lead layer 0: left out of the rates)
+                }
+            } else if (l > 0 && l <= L) {
+                rp_done.push_back({ (double) (now - rp_t), rp_w[l - 1], rp_split });
+            }
+            rp_t = now;
+            const bool split_auto = llama_lm_split_opt_fork() == 2;
+            if ((replan || split_auto) && l < L) {
+                lm_next_in ni;
+                ni.done = rp_done;
+                ni.split_ok = split_auto && llama_dsplit_ready_fork(model);
+                double w_all = 0.0, w_done = 0.0;
+                for (uint32_t i = 0; i < L; ++i) { w_all += rp_w[i]; if (i < l) { w_done += rp_w[i]; } }
+                ni.w_rest = w_all - w_done;
+                if (replan && lm_est_total_us > 0.0 && w_all > 0.0 && l > 0) {
+                    ni.est_lm_done = lm_est_total_us * w_done / w_all;
+                    lm_in e;   // the environment now: the RAM pool's room, the cards, the drives (another program may have taken RAM since the call began)
+                    const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
+                    if (llama_moe_cache_lm_in_fork((uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, e) && e.layers.size() == L) {
+                        e.layers.erase(e.layers.begin(), e.layers.begin() + l);
+                        e.tok_us *= (double) (L - l) / (double) L;
+                        e.churn_fix = g_lm_churn;
+                        ni.est_pass_rest = lm_passes_time(e, n_ubatch_call, 0);
+                    }
+                }
+                const lm_next_mode m = lm_next_pick(ni);
+                if (m == LM_NEXT_PASSES) {   // the rest as passes: one group of layers [l, L) with the head, phase 0 (token-major, the memory replays each pass)
+                    lm_groups.resize(lm_g); lm_phase.resize(lm_g);
+                    lm_group g; g.a = l; g.b = L; lm_groups.push_back(g); lm_phase.push_back(0);
+                    lm_n = lm_groups.size();
+                    LLAMA_LOG_WARN("DECISION layer_major_replan: layer=%u mode=passes rest_layers=%u (passes estimate %.1f s x %.2f measured/estimated < walk)\n",
+                            l, L - l, ni.est_pass_rest / 1e6, ni.est_lm_done > 0.0 ? [&] { double u = 0.0; for (const auto & x : rp_done) { u += x.us; } return u / ni.est_lm_done; }() : 0.0);
+                } else {
+                    rp_split = m == LM_NEXT_SPLIT;
+                    if (split_auto) { llama_lm_split_now_fork(rp_split ? 1 : 0); }
+                    static int n_log = 0;
+                    if (n_log++ < 400 && !rp_done.empty()) {
+                        LLAMA_LOG_WARN("DECISION layer_major_replan: layer=%u mode=%s last_layer_ms=%.1f rate_lm=%.4g rate_split=%.4g\n", l, rp_split ? "split" : "layer",
+                                rp_done.back().us / 1e3, lm_rate_of(rp_done, false), lm_rate_of(rp_done, true));
+                    }
+                }
+            }
+        }
+        lm_ph = lm_g < lm_phase.size() ? lm_phase[lm_g] : 0; lm_last = lm_g + 1 == lm_n;   // the re-planning may have changed this group
         if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
         llama_lm_window_set_fork((int) lm_groups[lm_g].a, lm_last ? -1 : (int) lm_groups[lm_g].b);
         llama_lm_phase_set_fork(lm_ph);
