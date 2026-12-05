@@ -4684,8 +4684,8 @@ def judge_start_free():
         judge_local_start(auto=False)
         if not w10_run_going():
             import sqlite3
-            remote_sh(machine("pc3"), "schtasks /run /tn gensrv", 60)
-            con = sqlite3.connect(RUNS_DB, timeout=60); judge_sync(con); con.commit(); con.close()
+            con = sqlite3.connect(RUNS_DB, timeout=60); judge_sync(con); con.commit(); con.close()   # the new rows and judge_w10.py to W10 first
+            remote_sh(machine("pc3"), "schtasks /run /tn judge", 60)   # judge.bat runs judge_w10.py --once: starts its server, reads, stops it, exits
     except (Exception, SystemExit) as e:
         print(f"judge: not started: {str(e)[:200]}", flush=True)
 
