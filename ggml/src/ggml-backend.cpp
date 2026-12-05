@@ -232,7 +232,7 @@ ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t 
         // return a dummy buffer for zero-sized allocations
         return ggml_backend_buffer_init(buft, {}, NULL, 0);
     }
-    if (const size_t left = ggml_sim_commit_left_fork(); size > left) {   // GGML_SIM_COMMIT_MB: refused as Windows refuses past its commit limit
+    if (const size_t left = ggml_sim_commit_left_fork(); size > left && !strstr(ggml_backend_buft_name(buft), "NoAccess")) {   // GGML_SIM_COMMIT_MB: refused as Windows refuses past its commit limit (a no-access range is reserved address space, no commit)
         GGML_LOG_WARN("%s: sim-commit: %s refuses %.1f MiB, %.1f MiB of commit left\n", __func__, ggml_backend_buft_name(buft), size / 1048576.0, left / 1048576.0);
         return NULL;
     }
