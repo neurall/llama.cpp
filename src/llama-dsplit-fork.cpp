@@ -815,6 +815,7 @@ double llama_dsplit_split_mu_fork(int64_t pos0) { return g_dsf_split_mu_pos0.loa
 static bool     g_rls_dirty = false;       // a sample since the last flush
 static bool     g_rls_split_loaded = false;   // g_rls_split came from the state file (its prior is then the stored posterior, not the ratio)
 static uint64_t g_dsf_seed = 0;            // the draws of the running request
+static uint64_t g_dsf_call_id = 0;       // counts the calls (the end of each adds one): what a pass knows of "this call"
 static double   g_dsf_call_fill_ms = 0.0;  // the fill walls of the running call (the per-size display takes them out of the call time)
 static bool     g_dsf_redraw = true;       // the last split pass surprised its model (NIS > 1)
 static std::string g_plan_why;             // the learned plan's line for the pass decided last (g_why points into it)
@@ -3159,9 +3160,11 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     g_dsf_plan_last.lo = std::min(mu1_0, mu2_0);
     g_dsf_split_mu_pass.store(mu2_0); g_dsf_split_mu_pos0.store(pos0);   // the split's mean for this pass: the one-card side books its regret against it (C17)
     // INV fill twice (planner-rules.md I2): a fill charged to a call that already paid one
-    if (fill_est > 0.0 && g_dsf_call_fill_ms > 0.0) { dsplit_inv("fill-twice", format("a fill %.2f s charged to a call that filled %.0f ms already", f_mu / 1e6, g_dsf_call_fill_ms)); }
+    static int64_t refill_paid_pos0 = -2;   // a one-card pick in this call that paid the refill (r_mu) took the copies knowingly: their refill is no second charge
+    if (fill_est > 0.0 && g_dsf_call_fill_ms > 0.0 && refill_paid_pos0 != (int64_t) g_dsf_call_id) { dsplit_inv("fill-twice", format("a fill %.2f s charged to a call that filled %.0f ms already", f_mu / 1e6, g_dsf_call_fill_ms)); }
     // INV overrule (I1): the pick's mean is above the other's by both sigmas and it is no trial (a worse known)
     if (!trial && am[choice] > am[1 - choice] + std::sqrt(av[0]) + std::sqrt(av[1])) { dsplit_inv("overrule", format("picked %s at %.2f s against %.2f s", choice ? "split" : "one card", am[choice] / 1e6, am[1 - choice] / 1e6)); }
+    if (choice == 0 && r_mu > 0.0) { refill_paid_pos0 = (int64_t) g_dsf_call_id; }
     const std::string pick_s = trial ? std::string("trial of the ") + (choice ? "split" : "one card") : std::string(choice ? "split" : "one card");
     why = format("plan: pass of %lld tokens at %lldk cells, %d passes left, stake %.0f: one card [%s] %.2f +- %.2f s, split %.2f +- %.2f s (n=%d, nis %.2f) + fill %.2f +- %.2f s (%s, n=%d); "
                  "means one %.2f, split %.2f, fill %.2f, gain this pass %.2f, call %.2f%s: %s (p_split %.2f; ratio %.2f vs r 1.83, logged only)",
@@ -3836,7 +3839,7 @@ void llama_dsplit_report_fork(int64_t n_tokens, int64_t us) {
     g_pending  = -1;
     g_pend_max = 0;
     g_why      = "";
-    { std::lock_guard<llama_checked_mutex> dl(g_dsf_mu); g_dsf_call_fill_ms = 0.0; }   // the next call's fill walls
+    { std::lock_guard<llama_checked_mutex> dl(g_dsf_mu); g_dsf_call_fill_ms = 0.0; g_dsf_call_id++; }   // the next call's fill walls
 }
 
 llama_layer llama_dsplit_layer_fork(const llama_model & model, const llama_layer & l, ggml_backend_dev_t dev) {
