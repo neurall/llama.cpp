@@ -292,6 +292,8 @@ struct dsf_call {
     bool split_prior = true;              // the split never ran on this build: its prior
     const dsf_rls * split = nullptr;      // the split's model (known here: rls_known)
     double f_mu = 0.0, f_v = 0.0;         // the fill owed (us, us^2); 0: the copies are in place
+    double r_mu = 0.0, r_v = 0.0;         // the copies are in place and a one-card pass places its graph over them: the fill a later split pass of the call owes
+                                          // again, charged to the one-card side (planner-rules I2: a call fills once; a one/split/one call refilled, INV fill-twice)
     int seen_before = 0;                  // calls of one pass in this size class (dsf_size_class) decided before in this process
     bool blocks = false;                  // the hand-offs block the host (the start's copy probe): the ratio is a measured cost, above 1 too (dsf_prior_ratio)
     bool ranges = true;                   // the model has a token-range graph (mirror copies): without it the split shortens no compute and is never a trial
@@ -354,7 +356,7 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
         m1 += mu1; v1s += v1; m2 += mu2; v2s += v2;
         ++o.np;
     }
-    o.am[0] = m1; o.am[1] = m2 + c.f_mu; o.av[0] = v1s; o.av[1] = v2s + c.f_v;
+    o.am[0] = m1 + c.r_mu; o.am[1] = m2 + c.f_mu; o.av[0] = v1s + c.r_v; o.av[1] = v2s + c.f_v;
     // No trial of the split on a call its expert upload bounds (prior = U): the split shortens the compute only, so the trial cannot win there, and its sample
     // teaches the split model an upload-bound time it then extrapolates (GLM 3.5 12k, both-splits 2026-11-08: the 2194-token first call, U 5.32 s, was the
     // trial; the 10240-token call then saw split 17.0 +- 9.2 s against one card 6.0 and stayed one card, 648 against 821-839 t/s on the builds that split).

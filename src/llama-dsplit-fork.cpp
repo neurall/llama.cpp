@@ -3130,6 +3130,12 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     }
     double f_mu = 0.0, f_v = 0.0;
     if (fill_est > 0.0) { f_mu = rls_pred(g_rls_fill, &fill_est, &f_v); }
+    // the copies are in place after this call's fill, and more passes follow: a one-card pass now overwrites them (moe_mirror_offsets) and the next split pass
+    // fills again; that refill belongs to the one-card side (I2). The fill's size is the one this call paid (its estimate kept at the decision that filled)
+    static double fill_est_paid = 0.0;
+    if (fill_est > 0.0) { fill_est_paid = fill_est; }
+    double r_mu = 0.0, r_v = 0.0;
+    if (fill_est <= 0.0 && g_dsf_call_fill_ms > 0.0 && fill_est_paid > 0.0 && passes.size() > 1) { r_mu = rls_pred(g_rls_fill, &fill_est_paid, &r_v); }
     // calls of one pass in this size class (a quarter octave of the pass size) decided in this process: how often this pick recurs (the trial's R for a one-pass call)
     static std::map<int, int> seen;
     static int64_t seen_pos0 = -2;
@@ -3138,7 +3144,7 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     if (pos0 != seen_pos0) { seen_pos0 = pos0; seen_before = seen[size_class]++; } else { seen_before = seen[size_class] - 1; }
     dsf_call call;
     call.blocks = g_xb_a > 0.0 || g_xb_b > 0.0; call.ranges = ranges;
-    call.c_one_bench = c_one_bench; call.ratio = ratio; call.split_prior = split_prior; call.split = &g_rls_split; call.f_mu = f_mu; call.f_v = f_v; call.seen_before = seen_before;
+    call.c_one_bench = c_one_bench; call.ratio = ratio; call.split_prior = split_prior; call.split = &g_rls_split; call.f_mu = f_mu; call.f_v = f_v; call.r_mu = r_mu; call.r_v = r_v; call.seen_before = seen_before;
     const dsf_pick_out pk = dsf_pick(passes, call);
     const int choice = pk.choice, np = pk.np;
     const bool trial = pk.trial, upload_bound = pk.upload_bound;
