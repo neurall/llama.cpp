@@ -15021,3 +15021,4 @@ p1d-q4m1-128k-ssd60-planner-pf128k,2026-12-05 18:53:09,bench /mk1/qwen4/Qwen4-35
 p1e-w8-ergo-12k-pf12k1k,2026-12-05 18:54:50,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds p1e variants v test pf12k n=2,,
 p1f-w8-ergo-12k-pf12k1k,2026-12-05 18:58:24,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds p1f variants v test pf12k n=2,,
 p1f-w8-ergo-12k-lm-pf12k1k,2026-12-05 19:23:39,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds p1f variants v test pf12k n=2,,
+p1f-w8-ergo-12k-lm-pf12k1k,2026-12-05 19:25:40,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds p1f variants v test pf12k n=2,,
