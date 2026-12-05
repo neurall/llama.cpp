@@ -3546,6 +3546,12 @@ def server_run(build, env, args, path, body, render=None):
             return res, logf
         _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
         if os.environ.get("PERF_CUT", "0") not in ("", "0") and not _box:   # PERF_CUT=<s>: the planner's pick only (cut_request)
+            if os.environ.get("PERF_MOE_OPTS") is not None:   # this row's mode on the kept server (user 2026-12-05: one load for n modes; the server needs --moe cut)
+                try:
+                    rq = urllib.request.Request(f"http://127.0.0.1:{PORT}/moe-opts", json.dumps({"set": os.environ["PERF_MOE_OPTS"]}).encode(), {"Content-Type": "application/json"})
+                    runlog(f"moe-opts: {urllib.request.urlopen(rq, timeout=30).read().decode(errors='replace')[:200]}")
+                except Exception as ex:
+                    runlog(f"moe-opts failed: {ex}")
             res = cut_request(path, body, float(os.environ["PERF_CUT"]), PORT, logf); t_req[1] = time.time()
             return res, logf
         elif os.environ.get("PERF_SETTLE", "0") not in ("", "0") and not _box:   # PERF_SETTLE=<n>: prompt rate until settled, then a short whole request (settle_request)
@@ -11297,7 +11303,7 @@ def cmd_cell(a):
     if diag_on: print("diagnostics ON: " + ", ".join(diag_on), flush=True)
     # the cell's --env values are this bench process's own environment, so server_run's key (env that differs from it) never saw them: a cell that
     # differed from the one before only by --env reused its kept server and the values never reached a server (2026-10-27, GGML_CUDA_SCRATCH_CHECK=1)
-    env["PERF_CELL_ENV"] = " ".join(sorted(a.env or []))
+    env["PERF_CELL_ENV"] = " ".join(sorted(e for e in (a.env or []) if not e.startswith("PERF_MOE_OPTS=")))   # the mode keys of a cut run go to /moe-opts, not to a new server (one load, n modes)
     t_cell0 = time.time()
     # the server logs this cell finds (inode, size): a log belongs to the cell only when a server start of the cell made it (a start renames the log to .prev,
     # inode kept). By mtime, the last cell's server writing its stop lines after this cell began passed its log off as this cell's (r33-cu "failed" on
