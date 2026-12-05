@@ -193,6 +193,19 @@ def read_row(con, r, url, by_text, start=True):
     return v
 
 
+BUSY = r"N:\dev\fork\tmp\w10busy"   # touched by w10cell.py at every cell's start and end
+
+
+def w10_busy():
+    try:
+        if time.time() - os.path.getmtime(BUSY) < 600: return True
+    except OSError: pass
+    try:   # a cell whose flag went stale (a cell longer than 10 min)
+        out = subprocess.run(["wmic", "process", "where", "name='python.exe'", "get", "CommandLine"], capture_output=True, text=True, timeout=30).stdout
+        return "w10cell.py" in out
+    except Exception: return False
+
+
 def main(d):
     """reads forever: a new runs.db.new from PC1 takes over between batches, so new rows go first; with nothing to read it sleeps"""
     url = "http://127.0.0.1:8190"
@@ -206,6 +219,9 @@ def main(d):
             if v.get("sha"): by_text[v["sha"]] = v
     out = open(vf, "a", encoding="utf8")
     while True:
+        if w10_busy():   # a W10 cell runs (or ran in the last 10 min): the judge server must not share the card (it started mid-gate 2026-12-05 13:02)
+            time.sleep(60)
+            continue
         if not server_up(url):
             print("server down, starting task gensrv", flush=True)
             subprocess.run(["schtasks", "/run", "/tn", "gensrv"], capture_output=True)
