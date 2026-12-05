@@ -3545,6 +3545,12 @@ def server_run(build, env, args, path, body, render=None):
                       "predicted_per_second": gen / max(wall - pms, 1e-3), "prompt_per_second": pn / max(pms, 1e-3), "prompt_ms": pms * 1000}
             return res, logf
         _box = os.environ.get("PERF_BOX", "") if os.environ.get("PERF_BOX") != "off" else ""   # PERF_BOX=off in a list row: stock runs its whole request, its answer is stored (an answer check on stock, 2026-11-25: boxed rows store no text)
+        if os.environ.get("PERF_MOE_OPTS") is not None and not (os.environ.get("PERF_CUT", "0") not in ("", "0") and not _box):   # every row, not only cut ones (12-05: a full row dropped layer-major=1 silently)
+            try:
+                rq = urllib.request.Request(f"http://127.0.0.1:{PORT}/moe-opts", json.dumps({"set": os.environ["PERF_MOE_OPTS"]}).encode(), {"Content-Type": "application/json"})
+                runlog(f"moe-opts: {urllib.request.urlopen(rq, timeout=30).read().decode(errors='replace')[:200]}")
+            except Exception as ex:
+                runlog(f"moe-opts failed: {ex}")
         if os.environ.get("PERF_CUT", "0") not in ("", "0") and not _box:   # PERF_CUT=<s>: the planner's pick only (cut_request)
             if os.environ.get("PERF_MOE_OPTS") is not None:   # this row's mode on the kept server (user 2026-12-05: one load for n modes; the server needs --moe cut)
                 try:
