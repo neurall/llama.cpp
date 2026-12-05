@@ -12338,14 +12338,14 @@ def cmd_stop(a):
                 av = procs[p][0]
                 for k, x in enumerate(av):
                     if x in ("-b", "--build") and k + 1 < len(av): builds |= {b for b in av[k + 1].split(",") if b}
-        for p in targets:
-            if builds and is_tool(procs[p][0]) and any(f"/{b}/" in procs[p][0][0] for b in builds):
-                pick.add(tops.index(top_of(p)) + 1)
+        # only a kept server that is a task of its own (top of its tree) goes with the list; a server inside another list's tree is that list's (adding its whole
+        # task stopped a running lmsplita when lmcurveq4 on the same build was stopped, 2026-12-05)
+        kept_srv = {p for p in targets if builds and top_of(p) == p and is_tool(procs[p][0]) and any(f"/{b}/" in procs[p][0][0] for b in builds)}
         bad = sorted(n for n in pick if not 1 <= n <= len(tops))
         if bad:
             print(f"stop: no task {bad} (running: 1..{len(tops)}); nothing stopped")
             return
-        keep = {tops[n - 1] for n in pick}
+        keep = {tops[n - 1] for n in pick} | kept_srv
         targets = {p for p in targets if top_of(p) in keep}
         scripts &= targets
     for p in sorted(targets, key=lambda q: (tops.index(top_of(q)), q)):
