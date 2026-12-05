@@ -74,6 +74,7 @@ extern "C" {
 
 // check that each folded weight in the graph gets its Hadamard transform, and each latent lookup gets the inverse
 // without this check, an arch that skips the transform helpers loads and computes wrong results
+static double g_lm_churn = 1.0;   // fork: the passes' later-pass drive bytes, measured over modelled (lm_churn_feed), on passes calls of this process
 static uint32_t g_decode_n_tokens = 0;   // tokens of the decode call in progress, for the stats of llama_process
 static bool     g_decode_pass = false;   // that call runs prompt passes (call_is_pass, src/llama-estimate-fork.h); false: a token, or a decode call of a few tokens
 static constexpr uint32_t k_pass_granule = 32;    // prompt passes are sized in steps of this many tokens: the smallest pass, the one that cannot shrink any more
@@ -5923,6 +5924,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
     const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
+    struct lm_meas_t {   // a passes call's drive bytes and re-reads (the RAM pool's per-expert read epoch: read twice in a call = evicted and revisited), at its end
+        bool on = false; double c0 = 0.0, h0 = 0.0, M = 0.0, later = 0.0; uint32_t k = 0;
+        ~lm_meas_t() {
+            if (!on) { return; }
+            struct ggml_rampool_stats r1; ggml_rampool_stats_fork(&r1, false);
+            if ((double) r1.cold_bytes < c0 || (double) r1.churn_bytes < h0) { return; }   // the stats were reset in between: no measure
+            const double all = (double) r1.cold_bytes - c0, again = (double) r1.churn_bytes - h0, prev = g_lm_churn;
+            g_lm_churn = lm_churn_feed(prev, all, M, later, k);
+            LLAMA_LOG_WARN("DECISION layer_major_churn: passes=%u drive_gb=%.2f reread_gb=%.2f est_drive_gb=%.2f fix=%.2f->%.2f\n",
+                    k, all / 1e9, again / 1e9, (M + (double) (k - 1) * later * prev) / 1e9, prev, g_lm_churn);
+        }
+    } lm_meas;
     bool lm_said = false;   // this call's DECISION layer_major line went out (one a prompt call, user 2026-12-04: "all planner decisions logged with unique keywords")
     const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
     if (lm_size != 0 && !lm_replay && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {
@@ -5945,6 +5958,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 double ms_lm = 0.0, ms_pass = 0.0;   // the estimators' ms per prompt token of both ways: the rule takes the passes when they are estimated faster
                 {
                     lm_in e = in;
+                    e.churn_fix = g_lm_churn;   // the churn measured on earlier passes calls (lm_churn_feed)
                     e.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
                     const uint32_t c2 = lm_chunk_max(e), cm = c2 > 0 ? c2 : lm_chunk_max(e, 1);
                     const uint32_t ch = cm > 0 ? std::min(cm, n_ubatch_call) : n_ubatch_call;
@@ -5954,6 +5968,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 }
                 const bool take = lm_default_take(M, in.hold_b, passes, ms_lm * 1e3 * (double) n_tokens_all, ms_pass * 1e3 * (double) n_tokens_all);
                 if (take) { lm_groups = lm_fixed_groups(L, 1); }
+                else {   // passes: the call's re-reads teach the churn share at its end (lm_meas)
+                    ggml_rampool_epoch_fork();
+                    struct ggml_rampool_stats r0; ggml_rampool_stats_fork(&r0, false);
+                    double R = 0.0; for (const auto & x : in.layers) { R += std::max(0.0, x.S - x.M); }
+                    lm_meas.on = true; lm_meas.c0 = (double) r0.cold_bytes; lm_meas.h0 = (double) r0.churn_bytes; lm_meas.k = passes;
+                    lm_meas.M = M; lm_meas.later = M > in.hold_b ? lm_passes_later_b(M, R, in.hold_b) : 0.0;
+                }
                 lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=default tokens=%lld passes=%u drive_gb=%.2f hold_gb=%.2f est_ms_tok_layer=%.3f est_ms_tok_passes=%.3f mode=%s\n", (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, ms_lm, ms_pass, take ? "layer" : "passes");
                 LLAMA_LOG_WARN("%s: layer-major default: %lld tokens in %u passes, %.2f GB of experts on the drives only, %.2f GB of room in the RAM pool: %s\n", __func__,
                         (long long) n_tokens_all, passes, M / 1e9, in.hold_b / 1e9, take ? "layer by layer (--moe layer-major=0: passes)" : "passes");
