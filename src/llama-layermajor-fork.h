@@ -15,6 +15,8 @@ struct lm_layer {           // one layer, in compute order
     double S       = 0.0;   // expert bytes the call uploads for it (no block holds them when the call starts); 0: no experts, or all of them on the card
     double M       = 0.0;   // of S, the bytes only the drives have (not in the RAM pool)
     double state_b = 0.0;   // bytes per token of the hidden state a group starting here reads (residual stream, hyper-connection copies, residual checkpoints)
+    double D       = 0.0;   // its non-expert weights in host memory (a dense spill): every graph that runs the layer uploads them
+    double Df      = 0.0;   // of D, the bytes its file serves (no RAM copy): a pass reads them from the drives, a walk once (the walking layer's RAM cache)
 };
 struct lm_card {            // one card's pool at the call's end cells
     double free_b   = 0.0;  // bytes the lend and the ring share once the KV zone and the fixed reserves are out
@@ -143,8 +145,11 @@ static inline double estimate_layermajor_time(const lm_in & in, uint32_t k, lm_p
             S += x.S; M += x.M;
             if (g.kind == LM_STREAMED && x.S > 0.0) { extra += std::ceil(x.S / R) - 1.0; }
         }
-        const double t_ssd  = ssd > 0.0 ? (g.reread ? (double) k : 1.0) * M / ssd : 0.0;
-        const double t_link = link > 0.0 ? ((g.kind == LM_STREAMED ? (double) k : 1.0) * S + n * in.layers[g.a].state_b) / link : 0.0;
+        double D = 0.0, Df = 0.0;
+        for (uint32_t l = g.a; l < g.b; ++l) { D += in.layers[l].D; Df += in.layers[l].Df; }
+        // a spilled layer's dense goes up with every chunk's graph (Ergo 8g p1t: 55 chunks of 288 tokens x 0.3 GiB, ~38 s a layer against ~3.5 for its experts)
+        const double t_ssd  = ssd > 0.0 ? ((g.reread ? (double) k : 1.0) * M + Df) / ssd : 0.0;
+        const double t_link = link > 0.0 ? ((g.kind == LM_STREAMED ? (double) k : 1.0) * S + (double) k * D + n * in.layers[g.a].state_b) / link : 0.0;
         const double t_comp = n * (in.tok_us * (double) (g.b - g.a) + in.entry_us_tok * extra) / L;
         t += g.kind == LM_HELD ? std::max(t_ssd, t_link + t_comp) : std::max({ t_ssd, t_link, t_comp });
         p.ssd_us += t_ssd; p.link_us += t_link; p.comp_us += t_comp;
@@ -199,15 +204,15 @@ static inline double lm_passes_time(const lm_in & in, uint32_t cap, int extra) {
     // each card's link uploads its own layers' experts beside the others': a pass's upload is the slowest card's sum, not all cards' (PC1 2x3090 Qwen3.8 14k at
     // 8 GB / 24 GB: the sum gave 4.79 ms a token, measured 2.48, and the default took layer-major at 4.4)
     std::vector<double> up_card(std::max<size_t>(1, in.cards.size()), 0.0);
-    double M = 0.0, R = 0.0;
+    double M = 0.0, R = 0.0, Df = 0.0;
     for (const auto & x : in.layers) {
         const bool ok = x.card >= 0 && (size_t) x.card < in.cards.size();
         const double link = ok ? in.cards[(size_t) x.card].link_gbs * 1e3 : 0.0;
-        if (link > 0.0) { up_card[(size_t) x.card] += x.S / link; }
-        M += x.M; R += std::max(0.0, x.S - x.M);
+        if (link > 0.0) { up_card[(size_t) x.card] += (x.S + x.D) / link; }   // every pass uploads a spilled layer's dense as well
+        M += x.M; R += std::max(0.0, x.S - x.M); Df += x.Df;
     }
     const double up = *std::max_element(up_card.begin(), up_card.end());
-    return ppx_stream_us(in.n, cap, ppx_stream_pass_us(up, lm_passes_drive_b(M, R, in.hold_b, in.n, cap, in.churn_fix), in.ssd_gbs), in.tok_us + in.entry_us_tok * (double) extra);
+    return ppx_stream_us(in.n, cap, ppx_stream_pass_us(up, lm_passes_drive_b(M, R, in.hold_b, in.n, cap, in.churn_fix) + Df, in.ssd_gbs), in.tok_us + in.entry_us_tok * (double) extra);
 }
 
 // ---- the memory's replay of a chunk: the groups after the first go back to a chunk without applying it again ----
