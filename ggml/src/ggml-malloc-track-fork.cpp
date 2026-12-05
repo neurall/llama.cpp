@@ -93,6 +93,7 @@ __attribute__((tls_model("initial-exec"))) thread_local bool t_ph = false;   // 
 char *            g_va = nullptr;
 size_t            g_va_size = 0;
 char *            g_fence = nullptr;     // the first pool chunk's start: the heap grows past it only through the pool
+char *            g_ph_limit = nullptr;  // the heap's end inside the pool: the unpinned room the pool left it (ggml_pheap_limit_fork); nullptr: none
 size_t            g_ph_fallback = 0, g_ph_fallback_b = 0;   // allocations the heap could not serve (lock busy, no block)
 size_t (*g_ph_take)(char * at, size_t want) = nullptr;   // the pool gives its blocks at `at` (ggml_pheap_take_fn_fork)
 struct ph_chunk { char * p; size_t n; };
@@ -120,6 +121,7 @@ size_t ph_grow(char * at, size_t want, void *) {
     while (got < want) {
         char * a = at + got;
         if (a >= g_va + g_va_size) { break; }
+        if (a >= g_fence && (!g_ph_limit || a >= g_ph_limit)) { break; }   // past the room the pool left unpinned: glibc serves it (a copy into memory across two pinned pieces fails)
         if (a < g_fence) {
             const size_t n = std::min(r2m(want - got), (size_t) (g_fence - a));
             if (!fresh(a, n)) { break; }
@@ -253,6 +255,8 @@ MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes) {
     pthread_mutex_unlock(&g_ph_mu);
     return ok;
 }
+MT_EXP void ggml_pheap_limit_fork(void * lim) { pthread_mutex_lock(&g_ph_mu); g_ph_limit = (char *) lim; pthread_mutex_unlock(&g_ph_mu); }
+MT_EXP void * ggml_pheap_fence_fork(void) { pthread_mutex_lock(&g_ph_mu); void * f = g_fence; pthread_mutex_unlock(&g_ph_mu); return f; }
 MT_EXP bool ggml_pheap_on_fork(void) { pthread_mutex_lock(&g_ph_mu); const bool on = ph_on(); pthread_mutex_unlock(&g_ph_mu); return on; }
 MT_EXP void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want)) { pthread_mutex_lock(&g_ph_mu); g_ph_take = take; pthread_mutex_unlock(&g_ph_mu); }
 MT_EXP void ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b) {
@@ -308,6 +312,8 @@ MT_EXP void * ggml_pheap_chunk_map_fork(size_t bytes) { return malloc(bytes); } 
 MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t) { free(p); return true; }
 MT_EXP void ggml_pheap_take_fn_fork(size_t (*)(char *, size_t)) {}
 MT_EXP bool ggml_pheap_on_fork(void) { return false; }
+MT_EXP void ggml_pheap_limit_fork(void *) {}
+MT_EXP void * ggml_pheap_fence_fork(void) { return nullptr; }
 MT_EXP void ggml_pheap_stats_fork(size_t * a, size_t * b, size_t * c, size_t * d) { *a = *b = *c = *d = 0; }
 }
 #endif
