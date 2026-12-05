@@ -124,8 +124,9 @@ static void llama_cut_timer_fork() {
                 // guard: a micro-batch longer than a minute past the cut (K3.1 in stock placement: 191 s) never reaches a boundary; the server ends then
                 const int64_t tc = ggml_time_us();
                 while (g_cut_abort.load() && ggml_time_us() - tc < 60000000) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
-                if (g_cut_abort.load()) {
-                    LLAMA_LOG_WARN("llama_cut_fork: the call reached no boundary 60 s after the cut: the server ends itself\n");
+                static const bool cut_exit = [] { const char * x = llama_moe_get_opt("cut-exit"); return !x || atoi(x) != 0; }();   // --moe cut-exit=0: wait for the boundary instead
+                if (g_cut_abort.load() && cut_exit) {
+                    LLAMA_LOG_WARN("llama_cut_fork: the call reached no boundary 60 s after the cut: the server ends itself (--moe cut-exit=0 waits)\n");
                     fflush(stdout); fflush(stderr);
                     std::_Exit(0);
                 }
