@@ -2785,7 +2785,9 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const int64_t id = gguf_find_key(g, "general.architecture");
             const std::string a = id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_STRING ? gguf_get_val_str(g, id) : "";
             gguf_free(g);
-            return a == "qwen4exp" || a == "mimo2";
+            // the archs whose builders run the FFN halves (llama-context.cpp lm_arch): Ergo 8g q8b, the default walked a 15.8k prompt as 2 calls of 7936, so the
+            // experts went up twice (73.6 ms a token against 59.6 forced, one call)
+            return a == "qwen4exp" || a == "mimo2" || a == "ergo" || a == "qwen35moe";
         }();
         if (lm_dflt || (lm_opt && strcmp(lm_opt, "0") != 0)) {
             // not params.n_ctx: here it is the fit's starting context (8192 on W10), the KV grows per request; the context clamps n_batch to its own n_ctx

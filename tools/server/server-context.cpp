@@ -4884,7 +4884,7 @@ private:
                                 if (e) { return strcmp(e, "0") != 0; }
                                 char a[64] = {};
                                 return llama_model_meta_val_str(llama_get_model(ctx_tgt), "general.architecture", a, sizeof(a)) > 0 &&
-                                       (strcmp(a, "qwen4exp") == 0 || strcmp(a, "mimo2") == 0);
+                                       (strcmp(a, "qwen4exp") == 0 || strcmp(a, "mimo2") == 0 || strcmp(a, "ergo") == 0 || strcmp(a, "qwen35moe") == 0);   // as common.cpp
                             }();
                             const int pass_off = 4 + (n_pass_plan > 0 ? n_pass_plan : n_todo > 4 + n_ubatch && n_todo <= 4 + 2 * n_ubatch ? (n_todo - 4) / 2 : n_ubatch);
                             const int checkpoint_offsets[] = {lm_on ? 4 : pass_off, 4};
