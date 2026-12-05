@@ -2614,6 +2614,7 @@ llm_graph_qkv llm_graph_context::build_qkv(
                       int   il,
                      bool   reshape) const {
     const int64_t n_embd_q = n_embd_head_q * n_head_q;
+    const int64_t n_tokens = cur->ne[1];   // fork: the rows given (a dense split range has fewer than the graph: views by the graph's count overran it, Ergo 2026-12-05)
     const int64_t n_embd_k = n_embd_head_k * n_head_k;
 
     ggml_tensor * Qcur, * Kcur, * Vcur;
