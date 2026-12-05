@@ -10198,6 +10198,8 @@ def run_list(name, argv):
     ap = argparse.ArgumentParser(prog=f"run.py jobs {name}")
     ap.add_argument("-b", "--build", default="latest"); ap.add_argument("-onl", "-o", "--only", help="rows whose name contains TEXT; comma list: glm-,mimo-"); ap.add_argument("-t", "--test", help="rows whose test is TEXT (comma list): best1k = only the best-prompt input rows, edit4c, tetrisc"); ap.add_argument("-n", "--dry", action="store_true")
     ap.add_argument("-skp", "--skip", help="skip rows whose name contains TEXT; comma list: glm-,mimo-")
+    ap.add_argument("--knobs", help="variants of every row, '|' separated --moe option sets (user 2026-12-05: 6 at once on PC1's two cards with --slots 3): "
+                    "--knobs 'rampool=0|pin-threads=1' runs each row once per set, named ROW-k1, ROW-k2, ...; an empty set is the row as it is")
     ap.add_argument("--keep-going", "-kg", dest="keep_going", action="store_true", help="run every cell even after one failed (default: the list stops at the first failed cell and writes q5h/<list>.resume)")
     ap.add_argument("-ng", "--gpus", dest="n_gpus", type=int, metavar="N", help="use only N cards: the best N (fastest slot, then fastest card), the fastest one last; 0 = CPU only. Remote machines (-pc) and this host")
     ap.add_argument("-ev", "--evlog", dest="evlog", default=None, metavar="CATS", help="dev event log on for these categories only (comma list of sched,graph,copy,sync,gpu,upload,rampool,loader,planner,pool,decode,server,sys, or all). Off by default; every category costs time, so ask only for what the question needs. Read with run.py evlog")
@@ -10395,6 +10397,10 @@ def run_list(name, argv):
             return dict(r, test=p if p.startswith("pf") or p in _known else "pf" + p)
         rows = [dict(_ps(p, r), name=r["name"].split("-")[0] + "-" + p) for r in _first.values() for p in o.ps]
     rows = [r for r in rows if not o.skip or not any(x in r["name"] for x in o.skip.split(","))]
+    if o.knobs:   # each row once per knob set: the set's --moe options appended (merge_moe joins them with the row's own)
+        _ks = o.knobs.split("|")
+        rows = [dict(r, name=f"{r['name']}-k{i + 1}", args=((r.get("args") or "") + (f" --moe {k.strip()}" if k.strip() else "")).strip()) for r in rows for i, k in enumerate(_ks)]
+        for i, k in enumerate(_ks): print(f"knob set k{i + 1}: {k.strip() or '(the row as it is)'}")
     if o.ub:   # the micro-batch sweep: each row once per size
         if "-ub" in AUTO_FLAGS:   # strip_ctx_ours drops -ub from every cell (full auto): the sweep would run the automatic pass under new names (2026-12-01, lmv-off-ub768)
             sys.exit("run: -ub is dropped from every cell (AUTO_FLAGS, full auto); sweep a size with an engine knob in the row args instead, e.g. --moe lm-chunk=N")
