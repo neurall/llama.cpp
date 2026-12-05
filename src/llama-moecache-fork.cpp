@@ -10748,14 +10748,14 @@ static std::unordered_map<char *, size_t> g_rp_piece;   // chunk -> its piece si
 extern "C" GGML_API void ggml_pheap_limit_fork(void * lim);
 extern "C" GGML_API void * ggml_pheap_fence_fork(void);
 extern "C" GGML_API bool ggml_pheap_on_fork(void);
-// The pool heap's room inside the pool: the lowest chunks (the coldest experts) up to --moe heap-room=MiB (default 1024) stay unpinned, the heap grows only there.
+// The pool heap's room inside the pool: the lowest chunks (the coldest experts) up to --moe heap-room=MiB (default 8192) stay unpinned, the heap grows only there.
 // A malloc'd buffer inside pinned pieces could lie across two registrations and a CUDA copy into it fails (ids_host in mul_mat_id, Ergo rel_q4zd 2026-12-05).
 static std::atomic<char *> g_heap_room_end{nullptr};
 static bool rp_heap_room(char * p, size_t n) {
     if (!ggml_pheap_on_fork()) { return false; }
     char * f = (char *) ggml_pheap_fence_fork();
     const char * v = moe_opt("heap-room");
-    const size_t room = (v ? (size_t) strtoull(v, nullptr, 10) : 1024) << 20;
+    const size_t room = (v ? (size_t) strtoull(v, nullptr, 10) : 8192) << 20;   // 8 GiB: a layer-major call grew 5.5 GiB outside a 1 GiB room (Ergo 12k run 2, rel_q4zf: glibc beside the pool, guard kill at 0.7 GiB)
     if (!f || p < f || (size_t) (p - f) >= room) { return false; }
     for (char * e = g_heap_room_end.load(); e < p + n && !g_heap_room_end.compare_exchange_weak(e, p + n); ) {}
     return true;
