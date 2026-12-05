@@ -537,6 +537,25 @@ static void test_next_pick() {
     check("next: passes estimate (corrected 2400) above the walk's rest (2000): keep walking", lm_next_pick(in6) == LM_NEXT_LM);
 }
 
+static void test_passes_min() {
+    // W10 Inkling 12k (rel_q4zm_w10, 2026-12-05): 6400 tokens, VRAM cap 4736, a 4736-token host buffer of 849 MiB, 304 MiB free beside the margin, an 8 GiB
+    // pool that lends: 2 passes. The build cut to 1696 tokens (no loan) = 4 passes: waste
+    pass_room r; r.n_tokens = 6400; r.ub_max = 4736; r.granule = 32;
+    r.host_fixed = 50e6; r.host_per_tok = (849.0 * 1048576 - 50e6) / 4736; r.ram_room = 304.0 * 1048576; r.pool_lend = 8.0 * 1073741824;
+    check("passes_min: W10 Inkling, the pool lends: 2 passes", passes_min(r) == 2);
+    pass_room r0 = r; r0.pool_lend = 0.0;
+    check("passes_min: no loan: the RAM cuts the pass (4 or more)", passes_min(r0) >= 4);
+    // VRAM: a graph of 0.2 MiB a token beside 1 GiB of room caps the pass at ~4.9k (the RAM is no limit)
+    pass_room v; v.n_tokens = 12000; v.granule = 256; v.vram_room = 1.0 * 1073741824; v.vram_fixed = 64e6; v.vram_per_tok = 0.2 * 1048576;
+    check("passes_min: VRAM caps the pass: 3 passes for 12000 tokens", passes_min(v) == 3);
+    v.vram_room = 4.0 * 1073741824;
+    check("passes_min: more VRAM: one pass", passes_min(v) == 1);
+    pass_room l = v; l.vram_room = 0.5 * 1073741824;
+    check("passes_min: layer-major chunks by the same rule (0.5 GiB: 6 chunks of ~2.1k)", passes_min(l) == 6);
+    pass_room z; z.n_tokens = 100; z.granule = 256;
+    check("passes_min: a call under one granule: one pass", passes_min(z) == 1);
+}
+
 int main() {
     test_groups();
     test_time();
@@ -548,6 +567,7 @@ int main() {
     test_replay();
     test_order();
     test_next_pick();
+    test_passes_min();
     if (g_fail > 0) {
         printf("%d tests failed\n", g_fail);
         return 1;
