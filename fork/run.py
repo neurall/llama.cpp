@@ -3260,10 +3260,9 @@ def cut_request(path, body, cut_s, port, logf=None):
             with open(logf, errors="replace") as f: f.seek(pos); txt = f.read()
             if not seen and re.search(pat, txt): seen = True; t_dec = time.time() - t0
             mc = re.search(r"llama_cut_fork: prompt cut at ([\d.]+) s .*?, ([\d.]+) ms a token", txt)
-            if mc:   # the server cut itself and ended (--moe cut): its token time is the row's; the kept server is gone
+            if mc:   # the server cut the call (--moe cut): its token time is the row's; the server stays up for the next row (one load, n modes: it is still the kept server;
+                # removing KEPT here, from when the cut ended the server, left the next cell waiting forever for the VRAM that server holds, 2026-12-05)
                 ms_log = float(mc.group(2)); seen = seen or bool(re.search(pat, txt)); t_dec = t_dec or float(mc.group(1))
-                try: os.remove(KEPT)
-                except OSError: pass
                 break
             lg = None
             for m in re.finditer(r"layer-major layer \d+/\d+ after [\d.]+ s: ([\d.]+) ms a token|prompt pass \d+/\d+: (\d+) tokens in ([\d.]+) s", txt):
