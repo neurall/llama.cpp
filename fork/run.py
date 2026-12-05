@@ -4911,6 +4911,13 @@ def store(row, build, test, rec, note, hw, vstr):
             if _mm and row.get("ok", 1):
                 row["ok"] = 0; row["note"] = ("MMAP: " + _mm + " | " + str(row.get("note") or ""))[:400]
                 print(f"MMAP READ in {build}: {_mm[:120]} (rule: no mmap reads), row stored as failed", flush=True)
+            # user 2026-12-05 "mark each stock placement run as failure": our build that fell back to stock placement (the cache did not fit) did not run the fork;
+            # only a row that asks for stock itself (--moe off / mode=stock) or a stock build is exempt
+            _args = " ".join(str(x) for x in (rec.get("args"), row.get("args")) if x)
+            _sp = re.search(r"DECISION placement: stock \(([^)]{0,160})", _lt)
+            if _sp and "stock" not in build and not re.search(r"--moe[ =]off\b|mode=stock|\boff\b,", _args) and row.get("ok", 1):
+                row["ok"] = 0; row["note"] = ("STOCK PLACEMENT: " + _sp.group(1) + " | " + str(row.get("note") or ""))[:400]
+                print(f"STOCK PLACEMENT in {build}: {_sp.group(1)[:120]} (rule: a fork row that fell back to stock is a failure), row stored as failed", flush=True)
             break
     if not row.get("driver"):   # the loaded kernel module, read from /proc (no nvidia-smi: it can mismatch the module and costs NVML calls); a remote cell sets its own
         try:
