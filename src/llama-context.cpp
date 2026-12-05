@@ -106,9 +106,12 @@ static void llama_cut_timer_fork() {
                 const double el = (ggml_time_us() - t0) / 1e6;
                 if (el < g_cut_get()) { continue; }
                 const int64_t n = g_cut_total;
-                if (n > 0) {   // the request's tokens over its time (a call's fraction counted by its marks)
-                    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token, %.1f i/s (the request's, from its start; the last mark %.3f ms); the call stops, the server stays up\n",
-                            el, g_cut_get(), (long long) n, el * 1e3 / (double) n, (double) n / el, g_cut_ms.load());
+                if (n > 0) {   // the request's tokens done at its last mark over the time to that mark: over the cut time instead, a pass that had not
+                    // ended counted 0, so rows were steps of one pass (Qwen4 128k: 1526.7 = 45824 / 30.0 in rows of every mode and build, 2026-12-05)
+                    const int64_t tm = g_cut_tm;
+                    const double el_m = tm > t0 ? (tm - t0) / 1e6 : el;
+                    LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token, %.1f i/s (the request's, from its start to its last mark at %.1f s; the last mark %.3f ms); the call stops, the server stays up\n",
+                            el, g_cut_get(), (long long) n, el_m * 1e3 / (double) n, (double) n / el_m, el_m, g_cut_ms.load());
                 } else {
                     LLAMA_LOG_WARN("llama_cut_fork: prompt cut at %.1f s (--moe cut=%g): %lld tokens done, %.3f ms a token (a bound: no token time yet, slower than this); the call stops, the server stays up\n",
                             el, g_cut_get(), (long long) n, n > 0 ? el * 1e3 / (double) n : el * 1e3);
