@@ -12628,10 +12628,11 @@ bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { ret
 // each pass streams the experts once more (57.7 GB a pass), its prompt fell to 54 from 88 i/s (Qwen3.8 14k, W10 8 GB, 16 GB RAM, 2026-11-29).
 size_t llama_moe_cache_rp_give_fork(size_t bytes) {
     moe_cache * mc = g_cache;
-    // --moe rp-give=1: a pass takes RAM from the pool instead of being cut. Off by default: the loan stayed with the pass's host buffer into decode (W10 8 GB Inkling
-    // 12k: pool 4.4 -> 1.0 GiB, 27% of decode misses from SSD, 25.6 -> 12.9 o/s; prompt 371 -> 446 i/s; request 73 -> 109 s, 2026-11-29). Decode's first call now
-    // releases that buffer and takes the loan back (llama_moe_cache_rp_repay_fork); the default waits for that A/B
-    static const bool on = [] { const char * e = moe_opt("rp-give"); return e && atoi(e) != 0; }();
+    // a pass takes RAM from the pool instead of being cut (default on since 2026-12-05; --moe rp-give=0: cut as before). A cut pass streams every expert once more
+    // (W10 Inkling 12k, rel_q4zm_w10: an 849 MiB buffer beside 304 MiB free cut 4736 -> 1696 tokens, 2 -> 4 passes, prompt 510 -> 340 i/s), a loan costs the
+    // lent bytes' reads from the drive. It was off because the loan stayed into decode (W10 Inkling 11-29: decode 25.6 -> 12.9 o/s); decode's first call now
+    // releases the buffer and takes the loan back (llama_moe_cache_rp_repay_fork)
+    static const bool on = [] { const char * e = moe_opt("rp-give"); return !e || atoi(e) != 0; }();
     if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return 0; }
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
