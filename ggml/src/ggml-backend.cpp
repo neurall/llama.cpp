@@ -2101,6 +2101,7 @@ struct sched_rd_ring {
     ggml_backend_event_t  ev[GGML_SCHED_RD_CHUNKS];
     bool                  used[GGML_SCHED_RD_CHUNKS];
     int                   next;
+    int                   n;      // chunks it has: GGML_SCHED_RD_CHUNKS, fewer when host memory was short at its first read
 };
 
 struct sched_pf_ring {
@@ -3195,12 +3196,18 @@ static struct sched_rd_ring * ggml_backend_sched_rd_ring(ggml_backend_sched_t sc
     }
     if (!R && sched->rd_n_rings < GGML_SCHED_MAX_PF_RINGS) {
         ggml_backend_buffer_type_t hb = ggml_backend_dev_host_buffer_type(dev);
-        ggml_backend_buffer_t b = hb ? ggml_backend_buft_alloc_buffer(hb, GGML_SCHED_RD_SLOT*GGML_SCHED_RD_CHUNKS) : NULL;
+        // fewer chunks when the host is short (a commit limit: W10 without a page file, GGML_SIM_COMMIT_MB): 4 at least, so a batch read's 32 MiB in flight
+        // never reaches the chunk being filled (Ergo 8g p1i: 512 MiB refused with 140 MiB of commit left, the copy then read the weight's no-access space)
+        ggml_backend_buffer_t b = NULL;
+        int nc = GGML_SCHED_RD_CHUNKS;
+        for (; hb && !b && nc >= 4; nc /= 2) { b = ggml_backend_buft_alloc_buffer(hb, GGML_SCHED_RD_SLOT*(size_t) nc); if (b) { break; } }
         if (b) {
+            if (nc < GGML_SCHED_RD_CHUNKS) { GGML_LOG_WARN("%s: the read ring of %s has %d chunks of %d MiB, not %d (host memory short)\n", __func__, ggml_backend_dev_name(dev), nc, (int) (GGML_SCHED_RD_CHUNK >> 20), GGML_SCHED_RD_CHUNKS); }
             R = &sched->rd_ring[sched->rd_n_rings++];
             R->dev = dev;
             R->buf = b;
-            for (int i = 0; i < GGML_SCHED_RD_CHUNKS; i++) { R->ev[i] = ggml_backend_event_new(dev); }
+            R->n   = nc;
+            for (int i = 0; i < nc; i++) { R->ev[i] = ggml_backend_event_new(dev); }
         }
     }
     return R;
@@ -3209,7 +3216,7 @@ static struct sched_rd_ring * ggml_backend_sched_rd_ring(ggml_backend_sched_t sc
 static int ggml_backend_sched_rd_slot(struct sched_rd_ring * R) {
     const int i = R->next;
     if (!R->ev[i]) { return -1; }
-    R->next = (i + 1) % GGML_SCHED_RD_CHUNKS;
+    R->next = (i + 1) % R->n;
     if (R->used[i]) {
         const int64_t t0 = ggml_time_us();
         ggml_backend_event_synchronize(R->ev[i]);
@@ -3371,7 +3378,7 @@ static void ggml_backend_sched_upload_weight_ranges(ggml_backend_sched_t sched, 
         while (R && k1 < fr.size() && fr[k1].n <= GGML_SCHED_RD_CHUNK) {
             const size_t need = ((fr[k1].n + 4095) & ~(size_t) 4095) + slack;
             if (pos + need > GGML_SCHED_RD_SLOT) {
-                if (n_slots == GGML_SCHED_RD_CHUNKS/2) { break; }
+                if (n_slots == R->n/2) { break; }
                 slot = ggml_backend_sched_rd_slot(R);
                 if (slot < 0) { break; }
                 n_slots++; pos = 0;
@@ -3439,6 +3446,21 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
         R->used[i] = true;
         g_up_stat[2] += len; g_up_stat[3] += 1;
         done += len;
+    }
+    if (done < n && !R && g_moe_read_fn(input, 0, 0, NULL, 0, g_moe_read_ud) != NULL) {
+        // no ring at all: a pageable chunk, one read and one copy at a time. Never input->data: a weight its file serves may have no bytes there (no-access space)
+        static bool said = false;
+        if (!said) { said = true; GGML_LOG_WARN("%s: no pinned read ring: %s and the file weights after it go through a pageable %d MiB chunk, one at a time\n", __func__, input->name, (int) (GGML_SCHED_RD_CHUNK >> 20)); }
+        std::vector<char> tmp(GGML_SCHED_RD_SLOT);
+        ggml_backend_synchronize(backend);   // the splits before may still read input_cpy
+        while (done < n) {
+            const size_t len = std::min(GGML_SCHED_RD_CHUNK, n - done);
+            const void * got = g_moe_read_fn(input, off + done, len, tmp.data(), tmp.size(), g_moe_read_ud);
+            if (!got) { break; }
+            ggml_backend_tensor_set(input_cpy, got, off + done, len);   // synchronous: tmp is free again on return
+            g_up_stat[2] += len; g_up_stat[3] += 1;
+            done += len;
+        }
     }
     if (done < n) {
         ggml_backend_tensor_set_async(backend, input_cpy, (const char *) input->data + off + done, off + done, n - done);
@@ -5761,7 +5783,7 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
         }
     }
     for (int r = 0; r < sched->rd_n_rings; r++) {   // every stream was synchronized above: no copy reads these chunks now
-        for (int i = 0; i < GGML_SCHED_RD_CHUNKS; i++) { ggml_backend_event_free(sched->rd_ring[r].ev[i]); }
+        for (int i = 0; i < sched->rd_ring[r].n; i++) { ggml_backend_event_free(sched->rd_ring[r].ev[i]); }
         ggml_backend_buffer_free(sched->rd_ring[r].buf);
     }
     ggml_gallocr_free(sched->galloc);

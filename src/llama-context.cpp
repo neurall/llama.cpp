@@ -6328,8 +6328,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             ggml_backend_buffer_type_t hb = od ? ggml_backend_dev_host_buffer_type(od) : nullptr;
             lb.reset(ggml_backend_buft_alloc_buffer(hb ? hb : ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float)));
             if (!lb && hb) { lb.reset(ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float))); }   // no pinned memory left: pageable
-            GGML_ASSERT(lb && "layer-major: no host memory for the state rows");
         }
+        if (!lb) {   // no host memory for them (a commit limit: Ergo 8g p1i, 493 MiB refused with 65 MiB left): this call runs as passes, not an abort
+            LLAMA_LOG_WARN("%s: layer-major: no host memory for the state rows (%.1f MiB): this call of %lld tokens runs as passes\n", __func__,
+                           lm_state_n * sizeof(float) / 1048576.0, (long long) n_tokens_all);
+            lm_groups.clear(); lm_phase.clear();
+            lm_n = 1; lm_state_n = 0;
+        }
+    }
+    if (lm_n > 1) {
+        std::lock_guard<std::mutex> lk(lm_buf_mtx);
+        auto & lb = lm_bufs[this];
         lm_state_p = (float *) ggml_backend_buffer_get_base(lb.get());
         static const bool carry_pin = [] { const char * x = llama_moe_get_opt("lm-carry-pin"); return x && atoi(x) != 0; }();
         if (carry_pin && g_lm_carry_owner != this) {   // the carried rows pinned as the state rows: the copies in at the link's rate, out async
