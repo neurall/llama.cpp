@@ -2472,15 +2472,12 @@ def _server_start_once(build, env, args):
         env = {**env, "LLAMA_CPU_BW_PROBE": "fresh"}
     with open(logf, "w") as lf:
         _cpus = joe["cpus"] if joe else os.environ.get("RUN_SLOT_CPUS")   # --pcs: the slot's own whole cores (slot_cpus)
-        if _cpus and not joe:   # --pcs: threads = the slot's physical cores (rows carry -t 8: 8 threads on 2 cores fought each other, user 2026-12-05 "pin cores per server")
-            _sib = set()
-            for _c in _cpus.split(","):
-                try: _sib.add(open(f"/sys/devices/system/cpu/cpu{_c}/topology/thread_siblings_list").read().strip())
-                except OSError: _sib.add(_c)
-            _t = str(max(1, len(_sib))); args = list(args)
-            for _i, _a in enumerate(args):
-                if _a in ("-t", "--threads") and _i + 1 < len(args): args[_i + 1] = _t
-            if "-t" not in args and "--threads" not in args: args += ["-t", _t]
+        if _cpus and not joe:   # --pcs: the slot's taskset is its machine, the engine's auto threads read that affinity (cpu-topo-fork): the rows' -t/-tb (W10's 8 cores
+            # when run without slots) are dropped (user 2026-12-05: "why you use -t -tb if we have auto"; 8 threads on 2 cores fought each other)
+            args = list(args); _k = 0
+            while _k < len(args):
+                if args[_k] in ("-t", "--threads", "-tb", "--threads-batch") and _k + 1 < len(args): del args[_k:_k + 2]
+                else: _k += 1
         p = subprocess.Popen(WRAP + (["taskset", "-c", _cpus] if _cpus else []) + [os.path.join(HERE, build, "llama-server"), "-m", MODEL, "--port", str(PORT)] + ([] if BARE else ["-np", "1"])
                              + args, stdout=lf, stderr=subprocess.STDOUT, env=env, preexec_fn=None if DETACH[0] else _die_with_parent, start_new_session=DETACH[0])
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "memwatch", str(p.pid), logf]
