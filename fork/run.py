@@ -4921,7 +4921,10 @@ def store(row, build, test, rec, note, hw, vstr):
             # user 2026-12-05 "mark in runs not as failed but as stock ... we know we can release but needs work in future": our build that fell back to stock placement
             # (the cache did not fit) ran stock; the row stays ok and is marked STOCK, so the gap is visible (a row that asks for stock itself, or a stock build, is not marked)
             _args = " ".join(str(x) for x in (rec.get("args"), row.get("args")) if x)
-            _sp = re.search(r"DECISION placement: stock \(([^)]{0,160})", _lt)
+            # the LAST placement line decides: the dense spill logs "stock (the cache cannot fit ...)" first and then "cache, dense spill" when it fits after the
+            # spill (wave 7, 2026-12-05: every cell marked STOCK, only 2 ran stock)
+            _pl = re.findall(r"DECISION placement: [^\n]{0,200}", _lt)
+            _sp = re.match(r"DECISION placement: stock \(([^)]{0,160})", _pl[-1]) if _pl else None
             if _sp and "stock" not in build and not re.search(r"--moe[ =]off\b|mode=stock|\boff\b,", _args):
                 row["note"] = ("STOCK: " + _sp.group(1) + " | " + str(row.get("note") or ""))[:400]
                 print(f"\033[33mSTOCK\033[0m {build}: fell back to stock placement ({_sp.group(1)[:120]}); row kept, marked STOCK (fork work needed)", flush=True)
