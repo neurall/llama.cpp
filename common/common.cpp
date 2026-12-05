@@ -2605,7 +2605,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         if (!place.cache && cacheable && n_gpu > 0 && !shared_ram && f != "stock" && cache_need > vram_free) {
             const std::vector<double> dl = common_model_dense_per_layer(params.model.path);
             const double fixed = (double) (((size_t) 3 << 29) + ((size_t) n_gpu << 28));   // KV and compute buffers, as cache_need counts them
-            const double non_layer = (double) (model_size - expert_bytes) - [&] { double t = 0; for (double x : dl) { t += x; } return t; }();   // output, norms
+            double non_layer = (double) (model_size - expert_bytes) - [&] { double t = 0; for (double x : dl) { t += x; } return t; }();   // output, norms
             // the pool's least: a stream ring, not a whole layer (Ergo: 4 GiB of experts a layer against 6.9 GiB free left no room and the spill never ran on W10)
             // --moe spill-hold=1 (dense_passes, user 2026-12-05 "split dense"): room for one whole layer of experts, so a layer-major prompt holds the layer over its
             // chunks (Ergo 8g, p1f: a 4.43 GB layer did not fit, 36 chunks copied it 36 times, 41 s a layer); with no room left beside it every layer's dense spills
@@ -2614,7 +2614,14 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const double layer_exps = (double) expert_bytes / std::max<size_t>(1, dl.size());
             const double expert_least = hold ? layer_exps : std::min(layer_exps, (double) ((size_t) 1 << 30));
             double room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least;
-            if (hold && room <= 0 && (double) vram_free - fixed - std::max(0.0, non_layer) > 0) { room = 1.0; }   // all dense spills, the layer still fits
+            // short of room (user 2026-12-05: "thats the whole point to create pressure, we need to solve smart"): the output weight goes to RAM too (a prompt
+            // pass computes the logits of one row; Qwen3.6 35B on 2.0 GiB: 0.5 GiB of it was all the "outside the layers" that made the spill refuse)
+            bool spill_out = false;
+            if (room <= 0) {
+                const double out_b = (double) common_model_tensor_bytes(params.model.path, [](const char * name) { return strcmp(name, "output.weight") == 0; });
+                if (out_b > 0) { spill_out = true; non_layer -= out_b; room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least; }
+            }
+            if (room <= 0 && (double) vram_free - fixed - std::max(0.0, non_layer) > 0) { room = 1.0; }   // all dense spills, the stream ring (or held layer) still fits
             const int k = moe_spill_from(dl, room);
             LOG_WRN("%s: dense spill: %zu layers, %.1f GiB of dense weights in them, room %.1f GiB: spill from layer %d\n", __func__, dl.size(),
                     [&] { double t = 0; for (double x : dl) { t += x; } return t / 1073741824.0; }(), room / 1073741824.0, k);
@@ -2633,6 +2640,11 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 auto & tbo = params.tensor_buft_overrides;
                 tbo.insert(std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; }),
                         llama_model_tensor_buft_override{ keep.back().c_str(), ggml_backend_cpu_buffer_type() });
+                if (spill_out) {
+                    tbo.insert(std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; }),
+                            llama_model_tensor_buft_override{ "^output\\.weight$", ggml_backend_cpu_buffer_type() });
+                    LOG_WRN("%s: dense spill: output.weight stays in RAM too (no room beside the KV and buffers)\n", __func__);
+                }
                 use_cache = true; g_moe_place_stock = false;
                 decide_fork("placement", "cache, dense spill", string_format("the dense weights of layers %d-%zu (%.1f GiB) stay in RAM, layers 0-%d keep theirs on the "
                         "card (%.1f GiB of room beside %.1f GiB of KV and buffers and one layer's experts): prompt passes take the spilled dense part to the card, decode "
