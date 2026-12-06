@@ -204,6 +204,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-cacheskip-fork.cpp)       # the expert cache says why it leaves layers out, a WARN when it is left with none (src/llama-cacheskip-fork.h), no GPU
     llama_build_and_test(test-hotship-fork.cpp)         # where the shipped hot map is read: beside the program, or --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h), no GPU
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
+    llama_build_and_test(test-spec-window-fork.cpp)     # the lookup draft's verify window per round (common/spec-depth-fork.h, spec_window_fork), a simulated slot, no GPU
     llama_build_and_test(test-spec-depth-fork.cpp)      # the server's draft depth from the rounds' own estimates, a simulated slot with rebuild costs (common/spec-depth-fork.h), no GPU
     llama_build_and_test(test-bellsize-fork.cpp)        # the decode bell's pool size beside a spinning decode team (src/llama-bellsize-fork.h), no GPU
     llama_build_and_test(test-hotpath-fork.cpp)         # a slow OS call inside a decode layer's host work is counted, an exempt one and another thread's are not (src/llama-hotpath-fork.h), no GPU

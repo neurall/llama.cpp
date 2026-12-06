@@ -1,0 +1,67 @@
+// the lookup draft's verify window (common/spec-depth-fork.h, spec_window_fork): a simulated slot with a per-row cost and a per-draft acceptance; the pick
+// must reach the window with the most tokens per time, and drop drafts that do not pay
+#include "../common/spec-depth-fork.h"
+#include <cassert>
+#include <cstdio>
+#include <random>
+static int unbuf = (setvbuf(stdout, nullptr, _IONBF, 0), 0);
+
+// rounds of a simulated reply: round time = base + row * rows (+-noise); draft k holds with chance qk while the ones before it did. Returns tokens per ms.
+static double run(double base_us, double row_us, double qk, int prop, bool policy, unsigned seed, int * last_pick) {
+    spec_window_fork w;
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::normal_distribution<double> noise(0.0, 0.05);
+    int64_t now = 1000000;
+    int n_gen = 0;
+    double t_meas = 0.0; int n_meas = 0;
+    for (int r = 0; r < 600; ++r) {
+        w.round(now, n_gen);
+        const int j = policy ? w.pick(prop) : prop;
+        if (!policy) { w.cur_t = j + 1; }
+        int acc = 0;
+        while (acc < j && u(rng) < qk) { ++acc; }
+        const double first = w.seen[j + 1] == 0 ? 12000.0 : 0.0;   // the first round of a size captures its graph
+        const double dt = (base_us + row_us * (j + 1)) * (1.0 + noise(rng)) + first;
+        now += (int64_t) dt;
+        n_gen += 1 + acc;
+        if (r >= 300) { t_meas += dt; n_meas += 1 + acc; }
+        if (last_pick) { *last_pick = j; }
+    }
+    return n_meas / (t_meas / 1e3);
+}
+
+int main() {
+    int pick = -1;
+    // drafts that mostly hold and rows that cost little: the whole proposal (7 drafts) is worth verifying
+    const double good_all = run(17000, 300, 0.9, 7, false, 1, nullptr), good_pol = run(17000, 300, 0.9, 7, true, 1, &pick);
+    printf("q 0.9, 0.3 ms a row: all %.3f t/ms, policy %.3f t/ms, last pick %d\n", good_all, good_pol, pick);
+    assert(good_pol >= 0.97 * good_all && pick >= 5);
+    // drafts that rarely hold and rows that cost much: verifying them loses; the policy must fall back to no drafts
+    const double bad_none = run(17000, 3000, 0.1, 0, false, 2, nullptr), bad_all = run(17000, 3000, 0.1, 7, false, 2, nullptr), bad_pol = run(17000, 3000, 0.1, 7, true, 2, &pick);
+    printf("q 0.1, 3 ms a row: none %.3f, all %.3f, policy %.3f t/ms, last pick %d\n", bad_none, bad_all, bad_pol, pick);
+    assert(bad_pol >= 0.97 * bad_none && bad_pol > bad_all && pick == 0);
+    // in between: q 0.6 at 1.5 ms a row: the best fixed window by brute force, the policy within 3% of it
+    double best = 0.0; int best_j = 0;
+    for (int j = 0; j <= 7; ++j) { const double r = run(17000, 1500, 0.6, j, false, 3, nullptr); if (r > best) { best = r; best_j = j; } }
+    const double mid_pol = run(17000, 1500, 0.6, 7, true, 3, &pick);
+    printf("q 0.6, 1.5 ms a row: best fixed %d drafts %.3f t/ms, policy %.3f t/ms (last pick %d)\n", best_j, best, mid_pol, pick);
+    printf("mid check: %.3f vs %.3f\n", mid_pol, best); assert(mid_pol >= 0.97 * best);
+    // the text changes: drafts that never held start to hold (a copy begins); the policy must come back to verifying them
+    {
+        spec_window_fork w; std::mt19937 rng(4); std::uniform_real_distribution<double> u(0.0, 1.0);
+        int64_t now = 1000000; int n_gen = 0, last = -1;
+        for (int r = 0; r < 1200; ++r) {
+            w.round(now, n_gen);
+            const double qk = r < 400 ? 0.05 : 0.95;
+            const int j = w.pick(7);
+            int acc = 0; while (acc < j && u(rng) < qk) { ++acc; }
+            now += (int64_t) (17000 + 1500 * (j + 1) + (w.seen[j + 1] == 1 ? 12000 : 0));
+            n_gen += 1 + acc; last = j;
+        }
+        printf("text turns into a copy at round 400: last pick %d\n", last);
+        assert(last >= 5);
+    }
+    printf("ok\n");
+    return 0;
+}
