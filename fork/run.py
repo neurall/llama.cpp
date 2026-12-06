@@ -8796,7 +8796,7 @@ def best_by_time(model, build, mix=None, args=None, like_rid=None):
         rows = c.execute("select tps, pp, build, n_gen, note, pl, bno, rowid, args from runs where model=? and build not like 'stock%' and build not like 'strata%' and build!=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and pp is not null and note like '%prompt_n=%'" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'"
                          " and not (coalesce(out_chars,'') != '' and coalesce(n_gen,0) > 0 and cast(out_chars as integer) * 2 < n_gen)", (os.path.basename(model), str(build))).fetchall()
     except sqlite3.Error: return None
-    gpus = None
+    gpus = None; best_other = None
     if like_rid:   # the run being judged: only earlier runs of its own configuration and card count count (user 2026-12-06: "1gpu runs show vs best only to 1gpu best run")
         try:
             _lr = c.execute("select coalesce(args,'') from runs where rowid=?", (like_rid,)).fetchone()
@@ -8807,21 +8807,25 @@ def best_by_time(model, build, mix=None, args=None, like_rid=None):
     _cfg = lambda a: (tuple(sorted(re.findall(r"sim-(?:vram|ram)=\d+", a or ""))), bool(re.search(r"--spec-type|(?:^|\s)-md\s", a or "")))   # the same configuration only: simulated memory, a draft (args given)
     for t_, p_, b_, g_, nt, pl, bn, rid, a_ in rows:
         if args is not None and _cfg(a_) != _cfg(args): continue
-        if gpus and gpus_used(rid) != gpus: continue   # a one-card run against one-card runs only   # q27: a simulated 8 GB run (sim-vram=7154, 7 o/s) was "the best" of a full-card run: vs best 9.91 (2026-12-02)
+        other = bool(gpus) and gpus_used(rid) != gpus   # a run on another card count: only when no run of the same count exists, and marked (user 2026-12-06)   # q27: a simulated 8 GB run (sim-vram=7154, 7 o/s) was "the best" of a full-card run: vs best 9.91 (2026-12-02)
         m = re.search(r"prompt_n=(\d+)", nt or "")
         if not (m and g_ and t_ and p_): continue
         # like with like (user 2026-11-18: "compare 1k out to 1k out. you compared to 64 out", "12k/64 is noisy"): the earlier run answered about as many tokens
         # (half to double) to a prompt about as long (3/4 to 4/3); a 64-token answer decodes at a short context and inside the refill, a 4096-token one mostly after it
         if mix and not (mix[1] / 2 <= int(g_) <= mix[1] * 2 and mix[0] * 3 / 4 <= int(m[1]) <= mix[0] * 4 / 3): continue
         tt = total_time(mix[0], (mix[1], float(p_), float(t_))) if mix else total_time(int(m[1]), (int(g_), float(p_), float(t_)))   # mix = (prompt tokens, answer tokens) of the run being judged: every earlier run is timed at the same token mix, so a 64-token answer run and a 1024-token one compare fairly
-        if best is None or tt < best["tt"] / 1000: best = dict(bno=bn, pn=int(m[1]), out=int(g_), pp=float(p_), t=float(t_), ms_pp=1000 / float(p_), ms_t=1000 / float(t_), tt=tt * 1000, pl=str(pl or ""), rid=rid)
-    return best
+        cand = dict(bno=bn, pn=int(m[1]), out=int(g_), pp=float(p_), t=float(t_), ms_pp=1000 / float(p_), ms_t=1000 / float(t_), tt=tt * 1000, pl=str(pl or ""), rid=rid,
+                    other_gpus=gpus_used(rid) if other else "")
+        if other:
+            if best_other is None or tt < best_other["tt"] / 1000: best_other = cand
+        elif best is None or tt < best["tt"] / 1000: best = cand
+    return best or best_other
 
 
 def best_run_text(b):
     """`b15600 12k/1k pp 1030 (0.97 ms) t 24.1 (41.5 ms) 0.98 ms/tok 220/280W` of a best_by_time result"""
     if not b: return ""
-    return f"b{int(b['bno']) if b['bno'] else '?'} {round(b['pn'] / 1000)}k/{out_k(b['out'])} pp {b['pp']:.0f} ({b['ms_pp']:.2f} ms) t {b['t']:.1f} ({b['ms_t']:.1f} ms) {b['tt']:.2f} ms/tok" + (f" {b['pl']}W" if b['pl'] else "")
+    return (f"[{b['other_gpus']} GPUs, no run of this card count] " if b.get("other_gpus") else "") + f"b{int(b['bno']) if b['bno'] else '?'} {round(b['pn'] / 1000)}k/{out_k(b['out'])} pp {b['pp']:.0f} ({b['ms_pp']:.2f} ms) t {b['t']:.1f} ({b['ms_t']:.1f} ms) {b['tt']:.2f} ms/tok" + (f" {b['pl']}W" if b['pl'] else "")
 
 
 def best_prev(model, test, build, asked=0):
@@ -9030,7 +9034,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         pn_, og_, _pl = run_tokens(rid_show) if rid_show and t and p and not r.get("ref") and not r.get("stock_row") else (None, None, "")
         bb = best_by_time(r.get("model"), r.get("build"), (pn_, og_) if pn_ and og_ else None, like_rid=rid_show) if not r.get("ref") and not r.get("stock_row") and res else None   # this run against the best earlier run of ours, both timed at this run's token mix
         vt = (bb["tt"] / (total_time(pn_, (og_, p, t)) * 1000)) if bb and pn_ and og_ else None   # above 1: faster per token than the best so far
-        body[-1].update(vt=f(vt, 2), vp=best_run_text(bb), vtv=vt, vpv=None)
+        body[-1].update(vt=f(vt, 2) + ("*" if vt and bb.get("other_gpus") else ""), vp=best_run_text(bb), vtv=vt, vpv=None)   # *: against another card count
         if not r.get("ref") and not r.get("stock_row") and res and not str(r.get("build") or "").startswith("stock"):   # no earlier run of ours: "first", not an empty cell that looks broken
             if bb is None and t: body[-1].update(vt="first")
         body[-1]["section"] = r.get("section")   # `run status`: done / running / queued
@@ -9089,7 +9093,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
             try: _bb_row = __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select build, coalesce(args,'') from runs where rowid=?", (bg["rid"],)).fetchone(); _bb = best_by_time(r_["model"], _bb_row[0], (pn_, og_) if pn_ and og_ else None, args=_bb_row[1], like_rid=bg["rid"])
             except Exception: _bb = None
             if _bb and pn_ and og_ and bg["t"]:
-                x["vtv"] = _bb["tt"] / (total_time(pn_, (og_, bg["p"], bg["t"])) * 1000); x["vt"] = f(x["vtv"], 2); x["vp"] = best_run_text(_bb)
+                x["vtv"] = _bb["tt"] / (total_time(pn_, (og_, bg["p"], bg["t"])) * 1000); x["vt"] = f(x["vtv"], 2) + ("*" if _bb.get("other_gpus") else ""); x["vp"] = best_run_text(_bb)
             if BEST_RUN_COL[0]:   # -br: the best run by time at this run's token mix, any build
                 x["vp"] = best_run_text(best_by_time(r_["model"], "-", (pn_, og_) if pn_ and og_ else None))
         else: x["hw"] = hw_label(x["id"]) if x.get("id") else ""
