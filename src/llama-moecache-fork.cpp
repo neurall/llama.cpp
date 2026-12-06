@@ -11091,7 +11091,11 @@ static void mem_ledger(const char * stage) {
 #ifdef _WIN32
     size_t phys = 0, commit = 0;
     host_room_fork(&phys, &commit);
-    LLAMA_LOG_WARN("moe-cache: memory ledger %s: free RAM %.2f GiB, commit left %.2f GiB\n", stage, phys / 1073741824.0, commit / 1073741824.0);
+    PROCESS_MEMORY_COUNTERS_EX pm = {};   // this process's own share: private bytes (its commit) and working set (its RAM)
+    pm.cb = sizeof(pm);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *) &pm, sizeof(pm));
+    LLAMA_LOG_WARN("moe-cache: memory ledger %s: free RAM %.2f GiB, commit left %.2f GiB (this process: private %.2f GiB, working set %.2f GiB)\n", stage,
+                   phys / 1073741824.0, commit / 1073741824.0, pm.PrivateUsage / 1073741824.0, pm.WorkingSetSize / 1073741824.0);
 #else
     size_t anon = 0, shm = 0;   // kB: what this process holds, for the sim-commit breakdown (the rest of the commit used is its VRAM)
     if (FILE * f = fopen("/proc/self/status", "r")) {
@@ -11106,6 +11110,7 @@ static void mem_ledger(const char * stage) {
         mem_available_bytes() / 1073741824.0, left == SIZE_MAX ? -1.0 : left / 1073741824.0, anon / 1048576.0, shm / 1048576.0);
 #endif
 }
+void llama_mem_ledger_fork(const char * stage) { mem_ledger(stage); }   // the same line from the loader, the probes and the context (W10 commit hunt)
 static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string & section) {
     const char * rv = moe_opt("rampool");
     if (!rv || atoi(rv) == 0 || !gpu) { return; }

@@ -2380,6 +2380,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     ml.done_getting_tensors();
 
+    { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("model tensors created, no weight buffer yet"); }
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
 
@@ -2755,6 +2756,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     } else {
     mmvq_tune();
     for (auto & [ctx, bufs] : ctx_bufs) {
+        { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("after the weight buffers, before the weights are read"); }
         if (!ml.load_all_data(ctx, bufs, use_mlock ? &pimpl->mlock_mmaps : NULL, params.progress_callback, params.progress_callback_user_data)) {
             return false;
         }
