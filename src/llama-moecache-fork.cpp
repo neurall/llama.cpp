@@ -281,6 +281,7 @@ struct layer_state {
     std::vector<float>    topic_heat;     // expert id -> heat in the map merged from the stored requests nearest to this prompt (0..1 on one scale for all layers; 0: none)
     uint64_t              glob_max = 1;
     std::vector<bool>     sticky;         // expert id -> never evicted (most-used by lifetime count)
+    bool                  hold = false;   // every expert of this layer stays while the answer runs (an MTP draft's layer: mtp_hold)
     std::vector<bool>     hot;            // expert id -> always hot: the fewest experts covering LLAMA_MOE_CACHE_PIN_HOT of the layer's picks
     bool                  slow = false;   // this layer's cache sits on a GPU with a slower upload link than the fastest one
     int                   link = 0;       // upload link (GPU) of this layer's cache: 0 = the offload / fastest GPU, 1.. the others
@@ -432,6 +433,7 @@ struct moe_cache {
         uint64_t n_check = 0, n_bad = 0, n_refused = 0, n_held_bad = 0;   // the call's checks, their mismatches, refused places, lends over a shadow's expert
     } v2;
     int64_t  n_expert_used = 0;   // experts per token (the compute alias sizes the CUDA scratch from it)
+    int32_t  nextn_il0 = INT32_MAX;   // the first MTP layer (the model's n_layer, without them); none: INT32_MAX
     uint64_t gmax_all = 1;
     // compute alias (--moe alias=1): per pool buffer, the first size class can lend its first blocks to the scheduler's compute buffer.
     // Blocks [0, blocked) of that class are compute memory now (owner -2): no expert, not free; `want` is what the last graph needed.
@@ -9555,7 +9557,8 @@ static std::vector<pv2_miss> pv2_missing(moe_cache * mc, bool ini_only) {
             held[(size_t) e] = ls.at[(size_t) e] >= 0 || ls.queued[e];
             sc[(size_t) e] = ini_only && !g_topic_on.load(std::memory_order_relaxed) ? (double) ls.glob_count[e] / (double) std::max<uint64_t>(1, mc->gmax_all) : xscore(mc, ls, e);
         }
-        const std::vector<int8_t> part = poolx_refill_parts(sc, held, k);
+        std::vector<int8_t> part = poolx_refill_parts(sc, held, k);
+        if (ls.hold) { for (int32_t e = 0; e < ne; ++e) { if (!held[(size_t) e]) { part[(size_t) e] = 1; sc[(size_t) e] = 1e30; } } }   // mtp_hold: the whole layer, first
         for (int32_t e = 0; e < ne; ++e) { if (part[(size_t) e] > 0) { c.push_back({ part[(size_t) e], sc[(size_t) e], li, e }); } }
     }
     std::sort(c.begin(), c.end(), [](const pv2_miss & a, const pv2_miss & b) { return a.part != b.part ? a.part < b.part : a.sc > b.sc; });
@@ -9630,6 +9633,27 @@ static size_t pv2_fill_free(moe_cache * mc, bool wait, bool ini_only) {
     return jobs.size();
 }
 
+// The MTP draft's layer (an own-head MTP, the target's layer n_layer) runs once for every token the answer makes: each of its experts a draft step misses runs on
+// the CPU (Qwen4 at W10's 8 GiB: a round that drafts nothing cost 30+ ms with the draft on against 20 ms without). As Strata keeps its MTP layer's experts
+// resident (core/mtp.hpp, 512 experts in 708 MB, lent to the prompt and copied back after it): while a draft is on (an area in the pool) and the answer runs,
+// every expert of that layer stays (pinned() honours hold) and the decode-start refill brings the missing ones first; a prompt graph lets them go again.
+// --moe mtp-hold=0: the A/B arm (cached as any layer)
+static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
+    static const bool on = [] { const char * e = moe_opt("mtp-hold"); return !e || atoi(e) != 0; }();
+    if (!on || mc->nextn_il0 == INT32_MAX) { return; }
+    bool draft = false;
+    for (const auto & ap : mc->alias) { draft = draft || ap.draft_c > 0; }
+    static int said = 0;
+    for (auto & ls : mc->layers) {
+        if (ls.pub.il < mc->nextn_il0) { continue; }
+        const bool h = decode_graph && draft;
+        if (h && !ls.hold && said++ < 4) {
+            LLAMA_LOG_WARN("moe-cache: MTP layer %d: its %zu experts held while the answer runs (the draft's misses ran on the CPU)\n", ls.pub.il, ls.expert_slot.size());
+        }
+        ls.hold = h;
+    }
+}
+
 static size_t reheat_free_blocks(moe_cache * mc, bool wait, bool ini_only = false) {
     optime_t _ot(OP_REHEAT);   // ini_only: by the lifetime counts alone (the state ini's hot map and this run's use), no recent window
     static const bool on = [] { const char * e = moe_opt("reheat"); return !e || atoi(e) != 0; }();
@@ -9666,7 +9690,8 @@ static size_t reheat_free_blocks(moe_cache * mc, bool wait, bool ini_only = fals
                 sc[(size_t) e] = ini_only && !g_topic_on.load(std::memory_order_relaxed) ? (double) ls.glob_count[e] / (double) std::max<uint64_t>(1, mc->gmax_all)
                                                                                         : xscore(mc, ls, e);
             }
-            const std::vector<int8_t> part = poolx_refill_parts(sc, held, k);   // the cached ones count toward a layer's top k too
+            std::vector<int8_t> part = poolx_refill_parts(sc, held, k);   // the cached ones count toward a layer's top k too
+            if (ls.hold) { for (int32_t e = 0; e < ne; ++e) { if (!held[(size_t) e]) { part[(size_t) e] = 1; sc[(size_t) e] = 1e30; } } }   // mtp_hold: the whole layer, first
             for (int32_t e = 0; e < ne; ++e) {
                 if (part[(size_t) e] > 0) {
                     c.push_back({ part[(size_t) e], sc[(size_t) e], li, e });
@@ -13149,6 +13174,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         auto * mc = new moe_cache();
         mc->n_slots = n_slots;
         mc->n_expert_used = (int64_t) model.hparams.n_expert_used();
+        if (model.hparams.n_layer_nextn > 0) { mc->nextn_il0 = (int32_t) model.hparams.n_layer(); }
         if (mc->n_expert_used > 0) { g_mb_auto = (int64_t) model.hparams.n_expert / mc->n_expert_used; }
         if (max_inserts > 0) {
             mc->max_inserts = max_inserts;
@@ -20138,6 +20164,7 @@ void llama_moe_cache_step_fork() {
     // blocks came back and the graph that just ran was a decode graph: the prompt is over (between the passes of a prompt nothing comes back, and
     // after a smaller pass that is still a prompt pass the next pass may take the blocks again)
     if (tail_now || (!decode_graph && n_back > 0)) { g_refill_due = true; }   // a prompt's blocks back: the decode start refills them
+    mtp_hold(mc, decode_graph);
     if (decode_graph && (n_back > 0 || n_drop > 0 || g_refill_due)) {
         g_refill_due = false;
         g_reheat_all_once = true;   // the refill pass: every job at normal priority, none in the background
@@ -24347,7 +24374,7 @@ void llama_moe_cache_graph_built_fork(const void * ctx, bool other) {
 namespace {
 bool pinned(const moe_cache * mc, const layer_state & ls, int32_t e) {
     const uint64_t stay = (uint64_t) knobs().slow_stay;
-    return ls.sticky[e] || (ls.slow && ls.cached_since[e] && mc->n_steps + 1 - ls.cached_since[e] < stay);
+    return ls.hold || ls.sticky[e] || (ls.slow && ls.cached_since[e] && mc->n_steps + 1 - ls.cached_since[e] < stay);
 }
 } // namespace
 
