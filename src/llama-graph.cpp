@@ -2093,6 +2093,10 @@ void llm_graph_result::set_max_nodes(int64_t max_nodes) {
     this->max_nodes = max_nodes;
 }
 
+extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n);   // ggml-backend.cpp
+extern "C" GGML_API void   ggml_lazy_free_fork(void * p);
+void llm_graph_result::lazy_del_fork::operator()(uint8_t * p) const { ggml_lazy_free_fork(p); }
+
 void llm_graph_result::reset() {
     t_inp_tokens  = nullptr;
     t_inp_embd    = nullptr;
@@ -2123,7 +2127,8 @@ void llm_graph_result::reset() {
     const size_t meta_size = ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false);
     if (meta_size != buf_compute_meta_size) {
         // not make_unique: it would zero the whole reserve and make its pages resident
-        buf_compute_meta.reset(new uint8_t[meta_size]);
+        buf_compute_meta.reset((uint8_t *) ggml_lazy_alloc_fork(meta_size));   // fork: committed when touched (Windows: the commit is the RAM without a page file)
+        GGML_ASSERT(buf_compute_meta && "graph meta buffer");
         buf_compute_meta_size = meta_size;
     }
 

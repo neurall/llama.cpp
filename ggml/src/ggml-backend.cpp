@@ -148,6 +148,8 @@ static size_t ggml_backend_sim_vram_off(ggml_backend_dev_t dev, size_t free_now)
 // The pool's own buffers are allocated before it is armed; host buffers (pinned or not) are not VRAM.
 static std::atomic<int>      g_vram_guard{0};
 static std::atomic<uint64_t> g_vram_out_n{0}, g_vram_out_b{0};
+extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n);   // committed on first touch (defined before ggml_backend_sched_free)
+extern "C" GGML_API void   ggml_lazy_free_fork(void * p);
 extern "C" GGML_API void ggml_backend_vram_guard_fork(int mode) { g_vram_guard.store(mode); }
 extern "C" GGML_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes) { *n = g_vram_out_n.load(); *bytes = g_vram_out_b.load(); }
 
@@ -5801,16 +5803,16 @@ ggml_backend_sched_t ggml_backend_sched_new(
     const size_t ggml_sched_max_splits = std::min<size_t>(graph_size, 16384);
     sched->max_splits = ggml_sched_max_splits;
     const size_t nodes_size = graph_size + ggml_sched_max_splits*GGML_SCHED_MAX_SPLIT_INPUTS*2;
-    sched->node_backend_ids = (int *) calloc(nodes_size, sizeof(sched->node_backend_ids[0]));
-    sched->leaf_backend_ids = (int *) calloc(nodes_size, sizeof(sched->leaf_backend_ids[0]));
-    sched->prev_node_backend_ids = (int *) calloc(nodes_size, sizeof(sched->prev_node_backend_ids[0]));
-    sched->prev_leaf_backend_ids = (int *) calloc(nodes_size, sizeof(sched->prev_leaf_backend_ids[0]));
+    sched->node_backend_ids = (int *) ggml_lazy_alloc_fork(nodes_size * sizeof(sched->node_backend_ids[0]));   // fork: committed when touched (ggml_lazy_alloc_fork)
+    sched->leaf_backend_ids = (int *) ggml_lazy_alloc_fork(nodes_size * sizeof(sched->leaf_backend_ids[0]));   // fork: committed when touched (ggml_lazy_alloc_fork)
+    sched->prev_node_backend_ids = (int *) ggml_lazy_alloc_fork(nodes_size * sizeof(sched->prev_node_backend_ids[0]));   // fork: committed when touched (ggml_lazy_alloc_fork)
+    sched->prev_leaf_backend_ids = (int *) ggml_lazy_alloc_fork(nodes_size * sizeof(sched->prev_leaf_backend_ids[0]));   // fork: committed when touched (ggml_lazy_alloc_fork)
 
     sched->graph_size      = 0;
     sched->prev_graph_size = 0;
 
     sched->context_buffer_size = ggml_sched_max_splits*GGML_SCHED_MAX_SPLIT_INPUTS*2*sizeof(struct ggml_tensor) + ggml_graph_overhead_custom(graph_size, false);
-    sched->context_buffer = (char *) malloc(sched->context_buffer_size);
+    sched->context_buffer = (char *) ggml_lazy_alloc_fork(sched->context_buffer_size);   // fork: committed when touched
 
     const int initial_splits_capacity = 16;
     sched->splits = (ggml_backend_sched_split *) calloc(initial_splits_capacity, sizeof(sched->splits[0]));
@@ -5847,6 +5849,66 @@ ggml_backend_sched_t ggml_backend_sched_new(
 static std::mutex   g_fl_mu;
 static fence_ledger g_fl;
 static int64_t      g_fl_waits = 0, g_fl_host = 0, g_fl_host_us = 0;   // guarded by g_fl_mu
+
+// fork: memory committed on first touch (Windows). Graph bookkeeping is sized for the worst case of a node budget (the graph results' meta buffers, the
+// scheduler's split context and id arrays: max_nodes x ~400 B, 2.6M nodes at a 16384-token micro-batch with the expert cache's chain term) and a graph
+// touches a small part of it. Linux overcommits untouched malloc; Windows charges the whole size to the commit at once, and without a page file the
+// commit is the RAM: W10 Qwen4 (12-06) lost 3.7 GiB of commit, working set +0.03 GiB, at its first prompt reserve, and the RAM pool stopped at 6.5 of
+// the 11.7 GiB its experts need (25-29 o/s against 35-38 with a page file). Here the range is only reserved; a vectored exception handler commits the
+// touched pages (zero-filled, as calloc) when the first access faults. Elsewhere: calloc. Pairs with ggml_lazy_free_fork.
+#ifdef _WIN32
+namespace {
+struct lazy_range { std::atomic<uintptr_t> a{0}; std::atomic<uintptr_t> b{0}; };
+static lazy_range g_lazy[256];
+static std::once_flag g_lazy_once;
+static LONG CALLBACK lazy_veh(PEXCEPTION_POINTERS ep) {
+    const EXCEPTION_RECORD * er = ep->ExceptionRecord;
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2) { return EXCEPTION_CONTINUE_SEARCH; }
+    const uintptr_t x = (uintptr_t) er->ExceptionInformation[1];
+    for (auto & r : g_lazy) {
+        const uintptr_t a = r.a.load(std::memory_order_acquire), b = r.b.load(std::memory_order_acquire);
+        if (a == 0 || x < a || x >= b) { continue; }
+        const uintptr_t step = (uintptr_t) 1 << 20;   // commit a 1 MiB step: the allocators behind these buffers fill them front to back
+        const uintptr_t lo = std::max(a, x & ~(step - 1)), hi = std::min(b, lo + step);
+        return VirtualAlloc((void *) lo, hi - lo, MEM_COMMIT, PAGE_READWRITE) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+}
+#endif
+extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n) {
+#ifdef _WIN32
+    if (n >= ((size_t) 16 << 20)) {   // small buffers: the heap (a range per buffer would be wasted on them)
+        std::call_once(g_lazy_once, [] { AddVectoredExceptionHandler(1, lazy_veh); });
+        void * p = VirtualAlloc(nullptr, n, MEM_RESERVE, PAGE_READWRITE);
+        if (p) {
+            for (auto & r : g_lazy) {
+                uintptr_t z = 0;
+                if (r.a.load() == 0 && r.b.compare_exchange_strong(z, (uintptr_t) p + n)) { r.a.store((uintptr_t) p, std::memory_order_release); return p; }
+            }
+            VirtualFree(p, 0, MEM_RELEASE);   // no free slot: committed at once, as before
+        }
+        void * q = VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (q) { return q; }
+    }
+#endif
+    return calloc(1, n ? n : 1);
+}
+extern "C" GGML_API void ggml_lazy_free_fork(void * p) {
+    if (p == nullptr) { return; }
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION mi = {};
+    // a range of its own (VirtualAlloc above): its base is an allocation base; a heap block never is (the heap's header lies in front of it)
+    if (VirtualQuery(p, &mi, sizeof(mi)) && mi.AllocationBase == p && mi.Type == MEM_PRIVATE && mi.State != MEM_FREE) {
+        for (auto & r : g_lazy) {
+            if (r.a.load() == (uintptr_t) p) { r.a.store(0, std::memory_order_release); r.b.store(0, std::memory_order_release); break; }
+        }
+        VirtualFree(p, 0, MEM_RELEASE);
+        return;
+    }
+#endif
+    free(p);
+}
 
 void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     if (sched == NULL) {
@@ -5902,11 +5964,11 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     free(sched->hv_tensor_backend_ids);
     free(sched->hv_tensor_copies);
     free(sched->hv_tensor_used);
-    free(sched->node_backend_ids);
-    free(sched->leaf_backend_ids);
-    free(sched->prev_node_backend_ids);
-    free(sched->prev_leaf_backend_ids);
-    free(sched->context_buffer);
+    ggml_lazy_free_fork(sched->node_backend_ids);
+    ggml_lazy_free_fork(sched->leaf_backend_ids);
+    ggml_lazy_free_fork(sched->prev_node_backend_ids);
+    ggml_lazy_free_fork(sched->prev_leaf_backend_ids);
+    ggml_lazy_free_fork(sched->context_buffer);
     free(sched->graph.nodes);
     free(sched->graph.leafs);
     free(sched);
