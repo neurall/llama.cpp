@@ -12275,8 +12275,9 @@ static void rp_resize(moe_cache * mc) {
         LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
         return;
     }
-    const size_t gfloor = rp_grow_floor(), half = low > gfloor ? (low - gfloor) / 2 : 0;
-    size_t want = half;
+    // all RAM above the floor that stayed free since the last resize, less the measured need beside the pool (rp_grow_cap); no "half the rest" (user 2026-12-06)
+    const size_t gfloor = rp_grow_floor(), room = low > gfloor ? low - gfloor : 0;
+    size_t want = room;
     size_t vram_cap = SIZE_MAX;
     {
         std::lock_guard<std::mutex> lk(g_vram_mtx);
@@ -12300,7 +12301,7 @@ static void rp_resize(moe_cache * mc) {
     // pinning takes ~0.3 s per GiB (PC1, rp_prepin): on a thread of its own, the next request does not wait for it. Its chunks join under the pool's lock (readers
     // outside it index a chunk vector that never moves); rp_bufs is touched by nothing else meanwhile: a shrink waits for it (above), the teardown too
     g_rp_growing.store(true);
-    std::thread([mc, want, want_ram, low, gfloor, half, vram_cap, room_gen, pool0 = st0.bytes, gp = &grown]() {
+    std::thread([mc, want, want_ram, low, gfloor, room, vram_cap, room_gen, pool0 = st0.bytes, gp = &grown]() {
         const double G = 1073741824.0;
         rp_room_wait(room_gen);
         const int64_t t0 = ggml_time_us();
@@ -12315,8 +12316,8 @@ static void rp_resize(moe_cache * mc) {
                 if (d.low != SIZE_MAX) { d.low -= std::min(d.low, cost); }
             }
         }
-        const std::string line = tr_fmt("resize: %.2f GiB added of %.2f GiB asked in %.2f s: RAM available at least %.2f GiB since the last resize, kept %.2f GiB (floor, 4 GiB pass margin, largest pass), half the rest%s%s; pool %.1f GiB",
-                added / G, want / G, (ggml_time_us() - t0) / 1e6, low / G, gfloor / G, vram_cap != SIZE_MAX && vram_cap < half ? tr_fmt(", the cards' VRAM allows %.1f", vram_cap / G).c_str() : "",
+        const std::string line = tr_fmt("resize: %.2f GiB added of %.2f GiB asked in %.2f s: RAM available at least %.2f GiB since the last resize, kept %.2f GiB (the system's floor)%s%s; pool %.1f GiB",
+                added / G, want / G, (ggml_time_us() - t0) / 1e6, low / G, gfloor / G, vram_cap != SIZE_MAX && vram_cap < room ? tr_fmt(", the cards' VRAM allows %.1f", vram_cap / G).c_str() : "",
                 want < want_ram ? tr_fmt(", the heaviest request's %.1f GiB beside the pool allows %.2f", mc->rp_need / G, want / G).c_str() : "", (pool0 + added) / G);
         llama_moe_stats_log_fork("RPL", line.c_str());
         LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
