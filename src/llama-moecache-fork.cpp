@@ -10713,6 +10713,16 @@ static void * rp_alloc(size_t bytes, void * ud) {
         return ggml_backend_buffer_get_base(b);
     }
     if (ram_avail_bytes() < mc->rp_raw_bytes + bytes + ram_floor_bytes()) { return nullptr; }   // the raw chunks below hold no page yet: their bytes still count as available
+    {   // the commit (Windows; GGML_SIM_COMMIT_MB on Linux): the pool's chunks leave 2 GiB of it for the host work after the pool (W10 r1q_w10: the RAM pool took the
+        // commit down to nothing and a CPU thread's ring threw bad_alloc at the first decode)
+        size_t ph = 0, cl = SIZE_MAX;
+#ifdef _WIN32
+        host_room_fork(&ph, &cl);
+#else
+        cl = ggml_sim_commit_left_fork();
+#endif
+        if (cl != SIZE_MAX && cl < bytes + ((size_t) 2 << 30)) { return nullptr; }
+    }
 #ifndef _WIN32
     if (mc->rp_pin) {   // read first, pinned after (rp_pin_raw): the O_DIRECT read faults the pages in at the drive's speed, so no populate pass (90 GiB: 16.8 s against 27.3 s pinned first)
         void * m = rp_va_map(bytes);
@@ -13296,7 +13306,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
 #else
                     cl = ggml_sim_commit_left_fork();   // GGML_SIM_COMMIT_MB emulates the same (PC1 eb-8g r1q: 0.0 MiB left after the pool, jit slot refused)
 #endif
-                    const size_t keep = (size_t) 4 << 30;   // the prompt pass host buffer (1.8 GiB at 2304 tokens) + rings 1.1 + jit 0.4
+                    const size_t keep = (size_t) 2 << 30;   // the rings 1.1 + jit 0.4 + graphs; the prompt pass host buffer sizes itself to what is left. 4 GiB cut W10 Ergo's pool 6.5 -> 4.2 GiB: prompt 28 -> 68 ms a token (r1v_w10)
                     const size_t c = order.back(), B = pl.cls[c].B;
                     // the floor: a few tokens' experts of one layer (the class's blocks are shared by its layers; a layer's whole expert count, 256 on Ergo, let it cut 34 of
                     // the 160 blocks it needed on W10 r1u_w10 and the commit ran out)
@@ -13305,7 +13315,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         const int32_t cut = (int32_t) std::min<size_t>((size_t) std::max(0, nblk[c] - E), (total + keep - cl + B - 1) / B);
                         if (cut > 0) {
                             nblk[c] -= cut; total -= (size_t) cut * B;
-                            LLAMA_LOG_WARN("%s: the MoE cache pool on %s leaves 4 GiB of commit for the host: %d blocks fewer (%.1f MiB, %.1f GiB of commit left)\n",
+                            LLAMA_LOG_WARN("%s: the MoE cache pool on %s leaves 2 GiB of commit for the host: %d blocks fewer (%.1f MiB, %.1f GiB of commit left)\n",
                                     __func__, ggml_backend_buft_name(buft), cut, total / 1048576.0, cl / 1073741824.0);
                         }
                     }
