@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+qwen4-w10-14k-1k-pagefile-on,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,"-np 1",
