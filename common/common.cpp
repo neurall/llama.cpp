@@ -1744,10 +1744,28 @@ static uint32_t g_moe_auto_ub_auto = 0;   // the micro-batch maximum we chose ou
 // a CUDA out-of-memory while the server is still starting (the compute graph of a big micro-batch on a small card) is a GGML_ABORT: no exception, no retry.
 // Restart this process with half the micro-batch (LLAMA_FORK_UB_CAP, read where the micro-batch is chosen) instead of dying, down to 512; the placement that
 // failed is recorded first, so a later start with a different free VRAM does not repeat it. The user's own -ub is never changed.
+// the last error line ggml logged before an abort: ggml-cuda's abort message is only "CUDA error", its cause ("out of memory", "unspecified launch failure")
+// is the error line before it. Without it every CUDA fault restarted the server as an OOM and hid the fault (p1t Xid 31, 2026-12-05).
+static ggml_log_callback g_moe_log_prev = nullptr;
+static void *            g_moe_log_prev_ud = nullptr;
+static bool              g_moe_log_on = false;
+static char              g_moe_last_err[512] = "";
+static void moe_auto_log_cb(enum ggml_log_level level, const char * text, void * ud) {
+    if (level == GGML_LOG_LEVEL_ERROR && text && strstr(text, "error:")) { snprintf(g_moe_last_err, sizeof(g_moe_last_err), "%s", text); }
+    if (g_moe_log_prev) { g_moe_log_prev(level, text, g_moe_log_prev_ud); } else { fputs(text, stderr); }
+    (void) ud;
+}
 static void moe_auto_abort_cb(const char * msg) {
-    const bool oom = msg && (strstr(msg, "CUDA error") || strstr(msg, "out of memory"));
+    ggml_log_callback cur = nullptr; void * cur_ud = nullptr;
+    ggml_log_get(&cur, &cur_ud);
+    const bool err_known = g_moe_log_on && cur == moe_auto_log_cb && g_moe_last_err[0] != 0;   // a later log_set replaced the wrapper: cause unknown, the old rule
+    const bool cuda = msg && strstr(msg, "CUDA error");
+    const bool oom = msg && (strstr(msg, "out of memory") || (cuda && (!err_known || strstr(g_moe_last_err, "out of memory"))));
     if (msg) { fprintf(stderr, "%s\n", msg); fflush(stderr); }   // the callback replaces ggml's own print: without this a failed start is silent
-    if (!oom) { return; }
+    if (!oom) {
+        if (cuda) { fprintf(stderr, "fork: CUDA fault, not an out-of-memory: no restart (%s)\n", g_moe_last_err); fflush(stderr); }
+        return;
+    }
     moe_auto_mark_failed();
     const char * tries = getenv("LLAMA_FORK_RETRY");
     const int    n_try = tries ? atoi(tries) : 0;
@@ -2672,6 +2690,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         llama_moe_decision_fork("stage", "placement decided", "");
         if (!g_moe_auto_mode.empty()) {
             ggml_set_abort_callback(moe_auto_abort_cb);   // a decision that is recorded may also be recorded as failed
+            if (!g_moe_log_on) { ggml_log_get(&g_moe_log_prev, &g_moe_log_prev_ud); ggml_log_set(moe_auto_log_cb, nullptr); g_moe_log_on = true; }
         }
     }
 
