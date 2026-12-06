@@ -6099,10 +6099,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return true;
     }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
-    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_MINIMAX_M3 || model.arch == LLM_ARCH_QWEN3NEXT || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
+    const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_MINIMAX_M3 || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_DEEPSEEK4 || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
     // builders with whole-layer groups only (no FFN halves): Inkling 2 (its FFN output runs through a short conv over the token sequence, which a super-chunk
     // without the memory cannot run); the loop variant in one-visit groups (lm_visit_phys_fork)
-    const bool lm_whole = model.arch == LLM_ARCH_OLMOE || model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP || model.arch == LLM_ARCH_DEEPSEEK4;   // DeepSeek 4: its hash layers read the token ids
+    const bool lm_whole = model.arch == LLM_ARCH_OLMOE || model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP;
     const bool lm_any   = lm_arch || lm_whole;
     struct lm_meas_t {   // a passes call's drive bytes and re-reads (the RAM pool's per-expert read epoch: read twice in a call = evicted and revisited), at its end
         bool on = false; double c0 = 0.0, h0 = 0.0, M = 0.0, later = 0.0; uint32_t k = 0;
@@ -6678,11 +6678,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         std::vector<llama_seq_id *> b_sid(n_all, &b_s0);
         std::vector<int8_t> b_out(n_all, 0);
         llama_moe_last_pass_fork(false);
+        // the call's token ids beside the state rows: a builder whose FFN reads them (DeepSeek 4's hash-routed layers) gets them; none when a token has no id
+        std::vector<llama_token> b_tok;
+        if (batch_inp.tokens.size() == n_all) {
+            b_tok.reserve(n_all);
+            for (const auto & t : batch_inp.tokens) { if (t.id == LLAMA_TOKEN_NULL || t.has_embd) { b_tok.clear(); break; } b_tok.push_back(t.id); }
+        }
         for (uint32_t s0 = 0; s0 < n_all; ) {
             const uint32_t ns = std::min(S, n_all - s0);
             llama_ubatch ub {};
             ub.b_equal_seqs = 1; ub.n_tokens = ns; ub.n_seq_tokens = ns; ub.n_seqs = 1; ub.n_seqs_unq = 1; ub.n_pos = 1;
             ub.embd_state = lm_state_p + (size_t) s0 * (size_t) lm_embd;
+            ub.token = b_tok.empty() ? nullptr : b_tok.data() + s0;
             ub.pos = b_pos.data(); ub.n_seq_id = b_nsid.data(); ub.seq_id = b_sid.data(); ub.seq_id_unq = b_unq; ub.seq_idx = b_idx.data(); ub.output = b_out.data();
             n_outputs = 0;
             ggml_status st_b = GGML_STATUS_SUCCESS;
