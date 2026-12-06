@@ -9052,7 +9052,11 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
                 import sqlite3
                 b_ = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select tps, pp, bno, start_ts, rowid from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + " order by tps desc limit 1", (os.path.basename(r_["model"]), ALIASES.get(r_["test"], r_["test"]))).fetchone()
             except sqlite3.Error: b_ = None
-            if b_: x.update(t=f(b_[0], 2), p=f(b_[1], 1) if b_[1] else "", bt=f"b{int(b_[2]) if b_[2] else '?'} {str(b_[3])[5:10]}", bts=f"b{int(b_[2]) if b_[2] else '?'}", id=str(b_[4]), g=gpus_used(b_[4]), keeptail=True)   # keeptail: the builds and id columns show though there is no stock
+            if b_: x.update(t=f(b_[0], 2), p=f(b_[1], 1) if b_[1] else "", bt=f"b{int(b_[2]) if b_[2] else '?'} {str(b_[3])[5:10]}", bts=f"b{int(b_[2]) if b_[2] else '?'}", id=str(b_[4]), g=gpus_used(b_[4]), keeptail=True)
+            if b_ and not x.get("ppl"):   # a perplexity row with no stock pair: its own PPL (user 2026-12-06: "ppl is missing")
+                try: _pv = __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select ppl from runs where rowid=?", (b_[4],)).fetchone()
+                except Exception: _pv = None
+                if _pv and _pv[0]: x["ppl"] = f"{float(_pv[0]):.4f}"   # keeptail: the builds and id columns show though there is no stock
             if b_ and x["st"]:   # the gain over the stock it has (decode only when the stock has no prompt rate)
                 x["gtv"] = float(b_[0]) / float(x["st"]); x["gt"] = f(x["gtv"], 2)
                 x["gpv"] = float(b_[1]) / float(x["sp"]) if b_[1] and x["sp"] else None; x["gp"] = f(x["gpv"], 2)
@@ -9069,6 +9073,10 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
             x.update(t=f(bg["t"], 2), p=f(bg["p"], 1), gt=f(bg["gt"], 2), gp=f(bg["gp"], 2), gtv=bg["gt"], gpv=bg["gp"], gm=bg["gm"], st=f(bg["st"], 2), sp=f(bg["sp"], 1) if bg["sp"] else "",
                      bt=f"b{bg['bno']} vs b{bg['sb']}", bts=f"b{bg['bno']} vs b{bg['sb']}", id=str(bg["rid"]), sid=str(bg["sid"] or ""), ppl=ppl_pair(r_["model"], bg["bno"]),
                      out=out_len(bg["rid"], bg["sid"]), g=gpus_used(bg["rid"]), hw=bg["hw"], keeptail=True, vt="", vtv=None, **tl(bg["rid"]))
+            if not x.get("ppl"):   # no stock PPL to pair with: the run's own PPL (user 2026-12-06: "ppl is missing")
+                try: _pv = __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select ppl from runs where rowid=?", (bg["rid"],)).fetchone()
+                except Exception: _pv = None
+                if _pv and _pv[0]: x["ppl"] = f"{float(_pv[0]):.4f}"
             pn_, og_, _pl = run_tokens(bg["rid"])   # vs best (user 2026-12-02: shown by default): this run's time per token against the best run of ours of an earlier build
             try: _bb_row = __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select build, coalesce(args,'') from runs where rowid=?", (bg["rid"],)).fetchone(); _bb = best_by_time(r_["model"], _bb_row[0], (pn_, og_) if pn_ and og_ else None, args=_bb_row[1])
             except Exception: _bb = None

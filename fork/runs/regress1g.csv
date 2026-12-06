@@ -1,13 +1,13 @@
 name,model,n,test,tokens,args,extra
-rg-olmoe-1gpu,olmoe,4,ppl,2048,"--cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",--clean-state --env CUDA_VISIBLE_DEVICES=1
-rg-qwen36-1gpu,qwen36,4,ppl,2048,--cpu-moe --moe-expert-cache 90,--clean-state --env CUDA_VISIBLE_DEVICES=1
-rg-qwen38-iq3-1gpu,qwen38,2,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=1
-rg-glm-1gpu,glm,2,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=1
-rg-mimo-1gpu,mimo,2,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=1
-rg-q27-iq4nl-1gpu,q27_iq4nl,4,ppl,2048,,--clean-state --env CUDA_VISIBLE_DEVICES=1
-rg-qni4-1gpu,qn_iq4xs,2,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=1
-rg-ink2m-ub512-1gpu,ink2m,2,ppl,2048,-ub 512 -b 512,--clean-state --env CUDA_VISIBLE_DEVICES=1
-rg-ink2m-1gpu,ink2m,2,ppl,2048,,--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-olmoe-1gpu,olmoe,4,ppl,2048,"--cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-qwen36-1gpu,qwen36,4,ppl,2048,--cpu-moe --moe-expert-cache 90,--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-qwen38-iq3-1gpu,qwen38,2,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-glm-1gpu,glm,2,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-mimo-1gpu,mimo,2,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-q27-iq4nl-1gpu,q27_iq4nl,4,ppl,2048,,--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-qni4-1gpu,qn_iq4xs,2,ppl,2048,--cpu-moe,--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-ink2m-ub512-1gpu,ink2m,2,ppl,2048,-ub 512 -b 512,--clean-state --env CUDA_VISIBLE_DEVICES=1
+rg-ppl-ink2m-1gpu,ink2m,2,ppl,2048,,--clean-state --env CUDA_VISIBLE_DEVICES=1
 rg8g-qwen4-12k-1gpu,qwen4,1,pf12k1k,256,"-np 1 --moe sim-vram=6963,sim-ram=24576",--clean-state --env CUDA_VISIBLE_DEVICES=1
 rg8g-qwen38-14k-1gpu,qwen38,1,pf14k1k,256,"-np 1 --moe sim-vram=6963,sim-ram=24576",--clean-state --env CUDA_VISIBLE_DEVICES=1
 rg8g-ink2m-12k-1gpu,ink2m,1,pf12k1k,256,"-np 1 --moe sim-vram=6963,sim-ram=24576",--clean-state --env CUDA_VISIBLE_DEVICES=1
