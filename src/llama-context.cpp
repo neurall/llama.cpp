@@ -5420,6 +5420,21 @@ static uint32_t lm_ffn_super(const llama_model & model, uint32_t n_all, uint32_t
     return S;
 }
 
+// every prompt call's estimator inputs and both estimates, forced rows too (user 2026-12-06: estimator per strategy, unit tests from winning runs): one line a
+// call that a test can rebuild an lm_in from (sums over the layers, per card the pool line and link), whatever rule picked the mode
+static void lm_est_log(const char * rule, const lm_in & in, uint32_t pass_cap, double t_lm, double t_pass, uint32_t k_lm, uint32_t chunk) {
+    double S = 0, M = 0, D = 0, Df = 0, Smax = 0, sb = 0;
+    for (const auto & x : in.layers) { S += x.S; M += x.M; D += x.D; Df += x.Df; Smax = std::max(Smax, x.S); sb = std::max(sb, x.state_b); }
+    std::string cards;
+    for (size_t c = 0; c < in.cards.size(); ++c) {
+        int nl = 0; for (const auto & x : in.layers) { nl += x.card == (int) c; }
+        cards += format(" card%zu=%.0f/%.0f/%.4f/%.2f/%d", c, in.cards[c].free_b / 1048576.0, in.cards[c].lend_a / 1048576.0, in.cards[c].lend_b / 1048576.0, in.cards[c].link_gbs, nl);
+    }
+    LLAMA_LOG_WARN("DECISION lm_inputs: rule=%s n=%u cap=%u pass_cap=%u layers=%zu S_gb=%.3f M_gb=%.3f D_gb=%.3f Df_gb=%.3f Smax_gb=%.3f state_b=%.0f ssd_gbs=%.2f tok_us=%.2f entry_us_tok=%.3f graph_us=%.0f hold_gb=%.3f churn_fix=%.2f max_entries=%d est_lm_s=%.2f k_lm=%u chunk=%u est_passes_s=%.2f cards(free_mib/lend_a_mib/lend_b_mib_tok/link_gbs/layers):%s\n",
+            rule, in.n, in.cap, pass_cap, in.layers.size(), S / 1e9, M / 1e9, D / 1e9, Df / 1e9, Smax / 1e9, sb, in.ssd_gbs, in.tok_us, in.entry_us_tok, in.graph_us, in.hold_b / 1e9, in.churn_fix,
+            in.max_entries, t_lm / 1e6, k_lm, chunk, t_pass / 1e6, cards.c_str());
+}
+
 int llama_context::decode(const llama_batch_ext & batch_inp) {
     GGML_EV_SCOPE(GGML_EV_DECODE, "llama_decode", (int64_t) batch_inp.tokens.size());   // dev event log: one span a decode call, tokens in a0
     static const bool st_on_d = getenv("LLAMA_STEP_TIME") != nullptr;
@@ -6141,6 +6156,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         static int said_nr = 0;
         lm_said = true; if (said_nr++ < 4) { LLAMA_LOG_WARN("DECISION layer_major: rule=memory tokens=%lld mode=passes (this memory cannot replay a pass view)\n", (long long) n_tokens_all); }
     }
+    if (lm_size == 0 && lm_replay && !g_split_sub && !cparams.embeddings && lm_any && cparams.moe_cache && n_tokens_all > (int64_t) n_ubatch_call) {   // forced passes: the estimates too
+        lm_in in;
+        const uint32_t L = (uint32_t) model.hparams.n_layer();
+        const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
+        if (lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+            in.churn_fix = g_lm_churn; in.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
+            const uint32_t c2 = lm_chunk_max(in), cm = c2 > 0 ? c2 : lm_chunk_max(in, 1), ch = cm > 0 ? std::min(cm, n_ubatch_call) : n_ubatch_call;
+            lm_plan pl;
+            const double t_l = estimate_layermajor_time(in, (uint32_t) ((n_tokens_all + ch - 1) / ch), &pl), t_p = lm_passes_time(in, n_ubatch_call, 0);
+            lm_est_log("forced_passes", in, n_ubatch_call, t_l, t_p, pl.k, pl.chunk);
+        }
+    }
     if (lm_size != 0 && lm_replay && !g_split_sub && !cparams.embeddings && lm_any && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
@@ -6149,6 +6176,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells_end);
                 const uint32_t c1 = llama_moe_cache_lm_one_entry_fork((uint32_t) n_tokens_all, n_ubatch_call, memory ? (size_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + (size_t) n_tokens_all : 0);
                 if (c1 > 0) { n_ubatch_call = std::min(n_ubatch_call, c1); }
+            }
+            {   // the estimates of the forced call too: its inputs replay in a test against what it measured
+                lm_in in;
+                const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
+                if (cparams.moe_cache && lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+                    in.churn_fix = g_lm_churn; in.graph_us = g_lm_graph_us.load(std::memory_order_relaxed);
+                    const uint32_t c2 = lm_chunk_max(in), cm = c2 > 0 ? c2 : lm_chunk_max(in, 1), ch = cm > 0 ? std::min(cm, n_ubatch_call) : n_ubatch_call;
+                    lm_plan pl;
+                    const double t_l = estimate_layermajor_time(in, (uint32_t) ((n_tokens_all + ch - 1) / ch), &pl), t_p = lm_passes_time(in, n_ubatch_call, 0);
+                    lm_est_log("forced", in, n_ubatch_call, t_l, t_p, pl.k, pl.chunk);
+                }
             }
             lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=forced tokens=%lld passes=%lld group=%d mode=layer\n", (long long) n_tokens_all, (long long) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), lm_size);
         } else if (lm_size == -2) {
@@ -6177,6 +6215,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     lm_plan pl;
                     const double t_l = estimate_layermajor_time(e, (uint32_t) ((n_tokens_all + ch - 1) / ch), &pl), t_p = lm_passes_time(e, n_ubatch_call, 0);
                     lm_est_total_us = t_l;
+                    lm_est_log("default", e, n_ubatch_call, t_l, t_p, pl.k, pl.chunk);
                     ms_lm = t_l > 0.0 ? t_l / 1e3 / (double) n_tokens_all : 0.0; ms_pass = t_p > 0.0 ? t_p / 1e3 / (double) n_tokens_all : 0.0;
                     // the walk's estimate by part, as the auto rule says it (the default rule's pick showed totals only: Qwen3.6 1.2 GiB picked passes, the walk measured 28% faster, q36p 2026-12-06)
                     LLAMA_LOG_WARN("decode: layer-major estimate: %u chunks of %u: drives %.1f, uploads %.1f, compute %.1f, graphs %.1f s (%zu groups) vs passes of %u %.1f s\n",
