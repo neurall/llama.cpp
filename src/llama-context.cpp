@@ -5585,7 +5585,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (cparams.moe_cache && !llama_moe_cache_active_fork()) {
             // the experts were left unread for the cache to stream (no RAM copy, no mapping): without it every expert read faults. W10 4060 Ergo r1g_w10, r1h_w10
             // 2026-12-06: "cache disabled", then an access violation in ggml-cpu-zen4.dll at the first graph (the buffer is not NoAccess there). Stop with the reason
-            throw std::runtime_error("the MoE expert cache could not start (see the lines above) and the experts are not in memory without it");
+            GGML_ABORT("the MoE expert cache could not start (see the lines above) and the experts are not in memory without it");   // in decode: a throw is uncaught here
         }
         if (alias) {
             moe_alias_bufs = llama_moe_cache_alias_buffers_fork();   // applied to every scheduler created from now on (sched_reserve makes a new one)
