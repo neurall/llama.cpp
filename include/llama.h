@@ -1163,6 +1163,7 @@ extern "C" {
 
     // The --moe KEY=VALUE settings (keys lowercase with '-': state, mode, log, logdir, policy, ...): set while the command line is parsed, NULL from get when the key was not given
     LLAMA_API void         llama_moe_set_opt(const char * key, const char * value);
+    LLAMA_API size_t       llama_ram_floor_bytes_fork(void);   // RAM the system must keep free (kernel watermarks, Windows low-memory signal, LLAMA_RAM_FLOOR_GB)
     LLAMA_API const char * llama_moe_get_opt(const char * key);
     LLAMA_API void         llama_moe_decision_fork(const char * name, const char * value, const char * why);   // GET /moe/stats "decisions": what an automatic choice decided and why (common.cpp calls it; Windows needs the export)
     LLAMA_API uint32_t     llama_moe_prefill_pass_fork(uint32_t n_tokens, uint32_t ub_max);   // the pass size of equal passes for a prompt (the server cuts its checkpoints at it); wraps llama_moe_cache_prefill_ubatch_fork

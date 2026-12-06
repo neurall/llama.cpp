@@ -11046,12 +11046,13 @@ static unsigned ram_total_gib() {
 // "rampool2": values stored before 2026-11-29 counted the prompt passes' loans as need and as kept room (rp_give, rp_learn), so they are not read
 static std::string rp_kept_key() { return "rampool2.kept.ram" + std::to_string(ram_total_gib()); }
 static std::string rp_need_key() { return "rampool2.need.ram" + std::to_string(ram_total_gib()); }
-// The RAM a grow leaves: the floor, and never what a long prompt needs: the pass cap pins a pass's host buffer from RAM available less 4 GiB (llama-context.cpp, mask
-// budget), and the largest pass's buffer was kept free at the start (common_auto_pin, --moe pass-buf). shortcut: below ~40 GiB of RAM this leaves nothing to grow into
-// (the start keeps max(4 GiB, RAM/10) + that buffer); upgrade when the pool gives chunks back before a long prompt's pin, then the floor alone.
+// The RAM a grow leaves: the system's own floor (ram_floor_bytes: kernel watermarks, Windows' low-memory signal, a supervisor's kill line). What requests need beside
+// the pool is measured (rp_need_now, rp_grow_cap) and the largest pass's host buffer is added where it applies (--moe pass-buf); no fixed GiB (user 2026-12-06: the
+// fixed 4 GiB held W10's pool under its RAM without a page file, "make it a measured value")
 static size_t rp_grow_floor() {
-    return std::max(ram_floor_bytes(), (size_t) 4 << 30);   // a grow leaves 4 GiB, as the start (user 2026-12-05: "keep only 4g reserved for os. rest pool"; every other allocation lives in the pool heap)
+    return ram_floor_bytes();
 }
+size_t llama_ram_floor_bytes_fork() { return ram_floor_bytes(); }
 // The pool's start size: the pin budget less what the loader pinned (common_auto_pin's equation, the loader's freeze guard), or, once a session on this model and RAM size
 // resized its pool, the RAM available now less what that session needed beside its pool (stored by rp_learn; user 2026-11-02: "learned share stored per model + RAM
 // size"): a start at the size the last session ended at, smaller by as much as less RAM is free now. Picked once, before the pool's first pin; rp_setup reads the same.
@@ -13081,7 +13082,7 @@ void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
     }
     const int64_t t0 = ggml_time_us();
     const size_t lent = g_rp_lent.load(), free_now = ram_avail_bytes();
-    // the grow's floor (at least 4 GiB), not the OS's: on W10 ram_floor_bytes is 64 MiB, and RAM another program took during the prompt would be pinned down to it
+    // the grow's floor and the decode buffer; RAM another program took during the prompt shows in free_now (rp_repay_bytes repays at most what is free above them)
     const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
     uint64_t queued = 0;
     const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, &queued) : 0;
@@ -19542,7 +19543,7 @@ static void rp_floor_guard(moe_cache * mc) {
     const int64_t now = ggml_time_us();
     if (!mc->rp_on || now - last < 100000) { return; }
     last = now;
-    size_t floor = std::max(ram_floor_bytes(), (size_t) 4 << 30);   // the last line: 4 GiB (the 8 GiB start reserve is for what comes after the pool; run.py kills under 3.5)
+    size_t floor = ram_floor_bytes();   // the system's floor (with a supervisor's kill line via LLAMA_RAM_FLOOR_GB); the grows leave the measured need above it
     // memory pressure (PSI "some avg10", Linux): the box swaps out other processes long before MemAvailable reaches the floor. Ergo unrestricted on PC1 (256 GiB,
     // pin 228.5 GiB, p1s e2g-def 2026-12-05): swap-out 26k pages/s and pressure 33-37 at 4.4-5.8 GiB available, run.py's guard killed both runs. Under pressure
     // the floor rises 2 GiB a check (100 ms) while it lasts, so the pool gives back until the swapping stops

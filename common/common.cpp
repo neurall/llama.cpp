@@ -2391,13 +2391,12 @@ static void common_auto_pin(common_params & params) {
         // RAM kept for the system, the KV cache in RAM and the page cache of the mapped rest: a tenth of the machine, at least 4 GiB (user 2026-11-02: a share, not 12 GiB on any machine; was 0 when
         // the model fitted and 4 GiB when it did not until 2026-10-21), plus the largest prompt pass's pinned host buffer (user 2026-10-22: a full-size pass comes before how much of the model is pinned)
         const size_t ram_total = common_ram_total();
-        // kept free at the pool's start (user 2026-12-05: "keep only 4g reserved for os. rest pool", every other allocation lives in the pool heap; "no fixed no if
-        // it works"): the OS's 4 GiB (rp_grow_floor's) plus the largest prompt pass's pinned host buffer, the one allocation beside the pool. The 8 GiB of 12-04 cut
-        // W10 Inkling's pool from 7.8 to 4.0 GiB and its 12k prompt from 354-496 to 196-303 i/s (inkdecw10b, rel_q4zj_w10). A later start of the same model and RAM
-        // starts above this equation with the need it measured beside the pool (rp_start_want).
-        const size_t margin = ((size_t) 4 << 30) + pass_buf;
+        // kept free at the pool's start: the system's measured floor (llama_ram_floor_bytes_fork: kernel watermarks, Windows' low-memory signal, a supervisor's kill
+        // line via LLAMA_RAM_FLOOR_GB) plus the largest prompt pass's pinned host buffer, the one allocation beside the pool. The fixed 4 GiB of 12-05 is gone (user
+        // 2026-12-06); what requests need beside the pool is measured live (rp_need_now) and the grows leave it free.
+        const size_t margin = llama_ram_floor_bytes_fork() + pass_buf;   // the system's measured floor, no fixed 4 GiB (user 2026-12-06)
         llama_moe_set_opt("pass-buf", std::to_string(pass_buf).c_str());   // the RAM pool's grow keeps it free too (llama-moecache-fork.cpp, rp_grow_floor)
-        LOG_INF("%s: the largest prompt pass needs a %.1f GiB pinned host buffer (kept free beside the OS's 4 GiB at the start)\n", __func__, pass_buf / 1073741824.0);
+        LOG_INF("%s: the largest prompt pass needs a %.1f GiB pinned host buffer (kept free beside the system's floor %.2f GiB at the start)\n", __func__, pass_buf / 1073741824.0, llama_ram_floor_bytes_fork() / 1073741824.0);
         if (avail && model_size + margin <= avail && model_size > whole_cap) {
             LOG_INF("%s: the model (%.1f GiB) passes the RAM test but not the commit cap (%.1f GiB: the host work after the pool and the pass buffer kept): part pin\n",
                     __func__, model_size / 1073741824.0, whole_cap / 1073741824.0);
