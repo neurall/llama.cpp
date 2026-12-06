@@ -8786,7 +8786,7 @@ def run_tokens(rid):
     return (int(m[1]) if m else None), (int(r[1]) if r[1] else None), str(r[2] or "")
 
 
-def best_by_time(model, build, mix=None, args=None):
+def best_by_time(model, build, mix=None, args=None, like_rid=None):
     """the best earlier run of ours of this model on this machine by time per token (total_time: prompt and decode token times weighted by their token counts, so any prompt length compares), any build but `build`:
     dict(bno, pn, out, pp, t, ms_pp, ms_t, tt (ms/token), pl) or None. One run per build counts as its median-by-time run"""
     import sqlite3
@@ -8796,10 +8796,18 @@ def best_by_time(model, build, mix=None, args=None):
         rows = c.execute("select tps, pp, build, n_gen, note, pl, bno, rowid, args from runs where model=? and build not like 'stock%' and build not like 'strata%' and build!=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and pp is not null and note like '%prompt_n=%'" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'"
                          " and not (coalesce(out_chars,'') != '' and coalesce(n_gen,0) > 0 and cast(out_chars as integer) * 2 < n_gen)", (os.path.basename(model), str(build))).fetchall()
     except sqlite3.Error: return None
+    gpus = None
+    if like_rid:   # the run being judged: only earlier runs of its own configuration and card count count (user 2026-12-06: "1gpu runs show vs best only to 1gpu best run")
+        try:
+            _lr = c.execute("select coalesce(args,'') from runs where rowid=?", (like_rid,)).fetchone()
+            if _lr and args is None: args = _lr[0]
+        except sqlite3.Error: pass
+        gpus = gpus_used(like_rid) or None
     best = None
     _cfg = lambda a: (tuple(sorted(re.findall(r"sim-(?:vram|ram)=\d+", a or ""))), bool(re.search(r"--spec-type|(?:^|\s)-md\s", a or "")))   # the same configuration only: simulated memory, a draft (args given)
     for t_, p_, b_, g_, nt, pl, bn, rid, a_ in rows:
-        if args is not None and _cfg(a_) != _cfg(args): continue   # q27: a simulated 8 GB run (sim-vram=7154, 7 o/s) was "the best" of a full-card run: vs best 9.91 (2026-12-02)
+        if args is not None and _cfg(a_) != _cfg(args): continue
+        if gpus and gpus_used(rid) != gpus: continue   # a one-card run against one-card runs only   # q27: a simulated 8 GB run (sim-vram=7154, 7 o/s) was "the best" of a full-card run: vs best 9.91 (2026-12-02)
         m = re.search(r"prompt_n=(\d+)", nt or "")
         if not (m and g_ and t_ and p_): continue
         # like with like (user 2026-11-18: "compare 1k out to 1k out. you compared to 64 out", "12k/64 is noisy"): the earlier run answered about as many tokens
@@ -9020,7 +9028,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         body.append(dict(name=r["name"] + cut_tag(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), xfer=r.get("xfer") or "", id=str(rid_show or ""), sid=str(st.get("sid") or "") if st else "", prompt=r.get("prompt") or "", out=out_len(rid_show, st.get("sid") if st else (r.get("rid") if r.get("stock_row") else None)), time=f"{int(el // 60)}:{int(el % 60):02d}" + (f" {min(99, int(100 * el / r['exp']))}%" if el is not None and r.get("exp") else "") if el is not None else f"~{int(r['est'] // 60)}:{int(r['est'] % 60):02d}" if r.get("est") else "", load=r["lt"].split(" p ")[0].replace("l ", ""), fail=bool(r["rc"]), loop=loop_flag(rid_show), stock=stock_flag(rid_show), t=f(t, 2), p=f(p, 1), g=gpus_used(rid_show),
                          st=f(st["t"], 2) if st else "", sp=f(st["p"], 1) if st and st["p"] else "", gt=f(gt, 2), gp=f(gp, 2), gtv=gt, gpv=gp, ppl=(ppl_pair(r.get("model"), st.get("ob")) if st and st.get("ob") else ""), nost=(not st and not r["stock_row"])))
         pn_, og_, _pl = run_tokens(rid_show) if rid_show and t and p and not r.get("ref") and not r.get("stock_row") else (None, None, "")
-        bb = best_by_time(r.get("model"), r.get("build"), (pn_, og_) if pn_ and og_ else None) if not r.get("ref") and not r.get("stock_row") and res else None   # this run against the best earlier run of ours, both timed at this run's token mix
+        bb = best_by_time(r.get("model"), r.get("build"), (pn_, og_) if pn_ and og_ else None, like_rid=rid_show) if not r.get("ref") and not r.get("stock_row") and res else None   # this run against the best earlier run of ours, both timed at this run's token mix
         vt = (bb["tt"] / (total_time(pn_, (og_, p, t)) * 1000)) if bb and pn_ and og_ else None   # above 1: faster per token than the best so far
         body[-1].update(vt=f(vt, 2), vp=best_run_text(bb), vtv=vt, vpv=None)
         if not r.get("ref") and not r.get("stock_row") and res and not str(r.get("build") or "").startswith("stock"):   # no earlier run of ours: "first", not an empty cell that looks broken
@@ -9078,7 +9086,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
                 except Exception: _pv = None
                 if _pv and _pv[0]: x["ppl"] = f"{float(_pv[0]):.4f}"
             pn_, og_, _pl = run_tokens(bg["rid"])   # vs best (user 2026-12-02: shown by default): this run's time per token against the best run of ours of an earlier build
-            try: _bb_row = __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select build, coalesce(args,'') from runs where rowid=?", (bg["rid"],)).fetchone(); _bb = best_by_time(r_["model"], _bb_row[0], (pn_, og_) if pn_ and og_ else None, args=_bb_row[1])
+            try: _bb_row = __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select build, coalesce(args,'') from runs where rowid=?", (bg["rid"],)).fetchone(); _bb = best_by_time(r_["model"], _bb_row[0], (pn_, og_) if pn_ and og_ else None, args=_bb_row[1], like_rid=bg["rid"])
             except Exception: _bb = None
             if _bb and pn_ and og_ and bg["t"]:
                 x["vtv"] = _bb["tt"] / (total_time(pn_, (og_, bg["p"], bg["t"])) * 1000); x["vt"] = f(x["vtv"], 2); x["vp"] = best_run_text(_bb)
