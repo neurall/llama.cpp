@@ -7025,7 +7025,7 @@ def cmd_build(a):
             _bp.set()
         os.remove(bundle)
         ok = f"PKG_OK {short}" in open(log).read() and "BUILD_OK" in open(log).read()   # PKG_OK is echoed even when the bat failed
-        if ok and a.release:   # the zip the way every published Windows release was made (build-cuda-dl\bin + the VC runtime DLLs + LICENSE)
+        if ok and a.release and a.pack:   # (--pack only: a real release; dev builds' 1.6 GB of zips a build filled the drives, user 2026-12-06) the zip the way every published Windows release was made (build-cuda-dl\bin + the VC runtime DLLs + LICENSE)
             vout = subprocess.run(ssh + [f"N:\\dev\\fork\\build\\{name}\\llama-server.exe --version"], capture_output=True, text=True)
             v = re.search(r"build (\d+)", vout.stdout + vout.stderr); c = re.search(r"commit ([0-9a-f]+)", vout.stdout + vout.stderr)
             if not v or not c:
@@ -14383,6 +14383,7 @@ if __name__ == "__main__":
     bd = sp.add_parser("build", help="dev build (default), --release (archives in REL_OUT, DEVBUILDS/NAME = the archives unpacked) or --stock (upstream recipe) of a worktree (--tree) or a commit (--commit), then the regress cell; --machine pc3 builds on the W10 laptop")
     bd.add_argument("name", nargs="?", help="directory under DEVBUILDS (not for --stock)")
     bd.add_argument("--release", action="store_true", help="the release recipe and packaging (was hcf/lrel/build.sh RELEASE=1); with --machine pc3 the Windows zip")
+    bd.add_argument("--pack", action="store_true", help="--machine pc3 --release: also the Windows zips (CUDA, then Vulkan + HIP): only for a real release, a dev build keeps the binaries in N:\\NAME")
     bd.add_argument("--stock", action="store_true", help="upstream llama.cpp with upstream's release recipe (was hcf/lrel/stock-build.sh) into <gh_rel>/stock-b<build>-<hash>")
     bd.add_argument("--src", default="~/lc", help="--stock: the upstream clone")
     bd.add_argument("--ref", default="origin/master", help="--stock: the upstream commit to build")

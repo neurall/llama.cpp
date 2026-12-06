@@ -15407,3 +15407,4 @@ mtp_draft_scr-qwen4-1gpu-w10mem-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-0
 mtp_draft_scr2-qwen4-1gpu-w10mem-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-06 21:44:27,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds mtp_draft_scr2 variants v test pf14k n=2,,
 mtp_draft_scr3-qwen4-1gpu-w10mem-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-06 21:53:50,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds mtp_draft_scr3 variants v test pf14k n=2,,
 mtp_window-qwen4-1gpu-w10vram-14k-1k-vs-strata-pf14k1k,2026-12-06 22:00:05,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds mtp_window variants v test pf14k n=2,,
+mtp_draft_scr3-qwen4-1gpu-w10mem-14k-1k-ours-draft-mtp-own-head-scrdbg-pf14k1k,2026-12-06 22:01:00,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds mtp_draft_scr3 variants v test pf14k n=2,,
