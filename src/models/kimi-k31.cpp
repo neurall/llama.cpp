@@ -6,6 +6,9 @@
 #include "llama-memory-recurrent.h"
 #include "llama-memory-hybrid-idx.h"
 
+// fork (llama-graph.cpp): the index in ds_r of the expert card's range (as ergo.cpp)
+size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
@@ -447,7 +450,199 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
     ggml_tensor * prev_sel = nullptr;
     ggml_tensor * lm_ffn_in = nullptr;   // fork (layer-major): an attention half's FFN input
 
-    for (int il = lm_lo; il < lm_hi; ++il) {
+    // ---- fork: dense split (token ranges, one per card; the shared kit in llama-graph.cpp, as glm5-next.cpp) -----------------------------------------------
+    // Every card computes its token range of every layer with its own copies of the dense weights (llama_dsplit_layer_fork): the checkpoint mixes and norms,
+    // the KDA layers (projections, conv and scan per range; the conv window and the recurrent state go from range to range, the last range writes both to the
+    // memory, so the scan is sequential over the ranges), the dense-lead FFN, router, latent down / up, routed norm and shared expert. The DSA layers (indexer
+    // and MLA) run for all tokens on the layer's card (first version, as GLM's dense-split-attn=0). The routed experts in range mode (build_moe_ffn with
+    // moe_ranges). The residual checkpoints are banked per range. Not inside a layer-major window and not with replay rows (rs_replay).
+    bool ds_done = false;
+    if (!lm_win && n_seqs == 1 && !cparams.rs_replay && ds_plan(4 * d_conv)) {
+        ds_done = true;
+        const size_t NR = ds_r.size();
+        const size_t xr = llama_ds_xr_fork(ds_r);
+        std::vector<ggml_tensor *> x(NR), cr(NR), ps(NR), stk(NR, nullptr);
+        std::vector<int64_t> nr(NR);
+        ds_skip();
+        for (size_t r = 0; r < NR; ++r) {
+            nr[r] = ds_r[r].t1 - ds_r[r].t0;
+            x[r]  = ggml_cont(ctx0, ds_rows(inpL, r));
+            ds_pin(ds_r[r].b);
+        }
+        for (int il = 0; il < n_layer; ++il) {
+            const auto & layer = model.layers[il];
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
+            const bool bank = use_attn_res && (uint32_t) il % res_bs == 0;
+
+            // the checkpoint mix of the stream, then the RAW layer input banked (as the one-card path: mix first, bank after)
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                resi_stack = stk[r];
+                ggml_tensor * c = use_attn_res ? res_mix(x[r], L[r].attn_res_score, nr[r], il) : x[r];
+                if (bank) { res_push(x[r], n_embd, nr[r]); }
+                stk[r] = resi_stack;
+                cr[r] = build_norm(c, L[r].attn_norm, NULL, LLM_NORM_RMS, il);
+                ds_pin(ds_r[r].b);
+            }
+
+            if (hparams.is_recr(il)) {
+                const auto * mctx_cur = inp_rs->mctx;
+                const auto   kv_head  = mctx_cur->get_head();
+                ggml_tensor * conv_states_all = mctx_cur->get_r_l(il);
+                ggml_tensor * ssm_states_all  = mctx_cur->get_s_l(il);
+                ds_skip();
+                ggml_tensor * conv_state_all = build_rs(inp_rs, conv_states_all, conv_states_all->ne[0], n_seqs);
+                ggml_tensor * state = build_rs(inp_rs, ssm_states_all, hparams.n_embd_s(), n_seqs);
+                state = ggml_reshape_4d(ctx0, state, head_dim, head_dim, n_head_kda, n_seqs);
+                ds_skip();   // the memory reads run where the memory is
+                const int64_t conv_state_size = (d_conv - 1) * d_inner;
+                const int64_t n_embd_r_total  = 3 * conv_state_size;
+                const size_t  es_s = ggml_element_size(conv_state_all);
+                const size_t  es_m = ggml_element_size(conv_states_all);
+                const float   eps_norm = hparams.f_norm_rms_eps;
+                ggml_tensor * tail[3] = { nullptr, nullptr, nullptr };
+                for (size_t r = 0; r < NR; ++r) {
+                    const int64_t n    = nr[r];
+                    const bool    last = r + 1 == NR;
+                    const llama_layer & Lr = L[r];
+                    ggml_tensor * qkv[3];
+                    for (int q = 0; q < 3; ++q) {
+                        ggml_tensor * W  = q == 0 ? Lr.wq : q == 1 ? Lr.wk : Lr.wv;
+                        ggml_tensor * Cw = q == 0 ? Lr.ssm_q_conv : q == 1 ? Lr.ssm_k_conv : Lr.ssm_v_conv;
+                        ggml_tensor * prev = tail[q] ? tail[q] : ggml_view_3d(ctx0, conv_state_all, d_conv - 1, d_inner, n_seqs,
+                                (d_conv - 1) * es_s, n_embd_r_total * es_s, q * conv_state_size * es_s);
+                        ggml_tensor * x3 = ggml_reshape_3d(ctx0, ggml_mul_mat(ctx0, W, cr[r]), d_inner, n, n_seqs);
+                        ggml_tensor * cx = ggml_concat(ctx0, prev, ggml_transpose(ctx0, x3), 0);
+                        // the last d_conv-1 tokens: the next range's conv window, or (last range) the conv state written to the memory
+                        ggml_tensor * win = ggml_cont(ctx0, ggml_view_3d(ctx0, cx, d_conv - 1, d_inner, n_seqs, cx->nb[1], cx->nb[2], n * cx->nb[0]));
+                        if (last) {
+                            ggml_build_forward_expand(gf, ggml_cpy(ctx0, win, ggml_view_3d(ctx0, conv_states_all, d_conv - 1, d_inner, n_seqs,
+                                    (d_conv - 1) * es_m, n_embd_r_total * es_m, (kv_head * n_embd_r_total + q * conv_state_size) * es_m)));
+                        } else {
+                            tail[q] = win;
+                        }
+                        ggml_tensor * X = ggml_ssm_conv(ctx0, cx, ggml_reshape_2d(ctx0, Cw, d_conv, d_inner));
+                        X = ggml_silu(ctx0, ggml_reshape_2d(ctx0, X, d_inner, n));
+                        qkv[q] = ggml_reshape_4d(ctx0, X, head_dim, n_head_kda, n, n_seqs);
+                    }
+                    ggml_tensor * g1 = ggml_add(ctx0, ggml_mul_mat(ctx0, Lr.ssm_f_b, ggml_mul_mat(ctx0, Lr.ssm_f_a, cr[r])), Lr.ssm_dt_b);
+                    ggml_tensor * A  = ggml_reshape_3d(ctx0, Lr.ssm_a, 1, n_head_kda, 1);
+                    if (hparams.kda_gate_lower_bound > -INFINITY) {
+                        g1 = ggml_mul(ctx0, ggml_reshape_3d(ctx0, g1, head_dim, n_head_kda, n), A);
+                        g1 = ggml_scale(ctx0, ggml_sigmoid(ctx0, ggml_scale(ctx0, g1, -1.0f)), hparams.kda_gate_lower_bound);
+                    } else {
+                        g1 = ggml_mul(ctx0, ggml_reshape_3d(ctx0, ggml_softplus(ctx0, g1), head_dim, n_head_kda, n), A);
+                    }
+                    g1 = ggml_reshape_4d(ctx0, g1, head_dim, n_head_kda, n, n_seqs);
+                    ggml_tensor * beta = ggml_sigmoid(ctx0, ggml_reshape_4d(ctx0, ggml_mul_mat(ctx0, Lr.ssm_beta, cr[r]), 1, n_head_kda, n, n_seqs));
+                    ggml_tensor * Qc = build_gdn_l2_norm(ctx0, qkv[0], eps_norm);
+                    ggml_tensor * Kc = build_gdn_l2_norm(ctx0, qkv[1], eps_norm);
+                    auto os = build_delta_net(Qc, Kc, qkv[2], g1, beta, state);
+                    ggml_tensor * output    = ggml_cont(ctx0, os.first);
+                    ggml_tensor * new_state = ggml_cont(ctx0, os.second);
+                    if (last) {
+                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, new_state, ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs,
+                                ssm_states_all->nb[1], kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
+                    } else {
+                        state = new_state;   // the next range continues from here
+                    }
+                    // K3: one full-rank output gate
+                    ggml_tensor * g2     = ggml_reshape_3d(ctx0, ggml_mul_mat(ctx0, Lr.ssm_g, cr[r]), head_dim, n_head_kda, n);
+                    ggml_tensor * normed = build_norm(ggml_reshape_3d(ctx0, output, head_dim, n_head_kda, n), Lr.ssm_o_norm, nullptr, LLM_NORM_RMS, il);
+                    ggml_tensor * gated  = ggml_cont_2d(ctx0, ggml_mul(ctx0, normed, ggml_sigmoid(ctx0, g2)), d_inner, n);
+                    cr[r] = ggml_mul_mat(ctx0, Lr.wo, gated);
+                    ds_pin(ds_r[r].b);
+                }
+            } else {
+                // DSA (indexer + MLA), first version: all tokens on the layer's own card, the output cut back into the ranges
+                ggml_backend_t bl = ds_backend(model.dev_layer(il));
+                ds_skip();
+                ggml_tensor * all = cr[0];
+                for (size_t r = 1; r < NR; ++r) { all = ggml_concat(ctx0, all, cr[r], 1); }
+                ds_pin(bl);
+                dsa_out dsa = build_dsa_layer(all, layer, mctx_idx, inp_attn, prev_sel,
+                                              n_embd_head_k_mla, kv_lora_rank,
+                                              n_embd_head_qk_rope, n_embd_head_qk_nope, kq_scale_mla, il);
+                prev_sel = dsa.sel;
+                ds_pin(bl);
+                for (size_t r = 0; r < NR; ++r) {
+                    cr[r] = ggml_cont(ctx0, ggml_view_2d(ctx0, dsa.out, n_embd, nr[r], dsa.out->nb[1], ds_r[r].t0 * dsa.out->nb[1]));
+                }
+                ds_pin(bl);
+            }
+
+            // the stream after the attention (a banked layer restarts it from the attention output alone), the FFN's checkpoint mix and norm
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ps[r] = bank ? cr[r] : ggml_add(ctx0, x[r], cr[r]);
+                resi_stack = stk[r];
+                ggml_tensor * c = use_attn_res ? res_mix(ps[r], L[r].ffn_res_score, nr[r], il) : ps[r];
+                cr[r] = build_norm(c, L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
+                ds_pin(ds_r[r].b);
+            }
+
+            if ((uint32_t) il < hparams.n_layer_dense_lead) {
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * g = ggml_mul_mat(ctx0, L[r].ffn_gate, cr[r]);
+                    ggml_tensor * u = ggml_mul_mat(ctx0, L[r].ffn_up,   cr[r]);
+                    cr[r] = ggml_mul_mat(ctx0, L[r].ffn_down, kimi_k31_situ(ctx0, g, u, hparams.situ_beta, hparams.situ_linear_beta));
+                    ds_pin(ds_r[r].b);
+                }
+            } else {
+                // as build_latent_moe: the router scores the full-width input, the experts take the latent one; logits per range on its card, the selection
+                // and the expert chains on the expert card's range for all tokens
+                std::vector<ggml_tensor *> lg(NR), rin(NR);
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    rin[r] = L[r].ffn_routed_down ? ggml_mul_mat(ctx0, L[r].ffn_routed_down, cr[r]) : cr[r];
+                    lg[r]  = ggml_mul_mat(ctx0, L[r].ffn_gate_inp, cr[r]);
+                    ds_pin(ds_r[r].b);
+                }
+                ds_skip();
+                ggml_tensor * logits = lg[0], * call = rin[0];
+                for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, rin[r], 1); }
+                ds_pin(ds_r[xr].b);
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, rin[r], nullptr }); }
+                build_moe_ffn(call, nullptr, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps,
+                        llama_dsplit_mirror_fork(model, layer.ffn_exp_probs_b, ds_r[xr].dev),
+                        hparams.n_expert, hparams.n_expert_used(), LLM_FFN_SITU, hparams.expert_weights_norm, hparams.expert_weights_scale,
+                        (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
+                std::vector<ggml_tensor *> mo(NR);
+                for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+                moe_ranges.clear();
+                ds_skip();   // the router's selection follows its input; the expert chains are pinned inside
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * m = mo[r];
+                    if (L[r].ffn_routed_norm) { m = build_norm(m, L[r].ffn_routed_norm, NULL, LLM_NORM_RMS, il); }
+                    if (L[r].ffn_routed_up)   { m = ggml_mul_mat(ctx0, L[r].ffn_routed_up, m); }
+                    if (L[r].ffn_gate_shexp) {
+                        ggml_tensor * g = ggml_mul_mat(ctx0, L[r].ffn_gate_shexp, cr[r]);
+                        ggml_tensor * u = ggml_mul_mat(ctx0, L[r].ffn_up_shexp,   cr[r]);
+                        m = ggml_add(ctx0, m, ggml_mul_mat(ctx0, L[r].ffn_down_shexp, kimi_k31_situ(ctx0, g, u, hparams.situ_beta, hparams.situ_linear_beta)));
+                    }
+                    cr[r] = m;
+                    ds_pin(ds_r[r].b);
+                }
+            }
+
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                x[r] = build_cvec(ggml_add(ctx0, ps[r], cr[r]), il);
+                ds_pin(ds_r[r].b);
+                ggml_build_forward_expand(gf, x[r]);
+            }
+        }
+        // the ranges back together for the head, on the output card: the stream and the banked checkpoints (the final mix reads them)
+        ggml_backend_t bo = ds_backend(model.dev_output());
+        inpL = ds_join(x, 1, bo);
+        resi_stack = stk[0] ? ds_join(stk, 2, bo) : nullptr;
+    }
+
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         const auto & layer = model.layers[il];
 
         // the residual stream, banked on checkpoint layers and then restarted
