@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+q3moe-2gpu-stock,q3moe,1,pf12k,64,-np 1,
+q3next-2gpu-stock,q3next,1,pf12k,64,-np 1,
+ds4-2gpu-stock,ds4,1,pf12k,64,-np 1,
