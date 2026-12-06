@@ -13298,7 +13298,9 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
 #endif
                     const size_t keep = (size_t) 4 << 30;   // the prompt pass host buffer (1.8 GiB at 2304 tokens) + rings 1.1 + jit 0.4
                     const size_t c = order.back(), B = pl.cls[c].B;
-                    const int32_t E = (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2];
+                    // the floor: a few tokens' experts of one layer (the class's blocks are shared by its layers; a layer's whole expert count, 256 on Ergo, let it cut 34 of
+                    // the 160 blocks it needed on W10 r1u_w10 and the commit ran out)
+                    const int32_t E = (int32_t) std::max<int64_t>(8, 4 * mc->n_expert_used);
                     if (cl != SIZE_MAX && total + keep > cl) {
                         const int32_t cut = (int32_t) std::min<size_t>((size_t) std::max(0, nblk[c] - E), (total + keep - cl + B - 1) / B);
                         if (cut > 0) {
