@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+olmoe-w10-lm-poison,N:\m\OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf,1,chat3k,256,"-np 1 --moe sim-ram=2048,layer-major=1,lm-replan=0,poison=3",
+olmoe-w10-passes-poison,N:\m\OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf,1,chat3k,256,"-np 1 --moe sim-ram=2048,layer-major=0,lm-replan=0,poison=3",
