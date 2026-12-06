@@ -226,6 +226,14 @@ bool llama_kv_cache_msa_context::next() {
     return true;
 }
 
+bool llama_kv_cache_msa_context::replay_fork(uint32_t i) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || i >= ubatches.size() || !ctx_base->replay_fork(i) || (ctx_idx && !ctx_idx->replay_fork(i))) {
+        return false;
+    }
+    i_next = i;
+    return true;
+}
+
 bool llama_kv_cache_msa_context::apply() {
     assert(!llama_memory_status_is_fail(status));
 
