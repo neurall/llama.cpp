@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen4-1gpu-w10mem-14k-1k-nodraft,qwen4,2,pf14k1k,1024,"-np 1 --moe sim-vram=7065,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-w10mem-14k-1k-nodraft-tailrefill,qwen4,2,pf14k1k,1024,"-np 1 --moe sim-vram=7065,sim-ram=25190,tail-refill=1",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-w10mem-14k-1k-mtp,qwen4,2,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe sim-vram=7065,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
