@@ -6205,6 +6205,17 @@ void ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_ba
     sched->callback_realloc_user_data = user_data;
 }
 
+// fork: the splits' shape in one line, for the decode graph's log (which backend each split runs on, its first node): "G:attn_norm-0 C:wqkv-0 G:..." up to cap chars
+extern "C" GGML_API void ggml_backend_sched_splits_desc_fork(ggml_backend_sched_t sched, char * out, size_t cap) {
+    size_t n = 0;
+    if (cap) { out[0] = 0; }
+    for (int i = 0; i < sched->n_splits && n + 48 < cap; i++) {
+        const struct ggml_backend_sched_split & sp = sched->splits[i];
+        const bool gpu = ggml_backend_dev_type(ggml_backend_get_device(sched->backends[sp.backend_id])) == GGML_BACKEND_DEVICE_TYPE_GPU;
+        const char * first = sp.graph.n_nodes > 0 ? sp.graph.nodes[0]->name : "-";
+        n += (size_t) snprintf(out + n, cap - n, "%s%c:%.24s/%d", i ? " " : "", gpu ? 'G' : 'C', first, sp.n_inputs);
+    }
+}
 int ggml_backend_sched_get_n_splits(ggml_backend_sched_t sched) {
     GGML_ASSERT(sched);
     return sched->n_splits;
