@@ -1,5 +1,6 @@
 name,model,n,test,tokens,args,extra
-qwen4-w10-14k-1k-auto,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,,
+qwen4-w10-14k-1k-ple-ssd-only,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,,--env LLAMA_ROWREAD_POOL=0
+qwen4-w10-14k-1k-ple-ssd-ram,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,,
 qwen4-w10-14k-1k-ple-mapped,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,,--env LLAMA_ROWREAD=0
 qwen4-w10-14k-1k-lm-off,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,"--moe layer-major=0",
 qwen4-w10-14k-1k-lm-on,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,"--moe layer-major=1",
