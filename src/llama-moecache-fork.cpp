@@ -6597,7 +6597,7 @@ size_t llama_moe_cache_draft_scratch_fork(ggml_backend_sched_t sched, ggml_backe
         const scratch_fn_t scratch_fn = (scratch_fn_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_scratch_fork");
         const int cd = ap.cuda_dev >= 0 ? ap.cuda_dev : cuda_dev_index(ap.dev);
         static int said = 0;
-        if (said++ < 12) { LLAMA_LOG_WARN("moe-cache: draft scratch on %s: graph %.1f MiB, scratch %.1f MiB, area %.1f MiB: %s\n", ggml_backend_dev_name(dev), lo / 1048576.0,
+        if (said++ < 12 || lo > ((size_t) 64 << 20)) { LLAMA_LOG_WARN("moe-cache: draft scratch on %s: graph %.1f MiB, scratch %.1f MiB, area %.1f MiB: %s\n", ggml_backend_dev_name(dev), lo / 1048576.0,
                                            need / 1048576.0, area / 1048576.0, !scratch_fn || cd < 0 ? "no region hook" : need == 0 ? "none needed" : lo + need > area ? "does not fit, CUDA's room" : "lent"); }
         if (!scratch_fn || cd < 0 || need == 0 || lo + need > area) { return 0; }
         (void) scratch_fn(cd, ap.buf, f + lo, need, be);
