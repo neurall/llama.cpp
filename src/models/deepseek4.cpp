@@ -1,5 +1,7 @@
 #include "llama-hparams.h"
 #include "models.h"
+#include "lm-half-fork.h"   // fork: layer-major state rows
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 #include <unordered_map>
 extern std::unordered_map<const ggml_tensor *, ggml_tensor *> g_head_mix_v_fork;   // fork: src/models/ernie5-5.cpp
 #include "../llama-dsplit-fork.h"
@@ -1264,16 +1266,32 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
     llm_graph_context(params) {
     ggml_tensor * cur;
 
-    ggml_tensor * inp = build_inp_embd(model.tok_embd);
-    ggml_tensor * inp_pos = build_inp_pos();
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
-    llm_graph_input_dsv4 * inp_dsv4 = build_inp_dsv4();
-    llm_graph_input_dsv4_raw * inp_attn = inp_dsv4->get_raw();
-    ggml_build_forward_expand(gf, inp_attn->self_attn_mask.raw);
-
+    // fork (layer-major prompt, lm-half-fork.h): the layers [lm_lo, lm_hi) of a group, whole layers (the hash-routed layers read the token ids, which an FFN
+    // half over a super-chunk of state rows does not carry); the state rows between groups: the hc-wide residual stack
+    int lm_lo = 0, lm_hi = n_layer;
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const bool lm_win    = lm_lo > 0 || lm_hi < n_layer;
+    const bool lm_layers = lm_lo < lm_hi;
     const int64_t hc = hparams.dsv4_hc_mult;
-    ggml_tensor * inpL = ggml_reshape_3d(ctx0, inp, n_embd, 1, n_tokens);
-    inpL = ggml_repeat_4d(ctx0, inpL, n_embd, hc, n_tokens, 1);
+
+    // a later group: the stream from the state rows; the hash layers still read the pass's token ids (the embeddings themselves are not computed)
+    bool lm_hash = false;
+    for (int il = lm_lo; il < lm_hi; ++il) { lm_hash = lm_hash || (uint32_t) il < hparams.dsv4_hash_layer_count; }
+    ggml_tensor * inp = lm_lo == 0 || (lm_hash && ubatch.token) ? build_inp_embd(model.tok_embd) : nullptr;
+    ggml_tensor * inp_pos = lm_layers ? build_inp_pos() : nullptr;
+    ggml_tensor * inp_out_ids = lm_hi == n_layer ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
+    llm_graph_input_dsv4 * inp_dsv4 = lm_layers ? build_inp_dsv4() : nullptr;
+    if (inp_dsv4) {
+        ggml_build_forward_expand(gf, inp_dsv4->get_raw()->self_attn_mask.raw);
+    }
+
+    ggml_tensor * inpL;
+    if (lm_lo > 0) {
+        inpL = ggml_reshape_3d(ctx0, lm_rows_input_fork(*this, n_embd*hc), n_embd, hc, n_tokens);
+    } else {
+        inpL = ggml_reshape_3d(ctx0, inp, n_embd, 1, n_tokens);
+        inpL = ggml_repeat_4d(ctx0, inpL, n_embd, hc, n_tokens, 1);
+    }
     cb(inpL, "hc_init", -1);
 
     // fork: the layer inputs a draft reads (DSpark: layers 37-39), of only the pass's last rows when the draft sees no more than those
@@ -1297,7 +1315,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
     // hidden state of the attention input is one vector per token (n_embd), not the hyper-connection stack (hc * n_embd).
     bool ds_done = false;
     {
-        bool ds_ok = !ubatch.embd && !cparams.embeddings_nextn &&
+        bool ds_ok = !lm_win && !ubatch.embd && !cparams.embeddings_nextn &&
                      std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         if (!ds_ok && llama_dsplit_cur_fork() == 1) {   // planned as a split, built without ranges: say why (see ds_plan)
             static int n_log = 0;
@@ -1378,7 +1396,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
         }
     }
 
-    for (int il = 0; il < n_layer && !ds_done; ++il) {
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
             res->t_layer_inp[il] = layer_inp(inpL);
             cb(res->t_layer_inp[il], "layer_inp", il);
@@ -1463,6 +1481,15 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
         inpL = build_hc_post(cur, residual, ffn_hc.post, ffn_hc.comb, il);
         inpL = build_cvec(inpL, il);
         cb(inpL, "l_last", il);
+    }
+
+    if (lm_hi < n_layer) {   // fork (layer-major): a group before the head: the hc stack rows are its output
+        ggml_tensor * st = ggml_reshape_2d(ctx0, ggml_cont(ctx0, inpL), n_embd*hc, n_tokens);
+        ggml_set_output(st);
+        cb(st, "lm_state_out", -1);
+        res->t_embd = st;
+        ggml_build_forward_expand(gf, st);
+        return;
     }
 
     if ((size_t) n_layer < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[n_layer]) {

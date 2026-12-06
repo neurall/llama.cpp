@@ -1703,7 +1703,7 @@ bool llama_arch_layer_major_fork(const char * arch_name) {
     switch (llm_arch_from_string(arch_name)) {
         case LLM_ARCH_QWEN4EXP: case LLM_ARCH_ERNIE5_5: case LLM_ARCH_HY_V4_FLASH: case LLM_ARCH_DEEPSEEK41: case LLM_ARCH_GLM5_NEXT:
         case LLM_ARCH_MIMO2: case LLM_ARCH_ERGO: case LLM_ARCH_QWEN35MOE: case LLM_ARCH_KIMI_K31:
-        case LLM_ARCH_MINIMAX_M3: case LLM_ARCH_QWEN3NEXT: case LLM_ARCH_OLMOE: case LLM_ARCH_INKLING2: case LLM_ARCH_INKLING2_LOOP:
+        case LLM_ARCH_MINIMAX_M3: case LLM_ARCH_QWEN3NEXT: case LLM_ARCH_DEEPSEEK4: case LLM_ARCH_OLMOE: case LLM_ARCH_INKLING2: case LLM_ARCH_INKLING2_LOOP:
             return true;
         default:
             return false;
