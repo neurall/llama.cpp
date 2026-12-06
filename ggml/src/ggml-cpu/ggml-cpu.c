@@ -3622,6 +3622,10 @@ static void ws_plan(const struct ggml_cgraph * g) {
         }
         g_ws_need[i] = n;
     }
+    // a fused op at node i covers nodes after it: i is flagged when any of the next WS_FUSE nodes reads a streamed weight (ws_stage stages them all)
+    for (int i = 0; any && i < g->n_nodes; i++) {
+        for (int k = 1; k < WS_FUSE && i + k < g->n_nodes && !(g_ws_need[i] & 1); k++) { if (g_ws_need[i + k] & 1) { g_ws_need[i] |= 2; } }
+    }
     g_ws_need_n = any ? g->n_nodes : 0;
 }
 
@@ -3647,7 +3651,7 @@ static void ws_stage_one(struct ggml_tensor * s) {
 
 static void ws_stage(const struct ggml_cgraph * g, int node_n) {
     for (int i = node_n; i < g->n_nodes && i < node_n + WS_FUSE; i++) {
-        if (!g_ws_need[i]) { continue; }
+        if (!(g_ws_need[i] & 1)) { continue; }   // bit 0: this node reads one; bit 1: only a node after it does
         for (int j = 0; j < GGML_MAX_SRC && g->nodes[i]->src[j]; j++) { ws_stage_one(g->nodes[i]->src[j]); }
     }
 }
