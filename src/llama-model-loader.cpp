@@ -1692,7 +1692,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             if (pin_used + ggml_nbytes(t_meta) <= pin_budget) {
                 pin_used += ggml_nbytes(t_meta);
                 llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
-            } else if (op == GGML_OP_MUL_MAT) {
+            } else if (op == GGML_OP_MUL_MAT || ggml_nbytes(t_meta) >= ((size_t) 1 << 20)) {   // small odd weights stay (r1r_w10: all non-MUL_MAT in RAM, 486 weights 1.3 GiB, cost Ergo's walk 28.8 -> 44 ms a token)
                 buft = noaccess_buft();
                 LLAMA_LOG_DEBUG("%s: %s (%zu MiB) past the RAM budget: read from its file when a card computes with it\n", __func__, t_meta->name, ggml_nbytes(t_meta) >> 20);
             } else {
