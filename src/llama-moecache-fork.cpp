@@ -23673,7 +23673,7 @@ static bool bell_serve(bell_chain & c) {
                 LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us (of it the misses' fetch %.1f us), rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld\n",
                     (long long) s_n, (double) s_miss / s_n, (double) s_comp / s_n, (double) s_fetch / s_n, (double) s_copy / s_n,
                     (long long) s_hist[0], (long long) s_hist[1], (long long) s_hist[2], (long long) s_hist[3], (long long) s_hist[4]);
-                s_comp = s_copy = s_miss = s_n = 0; for (auto & h : s_hist) { h = 0; }
+                s_comp = s_copy = s_miss = s_n = s_fetch = 0; for (auto & h : s_hist) { h = 0; }
             }
         }
         g_bell_n_wait++;
