@@ -890,6 +890,9 @@ static bool src_no_host(const ggml_tensor * t) { split_loc o; return split_loc_o
 // Every fallback that used the tensor's pointer goes through here, so no read of a split view ever lands on the mapping.
 // set by src_expert_ptr: its last pointer is a per-thread read buffer that the 9th next fallback reuses (src_settle)
 static thread_local bool t_src_transient = false;
+// set by the bell's miss fetch (bell_pool_expert): a file read lands in a new vector of the caller's, not in the thread's 8-slot ring, so a fetch thread holds
+// no ring of its own (16 fetch threads, up to 8 x 17 MB each, were transient heap on W10's commit beside the copies: bad_alloc, r1z_w10)
+static thread_local std::vector<std::vector<uint8_t>> * t_src_own = nullptr;
 static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     t_src_transient = false;
     if (!src_no_host(t)) { return (const char *) t->data + (size_t) e*t->nb[2]; }
@@ -902,6 +905,14 @@ static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     bool pread_full(int fd, void * dst, size_t n, size_t off);
     split_loc o;
     split_loc_of(t, o);
+    if (t_src_own) {
+        t_src_own->emplace_back(t->nb[2] + (1u << 16), 0);   // zeros behind the slice, as the ring's (expert_past's 64 KiB)
+        std::vector<uint8_t> & ob = t_src_own->back();
+        if (!pread_full(o.fd, ob.data(), t->nb[2], o.off + (size_t) e*o.stride)) {
+            GGML_ABORT("moe-cache: %s expert %d: a split view has no host bytes, the RAM pool did not take it and the file read failed", t->name, (int) e);
+        }
+        return (const char *) ob.data();   // the caller's memory: not transient
+    }
     thread_local std::vector<uint8_t> ring[8];
     thread_local unsigned at = 0;
     std::vector<uint8_t> & b = ring[at++ % 8];
@@ -23408,7 +23419,10 @@ static const char * bell_pool_expert(const ggml_tensor * w, int32_t e, std::vect
     t_src_transient = false;
     if (mc) { const_cast<moe_cache *>(mc)->cpu_bytes.fetch_add((int64_t) w->nb[2], std::memory_order_relaxed); }   // the bell's CPU experts read their weights from RAM (decode traffic line)
     if ((mc && mc->rp_on) || src_no_host(w)) {   // no pool and no host bytes: rp_cpu_ptr reads the file (src_expert_ptr), never the no-access space
-        if (const char * p = (const char *) rp_cpu_ptr(w, e)) {   // the pinned pool's copy, as the CPU op reads it (ggml_cpu_expert_ptr_hook)
+        t_src_own = &own;   // a file read lands in own directly (src_expert_ptr)
+        const char * p = (const char *) rp_cpu_ptr(w, e);
+        t_src_own = nullptr;
+        if (p) {   // the pinned pool's copy, as the CPU op reads it (ggml_cpu_expert_ptr_hook)
             if (!t_src_transient) { return p; }
             t_src_transient = false;
             own.emplace_back((const uint8_t *) p, (const uint8_t *) p + w->nb[2] + (1u << 16));   // a moved vector keeps its bytes' address
