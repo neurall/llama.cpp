@@ -1120,7 +1120,106 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
     }
     cb(inpL, "hc_init", -1);
 
-    for (int il = lm_lo; il < lm_hi; ++il) {
+    // ---- fork: dense split (token ranges, one per card; as deepseek4.cpp) --------------------------------------------------------------------------------
+    // Per layer every card runs, for its token range with its own copies of the dense weights: the Engram mix, the hc mixes and collapses (single-pass mHC:
+    // a sublayer collapses with the pre-mix of the one before, per range), the norms, the hc merges, the router and the shared expert. The attention (its
+    // compressors keep a running state over the tokens, the indexer selects over the compressed cache) runs for all tokens on the layer's card and is cut
+    // again; the routed experts are shared by id range (build_moe_ffn in range mode). Not in a layer-major window, for embeddings or a draft's read-outs.
+    bool ds_done = false;
+    const bool lm_win = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
+    if (!lm_win && !ubatch.embd && !cparams.embeddings_nextn &&
+            std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; }) && ds_plan(64)) {
+        const size_t NR = ds_r.size();
+        const size_t xr = llama_ds_xr_fork(ds_r);
+        std::vector<ggml_tensor *> x(NR), pre(NR, nullptr), h(NR), apre(NR), cc(NR), lg(NR), fpost(NR), fcomb(NR);
+        for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
+        for (int il = 0; il < n_layer; ++il) {
+            const auto & layer = model.layers[il];
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
+            ggml_backend_t bl = ds_backend(model.dev_layer(il));
+
+            const int e = model.engram_index(il);
+            if (e >= 0 && !engram_rows.empty()) {
+                if (engram_lates) {   // the layer's rows for all tokens, as the one-card path (a CPU split right before the layer)
+                    ggml_tensor * ids = engram_rows[e];
+                    const ggml_tensor * t = model.per_layer_tok_embd;
+                    ggml_tensor * tab = nullptr;
+                    if (dsv41_engram_input_on() && n_tokens <= DSV41_ENGRAM_INPUT_MAX) {
+                        tab = ggml_new_tensor_2d(ctx0, t->type, t->ne[0], ids->ne[0]);
+                        ggml_set_input(tab);
+                        engram_lates[e].tab = tab;
+                    } else {
+                        tab = ggml_custom_4d(ctx0, t->type, t->ne[0], ids->ne[0], 1, 1, &ids, 1, dsv41_engram_fill, 1, &engram_lates[e]);
+                    }
+                    ggml_set_name(tab, ("engram_tab-" + std::to_string(il)).c_str());
+                    engram_rows[e] = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, tab, ids), hparams.ple_head_dim*hparams.ple_n_heads, n_tokens);
+                }
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    // shortcut: the Engram weights stay the layer's own (build_engram reads model.layers[il]); a split pass copies them to the range card
+                    x[r] = build_engram(model, x[r], ggml_cont(ctx0, ds_rows(engram_rows[e], r)), engram_keep ? ggml_cont(ctx0, ds_rows(engram_keep, r)) : nullptr, il);
+                    ds_pin(ds_r[r].b);
+                }
+            }
+
+            std::vector<ggml_tensor *> post(NR), comb(NR);
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                const hc_mixes m = build_hc_mixes(x[r], L[r].hc_attn_fn, L[r].hc_attn_scale, L[r].hc_attn_base, il);
+                apre[r] = m.pre; post[r] = m.post; comb[r] = m.comb;
+                ggml_tensor * c = pre[r] ? build_hc_pre(x[r], pre[r], il) : ggml_cont(ctx0, ggml_view_2d(ctx0, x[r], n_embd, x[r]->ne[2], x[r]->nb[2], 0));
+                cc[r] = build_norm(c, L[r].attn_norm, nullptr, LLM_NORM_RMS, il);
+                ds_pin(ds_r[r].b);
+            }
+            // the attention: the ranges together on the layer's card, the one-card builder, cut again
+            ds_skip();
+            ggml_tensor * all = cc[0];
+            for (size_t r = 1; r < NR; ++r) { all = ggml_concat(ctx0, all, cc[r], 1); }
+            ds_pin(bl);
+            ds_skip();
+            ggml_tensor * att = build_attention41(model, inp_dsv4, all, inp_pos, cand_pin, il);
+            ds_pin(bl);
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                h[r] = build_hc_post(ggml_cont(ctx0, ds_rows(att, r)), x[r], post[r], comb[r], il);
+                const hc_mixes fm = build_hc_mixes(h[r], L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il);
+                pre[r] = fm.pre; fpost[r] = fm.post; fcomb[r] = fm.comb;
+                cc[r] = build_norm(build_hc_pre(h[r], apre[r], il), L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
+                lg[r] = build_lora_mm(L[r].ffn_gate_inp, cc[r]);
+                ds_pin(ds_r[r].b);
+            }
+            ds_skip();
+            ggml_tensor * logits = lg[0], * call = cc[0];
+            for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, cc[r], 1); }
+            ds_pin(ds_r[xr].b);
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, cc[r], nullptr }); }
+            build_moe_ffn(call, llama_dsplit_mirror_fork(model, layer.ffn_gate_inp, ds_r[xr].dev), layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps,
+                    llama_dsplit_mirror_fork(model, layer.ffn_exp_probs_b, ds_r[xr].dev), n_expert, hparams.n_expert_used(),
+                    LLM_FFN_SILU, hparams.expert_weights_norm && hparams.n_expert_used() > 1, hparams.expert_weights_scale,
+                    (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
+            std::vector<ggml_tensor *> mo(NR);
+            for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+            moe_ranges.clear();
+            ds_skip();
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * sh = build_ffn(cc[r], L[r].ffn_up_shexp, nullptr, nullptr, L[r].ffn_gate_shexp, nullptr, nullptr, L[r].ffn_down_shexp, nullptr, nullptr,
+                        nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                x[r] = build_cvec(build_hc_post(ggml_add(ctx0, mo[r], sh), h[r], fpost[r], fcomb[r], il), il);
+                ds_pin(ds_r[r].b);
+                ggml_build_forward_expand(gf, x[r]);
+            }
+        }
+        // the ranges back together on the output card (the hc stack is [n_embd, hc, tokens], the pre-mix [hc, tokens]); the tail takes the output rows
+        ggml_backend_t bo = ds_backend(model.dev_output());
+        inpL     = ds_join(x, 2, bo);
+        pre_prev = ds_join(pre, 1, bo);
+        ds_done  = true;
+    }
+
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         const auto & layer = model.layers[il];
 
         const int e = model.engram_index(il);
