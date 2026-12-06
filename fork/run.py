@@ -9739,14 +9739,20 @@ def cmd_pickcheck(a):
     arms = ["lm+dsplit+exp", "lm-expsplit", "lm+dsplit", "dsplit", "passes", "planner", "lm"]
     c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
     groups, picks = {}, {}
-    for camp, test, pp, mode in c.execute("select campaign, test, pp, lm_mode from runs where build=? and ok=1 and pp>0", (a.build,)):
+    unmatched, failed = 0, {}
+    for camp, test, pp, mode, ok in c.execute("select campaign, test, pp, lm_mode, ok from runs where build=?", (a.build,)):
         name = camp[len(a.build) + 1:] if camp.startswith(a.build + "-") else camp
-        if test and name.endswith("-" + test): name = name[: -len(test) - 1]
+        name = re.sub(r"-(pf\d+k\d*k?|\d+k-\d+k|chat\d+k|pf\d+k1k|tetrisc|edit4c)$", "", name)   # the test suffix (campaign names carry the cell's test, e.g. pf12k1k for test pf12k)
         arm = next((x for x in arms if name.endswith("-" + x)), None)
-        if not arm or (a.list and not any(name.startswith(r) for r in a.list.split(","))): continue
+        if not arm or (a.list and not any(name.startswith(r) for r in a.list.split(","))): unmatched += 1; continue
         g = name[: -len(arm) - 1] + " " + (test or "")
+        if str(ok) != "1" or not pp:
+            if arm == "planner": failed[g] = failed.get(g, 0) + 1
+            continue
         groups.setdefault(g, {}).setdefault(arm, []).append(pp)
         if arm == "planner": picks.setdefault(g, set()).add(mode or "?")
+    for g, nf in failed.items():   # a planner row that failed is a failed pick
+        if "planner" not in groups.get(g, {}): print(f"FAIL {g:45s} planner row failed ({nf} run(s), no speed)")
     bad = 0
     for g in sorted(groups):
         v = groups[g]
@@ -9757,7 +9763,8 @@ def cmd_pickcheck(a):
         bad += not ok
         arms_txt = "  ".join(f"{k} {med[k]:.0f}" for k in sorted(med, key=lambda k: -med[k]))
         print(f"{'ok  ' if ok else 'FAIL'} {g:45s} planner {med['planner']:.0f} ({'/'.join(sorted(picks.get(g, [])))}) best {best} {med[best]:.0f} | {arms_txt}")
-    print(f"pickcheck {a.build}: {bad} planner pick(s) under {a.tol:.0%} of the best arm")
+    bad += sum(1 for g in failed if "planner" not in groups.get(g, {}))
+    print(f"pickcheck {a.build}: {bad} planner pick(s) failed or under {a.tol:.0%} of the best arm ({unmatched} rows outside any arm group)")
     return 1 if bad else 0
 
 def cmd_onepass(a):
