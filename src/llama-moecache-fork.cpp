@@ -23429,7 +23429,7 @@ static void bell_pool_obs(bell_chain & c) {
 }
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 
-static std::atomic<int64_t> g_bell_fetch_us{0};   // the parallel fetch of the misses (bell_pool_serve), for the bell time line
+static thread_local int64_t t_bell_fetch_us = 0;   // the misses' fetch of this thread's last bell_pool_serve call, for the bell time line
 static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     bellpool * pool = bell_pool();
     if (!pool) { return false; }
@@ -23492,7 +23492,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             for (auto & x : th) { x.join(); }
             for (auto & o : owns) { for (auto & v : o) { own.push_back(std::move(v)); } }   // a moved vector keeps its bytes' address
         }
-        g_bell_fetch_us += ggml_time_us() - f0;   // the misses' file reads of the parallel fetch (bell time line)
+        t_bell_fetch_us += ggml_time_us() - f0;   // the misses' file reads of the parallel fetch (bell time line)
         L.n = 0;
         for (size_t k = g0; k < g1; ++k) {
             const int i = todo[k];
@@ -23652,6 +23652,7 @@ static bool bell_serve(bell_chain & c) {
     // the host chain, as the scheduler ran it: its gate op shows the cache every pick, its products compute the missing ones (none: one thread zeroes the rows)
     static const bool bt_on = getenv("LLAMA_BELL_TIME") != nullptr;   // dev: where a layer's host time goes
     const int64_t bt0 = bt_on ? ggml_time_us() : 0;
+    t_bell_fetch_us = 0;
     const bool pooled = bell_pool_serve(c, miss, n_run);   // the rows straight into the bell's memory
     if (!pooled && ggml_backend_graph_compute(c.cpu, c.g) != GGML_STATUS_SUCCESS) { GGML_ABORT("moe-cache: bell: the host chain failed"); }
     if (pooled && n_run > 0) { bell_pool_cmp(c, bl, miss); }
@@ -23664,12 +23665,13 @@ static bool bell_serve(bell_chain & c) {
         }
         ggml_bell_host_done(b, bl.seen);
         if (bt_on) {
-            static int64_t s_comp = 0, s_copy = 0, s_miss = 0, s_n = 0, s_hist[5] = {0};
+            static int64_t s_comp = 0, s_copy = 0, s_miss = 0, s_n = 0, s_hist[5] = {0}, s_fetch = 0;
+            s_fetch += t_bell_fetch_us;
             s_comp += bt1 - bt0; s_copy += ggml_time_us() - bt1; s_miss += n_run; ++s_n;
             const int64_t us = bt1 - bt0; s_hist[us < 20 ? 0 : us < 50 ? 1 : us < 100 ? 2 : us < 200 ? 3 : 4]++;
             if (s_n % 512 == 0) {   // 4096 never printed in a 32-token Ergo row (64 layers a token)
                 LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us (of it the misses' fetch %.1f us), rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld\n",
-                    (long long) s_n, (double) s_miss / s_n, (double) s_comp / s_n, (double) g_bell_fetch_us.load() / s_n, (double) s_copy / s_n,
+                    (long long) s_n, (double) s_miss / s_n, (double) s_comp / s_n, (double) s_fetch / s_n, (double) s_copy / s_n,
                     (long long) s_hist[0], (long long) s_hist[1], (long long) s_hist[2], (long long) s_hist[3], (long long) s_hist[4]);
                 s_comp = s_copy = s_miss = s_n = 0; for (auto & h : s_hist) { h = 0; }
             }
