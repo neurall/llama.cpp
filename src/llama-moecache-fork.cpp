@@ -6596,11 +6596,28 @@ size_t llama_moe_cache_draft_scratch_fork(ggml_backend_sched_t sched, ggml_backe
         typedef size_t (*scratch_fn_t)(int, ggml_backend_buffer_t, size_t, size_t, ggml_backend_t);
         const scratch_fn_t scratch_fn = (scratch_fn_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_scratch_fork");
         const int cd = ap.cuda_dev >= 0 ? ap.cuda_dev : cuda_dev_index(ap.dev);
+        static int said = 0;
+        if (said++ < 12) { LLAMA_LOG_WARN("moe-cache: draft scratch on %s: graph %.1f MiB, scratch %.1f MiB, area %.1f MiB: %s\n", ggml_backend_dev_name(dev), lo / 1048576.0,
+                                           need / 1048576.0, area / 1048576.0, !scratch_fn || cd < 0 ? "no region hook" : need == 0 ? "none needed" : lo + need > area ? "does not fit, CUDA's room" : "lent"); }
         if (!scratch_fn || cd < 0 || need == 0 || lo + need > area) { return 0; }
         (void) scratch_fn(cd, ap.buf, f + lo, need, be);
         return need;
     }
     return 0;
+}
+
+// after a draft's call: the region back to none and its high-water mark dropped, so the target's next graph neither finds the draft's region nor counts
+// the draft's asks as its own (SCRATCH SHORT on the target's 2-token graphs)
+void llama_moe_cache_draft_scratch_done_fork(ggml_backend_dev_t dev) {
+    moe_cache * mc = g_cache;
+    if (!mc || !alias_on()) { return; }
+    for (auto & ap : mc->alias) {
+        if (ap.dev != dev) { continue; }
+        typedef size_t (*scratch_fn_t)(int, ggml_backend_buffer_t, size_t, size_t, ggml_backend_t);
+        const scratch_fn_t scratch_fn = (scratch_fn_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_scratch_fork");
+        const int cd = ap.cuda_dev >= 0 ? ap.cuda_dev : cuda_dev_index(ap.dev);
+        if (scratch_fn && cd >= 0) { (void) scratch_fn(cd, nullptr, 0, 0, nullptr); }
+    }
 }
 
 // the CUDA scratch of the graph the scheduler split last, on dev's pool (0: dev has no pool). llama_context::sched_reserve adds it to each measure-only reserve's

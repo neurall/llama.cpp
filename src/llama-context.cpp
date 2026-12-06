@@ -5025,6 +5025,14 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
         }
     }
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+    if (cparams.ctx_other && !cparams.moe_cache && !llama_moe_cache_alias_buffers_fork().empty()) {
+        void llama_moe_cache_draft_scratch_done_fork(ggml_backend_dev_t);   // llama-moecache-fork.cpp (no header edit)
+        synchronize();   // the draft's kernels are done with the region before it goes back
+        for (size_t bi = 0; bi < backend_ptrs.size(); ++bi) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[bi]);
+            if (ggml_backend_dev_is_gpu(dev)) { llama_moe_cache_draft_scratch_done_fork(dev); }
+        }
+    }
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;
