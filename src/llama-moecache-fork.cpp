@@ -6941,6 +6941,8 @@ void llama_moe_cache_kv_tail_detach_fork() {
 // blocks under it belong to the KV (owner -3): experts in blocks the zone takes are evicted (uploads into them dropped or awaited, as the compute alias does),
 // blocks it leaves go back to the free list.
 static void cls_take_bytes(moe_cache * mc, int32_t pc, int32_t b);   // below (grids): another class's block over these bytes gives them back
+static void cs_unmap(moe_cache * mc, size_t lx, int32_t b);       // below: a shadow's block out of its table
+static bool cs_shadow_kept(const moe_cache * mc, size_t k);       // below: shadow k keeps its blocks over the walked group's chunks
 static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo, size_t hi, bool do_take, bool do_give,
                             size_t & n_take, size_t & n_give, size_t & n_evict, int32_t tag = -3, size_t * n_dropped = nullptr) {
     std::vector<std::pair<size_t, size_t>> rng;
@@ -7009,6 +7011,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         }
         std::lock_guard<std::mutex> lk(mc->mtx);
         poolx_zone_take(ps, take, &sg.blocked, [&](int32_t o, int32_t b) {
+            if (o < 0) { cs_unmap(mc, (size_t) cs_li_of(mc, o), b); return; }   // a kept shadow's block (lm + expert split)
             layer_state & lo = mc->layers[o];
             n_evict += lo.slot_expert[b] >= 0;   // an owned block keep-hot emptied (or whose upload was dropped) loses no expert
             evict_slot(mc, lo, b);
@@ -9302,6 +9305,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 keep_hot_move(mc, sched, ap, sg, blocked, need);
             }
             if (poolx_lend(ps, blocked, need, [&](int32_t o, int32_t b) {
+                    if (o < 0) { cs_unmap(mc, (size_t) cs_li_of(mc, o), b); return; }   // a kept shadow's block (lm + expert split)
                     layer_state & lo = mc->layers[o];
                     evict_slot(mc, lo, b);
                     lo.n_own--;
@@ -15486,7 +15490,7 @@ static int64_t pp_blocks(moe_cache * mc, layer_state & ls, bool landed = false) 
         for (int32_t b = ps.ring_lo, nb = std::min<int32_t>((int32_t) ps.owner.size(), ps.ring_hi); b < nb; ++b) {   // the ring reserve (staging=0) or the whole class
             const int32_t o = ps.owner[b];
             n += o == -1 || (landed && o == -4) || (o >= 0 && (landed || !mc->layers[o].slot_in_flight[b]) && !mc->layers[o].is_stream[b])   // -4: the ring claims it (cls_claim)
-               || o <= POOLX_SHADOW0;   // a shadow's: given back at the next pass (cs_shadow_drop)
+               || (o <= POOLX_SHADOW0 && !cs_shadow_kept(mc, (size_t) (POOLX_SHADOW0 - o)));   // a shadow's: given back at the next pass (cs_shadow_drop), unless the walk keeps it
         }
         return n;
     }
@@ -15974,14 +15978,19 @@ static void cls_claim(moe_cache * mc, int32_t pc, int32_t b) {   // cache lock h
 }
 // a pass's shadow blocks back to their class (cache lock held; what reads or writes them next waits for the last pass: the ring's uploads for cs_start_ev, a lend or a
 // zone move for the scheduler's sync): free in the class's home, another class's bytes again outside it (-4), as cls_home leaves them
+// layer-major with an expert split (user 2026-12-06: each card holds its share of the walked layer, uploaded once a call): the shadows of the group's
+// layers (the other cards' parts) keep their blocks and tables over the group's chunks; the next group's first pass drops them. Their blocks are not free
+// (pp_blocks), and a lend or the KV zone over one unmaps it first (poolx_lend, poolx_zone_take: before, a lend took a kept shadow's block and left its
+// table pointing into the graph's bytes, NaN on K3.1 32k lm + expert split, k31ds4 2026-12-06)
+static bool cs_shadow_kept(const moe_cache * mc, size_t k) {
+    static const bool keep_on = [] { const char * e = moe_opt("lm-split-keep"); return !e || atoi(e) != 0; }();   // --moe lm-split-keep=0: drop as before (NaN hunt, k31ds4 K3.1 9k/32k)
+    const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed);
+    return keep_on && g_lm_split_hold.load(std::memory_order_relaxed) && cs_share(mc) < 1.0 && lo >= 0 && hi > lo && k < mc->shadows.size() &&
+           mc->shadows[k].pub.il >= lo && mc->shadows[k].pub.il < hi;
+}
 static void cs_shadow_drop(moe_cache * mc, bool all) {
     if (mc->shadows.empty()) { return; }
-    // layer-major with an expert split (user 2026-12-06: each card holds its share of the walked layer, uploaded once a call): the shadows of the group's
-    // layers (the other cards' parts) keep their blocks and tables over the group's chunks; the next group's first pass drops them
-    const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed);
-    static const bool keep_on = [] { const char * e = moe_opt("lm-split-keep"); return !e || atoi(e) != 0; }();   // --moe lm-split-keep=0: drop as before (NaN hunt, k31ds4 K3.1 9k/32k)
-    const bool walk = keep_on && !all && g_lm_split_hold.load(std::memory_order_relaxed) && cs_share(mc) < 1.0 && lo >= 0 && hi > lo;
-    const auto kept = [&](size_t k) { return walk && k < mc->shadows.size() && mc->shadows[k].pub.il >= lo && mc->shadows[k].pub.il < hi; };
+    const auto kept = [&](size_t k) { return !all && cs_shadow_kept(mc, k); };
     for (auto & ps : mc->pool) { poolx_shadow_drop(ps, [&](int32_t k) { return kept((size_t) k); }); }   // shadows only: CUDA's room (POOLX_ROOM) stays
     if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gtbl_mu); for (size_t k = 0; k < mc->shadows.size(); ++k) { if (!kept(k)) { g_gtbl.erase(&mc->shadows[k].pub); } } }   // read again only behind the next pass's copy
     for (size_t k = 0; k < mc->shadows.size(); ++k) {
