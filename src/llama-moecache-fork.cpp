@@ -6574,6 +6574,35 @@ static size_t alias_scratch(const moe_cache::alias_pool & ap, ggml_backend_sched
     return need;
 }
 
+// A draft's graph (MTP head, DSpark, DFlash: no pool of its own) borrows the card's scratch region for its call, behind its graph's tensors in its area
+// [f, f + area) of the pool. The region is one a card and the target sets it to its own backend before each of its graphs (llama_moe_cache_alias_fork,
+// above); the draft runs while the target waits. Before: the draft took its scratch from CUDA's room beside the pool, and the Qwen4 own-head MTP
+// catch-up pass at W10's 6.9 GiB asked 68 MiB more than that room held (CUDA out of memory at mtp_eh_proj, the call taken back).
+// lend false: the bytes its graph and scratch take (the area it needs); lend true: lends the region, returns its size (0: none, or no room in the area).
+size_t llama_moe_cache_draft_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t f, size_t area, bool lend) {
+    moe_cache * mc = g_cache;
+    if (!mc || !alias_on()) { return 0; }
+    for (auto & ap : mc->alias) {
+        if (ap.dev != dev) { continue; }
+        ggml_backend_t be = nullptr;
+        size_t peak = 0;
+        for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+            ggml_backend_t b = ggml_backend_sched_get_backend(sched, i);
+            if (ggml_backend_get_device(b) == dev) { be = b; peak = ggml_backend_sched_graph_peak(sched, b); }
+        }
+        if (!be) { return 0; }
+        const size_t lo = GGML_PAD(peak, 256), need = alias_scratch(ap, sched);
+        if (!lend) { return lo + need; }
+        typedef size_t (*scratch_fn_t)(int, ggml_backend_buffer_t, size_t, size_t, ggml_backend_t);
+        const scratch_fn_t scratch_fn = (scratch_fn_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_scratch_fork");
+        const int cd = ap.cuda_dev >= 0 ? ap.cuda_dev : cuda_dev_index(ap.dev);
+        if (!scratch_fn || cd < 0 || need == 0 || lo + need > area) { return 0; }
+        (void) scratch_fn(cd, ap.buf, f + lo, need, be);
+        return need;
+    }
+    return 0;
+}
+
 // the CUDA scratch of the graph the scheduler split last, on dev's pool (0: dev has no pool). llama_context::sched_reserve adds it to each measure-only reserve's
 // graph bytes: what a pass of that size borrows from the pool is its tensors and that scratch.
 size_t llama_moe_cache_graph_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev) {
