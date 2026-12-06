@@ -6463,6 +6463,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         ssd_ph[1] / G, t_ph[1] > 0 ? ssd_ph[1] / (t_ph[1] * 1e3) : 0.0, t_ph[1] / 1e6, ssd_ph[2] / G, t_ph[2] > 0 ? ssd_ph[2] / (t_ph[2] * 1e3) : 0.0,
                         t_ph[2] / 1e6, (ssd_ph[0] + ssd_ph[1] + ssd_ph[2]) / G, wt_ph[1] / 1e6, wt_ph[2] / 1e6, (long long) cut_ph[1], (long long) cut_ph[2],
                         g_lm_carry_in_b.load() / 1e9, cin_s, cin_s > 0.0 ? g_lm_carry_in_b.load() / 1e9 / cin_s : 0.0);
+                // whole-layer groups (one entry a layer, phase 0) land in index 0: the halves' lines above print zeros for them (q8e Ergo 8g walk)
+                LLAMA_LOG_WARN("%s: layer-major: whole layers this call: uploaded %.2f GB, SSD %.2f GiB (%.2f GB/s over their %.1f s), reads waited for %.1f s, "
+                        "read-aheads cut short (RAM pool out of blocks): %lld\n", __func__, up_ph[0] / 1e9, ssd_ph[0] / G, t_ph[0] > 0 ? ssd_ph[0] / (t_ph[0] * 1e3) : 0.0,
+                        t_ph[0] / 1e6, wt_ph[0] / 1e6, (long long) cut_ph[0]);
                 {   const lm_hold_stats & hd = g_lm_hold;
                 LLAMA_LOG_WARN("%s: layer-major hold: %d of %d FFN halves held, %u super-chunks a call at most (the smallest %u tokens), one sub-chunk each, "
                         "%d entry a layer at most (1: held whole), %d ended by a lend; held uploads %.2f GB = %.2f x their layers' experts (worst layer %d: %.2f x); "
@@ -6491,8 +6495,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (lm_g == 0) { lm_t0 = ggml_time_us(); }
             else if (lm_phase[lm_g - 1] == 2 || (lm_phase[lm_g - 1] == 0 && lm_groups[lm_g - 1].b > lm_groups[lm_g - 1].a)) {
                 const double el = (ggml_time_us() - lm_t0) / 1e6, L = (double) model.hparams.n_layer(), done = (double) lm_groups[lm_g - 1].b;
-                LLAMA_LOG_WARN("llama_moe_prompt_progress_fork: layer-major layer %u/%u after %.1f s: %.3f ms a token (the call's %lld tokens at this rate)\n",
-                        (unsigned) lm_groups[lm_g - 1].b, (unsigned) model.hparams.n_layer(), el, el * 1e3 * (L / done) / (double) n_tokens_all, (long long) n_tokens_all);
+                void llama_moe_cache_hook_stats_fork(int64_t out[3], bool reset);
+                int64_t hs[3]; llama_moe_cache_hook_stats_fork(hs, false);   // the stream hooks' time so far (waiting for the layer's experts: drive reads, uploads)
+                LLAMA_LOG_WARN("llama_moe_prompt_progress_fork: layer-major layer %u/%u after %.1f s: %.3f ms a token (the call's %lld tokens at this rate); %.1f s of it in stream hooks\n",
+                        (unsigned) lm_groups[lm_g - 1].b, (unsigned) model.hparams.n_layer(), el, el * 1e3 * (L / done) / (double) n_tokens_all, (long long) n_tokens_all, hs[1] / 1e6);
                 llama_cut_mark_fork((int64_t) n_tokens_all * (int64_t) done / (int64_t) L, (int64_t) n_tokens_all, el * 1e3 * (L / done) / (double) n_tokens_all);
             }
         }
