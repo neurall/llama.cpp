@@ -81,6 +81,23 @@ int main() {
         printf("cold first sample, 2-row round 2.1x a 1-row one at q 0.6: last pick %d, %d of the last 300 rounds without drafts\n", last, n0);
         assert(last == 0 && n0 >= 270);
     }
+    // the 1-row round measured once while the answer starts cold (its first 3 rounds take 8x), every other size measured warm later: a row costs about a
+    // token here (20 ms a row, about as W10 Qwen4 + MTP, 2026-12-06), so drafts at q 0.6 lose; the policy must measure the 1-row round again and drop them
+    {
+        spec_window_fork w; std::mt19937 rng(6); std::uniform_real_distribution<double> u(0.0, 1.0);
+        int64_t now = 1000000; int n_gen = 0, last = -1, n0 = 0;
+        for (int r = 0; r < 600; ++r) {
+            w.round(now, n_gen);
+            const int j = w.pick(3);
+            int acc = 0; while (acc < j && u(rng) < 0.6) { ++acc; }
+            const double base = 20000.0 * (j + 1);
+            now += (int64_t) (base * (r < 3 ? 8.0 : 1.0));
+            n_gen += 1 + acc; last = j;
+            if (r >= 300 && j == 0) { n0++; }
+        }
+        printf("1-row round measured cold once, a row costs a token: last pick %d, %d of the last 300 rounds without drafts\n", last, n0);
+        assert(n0 >= 270);
+    }
     printf("ok\n");
     return 0;
 }

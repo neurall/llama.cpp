@@ -289,9 +289,13 @@ struct spec_window_fork {
                 if (k <= cur_t - 1 && acc >= k - 1) { tested[k] += 1.0; taken[k] += acc >= k ? 1.0 : 0.0; }
             }
             const bool stall = cw[cur_t] >= 4.0 && dt > 5.0 * cost[cur_t] / cw[cur_t];   // another slot, a context shift: no round of this size
+            // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
+            // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
+            // without drafts). Under one round's weight a size counts as not measured: best() measures the 1-row round again
+            for (int t = 1; t <= T_MAX; ++t) { cost[t] *= DECAY; cw[t] *= DECAY; }
             if (seen[cur_t]++ > 0 && !stall) {
-                cost[cur_t] = cost[cur_t] * DECAY + dt;
-                cw  [cur_t] = cw  [cur_t] * DECAY + 1.0;
+                cost[cur_t] += dt;
+                cw  [cur_t] += 1.0;
             }
         }
         t0 = now_us; n0 = n_gen; cur_t = 0;
@@ -305,7 +309,7 @@ struct spec_window_fork {
         return (taken[1] + 1.0) / (tested[1] + 2.0);
     }
     double tokens(int j) const { double t = 1.0, p = 1.0; for (int k = 1; k <= j; ++k) { p *= q(k); t += p; } return t; }
-    bool   measured(int t) const { return cw[t] >= 1.0; }
+    bool   measured(int t) const { return cw[t] >= 0.25; }   // a sample counts for about 90 rounds (0.985^92 = 0.25), then the size is measured again
     // round time of t rows: measured, or from the measured sizes; < 0: fewer than two sizes measured and t is not one of them
     double cost_est(int t) const {
         if (measured(t)) { return cost[t] / cw[t]; }
@@ -328,6 +332,10 @@ struct spec_window_fork {
         n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
         int b = 0;
         double r_best = -1.0;
+        if (!measured(1) && seen[1] > 0) {   // the round without drafts is what every window is weighed against: its time is measured, never read off the others
+            snprintf(why, sizeof(why), "spec window: 0 drafts of %d to measure a 1-row round again", n_prop);
+            return 0;
+        }
         for (int j = 0; j <= n_prop; ++j) {
             const double c = cost_est(j + 1);
             if (c < 0.0) {   // not enough measured: try the smallest size not measured yet
