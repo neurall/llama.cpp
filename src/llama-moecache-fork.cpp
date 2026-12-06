@@ -23460,6 +23460,7 @@ static void bell_pool_obs(bell_chain & c) {
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 
 static thread_local int64_t t_bell_fetch_us = 0;   // the misses' fetch of this thread's last bell_pool_serve call, for the bell time line
+static std::atomic<int64_t> g_bell_fetch_oom{0};   // fetch threads that ran out of heap (bell_pool_serve); the bell time line reports it
 static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     bellpool * pool = bell_pool();
     if (!pool) { return false; }
@@ -23497,7 +23498,18 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     std::vector<int> todo;
     for (int i = 0; i < n_pick; ++i) { if (miss[i] >= 0) { todo.push_back(i); } }
     const size_t per = (size_t) c.up->src[0]->nb[2] + c.gate->src[0]->nb[2] + c.down->src[0]->nb[2] + 3 * ((size_t) 1 << 16);
-    const size_t grp = std::max<size_t>(1, ((size_t) 256 << 20) / per);
+    // and at most half the commit left (Windows; the sim on Linux): W10 r1zd_w10 still threw bad_alloc in three fetch threads at a decode start with 256 MiB groups
+    size_t cap_b = (size_t) 256 << 20;
+    {
+        size_t ph = 0, cl = SIZE_MAX;
+#ifdef _WIN32
+        host_room_fork(&ph, &cl);
+#else
+        cl = ggml_sim_commit_left_fork();
+#endif
+        if (cl != SIZE_MAX) { cap_b = std::min(cap_b, cl / 2); }
+    }
+    const size_t grp = std::max<size_t>(1, cap_b / per);
     const ggml_type tu = c.up->src[0]->type, tg = c.gate->src[0]->type, td = c.down->src[0]->type;
     if (!g_bell_arena.base) {   // once: a group's copies (256 MiB) from the first bell on; none (bad_alloc) keeps the per-group vectors
         static std::once_flag once;
@@ -23520,12 +23532,17 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             std::vector<std::thread> th;
             for (size_t t = 0; t < nt; ++t) {
                 th.emplace_back([&, t] {
-                    for (size_t k = g0 + t; k < g1; k += nt) {
-                        const int i = todo[k];
-                        pw[(k - g0)*3 + 0] = bell_pool_expert(c.up->src[0],   miss[i], owns[t]);
-                        pw[(k - g0)*3 + 1] = bell_pool_expert(c.gate->src[0], miss[i], owns[t]);
-                        pw[(k - g0)*3 + 2] = bell_pool_expert(c.down->src[0], miss[i], owns[t]);
-                    }
+                    // a bad_alloc here ended the process (an exception out of a std::thread): the misses this thread did not fetch stay nullptr and the
+                    // loop below reads them one at a time on this thread, after the others' copies were computed and freed
+                    try {
+                        for (size_t k = g0 + t; k < g1; k += nt) {
+                            const int i = todo[k];
+                            const char * u = bell_pool_expert(c.up->src[0],   miss[i], owns[t]);
+                            const char * g = bell_pool_expert(c.gate->src[0], miss[i], owns[t]);
+                            const char * d = bell_pool_expert(c.down->src[0], miss[i], owns[t]);
+                            pw[(k - g0)*3 + 1] = g; pw[(k - g0)*3 + 2] = d; pw[(k - g0)*3 + 0] = u;
+                        }
+                    } catch (const std::bad_alloc &) { g_bell_fetch_oom.fetch_add(1, std::memory_order_relaxed); }
                 });
             }
             for (auto & x : th) { x.join(); }
@@ -23709,9 +23726,9 @@ static bool bell_serve(bell_chain & c) {
             s_comp += bt1 - bt0; s_copy += ggml_time_us() - bt1; s_miss += n_run; ++s_n;
             const int64_t us = bt1 - bt0; s_hist[us < 20 ? 0 : us < 50 ? 1 : us < 100 ? 2 : us < 200 ? 3 : 4]++;
             if (s_n % 512 == 0) {   // 4096 never printed in a 32-token Ergo row (64 layers a token)
-                LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us (of it the misses' fetch %.1f us), rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld\n",
+                LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us (of it the misses' fetch %.1f us), rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld; fetch threads out of heap %lld\n",
                     (long long) s_n, (double) s_miss / s_n, (double) s_comp / s_n, (double) s_fetch / s_n, (double) s_copy / s_n,
-                    (long long) s_hist[0], (long long) s_hist[1], (long long) s_hist[2], (long long) s_hist[3], (long long) s_hist[4]);
+                    (long long) s_hist[0], (long long) s_hist[1], (long long) s_hist[2], (long long) s_hist[3], (long long) s_hist[4], (long long) g_bell_fetch_oom.load());
                 s_comp = s_copy = s_miss = s_n = s_fetch = 0; for (auto & h : s_hist) { h = 0; }
             }
         }
