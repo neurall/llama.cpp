@@ -10742,6 +10742,7 @@ static bool gate_up_is_mapped(const ggml_tensor * gu);
 // --moe map-guard: the guarded ranges, and the SIGSEGV report that names the tensor and the stack of the reader left on the mapping (a test mode: snprintf in a handler is fine here)
 struct mg_range { uintptr_t a, b; const char * name; };
 static std::vector<mg_range> & mg_ranges() { static std::vector<mg_range> v; return v; }
+static std::vector<mg_range> & na_ranges() { static std::vector<mg_range> v; return v; }   // every weight in the no-access space, for the pool-nomap line
 static void mg_on_segv(int sig, siginfo_t * si, void * uc) {
     const uintptr_t x = (uintptr_t) si->si_addr;
     static std::atomic<bool> first{false};
@@ -10758,6 +10759,9 @@ static void mg_on_segv(int sig, siginfo_t * si, void * uc) {
         const int n = snprintf(buf, sizeof buf, "pool-nomap: read of an expert tensor's no-access space at %p by %s+0x%zx, stack:\n", (void *) x,
                 mod ? di.dli_fname : "?", mod ? (size_t) (ip - (uintptr_t) di.dli_fbase) : (size_t) ip);
         if (n > 0) { (void) !write(2, buf, (size_t) n); }
+        for (const auto & r : na_ranges()) {   // which weight: K3.1 2 cards faulted at a load probe with no name (2026-12-06)
+            if (x >= r.a && x < r.b) { const int m = snprintf(buf, sizeof buf, "pool-nomap: the weight is %s\n", r.name); if (m > 0) { (void) !write(2, buf, (size_t) m); } break; }
+        }
         void * st[48];
         backtrace_symbols_fd(st, backtrace(st, 48), 2);
     }
@@ -14055,6 +14059,12 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             if (gpu) {   // any non-expert weight the loader left in the no-access space (the placement put it beyond VRAM and RAM): read from its file when a card computes
                 // with it (ggml-backend.cpp: the scheduler reads it into the card's pinned ring and runs its op on the GPU). Model-agnostic: whatever the placement put there.
                 size_t n_strm = 0, b_strm = 0;
+#ifndef _WIN32
+                for (const auto & tn : model.tensors_by_name) {
+                    const ggml_tensor * t = tn.second;
+                    if (t && t->data && llama_loader_noaccess_fork(t->data)) { na_ranges().push_back({ (uintptr_t) t->data, (uintptr_t) t->data + ggml_nbytes(t), tn.first.c_str() }); }
+                }
+#endif
                 for (const auto & tn : model.tensors_by_name) {
                     const ggml_tensor * t = tn.second;
                     if (!t || !t->data || t->ne[2] > 1 || !llama_loader_noaccess_fork(t->data) || mc->rd_src.count(t)) { continue; }
