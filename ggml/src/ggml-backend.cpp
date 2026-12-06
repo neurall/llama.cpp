@@ -5128,7 +5128,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // Measured per machine, live: W10 Ergo decode 13.1 s a token with it against 11.7-12.0 without (its drive shared by the two read streams); PC1 may differ
     // (its drive is faster). So the decode graphs (bells, 300+ splits) try both, in turns, and keep the faster: after 2 graphs to settle, 6 of each alternating,
     // then the pick for 512 graphs and a new probe (the hit rate and the drive change). GGML_SCHED_BELL_DEFER=0/1 fixes it.
-    static const int bell_defer_env = getenv("GGML_SCHED_BELL_DEFER") ? atoi(getenv("GGML_SCHED_BELL_DEFER")) : -1;
+    static const int bell_defer_env = getenv("GGML_SCHED_BELL_DEFER") ? atoi(getenv("GGML_SCHED_BELL_DEFER")) : 0;   // the live probe (-1) only on request until a machine shows deferred winning
     static struct { int64_t sum[2] = {0, 0}; int cnt[2] = {0, 0}; int skip = 2; int pick = -1; int left = 0; } dt;
     const bool big = sched->n_splits >= 300;
     bool bell_defer = bell_defer_env > 0;
