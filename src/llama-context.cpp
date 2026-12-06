@@ -6137,7 +6137,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         } else if (lm_size == -2) {
             lm_in in;
             const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
-            if (lm_arch && cparams.moe_cache && !cparams.ctx_other && lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+            const bool cpu_only = std::all_of(model.devices.begin(), model.devices.end(), [](const auto & d) { return ggml_backend_dev_type(d.dev) == GGML_BACKEND_DEVICE_TYPE_CPU; });
+            size_t llama_moe_mem_available_fork();
+            if (cpu_only && !cparams.moe_cache && lm_arch && llama_model_size(&model) > llama_moe_mem_available_fork()) {
+                // no card and the model past RAM (pool or mmap alike): each pass reads every weight from the drive again, a layer walk reads each layer once a call
+                // (W10 Ergo CPU only, 4087 tokens in passes of 512: 8 x 265 GB, 430 s a pass). One layer a group: it fits RAM while every chunk goes through it
+                lm_groups = lm_fixed_groups(L, 1);
+                lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=cpu_only tokens=%lld passes=%lld model_gb=%.1f ram_gb=%.1f mode=layer\n", (long long) n_tokens_all,
+                        (long long) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), llama_model_size(&model) / 1e9, llama_moe_mem_available_fork() / 1e9);
+            } else if (lm_arch && cparams.moe_cache && !cparams.ctx_other && lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
                 double M = 0.0;
                 for (const auto & x : in.layers) { M += x.M; }
                 const uint32_t passes = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call);

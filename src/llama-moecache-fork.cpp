@@ -11026,6 +11026,7 @@ static void rp_pin_raw(moe_cache * mc, rp_pinner & pp) {
             pp.refused.load() ? tr_fmt(", %zu refused: pageable", pp.refused.load()).c_str() : "");
 }
 // the machine's RAM in whole GiB, less what --hog-ram holds (sim-ram-held: a smaller machine simulated); the learned start size is kept per model and RAM size
+size_t llama_moe_mem_available_fork() { return mem_available_bytes(); }   // llama-context.cpp: the layer walk rule of a box without a card
 static unsigned ram_total_gib() {
     size_t t = 0;
 #if defined(__linux__)
