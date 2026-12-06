@@ -10694,6 +10694,7 @@ void llama_tokheat_dump_fork(void);   // llama-context.cpp: --moe tokheat=DIR
 
 static void rp_log(const char * when);
 // --moe rampool (fork/docs/rampool.md): expert slices that stayed mapped (the loader pinned no expert tensor, see llama-model-loader.cpp) go to a pinned pool chosen by heat
+static std::atomic<bool> g_rp_ready{false};   // the RAM pool is open and filled: the host-room hook may shrink it (during its open it crashed in ggml_rampool_shrink_fork, W10 r1t_w10)
 static constexpr size_t RP_PIECE = (size_t) 1 << 30;   // the pool's chunk ceiling (ggml_rampool_open_fork) and the prepin's piece: 1 GiB takes the CUDA host allocator's fast pin
 // The pool's raw chunks lie in ONE reserved address range after the pool heap (ggml-malloc-track-fork.cpp: the heap grows into the lowest blocks)
 extern "C" GGML_API void * ggml_pheap_chunk_map_fork(size_t bytes);
@@ -11210,6 +11211,7 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     mc->pin_buft = ggml_backend_dev_host_buffer_type(gpu);
     const int64_t t0 = ggml_time_us();
     ggml_rampool_wait_hook_fork(evict_drain);   // a reader waiting for an expert a card puts back lands that copy itself (no wait on the main thread's step)
+    g_rp_ready = false;
     mc->rp_filling = true;   // the open sizes its classes by rp_heat too: the preload's queued experts count as the cards' (rp_class_want)
     if (!ggml_rampool_open_fork(want, rp_alloc, rp_heat, mc, mc->rd_threads)) {
         mc->rp_filling = false;
@@ -11219,6 +11221,7 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
         return;
     }
     rp_pre_free(mc);
+    g_rp_ready = true;
     // rampool=2 (the default, common.cpp): the pool evicts by heat during the run, a newcomer only by the admission rule (rp_admit; --moe rp-admit=0: every miss evicts, the
     // A/B arm: GLM 3.5 pool churn, fork/docs/rampool.md; Kimi K3.1 834k reads in 432 tokens). rampool=1 keeps the fill's set for the run (heat moves it between runs, heat file)
     mc->rp_evict = atoi(rv) >= 2;
@@ -14091,7 +14094,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // with it (ggml-backend.cpp: the scheduler reads it into the card's pinned ring and runs its op on the GPU). Model-agnostic: whatever the placement put there.
                 size_t n_strm = 0, b_strm = 0;
                 {   // a refused host buffer takes bytes back from the RAM pool (ggml-backend.cpp, ggml_backend_buft_alloc_buffer); never during the pool's own grow
-                    ggml_backend_host_room_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() ? 0 : ggml_rampool_shrink_now_fork(b, rp_chunk_free); });
+                    ggml_backend_host_room_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() || !g_rp_ready.load() ? 0 : ggml_rampool_shrink_now_fork(b, rp_chunk_free); });
                 }
 #ifndef _WIN32
                 for (const auto & tn : model.tensors_by_name) {
