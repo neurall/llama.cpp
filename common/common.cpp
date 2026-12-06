@@ -2322,7 +2322,11 @@ static void common_auto_pin(common_params & params) {
             // 10.6 GiB whole (14.7 < 10.6 + 4 + 0.4) and ran it from a part-filled RAM pool: 250-410 instead of 525-538 prompt i/s
             const auto back = [](size_t x) { return x == SIZE_MAX ? x : x + HOST_COMMIT_MARGIN_BACK; };
             const size_t room = host_room_fork_calc(phys, back(commit), back(host_job_room_fork()), vram);
-            avail_part = std::min(avail_part, host_room_fork_calc(phys, commit, host_job_room_fork(), vram));
+            // and 1 GiB more of commit for the host work after the card's pool (the CPU threads' read rings, the jit slots, the graphs' host side): W10 Ergo
+            // ran out of it (bad_alloc in a ring) when the pin and the VRAM pool took all but 2 GiB; cutting the VRAM pool instead lost the layer-major hold
+            const size_t keep_host = (size_t) 1 << 30;
+            const size_t part = host_room_fork_calc(phys, commit, host_job_room_fork(), vram);
+            avail_part = std::min(avail_part, part > keep_host ? part - keep_host : 0);
             if (room < avail) {
                 LOG_INF("%s: %.1f GiB of host memory for the pin: %.1f GiB of commit left less %.1f GiB of free VRAM the devices commit too (RAM %.1f GiB free)\n", __func__,
                         room / 1073741824.0, commit / 1073741824.0, vram / 1073741824.0, phys / 1073741824.0);
@@ -2344,7 +2348,7 @@ static void common_auto_pin(common_params & params) {
                 // 0.5 GiB reserve. Without it the sim was 3.5 GiB stricter than W10 (12-05: Ergo's pin 5.0 instead of 8.5 GiB)
                 const size_t left_b = left + HOST_COMMIT_MARGIN_BACK;
                 const size_t room = left_b > vram ? left_b - vram : 0;
-                const size_t room_part = left > vram ? left - vram : 0;
+                const size_t room_part = left > vram + ((size_t) 1 << 30) ? left - vram - ((size_t) 1 << 30) : 0;   // and 1 GiB for the host work after the pool, as Windows
                 LOG_INF("%s: sim-commit: %.1f GiB for a whole pin, %.1f GiB for a part pin (%.1f GiB of commit left less %.1f GiB of free VRAM)\n", __func__,
                         room / 1073741824.0, room_part / 1073741824.0, left / 1073741824.0, vram / 1073741824.0);
                 avail = std::min(avail, room);
