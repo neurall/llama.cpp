@@ -206,6 +206,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
     llama_build_and_test(test-spec-depth-fork.cpp)      # the server's draft depth from the rounds' own estimates, a simulated slot with rebuild costs (common/spec-depth-fork.h), no GPU
     llama_build_and_test(test-bellsize-fork.cpp)        # the decode bell's pool size beside a spinning decode team (src/llama-bellsize-fork.h), no GPU
+    llama_build_and_test(test-hotpath-fork.cpp)         # a slow OS call inside a decode layer's host work is counted, an exempt one and another thread's are not (src/llama-hotpath-fork.h), no GPU
     llama_build_and_test(test-bellfetch-fork.cpp)       # a bell layer whose misses are all read in place fetches without copies (src/llama-bellfetch-fork.h), no GPU
     llama_build_and_test(test-hostroom-fork.cpp)        # host room: free RAM, commit left and a job's room, less what the devices commit (src/llama-hostroom-fork.h), no GPU
     llama_build_and_test(test-gate-up-split-fork.cpp)   # a fused gate_up expert tensor de-interleaved into gate then up halves (src/llama-gate-up-split-fork.h), no GPU
