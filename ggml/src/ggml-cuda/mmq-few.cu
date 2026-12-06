@@ -869,6 +869,26 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor 
     }
 }
 
+// fork: the scratch ggml_cuda_mul_mat_q_few takes from the pool, in its order (the expert-cache pool lends a graph its scratch from this, computed per node before
+// the graph runs: ggml_backend_cuda_nodes_scratch_fork). Missing, the estimate counted MMVQ's q8_1 for a 4-column product that pads to a column group of 8:
+// Qwen4's MTP eh_proj over 7760 rows asked 71.5 MB against 35.8 MB lent, the rest from CUDA's room beside the pool (out of memory at W10's 6.9 GiB, 2026-12-06)
+size_t ggml_cuda_mmq_few_scratch_fork(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, size_t top) {
+    auto take = [&top](size_t n) { if (n > 0) { top = GGML_PAD(top, 256) + n; } };
+    const int64_t nunits = src0->ne[0] / QK_K;
+    if (ids) {
+        const int64_t ne02 = src0->ne[2], ne11 = src1->ne[1];
+        GGML_UNUSED(ne11);
+        const int64_t n_expert_used = ids->ne[0], n_tokens = ids->ne[1];
+        const int64_t nentries = n_tokens*n_expert_used, nused = std::min(ne02, nentries);
+        const int64_t npairs_max = std::min(nused + (nentries - nused)/MMQ_FEW_NCOLS, ne02*((n_tokens + MMQ_FEW_NCOLS - 1) / MMQ_FEW_NCOLS));
+        take((size_t) npairs_max*MMQ_FEW_PAIR_INTS*sizeof(int));
+        take((size_t) npairs_max*nunits*MMQ_FEW_Q8_1_INT4*sizeof(int4));
+    } else {
+        take((size_t) src1->ne[2]*src1->ne[3]*nunits*mmq_few_ncg(src1->ne[1])*MMQ_FEW_Q8_1_INT4*sizeof(int4));
+    }
+    return top;
+}
+
 // Min. number of src1 columns (MUL_MAT_ID: tokens) for the few-row MMQ, 0 if it is not used for this type, GPU and row length.
 static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const int64_t ne00, const bool has_ids) {
 #ifdef GGML_CUDA_FORCE_CUBLAS
@@ -929,6 +949,10 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * 
 }
 
 #else // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+
+size_t ggml_cuda_mmq_few_scratch_fork(const ggml_tensor *, const ggml_tensor *, const ggml_tensor *, size_t top) {
+    return top;
+}
 
 void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
     GGML_UNUSED_VARS(ctx, src0, src1, ids, dst);

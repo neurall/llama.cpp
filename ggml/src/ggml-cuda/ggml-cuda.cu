@@ -4476,7 +4476,7 @@ static size_t ggml_cuda_mm_scratch_fork(int device, const ggml_tensor * src0, co
     }
     const bool bad_padding_clear = src0->buffer && ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE
         && ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) && src0->view_src;   // no buffer: a node the planner made up
-    if (bad_padding_clear || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) {
+    if (bad_padding_clear || (src1->type != GGML_TYPE_F32 && src1->type != GGML_TYPE_BF16) || dst->type != GGML_TYPE_F32) {   // as ggml_cuda_mul_mat: MMVQ, MMQ and MMVF read a BF16 src1 too
         return ggml_cuda_cublas_scratch_fork(device, src0, src1, dst, top);
     }
     const int     cc        = ggml_cuda_info().devices[device].cc;
@@ -4491,12 +4491,16 @@ static size_t ggml_cuda_mm_scratch_fork(int device, const ggml_tensor * src0, co
             && ggml_cuda_should_use_mmvf(src1, src0->type, cc, warp_size, /*ne11 =*/ 1, /*mul_mat_id =*/ false)) {
         return top;
     }
-    if (ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, ne11, /*mul_mat_id =*/ false)) {
+    if (src1->type == GGML_TYPE_F32 && ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, ne11, /*mul_mat_id =*/ false)) {
         return top;
     }
-    if (ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
+    const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, cc);   // in ggml_cuda_mul_mat's order: few-row MMQ before MMVQ
+    if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
         ggml_cuda_take_fork(top, ne13*ne12 * ne11*GGML_PAD(ne10, MATRIX_ROW_PADDING) * sizeof(block_q8_1)/QK8_1);
         return top;
+    }
+    if (use_mmq_few) {
+        return ggml_cuda_mmq_few_scratch_fork(src0, src1, nullptr, top);
     }
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
         return ggml_cuda_mmq_scratch_fork(device, src0, src1, nullptr, dst, top);
@@ -4569,7 +4573,8 @@ static size_t ggml_cuda_mmid_scratch_fork(int device, const ggml_tensor * dst) {
     const int64_t   n_used = ids->ne[0];
     const size_t    rows   = (size_t) (ne12 * n_used);   // (token, used expert) pairs
     size_t top = 0;
-    if (dst->ne[2] <= MMVQ_MAX_BATCH_SIZE) {
+    const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, ids, cc);   // in ggml_cuda_mul_mat_id's order: few-row MMQ before MMVQ
+    if (!use_mmq_few && dst->ne[2] <= MMVQ_MAX_BATCH_SIZE) {
         if (ggml_is_quantized(type)) {
             if (dst->ne[2] <= get_mmvq_mmid_max_batch(type, cc)) {   // MMVQ: the activations as q8_1 (mmvq.cu)
                 ggml_cuda_take_fork(top, ne13*ne12 * ne11*GGML_PAD(ne10, MATRIX_ROW_PADDING) * sizeof(block_q8_1)/QK8_1);
@@ -4578,6 +4583,9 @@ static size_t ggml_cuda_mmid_scratch_fork(int device, const ggml_tensor * dst) {
         } else if (GGML_CUDA_CC_IS_AMD(cc)) {   // MMVF: nothing
             return top;
         }
+    }
+    if (use_mmq_few) {
+        return ggml_cuda_mmq_few_scratch_fork(src0, src1, ids, top);
     }
     if (ggml_cuda_should_use_mmq(type, cc, ne12, /*n_experts=*/src0->ne[2])) {
         return ggml_cuda_mmq_scratch_fork(device, src0, src1, ids, dst, top);
