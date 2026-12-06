@@ -15972,9 +15972,16 @@ static void cls_claim(moe_cache * mc, int32_t pc, int32_t b) {   // cache lock h
 // zone move for the scheduler's sync): free in the class's home, another class's bytes again outside it (-4), as cls_home leaves them
 static void cs_shadow_drop(moe_cache * mc) {
     if (mc->shadows.empty()) { return; }
-    for (auto & ps : mc->pool) { poolx_shadow_drop(ps); }   // shadows only: CUDA's room (POOLX_ROOM) stays
-    if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gtbl_mu); for (auto & sh : mc->shadows) { g_gtbl.erase(&sh.pub); } }   // read again only behind the next pass's copy
-    for (auto & sh : mc->shadows) {
+    // layer-major with an expert split (user 2026-12-06: each card holds its share of the walked layer, uploaded once a call): the shadows of the group's
+    // layers (the other cards' parts) keep their blocks and tables over the group's chunks; the next group's first pass drops them
+    const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed);
+    const bool walk = cs_share(mc) < 1.0 && lo >= 0 && hi > lo;
+    const auto kept = [&](size_t k) { return walk && k < mc->shadows.size() && mc->shadows[k].pub.il >= lo && mc->shadows[k].pub.il < hi; };
+    for (auto & ps : mc->pool) { poolx_shadow_drop(ps, [&](int32_t k) { return kept((size_t) k); }); }   // shadows only: CUDA's room (POOLX_ROOM) stays
+    if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gtbl_mu); for (size_t k = 0; k < mc->shadows.size(); ++k) { if (!kept(k)) { g_gtbl.erase(&mc->shadows[k].pub); } } }   // read again only behind the next pass's copy
+    for (size_t k = 0; k < mc->shadows.size(); ++k) {
+        if (kept(k)) { continue; }
+        auto & sh = mc->shadows[k];
         std::fill(sh.slot_expert.begin(), sh.slot_expert.end(), -1);
         std::fill(sh.expert_slot.begin(), sh.expert_slot.end(), -1);
         std::fill(sh.slot_in_flight.begin(), sh.slot_in_flight.end(), false);
@@ -21607,11 +21614,14 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
     bool any = false;
     for (const auto & a : mc->alias) { any = any || !a.rcls.empty(); }
     if (!any) { return 0; }
+    // an expert split (--moe prefill-split): each card holds its share of the layer as one entry (the layer in n_links entries, a card's half is one entry
+    // as it is, llama-graph.cpp), so the ring keeps a card's share, not the whole layer (K3.1: 5.9 GB a layer did not fit a card's 4.7 GB, half of it does)
+    const int n_hold = cs_share(mc) < 1.0 ? std::max(1, mc->n_links) : 1;
     std::vector<size_t> old;
     for (const auto & a : mc->alias) { old.push_back(a.floor_end); }
     std::vector<size_t> fe(mc->alias.size(), 0);
     bool ok = true;
-    for (size_t k = 0; k < mc->alias.size() && ok; ++k) { fe[k] = old[k]; ok = mc->alias[k].rcls.empty() || cs_ring_floor(mc->alias[k], 1, fe[k]); }
+    for (size_t k = 0; k < mc->alias.size() && ok; ++k) { fe[k] = old[k]; ok = mc->alias[k].rcls.empty() || cs_ring_floor(mc->alias[k], n_hold, fe[k]); }
     uint32_t c = 0;
     if (ok) {
         for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = fe[k]; }
@@ -21621,14 +21631,14 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
             for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
             if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
         }
-        c = ok ? cs_cap(mc, n, ub, cells_end, 1) : 0;
+        c = ok ? cs_cap(mc, n, ub, cells_end, n_hold) : 0;
         for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
     }
-    if (c < 64 || !cs_apply(mc, 1)) {
+    if (c < 64 || !cs_apply(mc, n_hold)) {
         LLAMA_LOG_WARN("moe-cache: layer-major hold: one entry a layer %s (the call keeps %d)\n", c < 64 ? "cannot run beside the graph and the KV" : "refused by the ring", g_cs_n.load());
         return 0;
     }
-    mc->cs_req_pick = 1;
+    mc->cs_req_pick = n_hold;
     LLAMA_LOG_WARN("moe-cache: layer-major hold: one entry a layer (the layer held over its chunks, uploaded once a call): chunks of at most %u tokens\n", c);
     return c;
 }
