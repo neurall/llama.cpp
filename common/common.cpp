@@ -499,7 +499,7 @@ static LONG WINAPI fork_win_seh(EXCEPTION_POINTERS * ep) {
         }
     }
     fflush(stderr);
-    return EXCEPTION_CONTINUE_SEARCH;
+    _exit(3);   // no error box or report queue: the r1k_w10 server sat 18 minutes after its crash and the list waited on it
 }
 #endif
 
@@ -511,6 +511,7 @@ void common_init() {
     signal(SIGABRT, fork_win_sigabrt);
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);   // abort() raises SIGABRT above instead of the silent fail-fast
     SetUnhandledExceptionFilter(fork_win_seh);
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #endif
 
     common_log_set_prefix(common_log_main(), true);
