@@ -1,4 +1,8 @@
 #include "models.h"
+#include "lm-half-fork.h"   // fork: layer-major FFN half
+bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 #include "llama-kv-cache-msa.h"
 #include "../llama-dsplit-fork.h"
 #include <algorithm>
@@ -230,9 +234,110 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
-    inpL = build_inp_embd(model.tok_embd);
+    // fork (layer-major prompt, lm-half-fork.h): the layers [lm_lo, lm_hi) of a group; with --moe lm-experts each layer in two halves, its attention
+    // (lm_phase 1, chunk by chunk with the memory) and its FFN (lm_phase 2, over a super-chunk, no memory). The state rows between the graphs: the stream
+    // (a whole layer's output, or after the attention half its residual sum, the FFN half's input)
+    int lm_lo = 0, lm_hi = n_layer;
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const int  lm_phase = llama_lm_phase_fork();
+    const bool lm_win   = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
+    const bool lm_layers = lm_lo < lm_hi && lm_phase != 2;   // the window runs attention: the memory, the positions and the MSA inputs
 
-    ggml_tensor * inp_pos = build_inp_pos();
+    // the FFN half of layer il on its input ffn_inp (the residual after the attention): norm, leading dense FFN or routed + shared experts, the residual add
+    auto ffn_half = [&](ggml_tensor * ffn_inp, int il) -> ggml_tensor * {
+        ggml_tensor * c = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
+        cb(c, "ffn_norm", il);
+        if ((uint32_t) il < hparams.n_layer_dense_lead) {
+            c = build_ffn(c, model.layers[il].ffn_up, NULL, model.layers[il].ffn_up_s, model.layers[il].ffn_gate, NULL, model.layers[il].ffn_gate_s,
+                    model.layers[il].ffn_down, NULL, model.layers[il].ffn_down_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+        } else {
+            ggml_tensor * moe_out = build_moe_ffn(c, model.layers[il].ffn_gate_inp, model.layers[il].ffn_up_exps, model.layers[il].ffn_gate_exps,
+                    model.layers[il].ffn_down_exps, model.layers[il].ffn_exp_probs_b, n_expert, n_expert_used, LLM_FFN_SWIGLU_OAI_MOE,
+                    hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il);
+            ggml_tensor * sh = build_ffn(c, model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_up_shexp_s, model.layers[il].ffn_gate_shexp, NULL,
+                    model.layers[il].ffn_gate_shexp_s, model.layers[il].ffn_down_shexp, NULL, model.layers[il].ffn_down_shexp_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+            c = ggml_add(ctx0, moe_out, sh);
+        }
+        c = build_cvec(ggml_add(ctx0, c, ffn_inp), il);
+        cb(c, "l_out", il);
+        return c;
+    };
+
+    // the FFN half of layer il over the token ranges of the cards (the dense split and --moe lm-split): per range on its card with its copies, the norm, the
+    // router, the shared expert and the leading dense FFN; the routed experts for all tokens in range mode on range xr's card. Returns each range's l_out rows
+    auto ffn_ranges = [&](const std::vector<ggml_tensor *> & ffn_inp, int il, size_t xr) {
+        const size_t NR = ds_r.size();
+        std::vector<llama_layer> L;
+        for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+        std::vector<ggml_tensor *> pn(NR), f(NR), lg(NR), x(NR);
+        const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
+        for (size_t r = 0; r < NR; ++r) {
+            ds_skip();
+            pn[r] = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
+            if (dense) {
+                f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_up_s, L[r].ffn_gate, NULL, L[r].ffn_gate_s, L[r].ffn_down, NULL, L[r].ffn_down_s,
+                        NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+            } else {
+                lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]);
+            }
+            ds_pin(ds_r[r].b);
+        }
+        if (!dense) {
+            ds_skip();
+            ggml_tensor * logits = lg[0], * call = pn[0];
+            for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, pn[r], 1); }
+            ds_pin(ds_r[xr].b);
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, pn[r], nullptr }); }
+            const auto & ml = model.layers[il];
+            build_moe_ffn(call, llama_dsplit_mirror_fork(model, ml.ffn_gate_inp, ds_r[xr].dev), ml.ffn_up_exps, ml.ffn_gate_exps, ml.ffn_down_exps,
+                    llama_dsplit_mirror_fork(model, ml.ffn_exp_probs_b, ds_r[xr].dev), n_expert, n_expert_used, LLM_FFN_SWIGLU_OAI_MOE,
+                    hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
+            std::vector<ggml_tensor *> mo(NR);
+            for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
+                        L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+                f[r] = ggml_add(ctx0, mo[r], sh);
+                ds_pin(ds_r[r].b);
+            }
+        }
+        for (size_t r = 0; r < NR; ++r) {
+            ds_skip();
+            x[r] = build_cvec(ggml_add(ctx0, f[r], ffn_inp[r]), il);
+            ds_pin(ds_r[r].b);
+            ggml_build_forward_expand(gf, x[r]);
+        }
+        return x;
+    };
+
+    if (lm_phase == 2) {
+        const int il = lm_lo;
+        GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        // --moe lm-split (as ergo.cpp): the FFN half over the cards by token range, the routed experts on the layer's home card (the walk holds it there)
+        if (llama_lm_split_fork() && ds_plan(64)) {
+            ggml_tensor * h = lm_rows_input_fork(*this, n_embd);
+            const size_t NR = ds_r.size();
+            size_t home = NR - 1;
+            for (size_t r = 0; r < NR; ++r) { if (ds_r[r].dev == model.dev_layer(il)) { home = r; } }
+            std::vector<ggml_tensor *> xin(NR);
+            for (size_t r = 0; r < NR; ++r) { ds_skip(); xin[r] = ggml_cont(ctx0, ds_rows(h, r)); ds_pin(ds_r[r].b); }
+            ggml_tensor * out = ds_join(ffn_ranges(xin, il, home), 1, ds_backend(model.dev_layer(il)));
+            ggml_set_output(out);
+            cb(out, "lm_state_out", -1);
+            res->t_embd = out;
+            ggml_build_forward_expand(gf, out);
+            return;
+        }
+        lm_ffn_half_fork(*this, n_embd, [&](ggml_tensor * x, int64_t nt) { GGML_UNUSED(nt); return ffn_half(x, il); });
+        return;
+    }
+
+    inpL = lm_lo > 0 ? lm_rows_input_fork(*this, n_embd) : build_inp_embd(model.tok_embd);   // a later group: the stream from the state rows
+
+    ggml_tensor * inp_pos = lm_layers ? build_inp_pos() : nullptr;
 
     // ==========================================
     // TODO: avoid such kind of complexity in the model graphs
@@ -247,7 +352,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
     const bool streams_ok  = cparams.n_seq_max == 1 || !cparams.kv_unified;
     const bool msa_enabled = fa_on && streams_ok;
 
-    auto * inp_attn = build_attn_inp_kv_msa(msa_enabled);
+    auto * inp_attn = lm_layers ? build_attn_inp_kv_msa(msa_enabled) : nullptr;
 
     static bool warned_no_fa = false;
     if (!fa_on && !warned_no_fa) {
@@ -272,7 +377,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
     const int     blk = mm.msa_p.blk;
     const int64_t Hd  = hparams.indexer_n_head;   // one indexer head per GQA group
 
-    if (msa_enabled) {
+    if (msa_enabled && lm_layers) {
         const auto * mctx_msa = static_cast<const llama_kv_cache_msa_context *>(mctx);
 
         msa_kqm = inp_attn->self_attn_mask.raw;
@@ -311,7 +416,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
         msa = (llm_graph_input_msa *) res->add_input(std::move(inp));
     }
 
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
 
     const bool extract_last = (size_t) n_layer < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[n_layer];
 
@@ -552,14 +657,12 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
     // leading dense FFNs. The routed experts are shared by id range (build_moe_ffn in range mode). Not when a layer's input is read out (a draft).
     bool ds_done = false;
     {
-        const bool ds_ok = !ubatch.embd && std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
+        const bool ds_ok = !lm_win && !ubatch.embd && std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         if (ds_ok && ds_plan(64)) {
             const size_t NR = ds_r.size();
-            std::vector<ggml_tensor *> x(NR), ffn_inp(NR), pn(NR), f(NR), lg(NR);
+            std::vector<ggml_tensor *> x(NR), ffn_inp(NR);
             for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
             for (int il = 0; il < n_layer; ++il) {
-                std::vector<llama_layer> L;
-                for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
                 ggml_backend_t bl = ds_backend(model.dev_layer(il));
                 ds_skip();
                 ggml_tensor * all = x[0];
@@ -568,48 +671,12 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                 ds_skip();
                 ggml_tensor * att = attn_block(all, il);
                 ds_pin(bl);
-                const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
                     ffn_inp[r] = ggml_add(ctx0, ggml_cont(ctx0, ds_rows(att, r)), x[r]);
-                    pn[r] = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
-                    if (dense) {
-                        f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_up_s, L[r].ffn_gate, NULL, L[r].ffn_gate_s, L[r].ffn_down, NULL, L[r].ffn_down_s,
-                                NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
-                    } else {
-                        lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]);
-                    }
                     ds_pin(ds_r[r].b);
                 }
-                if (!dense) {
-                    const size_t xr = llama_ds_xr_fork(ds_r);
-                    ds_skip();
-                    ggml_tensor * logits = lg[0], * call = pn[0];
-                    for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, pn[r], 1); }
-                    ds_pin(ds_r[xr].b);
-                    moe_ranges.clear();
-                    for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, pn[r], nullptr }); }
-                    const auto & ml = model.layers[il];
-                    build_moe_ffn(call, llama_dsplit_mirror_fork(model, ml.ffn_gate_inp, ds_r[xr].dev), ml.ffn_up_exps, ml.ffn_gate_exps, ml.ffn_down_exps,
-                            llama_dsplit_mirror_fork(model, ml.ffn_exp_probs_b, ds_r[xr].dev), n_expert, n_expert_used, LLM_FFN_SWIGLU_OAI_MOE,
-                            hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
-                    std::vector<ggml_tensor *> mo(NR);
-                    for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
-                    moe_ranges.clear();
-                    for (size_t r = 0; r < NR; ++r) {
-                        ds_skip();
-                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
-                                L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
-                        f[r] = ggml_add(ctx0, mo[r], sh);
-                        ds_pin(ds_r[r].b);
-                    }
-                }
-                for (size_t r = 0; r < NR; ++r) {
-                    ds_skip();
-                    x[r] = build_cvec(ggml_add(ctx0, f[r], ffn_inp[r]), il);
-                    ds_pin(ds_r[r].b);
-                    ggml_build_forward_expand(gf, x[r]);
-                }
+                x = ffn_ranges(ffn_inp, il, llama_ds_xr_fork(ds_r));
             }
             // the ranges back together on the output card; the output rows are taken here
             inpL = ds_join(x, 1, ds_backend(model.dev_output()));
@@ -618,7 +685,10 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
         }
     }
 
-    for (int il = 0; il < n_layer && !ds_done; ++il) {
+    if (lm_lo == n_layer && inp_out_ids) {   // fork (layer-major): a head-only group narrows the state rows to the output tokens
+        inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
+    }
+    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         res->t_layer_inp[il] = inpL;
 
         ggml_tensor * inpSA = inpL;
@@ -632,6 +702,11 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
 
         ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
         cb(ffn_inp, "ffn_inp", il);
+
+        if (lm_phase == 1) {   // fork (layer-major): the attention half; its FFN half runs over the super-chunk
+            inpL = ffn_inp;
+            continue;
+        }
 
         cur = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
         cb(cur, "ffn_norm", il);
@@ -680,6 +755,14 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
 
         // input for next layer
         inpL = cur;
+    }
+
+    if (lm_win && (lm_hi < n_layer || lm_phase == 1)) {   // fork (layer-major): a group before the head: the state rows out, no head
+        ggml_set_output(inpL);
+        cb(inpL, "lm_state_out", -1);
+        res->t_embd = inpL;
+        ggml_build_forward_expand(gf, inpL);
+        return;
     }
 
     if (extract_last) {
