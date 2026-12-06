@@ -893,6 +893,16 @@ static thread_local bool t_src_transient = false;
 // set by the bell's miss fetch (bell_pool_expert): a file read lands in a new vector of the caller's, not in the thread's 8-slot ring, so a fetch thread holds
 // no ring of its own (16 fetch threads, up to 8 x 17 MB each, were transient heap on W10's commit beside the copies: bad_alloc, r1z_w10)
 static thread_local std::vector<std::vector<uint8_t>> * t_src_own = nullptr;
+// the bell's arena for those reads: allocated once (the first bell, when the commit still has room) and reused by every group of misses, so decode takes no
+// new heap per layer (W10 r1zd Ergo: three fetch threads threw bad_alloc at request 2's decode start with 3.3 GiB of commit left beside the pool)
+struct bell_arena_t { uint8_t * base = nullptr; size_t cap = 0; std::atomic<size_t> used{0}; };
+static bell_arena_t g_bell_arena;
+static uint8_t * bell_arena_take(size_t n) {
+    if (!g_bell_arena.base) { return nullptr; }
+    const size_t a = (n + 4095) & ~(size_t) 4095;
+    const size_t at = g_bell_arena.used.fetch_add(a);
+    return at + a <= g_bell_arena.cap ? g_bell_arena.base + at : nullptr;
+}
 static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     t_src_transient = false;
     if (!src_no_host(t)) { return (const char *) t->data + (size_t) e*t->nb[2]; }
@@ -906,12 +916,17 @@ static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     split_loc o;
     split_loc_of(t, o);
     if (t_src_own) {
-        t_src_own->emplace_back(t->nb[2] + (1u << 16), 0);   // zeros behind the slice, as the ring's (expert_past's 64 KiB)
-        std::vector<uint8_t> & ob = t_src_own->back();
-        if (!pread_full(o.fd, ob.data(), t->nb[2], o.off + (size_t) e*o.stride)) {
+        uint8_t * d = bell_arena_take(t->nb[2] + (1u << 16));   // the bell's arena first, a new vector only when it is full
+        if (!d) {
+            t_src_own->emplace_back(t->nb[2] + (1u << 16), 0);   // zeros behind the slice, as the ring's (expert_past's 64 KiB)
+            d = t_src_own->back().data();
+        } else {
+            memset(d + t->nb[2], 0, 1u << 16);
+        }
+        if (!pread_full(o.fd, d, t->nb[2], o.off + (size_t) e*o.stride)) {
             GGML_ABORT("moe-cache: %s expert %d: a split view has no host bytes, the RAM pool did not take it and the file read failed", t->name, (int) e);
         }
-        return (const char *) ob.data();   // the caller's memory: not transient
+        return (const char *) d;   // the caller's memory: not transient
     }
     thread_local std::vector<uint8_t> ring[8];
     thread_local unsigned at = 0;
@@ -23425,6 +23440,7 @@ static const char * bell_pool_expert(const ggml_tensor * w, int32_t e, std::vect
         if (p) {   // the pinned pool's copy, as the CPU op reads it (ggml_cpu_expert_ptr_hook)
             if (!t_src_transient) { return p; }
             t_src_transient = false;
+            if (uint8_t * d = bell_arena_take(w->nb[2] + (1u << 16))) { memcpy(d, p, w->nb[2] + (1u << 16)); return (const char *) d; }
             own.emplace_back((const uint8_t *) p, (const uint8_t *) p + w->nb[2] + (1u << 16));   // a moved vector keeps its bytes' address
             return (const char *) own.back().data();
         }
@@ -23483,9 +23499,18 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     const size_t per = (size_t) c.up->src[0]->nb[2] + c.gate->src[0]->nb[2] + c.down->src[0]->nb[2] + 3 * ((size_t) 1 << 16);
     const size_t grp = std::max<size_t>(1, ((size_t) 256 << 20) / per);
     const ggml_type tu = c.up->src[0]->type, tg = c.gate->src[0]->type, td = c.down->src[0]->type;
+    if (!g_bell_arena.base) {   // once: a group's copies (256 MiB) from the first bell on; none (bad_alloc) keeps the per-group vectors
+        static std::once_flag once;
+        std::call_once(once, [] {
+            const size_t cap = ((size_t) 256 << 20) + ((size_t) 4 << 20);
+            if (void * m = malloc(cap)) { memset(m, 0, cap); g_bell_arena.base = (uint8_t *) m; g_bell_arena.cap = cap; }
+            LLAMA_LOG_WARN("moe-cache: bell arena: %s %.0f MiB for the misses' copies\n", g_bell_arena.base ? "took" : "could not take", cap / 1048576.0);
+        });
+    }
     size_t g0 = 0;
     do {
         const size_t g1 = std::min(todo.size(), g0 + grp);
+        g_bell_arena.used.store(0);   // the group before has been computed: its copies are free
         std::vector<std::vector<uint8_t>> own;
         std::vector<const char *> pw((g1 - g0) * 3, nullptr);
         const int64_t f0 = ggml_time_us();
