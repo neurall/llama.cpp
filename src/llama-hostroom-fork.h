@@ -9,6 +9,8 @@
 // fails inside a decode ends that call with an error (decode_guarded in llama-context.cpp), not the process.
 // test: tests/test-hostroom-fork.cpp
 
+#include "llama-hotpath-fork.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -106,6 +108,7 @@ static inline size_t host_job_room_fork() {
 
 // free RAM, commit left, job room (one reading of each)
 static inline size_t host_room_fork(size_t * avail_phys = nullptr, size_t * avail_commit = nullptr) {
+    hot_slow("host_room_fork");   // a registry read and two file-system calls: not for a decode layer's host work (llama-hotpath-fork.h)
     MEMORYSTATUSEX ms = {};
     ms.dwLength = sizeof(ms);
     if (!GlobalMemoryStatusEx(&ms)) {

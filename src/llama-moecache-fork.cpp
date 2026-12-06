@@ -961,6 +961,7 @@ static size_t sim_ram_held() {
 
 extern "C" GGML_API size_t ggml_sim_commit_left_fork(void);
 static size_t mem_available_bytes() {
+    hot_slow("mem_available_bytes");   // Linux: a /proc/meminfo parse (llama-hotpath-fork.h)
     size_t b = 0;
 #ifdef _WIN32
     // /proc/meminfo is Linux only: on Windows this returned 0 and every pinning path (rampool, pinr, preheat) refused. The commit left and a job's limit count
@@ -23697,6 +23698,7 @@ static const char * bell_pool_expert(const ggml_tensor * w, int32_t e, std::vect
         if (p) {   // the pinned pool's copy, as the CPU op reads it (ggml_cpu_expert_ptr_hook)
             if (!t_src_transient) { return p; }
             t_src_transient = false;
+            hot_slow("bell expert file read");
             if (uint8_t * d = bell_arena_take(w->nb[2] + (1u << 16))) { memcpy(d, p, w->nb[2] + (1u << 16)); return (const char *) d; }
             own.emplace_back((const uint8_t *) p, (const uint8_t *) p + w->nb[2] + (1u << 16));   // a moved vector keeps its bytes' address
             return (const char *) own.back().data();
@@ -23765,6 +23767,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
         const ggml_tensor * w = sl == 0 ? c.up->src[0] : sl == 1 ? c.gate->src[0] : c.down->src[0];
         return g_cache && g_cache->rp_on ? ggml_rampool_get_fork(w, miss[todo[(size_t) k]]) != nullptr : !src_no_host(w);
     });
+    const hot_exempt hot_ex(copies);   // a layer with a miss from the drive: its reads, their cap and their threads belong here (llama-hotpath-fork.h)
     if (copies) {
         size_t ph = 0, cl = SIZE_MAX;
 #ifdef _WIN32
@@ -23795,6 +23798,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             const size_t nt = std::min<size_t>((size_t) par, g1 - g0);
             std::vector<std::vector<std::vector<uint8_t>>> owns(nt);
             std::vector<std::thread> th;
+            hot_slow("bell fetch threads");
             for (size_t t = 0; t < nt; ++t) {
                 th.emplace_back([&, t] {
                     // a bad_alloc here ended the process (an exception out of a std::thread): the misses this thread did not fetch stay nullptr and the
@@ -23936,6 +23940,11 @@ static int bell_wait_polling(const ggml_bell * b, uint32_t seen, int64_t timeout
 // false: the launch of this bell's graph failed before its layer ran (the call is taken back and runs again): nothing was served, the split's other bells
 // are not waited for either
 static bool bell_serve(bell_chain & c) {
+    // a decode layer's host work: the card waits for it every layer of every token. A slow OS call in here is counted, and ends the process with
+    // --moe hot-strict=1 (llama-hotpath-fork.h)
+    static const bool hot_strict = [] { const char * e = moe_opt("hot-strict"); const bool s = e && atoi(e) != 0; g_hot_strict_fork.store(s); return s; }();
+    GGML_UNUSED(hot_strict);
+    const hot_scope hot;
     bell_layer & bl = g_bell_layers[c.pub];
     ggml_bell * b = c.b;
     const int rang = bell_wait_polling(b, bl.seen, 10 * 1000 * 1000);
@@ -23991,9 +24000,10 @@ static bool bell_serve(bell_chain & c) {
             s_comp += bt1 - bt0; s_copy += ggml_time_us() - bt1; s_miss += n_run; ++s_n;
             const int64_t us = bt1 - bt0; s_hist[us < 20 ? 0 : us < 50 ? 1 : us < 100 ? 2 : us < 200 ? 3 : 4]++;
             if (s_n % 512 == 0) {   // 4096 never printed in a 32-token Ergo row (64 layers a token)
-                LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us (of it the misses' fetch %.1f us), rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld; fetch threads out of heap %lld\n",
+                LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us (of it the misses' fetch %.1f us), rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld; fetch threads out of heap %lld; slow OS calls in a layer %lld (of drive misses %lld)\n",
                     (long long) s_n, (double) s_miss / s_n, (double) s_comp / s_n, (double) s_fetch / s_n, (double) s_copy / s_n,
-                    (long long) s_hist[0], (long long) s_hist[1], (long long) s_hist[2], (long long) s_hist[3], (long long) s_hist[4], (long long) g_bell_fetch_oom.load());
+                    (long long) s_hist[0], (long long) s_hist[1], (long long) s_hist[2], (long long) s_hist[3], (long long) s_hist[4], (long long) g_bell_fetch_oom.load(),
+                    (long long) g_hot_slow_fork.load(), (long long) g_hot_exempt_fork.load());
                 s_comp = s_copy = s_miss = s_n = s_fetch = 0; for (auto & h : s_hist) { h = 0; }
             }
         }
@@ -24001,6 +24011,11 @@ static bool bell_serve(bell_chain & c) {
         g_bell_n_miss += (uint64_t) n_run;
     }
     if (pooled && !bell_obs_first()) { bell_pool_obs(c); }
+    static bool hot_said = false;   // the bell thread only
+    if (!hot_said && g_hot_slow_fork.load(std::memory_order_relaxed) > 0) {
+        hot_said = true;
+        LLAMA_LOG_WARN("moe-cache: hot path: %s ran inside a decode layer's host work: a slow OS call there costs every token (--moe hot-strict=1 ends the process at the call)\n", g_hot_first_fork.load());
+    }
     return true;
 }
 
