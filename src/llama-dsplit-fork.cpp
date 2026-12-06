@@ -140,7 +140,7 @@ void llama_dsplit_mirror_build_fork(llama_model & model) {
         std::lock_guard<std::mutex> lk(g_mu);
         g_sets[&model];
     }
-    if (!dsplit_opt_on() || (model.arch != LLM_ARCH_GLM5_NEXT && model.arch != LLM_ARCH_QWEN3NEXT && model.arch != LLM_ARCH_QWEN4EXP && model.arch != LLM_ARCH_MIMO2 && model.arch != LLM_ARCH_DEEPSEEK4 && model.arch != LLM_ARCH_QWEN35MOE && model.arch != LLM_ARCH_ERGO && model.arch != LLM_ARCH_ERNIE5_5 && model.arch != LLM_ARCH_HY_V4_FLASH && model.arch != LLM_ARCH_MINIMAX_M3 && model.arch != LLM_ARCH_KIMI_K31 && model.arch != LLM_ARCH_DEEPSEEK41)) {   // KIMI_K31: full dense split since k31_dsplit (before: the layer-major FFN split only, without copies)
+    if (!dsplit_opt_on() || (model.arch != LLM_ARCH_GLM5_NEXT && model.arch != LLM_ARCH_QWEN3NEXT && model.arch != LLM_ARCH_QWEN4EXP && model.arch != LLM_ARCH_MIMO2 && model.arch != LLM_ARCH_DEEPSEEK4 && model.arch != LLM_ARCH_QWEN35MOE && model.arch != LLM_ARCH_ERGO && model.arch != LLM_ARCH_ERNIE5_5 && model.arch != LLM_ARCH_HY_V4_FLASH && model.arch != LLM_ARCH_MINIMAX_M3 && model.arch != LLM_ARCH_KIMI_K31 && model.arch != LLM_ARCH_DEEPSEEK41 && model.arch != LLM_ARCH_INKLING2 && model.arch != LLM_ARCH_INKLING2_LOOP)) {   // KIMI_K31: full dense split since k31_dsplit (before: the layer-major FFN split only, without copies)
       // ERNIE5_5 / HY_V4_FLASH / MINIMAX_M3: their builders got the ranges 12-05 (663c98b64d, d95d58bd15, 0b6fa81f04), the list did not. ERGO: its builder has the ranges since 0cadbcf316, the list never got it (2026-12-05: ergo2g 'dense split not set up')
         return;   // a token-range graph exists for these architectures only: no copies for other models (they get the expert split alone)
     }
