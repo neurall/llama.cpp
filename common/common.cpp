@@ -2703,6 +2703,17 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const double fixed_least = (double) (((size_t) 1 << 29) + ((size_t) n_gpu << 27));   // the KV and buffers' least: the first reserve shrinks the micro-batch to the card
             if (hold && !hold_set && (double) vram_free - fixed_least - layer_exps <= 0) { hold = false; }
             const double expert_least = hold ? layer_exps : ring_least;
+            // a held walk (layer-major) reads the next layer's experts into the RAM pool while this one computes (lm_read_ahead): the pool needs one layer of
+            // them. The loader puts dense in RAM first and the pool got what was left: Ergo 8g / 20 GiB commit, 5.2 GiB of dense pinned, a 1.0 GiB pool, the read
+            // ahead cut short and 28-41% of the walk waiting in its stream hooks (q8e, q8g). The loader keeps this much of the pin budget for the pool
+            // (--moe walk-reserve=0: dense first, as before; decode then reads that share of the dense from the drive instead of RAM).
+            if (hold) {
+                const char * wr = llama_moe_get_opt("walk-reserve");
+                const char * lmo = llama_moe_get_opt("layer-major");
+                if (!(wr && atoi(wr) == 0) && !(lmo && strcmp(lmo, "0") == 0)) {
+                    llama_moe_set_opt("rp-walk-reserve", std::to_string((size_t) layer_exps).c_str());
+                }
+            }
             LOG_WRN("%s: dense spill: %s (a layer of experts %.2f GiB%s)\n", __func__, hold ? "hold one whole layer of experts" : "stream ring",
                     layer_exps / 1073741824.0, hold_set ? ", --moe spill-hold" : ", default");
             double room = (double) vram_free - fixed - std::max(0.0, non_layer) - expert_least;
