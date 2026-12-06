@@ -5118,10 +5118,22 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     static const bool copy_ahead = !(getenv("GGML_SCHED_COPY_AHEAD") && atoi(getenv("GGML_SCHED_COPY_AHEAD")) == 0);
     std::vector<char> ahead_done(sched->n_splits, 0);
     std::vector<char> ahead_w_done(sched->n_splits, 0);   // the same for the host-weight inputs (expert copy callback), see below
+    // fork: the bell thread's wait is deferred to the next split that needs it (one with bells: the thread serves one split at a time; one on the CPU: it may
+    // use the host) or to the graph's end. With the wait right after the launch, the scheduler thread read no streamed dense weight while the bell of the
+    // layer before was served: W10 Ergo decode 12.2 s a token = 6.6 s of dense reads + the bells, one after the other. GGML_SCHED_BELL_DEFER=0: the old wait.
+    static const bool bell_defer = !(getenv("GGML_SCHED_BELL_DEFER") && atoi(getenv("GGML_SCHED_BELL_DEFER")) == 0);
+    struct bell_pending_t {
+        bool on = false;
+        void wait() { if (on) { g_bell_thread->wait(); g_bell_cancel_fork.store(0); on = false; } }
+        ~bell_pending_t() { wait(); }   // every way out of the loop, the failed launches' returns included
+    } bell_pending;
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
         struct ggml_backend_sched_split * split = &splits[split_id];
         int split_backend_id = split->backend_id;
         ggml_backend_t split_backend = sched->backends[split_backend_id];
+        if (bell_pending.on && (ggml_sched_split_has_bell(&split->graph) || ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_CPU)) {
+            bell_pending.wait();
+        }
         pft_cur = split_id;
         char nvtx_name[200] = "";
         if (g_nvtx_on && split->graph.n_nodes > 0) { snprintf(nvtx_name, sizeof nvtx_name, "SPLIT %d %s %s %s", split_id, ggml_backend_name(split_backend), ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name); }
@@ -5482,7 +5494,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 ggml_backend_synchronize(split_backend);
                 g_bell_cancel_fork.store(1);
             }
-            if (bells) { g_bell_thread->wait(); g_bell_cancel_fork.store(0); }   // every bell of the split is served: the next split may use the host again
+            if (bells) {   // every bell of the split is served before the next split that may use the host (see bell_pending)
+                bell_pending.on = true;
+                if (!bell_defer || ec != GGML_STATUS_SUCCESS) { bell_pending.wait(); }
+            }
             if (cs_set >= 0 && cs_idx[split_id] >= 0) {
                 if (ec == GGML_STATUS_SUCCESS) {
                     g_stamp_fn(split_backend, &g_card_buf[cs_set][cs_idx[split_id]].t1);
