@@ -7434,7 +7434,9 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
             }
             const size_t plan = !dry ? r.plan : (plan_extra > 0 ? c + plan_extra : (reset_plan ? 0 : r.plan));
             size_t e = std::max(c, plan);
-            if (plan_extra == 1) { wide = std::max(wide, kvz_read_cells(e, std::max<size_t>(r.pad, llama_kv_decode_pad_get_fork()))); }
+            // every decode-size call, not only a one-token one: a draft's verify call (2+ rows) planned without the decode pad and shrank the zone the draft's own
+            // one-token step had just grown: 830 moves of the zone in a 1024-token answer against 10 without a draft (W10 Qwen4 + MTP, 2026-12-06)
+            if (plan_extra >= 1 && (int64_t) plan_extra <= llama_moe_cache_max_batch_fork()) { wide = std::max(wide, kvz_read_cells(e, std::max<size_t>(r.pad, llama_kv_decode_pad_get_fork()))); }
             e = kvz_read_cells(e, r.pad);
             eff = std::max(eff, e);
             cells = std::max(cells, c);
