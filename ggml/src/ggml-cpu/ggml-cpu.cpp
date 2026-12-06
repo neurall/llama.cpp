@@ -678,11 +678,18 @@ static void ggml_backend_cpu_set_expert_ptr_hook(const void * (*hook)(const stru
 extern "C" {
 const void * (*ggml_cpu_weight_stream_hook)(const struct ggml_tensor * t, int op) = nullptr;   // ops: ggml-cpu.c ws_stage
 }
+extern "C" {
+const void * (*ggml_cpu_row_ptr_hook)(const struct ggml_tensor * t, size_t off, size_t n) = nullptr;   // fork: GET_ROWS of a table in the no-access space (ops.cpp)
+}
+static void ggml_backend_cpu_set_row_ptr_hook(const void * (*hook)(const struct ggml_tensor *, size_t, size_t)) { ggml_cpu_row_ptr_hook = hook; }
 static void ggml_backend_cpu_set_weight_stream_hook(const void * (*hook)(const struct ggml_tensor *, int)) { ggml_cpu_weight_stream_hook = hook; }
 
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     if (strcmp(name, "ggml_backend_cpu_set_expert_ptr_hook") == 0) {
         return (void *) ggml_backend_cpu_set_expert_ptr_hook;
+    }
+    if (strcmp(name, "ggml_backend_cpu_set_row_ptr_hook") == 0) {
+        return (void *) ggml_backend_cpu_set_row_ptr_hook;
     }
     if (strcmp(name, "ggml_backend_cpu_set_weight_stream_hook") == 0) {
         return (void *) ggml_backend_cpu_set_weight_stream_hook;

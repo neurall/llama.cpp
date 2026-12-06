@@ -12774,6 +12774,34 @@ void llama_moe_cpu_pool_tick_fork() {   // a graph starts (llama_context::graph_
     ggml_rampool_graph_fork();
     wsr_graph_end();
 }
+// A row table in the no-access space (the loader's token_embd rule): GET_ROWS on the CPU reads each row from the file into this thread's buffer.
+// shortcut: one pread per row (a 5k prompt: 5k reads of a few KB); batch them per call if a prompt shows it
+static std::unordered_map<const ggml_tensor *, std::pair<int, size_t>> g_row_file;
+static const void * rows_hook(const ggml_tensor * t, size_t off, size_t n) {
+    const auto it = g_row_file.find(t);
+    if (it == g_row_file.end()) { return nullptr; }
+    thread_local std::vector<uint8_t> buf;
+    if (buf.size() < n + 64) { buf.assign(n + 64, 0); }
+    GGML_ASSERT(pread_full(it->second.first, buf.data(), n, it->second.second + off) && "row table: the read from the file failed");
+    return buf.data();
+}
+void llama_moe_rows_fork(const llama_model & model) {
+    bool llama_loader_noaccess_fork(const void * p);
+    static bool done = false;
+    if (done) { return; }
+    done = true;
+    size_t bytes = 0;
+    for (const auto & kv : model.tensors_by_name) {
+        ggml_tensor * t = kv.second;
+        int fd = -1; size_t off = 0;
+        if (!t || kv.first != "token_embd.weight" || !t->data || !llama_loader_noaccess_fork(t->data) || !file_location(model, t, &fd, &off) || fd < 0) { continue; }
+        g_row_file[t] = { fd, off };
+        bytes += ggml_nbytes(t);
+    }
+    if (g_row_file.empty()) { return; }
+    if (auto set = (void (*)(const void * (*)(const ggml_tensor *, size_t, size_t))) cpu_proc_fork("ggml_backend_cpu_set_row_ptr_hook")) { set(rows_hook); }
+    LLAMA_LOG_WARN("moe-cache: token embedding (%.2f GiB) not in RAM: its rows are read from the file when a token needs them\n", bytes / 1073741824.0);
+}
 void llama_moe_cpu_pool_fork(const llama_model & model) {
     bool llama_loader_noaccess_fork(const void * p);
     for (const auto & d : model.devices) { if (ggml_backend_dev_type(d.dev) != GGML_BACKEND_DEVICE_TYPE_CPU) { return; } }   // a card: the expert cache's path
@@ -12796,7 +12824,7 @@ void llama_moe_cpu_pool_fork(const llama_model & model) {
     for (const auto & kv : model.tensors_by_name) {
         ggml_tensor * t = kv.second;
         int fd = -1; size_t off = 0;
-        if (!t || !t->data || t->ne[2] > 1 || g_cpool_last.count(t) || !llama_loader_noaccess_fork(t->data) || !file_location(model, t, &fd, &off) || fd < 0) { continue; }
+        if (!t || !t->data || t->ne[2] > 1 || g_cpool_last.count(t) || g_row_file.count(t) || !llama_loader_noaccess_fork(t->data) || !file_location(model, t, &fd, &off) || fd < 0) { continue; }
         g_ws_file[t] = { fd, off };
         n_ws++; b_ws += ggml_nbytes(t);
     }
@@ -14327,7 +14355,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
 #endif
                 for (const auto & tn : model.tensors_by_name) {
                     const ggml_tensor * t = tn.second;
-                    if (!t || !t->data || t->ne[2] > 1 || !llama_loader_noaccess_fork(t->data) || mc->rd_src.count(t)) { continue; }
+                    if (!t || !t->data || t->ne[2] > 1 || !llama_loader_noaccess_fork(t->data) || mc->rd_src.count(t) || tn.first == "token_embd.weight") { continue; }   // the embedding: rows (llama_moe_rows_fork)
                     int fd = -1; size_t off = 0;
                     if (!file_location(model, t, &fd, &off) || fd < 0) { LLAMA_LOG_WARN("moe-cache: dense stream: %s has no file place, it cannot run\n", tn.first.c_str()); continue; }
                     auto it = mc->rd_fds.find(fd);
