@@ -23458,54 +23458,62 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     auto scale_at = [](const ggml_tensor * sc, int32_t e) { return sc ? ((const float *) sc->data)[e] : 1.0f; };
     const size_t row = sizeof(float) * (size_t) c.b->n_embd;
     const int32_t n_pick = ggml_bell_picks(c.b);
-    std::vector<std::vector<uint8_t>> own;
     // the misses' weights fetched side by side: each one not in RAM is a file read (three slices of an expert); one after another on this thread they moved
     // 0.73 GB/s against the drive's 3.5 (Ergo at W10's limits, ews-17c r1o 2026-12-06: 9.8 GB a token, 13.5 s). A task per miss copies a transient read into
-    // its own vectors before its thread ends (bell_pool_expert), so the pointers outlive the threads. --moe bell-par=0: one after another, as before
+    // its own vectors (bell_pool_expert), so the pointers outlive the threads. --moe bell-par=0: one after another, as before.
+    // In groups of at most 256 MiB of such copies, each group computed before the next is read: all of a layer's misses at once took 1.2 GiB of heap on a
+    // 51-token prompt (74 misses of 17 MB) and threw bad_alloc on W10's commit (r1z_w10 tetrisc, r1x_w10's tail call)
     static const int par = [] { const char * e = moe_opt("bell-par"); return e ? atoi(e) : 16; }();
-    std::vector<const char *> pw((size_t) n_pick * 3, nullptr);
-    const int64_t f0 = ggml_time_us();
-    {
-        std::vector<int> todo;
-        for (int i = 0; i < n_pick; ++i) { if (miss[i] >= 0) { todo.push_back(i); } }
-        if (par > 1 && todo.size() > 1 && g_cache && g_cache->rp_on) {
-            const size_t nt = std::min<size_t>((size_t) par, todo.size());
+    std::vector<int> todo;
+    for (int i = 0; i < n_pick; ++i) { if (miss[i] >= 0) { todo.push_back(i); } }
+    const size_t per = (size_t) c.up->src[0]->nb[2] + c.gate->src[0]->nb[2] + c.down->src[0]->nb[2] + 3 * ((size_t) 1 << 16);
+    const size_t grp = std::max<size_t>(1, ((size_t) 256 << 20) / per);
+    const ggml_type tu = c.up->src[0]->type, tg = c.gate->src[0]->type, td = c.down->src[0]->type;
+    size_t g0 = 0;
+    do {
+        const size_t g1 = std::min(todo.size(), g0 + grp);
+        std::vector<std::vector<uint8_t>> own;
+        std::vector<const char *> pw((g1 - g0) * 3, nullptr);
+        const int64_t f0 = ggml_time_us();
+        if (par > 1 && g1 - g0 > 1 && g_cache && g_cache->rp_on) {
+            const size_t nt = std::min<size_t>((size_t) par, g1 - g0);
             std::vector<std::vector<std::vector<uint8_t>>> owns(nt);
             std::vector<std::thread> th;
             for (size_t t = 0; t < nt; ++t) {
                 th.emplace_back([&, t] {
-                    for (size_t k = t; k < todo.size(); k += nt) {
+                    for (size_t k = g0 + t; k < g1; k += nt) {
                         const int i = todo[k];
-                        pw[(size_t) i*3 + 0] = bell_pool_expert(c.up->src[0],   miss[i], owns[t]);
-                        pw[(size_t) i*3 + 1] = bell_pool_expert(c.gate->src[0], miss[i], owns[t]);
-                        pw[(size_t) i*3 + 2] = bell_pool_expert(c.down->src[0], miss[i], owns[t]);
+                        pw[(k - g0)*3 + 0] = bell_pool_expert(c.up->src[0],   miss[i], owns[t]);
+                        pw[(k - g0)*3 + 1] = bell_pool_expert(c.gate->src[0], miss[i], owns[t]);
+                        pw[(k - g0)*3 + 2] = bell_pool_expert(c.down->src[0], miss[i], owns[t]);
                     }
                 });
             }
             for (auto & x : th) { x.join(); }
             for (auto & o : owns) { for (auto & v : o) { own.push_back(std::move(v)); } }   // a moved vector keeps its bytes' address
         }
-    }
-    g_bell_fetch_us += ggml_time_us() - f0;   // the misses' file reads of the parallel fetch (bell time line)
-    for (int i = 0; i < n_pick; ++i) {
-        if (miss[i] < 0) { continue; }
-        if (L.scaled) { L.s_up[L.n] = scale_at(c.s_up, miss[i]); L.s_gate[L.n] = scale_at(c.s_gate, miss[i]); L.s_down[L.n] = scale_at(c.s_down, miss[i]); }
-        if (pw[(size_t) i*3]) { L.w_up[L.n] = pw[(size_t) i*3]; L.w_gate[L.n] = pw[(size_t) i*3 + 1]; L.w_down[L.n] = pw[(size_t) i*3 + 2]; } else {
-        L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i], own); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i], own); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i], own); }
-        L.out[L.n] = (float *) ((char *) ggml_bell_rows(c.b) + (size_t) i * row);
-        L.xi[L.n]  = (uint8_t) (i / c.b->n_used);
-        L.n++;
-    }
-    if (L.n > 0) {   // this library's kernels where measured quicker on this CPU: one row first (bell_dot1_pick), then rows in pairs against the winner
-        // (bell_dot2_pick): an up row with its gate row when both are one type, two neighbouring down rows
-        const ggml_type tu = c.up->src[0]->type, tg = c.gate->src[0]->type, td = c.down->src[0]->type;
-        bell_dot1_pick(tu, L.up, L.n_embd, L.w_up[0], L.n_ff);
-        if (tg != tu) { bell_dot1_pick(tg, L.gate, L.n_embd, L.w_gate[0], L.n_ff); } else { L.gate.dot = L.up.dot; }
-        bell_dot1_pick(td, L.down, L.n_ff, L.w_down[0], L.n_embd);
-        if (tu == tg) { L.upgate2 = bell_dot2_pick(tu, L.up, L.n_embd, L.w_up[0], L.n_ff); }
-        L.down2 = bell_dot2_pick(td, L.down, L.n_ff, L.w_down[0], L.n_embd);
-    }
-    pool->run(L);
+        g_bell_fetch_us += ggml_time_us() - f0;   // the misses' file reads of the parallel fetch (bell time line)
+        L.n = 0;
+        for (size_t k = g0; k < g1; ++k) {
+            const int i = todo[k];
+            if (L.scaled) { L.s_up[L.n] = scale_at(c.s_up, miss[i]); L.s_gate[L.n] = scale_at(c.s_gate, miss[i]); L.s_down[L.n] = scale_at(c.s_down, miss[i]); }
+            if (pw[(k - g0)*3]) { L.w_up[L.n] = pw[(k - g0)*3]; L.w_gate[L.n] = pw[(k - g0)*3 + 1]; L.w_down[L.n] = pw[(k - g0)*3 + 2]; } else {
+            L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i], own); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i], own); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i], own); }
+            L.out[L.n] = (float *) ((char *) ggml_bell_rows(c.b) + (size_t) i * row);
+            L.xi[L.n]  = (uint8_t) (i / c.b->n_used);
+            L.n++;
+        }
+        if (L.n > 0) {   // this library's kernels where measured quicker on this CPU: one row first (bell_dot1_pick), then rows in pairs against the winner
+            // (bell_dot2_pick): an up row with its gate row when both are one type, two neighbouring down rows
+            bell_dot1_pick(tu, L.up, L.n_embd, L.w_up[0], L.n_ff);
+            if (tg != tu) { bell_dot1_pick(tg, L.gate, L.n_embd, L.w_gate[0], L.n_ff); } else { L.gate.dot = L.up.dot; }
+            bell_dot1_pick(td, L.down, L.n_ff, L.w_down[0], L.n_embd);
+            if (tu == tg) { L.upgate2 = bell_dot2_pick(tu, L.up, L.n_embd, L.w_up[0], L.n_ff); }
+            L.down2 = bell_dot2_pick(td, L.down, L.n_ff, L.w_down[0], L.n_embd);
+        }
+        pool->run(L);
+        g0 = g1;
+    } while (g0 < todo.size());
     return true;
 }
 
