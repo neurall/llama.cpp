@@ -79,6 +79,11 @@ struct common_speculative_draft_params {
     // the target's temp and seed, read only when the drafter samples probabilistically
     float    temp = 1.0f;
     uint32_t seed = LLAMA_DEFAULT_SEED;
+
+    // fork: the cap of a model drafter this round (MTP: each draft token is a step of its own), the lookup drafts keep n_max (-1: none)
+    int32_t n_max_model = -1;
+    // fork: out, the common_speculative_type of the drafter whose draft `result` holds (-1: none)
+    int32_t drafted_by = -1;
 };
 
 common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);
