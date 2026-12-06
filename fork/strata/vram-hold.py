@@ -17,4 +17,6 @@ while held + step <= want:   # in 256 MiB pieces: one huge piece can fail where 
     ptrs.append(p); held += step
 cu.cuMemGetInfo_v2(ctypes.byref(free), ctypes.byref(total))
 print(f"vram-hold: held {held / (1 << 30):.2f} GiB, free {free.value / (1 << 30):.2f} GiB of {total.value / (1 << 30):.2f}", flush=True)
-while True: time.sleep(3600)
+import os
+ppid = os.getppid()
+while os.getppid() == ppid: time.sleep(2)   # the stand-in is gone (even by SIGKILL): the memory goes back with this process
