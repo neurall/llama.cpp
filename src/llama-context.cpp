@@ -1989,6 +1989,21 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     if (min_tier >= 0) {
         const int32_t st = llama_moe_cache_kv_start_tier_fork();
         if (st > 0 && std::find(allowed.begin(), allowed.end(), st) != allowed.end()) { min_tier = std::max(min_tier, st); }
+        // dense weights spilled to RAM (the dense and the KV did not fit the card): every VRAM byte is the held layer's or the chunk's, so the KV starts at q8_0
+        // (half the bytes, small quality loss; user 2026-12-06 "if dense + kv doesnt fit start kv down quant too"). --moe kv-q8-start=0 keeps f16
+        static const int spilled = [&] {
+            const char * e = llama_moe_get_opt("kv-q8-start");
+            if (!cparams.moe_cache || (e && atoi(e) == 0)) { return 0; }
+            for (const auto & l : model.layers) {
+                const ggml_tensor * t = l.wo ? l.wo : l.attn_norm;
+                if (t && t->buffer && ggml_backend_buffer_is_host(t->buffer)) {
+                    LLAMA_LOG_WARN("kv-fit: dense weights spilled to RAM: the KV starts at q8_0 (--moe kv-q8-start=0 keeps f16)\n");
+                    return 1;
+                }
+            }
+            return 0;
+        }();
+        if (spilled && std::find(allowed.begin(), allowed.end(), 1) != allowed.end()) { min_tier = std::max(min_tier, 1); }
     }
     const uint32_t n_pass = llama_moe_cache_pp_even_pass_fork(n_tokens);
     const llama_kv_fit_caps cw = n_pass > 64 ? llama_moe_cache_kv_fit_caps_fork((int32_t) n_pass) : cp;
