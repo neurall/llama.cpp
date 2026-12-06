@@ -13351,20 +13351,20 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         }
                     }
 #ifdef _WIN32
-                    // WDDM commits the pool against the system commit: it leaves 2 GiB of commit for the host work after it (the CPU's expert reads into each
+                    // WDDM commits the pool against the system commit: it leaves 4 GiB of commit for the host work after it (the prompt pass host buffer, the CPU's expert reads into each
                     // thread's ring of 8 slices, the jit slots, the graphs' host side). W10 4060 Ergo r1q_w10 2026-12-06: 2.23 GiB left after the pool, a
                     // 17 MiB host buffer refused and a CPU thread's ring threw bad_alloc in the warm-up. The last class gives the blocks, never under one layer
                     if (!pbuf && !order.empty()) {
                         size_t ph = 0, cl = SIZE_MAX;
                         host_room_fork(&ph, &cl);
-                        const size_t keep = (size_t) 2 << 30;
+                        const size_t keep = (size_t) 4 << 30;   // the prompt pass host buffer (1.8 GiB at 2304 tokens) + rings 1.1 + jit 0.4
                         const size_t c = order.back(), B = pl.cls[c].B;
                         const int32_t E = (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2];
                         if (cl != SIZE_MAX && total + keep > cl) {
                             const int32_t cut = (int32_t) std::min<size_t>((size_t) std::max(0, nblk[c] - E), (total + keep - cl + B - 1) / B);
                             if (cut > 0) {
                                 nblk[c] -= cut; total -= (size_t) cut * B;
-                                LLAMA_LOG_WARN("%s: the MoE cache pool on %s leaves 2 GiB of commit for the host: %d blocks fewer (%.1f MiB, %.1f GiB of commit left)\n",
+                                LLAMA_LOG_WARN("%s: the MoE cache pool on %s leaves 4 GiB of commit for the host: %d blocks fewer (%.1f MiB, %.1f GiB of commit left)\n",
                                         __func__, ggml_backend_buft_name(buft), cut, total / 1048576.0, cl / 1073741824.0);
                             }
                         }
