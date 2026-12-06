@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+qwen4-1gpu-full-14k-1k-vs-strata,qwen4,2,pf14k1k,1024,-np 1,--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-full-14k-1k-vs-strata-lookup3,qwen4,2,pf14k1k,1024,--spec-type ngram-mod --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 7 --spec-draft-n-max 7 -np 1,--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
