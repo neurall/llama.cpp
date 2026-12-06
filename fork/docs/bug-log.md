@@ -877,3 +877,16 @@ Commits of these three days whose message did not say whether they fix a fault (
 - Likely why stock -cmoe beats us on W10 decode: stock maps the GGUF, so its CPU experts sit in file-backed page cache that costs no commit (W10 has no page file, commit limit = 31.3 GB RAM). Our RAM pool is private (pinned) memory: every GiB is commit, and the VRAM pool costs commit too on WDDM. So we hold 7.8 GiB of experts, stock's page cache can hold ~all 16.2 GiB. Design question for the user (rule: W10 RAM pool + seek reads, never mmap).
 - Decode SSD path (same log): 12.97 GiB on demand over 1022 tokens (0.36 GB/s is over the whole 38 s; over the 11.3 s waited ~1.2 GB/s, ~60% of the 2.05 GB/s probe), waited 11.1 ms a token of 37.5; bell read-ahead 6383 reads, 3838 used. Drive shape probe at load: 2.05 GB/s best (16 MiB x 2). At drive rate these bytes cost ~6 ms a token, so both a pool that holds all 16.2 GiB (commit hunt) and a miss path near drive rate are needed. User: a page-faulted 12-05 run cannot honestly beat AIO 32-deep 1 MiB pinned reads; 12-05's pool most likely stayed in RAM (fit in free RAM), the page file only lifted the commit limit.
 - W10 probe (commitprobe.py, 12-06): cuMemAlloc and cuMemCreate charge commit 1:1 with no RAM (WDDM); pinned host charges commit + RAM. So the VRAM pool's 4.7 GiB and ~2 GiB of the load step are the card. Unexplained: ~4.1 GiB of the load step's 7.3 (no VRAM, no RAM): untouched host commits suspected; ledger build k31led_w10 splits it.
+
+## 13. Dense model aborts at its first decode: "the MoE expert cache could not start" , FIXED (verify pending)
+
+| | |
+|---|---|
+| found | 2026-12-06 18:52 (regress1g on k31rc, cell rg-q27-iq4nl-1gpu: Qwen3.8-27B IQ4_NL, dense, one card); passed on rel_q4zi 12-05 |
+| repro (CLI) | `CUDA_VISIBLE_DEVICES=1 PERF_PORT=8111 python3 fork/run.py run regress1g -b k31rc -onl rg-q27-iq4nl-1gpu -ns -cs` |
+| symptom | `llama-perplexity` exit -6: `src/llama-context.cpp:5639: the MoE expert cache could not start (see the lines above) and the experts are not in memory without it` |
+| where | `src/llama-context.cpp` decode, the guard after `llama_moe_cache_init_fork` (commit eaa26758a, the W10 Ergo NoAccess fix) |
+| cause | the guard stopped whenever the cache was not active; a dense model has no experts, so the cache stays off by design and nothing was left unread |
+| solved | b0bb59a60 / dc648efd5: the guard also needs `model.hparams.n_expert > 0` |
+| verified | pending: regress1g on k31rc2 (dc648efd5) |
+| class | a guard written for one model family without the case it does not cover (no dense row in the fix's own check) |
