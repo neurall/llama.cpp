@@ -1671,7 +1671,10 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         }();
         auto * cpu_dev0 = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
         // any CPU buffer type (a repack one too: the pool and the stream hand the kernels plain file bytes, so such a weight loses its repack)
-        const bool cpu_pool = cpu_only_layers && cpu_dev0 && buft_dev == cpu_dev0;
+        // or a card without a host buffer (no_host: an iGPU, whose memory is RAM, user 2026-12-06 "no need to pin in igpu"): plain RAM takes the pinned buffer's rule
+        const bool no_host_list = buft_list_cpu && std::none_of(buft_list_cpu->begin(), buft_list_cpu->end(), [](const auto & c) {
+            return c.first && ggml_backend_dev_type(c.first) != GGML_BACKEND_DEVICE_TYPE_CPU && c.second == ggml_backend_dev_host_buffer_type(c.first); });
+        const bool cpu_pool = (cpu_only_layers || no_host_list) && cpu_dev0 && buft_dev == cpu_dev0;
         bool budget_counted = false;   // the rule below must not count it twice
         if ((use_mmap || g_pool_nomap) && buft_dev && (buft == ggml_backend_dev_host_buffer_type(buft_dev) || (g_pool_nomap && cpu_pool))) {
             // a table read by rows on demand is never pinned, whatever the budget: a token touches a few hundred of its bytes (DeepSeek's Engram table: 103 GiB, 144 bytes
