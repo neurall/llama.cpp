@@ -972,7 +972,9 @@ llama_context::llama_context(
     }
 
     kv_type_k = kv_type_k0 = params.type_k; kv_type_v = kv_type_v0 = params.type_v; kv_swa_full = params.swa_full;
-    llama_moe_cache_kv_pool_expected_fork(cparams.moe_cache);   // before the memory module: its get_size_reserve reads it
+    // before the memory module: its get_size_reserve reads it. A draft of a target with the pool keeps its KV records in the pool's zone too: its reserves
+    // see the zone's cells, not its whole context (Qwen4 own-head MTP draft at 1M cells: 662 MiB a decode call, 4295 MiB a catch-up pass)
+    llama_moe_cache_kv_pool_expected_fork(cparams.moe_cache || (cparams.ctx_other && cparams.ctx_other->get_cparams().moe_cache));
     // init the memory module
     if (!hparams.vocab_only) {
         llama_memory_params params_mem = {
