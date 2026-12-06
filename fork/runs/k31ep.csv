@@ -1,2 +1,4 @@
 name,model,n,test,tokens,args,extra
 k31-2gpu-32k-lm-expsplit,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,prefill-split=1",
+ergo-2gpu-8g-ram24g-lm,ergo,1,pf12k,64,"-np 1 --moe sim-vram=8192,sim-ram=24576,layer-major=1,lm-split=0,lm-replan=0,dense-split=0",
+ergo-2gpu-8g-ram24g-lm-expsplit,ergo,1,pf12k,64,"-np 1 --moe sim-vram=8192,sim-ram=24576,layer-major=1,lm-split=0,lm-replan=0,dense-split=0,prefill-split=1",
