@@ -1046,7 +1046,7 @@ struct ggml_cuda_scratch_region {
     size_t top  = 0;
     size_t hwm  = 0;
     const void * owner = nullptr;   // the ggml_backend_cuda_context the region serves (nullptr: any, the caller did not say)
-    struct piece { size_t off, size; bool freed; int st = 0; };   // st: the side stream a piece of the top belongs to
+    struct piece { size_t off, size; bool freed; int st = 0; const ggml_tensor * who = nullptr; };   // st: the side stream a piece of the top belongs to
     std::vector<piece> live;
     // the side streams of a planned graph (ggml-streams-fork.h) take from the top, downwards: their kernels run beside the main stream's, whose scratch at
     // the bottom is handed out again from one launch to the next. A piece of the top goes again only to the stream that had it (a stream's kernels run
@@ -1068,13 +1068,27 @@ struct ggml_cuda_pool_scratch : public ggml_cuda_pool {
             const size_t off = GGML_PAD(s.top, 256);
             s.hwm = std::max(s.hwm, off + size + s.side_used);
             if (off + size + s.side_used <= s.cap) {
-                s.live.push_back({ off, size, false });
+                s.live.push_back({ off, size, false, 0, g_cuda_oom_node });
                 s.top = off + size;
                 *actual_size = size;
                 return s.base + off;
             }
+            scratch_short_dbg(s, size);
         }
         return inner->alloc(size, actual_size);
+    }
+
+    // GGML_CUDA_SCRATCH_DEBUG: an ask the region cannot hold, with the op it came from and the pieces under it (which earlier op still holds them)
+    static void scratch_short_dbg(const ggml_cuda_scratch_region & s, size_t size) {
+        static const bool dbg = getenv("GGML_CUDA_SCRATCH_DEBUG") != nullptr;
+        static int said = 0;
+        if (!dbg || said++ >= 40) { return; }
+        const ggml_tensor * t = g_cuda_oom_node;
+        GGML_LOG_WARN("scratch short: %zu asked by %s (%s), region %zu, top %zu, side %zu, %zu pieces:\n", size, t ? t->name : "?", t ? ggml_op_desc(t) : "?",
+                s.cap, s.top, s.side_used, s.live.size());
+        for (const auto & p : s.live) {
+            GGML_LOG_WARN("scratch short:   piece +%zu %zu%s of %s\n", p.off, p.size, p.freed ? " (freed)" : "", p.who ? p.who->name : "?");
+        }
     }
 
     void free(void * ptr, size_t size) override {
