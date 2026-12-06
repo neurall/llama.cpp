@@ -3959,6 +3959,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // while the helpers hold none), whatever the expert-only split's alpha says. alpha is 0 by default since 2026-10-23 (MiMo fix), and this block then
         // never ran in a dense split: every expert stayed on the expert card and the balance's expert trial changed nothing but its log line.
         const bool range_mode = !moe_ranges.empty();
+        {   // why a forced expert split does not run (K3.1 k31ep2 2026-12-06: card 1 got no bytes): logged for the first expert layers of the first graphs
+            static int n_said = 0;
+            if (alpha > 0.0f && !range_mode && llama_dsplit_cur_fork() == 0 && n_said++ < 4) {
+                LLAMA_LOG_WARN("%s: expert split off for layer %d (%lld tokens): the dense split's planner chose one card for this pass\n", __func__, il, (long long) n_tokens);
+            }
+        }
         if ((alpha > 0.0f || range_mode) && llama_dsplit_cur_fork() != 0) {   // fork: --moe dense-split=auto chose one card for this pass: no expert split either
             for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
                 ggml_backend_t b = ggml_backend_sched_get_backend(sched, i);
@@ -4052,6 +4058,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                     lo = hi;
                 }
                 parts = kept;
+                {
+                    static int n_said = 0;
+                    if (n_said++ < 4) {
+                        std::string txt;
+                        for (const auto & pt : parts) { txt += std::string(" ") + ggml_backend_name(pt.b) + " [" + std::to_string(pt.lo) + "," + std::to_string(pt.hi) + ")"; }
+                        LLAMA_LOG_WARN("%s: expert split, layer %d (%lld tokens, alpha %.2f, hold %d):%s\n", __func__, il, (long long) n_tokens, alpha, (int) llama_moe_cache_lm_split_hold_fork(), txt.c_str());
+                    }
+                }
                 // --moe split-chunks=N: every card's expert range is cut into N blocks (more parts on the same card). A block is staged and uploaded on its own and its
                 // matmul starts when ITS experts have arrived, while the next block uploads: the card computes in step with its transfer inside the layer, instead of
                 // waiting for the whole range (nsys, GLM 8k: the x16 card did no compute while a layer's tensor of 1.8 GB arrived, about 70 ms per tensor). The blocks of a
@@ -4163,6 +4177,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         bool ok = true;
         for (auto & pt : parts) { pt.pc = ok ? llama_moe_cache_cs_shadow_fork(mcache, ggml_backend_get_device(pt.b), pt.hi - pt.lo, pt.chunk, il) : nullptr; ok = ok && pt.pc; }
         if (ok) { break; }
+        {
+            static int n_said = 0;
+            if (n_said++ < 4) { LLAMA_LOG_WARN("%s: expert split dropped for layer %d (%lld tokens, attempt %d): a card has no shadow blocks for its part (%zu parts)\n", __func__, il, (long long) n_tokens, attempt, parts.size()); }
+        }
         parts.clear();   // a part without its blocks: once more with the layer on its home card alone, then the layer's own chain over every expert (mc_pp below)
     }
     if (loop_run && parts.empty()) {   // a later run with no shadow entry: the plain path (the layer's own chain would read its first run's entry)
