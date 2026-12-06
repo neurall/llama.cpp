@@ -23606,7 +23606,7 @@ static bool bell_serve(bell_chain & c) {
             static int64_t s_comp = 0, s_copy = 0, s_miss = 0, s_n = 0, s_hist[5] = {0};
             s_comp += bt1 - bt0; s_copy += ggml_time_us() - bt1; s_miss += n_run; ++s_n;
             const int64_t us = bt1 - bt0; s_hist[us < 20 ? 0 : us < 50 ? 1 : us < 100 ? 2 : us < 200 ? 3 : 4]++;
-            if (s_n % 4096 == 0) {
+            if (s_n % 512 == 0) {   // 4096 never printed in a 32-token Ergo row (64 layers a token)
                 LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us, rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld\n",
                     (long long) s_n, (double) s_miss / s_n, (double) s_comp / s_n, (double) s_copy / s_n,
                     (long long) s_hist[0], (long long) s_hist[1], (long long) s_hist[2], (long long) s_hist[3], (long long) s_hist[4]);
