@@ -23698,6 +23698,7 @@ static void bell_pool_obs(bell_chain & c) {
 }
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 
+#include "llama-bellfetch-fork.h"
 static thread_local int64_t t_bell_fetch_us = 0;   // the misses' fetch of this thread's last bell_pool_serve call, for the bell time line
 static std::atomic<int64_t> g_bell_fetch_oom{0};   // fetch threads that ran out of heap (bell_pool_serve); the bell time line reports it
 static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
@@ -23739,7 +23740,14 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     const size_t per = (size_t) c.up->src[0]->nb[2] + c.gate->src[0]->nb[2] + c.down->src[0]->nb[2] + 3 * ((size_t) 1 << 16);
     // and at most half the commit left (Windows; the sim on Linux): W10 r1zd_w10 still threw bad_alloc in three fetch threads at a decode start with 256 MiB groups
     size_t cap_b = (size_t) 256 << 20;
-    {
+    // a layer whose misses are all read in place (the RAM pool's blocks) makes no copy: no cap to read (on Windows a registry read and a look at the page
+    // file, every layer) and no fetch thread to start. W10 Qwen4 14k, 2026-12-06, a layer with 1.7 misses: host chain 366 us, of it 149 us the fetch's
+    // threads and 138 us the pool's rows
+    const bool copies = bell_fetch_copies((int) todo.size(), [&](int k, int sl) {
+        const ggml_tensor * w = sl == 0 ? c.up->src[0] : sl == 1 ? c.gate->src[0] : c.down->src[0];
+        return g_cache && g_cache->rp_on ? ggml_rampool_get_fork(w, miss[todo[(size_t) k]]) != nullptr : !src_no_host(w);
+    });
+    if (copies) {
         size_t ph = 0, cl = SIZE_MAX;
 #ifdef _WIN32
         host_room_fork(&ph, &cl);
@@ -23765,7 +23773,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
         std::vector<std::vector<uint8_t>> own;
         std::vector<const char *> pw((g1 - g0) * 3, nullptr);
         const int64_t f0 = ggml_time_us();
-        if (par > 1 && g1 - g0 > 1 && g_cache && g_cache->rp_on) {
+        if (copies && par > 1 && g1 - g0 > 1 && g_cache && g_cache->rp_on) {
             const size_t nt = std::min<size_t>((size_t) par, g1 - g0);
             std::vector<std::vector<std::vector<uint8_t>>> owns(nt);
             std::vector<std::thread> th;
