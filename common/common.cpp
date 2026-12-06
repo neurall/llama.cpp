@@ -481,6 +481,23 @@ static LONG WINAPI fork_win_seh(EXCEPTION_POINTERS * ep) {
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR) addr, &mod)) { GetModuleFileNameA(mod, name, MAX_PATH); }
     fprintf(stderr, "\nFATAL: exception 0x%08lx at %p (%s+0x%llx)\n", (unsigned long) ep->ExceptionRecord->ExceptionCode, addr, name,
             (unsigned long long) ((const char *) addr - (const char *) mod));
+    const EXCEPTION_RECORD * er = ep->ExceptionRecord;
+    if (er->ExceptionCode == 0xE06D7363 && er->NumberParameters >= 4 && er->ExceptionInformation[2] && er->ExceptionInformation[3]) {
+        // a C++ throw (MSVC ABI, x64: RVAs from the image base): its type names, and what() when std::exception is among them. A worker thread's uncaught
+        // throw ends in abort() with no line: MSVC's terminate handler is per thread (W10 Ergo r1k_w10 at the first decode call, 2026-12-06)
+        const char * base = (const char *) er->ExceptionInformation[3];
+        const int32_t * ti = (const int32_t *) er->ExceptionInformation[2];
+        const int32_t * cta = (const int32_t *) (base + ti[3]);
+        for (int32_t i = 0; i < cta[0] && i < 8; ++i) {
+            const int32_t * ct = (const int32_t *) (base + cta[1 + i]);
+            const char * tname = base + ct[1] + 2 * sizeof(void *);
+            fprintf(stderr, "FATAL:   thrown type %s\n", tname);
+            if (strcmp(tname, ".?AVexception@std@@") == 0 && er->ExceptionInformation[1]) {
+                const std::exception * e = (const std::exception *) ((const char *) er->ExceptionInformation[1] + ct[2]);
+                fprintf(stderr, "FATAL:   what(): %s\n", e->what());
+            }
+        }
+    }
     fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;
 }
