@@ -197,8 +197,10 @@ extern "C" GGML_API void ggml_backend_vram_guard_note_fork(const char * what, si
 extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
     static const size_t lim = [] { const char * e = getenv("GGML_SIM_COMMIT_MB"); return e ? (size_t) strtoull(e, nullptr, 10) << 20 : SIZE_MAX; }();
     if (lim == SIZE_MAX) { return SIZE_MAX; }
+#if !defined(__linux__)
+    return SIZE_MAX;   // Linux-only emulation; the device registry is in ggml.dll, not ggml-base (W10 r1f_w10 link: undefined ggml_backend_dev_count)
+#else
     size_t used = 0;
-#if defined(__linux__)
     if (FILE * f = fopen("/proc/self/status", "r")) {
         char line[256]; size_t kb = 0;
         while (fgets(line, sizeof line, f)) {
@@ -206,7 +208,6 @@ extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
         }
         fclose(f);
     }
-#endif
     // the VRAM this process took: free at the first reading less free now (total - free counted the real card past --moe sim-vram's: a 24 GiB 3090 at
     // sim-vram 8 GiB read 16 GiB used before any allocation, the pin got 0 of a 20 GiB commit, Inkling rel_q5i 12-05)
     static size_t base[64] = {};
@@ -221,6 +222,7 @@ extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
         used += base[i] > fr ? base[i] - fr : 0;
     }
     return lim > used ? lim - used : 0;
+#endif
 }
 
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
