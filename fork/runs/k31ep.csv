@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+k31-2gpu-32k-lm-expsplit,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0",--env LLAMA_PREFILL_SPLIT=1
