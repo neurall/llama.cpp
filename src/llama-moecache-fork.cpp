@@ -557,7 +557,7 @@ struct moe_cache {
     size_t                     rp_avail0 = 0;         // RAM available when the start size was picked (rp_start_want): the base the learned size is stored against
     size_t                     rp_want0 = SIZE_MAX;   // that start size, SIZE_MAX: not picked yet
     size_t                     rp_extra = 0;          // what the learned size added to the equation's: swap pressure gives it back like a grow (rp_resize)
-    size_t                     rp_need  = 0;          // stored: the most RAM a request on this model and RAM size needed beside the pool (rp_need_key), 0: none measured
+    size_t                     rp_need  = 0;          // the most RAM a request of this process needed beside the pool (rp_resize), 0: none measured yet
     bool (*rp_pin)(void *, size_t) = nullptr;      // the GPU backend's pin of a filled range (ggml_backend_cuda_pin_range_fork), nullptr: the pool pins before the fill as before
     void (*rp_unpin)(void *) = nullptr;
     uint32_t                   vis_base = 0;       // the heat clock where the heat file left it
@@ -11029,23 +11029,7 @@ static void rp_pin_raw(moe_cache * mc, rp_pinner & pp) {
             mc->rp_raw_bytes / 1073741824.0, mc->rp_raw.size(), pp.under.load() / 1073741824.0, (ggml_time_us() - t0) / 1e6,
             pp.refused.load() ? tr_fmt(", %zu refused: pageable", pp.refused.load()).c_str() : "");
 }
-// the machine's RAM in whole GiB, less what --hog-ram holds (sim-ram-held: a smaller machine simulated); the learned start size is kept per model and RAM size
 size_t llama_moe_mem_available_fork() { return mem_available_bytes(); }   // llama-context.cpp: the layer walk rule of a box without a card
-static unsigned ram_total_gib() {
-    size_t t = 0;
-#if defined(__linux__)
-    t = (size_t) sysconf(_SC_PHYS_PAGES) * (size_t) sysconf(_SC_PAGE_SIZE);
-#elif defined(_WIN32)
-    MEMORYSTATUSEX st = {};
-    st.dwLength = sizeof(st);
-    if (GlobalMemoryStatusEx(&st)) { t = (size_t) st.ullTotalPhys; }
-#endif
-    if (const char * h = moe_opt("sim-ram-held")) { t -= std::min(t, (size_t) strtoull(h, nullptr, 10)); }
-    return (unsigned) ((t + ((size_t) 1 << 29)) >> 30);
-}
-// "rampool2": values stored before 2026-11-29 counted the prompt passes' loans as need and as kept room (rp_give, rp_learn), so they are not read
-static std::string rp_kept_key() { return "rampool2.kept.ram" + std::to_string(ram_total_gib()); }
-static std::string rp_need_key() { return "rampool2.need.ram" + std::to_string(ram_total_gib()); }
 // The RAM a grow leaves: the system's own floor (ram_floor_bytes: kernel watermarks, Windows' low-memory signal, a supervisor's kill line). What requests need beside
 // the pool is measured (rp_need_now, rp_grow_cap) and the largest pass's host buffer is added where it applies (--moe pass-buf); no fixed GiB (user 2026-12-06: the
 // fixed 4 GiB held W10's pool under its RAM without a page file, "make it a measured value")
@@ -11053,13 +11037,13 @@ static size_t rp_grow_floor() {
     return ram_floor_bytes();
 }
 size_t llama_ram_floor_bytes_fork() { return ram_floor_bytes(); }
-// The pool's start size: the pin budget less what the loader pinned (common_auto_pin's equation, the loader's freeze guard), or, once a session on this model and RAM size
-// resized its pool, the RAM available now less what that session needed beside its pool (stored by rp_learn; user 2026-11-02: "learned share stored per model + RAM
-// size"): a start at the size the last session ended at, smaller by as much as less RAM is free now. Picked once, before the pool's first pin; rp_setup reads the same.
-// --moe rp-grow=0 starts at the equation (the A/B arm).
+// The pool's start size: the pin budget less what the loader pinned (common_auto_pin's equation, the loader's freeze guard), never above RAM available less the
+// floor. Nothing is read from earlier sessions (user 2026-12-06: no stored state; rampool2.kept / rampool2.need capped W10's start at 9.7 GiB): what requests need
+// beside the pool is measured in this process (rp_need, rp_resize) and the grows go up to it. Picked once, before the pool's first pin; rp_setup reads the same.
 static size_t rp_start_want(moe_cache * mc, const std::string & section) {
+    (void) section;
     if (mc->rp_want0 != SIZE_MAX) { return mc->rp_want0; }
-    const char * pb = moe_opt("pin-budget"), * pu = moe_opt("pin-used"), * g = moe_opt("rp-grow");
+    const char * pb = moe_opt("pin-budget"), * pu = moe_opt("pin-used");
     const size_t budget = pb ? (size_t) strtoull(pb, nullptr, 10) : 0, used = pu ? (size_t) strtoull(pu, nullptr, 10) : 0;
     // "pin-pool-extra" (common_auto_pin): what the pool may take above the loader's budget where the commit is the limit (Windows without a page file). The
     // loader's pin keeps the RAM margin off the commit for the buffers that come after it; the pool's chunks check the commit themselves (rp_alloc), so they
@@ -11067,26 +11051,8 @@ static size_t rp_start_want(moe_cache * mc, const std::string & section) {
     const char * px = moe_opt("pin-pool-extra");
     const size_t eq = (budget > used ? budget - used : 0) + (px ? (size_t) strtoull(px, nullptr, 10) : 0);
     mc->rp_avail0 = ram_avail_bytes();
-    mc->rp_want0 = rp_start_pick({ eq, mc->rp_avail0, 0, 0, rp_grow_floor() });   // a fresh start too: never above RAM available less the floor
-    std::string v, n;
-    if (!section.empty() && moe_state_get(section, rp_need_key(), n)) { mc->rp_need = (size_t) strtoull(n.c_str(), nullptr, 10); }
-    if (eq > 0 && !(g && atoi(g) == 0) && !section.empty() && moe_state_get(section, rp_kept_key(), v)) {
-        // the last session's end, never closer than the heaviest request measured beside the pool (rp_start_pick: no need measured, only below the equation)
-        const size_t kept = (size_t) strtoull(v.c_str(), nullptr, 10), gfloor = rp_grow_floor();
-        mc->rp_want0 = rp_start_pick({ eq, mc->rp_avail0, std::max<size_t>(kept, 1), mc->rp_need, gfloor });
-        mc->rp_extra = mc->rp_want0 > eq ? mc->rp_want0 - eq : 0;
-        const double G = 1073741824.0;
-        LLAMA_LOG_WARN("moe-cache: rampool: start %.1f GiB: RAM available %.1f GiB, the last session on %u GiB of RAM left %.1f GiB beside its pool (%s), the heaviest request "
-                "needed %s beside it (%s), a grow leaves %.1f GiB; the equation gave %.1f GiB\n", mc->rp_want0 / G, mc->rp_avail0 / G, ram_total_gib(), kept / G,
-                rp_kept_key().c_str(), mc->rp_need ? tr_fmt("%.1f GiB", mc->rp_need / G).c_str() : "nothing measured yet (no start above the equation)",
-                rp_need_key().c_str(), gfloor / G, eq / G);
-    }
+    mc->rp_want0 = rp_start_pick({ eq, mc->rp_avail0, 0, 0, rp_grow_floor() });   // never above RAM available less the floor
     return mc->rp_want0;
-}
-// after a resize: the RAM this session needs beside its pool, against the RAM that was available at its start (rp_start_want)
-static void rp_learn(moe_cache * mc, size_t pool_bytes) {
-    if (mc->profile.empty() || mc->rp_avail0 <= pool_bytes) { return; }
-    moe_state_set(mc->profile, {{ rp_kept_key(), std::to_string(mc->rp_avail0 - pool_bytes) }});
 }
 // Pinned host memory costs every card VRAM for its mapping (GLM 3.5, 101.9 GiB pinned: ~150 MiB per card). Pinned after the expert pool was sized, it ate the
 // margin and cuBLAS found no memory at the first prompt (2026-11-07). So the pool's bytes are pinned here, before the sizing, whose free VRAM then includes that cost.
@@ -11353,7 +11319,7 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     LLAMA_LOG_WARN("moe-cache: rampool: %.1f of %.1f GiB expert slices in RAM (%.1f GiB filled, %d size classes, %zu tensors) = pin budget %.1f - pinned by the loader %.1f GiB%s, RAM available %.1f GiB, in %.1f s; "
             "picked by heat (%s): %zu experts with a visit ring (clock %u), the rest by lifetime count; %zu tensors read past their slice (their blocks carry those bytes)\n",
             st.bytes / 1073741824.0, bytes / 1073741824.0, st.used / 1073741824.0, st.classes, n_t, budget / 1073741824.0, used / 1073741824.0,
-            want != (budget > used ? budget - used : 0) ? tr_fmt(" (learned start %.1f GiB, rp_start_want)", want / 1073741824.0).c_str() : "", avail / 1073741824.0, (ggml_time_us() - t0) / 1e6,
+            want != (budget > used ? budget - used : 0) ? tr_fmt(" (start %.1f GiB: RAM available less the floor, rp_start_want)", want / 1073741824.0).c_str() : "", avail / 1073741824.0, (ggml_time_us() - t0) / 1e6,
             heat_src.c_str(), ringed, fill_best ? mc->best_clock : mc->vis_now.load(), n_past);
     {   // the reserve after the fill (user 2026-12-04: "reserve 8g"): pinning the pool costs RAM beside its blocks (page tables, the driver's page lists: 3.2 GiB at 226 GiB on
         // Ergo, rel_q4t, where run.py's guard then killed the server at its warmup) and the context's compute buffers pin after this (--moe pass-buf, common_auto_pin). So
@@ -12250,7 +12216,7 @@ static std::mutex g_vram_mtx;
 // the mapping's page cache took is the pool's now, "we cant just ignore usable 1.8g on machines with 4-8 ram"). The least RAM available since the last resize (ram_sample,
 // a request and the idle time before it) against the floor (ram_floor_bytes): below it chunks go back at once, the least-read class's last chunk first; above it half of
 // what is left over the grow floor is added (rp_grow_floor: a long prompt's pass keeps its host buffer), as empty blocks the misses fill (a few requests converge without
-// overshooting, each shows the next where it stands). Each resize stores the RAM the session needs beside its pool (rp_learn): the next start on this model and RAM size
+// overshooting, each shows the next where it stands). Each resize measures the RAM this process needs beside its pool (rp_need, never stored): the grows on this model and RAM size
 // begins where this one ended (rp_start_want); a first session starts at the equation (common_auto_pin). Every GiB pinned takes each card's page tables (rp_vram_per, 2 MiB on
 // PC1): a growth never takes a card's lowest free VRAM of this session below the safety the margin keeps over its need. Swap-out since the last resize (more than a
 // thousandth of the pool) is pressure too: what this session grew goes back first, as much as was swapped out, and nothing is added.
@@ -12286,17 +12252,14 @@ static void rp_resize(moe_cache * mc) {
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
     const double G = 1073741824.0;
-    // the RAM the requests since the last resize needed beside the pool at their lowest point: the largest is kept for this model and RAM size (rp_need_key), the start
+    // the RAM the requests since the last resize needed beside the pool at their lowest point: the largest is kept in this process (rp_need), the start
     // and every grow leave it free (rp_start_pick, rp_grow_cap)
     // the bytes prompt passes borrowed (rp_give) count as pool, not as need: they come back (W10 Qwen3.8 2026-11-29: a need of 8.9 GiB with the loan in it
     // started the next session's pool at 2.9 GiB instead of 11)
-    if (const size_t nd = rp_need_now(mc->rp_avail0, st0.bytes + g_rp_lent.load(), low); nd > mc->rp_need) {
-        mc->rp_need = nd;
-        if (!mc->profile.empty()) { moe_state_set(mc->profile, {{ rp_need_key(), std::to_string(nd) }}); }
-    }
+    if (const size_t nd = rp_need_now(mc->rp_avail0, st0.bytes + g_rp_lent.load(), low); nd > mc->rp_need) { mc->rp_need = nd; }   // this process only, never stored
     // swapped out since the last resize, more than a thousandth of the pool: the last growth goes back (at most what this session added), and no new one
     const uint64_t swp = vm_swapped_out(), swp_b = swp - std::min(swp, g_swp_last.exchange(swp));
-    static size_t grown = mc->rp_extra;   // what the grows of this session (and its learned start) added, less what went back
+    static size_t grown = mc->rp_extra;   // what the grows of this session added, less what went back
     const size_t swap_back = swp_b > st0.bytes / 1024 ? std::min<size_t>(grown, (size_t) swp_b) : 0;
     if (low < floor || swap_back > 0) {
         // no graph runs between requests and every copy out of the pool outside one holds its block (take/drop): the last two graphs' elements may go too. Without this a
@@ -12306,7 +12269,6 @@ static void rp_resize(moe_cache * mc) {
         const size_t ask = std::max(low < floor ? floor - low : 0, swap_back);
         const size_t freed = ggml_rampool_shrink_fork(ask, rp_chunk_free);
         grown -= std::min(grown, freed);
-        if (freed > 0) { rp_learn(mc, st0.bytes - std::min<uint64_t>(st0.bytes, freed)); }
         const std::string line = tr_fmt("resize: %.2f GiB given back of %.2f GiB asked: RAM available fell to %.2f GiB since the last resize, floor %.2f GiB, %.2f GiB swapped out; pool %.1f GiB",
                 freed / G, ask / G, low / G, floor / G, swp_b / G, (st0.bytes - std::min<uint64_t>(st0.bytes, freed)) / G);
         llama_moe_stats_log_fork("RPL", line.c_str());
@@ -12346,7 +12308,6 @@ static void rp_resize(moe_cache * mc) {
         *gp += added;   // read by the next resize only once g_rp_growing is false again
         { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
         if (added > 0) {
-            rp_learn(mc, pool0 + added);
             std::lock_guard<std::mutex> lk(g_vram_mtx);
             const size_t cost = (size_t) ((double) std::max<size_t>(mc->rp_vram_per, ((size_t) 1 << 30) / 4096 * 8) * ((double) added / G));
             for (auto & d : g_vram) {   // the page tables are no need outside the pool: the watch's figure and the room above stay right
@@ -24079,11 +24040,6 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
         ggml_rampool_graph_fork();   // no graph ran yet: no block is held by the last two
         ggml_rampool_graph_fork();
         const size_t freed = ggml_rampool_shrink_fork(ask, rp_chunk_free);
-        if (freed > 0) {
-            struct ggml_rampool_stats st;
-            ggml_rampool_stats_fork(&st, false);
-            rp_learn(g_cache, st.bytes);   // the next start begins below what took the bells' room
-        }
         LLAMA_LOG_WARN("moe-cache: bell: no mapped memory for layer %d: the RAM pool gave back %.0f MiB of %.0f MiB asked for the bells\n", pub->il, freed / 1048576.0, ask / 1048576.0);
         mem = freed > 0 ? alloc(dev, bell_b) : nullptr;
     }
