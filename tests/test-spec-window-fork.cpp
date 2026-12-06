@@ -62,6 +62,25 @@ int main() {
         printf("text turns into a copy at round 400: last pick %d\n", last);
         assert(last >= 5);
     }
+    // the answer's first rounds run cold (the decode-start refill, the thread search): its first 8 rounds take 3x their time, whatever the size. A size measured
+    // once then kept that cost: W10 Qwen4 + MTP (2026-12-06) measured the 1-row round once, in the refill, and drafted at 32 o/s against 50 without (q 0.8).
+    // Here a 2-row round costs 2.1x a 1-row one at q 0.6: verifying the draft loses (1.6 / 2.1 < 1), the policy must settle on no drafts
+    {
+        spec_window_fork w; std::mt19937 rng(5); std::uniform_real_distribution<double> u(0.0, 1.0);
+        int64_t now = 1000000; int n_gen = 0, last = -1, n0 = 0;
+        for (int r = 0; r < 600; ++r) {
+            w.round(now, n_gen);
+            const int j = w.pick(1);
+            int acc = 0; while (acc < j && u(rng) < 0.6) { ++acc; }
+            const double base = j == 0 ? 20000.0 : 42000.0;
+            const double cold = (w.seen[j + 1] == 1 ? 12000.0 : 0.0) + (r < 8 ? 2.0 * base : 0.0);   // graph capture; the answer's first 8 rounds run at a third of the speed
+            now += (int64_t) (base + cold);
+            n_gen += 1 + acc; last = j;
+            if (r >= 300 && j == 0) { n0++; }
+        }
+        printf("cold first sample, 2-row round 2.1x a 1-row one at q 0.6: last pick %d, %d of the last 300 rounds without drafts\n", last, n0);
+        assert(last == 0 && n0 >= 270);
+    }
     printf("ok\n");
     return 0;
 }
