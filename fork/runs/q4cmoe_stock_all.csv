@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen4-24g-pf12k1k-cmoe-cache8g,qwen4,2,pf12k1k,1024,"-cmoe --moe-cache-mib 8192",--env CUDA_VISIBLE_DEVICES=0 --ctx 16384
+qwen4-24g-pf12k1k-cmoe-cache16g,qwen4,2,pf12k1k,1024,"-cmoe --moe-cache-mib 16384",--env CUDA_VISIBLE_DEVICES=0 --ctx 16384
+qwen4-24g-pf12k1k-cmoe-cache20g,qwen4,2,pf12k1k,1024,"-cmoe --moe-cache-mib 20480",--env CUDA_VISIBLE_DEVICES=0 --ctx 16384
