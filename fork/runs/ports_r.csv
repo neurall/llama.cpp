@@ -34,3 +34,5 @@ ink2m-2gpu-ram6g-lm,ink2m,1,pf12k,64,"-np 1 --moe sim-ram=6144,layer-major=1,lm-
 ink2m-2gpu-ram6g-dsplit,ink2m,1,pf12k,64,"-np 1 --moe sim-ram=6144,layer-major=0,lm-split=0,dense-split=1",
 ink2m-2gpu-ram6g-lmsplit,ink2m,1,pf12k,64,"-np 1 --moe sim-ram=6144,layer-major=1,lm-experts=1,lm-split=1",
 ink2m-2gpu-ram6g-planner,ink2m,1,pf12k,64,"-np 1 --moe sim-ram=6144",
+ink2m-2gpu-ram6g-lm+dsplit,ink2m,1,pf12k,64,"-np 1 --moe sim-ram=6144,layer-major=1,dense-split=1",
+ds-2gpu-ram28g-lm+dsplit,ds,1,pf12k,64,"-np 1 --moe sim-ram=28672,layer-major=1,dense-split=1",
