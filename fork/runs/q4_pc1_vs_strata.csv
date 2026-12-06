@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+qwen4-1gpu-w10vram-14k-1k-vs-strata,qwen4,2,pf14k1k,1024,"-np 1 --moe sim-vram=7065,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0 --env STRATA_VRAM_GIB=6.9 --env LLAMA_BELL_TIME=1
