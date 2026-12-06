@@ -23415,6 +23415,7 @@ static void bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * mi
 #include "llama-bellpool-fork.h"
 #include "llama-bellwait-fork.h"
 extern "C" bool llama_bell_dots_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx2-fork.cpp: *dot / *dot2 nullptr where a type has none
+extern "C" bool llama_bell_dots512_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx512-fork.cpp: the AVX-512 VNNI kernels, on a CPU that has them
 
 #include "llama-bellsize-fork.h"
 // the largest decode team whose graph computes on the CPU every token (llama-context.cpp, graph_compute): it spins beside the bell pool; 0: none seen
@@ -23475,6 +23476,9 @@ static bool bell_dots_on() {
     static const bool on = !getenv("LLAMA_BELL_DOTS") || atoi(getenv("LLAMA_BELL_DOTS")) != 0;
     return on;
 }
+// this library's kernel sets, in the order they are timed (each against what was picked before it)
+struct bell_dots_set { bool (*get)(int, int *, bellpool_dot_t *, bellpool_dot2_t *); const char * isa; };
+static const bell_dots_set k_bell_dots_sets[] = { { llama_bell_dots_fork, "AVX2" }, { llama_bell_dots512_fork, "AVX-512 VNNI" } };
 // A type's one-row kernel of this library against the dot the CPU backend has for it, timed once a type on rows of the first expert served (64 rows, in
 // cache after the first round, the best of 5 rounds a side) with their sums compared (the backend's own rule for its forms: within 2e-5). 3% or more
 // quicker and the same sums: the pool runs it and the backend takes it too (ggml_cpu_set_vec_dot), so the scheduler's CPU graph of the type gets it as
@@ -23487,33 +23491,39 @@ static void bell_dot1_pick(ggml_type type, bellpool_type & ty, int n_in, const c
         return;
     }
     done[type] = true;
-    int act = -1; bellpool_dot_t d1 = nullptr; bellpool_dot2_t d2 = nullptr;
     const ggml_type_traits_cpu * tr = bell_traits(type);
-    if (!bell_dots_on() || !ty.quant || !ty.dot || !tr || !rows || cpu_gpu_shape_on() || !llama_bell_dots_fork((int) type, &act, &d1, &d2) || !d1 || (int) tr->vec_dot_type != act || ty.dot == d1) { return; }
+    if (!bell_dots_on() || !ty.quant || !ty.dot || !tr || !rows || cpu_gpu_shape_on()) { return; }
     const int nr = std::min(64, n_rows);
     if (nr < 1) { return; }
     std::vector<float> xf((size_t) n_in);
     for (int i = 0; i < n_in; ++i) { xf[(size_t) i] = 0.001f * (float) ((i * 37) % 201 - 100); }
     std::vector<uint8_t> q(ty.q_row);
-    ty.quant(xf.data(), q.data(), n_in);
-    float s0[64], s1[64];
-    int64_t t0 = INT64_MAX, t1 = INT64_MAX;
-    for (int round = 0; round < 5; ++round) {
-        int64_t a = bellpool::now_ns();
-        for (int r = 0; r < nr; ++r) { ty.dot(n_in, &s0[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
-        t0 = std::min(t0, bellpool::now_ns() - a);
-        a = bellpool::now_ns();
-        for (int r = 0; r < nr; ++r) { d1(n_in, &s1[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
-        t1 = std::min(t1, bellpool::now_ns() - a);
-    }
-    double diff = 0.0;
-    for (int r = 0; r < nr; ++r) { diff = std::max(diff, std::fabs((double) s0[r] - (double) s1[r]) / (std::fabs((double) s0[r]) + 1e-3)); }
-    const bool take = diff <= 2e-5 && t1 * 100 < t0 * 97;
-    LLAMA_LOG_WARN("moe-cache: bell pool: %s rows of %d one by one: this library's kernel %.0f ns a row, the CPU backend's %.0f ns, sums differ by %.0e: %s\n",
-            ggml_type_name(type), n_in, (double) t1 / nr, (double) t0 / nr, diff, take ? "this library's" : "the backend's");
-    if (take) {
-        ty.dot = picked[type] = d1;
-        if (auto set = (void (*)(ggml_type, bellpool_dot_t)) cpu_proc_fork("ggml_backend_cpu_set_vec_dot")) { set(type, d1); }
+    bool quantized = false;
+    const char * cur = "the CPU backend's";
+    for (const bell_dots_set & lib : k_bell_dots_sets) {   // each set against the dot picked so far: AVX2 first, then AVX-512 VNNI where the CPU has it
+        int act = -1; bellpool_dot_t d1 = nullptr; bellpool_dot2_t d2 = nullptr;
+        if (!lib.get((int) type, &act, &d1, &d2) || !d1 || (int) tr->vec_dot_type != act || ty.dot == d1) { continue; }
+        if (!quantized) { ty.quant(xf.data(), q.data(), n_in); quantized = true; }
+        float s0[64], s1[64];
+        int64_t t0 = INT64_MAX, t1 = INT64_MAX;
+        for (int round = 0; round < 5; ++round) {
+            int64_t a = bellpool::now_ns();
+            for (int r = 0; r < nr; ++r) { ty.dot(n_in, &s0[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
+            t0 = std::min(t0, bellpool::now_ns() - a);
+            a = bellpool::now_ns();
+            for (int r = 0; r < nr; ++r) { d1(n_in, &s1[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
+            t1 = std::min(t1, bellpool::now_ns() - a);
+        }
+        double diff = 0.0;
+        for (int r = 0; r < nr; ++r) { diff = std::max(diff, std::fabs((double) s0[r] - (double) s1[r]) / (std::fabs((double) s0[r]) + 1e-3)); }
+        const bool take = diff <= 2e-5 && t1 * 100 < t0 * 97;
+        LLAMA_LOG_WARN("moe-cache: bell pool: %s rows of %d one by one: this library's %s kernel %.0f ns a row, %s %.0f ns, sums differ by %.0e: %s\n",
+                ggml_type_name(type), n_in, lib.isa, (double) t1 / nr, cur, (double) t0 / nr, diff, take ? "this library's" : "stays");
+        if (take) {
+            ty.dot = picked[type] = d1;
+            cur = "its kernel picked before";
+            if (auto set = (void (*)(ggml_type, bellpool_dot_t)) cpu_proc_fork("ggml_backend_cpu_set_vec_dot")) { set(type, d1); }
+        }
     }
 }
 // Two rows in one pass where the type has that kernel and it beats two calls of the type's own dot on this CPU: timed once a type, on rows of the first
@@ -23524,30 +23534,37 @@ static bellpool_dot2_t bell_dot2_pick(ggml_type type, const bellpool_type & ty, 
     pick_t & p = picks[type];
     if (p.done) { return p.fn; }
     p.done = true;
-    int act = -1; bellpool_dot_t d1 = nullptr; bellpool_dot2_t d2 = nullptr;
     const ggml_type_traits_cpu * tr = bell_traits(type);
-    if (!bell_dots_on() || !ty.quant || !ty.dot || !tr || !rows || cpu_gpu_shape_on() || !llama_bell_dots_fork((int) type, &act, &d1, &d2) || !d2 || (int) tr->vec_dot_type != act) { return nullptr; }
+    if (!bell_dots_on() || !ty.quant || !ty.dot || !tr || !rows || cpu_gpu_shape_on()) { return nullptr; }
     const int nr = std::min(64, n_rows) & ~1;
     if (nr < 2) { return nullptr; }
     std::vector<float> xf((size_t) n_in);
     for (int i = 0; i < n_in; ++i) { xf[(size_t) i] = 0.001f * (float) ((i * 37) % 201 - 100); }
     std::vector<uint8_t> q(ty.q_row);
-    ty.quant(xf.data(), q.data(), n_in);
-    int64_t t1 = INT64_MAX, t2 = INT64_MAX;
-    float s1[64], s2[64];
-    for (int round = 0; round < 5; ++round) {
-        int64_t a = bellpool::now_ns();
-        for (int r = 0; r < nr; ++r) { ty.dot(n_in, &s1[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
-        t1 = std::min(t1, bellpool::now_ns() - a);
-        a = bellpool::now_ns();
-        for (int r = 0; r < nr; r += 2) { d2(n_in, &s2[r], &s2[r + 1], rows + (size_t) r * ty.w_row, rows + (size_t) (r + 1) * ty.w_row, q.data()); }
-        t2 = std::min(t2, bellpool::now_ns() - a);
+    bool quantized = false;
+    int64_t best = INT64_MAX;   // the quickest so far: one by one, then a pair form taken before
+    for (const bell_dots_set & lib : k_bell_dots_sets) {
+        int act = -1; bellpool_dot_t d1 = nullptr; bellpool_dot2_t d2 = nullptr;
+        if (!lib.get((int) type, &act, &d1, &d2) || !d2 || (int) tr->vec_dot_type != act) { continue; }
+        if (!quantized) { ty.quant(xf.data(), q.data(), n_in); quantized = true; }
+        int64_t t1 = INT64_MAX, t2 = INT64_MAX;
+        float s1[64], s2[64];
+        for (int round = 0; round < 5; ++round) {
+            int64_t a = bellpool::now_ns();
+            for (int r = 0; r < nr; ++r) { ty.dot(n_in, &s1[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
+            t1 = std::min(t1, bellpool::now_ns() - a);
+            a = bellpool::now_ns();
+            for (int r = 0; r < nr; r += 2) { d2(n_in, &s2[r], &s2[r + 1], rows + (size_t) r * ty.w_row, rows + (size_t) (r + 1) * ty.w_row, q.data()); }
+            t2 = std::min(t2, bellpool::now_ns() - a);
+        }
+        double diff = 0.0;   // the sums against the one-row dot's, by the backend's rule for its own forms (as bell_dot1_pick): a kernel that is off on this CPU never runs
+        for (int r = 0; r < nr; ++r) { diff = std::max(diff, std::fabs((double) s1[r] - (double) s2[r]) / (std::fabs((double) s1[r]) + 1e-3)); }
+        best = std::min(best, t1);
+        const bool take = diff <= 2e-5 && t2 * 100 < best * 97;   // the same sums and 3% or more quicker
+        if (take) { p.fn = d2; best = t2; }
+        LLAMA_LOG_WARN("moe-cache: bell pool: %s rows of %d: %s in pairs %.0f ns a row, one by one %.0f ns, sums differ by %.0e: %s\n", ggml_type_name(type), n_in, lib.isa,
+                (double) t2 / nr, (double) t1 / nr, diff, take ? "pairs" : p.fn ? "the pairs picked before" : "one by one");
     }
-    double diff = 0.0;   // the sums against the one-row dot's, by the backend's rule for its own forms (as bell_dot1_pick): a kernel that is off on this CPU never runs
-    for (int r = 0; r < nr; ++r) { diff = std::max(diff, std::fabs((double) s1[r] - (double) s2[r]) / (std::fabs((double) s1[r]) + 1e-3)); }
-    p.fn = diff <= 2e-5 && t2 * 100 < t1 * 97 ? d2 : nullptr;   // the same sums and 3% or more quicker
-    LLAMA_LOG_WARN("moe-cache: bell pool: %s rows of %d: in pairs %.0f ns a row, one by one %.0f ns, sums differ by %.0e: %s\n", ggml_type_name(type), n_in, (double) t2 / nr,
-            (double) t1 / nr, diff, p.fn ? "pairs" : "one by one");
     return p.fn;
 }
 static bool bell_pool_type(const ggml_tensor * w, int64_t n_in, bellpool_type & ty) {
