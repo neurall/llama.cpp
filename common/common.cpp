@@ -2571,7 +2571,13 @@ static void common_moe_cache_auto_impl(common_params & params) {
     // a discrete card's memory is never system RAM: the measurement can only clear an integrated GPU that reads fast, never mark a discrete one shared. Under
     // contention (24 servers on 2 cards, 2026-12-05) the copy probe read a 3090 at 27-39 GB/s against RAM 19-20 and sent the cell to stock placement, which then
     // failed its 11.4 GB CPU buffer under the commit cap
-    const bool shared_ram = !forced_cache && n_gpu > 0 && g_gpu_shared_only && (!measured || best_vram < 2.0 * ram_gbs);
+    // only for a model that fits RAM: past RAM the stock placement reads the whole model into a CPU buffer and fails (W10 780M Ergo 2026-12-06); the cache path
+    // keeps its hot experts in the RAM pool and reads the rest from the SSD into evicted blocks, the same two tiers as a discrete card (user 2026-12-06)
+    const bool fits_ram = model_size + ((size_t) 4 << 30) <= std::min(common_ram_available(true), common_cgroup_room());
+    const bool shared_ram = !forced_cache && n_gpu > 0 && g_gpu_shared_only && (!measured || best_vram < 2.0 * ram_gbs) && fits_ram;
+    if (!forced_cache && n_gpu > 0 && g_gpu_shared_only && !fits_ram) {
+        decide_fork("placement", "expert cache on a GPU that shares system RAM", string_format("model %.1f GiB does not fit RAM: hot experts in the RAM pool, the rest read from the SSD", model_size / 1073741824.0));
+    }
     g_shared_ram_place = shared_ram;
     if (shared_ram) {
         decide_fork("placement", "stock (GPU memory not faster than RAM)", measured
