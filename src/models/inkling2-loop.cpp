@@ -4,6 +4,21 @@ int llama_model_inkling2_loop::layer_phys(int il) const {
     return il < n_phys ? il : core_start + (il - n_phys) % (core_end - core_start);
 }
 
+// fork (layer-major): visit v of the graph, in its order: the prelude [0, core_start), the core [core_start, core_end) n_passes times (pass 0 in the physical
+// slots, pass p > 0 in slots n_phys + (p - 1) x core), then the coda [core_end, n_phys)
+int llama_model_inkling2_loop::lm_visit_phys_fork(int v) const {
+    const int core = (int) (core_end - core_start), loop_end = (int) core_start + (int) n_passes * core;
+    if (v < (int) core_start) { return v; }
+    if (v < loop_end)         { return (int) core_start + (v - (int) core_start) % core; }
+    return v - ((int) n_passes - 1) * core;
+}
+int llama_model_inkling2_loop::lm_visit_slot_fork(int v) const {
+    const int core = (int) (core_end - core_start), loop_end = (int) core_start + (int) n_passes * core;
+    if (v < (int) core_start || v >= loop_end) { return lm_visit_phys_fork(v); }
+    const int p = (v - (int) core_start) / core, ip = (int) core_start + (v - (int) core_start) % core;
+    return p == 0 ? ip : n_phys + (p - 1) * core + (ip - (int) core_start);
+}
+
 void llama_model_inkling2_loop::load_arch_hparams(llama_model_loader & ml) {
     llama_model_inkling2::load_arch_hparams(ml);
 
@@ -81,24 +96,30 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
     const int start = m.core_start;
     const int end   = m.core_end;
 
-    auto * cur = build_inputs();
-    std::vector<ggml_tensor *> blocks;
-
-    // DSpark target features are indexed by layer visit, not by cache slot
-    int visit = 0;
+    // the walk (build_walk), in graph order = the visits of lm_visit_slot_fork / lm_visit_phys_fork: values are X indices (the stream after visit k)
+    std::vector<visit_plan> plan;
+    std::vector<int> blocks;
+    int cur = -1;
+    auto add = [&](int il, int ip, const std::vector<int> * bank, int bank_out, const loop_layer * loop) {
+        visit_plan p;
+        p.slot = il; p.phys = ip; p.in = cur; p.blocks = blocks;
+        if (bank) { p.bank = *bank; p.bank_out = bank_out; p.loop = loop; }
+        if (ip % hparams.attn_res_block_size == 0) { blocks.push_back(cur); }   // build_layer banks its input as a block start
+        cur = (int) plan.size();
+        plan.push_back(std::move(p));
+    };
 
     for (int il = 0; il < start; ++il) {
-        res->t_layer_inp[visit++] = cur;
-        cur = build_layer(il, il, cur, blocks);
+        add(il, il, nullptr, -2, nullptr);
     }
 
     // every pass starts from the prelude output
-    auto * prelude = cur;
+    const int  prelude        = cur;
     const auto prelude_blocks = blocks;
     for (uint32_t pass = 0; pass < m.n_passes; ++pass) {
         // the bank of the previous pass: its blocks after the first core block, and its output
-        std::vector<ggml_tensor *> bank;
-        ggml_tensor * bank_out = nullptr;
+        std::vector<int> bank;
+        int bank_out = -2;
         if (pass > 0) {
             bank.assign(blocks.begin() + prelude_blocks.size() + 1, blocks.end());
             bank_out = cur;
@@ -107,20 +128,17 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
         }
         for (int ip = start; ip < end; ++ip) {
             const int il = pass == 0 ? ip : m.n_phys + (pass - 1)*(end - start) + (ip - start);
-            res->t_layer_inp[visit++] = cur;
             if (pass == 0) {
-                cur = build_layer(il, ip, cur, blocks);
-                continue;
+                add(il, ip, nullptr, -2, nullptr);
+            } else {
+                add(il, ip, &bank, bank_out, &m.loop_layers[ip - start]);
             }
-            const auto & loop = m.loop_layers[ip - start];
-            cur = build_layer(il, ip, cur, blocks, mix(bank, bank_out, loop.msg_query), &loop);
         }
     }
 
     for (int il = end; il < m.n_phys; ++il) {
-        res->t_layer_inp[visit++] = cur;
-        cur = build_layer(il, il, cur, blocks);
+        add(il, il, nullptr, -2, nullptr);
     }
-    GGML_ASSERT(visit == n_layer);
-    build_output(cur, blocks);
+    GGML_ASSERT((int) plan.size() == n_layer);
+    build_walk(plan, blocks, cur);
 }

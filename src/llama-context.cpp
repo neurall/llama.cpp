@@ -22,6 +22,16 @@ static bool lm_in_dense(const llama_model & model, uint32_t n, uint32_t cells_en
         in.layers[(size_t) il].D += b;
         if (llama_moe_cache_file_weight_fork(t)) { in.layers[(size_t) il].Df += b; }
     }
+    // both tables are by physical layer (blk.N); the planner's groups are visits (a looped model visits its core layers several times): visit v costs its layer's bytes
+    bool ident = true;
+    for (uint32_t v = 0; v < n_layer && ident; ++v) { ident = model.lm_visit_phys_fork((int) v) == (int) v; }
+    if (!ident && in.layers.size() == n_layer) {
+        const auto phys = in.layers;
+        for (uint32_t v = 0; v < n_layer; ++v) {
+            const int p = model.lm_visit_phys_fork((int) v);
+            if (p >= 0 && (size_t) p < phys.size()) { in.layers[v] = phys[(size_t) p]; }
+        }
+    }
     return true;
 }
 void llama_moe_cache_lm_group_fork(int il_lo, int il_hi);  // fork: layer-major (llama-moecache-fork.cpp)
@@ -33,6 +43,7 @@ void llama_moe_cache_lm_group_fork(int il_lo, int il_hi);  // fork: layer-major 
 #include "llama-opoffload-fork.h"
 #include "llama-hostroom-fork.h"
 void llama_moe_set_opt(const char * key, const char * value);
+#include <climits>
 #include <fstream>
 #include <filesystem>
 #include <map>
@@ -6089,6 +6100,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }();
     const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
     const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || model.arch == LLM_ARCH_QWEN35MOE || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
+    // builders with whole-layer groups only (no FFN halves): Inkling 2 (its FFN output runs through a short conv over the token sequence, which a super-chunk
+    // without the memory cannot run); the loop variant in one-visit groups (lm_visit_phys_fork)
+    const bool lm_whole = model.arch == LLM_ARCH_OLMOE || model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP;
+    const bool lm_any   = lm_arch || lm_whole;
     struct lm_meas_t {   // a passes call's drive bytes and re-reads (the RAM pool's per-expert read epoch: read twice in a call = evicted and revisited), at its end
         bool on = false; double c0 = 0.0, h0 = 0.0, M = 0.0, later = 0.0; uint32_t k = 0;
         ~lm_meas_t() {
@@ -6120,11 +6135,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     } lm_tfix;
     bool lm_said = false;   // this call's DECISION layer_major line went out (one a prompt call, user 2026-12-04: "all planner decisions logged with unique keywords")
     const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
-    if (lm_size != 0 && !lm_replay && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {
+    if (lm_size != 0 && !lm_replay && lm_any && n_tokens_all > (int64_t) n_ubatch_call) {
         static int said_nr = 0;
         lm_said = true; if (said_nr++ < 4) { LLAMA_LOG_WARN("DECISION layer_major: rule=memory tokens=%lld mode=passes (this memory cannot replay a pass view)\n", (long long) n_tokens_all); }
     }
-    if (lm_size != 0 && lm_replay && !g_split_sub && !cparams.embeddings && (model.arch == LLM_ARCH_OLMOE || lm_arch) && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
+    if (lm_size != 0 && lm_replay && !g_split_sub && !cparams.embeddings && lm_any && n_tokens_all > (int64_t) n_ubatch_call) {   // the memory says at the first replay whether it can
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         if (lm_size > 0) {
             lm_groups = lm_fixed_groups(L, (uint32_t) lm_size);
@@ -6139,13 +6154,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const double sb = (double) model.hparams.n_embd * (lm_hc0 ? (double) model.hparams.dsv4_hc_mult : 1.0) * sizeof(float);
             const bool cpu_only = std::all_of(model.devices.begin(), model.devices.end(), [](const auto & d) { return ggml_backend_dev_type(d.dev) == GGML_BACKEND_DEVICE_TYPE_CPU; });
             size_t llama_moe_mem_available_fork();
-            if (cpu_only && !cparams.moe_cache && lm_arch && llama_model_size(&model) > llama_moe_mem_available_fork()) {
+            if (cpu_only && !cparams.moe_cache && lm_any && llama_model_size(&model) > llama_moe_mem_available_fork()) {
                 // no card and the model past RAM (pool or mmap alike): each pass reads every weight from the drive again, a layer walk reads each layer once a call
                 // (W10 Ergo CPU only, 4087 tokens in passes of 512: 8 x 265 GB, 430 s a pass). One layer a group: it fits RAM while every chunk goes through it
                 lm_groups = lm_fixed_groups(L, 1);
                 lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=cpu_only tokens=%lld passes=%lld model_gb=%.1f ram_gb=%.1f mode=layer\n", (long long) n_tokens_all,
                         (long long) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), llama_model_size(&model) / 1e9, llama_moe_mem_available_fork() / 1e9);
-            } else if (lm_arch && cparams.moe_cache && !cparams.ctx_other && lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+            } else if (lm_any && cparams.moe_cache && !cparams.ctx_other && lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
                 double M = 0.0;
                 for (const auto & x : in.layers) { M += x.M; }
                 const uint32_t passes = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call);
@@ -6222,7 +6237,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (lm_groups.size() < 2) { lm_groups.clear(); }
     }
     if (!lm_said && n_tokens_all > 32) {   // a prompt call the layer walk never weighed: the reason in the same line form
-        const char * why = lm_size == 0 ? "off" : !(model.arch == LLM_ARCH_OLMOE || lm_arch) ? "arch" : n_tokens_all <= (int64_t) n_ubatch_call ? "one_pass"
+        const char * why = lm_size == 0 ? "off" : !lm_any ? "arch" : n_tokens_all <= (int64_t) n_ubatch_call ? "one_pass"
                          : cparams.embeddings ? "embeddings" : g_split_sub ? "split_sub" : !lm_replay ? "memory" : (lm_size == -2 && !cparams.moe_cache) ? "no_cache" : "no_input";
         LLAMA_LOG_WARN("DECISION layer_major: rule=%s tokens=%lld mode=passes\n", why, (long long) n_tokens_all);
     }
@@ -6234,6 +6249,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const bool lm_exp = [&] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : false; }();
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
+    // a looped model: one visit a group (the cache knows a group by its physical layer, lm_visit_phys_fork)
+    if (!lm_groups.empty() && L > 0 && model.lm_visit_phys_fork((int) L - 1) != (int) L - 1) { lm_groups = lm_fixed_groups(L, 1); }
     if (lm_exp && lm_arch && !lm_groups.empty()) {
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         lm_groups.clear();
@@ -6595,7 +6612,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (lm_g > 0 && lm_ph != 2 && !mctx->replay_fork(0)) { GGML_ABORT("layer-major: the memory cannot replay the call's first pass"); }
         llama_lm_window_set_fork((int) lm_groups[lm_g].a, lm_last ? -1 : (int) lm_groups[lm_g].b);
         llama_lm_phase_set_fork(lm_ph);
-        llama_moe_cache_lm_group_fork((int) lm_groups[lm_g].a, (int) lm_groups[lm_g].b);
+        {   // the cache knows layers by their weights (blk.N): a one-visit group of a looped model names its physical layer
+            const int a = (int) lm_groups[lm_g].a, b = (int) lm_groups[lm_g].b;
+            int pa = a, pb = b;   // the physical layers the visits [a, b) run: their span (a head-only group [L, L) stays as it is)
+            if (b > a) { pa = INT_MAX; pb = -1; for (int v = a; v < b; ++v) { const int p = model.lm_visit_phys_fork(v); pa = std::min(pa, p); pb = std::max(pb, p + 1); } }
+            llama_moe_cache_lm_group_fork(pa, pb);
+        }
         n_tokens_prev = 0;
     }
     if (lm_ph == 2) {   // the layer's FFN half over super-chunks of the call: no memory (no attention), the state rows in and out in place

@@ -1130,6 +1130,11 @@ struct llama_model {
 
     // apply Hadamard transform to the lightning indexer keys
     virtual bool lid_k_hdmd() const { return false; }
+    // fork (layer-major): the layer that compute step v of the graph runs, in graph order. Most models compute their layers in index order (v itself); a looped
+    // model (Inkling 2 loop) visits its core layers several times, each visit in a cache slot of its own (lm_visit_slot_fork) with the weights of a physical
+    // layer (lm_visit_phys_fork, the blk.N of its tensors). The layer-major planner, its groups and the expert cache's read-ahead work in visits.
+    virtual int lm_visit_phys_fork(int v) const { return v; }
+    virtual int lm_visit_slot_fork(int v) const { return v; }
 
     ggml_cgraph * build_graph(const llm_graph_params & params) const;
 
