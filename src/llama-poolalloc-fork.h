@@ -122,10 +122,13 @@ enum { POOLX_TIER_LM_DONE = 11, POOLX_TIER_LM_HELD = 12 };
 // a pass's stream shadows give their blocks back (cs_shadow_drop, at every graph's lend): a shadow's block (owner <= POOLX_SHADOW0) is free again in the class's
 // home (-1, on the free list) and another class's bytes outside it (-4, as cls_home leaves them); every other owner stays: an expert of a layer, and a streamed
 // layer's entry 0, which is the layer itself. ps: { owner, free, home_lo, home_hi }. Returns the blocks given back
-template <class PS> static int32_t poolx_shadow_drop(PS & ps) {
+// keep(k): shadow k keeps its blocks (layer-major with an expert split: the walked layer's part on the other card, read again by the group's next chunk)
+template <class PS> static int32_t poolx_shadow_drop(PS & ps) { return poolx_shadow_drop(ps, [](int32_t) { return false; }); }
+template <class PS, class K> static int32_t poolx_shadow_drop(PS & ps, K && keep) {
     int32_t n = 0;
     for (int32_t b = 0; b < (int32_t) ps.owner.size(); ++b) {
         if (ps.owner[b] > POOLX_SHADOW0) { continue; }   // CUDA's room (POOLX_ROOM) and everything else stays
+        if (keep(POOLX_SHADOW0 - ps.owner[b])) { continue; }
         const bool home = b >= ps.home_lo && b < ps.home_hi;
         ps.owner[b] = home ? -1 : -4;
         if (home) { ps.free.push_back(b); }
