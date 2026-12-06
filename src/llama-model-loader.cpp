@@ -84,6 +84,12 @@ static ggml_backend_buffer_type_t noaccess_buft() {
     };
     return &t;
 }
+// fork: the pin budget's share kept for the RAM pool's read-ahead of a held layer-major walk (common.cpp sets rp-walk-reserve: one layer of experts); dense
+// past budget minus this streams from its file. Read once: the option is set before the model loads
+static size_t walk_reserve() {
+    static const size_t r = [] { const char * v = llama_moe_get_opt("rp-walk-reserve"); return v ? (size_t) strtoull(v, nullptr, 10) : (size_t) 0; }();
+    return r;
+}
 static bool g_pool_nomap = false;
 #ifndef _WIN32
 // a segfault of a no-mmap load names its reader (any reader of the no-access expert space left), then crashes as before
@@ -1670,7 +1676,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             const bool pool_exps = pin_plan_fork_pool_tensor(ggml_get_name(t_meta), rampool && n_bytes > pin_budget, pin_used + ggml_nbytes(t_meta) <= pin_budget);   // a fused gate_up that fits is pinned (src/llama-pinplan-fork.h)
             if (pool_exps && g_pool_nomap && !(flags & TENSOR_READ_LAZY)) {
                 buft = noaccess_buft();   // the pool's: address space only
-            } else if (!(flags & TENSOR_READ_LAZY) && !pool_exps && pin_used + ggml_nbytes(t_meta) <= pin_budget) {
+            } else if (!(flags & TENSOR_READ_LAZY) && !pool_exps && pin_used + ggml_nbytes(t_meta) + walk_reserve() <= pin_budget) {
                 pin_used += ggml_nbytes(t_meta);   // this tensor is read into pinned memory
                 if (rampool) { llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str()); }   // the pool's share is the budget minus this
             } else {
@@ -1689,7 +1695,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // Plain RAM counts against the same budget as the pinned weights (pin_used): dense before experts, the pool gets what is left ("pin-used").
         if (g_pool_nomap && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
                 buft == ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU))) {
-            if (pin_used + ggml_nbytes(t_meta) <= pin_budget) {
+            if (pin_used + ggml_nbytes(t_meta) + walk_reserve() <= pin_budget) {
                 pin_used += ggml_nbytes(t_meta);
                 llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
             } else {
