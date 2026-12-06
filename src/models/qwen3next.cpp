@@ -1,4 +1,8 @@
 #include "models.h"
+#include "lm-half-fork.h"   // fork: layer-major FFN half
+bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 #include "../llama-dsplit-fork.h"
 #include "../llama-moecache-fork.h"
 #include "llama-memory-recurrent.h"
@@ -146,19 +150,105 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    // fork (layer-major prompt, lm-half-fork.h, as qwen35moe.cpp): the layers [lm_lo, lm_hi) of a group; with --moe lm-experts each layer's attention
+    // (lm_phase 1, chunk by chunk with the memory) and its FFN (lm_phase 2, over a super-chunk, no memory); the state rows: the residual stream
+    int lm_lo = 0, lm_hi = n_layer;
+    llama_lm_window_fork(n_layer, lm_lo, lm_hi);
+    const int lm_phase = llama_lm_phase_fork();
+    const bool lm_win = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
+
+    auto ffn_half = [&](ggml_tensor * ffn_residual, int il) {
+        ggml_tensor * pn = build_norm(ffn_residual, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
+        cb(pn, "attn_post_norm", il);
+        ggml_tensor * c = build_layer_ffn(pn, il);
+        cb(c, "ffn_out", il);
+        c = ggml_add(ctx0, c, ffn_residual);
+        cb(c, "post_moe", il);
+        c = build_cvec(c, il);
+        cb(c, "l_out", il);
+        return c;
+    };
+    if (lm_phase == 2) {
+        const int il = lm_lo;
+        GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        // --moe lm-split (as ergo.cpp): the layer's FFN half over the cards, each card a token range of the super-chunk with its copies of the dense weights
+        // (post-attention norm, router, shared expert and its gate), the routed experts for all tokens on the layer's home card (the walk holds the layer there)
+        if (llama_lm_split_fork() && ds_plan(64)) {
+            ggml_tensor * h = lm_rows_input_fork(*this, n_embd);
+            const size_t NR = ds_r.size();
+            size_t home = NR - 1;
+            for (size_t r = 0; r < NR; ++r) { if (ds_r[r].dev == model.dev_layer(il)) { home = r; } }
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+            std::vector<ggml_tensor *> resid(NR), pn(NR), x(NR);
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                resid[r] = ggml_cont(ctx0, ds_rows(h, r));
+                pn[r]    = build_norm(resid[r], L[r].attn_post_norm, nullptr, LLM_NORM_RMS, il);
+                ds_pin(ds_r[r].b);
+            }
+            if (model.layers[il].ffn_gate_inp != nullptr) {
+                std::vector<ggml_tensor *> lg(NR);
+                for (size_t r = 0; r < NR; ++r) { ds_skip(); lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]); ds_pin(ds_r[r].b); }
+                ds_skip();
+                ggml_tensor * logits = lg[0], * call = pn[0];
+                for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, pn[r], 1); }
+                ds_pin(ds_r[home].b);
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, pn[r], nullptr }); }
+                build_moe_ffn(call, llama_dsplit_mirror_fork(model, model.layers[il].ffn_gate_inp, ds_r[home].dev),
+                        model.layers[il].ffn_up_exps, model.layers[il].ffn_gate_exps, model.layers[il].ffn_down_exps, nullptr,
+                        n_expert, n_expert_used, LLM_FFN_SILU, true, hparams.expert_weights_scale, LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+                        logits, model.layers[il].ffn_gate_up_exps);
+                std::vector<ggml_tensor *> mo(NR);
+                for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+                moe_ranges.clear();
+                ds_skip();
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * f = mo[r];
+                    if (L[r].ffn_up_shexp != nullptr) {
+                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
+                                L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                        sh = ggml_mul(ctx0, sh, ggml_sigmoid(ctx0, build_lora_mm(L[r].ffn_gate_inp_shexp, pn[r])));
+                        f = ggml_add(ctx0, f, sh);
+                    }
+                    x[r] = build_cvec(ggml_add(ctx0, f, resid[r]), il);
+                    ds_pin(ds_r[r].b);
+                }
+            } else {
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, L[r].ffn_gate, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    x[r] = build_cvec(ggml_add(ctx0, f, resid[r]), il);
+                    ds_pin(ds_r[r].b);
+                }
+            }
+            ggml_tensor * out = ds_join(x, 1, ds_backend(model.dev_layer(il)));
+            ggml_set_output(out);
+            cb(out, "lm_state_out", -1);
+            res->t_embd = out;
+            ggml_build_forward_expand(gf, out);
+            return;
+        }
+        lm_ffn_half_fork(*this, n_embd, [&](ggml_tensor * x, int64_t nt) { GGML_UNUSED(nt); return ffn_half(x, il); });
+        return;
+    }
+
     inpL = build_inp_embd(model.tok_embd);
     cb(inpL, "model.embed_tokens", -1);
 
-    auto * inp = build_inp_mem_hybrid();
+    // a head-only group reads no memory and no positions (an unread input asserts in set_input)
+    auto * inp = lm_lo < lm_hi ? build_inp_mem_hybrid() : nullptr;
 
-    ggml_tensor * inp_pos     = build_inp_pos();
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    ggml_tensor * inp_pos     = lm_lo < lm_hi ? build_inp_pos() : nullptr;
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;
 
     // ---- fork: dense split (token ranges, one per card, any number of cards; the shared kit in llama-graph.cpp) ---------------------------------------------------------------
     // Every card computes its token range of every layer: norms, the linear-attention block (conv window and recurrent state handed from range to range, the
     // last range writes both to the memory), the full-attention projections and attention over the KV cache (ds_attn_kv), the shared expert and the router
     // logits; the experts are shared by id range (build_moe_ffn range mode). Only the optimized projection layout (wqkv) is handled; otherwise one card.
-    bool ds_ok = !cparams.embeddings_nextn_masked && cparams.flash_attn;
+    bool ds_ok = !lm_win && !cparams.embeddings_nextn_masked && cparams.flash_attn;
     for (int il = 0; il < n_layer && ds_ok; ++il) { ds_ok = !hparams.is_recr(il) || model.layers[il].wqkv != nullptr; }
     if (ds_ok && ds_plan(16)) {
         const size_t NR = ds_r.size();
@@ -325,7 +415,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
     }
 
     // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
-    for (int il = 0; il < n_layer && ds_r.empty(); ++il) {
+    for (int il = lm_lo; il < lm_hi && ds_r.empty(); ++il) {
         res->t_layer_inp[il] = inpL;
 
         ggml_tensor * inpSA = inpL;
@@ -344,7 +434,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
             cur = build_layer_attn(inp->get_attn(), cur, inp_pos, il);
         }
 
-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+        if (il == n_layer - 1 && !lm_win && crop_before_nextn(inp_out_ids)) {
             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -353,28 +443,25 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
         cur = ggml_add(ctx0, cur, inpSA);
         cb(cur, "attn_residual", il);
 
-        // Save the tensor before post-attention norm for residual connection
-        ggml_tensor * ffn_residual = cur;
+        if (lm_phase == 1) {   // fork (layer-major): the attention half; its FFN half runs over the super-chunk
+            inpL = cur;
+            continue;
+        }
 
-        // Post-attention norm
-        ggml_tensor * attn_post_norm = build_norm(cur, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
-        cb(attn_post_norm, "attn_post_norm", il);
-
-        // FFN layer (MoE or dense) - without residual connection
-        cur = build_layer_ffn(attn_post_norm, il);
-        cb(cur, "ffn_out", il);
-
-        // Residual connection for FFN - add to the tensor from before post_attention_layernorm
-        cur = ggml_add(ctx0, cur, ffn_residual);
-        cb(cur, "post_moe", il);
-
-        cur = build_cvec(cur, il);
-        cb(cur, "l_out", il);
-
-        // Input for next layer
-        inpL = cur;
+        // post norm, FFN (MoE or dense), residual (the tensor before the post norm), control vector
+        inpL = ffn_half(cur, il);
+    }
+    if (lm_hi < n_layer || lm_phase == 1) {   // fork (layer-major): a group before the head: the residual stream is its output, no norm and head
+        ggml_set_output(inpL);
+        cb(inpL, "lm_state_out", -1);
+        res->t_embd = inpL;
+        ggml_build_forward_expand(gf, inpL);
+        return;
     }
     cur = inpL;
+    if (lm_win && inp_out_ids) {   // fork (layer-major): the head group crops what the last layer would have
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+    }
 
     // post-norm hidden state is input to both the LM head and the MTP head
     cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
@@ -382,7 +469,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
     cb(cur, "h_nextn", -1);
     res->t_h_nextn = cur;
 
-    if (crop_after_nextn(inp_out_ids)) {
+    if (!lm_win && crop_after_nextn(inp_out_ids)) {   // fork: a layer-major head group cropped above
         cur = ggml_get_rows(ctx0, cur, inp_out_ids);
     }
 
