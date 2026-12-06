@@ -23443,7 +23443,25 @@ static int bell_pool_n() {
     return n;
 }
 static bellpool * bell_pool() {
-    static const int pin = [] { const char * e = moe_opt("bell-pin"); return e ? atoi(e) : -1; }();   // --moe bell-pin=K: workers on CPUs K, K+1, ...
+    // --moe bell-pin=K: workers on CPUs K, K+1, ...; bell-pin=-1: nobody pinned; unset: on Windows a physical core each (bell_pool_cpus)
+    static const std::vector<int> pin = [] {
+        const char * e = moe_opt("bell-pin");
+        std::vector<int> phys;
+        for (const auto & d : l3_domain_cores()) { phys.insert(phys.end(), d.begin(), d.end()); }
+        std::sort(phys.begin(), phys.end());
+#if defined(_WIN32)
+        const bool def = true;
+#else
+        const bool def = false;
+#endif
+        std::vector<int> c = bell_pool_cpus(bell_pool_n(), e != nullptr, e ? atoi(e) : -1, def, phys);
+        if (!c.empty()) {
+            std::string l;
+            for (int x : c) { l += (l.empty() ? "" : ",") + (x < 0 ? std::string("free") : std::to_string(x)); }
+            LLAMA_LOG_WARN("moe-cache: bell pool: threads pinned to CPUs %s (the first is the bell thread's; --moe bell-pin=-1: none)\n", l.c_str());
+        }
+        return c;
+    }();
     static bellpool * p = bell_pool_n() > 0 ? new bellpool(bell_pool_n(), pin) : nullptr;   // shortcut: never freed, its threads end with the process
     return p;
 }
