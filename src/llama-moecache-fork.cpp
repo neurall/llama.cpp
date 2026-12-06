@@ -23435,10 +23435,37 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     const size_t row = sizeof(float) * (size_t) c.b->n_embd;
     const int32_t n_pick = ggml_bell_picks(c.b);
     std::vector<std::vector<uint8_t>> own;
+    // the misses' weights fetched side by side: each one not in RAM is a file read (three slices of an expert); one after another on this thread they moved
+    // 0.73 GB/s against the drive's 3.5 (Ergo at W10's limits, ews-17c r1o 2026-12-06: 9.8 GB a token, 13.5 s). A task per miss copies a transient read into
+    // its own vectors before its thread ends (bell_pool_expert), so the pointers outlive the threads. --moe bell-par=0: one after another, as before
+    static const int par = [] { const char * e = moe_opt("bell-par"); return e ? atoi(e) : 16; }();
+    std::vector<const char *> pw((size_t) n_pick * 3, nullptr);
+    {
+        std::vector<int> todo;
+        for (int i = 0; i < n_pick; ++i) { if (miss[i] >= 0) { todo.push_back(i); } }
+        if (par > 1 && todo.size() > 1 && g_cache && g_cache->rp_on) {
+            const size_t nt = std::min<size_t>((size_t) par, todo.size());
+            std::vector<std::vector<std::vector<uint8_t>>> owns(nt);
+            std::vector<std::thread> th;
+            for (size_t t = 0; t < nt; ++t) {
+                th.emplace_back([&, t] {
+                    for (size_t k = t; k < todo.size(); k += nt) {
+                        const int i = todo[k];
+                        pw[(size_t) i*3 + 0] = bell_pool_expert(c.up->src[0],   miss[i], owns[t]);
+                        pw[(size_t) i*3 + 1] = bell_pool_expert(c.gate->src[0], miss[i], owns[t]);
+                        pw[(size_t) i*3 + 2] = bell_pool_expert(c.down->src[0], miss[i], owns[t]);
+                    }
+                });
+            }
+            for (auto & x : th) { x.join(); }
+            for (auto & o : owns) { for (auto & v : o) { own.push_back(std::move(v)); } }   // a moved vector keeps its bytes' address
+        }
+    }
     for (int i = 0; i < n_pick; ++i) {
         if (miss[i] < 0) { continue; }
         if (L.scaled) { L.s_up[L.n] = scale_at(c.s_up, miss[i]); L.s_gate[L.n] = scale_at(c.s_gate, miss[i]); L.s_down[L.n] = scale_at(c.s_down, miss[i]); }
-        L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i], own); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i], own); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i], own);
+        if (pw[(size_t) i*3]) { L.w_up[L.n] = pw[(size_t) i*3]; L.w_gate[L.n] = pw[(size_t) i*3 + 1]; L.w_down[L.n] = pw[(size_t) i*3 + 2]; } else {
+        L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i], own); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i], own); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i], own); }
         L.out[L.n] = (float *) ((char *) ggml_bell_rows(c.b) + (size_t) i * row);
         L.xi[L.n]  = (uint8_t) (i / c.b->n_used);
         L.n++;
