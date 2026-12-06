@@ -2,6 +2,8 @@
 #include "models.h"
 #include "lm-half-fork.h"   // fork: layer-major state rows
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+int  llama_lm_phase_fork();   // fork: which half of the window's layer (llama-graph.cpp)
+bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 #include <unordered_map>
 extern std::unordered_map<const ggml_tensor *, ggml_tensor *> g_head_mix_v_fork;   // fork: src/models/ernie5-5.cpp
 #include "../llama-dsplit-fork.h"
@@ -1270,16 +1272,108 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
     // half over a super-chunk of state rows does not carry); the state rows between groups: the hc-wide residual stack
     int lm_lo = 0, lm_hi = n_layer;
     llama_lm_window_fork(n_layer, lm_lo, lm_hi);
-    const bool lm_win    = lm_lo > 0 || lm_hi < n_layer;
-    const bool lm_layers = lm_lo < lm_hi;
+    const int  lm_phase  = llama_lm_phase_fork();
+    const bool lm_win    = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
+    const bool lm_layers = lm_lo < lm_hi && lm_phase != 2;
     const int64_t hc = hparams.dsv4_hc_mult;
+
+    // the routed experts' choice of layer il: the hash layers pick by token id (from the pass's token ids, also in an FFN half), the others by router
+    auto hash_sel = [&](int il, ggml_backend_dev_t dev, ggml_tensor *& exp_probs_b) -> ggml_tensor * {
+        const auto & layer = model.layers[il];
+        exp_probs_b = dev ? llama_dsplit_mirror_fork(model, layer.ffn_exp_probs_b, dev) : layer.ffn_exp_probs_b;
+        if (ubatch.embd != nullptr) {
+            if (layer.ffn_exp_probs_b_vl) { exp_probs_b = layer.ffn_exp_probs_b_vl; }
+            return nullptr;
+        }
+        if ((uint32_t) il < hparams.dsv4_hash_layer_count) {
+            if (res->t_inp_tokens == nullptr) { build_inp_embd(model.tok_embd); }   // the token ids input (its embeddings are not used)
+            exp_probs_b = nullptr;
+            return ggml_get_rows(ctx0, dev ? llama_dsplit_mirror_fork(model, layer.ffn_gate_tid2eid, dev) : layer.ffn_gate_tid2eid, res->t_inp_tokens);
+        }
+        return nullptr;
+    };
+
+    // fork (layer-major): the FFN half of layer il on the hc stack after its attention (the state rows of an attention half)
+    if (lm_phase == 2) {
+        const int il = lm_lo;
+        GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        if ((uint32_t) il < hparams.dsv4_hash_layer_count) { GGML_ASSERT(ubatch.token && "layer-major: a hash layer's FFN half needs the token ids"); }
+        const auto & layer = model.layers[il];
+        // --moe lm-split (as ernie5-5.cpp): the FFN half over the cards by token range (hc mix and merge, norm, router, shared expert per range with its
+        // copies), the routed experts for all tokens on the layer's home card
+        if (llama_lm_split_fork() && ds_plan(64)) {
+            ggml_tensor * hs = lm_rows_input_fork(*this, n_embd*hc);
+            const size_t NR = ds_r.size();
+            size_t home = NR - 1;
+            for (size_t r = 0; r < NR; ++r) { if (ds_r[r].dev == model.dev_layer(il)) { home = r; } }
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
+            std::vector<ggml_tensor *> h(NR), post(NR), comb(NR), fin(NR), lg(NR), y(NR);
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * rows = ggml_cont(ctx0, ds_rows(hs, r));
+                h[r] = ggml_reshape_3d(ctx0, rows, n_embd, hc, rows->ne[1]);
+                hc_pre hp = build_hc_pre(h[r], L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il);
+                post[r] = hp.post; comb[r] = hp.comb;
+                fin[r] = build_norm(hp.cur, L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
+                lg[r]  = build_lora_mm(L[r].ffn_gate_inp, fin[r]);
+                ds_pin(ds_r[r].b);
+            }
+            ds_skip();
+            ggml_tensor * logits = lg[0], * call = fin[0];
+            for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, fin[r], 1); }
+            ggml_tensor * exp_probs_b = nullptr;
+            ggml_tensor * sel = hash_sel(il, ds_r[home].dev, exp_probs_b);
+            ds_pin(ds_r[home].b);
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, fin[r], nullptr }); }
+            build_moe_ffn(call, llama_dsplit_mirror_fork(model, layer.ffn_gate_inp, ds_r[home].dev), layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps,
+                    exp_probs_b, n_expert, hparams.n_expert_used(), LLM_FFN_SILU, hparams.expert_weights_norm, hparams.expert_weights_scale,
+                    (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits, nullptr, sel);
+            std::vector<ggml_tensor *> mo(NR);
+            for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * sh = build_ffn(fin[r], L[r].ffn_up_shexp, nullptr, nullptr, L[r].ffn_gate_shexp, nullptr, nullptr, L[r].ffn_down_shexp, nullptr, nullptr,
+                        nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                ggml_tensor * o = build_cvec(build_hc_post(ggml_add(ctx0, mo[r], sh), h[r], post[r], comb[r], il), il);
+                y[r] = ggml_reshape_2d(ctx0, o, n_embd*hc, o->ne[2]);
+                ds_pin(ds_r[r].b);
+            }
+            ggml_tensor * out = ds_join(y, 1, ds_backend(model.dev_layer(il)));
+            ggml_set_output(out);
+            cb(out, "lm_state_out", -1);
+            res->t_embd = out;
+            ggml_build_forward_expand(gf, out);
+            return;
+        }
+        lm_ffn_half_fork(*this, n_embd*hc, [&](ggml_tensor * x, int64_t nt) {
+            ggml_tensor * h = ggml_reshape_3d(ctx0, x, n_embd, hc, nt);
+            const hc_pre hp = build_hc_pre(h, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, il);
+            ggml_tensor * c = build_norm(hp.cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
+            ggml_tensor * exp_probs_b = nullptr;
+            ggml_tensor * sel = hash_sel(il, nullptr, exp_probs_b);
+            if (sel && sel->ne[1] != nt) {   // a sub-chunk: its rows of the token ids' picks
+                sel = ggml_view_2d(ctx0, sel, sel->ne[0], nt, sel->nb[1], (size_t) (x->view_offs / x->nb[1]) * sel->nb[1]);
+            }
+            ggml_tensor * moe_out = build_moe_ffn(c, layer.ffn_gate_inp, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, exp_probs_b,
+                    n_expert, hparams.n_expert_used(), LLM_FFN_SILU, hparams.expert_weights_norm, hparams.expert_weights_scale,
+                    (llama_expert_gating_func_type) hparams.expert_gating_func, il, nullptr, nullptr, sel);
+            ggml_tensor * sh = build_ffn(c, layer.ffn_up_shexp, nullptr, nullptr, layer.ffn_gate_shexp, nullptr, nullptr, layer.ffn_down_shexp, nullptr, nullptr,
+                    nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+            ggml_tensor * o = build_cvec(build_hc_post(ggml_add(ctx0, moe_out, sh), h, hp.post, hp.comb, il), il);
+            return ggml_reshape_2d(ctx0, o, n_embd*hc, nt);
+        });
+        return;
+    }
 
     // a later group: the stream from the state rows; the hash layers still read the pass's token ids (the embeddings themselves are not computed)
     bool lm_hash = false;
     for (int il = lm_lo; il < lm_hi; ++il) { lm_hash = lm_hash || (uint32_t) il < hparams.dsv4_hash_layer_count; }
     ggml_tensor * inp = lm_lo == 0 || (lm_hash && ubatch.token) ? build_inp_embd(model.tok_embd) : nullptr;
     ggml_tensor * inp_pos = lm_layers ? build_inp_pos() : nullptr;
-    ggml_tensor * inp_out_ids = lm_hi == n_layer ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
     llm_graph_input_dsv4 * inp_dsv4 = lm_layers ? build_inp_dsv4() : nullptr;
     if (inp_dsv4) {
         ggml_build_forward_expand(gf, inp_dsv4->get_raw()->self_attn_mask.raw);
@@ -1420,6 +1514,10 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
         inpL = build_hc_post(cur, residual, attn_hc.post, attn_hc.comb, il);
         cb(inpL, "hc_attn_post", il);
 
+        if (lm_phase == 1) {   // fork (layer-major): the attention half; its FFN half runs over the super-chunk
+            continue;
+        }
+
         residual = inpL;
         const hc_pre ffn_hc = build_hc_pre(inpL,
                 model.layers[il].hc_ffn_fn,
@@ -1483,7 +1581,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
         cb(inpL, "l_last", il);
     }
 
-    if (lm_hi < n_layer) {   // fork (layer-major): a group before the head: the hc stack rows are its output
+    if (lm_hi < n_layer || lm_phase == 1) {   // fork (layer-major): a group before the head (or an attention half): the hc stack rows are its output
         ggml_tensor * st = ggml_reshape_2d(ctx0, ggml_cont(ctx0, inpL), n_embd*hc, n_tokens);
         ggml_set_output(st);
         cb(st, "lm_state_out", -1);
