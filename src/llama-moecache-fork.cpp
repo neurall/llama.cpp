@@ -19789,7 +19789,7 @@ void llama_moe_cache_step_fork() {
     }   // the pool's reads ahead are capped during decode only
     g_dec_phase.store(decode_graph, std::memory_order_relaxed);   // and the links' background uploads (bg_link_ok)
     static bool ds_due = false;   // a prompt graph ran: the next decode step takes the decode stats' snapshot (dec_stats_log)
-    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); g_ds_w = g_ds; for (auto & x : g_ra_src) { x = 0; } uint64_t tk[8]; ggml_rampool_take_stats_fork(tk, true); }
+    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); g_ds_w = g_ds; for (auto & x : g_ra_src) { x = 0; } { uint64_t u6[6]; ggml_backend_upload_stats_fork(u6, true); }   /* the dense line counts the same tokens as the traffic line */ uint64_t tk[8]; ggml_rampool_take_stats_fork(tk, true); }
     else if (g_ds.on && mc->n_steps - g_ds_w.steps >= 100) { dec_snap e; dec_snap_take(mc, e); dec_window_log(e); g_ds_w = e; }   // decode diagnostic: traffic per 100 tokens
     size_t n_drop = 0;
     if (g_topic.after_prompt && decode_graph && !g_rp.active) {
