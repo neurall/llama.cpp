@@ -634,6 +634,13 @@ llama_context::llama_context(
         }
     }
 
+    // fork: an MTP draft on the target's own model (Qwen4 own head: it has token_embd and output) kept no link to its target, so nothing took it for a
+    // draft: its graphs never went into its area of the pool and its first reserve took 4295 MiB of VRAM outside it (W10 8 GB: illegal memory access
+    // mid-answer; PC1 at W10's free memory: the KV no longer fit, HTTP 500)
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && params.ctx_other != nullptr) {
+        cparams.ctx_other = params.ctx_other;
+    }
+
     if (cparams.rope_scaling_type == LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED) {
         cparams.rope_scaling_type = hparams.rope_scaling_type_train;
     }
