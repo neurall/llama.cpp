@@ -3574,16 +3574,15 @@ static int ggml_cpu_try_fuse_ops(
 }
 
 // fork: dense weights streamed from their file on a box without a card (the loader left them in the no-access space past the RAM budget): before a node that reads
-// one, thread 0 reads it into a staging slot through the hook and points the weight there; the other threads wait at one barrier. The pointers go back after the
-// graph. NULL hook (the default): nothing changes. ggml-cpu.cpp holds the hook (ggml_backend_cpu_set_weight_stream_hook).
-// shortcut: one graph at a time (static state), reads not overlapped with compute; per-weight prefetch on a thread is the upgrade once the CPU path is measured
-extern size_t (*ggml_cpu_weight_stream_hook)(const struct ggml_tensor * t, void * dst);   // dst NULL: the bytes to stage, 0 = not streamed
-#define WS_SLOTS 4
+// one, thread 0 asks the hook for its bytes (the hook reads ahead in the order of the last graph) and points the weight there; the other threads wait at one
+// barrier. The weight goes back to the no-access space and its bytes to the hook (release) when its slot is reused or the graph ends. NULL hook: nothing changes.
+// hook ops: 0 = is it streamed (non-NULL: yes), 1 = acquire (its bytes, 64 zero bytes behind them, until released), 2 = release.
+// shortcut: one graph at a time (static state)
+extern const void * (*ggml_cpu_weight_stream_hook)(const struct ggml_tensor * t, int op);   // ggml-cpu.cpp
+#define WS_SLOTS 6
 #define WS_FUSE  4   // nodes a fused op may cover: their weights are staged with the first
 static struct { struct ggml_tensor * t; void * data; } g_ws_swap[256];
 static int     g_ws_n;
-static void *  g_ws_buf[WS_SLOTS];
-static size_t  g_ws_cap[WS_SLOTS];
 static const struct ggml_tensor * g_ws_own[WS_SLOTS];
 static int     g_ws_next;
 static uint8_t * g_ws_need;   // per node of the running graph: 1 = a source is streamed
@@ -3592,7 +3591,7 @@ static int     g_ws_need_cap;
 
 static const struct ggml_tensor * ws_base(const struct ggml_tensor * s) { return s->view_src ? s->view_src : s; }
 
-static void ws_restore(const struct ggml_tensor * owner) {   // the weights staged in a slot that is reused (owner) or all of them (NULL) point back
+static void ws_restore(const struct ggml_tensor * owner) {   // the weights of a slot that is reused (owner) or of all slots (NULL) point back
     for (int i = 0; i < g_ws_n; ) {
         if (owner == NULL || ws_base(g_ws_swap[i].t) == owner) {
             g_ws_swap[i].t->data = g_ws_swap[i].data;
@@ -3601,6 +3600,13 @@ static void ws_restore(const struct ggml_tensor * owner) {   // the weights stag
             i++;
         }
     }
+}
+
+static void ws_release_slot(int k) {
+    if (g_ws_own[k] == NULL) { return; }
+    ws_restore(g_ws_own[k]);
+    ggml_cpu_weight_stream_hook(g_ws_own[k], 2);
+    g_ws_own[k] = NULL;
 }
 
 static void ws_plan(const struct ggml_cgraph * g) {
@@ -3612,7 +3618,7 @@ static void ws_plan(const struct ggml_cgraph * g) {
         uint8_t n = 0;
         for (int j = 0; j < GGML_MAX_SRC && g->nodes[i]->src[j]; j++) {
             const struct ggml_tensor * b = ws_base(g->nodes[i]->src[j]);
-            if (b->ne[2] <= 1 && b->data && ggml_cpu_weight_stream_hook(b, NULL) > 0) { n = 1; any = true; break; }
+            if (b->ne[2] <= 1 && b->data && ggml_cpu_weight_stream_hook(b, 0) != NULL) { n = 1; any = true; break; }
         }
         g_ws_need[i] = n;
     }
@@ -3628,21 +3634,14 @@ static void ws_stage_one(struct ggml_tensor * s) {
             return;
         }
     }
-    const size_t n = ggml_cpu_weight_stream_hook(b, NULL);
-    if (n == 0 || g_ws_n + 2 > 256) { return; }
+    if (ggml_cpu_weight_stream_hook(b, 0) == NULL || g_ws_n + 2 > 256) { return; }
     const int k = g_ws_next; g_ws_next = (g_ws_next + 1) % WS_SLOTS;
-    if (g_ws_own[k]) { ws_restore(g_ws_own[k]); g_ws_own[k] = NULL; }
-    if (g_ws_cap[k] < n + 64) {
-        ggml_aligned_free(g_ws_buf[k], g_ws_cap[k]);
-        g_ws_buf[k] = ggml_aligned_malloc(n + 64);   // 64 zero bytes past the end: a quantized dot may read past its last block
-        GGML_ASSERT(g_ws_buf[k] != NULL && "weight stream: no memory for a staging slot");
-        g_ws_cap[k] = n + 64;
-    }
-    memset((char *) g_ws_buf[k] + n, 0, 64);
-    GGML_ASSERT(ggml_cpu_weight_stream_hook(b, g_ws_buf[k]) == n && "weight stream: the read from the file failed");
+    ws_release_slot(k);
+    void * p = (void *) ggml_cpu_weight_stream_hook(b, 1);
+    GGML_ASSERT(p != NULL && "weight stream: the read from the file failed");
     g_ws_own[k] = b;
     g_ws_swap[g_ws_n].t = b; g_ws_swap[g_ws_n].data = b->data; g_ws_n++;
-    b->data = g_ws_buf[k];
+    b->data = p;
     if (s != b) { g_ws_swap[g_ws_n].t = s; g_ws_swap[g_ws_n].data = s->data; g_ws_n++; s->data = (char *) b->data + s->view_offs; }
 }
 
@@ -4015,9 +4014,10 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
 
     // don't leave affinity set on the main thread
     clear_numa_thread_affinity();
-    if (g_ws_n > 0) {   // fork: the streamed weights point back at the no-access space; the slots stay for the next graph
+    if (g_ws_n > 0 || g_ws_next != 0) {   // fork: the streamed weights point back at the no-access space, their bytes go back to the hook
+        for (int k = 0; k < WS_SLOTS; k++) { ws_release_slot(k); }
         ws_restore(NULL);
-        for (int k = 0; k < WS_SLOTS; k++) { g_ws_own[k] = NULL; }
+        g_ws_next = 0;
     }
 
     enum ggml_status ret = threadpool->ec;

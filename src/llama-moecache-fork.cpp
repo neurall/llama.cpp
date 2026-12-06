@@ -11104,6 +11104,7 @@ static void mem_ledger(const char * stage) {
 static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string & section) {
     const char * rv = moe_opt("rampool");
     if (!rv || atoi(rv) == 0 || !gpu) { return; }
+    if (ggml_backend_dev_type(gpu) == GGML_BACKEND_DEVICE_TYPE_IGPU) { return; }   // its memory is RAM: nothing to pin (user 2026-12-06 "no need to pin in igpu"), rp_setup takes plain RAM
     const size_t want0 = rp_start_want(mc, section), want = want0;
     if (want == 0) { return; }
     mc->pin_buft = ggml_backend_dev_host_buffer_type(gpu);
@@ -11244,7 +11245,9 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
         rp_pre_free(mc);
         return;
     }
-    mc->pin_buft = ggml_backend_dev_host_buffer_type(gpu);
+    // an iGPU reads plain RAM as fast as pinned (its memory is RAM) and pinned pages come out of its share: plain RAM, no pin
+    mc->pin_buft = ggml_backend_dev_type(gpu) == GGML_BACKEND_DEVICE_TYPE_IGPU ? ggml_backend_cpu_buffer_type() : ggml_backend_dev_host_buffer_type(gpu);
+    if (ggml_backend_dev_type(gpu) == GGML_BACKEND_DEVICE_TYPE_IGPU) { mc->rp_pin = nullptr; }
     const int64_t t0 = ggml_time_us();
     ggml_rampool_wait_hook_fork(evict_drain);   // a reader waiting for an expert a card puts back lands that copy itself (no wait on the main thread's step)
     g_rp_ready = false;
@@ -12666,17 +12669,110 @@ static const void * cpool_expert_ptr(const ggml_tensor * src0, int64_t e) {
     if (const auto it = g_cpool_last.find(src0); it != g_cpool_last.end()) { it->second[e].store(g_cpool_tick.load(std::memory_order_relaxed), std::memory_order_relaxed); }
     return rp_cpu_ptr(src0, e);
 }
-static size_t cpool_ws_hook(const ggml_tensor * t, void * dst) {
-    const auto it = g_ws_file.find(t);
-    if (it == g_ws_file.end()) { return 0; }
-    const size_t n = ggml_nbytes(t);
-    if (dst == nullptr) { return n; }
-    return pread_full(it->second.first, dst, n, it->second.second) ? n : 0;   // shortcut: buffered read on one thread; direct reads in parallel once measured
+// The dense stream's read-ahead: decode (and every pass) asks for the streamed weights in the same order each graph, so the order of the last graph is the
+// plan. An acquire queues the weights after it in that order until ~1 GiB is in flight or ready; 2 reader threads read them into buffers reused by size
+// (the same shapes every layer: no new allocation after the first token). A weight nobody queued is read by the asking thread.
+struct ws_buf { std::vector<uint8_t> b; };
+struct ws_ent { ws_buf * buf = nullptr; int state = 0; bool got = false; };   // state 0 queued, 1 reading, 2 ready; got: acquired (its bytes left g_wsr_ahead)
+static std::mutex g_wsr_mu;
+static std::condition_variable g_wsr_cv, g_wsr_done;
+static std::unordered_map<const ggml_tensor *, ws_ent> g_wsr;                     // queued, reading or held
+static std::deque<const ggml_tensor *> g_wsr_q;
+static std::unordered_map<size_t, std::vector<ws_buf *>> g_wsr_free;              // by size
+static std::vector<const ggml_tensor *> g_ws_order, g_ws_cur;                     // the last graph's order, this graph's
+static std::unordered_map<const ggml_tensor *, size_t> g_ws_pos;                  // position in g_ws_order
+static size_t g_wsr_ahead = 0;                                                    // bytes queued, reading or read and not yet acquired
+static std::vector<std::thread> g_wsr_thr;
+static ws_buf * wsr_take(size_t n) {   // g_wsr_mu held
+    auto & v = g_wsr_free[n];
+    if (!v.empty()) { ws_buf * b = v.back(); v.pop_back(); return b; }
+    ws_buf * b = new ws_buf();
+    b->b.assign(n + 64, 0);   // 64 zero bytes behind: a quantized dot may read past its last block
+    return b;
+}
+static void wsr_reader() {
+    std::unique_lock<std::mutex> lk(g_wsr_mu);
+    for (;;) {
+        g_wsr_cv.wait(lk, [] { return !g_wsr_q.empty(); });
+        const ggml_tensor * t = g_wsr_q.front(); g_wsr_q.pop_front();
+        auto it = g_wsr.find(t);
+        if (it == g_wsr.end() || it->second.state != 0) { continue; }
+        it->second.state = 1;
+        const size_t n = ggml_nbytes(t);
+        ws_buf * b = wsr_take(n);
+        const auto loc = g_ws_file[t];
+        lk.unlock();
+        const bool ok = pread_full(loc.first, b->b.data(), n, loc.second);
+        lk.lock();
+        GGML_ASSERT(ok && "weight stream: the read from the file failed");
+        auto & e = g_wsr[t];
+        e.buf = b; e.state = 2;
+        g_wsr_done.notify_all();
+    }
+}
+static void wsr_queue(const ggml_tensor * t) {   // g_wsr_mu held
+    if (g_wsr.count(t)) { return; }
+    g_wsr[t] = ws_ent{};
+    g_wsr_q.push_back(t);
+    g_wsr_ahead += ggml_nbytes(t);
+    g_wsr_cv.notify_one();
+}
+static const void * cpool_ws_hook(const ggml_tensor * t, int op) {
+    if (g_ws_file.find(t) == g_ws_file.end()) { return nullptr; }
+    if (op == 0) { return t; }
+    std::unique_lock<std::mutex> lk(g_wsr_mu);
+    if (op == 2) {
+        auto it = g_wsr.find(t);
+        if (it != g_wsr.end() && it->second.state == 2) { g_wsr_free[ggml_nbytes(t)].push_back(it->second.buf); g_wsr.erase(it); }
+        return nullptr;
+    }
+    g_ws_cur.push_back(t);
+    if (g_wsr_thr.empty()) { for (int i = 0; i < 2; ++i) { g_wsr_thr.emplace_back(wsr_reader); g_wsr_thr.back().detach(); } }
+    static const size_t ahead_max = [] { const char * v = moe_opt("ws-ahead-mb"); return (size_t) (v ? atoll(v) : 1024) << 20; }();   // --moe ws-ahead-mb=N
+    wsr_queue(t);
+    if (const auto p = g_ws_pos.find(t); p != g_ws_pos.end()) {
+        for (size_t k = 1; k < g_ws_order.size() && g_wsr_ahead < ahead_max; ++k) { wsr_queue(g_ws_order[(p->second + k) % g_ws_order.size()]); }   // past the end: the next graph's first
+    }
+    auto it = g_wsr.find(t);
+    if (it->second.state == 0) {   // not started: this thread reads it (the readers are busy with the ones after it)
+        it->second.state = 1;
+        const size_t n = ggml_nbytes(t);
+        ws_buf * b = wsr_take(n);
+        const auto loc = g_ws_file[t];
+        lk.unlock();
+        const bool ok = pread_full(loc.first, b->b.data(), n, loc.second);
+        lk.lock();
+        GGML_ASSERT(ok && "weight stream: the read from the file failed");
+        auto & e = g_wsr[t];
+        e.buf = b; e.state = 2;
+    }
+    g_wsr_done.wait(lk, [t] { return g_wsr[t].state == 2; });
+    auto & e = g_wsr[t];
+    if (!e.got) { e.got = true; g_wsr_ahead -= std::min(g_wsr_ahead, ggml_nbytes(t)); }
+    return e.buf->b.data();
+}
+static void wsr_graph_end() {   // the order of this graph is the plan of the next
+    std::lock_guard<std::mutex> lk(g_wsr_mu);
+    if (g_ws_cur.empty()) { return; }
+    g_ws_order.swap(g_ws_cur);
+    g_ws_cur.clear();
+    g_ws_pos.clear();
+    for (size_t i = 0; i < g_ws_order.size(); ++i) { g_ws_pos.emplace(g_ws_order[i], i); }
+    for (auto it = g_wsr.begin(); it != g_wsr.end(); ) {   // read ahead for a graph of another shape: its bytes go back
+        if (it->second.state == 2 && !it->second.got && !g_ws_pos.count(it->first)) {
+            g_wsr_free[ggml_nbytes(it->first)].push_back(it->second.buf);
+            g_wsr_ahead -= std::min(g_wsr_ahead, ggml_nbytes(it->first));
+            it = g_wsr.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 void llama_moe_cpu_pool_tick_fork() {   // a graph starts (llama_context::graph_compute): what the one before asked for may be evicted
     if (!g_cpool_on) { return; }
     g_cpool_tick.fetch_add(1, std::memory_order_relaxed);
     ggml_rampool_graph_fork();
+    wsr_graph_end();
 }
 void llama_moe_cpu_pool_fork(const llama_model & model) {
     bool llama_loader_noaccess_fork(const void * p);
@@ -12720,10 +12816,10 @@ void llama_moe_cpu_pool_fork(const llama_model & model) {
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(cpool_expert_ptr); }
     }
     if (n_ws > 0) {
-        if (auto set = (void (*)(size_t (*)(const ggml_tensor *, void *))) cpu_proc_fork("ggml_backend_cpu_set_weight_stream_hook")) { set(cpool_ws_hook); }
+        if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int))) cpu_proc_fork("ggml_backend_cpu_set_weight_stream_hook")) { set(cpool_ws_hook); }
     }
     LLAMA_LOG_WARN("moe-cache: CPU only: %zu expert tensors (%.1f GiB) in the RAM pool of %.1f GiB%s, the rest read from the SSD into its coldest blocks; %zu dense weights "
-            "(%.1f GiB) read from the file before their node\n", n_exp, b_exp / 1073741824.0, pool ? want / 1073741824.0 : 0.0, pool ? "" : " (no pool: every expert from the file)",
+            "(%.1f GiB) read from the file ahead of their node (the last graph's order)\n", n_exp, b_exp / 1073741824.0, pool ? want / 1073741824.0 : 0.0, pool ? "" : " (no pool: every expert from the file)",
             n_ws, b_ws / 1073741824.0);
 }
 static const llama_layer * gate_up_split_layer(const llama_model & model, size_t il, std::vector<uint8_t> & tmp) {

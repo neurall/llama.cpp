@@ -674,11 +674,11 @@ extern "C" {
 const void * (*ggml_cpu_expert_ptr_hook)(const struct ggml_tensor * src0, int64_t expert) = nullptr;
 }
 static void ggml_backend_cpu_set_expert_ptr_hook(const void * (*hook)(const struct ggml_tensor *, int64_t)) { ggml_cpu_expert_ptr_hook = hook; }
-// fork: a dense weight past the RAM budget on a box without a card, read from its file into a staging slot before its node (ggml-cpu.c ws_stage); nullptr: off
+// fork: a dense weight past the RAM budget on a box without a card: its bytes from the hook before its node (ggml-cpu.c ws_stage); nullptr: off
 extern "C" {
-size_t (*ggml_cpu_weight_stream_hook)(const struct ggml_tensor * t, void * dst) = nullptr;
+const void * (*ggml_cpu_weight_stream_hook)(const struct ggml_tensor * t, int op) = nullptr;   // ops: ggml-cpu.c ws_stage
 }
-static void ggml_backend_cpu_set_weight_stream_hook(size_t (*hook)(const struct ggml_tensor *, void *)) { ggml_cpu_weight_stream_hook = hook; }
+static void ggml_backend_cpu_set_weight_stream_hook(const void * (*hook)(const struct ggml_tensor *, int)) { ggml_cpu_weight_stream_hook = hook; }
 
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     if (strcmp(name, "ggml_backend_cpu_set_expert_ptr_hook") == 0) {
