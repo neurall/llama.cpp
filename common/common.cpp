@@ -2314,6 +2314,7 @@ static void common_auto_pin(common_params & params) {
         // come after the pin (the scheduler's read ring, layer-major's state rows, the CPU side of the graphs, the RAM pool's first piece) need commit beyond the
         // 0.5 GiB reserve. Ergo 8g sim (12-05): the add-back made the pin 9.7 instead of 6.2 GiB, 0.14 GiB of commit was left, the ring (512 MiB) and the state
         // rows (493 MiB) were refused and every cell failed; at 6.2 GiB 3.6 GiB stayed free and it ran. A whole pin (Inkling W10) keeps the add-back.
+        const size_t pass_buf = common_pass_buffer_reserve(params);   // the largest prompt pass's host buffer, also taken off the part pin's commit below
         size_t avail_part = avail;
 #if defined(_WIN32)
         {   // fork: the devices' allocations still to come are committed too (WDDM): the pin leaves them their share of the commit, free VRAM as their ceiling.
@@ -2337,7 +2338,9 @@ static void common_auto_pin(common_params & params) {
             // ran out of it (bad_alloc in a ring) when the pin and the VRAM pool took all but 2 GiB; cutting the VRAM pool instead lost the layer-major hold
             const size_t keep_host = (size_t) 1 << 30;
             const size_t part = host_room_fork_calc(phys, commit, host_job_room_fork(), vram);
-            avail_part = std::min(avail_part, part > keep_host ? part - keep_host : 0);
+            // and the largest prompt pass's host buffer, allocated after the pin: the sim with the same rule pinned 10.8 GiB of dense, the VRAM pool took the rest of
+            // the commit and the bell's host chains aborted (r1u/r1v Ergo 6.8g/28g/20 GiB, 12-06)
+            avail_part = std::min(avail_part, part > keep_host + pass_buf ? part - keep_host - pass_buf : 0);
             if (room < avail) {
                 LOG_INF("%s: %.1f GiB of host memory for the pin: %.1f GiB of commit left less %.1f GiB of free VRAM the devices commit too (RAM %.1f GiB free)\n", __func__,
                         room / 1073741824.0, commit / 1073741824.0, vram / 1073741824.0, phys / 1073741824.0);
@@ -2362,7 +2365,7 @@ static void common_auto_pin(common_params & params) {
                 // and 1 GiB for the host work after the pool plus the 0.5 GiB reserve Windows' commit room keeps (host_room_fork_calc): with 1 GiB alone
                 // the sim ran out of commit after the VRAM pool and the bell's host chains aborted (r1u Ergo 6.8g/28g/20 GiB commit, 12-06)
                 const size_t keep_sim = ((size_t) 3 << 30) / 2;
-                const size_t room_part = left > vram + keep_sim ? left - vram - keep_sim : 0;
+                const size_t room_part = left > vram + keep_sim + pass_buf ? left - vram - keep_sim - pass_buf : 0;   // and the pass buffer, as Windows
                 LOG_INF("%s: sim-commit: %.1f GiB for a whole pin, %.1f GiB for a part pin (%.1f GiB of commit left less %.1f GiB of free VRAM)\n", __func__,
                         room / 1073741824.0, room_part / 1073741824.0, left / 1073741824.0, vram / 1073741824.0);
                 avail = std::min(avail, room);
@@ -2372,7 +2375,6 @@ static void common_auto_pin(common_params & params) {
 #endif
         // RAM kept for the system, the KV cache in RAM and the page cache of the mapped rest: a tenth of the machine, at least 4 GiB (user 2026-11-02: a share, not 12 GiB on any machine; was 0 when
         // the model fitted and 4 GiB when it did not until 2026-10-21), plus the largest prompt pass's pinned host buffer (user 2026-10-22: a full-size pass comes before how much of the model is pinned)
-        const size_t pass_buf = common_pass_buffer_reserve(params);
         const size_t ram_total = common_ram_total();
         // kept free at the pool's start (user 2026-12-05: "keep only 4g reserved for os. rest pool", every other allocation lives in the pool heap; "no fixed no if
         // it works"): the OS's 4 GiB (rp_grow_floor's) plus the largest prompt pass's pinned host buffer, the one allocation beside the pool. The 8 GiB of 12-04 cut
