@@ -236,6 +236,7 @@ extern "C" void ggml_backend_sched_upload_runs_fork(ggml_backend_sched_t sched, 
 extern "C" bool ggml_backend_sched_batch_reads_fork(void);   // ggml-backend.cpp: --moe batch-reads is on (SSD streaming only)
 extern "C" int ggml_backend_sched_gpu_ran_fork(void);    // ggml-backend.cpp: the non-CPU splits of the running compute that were issued (a failed call before any: never run)
 extern "C" void llama_moe_fallback_decode_cpu_fork(const char * node);
+extern "C" GGML_API void ggml_backend_sched_splits_desc_fork(ggml_backend_sched_t sched, char * out, size_t cap);   // ggml-backend.cpp
 extern "C" void ggml_backend_sched_link_add_fork(ggml_backend_dev_t dst, ggml_backend_dev_t src, uint64_t n);   // the same for any input: src NULL = host memory
 bool     llama_kv_parts_on_fork();   // llama-kv-cache.cpp: the attention runs on several cards now (--moe attn-split)
 bool     llama_moe_cache_kv_parts_fork(ggml_backend_sched_t sched, bool on, char * note, size_t note_size);   // llama-moecache-fork.cpp: the KV rows move
@@ -7748,6 +7749,11 @@ ggml_status llama_context::graph_compute(
             if (known) {
                 team = t ? 1 : 0;
                 if (t) { llama_moe_fallback_decode_cpu_fork(t->name); }   // the request's FALLBACKS line (llama-moecache-fork.cpp)
+                {   // the decode graph's splits once (C = CPU, G = card; first node / inputs): where the scheduler waits for the CPU between the card's splits
+                    char d[2048];
+                    ggml_backend_sched_splits_desc_fork(sched.get(), d, sizeof d);
+                    LLAMA_LOG_WARN("%s: decode graph splits (%d): %s\n", __func__, ggml_backend_sched_get_n_splits(sched.get()), d);
+                }
                 LLAMA_LOG_WARN("%s: the decode graph %s\n", __func__, t ? format("computes on the CPU every token (%s %s): its %d threads spin beside the bell pool",
                                ggml_op_desc(t), t->name, n_threads).c_str() : "has no CPU node for the thread team (it waits)");
             }
