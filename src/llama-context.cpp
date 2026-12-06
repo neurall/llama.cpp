@@ -6678,9 +6678,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         std::vector<llama_seq_id *> b_sid(n_all, &b_s0);
         std::vector<int8_t> b_out(n_all, 0);
         llama_moe_last_pass_fork(false);
-        // the call's token ids beside the state rows: a builder whose FFN reads them (DeepSeek 4's hash-routed layers) gets them; none when a token has no id
+        // the call's token ids beside the state rows, only for an arch whose FFN reads them (DeepSeek 4's hash-routed layers): with ids set, the heat
+        // collector, the row read-ahead and the position layout take other paths, so the other archs keep their FFN halves without them
         std::vector<llama_token> b_tok;
-        if (batch_inp.tokens.size() == n_all) {
+        if (model.arch == LLM_ARCH_DEEPSEEK4 && batch_inp.tokens.size() == n_all) {
             b_tok.reserve(n_all);
             for (const auto & t : batch_inp.tokens) { if (t.id == LLAMA_TOKEN_NULL || t.has_embd) { b_tok.clear(); break; } b_tok.push_back(t.id); }
         }
