@@ -1666,6 +1666,8 @@ void ggml_backend_set_split_callback(ggml_backend_split_cb_t cb, void * user_dat
 static ggml_backend_split_bell_cb_t g_split_bell_cb = NULL;
 static void *                       g_split_bell_ud = NULL;
 
+// fork: where the scheduler thread's time goes in big graphs (one line every 8 of them, the decode's 1000-split graphs): launches, waits for the bell thread
+static int64_t g_sched_tl_fork = 0, g_sched_tb_fork = 0;
 struct ggml_sched_bell_thread {
     std::thread             thread;
     std::mutex              mu;
@@ -5122,9 +5124,24 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // use the host) or to the graph's end. With the wait right after the launch, the scheduler thread read no streamed dense weight while the bell of the
     // layer before was served: W10 Ergo decode 12.2 s a token = 6.6 s of dense reads + the bells, one after the other. GGML_SCHED_BELL_DEFER=0: the old wait.
     static const bool bell_defer = !(getenv("GGML_SCHED_BELL_DEFER") && atoi(getenv("GGML_SCHED_BELL_DEFER")) == 0);
+    const int64_t tg0 = ggml_time_us();
+    struct graph_time_t {
+        int64_t t0; int n;
+        ~graph_time_t() {
+            static int64_t s_wall = 0, s_l = 0, s_b = 0, s_n = 0;
+            if (n < 300) { return; }
+            s_wall += ggml_time_us() - t0; s_l += g_sched_tl_fork; s_b += g_sched_tb_fork; s_n++;
+            if (s_n == 8) {
+                GGML_LOG_WARN("sched time: %lld graphs of %d splits, %.1f ms a graph on the scheduler thread: launches %.1f, waits for the bell thread %.1f, the rest (input copies, weight reads) %.1f\n",
+                        (long long) s_n, n, s_wall/1e3/s_n, s_l/1e3/s_n, s_b/1e3/s_n, (s_wall - s_l - s_b)/1e3/s_n);
+                s_wall = s_l = s_b = s_n = 0;
+            }
+            g_sched_tl_fork = g_sched_tb_fork = 0;
+        }
+    } graph_time{ tg0, sched->n_splits };
     struct bell_pending_t {
         bool on = false;
-        void wait() { if (on) { g_bell_thread->wait(); g_bell_cancel_fork.store(0); on = false; } }
+        void wait() { if (on) { const int64_t tw0 = ggml_time_us(); g_bell_thread->wait(); g_sched_tb_fork += ggml_time_us() - tw0; g_bell_cancel_fork.store(0); on = false; } }
         ~bell_pending_t() { wait(); }   // every way out of the loop, the failed launches' returns included
     } bell_pending;
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
@@ -5483,7 +5500,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                     ggml_sched_node_dump(sched, split_id, nj, nan_graph2);
                 }
             } else {
-                NVTX_PUSH("LAUNCH graph_compute_async"); ec = ggml_backend_graph_compute_async(split_backend, &split->graph); NVTX_POP();
+                NVTX_PUSH("LAUNCH graph_compute_async"); { const int64_t tl0 = ggml_time_us(); ec = ggml_backend_graph_compute_async(split_backend, &split->graph); g_sched_tl_fork += ggml_time_us() - tl0; } NVTX_POP();
             }
             if (ec == GGML_STATUS_SUCCESS && ggml_backend_dev_type(ggml_backend_get_device(split_backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) { g_sched_gpu_ran_fork++; }
             if (bells && ec != GGML_STATUS_SUCCESS) {
