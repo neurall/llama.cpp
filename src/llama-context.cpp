@@ -6187,7 +6187,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     } lm_tfix;
     bool lm_said = false;   // this call's DECISION layer_major line went out (one a prompt call, user 2026-12-04: "all planner decisions logged with unique keywords")
-    const bool lm_replay = memory && memory->can_replay_fork();   // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below
+    // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below. Rollback snapshots (n_rs_seq, a speculative draft on a
+    // recurrent model) make the recurrent part refuse to replay: Qwen4 + its MTP draft aborted at the second request's first layer group
+    const bool lm_replay = memory && memory->can_replay_fork() && cparams.n_rs_seq == 0;
     if (lm_size != 0 && !lm_replay && lm_any && n_tokens_all > (int64_t) n_ubatch_call) {
         static int said_nr = 0;
         lm_said = true; if (said_nr++ < 4) { LLAMA_LOG_WARN("DECISION layer_major: rule=memory tokens=%lld mode=passes (this memory cannot replay a pass view)\n", (long long) n_tokens_all); }
