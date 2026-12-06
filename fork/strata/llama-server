@@ -21,7 +21,12 @@ done
 [ -n "$model" ] || { echo "strata stand-in: no -m MODEL" >&2; exit 2; }
 arm=$(basename "$(dirname "$0")")
 IFS=, read -ra vis <<< "${CUDA_VISIBLE_DEVICES:-0,1}"; gpus=$(seq -s, 0 $((${#vis[@]} - 1)))   # CUDA_VISIBLE_DEVICES=0 = one card (the engine counts the visible cards from 0)
-args=(--yes --no-tui --model-path "$model" --gpu "$gpus" --context 32k --parallel 1 --vision off --tune skip --access local --port "$port" --no-api-key --data-dir /p/bw/sh/models)
+# a model Strata prepared from our GGUF (strata install --gguf-dir) starts by its name: its launch refuses the file path ("not a model size Strata knows")
+case "$(basename "$model")" in
+    Qwen4-35B-A3B-UD-IQ4_XS-*) mpick=(--family qwen4-35b-a3b --model ud-iq4_xs) ;;
+    *) mpick=(--model-path "$model") ;;
+esac
+args=(--yes --no-tui "${mpick[@]}" --gpu "$gpus" --context 32k --parallel 1 --vision off --tune skip --access local --port "$port" --no-api-key --data-dir /p/bw/sh/models)
 case "$arm" in
     *-plain) args+=(--kv fp16 --drafting off --mtp off) ;;
     *-nomtp) args+=(--kv fp16 --drafting off --mtp off) ;;   # as W10's w10cell --plain: no MTP / DFlash2, prompt lookup (suffix drafts) on
