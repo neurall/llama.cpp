@@ -6122,6 +6122,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork: the KV zone holds this call's cells before find_slot asks for them, in whole pads, nothing ahead (user 2026-11-11: no growth steps)
     bool llama_moe_cache_kv_tail_grow_fork(ggml_backend_sched_t sched, uint32_t n);   // llama-moecache-fork.cpp (no header edit)
     if (cparams.moe_cache && memory) { llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all); }
+    // a draft whose KV records sit in the target's zone (MTP own head) writes cells ahead of the target: grown only by the target's calls, the zone
+    // refused the draft's cell at each pad edge ("does not cover cell 15872 of a 1-token ubatch", Qwen4 MTP, 4 draft calls lost in 1024 tokens, 2026-12-06)
+    else if (memory && cparams.ctx_other && cparams.ctx_other->get_cparams().moe_cache) {
+        cparams.ctx_other->synchronize();   // the target's graphs are done with the blocks a grown zone takes
+        llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all);
+    }
     const uint32_t n_ubatch_split = g_split_sub && cparams.moe_cache ? (llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_tokens_all), n_tokens_all) : 0;
     // fork: the pipeline overlaps a call's passes across the cards, and a call of one pass leaves it nothing: the cache path plans one pass a call up to its ceiling
     // (Qwen3.6 12k: calls of 6912 tokens, one pass each, 2026-11-26). Under the pipeline every expert stays in its block (llama-pipe-fork.h), so a pass more uploads
