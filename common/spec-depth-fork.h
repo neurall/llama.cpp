@@ -322,22 +322,22 @@ struct spec_window_fork {
         for (int s = t - 1; s >= 1; --s) { if (measured(s)) { c = std::max(c, cost[s] / cw[s]); break; } }   // more rows never cost less
         return c;
     }
-    // drafts to verify of a proposal of n_prop (0: none, the round runs one row)
-    int pick(int n_prop) {
+    // drafts to verify of a proposal of n_prop (0: none, the round runs one row); best() only says it, pick() also starts that window's round
+    int pick(int n_prop) { const int b = best(n_prop); cur_t = b + 1; return b; }
+    int best(int n_prop) {
         n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
-        int best = 0;
+        int b = 0;
         double r_best = -1.0;
         for (int j = 0; j <= n_prop; ++j) {
             const double c = cost_est(j + 1);
             if (c < 0.0) {   // not enough measured: try the smallest size not measured yet
-                best = j;
+                b = j;
                 snprintf(why, sizeof(why), "spec window: %d drafts of %d to measure a %d-row round", j, n_prop, j + 1);
                 break;
             }
             const double r = tokens(j) / c;
-            if (r > r_best) { r_best = r; best = j; }
+            if (r > r_best) { r_best = r; b = j; }
         }
-        cur_t = best + 1;
-        return best;
+        return b;
     }
 };

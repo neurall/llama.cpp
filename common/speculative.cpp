@@ -2715,7 +2715,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 // fork: the round's own cap too (dp.n_max: the depth the server asked for this round). Only the configured maximum stopped the chain: at depth 1
                 // it decoded draft steps up to that maximum (or until a weak one) and the caller cut them off again ("truncating draft"). CUPTI trace,
                 // Qwen3.8 Flash Next, depth 1, 2026-11-28: two draft decodes with a vocabulary-wide head a round where one is read
-                if (params.n_max <= (int) result.size() || (dp.n_max > 0 && dp.n_max <= (int) result.size())) {
+                if (params.n_max <= (int) result.size() || (dp.n_max > 0 && dp.n_max <= (int) result.size()) || (dp.n_max_model >= 0 && dp.n_max_model <= (int) result.size())) {
                     drafting[seq_id] = false;
                     n_drafting--;
                     continue;
@@ -4027,6 +4027,7 @@ void common_speculative_draft(common_speculative * spec) {
             // a new draft has been sampled
             if (dp.drafting && !result.empty()) {
                 dp.drafting = false;
+                dp.drafted_by = (int32_t) impl->type;   // fork: which drafter (the server keeps a window policy per kind)
 
                 if (dp.n_max > 0) {
                     if (!result.empty() && (int) result.size() > dp.n_max) {

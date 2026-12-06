@@ -421,11 +421,13 @@ struct server_slot {
     bool spec_is_replay = false;
     std::mt19937 spec_synth_rng;
     mutable spec_depth_fork spec_tune;
-    mutable spec_window_fork spec_win;   // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
-    // a lookup draft (no draft model) with the target park on: the window follows each proposal; otherwise the depth tuner holds one depth (a change rebuilt the graph)
+    mutable spec_window_fork spec_win;       // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
+    mutable spec_window_fork spec_win_mtp;   // fork: the same for a model draft (MTP head, draft model): its own round costs, each of its drafts is a step of its own
+    // with the target park on, the window follows each proposal and the drafter that made it (lookup first: a match skips the model draft, as Strata's
+    // DraftPolicy); park off: the depth tuner holds one depth (a change rebuilt the graph)
     bool spec_window_on() const {
         static const bool park = [] { const char * e = getenv("LLAMA_TGT_PARK"); const char * m = llama_moe_get_opt("tgt-park"); return !(e && atoi(e) == 0) && !(m && atoi(m) == 0); }();
-        return park && spec && ctx_dft == nullptr;
+        return park && spec;
     }
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
@@ -558,6 +560,7 @@ struct server_slot {
         spec_is_replay = false;
         spec_tune.begin();   // fork: what the rounds before showed is kept, the pause is no round
         spec_win.begin();
+        spec_win_mtp.begin();
 
         last_nl_pos    = 0;
         generated      = {};
@@ -745,7 +748,9 @@ struct server_slot {
         }
 
         if (spec && spec_window_on()) {   // the proposal's full length: the window is cut once it is known (spec_win.pick)
-            spec_win.round(ggml_time_us(), stats.n_gen);
+            const int64_t now = ggml_time_us();
+            spec_win.round(now, stats.n_gen);
+            spec_win_mtp.round(now, stats.n_gen);
             n_draft_max = std::min(n_draft_max, common_speculative_n_max(spec));
         } else if (spec) {
             n_draft_max = std::min(n_draft_max, spec_depth(stats.n_gen, common_speculative_n_max(spec)));
@@ -4166,6 +4171,8 @@ private:
                             /* .result_q = */ spec_reject ? &slot.spec_draft_q : nullptr,
                             /* .temp     = */ slot.task->params.sampling.temp,
                             /* .seed     = */ slot.task->params.sampling.seed,
+                            /* .n_max_model = */ slot.spec_window_on() && slot.ctx_dft ? slot.spec_win_mtp.best(n_draft_max) : -1,
+                            /* .drafted_by  = */ -1,
                         };
 
                         drafting.push_back(&slot);
@@ -4190,8 +4197,12 @@ private:
             auto & ckpt  = slot.spec_ckpt;
 
             if (slot.spec_window_on()) {   // fork: the drafts worth verifying of this proposal, by measured acceptance and round time per window size
-                const size_t j = (size_t) slot.spec_win.pick((int) draft.size());
-                if (slot.spec_win.why[0]) { SLT_INF(slot, "%s\n", slot.spec_win.why); slot.spec_win.why[0] = 0; }
+                const int by = common_speculative_get_draft_params(spec.get(), slot.id).drafted_by;
+                const bool lookup = by < 0 || by == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K ||
+                                    by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V || by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || by == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
+                auto & win = lookup ? slot.spec_win : slot.spec_win_mtp;
+                const size_t j = (size_t) win.pick((int) draft.size());
+                if (win.why[0]) { SLT_INF(slot, "%s (%s)\n", win.why, lookup ? "lookup" : "model draft"); win.why[0] = 0; }
                 if (draft.size() > j) { draft.resize(j); }
                 if (slot.spec_draft_q.size() > j) { slot.spec_draft_q.resize(j); }
             }
