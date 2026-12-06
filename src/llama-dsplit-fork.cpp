@@ -770,9 +770,14 @@ static std::string rls_key(const char * what) {
 }
 // --moe verify: its readbacks run inside the timed calls, so its samples are no path's time; a verify row stored a decode chain posterior with the upload x11.2
 // and the next row of the build (fillread2, GLM 3.0 100 tokens) read one card 24.08 s against 2.27, tried the split: 5.6 s against about 2.1
+// No stored planner state (user 2026-12-06: "why is planner using stored stuff. it just proven to hurt us again"): the posteriors, the split factors, the
+// decode chain's parts and the KV measurements are learned in this process only. W10 Qwen3.6 12k: stored prompt-path posteriors of another session (cold and
+// warm passes mixed) made k x2 / k x4 the picks, 30% slower than the stream measured here (bug-log, test-bugreplay-fork). --moe planner-state=1 reads and
+// writes the state file as before (to replay an old run only).
 static bool dsplit_state_on() {
     static const bool verify = [] { const char * e = llama_moe_get_opt("verify"); return e && atoi(e) != 0; }();
-    return !verify && !g_calib_section.empty() && !g_hw_key.empty() && llama_moe_get_opt("build-id");   // no build id (a tool without common's setup): session only
+    static const bool on = [] { const char * e = llama_moe_get_opt("planner-state"); return e && atoi(e) != 0; }();
+    return on && !verify && !g_calib_section.empty() && !g_hw_key.empty() && llama_moe_get_opt("build-id");   // no build id (a tool without common's setup): session only
 }
 // ---- dense-split factors learned from every request (user 2026-10-25: "any request measures and stores ... per GPU per token times"; "decide dense on or off
 // from them for a given prompt length") ------------------------------------------------------------------------------------------------------------------------
