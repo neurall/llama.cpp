@@ -13283,6 +13283,28 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     typedef void (*limits_t)(ggml_backend_buffer_type_t, size_t *, size_t *);
                     if (auto lim = (limits_t) llama_fork_proc_dev(ggml_backend_buft_get_device(buft), "ggml_backend_fork_buft_limits_fork")) { lim(buft, &max_alloc, &max_span); }
                 }
+                // WDDM commits the pool against the system commit: it leaves 4 GiB of commit for the host work after it (the prompt pass host buffer, the CPU's expert reads into each
+                // thread's ring of 8 slices, the jit slots, the graphs' host side). W10 4060 Ergo r1q_w10 2026-12-06: 2.23 GiB left after the pool, a
+                // 17 MiB host buffer refused and a CPU thread's ring threw bad_alloc in the warm-up. The last class gives the blocks, never under one layer
+                if (!order.empty()) {   // before the layout (tail area, buffer plan) and either allocation: after the VMM room buffer it never ran (W10 r1t_w10, 1.64 GiB left)
+                    size_t ph = 0, cl = SIZE_MAX;
+#ifdef _WIN32
+                    host_room_fork(&ph, &cl);
+#else
+                    cl = ggml_sim_commit_left_fork();   // GGML_SIM_COMMIT_MB emulates the same (PC1 eb-8g r1q: 0.0 MiB left after the pool, jit slot refused)
+#endif
+                    const size_t keep = (size_t) 4 << 30;   // the prompt pass host buffer (1.8 GiB at 2304 tokens) + rings 1.1 + jit 0.4
+                    const size_t c = order.back(), B = pl.cls[c].B;
+                    const int32_t E = (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2];
+                    if (cl != SIZE_MAX && total + keep > cl) {
+                        const int32_t cut = (int32_t) std::min<size_t>((size_t) std::max(0, nblk[c] - E), (total + keep - cl + B - 1) / B);
+                        if (cut > 0) {
+                            nblk[c] -= cut; total -= (size_t) cut * B;
+                            LLAMA_LOG_WARN("%s: the MoE cache pool on %s leaves 4 GiB of commit for the host: %d blocks fewer (%.1f MiB, %.1f GiB of commit left)\n",
+                                    __func__, ggml_backend_buft_name(buft), cut, total / 1048576.0, cl / 1073741824.0);
+                        }
+                    }
+                }
                 size_t longest_run = 0;
                 for (size_t c : order) { longest_run = std::max(longest_run, (size_t) nblk[c] * pl.cls[c].B + 4096); }
                 const poolx_buf_plan bplan = poolx_buffer_plan(total, longest_run, max_alloc, max_span);
@@ -13356,28 +13378,6 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         if (!pbuf) {
                             room_max = 0;
                             LLAMA_LOG_WARN("%s: no VMM pool on %s: a plain buffer, CUDA's %.0f MiB tail area cannot be handed to it\n", __func__, ggml_backend_buft_name(buft), area_b / 1048576.0);
-                        }
-                    }
-                    // WDDM commits the pool against the system commit: it leaves 4 GiB of commit for the host work after it (the prompt pass host buffer, the CPU's expert reads into each
-                    // thread's ring of 8 slices, the jit slots, the graphs' host side). W10 4060 Ergo r1q_w10 2026-12-06: 2.23 GiB left after the pool, a
-                    // 17 MiB host buffer refused and a CPU thread's ring threw bad_alloc in the warm-up. The last class gives the blocks, never under one layer
-                    if (!pbuf && !order.empty()) {
-                        size_t ph = 0, cl = SIZE_MAX;
-#ifdef _WIN32
-                        host_room_fork(&ph, &cl);
-#else
-                        cl = ggml_sim_commit_left_fork();   // GGML_SIM_COMMIT_MB emulates the same (PC1 eb-8g r1q: 0.0 MiB left after the pool, jit slot refused)
-#endif
-                        const size_t keep = (size_t) 4 << 30;   // the prompt pass host buffer (1.8 GiB at 2304 tokens) + rings 1.1 + jit 0.4
-                        const size_t c = order.back(), B = pl.cls[c].B;
-                        const int32_t E = (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2];
-                        if (cl != SIZE_MAX && total + keep > cl) {
-                            const int32_t cut = (int32_t) std::min<size_t>((size_t) std::max(0, nblk[c] - E), (total + keep - cl + B - 1) / B);
-                            if (cut > 0) {
-                                nblk[c] -= cut; total -= (size_t) cut * B;
-                                LLAMA_LOG_WARN("%s: the MoE cache pool on %s leaves 4 GiB of commit for the host: %d blocks fewer (%.1f MiB, %.1f GiB of commit left)\n",
-                                        __func__, ggml_backend_buft_name(buft), cut, total / 1048576.0, cl / 1073741824.0);
-                            }
                         }
                     }
                     if (!pbuf) { pbuf = ggml_backend_buft_alloc_buffer(buft, total); }
