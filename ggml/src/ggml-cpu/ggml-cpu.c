@@ -3588,6 +3588,7 @@ static const struct ggml_tensor * g_ws_own[WS_SLOTS];
 static int     g_ws_next;
 static uint8_t * g_ws_need;   // per node of the running graph: 1 = a source is streamed
 static int     g_ws_need_n;
+static int     g_ws_need_cap;
 
 static const struct ggml_tensor * ws_base(const struct ggml_tensor * s) { return s->view_src ? s->view_src : s; }
 
@@ -3605,7 +3606,7 @@ static void ws_restore(const struct ggml_tensor * owner) {   // the weights stag
 static void ws_plan(const struct ggml_cgraph * g) {
     g_ws_need_n = 0;
     if (ggml_cpu_weight_stream_hook == NULL) { return; }
-    if (g_ws_need == NULL || g_ws_need_n < g->n_nodes) { free(g_ws_need); g_ws_need = (uint8_t *) malloc((size_t) g->n_nodes); }
+    if (g_ws_need_cap < g->n_nodes) { free(g_ws_need); g_ws_need = (uint8_t *) malloc((size_t) g->n_nodes); GGML_ASSERT(g_ws_need); g_ws_need_cap = g->n_nodes; }
     bool any = false;
     for (int i = 0; i < g->n_nodes; i++) {
         uint8_t n = 0;

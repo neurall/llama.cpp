@@ -1662,7 +1662,18 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // avoid using a host buffer when using mmap, except for as much as the pin budget allows (fork): a model that does not fit pinned RAM is pinned as far as
         // the RAM and the huge-page pool reach, in tensor order, and the rest is mapped (--moe pin-budget=BYTES, set by common_init_from_params)
         auto * buft_dev = ggml_backend_buft_get_device(buft);
-        if ((use_mmap || g_pool_nomap) && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
+        // fork: no card for the layers (CPU only): the CPU's own buffer type takes the same rule, the experts past the budget go to the RAM pool and the dense past it
+        // stream from the file (ggml-cpu.c ws_stage); without this the whole model was one CPU buffer (Ergo 263 GiB refused on 28 GB RAM, 2026-12-06)
+        const bool cpu_only_layers = [&] {
+            if (!buft_list_layer) { return false; }
+            for (const auto & c : *buft_list_layer) { auto * d = ggml_backend_buft_get_device(c.second); if (d && ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_CPU) { return false; } }
+            return true;
+        }();
+        auto * cpu_dev0 = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        // any CPU buffer type (a repack one too: the pool and the stream hand the kernels plain file bytes, so such a weight loses its repack)
+        const bool cpu_pool = cpu_only_layers && cpu_dev0 && buft_dev == cpu_dev0;
+        bool budget_counted = false;   // the rule below must not count it twice
+        if ((use_mmap || g_pool_nomap) && buft_dev && (buft == ggml_backend_dev_host_buffer_type(buft_dev) || (g_pool_nomap && cpu_pool))) {
             // a table read by rows on demand is never pinned, whatever the budget: a token touches a few hundred of its bytes (DeepSeek's Engram table: 103 GiB, 144 bytes
             // a row, 48 rows a token), and it comes first in tensor order, so pinning it would eat the budget of the experts, which are read whole in every pass
             // --moe rampool=1 on a model over the budget: no expert tensor is pinned in tensor order, the RAM pool (llama-moecache-fork.cpp) pins expert slices by heat from what is left
@@ -1671,6 +1682,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             if (pool_exps && g_pool_nomap && !(flags & TENSOR_READ_LAZY)) {
                 buft = noaccess_buft();   // the pool's: address space only
             } else if (!(flags & TENSOR_READ_LAZY) && !pool_exps && pin_used + ggml_nbytes(t_meta) <= pin_budget) {
+                budget_counted = true;
                 pin_used += ggml_nbytes(t_meta);   // this tensor is read into pinned memory
                 if (rampool) { llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str()); }   // the pool's share is the budget minus this
             } else {
@@ -1687,9 +1699,10 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // no-access space; the scheduler reads it from the file into the card that computes with it (ggml-backend.cpp, "a dense weight streamed from its file").
         // A table read by rows (GET_ROWS) is read by the CPU and stays in RAM.
         // Plain RAM counts against the same budget as the pinned weights (pin_used): dense before experts, the pool gets what is left ("pin-used").
-        if (g_pool_nomap && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
+        if (g_pool_nomap && !budget_counted && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
                 buft == ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU))) {
-            if (pin_used + ggml_nbytes(t_meta) <= pin_budget) {
+            // CPU only: a weight under 1 MiB (norms, biases) stays in RAM past the budget; streamed, each was a read of its own before its node
+            if (pin_used + ggml_nbytes(t_meta) <= pin_budget || (cpu_only_layers && ggml_nbytes(t_meta) < ((size_t) 1 << 20))) {
                 pin_used += ggml_nbytes(t_meta);
                 llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
             } else {
