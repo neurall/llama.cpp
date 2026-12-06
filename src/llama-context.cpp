@@ -1405,6 +1405,14 @@ void llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint3
             // but is still wrong for cases like --no-kv-offload.
             ggml_backend_dev_t device_layer = model.dev_layer(node.il);
 
+            // fork: the layer's device runs the op, the scheduler put it elsewhere by placement (dense spill: a spilled layer's attention runs on the CPU
+            // by design). Not missing support: K3.1 8g spilled layers 12-92, layer 15's FA landed on the CPU, FA went off for every layer and the dense
+            // KQ of 96 heads made a 2.5 GiB graph at 512 tokens the 8 GB card could not hold (p1d-w8-k31-12k, 2026-12-05)
+            if (device_fused != device_layer && device_fused && device_layer && ggml_backend_dev_supports_op(device_layer, node.tensor)) {
+                LLAMA_LOG_WARN("%s: layer %d: %s placed on %s, its layer's device %s runs it too: kept on\n", func, node.il, probe.name,
+                        ggml_backend_dev_name(device_fused), ggml_backend_dev_name(device_layer));
+                continue;
+            }
             if (device_fused != device_layer) {
                 LLAMA_LOG_WARN("%s: layer %d is assigned to device %s but %s "
                         "is assigned to device %s (usually due to missing support)\n",
