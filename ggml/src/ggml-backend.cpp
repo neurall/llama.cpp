@@ -225,6 +225,13 @@ extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
 #endif
 }
 
+// fork: host memory refused (the commit limit, Windows or GGML_SIM_COMMIT_MB): the expert cache's RAM pool gives bytes back through this hook and the
+// allocation is tried once more. The pool grows into all the commit it is allowed; every later host buffer then failed (Ergo 8g 2026-12-06: the bell's
+// host chains, 63 MiB, "no memory for the host chains"; the cstream snapshots, 0.2 MiB, an assert; W10: an uncaught throw at the first decode)
+static size_t (*g_host_room_hook)(size_t) = nullptr;
+extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t)) { g_host_room_hook = f; }
+static ggml_backend_buffer_t buft_alloc_once(ggml_backend_buffer_type_t buft, size_t size);
+
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     GGML_ASSERT(buft);
     if (size > 0) {
@@ -234,6 +241,21 @@ ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t 
         // return a dummy buffer for zero-sized allocations
         return ggml_backend_buffer_init(buft, {}, NULL, 0);
     }
+    ggml_backend_buffer_t b = buft_alloc_once(buft, size);
+    static thread_local bool in_hook = false;
+    if (!b && g_host_room_hook && !in_hook && ggml_backend_buft_is_host(buft) && !strstr(ggml_backend_buft_name(buft), "NoAccess")) {
+        in_hook = true;
+        const size_t got = g_host_room_hook(size + ((size_t) 64 << 20));
+        in_hook = false;
+        if (got > 0) {
+            GGML_LOG_WARN("%s: %s refused %.1f MiB: the RAM pool gave back %.1f MiB, trying again\n", __func__, ggml_backend_buft_name(buft), size / 1048576.0, got / 1048576.0);
+            b = buft_alloc_once(buft, size);
+        }
+    }
+    return b;
+}
+
+static ggml_backend_buffer_t buft_alloc_once(ggml_backend_buffer_type_t buft, size_t size) {
     if (const size_t left = ggml_sim_commit_left_fork(); size > left && !strstr(ggml_backend_buft_name(buft), "NoAccess")) {   // GGML_SIM_COMMIT_MB: refused as Windows refuses past its commit limit (a no-access range is reserved address space, no commit)
         GGML_LOG_WARN("%s: sim-commit: %s refuses %.1f MiB, %.1f MiB of commit left\n", __func__, ggml_backend_buft_name(buft), size / 1048576.0, left / 1048576.0);
         return NULL;

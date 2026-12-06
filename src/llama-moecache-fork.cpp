@@ -10883,6 +10883,7 @@ extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, voi
 extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
 extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t));   // ggml-backend.cpp
 extern "C" GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
 extern "C" GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void));
@@ -14059,6 +14060,9 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             if (gpu) {   // any non-expert weight the loader left in the no-access space (the placement put it beyond VRAM and RAM): read from its file when a card computes
                 // with it (ggml-backend.cpp: the scheduler reads it into the card's pinned ring and runs its op on the GPU). Model-agnostic: whatever the placement put there.
                 size_t n_strm = 0, b_strm = 0;
+                {   // a refused host buffer takes bytes back from the RAM pool (ggml-backend.cpp, ggml_backend_buft_alloc_buffer); never during the pool's own grow
+                    ggml_backend_host_room_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() ? 0 : ggml_rampool_shrink_now_fork(b, rp_chunk_free); });
+                }
 #ifndef _WIN32
                 for (const auto & tn : model.tensors_by_name) {
                     const ggml_tensor * t = tn.second;
