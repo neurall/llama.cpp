@@ -467,12 +467,12 @@ bool parse_cpu_mask(const std::string & mask, bool (&boolmask)[GGML_MAX_N_THREAD
 static void fork_win_invalid_param(const wchar_t * expr, const wchar_t * func, const wchar_t * file, unsigned line, uintptr_t) {
     fprintf(stderr, "\nFATAL: CRT invalid parameter: %ls in %ls (%ls:%u)\n", expr ? expr : L"?", func ? func : L"?", file ? file : L"?", line);
     fflush(stderr);
-    _exit(3);
+    TerminateProcess(GetCurrentProcess(), 3);   // not _exit: its DLL detach can hang on a CUDA thread (r1x_w10 sat alive after FATAL)
 }
 static void fork_win_sigabrt(int) {
     fprintf(stderr, "\nFATAL: abort() called\n");
     fflush(stderr);
-    _exit(3);
+    TerminateProcess(GetCurrentProcess(), 3);
 }
 static LONG WINAPI fork_win_seh(EXCEPTION_POINTERS * ep) {
     HMODULE mod = nullptr;
@@ -510,7 +510,7 @@ static LONG WINAPI fork_win_seh(EXCEPTION_POINTERS * ep) {
         }
     }
     fflush(stderr);
-    _exit(3);   // no error box or report queue: the r1k_w10 server sat 18 minutes after its crash and the list waited on it
+    TerminateProcess(GetCurrentProcess(), 3);   // not _exit (DLL detach hung the crashed r1x_w10 server); no error box or report queue: the r1k_w10 server sat 18 minutes after its crash and the list waited on it
 }
 #endif
 
