@@ -15306,3 +15306,4 @@ stock-b13029-official-qwen4-24g-pf12k1k-pf12k1k,2026-12-06 15:24:18,bench /mk1/q
 stock-b13029-official-qwen4-24g-pf12k1k-cmoe-cache8g-pf12k1k,2026-12-06 15:25:29,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds stock-b13029-official variants v test pf12k n=2,,
 k31ds7-k31-2gpu-9k-lm-expsplit-pf9k,2026-12-06 15:28:31,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds k31ds7 variants v test pf9k n=2,,
 k31ds7-k31-2gpu-32k-lm-expsplit-pf32k,2026-12-06 15:37:27,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds k31ds7 variants v test pf32k n=2,,
+k31ds7-k31-2gpu-9k-lm-pf9k,2026-12-06 15:57:52,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds k31ds7 variants v test pf9k n=2,,
