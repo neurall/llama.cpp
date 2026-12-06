@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head,qwen4,1,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768 --spec-type draft-mtp",--env CUDA_VISIBLE_DEVICES=0
