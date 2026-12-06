@@ -2322,6 +2322,10 @@ static void common_auto_pin(common_params & params) {
         // rows (493 MiB) were refused and every cell failed; at 6.2 GiB 3.6 GiB stayed free and it ran. A whole pin (Inkling W10) keeps the add-back.
         const size_t pass_buf = common_pass_buffer_reserve(params);   // the largest prompt pass's host buffer, also taken off the part pin's commit below
         size_t avail_part = avail;
+        // the commit a whole pin may take: the part pin's cap (the host work after the pool and the pass buffer kept). W10 2026-12-06 (18.6 GiB of commit,
+        // 6.9 GiB of free VRAM): Inkling's 10.6 GiB passed the whole-pin test on the commit with the margin added back, the VRAM pool left 1.02 GiB of commit
+        // and the third prompt call ended in "bad allocation" (rel_q6a_w10, inkdecw10b; b17509 pinned 6 GiB and ran)
+        size_t whole_cap = SIZE_MAX;
 #if defined(_WIN32)
         {   // fork: the devices' allocations still to come are committed too (WDDM): the pin leaves them their share of the commit, free VRAM as their ceiling.
             // W10 2026-11-26: 21.8 GiB of commit left, 14.7 GiB pinned, 6.3 GiB left for a 3.3 GiB KV arena, the graphs and CUDA: "bad allocation" at the first decode
@@ -2347,6 +2351,7 @@ static void common_auto_pin(common_params & params) {
             // and the largest prompt pass's host buffer, allocated after the pin: the sim with the same rule pinned 10.8 GiB of dense, the VRAM pool took the rest of
             // the commit and the bell's host chains aborted (r1u/r1v Ergo 6.8g/28g/20 GiB, 12-06)
             avail_part = std::min(avail_part, part > keep_host + pass_buf ? part - keep_host - pass_buf : 0);
+            whole_cap  = part > keep_host + pass_buf ? part - keep_host - pass_buf : 0;
             if (room < avail) {
                 LOG_INF("%s: %.1f GiB of host memory for the pin: %.1f GiB of commit left less %.1f GiB of free VRAM the devices commit too (RAM %.1f GiB free)\n", __func__,
                         room / 1073741824.0, commit / 1073741824.0, vram / 1073741824.0, phys / 1073741824.0);
@@ -2376,6 +2381,7 @@ static void common_auto_pin(common_params & params) {
                         room / 1073741824.0, room_part / 1073741824.0, left / 1073741824.0, vram / 1073741824.0);
                 avail = std::min(avail, room);
                 avail_part = std::min(avail_part, room_part);
+                whole_cap  = room_part;
             }
         }
 #endif
@@ -2389,7 +2395,11 @@ static void common_auto_pin(common_params & params) {
         const size_t margin = ((size_t) 4 << 30) + pass_buf;
         llama_moe_set_opt("pass-buf", std::to_string(pass_buf).c_str());   // the RAM pool's grow keeps it free too (llama-moecache-fork.cpp, rp_grow_floor)
         LOG_INF("%s: the largest prompt pass needs a %.1f GiB pinned host buffer (kept free beside the OS's 4 GiB at the start)\n", __func__, pass_buf / 1073741824.0);
-        if (avail && model_size + margin <= avail) {
+        if (avail && model_size + margin <= avail && model_size > whole_cap) {
+            LOG_INF("%s: the model (%.1f GiB) passes the RAM test but not the commit cap (%.1f GiB: the host work after the pool and the pass buffer kept): part pin\n",
+                    __func__, model_size / 1073741824.0, whole_cap / 1073741824.0);
+        }
+        if (avail && model_size + margin <= avail && model_size <= whole_cap) {
             params.load_mode        = LLAMA_LOAD_MODE_NONE;
             params.load_pinned_auto = true;
         } else if (avail) {
