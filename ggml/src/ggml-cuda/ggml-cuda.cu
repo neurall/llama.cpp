@@ -6947,7 +6947,18 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
         if (!use_cuda_graph || cuda_graph_update_required) {
             ggml_cuda_kernel_load_guard_fork(cuda_ctx->device, cgraph);   // fork: a graph that may load kernels needs room for their code first
         }
-        ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
+        {   // fork: host time of the launches by kind, one line every 8192 calls (W10 Ergo: 6.5 s a 1044-split graph in launches early on; captures or the stream?)
+            const int64_t tc0 = ggml_time_us();
+            ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
+            static int64_t s_us[3] = {0}, s_n[3] = {0}, s_calls = 0;
+            const int k = !use_cuda_graph ? 0 : cuda_graph_update_required ? 1 : 2;
+            s_us[k] += ggml_time_us() - tc0; s_n[k]++;
+            if (++s_calls % 8192 == 0) {
+                GGML_LOG_WARN("cuda launches: last 8192 calls: no graph %lld (%.0f ms), capture %lld (%.0f ms), replay %lld (%.0f ms)\n",
+                        (long long) s_n[0], s_us[0]/1e3, (long long) s_n[1], s_us[1]/1e3, (long long) s_n[2], s_us[2]/1e3);
+                s_us[0] = s_us[1] = s_us[2] = s_n[0] = s_n[1] = s_n[2] = 0;
+            }
+        }
         if (ev_c0) { ggml_evlog_rec(GGML_EV_SCHED, !use_cuda_graph ? "cuda run (no graph)" : cuda_graph_update_required ? "cuda capture" : "cuda replay", ev_c1, ggml_evlog_now(), (int64_t) use_cuda_graph * 2 + cuda_graph_update_required, ggml_graph_n_nodes(cgraph)); }
     } catch (const ggml_cuda_oom & e) {
         ggml_cuda_oom_reset(cuda_ctx, e, use_cuda_graph && cuda_graph_update_required, graph_key);
