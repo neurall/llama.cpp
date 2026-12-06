@@ -2359,7 +2359,10 @@ static void common_auto_pin(common_params & params) {
                 // 0.5 GiB reserve. Without it the sim was 3.5 GiB stricter than W10 (12-05: Ergo's pin 5.0 instead of 8.5 GiB)
                 const size_t left_b = left + HOST_COMMIT_MARGIN_BACK;
                 const size_t room = left_b > vram ? left_b - vram : 0;
-                const size_t room_part = left > vram + ((size_t) 1 << 30) ? left - vram - ((size_t) 1 << 30) : 0;   // and 1 GiB for the host work after the pool, as Windows
+                // and 1 GiB for the host work after the pool plus the 0.5 GiB reserve Windows' commit room keeps (host_room_fork_calc): with 1 GiB alone
+                // the sim ran out of commit after the VRAM pool and the bell's host chains aborted (r1u Ergo 6.8g/28g/20 GiB commit, 12-06)
+                const size_t keep_sim = ((size_t) 3 << 30) / 2;
+                const size_t room_part = left > vram + keep_sim ? left - vram - keep_sim : 0;
                 LOG_INF("%s: sim-commit: %.1f GiB for a whole pin, %.1f GiB for a part pin (%.1f GiB of commit left less %.1f GiB of free VRAM)\n", __func__,
                         room / 1073741824.0, room_part / 1073741824.0, left / 1073741824.0, vram / 1073741824.0);
                 avail = std::min(avail, room);
