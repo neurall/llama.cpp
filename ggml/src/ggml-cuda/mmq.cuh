@@ -1115,7 +1115,7 @@ static __global__ void mul_mat_q(
             zt       = tsj.expert;
             col_low  = tsj.col_low;
             col_high = tsj.col_high;
-            if (expert_map && expert_map[zt] < 0) { col_high = col_low; }   // fork: an expert not on the card: its rows stay as they are
+            if (expert_map && (zt < 0 || expert_map[zt] < 0)) { col_high = col_low; }   // fork: an expert not on the card: its rows stay as they are
 
             offset_y       = 0;
             offset_y_scale = 0;
@@ -1198,7 +1198,7 @@ static __global__ void mul_mat_q(
             zt       = tsj.expert;
             col_low  = tsj.col_low;
             col_high = tsj.col_high;
-            if (expert_map && expert_map[zt] < 0) { col_high = col_low; }   // fork: an expert not on the card: its rows stay as they are
+            if (expert_map && (zt < 0 || expert_map[zt] < 0)) { col_high = col_low; }   // fork: an expert not on the card: its rows stay as they are
 
             offset_y       = 0;
             offset_y_scale = 0;
@@ -1280,7 +1280,7 @@ static __global__ void mul_mat_q(
         zt       = tsj.expert;
         col_low  = tsj.col_low;
         col_high = tsj.col_high;
-        if (expert_map && expert_map[zt] < 0) { col_high = col_low; }   // fork: an expert not on the card: its rows stay as they are
+        if (expert_map && (zt < 0 || expert_map[zt] < 0)) { col_high = col_low; }   // fork: an expert not on the card: its rows stay as they are
 
         offset_y       = 0;
         offset_y_scale = 0;
@@ -1445,7 +1445,7 @@ static __global__ void mul_mat_q_stream_k_fixup(
     __shared__ int ids_dst_shared[J];
     const ggml_cuda_mm_id_tile_spec tsj = tile_spec[jt];
     zt                 = tsj.expert;
-    if (expert_map && expert_map[zt] < 0) {   // fork: an expert not on the card: mul_mat_q left this tile (and tmp_last_tile) alone, so there is nothing to add
+    if (expert_map && (zt < 0 || expert_map[zt] < 0)) {   // fork: an expert not on the card: mul_mat_q left this tile (and tmp_last_tile) alone, so there is nothing to add
         return;
     }
     const int col_low  = tsj.col_low;
