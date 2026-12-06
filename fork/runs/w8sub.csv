@@ -10,3 +10,4 @@ w8-ergo-12k-lm,ergo,1,pf12k1k,256,"-np 1 -t 8 --moe simlink=8,layer-major=1,spil
 w8-mimo-12k,mimo,1,pf12k1k,256,"-np 1 -t 8 --moe simlink=8","--clean-state"
 w8-ergo-5k,ergo,2,pf5k1k,256,"-np 1 --moe simlink=8","--clean-state"
 w8-ergo-5k-nsys,ergo,1,pf5k1k,16,"-np 1 --moe simlink=8","--clean-state --wrap 'nsys profile --trace=cuda --sample=none --cpuctxsw=none --delay=110 --duration=40 -o /p/bw/data/q5h/nsys_ergo8g --force-overwrite=true'"
+w8-ergo-5k1,ergo,1,pf5k1k,16,"-np 1 --moe simlink=8","--clean-state"
