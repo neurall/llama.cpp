@@ -27,6 +27,9 @@ LLAMA_API int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int3
 // The target's h_nextn device rows keep the last n_rows of each decode call (an MTP draft that keeps that many prompt rows); 0: every row (n_batch).
 // Turns the device rows on; returns the first row the caller owns (row base + s for seq s), -1 when the rows cannot be on the device.
 LLAMA_API int64_t llama_set_embeddings_nextn_tail_fork(struct llama_context * ctx, int32_t n_rows);
+// fork (layer-major prompt): whether the builders of this architecture (general.architecture) run the prompt layer by layer, so a call should carry the
+// whole prompt (common.cpp sizes n_batch, the server cuts no checkpoint pass before the tail). One list, in llama-arch.cpp
+LLAMA_API bool llama_arch_layer_major_fork(const char * arch_name);
 
 // The most tokens one decode call can ring a MoE layer's bell with (one exchange a layer, ggml-bell-fork.h): a verify call longer than this takes the
 // scheduler's host steps in every layer. An MTP draft deeper than this - 1 verifies slowly.
