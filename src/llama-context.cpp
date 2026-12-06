@@ -6250,7 +6250,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
     // a looped model: one visit a group (the cache knows a group by its physical layer, lm_visit_phys_fork)
-    if (!lm_groups.empty() && L > 0 && model.lm_visit_phys_fork((int) L - 1) != (int) L - 1) { lm_groups = lm_fixed_groups(L, 1); }
+    if (!lm_groups.empty()) { const uint32_t Lv = model.hparams.n_layer(); if (Lv > 0 && model.lm_visit_phys_fork((int) Lv - 1) != (int) Lv - 1) { lm_groups = lm_fixed_groups(Lv, 1); } }
     if (lm_exp && lm_arch && !lm_groups.empty()) {
         const uint32_t L = (uint32_t) model.hparams.n_layer();
         lm_groups.clear();
