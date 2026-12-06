@@ -505,6 +505,8 @@ struct moe_cache {
         size_t                grow_c1 = 0;
         size_t                kv_blocks = 0;    // blocks under the KV zone now
         size_t                dec_need  = 0;    // the most a decode graph (< 64 tokens) borrowed from the start of the buffer: the KV never takes that
+        size_t                dec_peak_hold = 0;   // target park (llama_moe_cache_tgt_park_fork): the largest decode graph (<= GGML_BELL_MAX_TOK tokens) seen, every decode graph's scratch starts behind it
+        size_t                dec_scr_hold  = 0;   // and the largest CUDA scratch of those graphs: one scratch region for every decode size, so a parked graph replays without a capture
         size_t                dec_cells = 0;    // the cells in use when dec_need was measured
         // quantized K/V (qkv-ram-fallback): the attention converts a layer's K and V to f16 inside the graph's lend (fattn-common.cuh, f16_extra), so a graph's lend grows
         // by these bytes per cell (the largest layer's K + V elements x 2). Prompt graphs always take that path; a decode graph only when its head size has no vector kernel
@@ -6482,6 +6484,7 @@ void llama_moe_cache_alias_drop_fork() {
 // Bumped when a graph's place in a card's pool changes: the dense split's copies in front of the graph grew or shrank, or a graph starts at another offset.
 // A graph reused from before keeps its tensors where they were allocated, so it is not reused across a change (llama_moe_cache_graph_reusable_fork), the
 // same rule as the KV zone's epoch. Until 2026-10-28 only a moved KV zone stopped a reuse.
+bool llama_moe_cache_tgt_park_fork();   // target park, below
 static std::atomic<int> g_lend_epoch{0};
 static int g_lend_epoch_built = 0;
 
@@ -9164,6 +9167,15 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 LLAMA_LOG_WARN("moe-cache: scratch plan on %s: a %d-token graph of a shape class not seen yet, CUDA's room %.0f MiB, free %.0f -> %.0f MiB over the plan "
                         "(the kernels it loaded)\n", ggml_backend_dev_name(ap.dev), n_tokens, (ap.tail_real - ap.room_lo) / 1048576.0, f0 / 1048576.0, f1 / 1048576.0);
             }
+        }
+        // target park: every decode size gets the same scratch region (behind the largest decode graph, as large as the largest scratch). A CUDA graph captured with
+        // another region is captured again (ggml_cuda_graph_check_scratch), so with a region per size every change of verify size cost a capture (~4.7 ms) and a
+        // node-by-node run (~7.5 ms) on W10, as a rebuilt graph does
+        if (n_tokens <= GGML_BELL_MAX_TOK && llama_moe_cache_tgt_park_fork()) {
+            ap.dec_peak_hold = std::max(ap.dec_peak_hold, peak);
+            ap.dec_scr_hold  = std::max(ap.dec_scr_hold, scratch);
+            peak    = ap.dec_peak_hold;
+            scratch = ap.dec_scr_hold;
         }
         // the graph's tensors start at base_off: behind the dense split's copies when the graph splits (llama_moe_cache_alias_offset_fork), else at 0
         const size_t peak_al = GGML_PAD(ap.base_off + peak, 256);
@@ -24257,6 +24269,41 @@ static void bell_free_all() {
     g_pred_armed.clear();
     g_pred_n = g_pred_picks = g_pred_asked = 0;
     g_bell_n_graphs = g_bell_n_layers = g_bell_n_wait = g_bell_n_miss = g_bell_n_skip = 0;
+}
+
+// target park (llama-context.cpp, tgt_park): the target context keeps a scheduler and a graph per decode size (a verify call of 1 + drafts rows), and the
+// state this file keeps of "the graph built last" goes with each of them: its bells' host chains (their graph, memory and allocator) and what it was built
+// at (the epochs llama_moe_cache_graph_reusable_fork compares). Swapped in and out with the graph; a state never swapped in is empty (a new graph is built).
+// --moe tgt-park=0 / LLAMA_TGT_PARK=0: off (one graph, built again at every change of call size).
+bool llama_moe_cache_tgt_park_fork() {
+    static const bool on = [] { const char * e = getenv("LLAMA_TGT_PARK"); const char * m = moe_opt("tgt-park"); return !(e && atoi(e) == 0) && !(m && atoi(m) == 0); }();
+    return on;
+}
+struct tgt_graph_state {
+    std::vector<bell_chain> chains; std::unordered_set<const ggml_tensor *> nodes; ggml_context * gctx = nullptr; ggml_gallocr_t ga = nullptr;
+    bool starved = false, pred_train = false; uint64_t pred_epoch = 0, split_epoch = 0, res_epoch = 0; int kv_epoch = -1, lend_epoch = -1, cs_n = 0;
+    bool pp = false, pp_dec = false, pp_k = false, pp_mix_call = true, pp_lp = false, pp_mix = false, cs_pred = false, pp_cstream = false; double pp_k_m = 0.0;
+    std::vector<size_t> cs_order; std::vector<std::pair<int32_t, int32_t>> cs_rng; std::vector<uint8_t> cs_mix;
+};
+void * llama_moe_cache_tgt_state_new_fork() { return new tgt_graph_state(); }
+// the graph state in force and the one in st change places (st: a parked graph's, or empty)
+void llama_moe_cache_tgt_state_swap_fork(void * st) {
+    tgt_graph_state & t = *(tgt_graph_state *) st;
+    std::swap(t.chains, g_bell_chains); std::swap(t.nodes, g_bell_nodes); std::swap(t.gctx, g_bell_gctx); std::swap(t.ga, g_bell_ga);
+    std::swap(t.starved, g_starved_built); std::swap(t.pred_train, g_pred_train_built); std::swap(t.pred_epoch, g_pred_epoch_built);
+    std::swap(t.split_epoch, g_split_epoch_built); std::swap(t.res_epoch, g_res_epoch_built); std::swap(t.kv_epoch, g_kv_epoch_built);
+    std::swap(t.lend_epoch, g_lend_epoch_built); std::swap(t.cs_n, g_cs_n_built); std::swap(t.pp, g_pp_built); std::swap(t.pp_dec, g_pp_dec_built);
+    std::swap(t.pp_k, g_pp_k_built); std::swap(t.pp_mix_call, g_pp_mix_call_built); std::swap(t.pp_lp, g_pp_lp_built); std::swap(t.pp_mix, g_pp_mix_built);
+    std::swap(t.cs_pred, g_cs_pred_built); std::swap(t.pp_cstream, g_pp_cstream_built); std::swap(t.pp_k_m, g_pp_k_m);
+    std::swap(t.cs_order, g_cs_order_built); std::swap(t.cs_rng, g_cs_rng_built); std::swap(t.cs_mix, g_cs_mix_built);
+}
+// a parked state goes (its graph is dropped): its host chains' memory with it
+void llama_moe_cache_tgt_state_free_fork(void * st) {
+    if (!st) { return; }
+    tgt_graph_state * t = (tgt_graph_state *) st;
+    if (t->gctx) { ggml_free(t->gctx); }
+    if (t->ga) { ggml_gallocr_free(t->ga); }
+    delete t;
 }
 
 void llama_moe_cache_graph_forget_fork(const void * ctx) {   // a freed context: its key goes (a new context may get the same address)
