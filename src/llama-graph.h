@@ -1088,7 +1088,8 @@ public:
     ggml_context_ptr ctx_compute;
 
     // memory buffers used to evaluate the model
-    std::unique_ptr<uint8_t[]> buf_compute_meta;
+    struct lazy_del_fork { void operator()(uint8_t * p) const; };   // fork: ggml_lazy_free_fork
+    std::unique_ptr<uint8_t[], lazy_del_fork> buf_compute_meta;
     size_t buf_compute_meta_size = 0;
 
     ggml_cgraph * gf;
