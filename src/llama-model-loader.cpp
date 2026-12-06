@@ -1692,9 +1692,14 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             if (pin_used + ggml_nbytes(t_meta) <= pin_budget) {
                 pin_used += ggml_nbytes(t_meta);
                 llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
-            } else {
+            } else if (op == GGML_OP_MUL_MAT) {
                 buft = noaccess_buft();
                 LLAMA_LOG_DEBUG("%s: %s (%zu MiB) past the RAM budget: read from its file when a card computes with it\n", __func__, t_meta->name, ggml_nbytes(t_meta) >> 20);
+            } else {
+                // only a matrix product's weight streams (the scheduler reads it into the card that multiplies with it); any other op's weight stays in RAM past the
+                // budget: K3.1 blk.9.ssm_a (an SSM op the CPU computes) was read from the no-access space at the load probe (2 x 6.8 GiB, 2026-12-06)
+                pin_used += ggml_nbytes(t_meta);
+                llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
             }
         }
 
