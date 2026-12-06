@@ -21265,6 +21265,13 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
 // to one entry and the walk's chunks are at most that. 0: one entry cannot run (a layer larger than the pool: K3.1 on 8 GB), the caller keeps its pick.
 uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells_end) {   // cells_end: the call's cells at its end (0 read the context's end: 3.19 MiB a token on Ergo, chunks of 288)
     moe_cache * mc = g_cache;
+    // the walk computes one layer a graph: layer parallel has nothing to run side by side and its graph is sized for both cards' layers. On two cards it was
+    // refused on CUDA1 at layer 26 and the whole call ran again (Ergo 2 x 3090 e2g-lm*, about 2 min of every first call, 2026-12-06): the stream instead
+    if (g_pp_lp_call.exchange(false)) {
+        if (g_pp_path_call.load() == PP_LP) { g_pp_path_call = PP_RING; }
+        static int n_said = 0;
+        if (n_said++ < 2) { LLAMA_LOG_WARN("moe-cache: layer-major walk: this call streams (not layer parallel: one layer a graph)\n"); }
+    }
     if (!mc || !pp_no_staging() || cs_forced() > 0 || g_cs_live.load() || n < 64 || ub == 0) { return 0; }
     bool any = false;
     for (const auto & a : mc->alias) { any = any || !a.rcls.empty(); }
