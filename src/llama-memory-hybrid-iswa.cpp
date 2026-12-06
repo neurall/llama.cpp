@@ -258,6 +258,14 @@ bool llama_memory_hybrid_iswa_context::next() {
     return true;
 }
 
+bool llama_memory_hybrid_iswa_context::replay_fork(uint32_t i) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || !ctx_attn->replay_fork(i) || !ctx_recr->replay_fork(i)) {
+        return false;
+    }
+    i_next = i;
+    return true;
+}
+
 bool llama_memory_hybrid_iswa_context::apply() {
     assert(!llama_memory_status_is_fail(status));
 

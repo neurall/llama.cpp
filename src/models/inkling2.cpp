@@ -1,4 +1,7 @@
 #include "models.h"
+#include "lm-half-fork.h"
+
+void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 #include "../llama-memory-hybrid-iswa.h"
 
 void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
@@ -306,27 +309,120 @@ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tenso
     return ggml_add(ctx0, ggml_sub(ctx0, cur, ggml_mul(ctx0, forget, cur)), ggml_mul(ctx0, gain, message));
 }
 
-ggml_tensor * llama_model_inkling2::graph::build_inputs() {
-    inp  = build_inp_mem_hybrid_iswa_rel(hparams.n_relative_extent, hparams.n_swa);
-    recr = inp->get_recr();
-
-    ggml_tensor * inp_pos = build_inp_pos();
-    inp_out_ids = build_inp_out_ids();
-
-    ggml_tensor * cur = build_inp_embd(model.tok_embd);
-
-    // important: do not normalize raw embeddings input (i.e. encoded image embeddings)
-    if (ubatch.token) {
-        cur = build_norm(cur, model.tok_norm, nullptr, LLM_NORM_RMS, -1);
+ggml_tensor * llama_model_inkling2::graph::build_inputs(bool layers, bool head, bool embd) {
+    ggml_tensor * inp_pos = nullptr;
+    if (layers) {
+        inp  = build_inp_mem_hybrid_iswa_rel(hparams.n_relative_extent, hparams.n_swa);
+        recr = inp->get_recr();
+        inp_pos = build_inp_pos();
+    }
+    if (head) {
+        inp_out_ids = build_inp_out_ids();
     }
 
-    // log-scaled positions: 1 + alpha*log(max(1, (pos + 1)/floor)), multiplies q and r of the full-attention layers
-    tau = ggml_scale_bias(ctx0, ggml_cast(ctx0, inp_pos, GGML_TYPE_F32), 1.0f, 1.0f);
-    tau = ggml_log(ctx0, ggml_clamp(ctx0, ggml_scale(ctx0, tau, 1.0f/hparams.n_log_scale_floor), 1.0f, INFINITY));
-    tau = ggml_reshape_3d(ctx0, ggml_scale_bias(ctx0, tau, hparams.f_log_scale_alpha, 1.0f), 1, 1, n_tokens);
-    ggml_build_forward_expand(gf, tau);
+    ggml_tensor * cur = nullptr;
+    if (embd) {
+        cur = build_inp_embd(model.tok_embd);
+
+        // important: do not normalize raw embeddings input (i.e. encoded image embeddings)
+        if (ubatch.token) {
+            cur = build_norm(cur, model.tok_norm, nullptr, LLM_NORM_RMS, -1);
+        }
+    }
+
+    if (layers) {
+        // log-scaled positions: 1 + alpha*log(max(1, (pos + 1)/floor)), multiplies q and r of the full-attention layers
+        tau = ggml_scale_bias(ctx0, ggml_cast(ctx0, inp_pos, GGML_TYPE_F32), 1.0f, 1.0f);
+        tau = ggml_log(ctx0, ggml_clamp(ctx0, ggml_scale(ctx0, tau, 1.0f/hparams.n_log_scale_floor), 1.0f, INFINITY));
+        tau = ggml_reshape_3d(ctx0, ggml_scale_bias(ctx0, tau, hparams.f_log_scale_alpha, 1.0f), 1, 1, n_tokens);
+        ggml_build_forward_expand(gf, tau);
+    }
 
     return cur;
+}
+
+// fork (layer-major): the name of X_k's carried rows (the store keeps the pointer: one string per k for the process)
+static const char * inkling2_x_name(int k) {
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> v;
+        for (int i = -1; i <= LLAMA_MAX_LAYERS; ++i) { v.push_back("ink_x" + std::to_string(i)); }
+        return v;
+    }();
+    GGML_ASSERT(k >= -1 && k < LLAMA_MAX_LAYERS);
+    return names[(size_t) (k + 1)].c_str();
+}
+
+void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & plan, const std::vector<int> & head_blocks, int head_in) {
+    const int V = (int) plan.size();
+    int lo = 0, hi = V;
+    llama_lm_window_fork(V, lo, hi);
+    const bool head = hi >= V;
+
+    ggml_tensor * embd = build_inputs(hi > lo, head, lo == 0);
+
+    // the readers of every X_k: the visits that read it (input, block mixes, bank) and the head (reader V)
+    std::map<int, std::vector<int>> readers;
+    for (int v = 0; v < V; ++v) {
+        const auto & p = plan[(size_t) v];
+        readers[p.in].push_back(v);
+        for (int k : p.blocks) { readers[k].push_back(v); }
+        if (p.bank_out != -2) {
+            for (int k : p.bank) { readers[k].push_back(v); }
+            readers[p.bank_out].push_back(v);
+        }
+    }
+    readers[head_in].push_back(V);
+    for (int k : head_blocks) { readers[k].push_back(V); }
+
+    // X_k in this graph: computed here, the state rows (the stream after the visit before the window), else carried rows of an earlier group
+    const size_t row_b = (size_t) n_embd * sizeof(float);
+    std::map<int, ggml_tensor *> X;
+    if (lo == 0) { X[-1] = embd; }
+    auto get_x = [&](int k) -> ggml_tensor * {
+        auto it = X.find(k);
+        if (it != X.end()) { return it->second; }
+        ggml_tensor * t = k == lo - 1 ? lm_rows_input_fork(*this, n_embd) : lm_carry_input_fork(*this, inkling2_x_name(k), row_b, GGML_TYPE_F32, n_embd);
+        X[k] = t;
+        return t;
+    };
+
+    for (int v = lo; v < hi && v < V; ++v) {
+        const auto & p = plan[(size_t) v];
+        ggml_tensor * cur = get_x(p.in);
+        std::vector<ggml_tensor *> blocks;
+        for (int k : p.blocks) { blocks.push_back(get_x(k)); }
+        ggml_tensor * messages = nullptr;
+        if (p.bank_out != -2) {
+            std::vector<ggml_tensor *> bank;
+            for (int k : p.bank) { bank.push_back(get_x(k)); }
+            messages = mix(bank, get_x(p.bank_out), p.loop->msg_query);
+        }
+        // DSpark target features: the partial block at the layer input, by visit
+        res->t_layer_inp[v] = cur;
+        X[v] = build_layer(p.slot, p.phys, cur, blocks, messages, messages ? p.loop : nullptr);
+    }
+
+    if (!head) {
+        // a group before the head: every value computed here that a later group reads goes out as carried rows (the next group's first visit reads
+        // X_(hi-1) as its state rows), then the state rows
+        for (const auto & kv : X) {
+            const int k = kv.first;
+            if (!((k >= lo && k < hi) || (k == -1 && lo == 0))) { continue; }
+            bool later = false;
+            for (int r : readers[k]) { if (r >= hi && !(k == hi - 1 && r == hi)) { later = true; } }
+            if (later) { lm_carry_output_fork(*this, inkling2_x_name(k), row_b, kv.second); }
+        }
+        ggml_tensor * st = X.at(hi - 1);
+        ggml_set_output(st);
+        cb(st, "lm_state_out", -1);
+        res->t_embd = st;
+        ggml_build_forward_expand(gf, st);
+        return;
+    }
+
+    std::vector<ggml_tensor *> blocks;
+    for (int k : head_blocks) { blocks.push_back(get_x(k)); }
+    build_output(get_x(head_in), blocks);
 }
 
 ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tensor * cur, std::vector<ggml_tensor *> & blocks,
@@ -507,14 +603,13 @@ void llama_model_inkling2::graph::build_output(ggml_tensor * cur, const std::vec
 }
 
 llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
-    ggml_tensor * cur = build_inputs();
-
-    std::vector<ggml_tensor *> blocks;
+    // the walk (build_walk): visit il is layer il, its input the visit before, a block starts at every attn_res.block_size-th layer
+    std::vector<visit_plan> plan((size_t) n_layer);
+    std::vector<int> blocks;
     for (int il = 0; il < n_layer; ++il) {
-        // DSpark target features: the partial block at the layer input
-        res->t_layer_inp[il] = cur;
-        cur = build_layer(il, il, cur, blocks);
+        auto & p = plan[(size_t) il];
+        p.slot = il; p.phys = il; p.in = il - 1; p.blocks = blocks;
+        if (il % hparams.attn_res_block_size == 0) { blocks.push_back(il - 1); }
     }
-
-    build_output(cur, blocks);
+    build_walk(plan, blocks, n_layer - 1);
 }

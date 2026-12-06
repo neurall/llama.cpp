@@ -2775,8 +2775,21 @@ struct llama_model_inkling2 : public llama_model_base {
         struct no_build {};
         graph(const llm_graph_params & params, no_build) : llm_graph_context(params) {}
 
-        // the inputs and the token embeddings
-        ggml_tensor * build_inputs();
+        // the inputs and the token embeddings; a layer-major window builds only what it reads (an unread input asserts in set_input): the memory and the
+        // positions when it has layers, the output ids when it has the head, the embeddings when it starts at visit 0
+        ggml_tensor * build_inputs(bool layers = true, bool head = true, bool embd = true);
+
+        // fork (layer-major, lm-half-fork.h): the graph as a walk over its visits (graph order). X_k = the stream after visit k (X_-1: the token embeddings);
+        // every value a visit reads is some X_k: its input, the block starts it mixes, a looped layer's bank and bank output.
+        struct visit_plan {
+            int slot = 0, phys = 0;               // cache slot (build_layer's il) and the physical layer of its weights (ip)
+            int in = -1;                          // X index of its input stream
+            std::vector<int> blocks;              // the block starts before it (X indices)
+            std::vector<int> bank; int bank_out = -2;   // a looped pass > 0: the previous pass's blocks after its first core block and its output (-2: no messages)
+            const loop_layer * loop = nullptr;
+        };
+        // build visits [lo, hi) of plan (the window, llama_lm_window_fork) and the head when hi == plan.size(); head_blocks / head_in: what the head mixes
+        void build_walk(const std::vector<visit_plan> & plan, const std::vector<int> & head_blocks, int head_in);
         // cache slot il of physical layer ip; messages [n_embd, LOOP_CTRL_COUNT, n_tokens] are mixed into its inputs
         ggml_tensor * build_layer(int il, int ip, ggml_tensor * cur, std::vector<ggml_tensor *> & blocks,
                 ggml_tensor * messages = nullptr, const loop_layer * loop = nullptr);
@@ -2807,6 +2820,8 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
 
     int n_layer_phys() const override { return n_phys; }
     int layer_phys(int il) const;
+    int lm_visit_phys_fork(int v) const override;   // fork: graph order: prelude, the core n_passes times, coda
+    int lm_visit_slot_fork(int v) const override;
 
     int      n_phys     = 0;
     uint32_t core_start = 0;
