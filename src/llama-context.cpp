@@ -5538,6 +5538,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             LLAMA_LOG_INFO("%s: the fork's per-call hooks are skipped (stock path): %s\n", __func__, fo && atoi(fo) != 0 ? "--fork off" : "all weights are on the GPU and there is no expert cache");
         }
     }
+    if (!cparams.moe_cache) { void llama_moe_cpu_pool_fork(const llama_model &); llama_moe_cpu_pool_fork(model); }   // no card: RAM pool + streamed dense (once; llama-moecache-fork.cpp)
     llama_moe_uniq_start(model);   // --moe uniqdump=PATH: the full expert set of every request (llama-moecache-fork.cpp)
     llama_moe_uniq_step((int) batch_inp.tokens.size());
     if (!fork_resident && !cparams.moe_cache && !moe_observe_started && !moe_cache_defer) {
@@ -7723,6 +7724,7 @@ ggml_status llama_context::graph_compute(
             ggml_cgraph * gf,
                    bool   batched) {
     GGML_EV_SCOPE(GGML_EV_DECODE, "graph_compute", ggml_graph_n_nodes(gf));
+    { void llama_moe_cpu_pool_tick_fork(); llama_moe_cpu_pool_tick_fork(); }   // CPU only: the RAM pool's graph counter
     int n_threads        = batched ? cparams.n_threads_batch : cparams.n_threads;
     ggml_threadpool_t tp = batched ? threadpool_batch        : threadpool;
 

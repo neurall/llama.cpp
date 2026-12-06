@@ -12630,6 +12630,102 @@ static void rp_leave_mapping(moe_cache * mc) {
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(rp_cpu_ptr); }
     }
 }
+// ---- CPU only (no card for the layers): the same two tiers without the expert cache (user 2026-12-06: "hot rampool what free ram there is and rest seek reads to
+// evicted ram"). The loader left the experts and the dense weights past the RAM budget in the no-access space (llama-model-loader.cpp, cpu_pool). Experts: the CPU
+// kernel's hook (rp_cpu_ptr -> src_expert_ptr) takes the pool block or demand-reads the expert from the SSD into the coldest block. Dense: the CPU graph reads each
+// one from the file into a staging slot before its node (ggml-cpu.c ws_stage, hook below).
+static std::unordered_map<const void *, std::unique_ptr<std::atomic<uint32_t>[]>> g_cpool_last;   // per expert tensor: the graph that last asked for each expert
+static std::atomic<uint32_t> g_cpool_tick{1};
+static std::unordered_map<const ggml_tensor *, std::pair<int, size_t>> g_ws_file;   // dense weights streamed from the file: fd, offset
+static std::vector<void *> g_cpool_chunks;
+static bool g_cpool_on = false;
+static double cpool_heat(const void * key, int64_t e, void *) {   // larger = evicted first: graphs since its last use (LRU)
+    const auto it = g_cpool_last.find(key);
+    if (it == g_cpool_last.end()) { return 1e18; }
+    return (double) (g_cpool_tick.load(std::memory_order_relaxed) - it->second[e].load(std::memory_order_relaxed));
+}
+static void * cpool_alloc(size_t bytes, void *) {
+    size_t ph = 0, cl = SIZE_MAX;   // the commit (Windows; GGML_SIM_COMMIT_MB on Linux): 2 GiB stay for the host work beside the pool, as rp_alloc
+#ifdef _WIN32
+    host_room_fork(&ph, &cl);
+#else
+    cl = ggml_sim_commit_left_fork();
+#endif
+    if (cl != SIZE_MAX && cl < bytes + ((size_t) 2 << 30)) { return nullptr; }
+    if (ram_avail_bytes() < bytes + ram_floor_bytes()) { return nullptr; }
+    void * m = nullptr;   // page-aligned: the pool's direct reads land in it (shortcut: never freed, the pool lives as long as the process)
+#ifdef _WIN32
+    m = _aligned_malloc(bytes, 4096);
+#else
+    if (posix_memalign(&m, 4096, bytes) != 0) { m = nullptr; }
+#endif
+    if (m) { g_cpool_chunks.push_back(m); }
+    return m;
+}
+static const void * cpool_expert_ptr(const ggml_tensor * src0, int64_t e) {
+    if (const auto it = g_cpool_last.find(src0); it != g_cpool_last.end()) { it->second[e].store(g_cpool_tick.load(std::memory_order_relaxed), std::memory_order_relaxed); }
+    return rp_cpu_ptr(src0, e);
+}
+static size_t cpool_ws_hook(const ggml_tensor * t, void * dst) {
+    const auto it = g_ws_file.find(t);
+    if (it == g_ws_file.end()) { return 0; }
+    const size_t n = ggml_nbytes(t);
+    if (dst == nullptr) { return n; }
+    return pread_full(it->second.first, dst, n, it->second.second) ? n : 0;   // shortcut: buffered read on one thread; direct reads in parallel once measured
+}
+void llama_moe_cpu_pool_tick_fork() {   // a graph starts (llama_context::graph_compute): what the one before asked for may be evicted
+    if (!g_cpool_on) { return; }
+    g_cpool_tick.fetch_add(1, std::memory_order_relaxed);
+    ggml_rampool_graph_fork();
+}
+void llama_moe_cpu_pool_fork(const llama_model & model) {
+    bool llama_loader_noaccess_fork(const void * p);
+    for (const auto & d : model.devices) { if (ggml_backend_dev_type(d.dev) != GGML_BACKEND_DEVICE_TYPE_CPU) { return; } }   // a card: the expert cache's path
+    if (g_cpool_on || g_cache) { return; }
+    size_t n_exp = 0, b_exp = 0, n_ws = 0, b_ws = 0;
+    for (const auto & l : model.layers) {
+        ggml_tensor * et[llama_moe_cache_layer_fork::MAX_SL] = {};
+        const int n_et = l.ffn_gate_inp ? layer_expert_tensors(l, et) : 0;
+        for (int k = 0; k < n_et; ++k) {
+            ggml_tensor * t = et[k];
+            int fd = -1; size_t off = 0;
+            if (!t || !t->data || !llama_loader_noaccess_fork(t->data) || g_cpool_last.count(t) || !file_location(model, t, &fd, &off) || fd < 0) { continue; }
+            { std::lock_guard<std::mutex> lk(g_split_loc_mu); g_split_loc[t] = { fd, off, (size_t) t->nb[2] }; }
+            // shortcut: no bytes past the slice (pad 0); a type whose dot reads past its expert needs expert_past's pad
+            ggml_rampool_add_fork(t, fd, off, t->ne[2], t->nb[2], 0, (int32_t) t->type);
+            g_cpool_last[t].reset(new std::atomic<uint32_t>[(size_t) t->ne[2]]());
+            n_exp++; b_exp += ggml_nbytes(t);
+        }
+    }
+    for (const auto & kv : model.tensors_by_name) {
+        ggml_tensor * t = kv.second;
+        int fd = -1; size_t off = 0;
+        if (!t || !t->data || t->ne[2] > 1 || g_cpool_last.count(t) || !llama_loader_noaccess_fork(t->data) || !file_location(model, t, &fd, &off) || fd < 0) { continue; }
+        g_ws_file[t] = { fd, off };
+        n_ws++; b_ws += ggml_nbytes(t);
+    }
+    if (n_exp == 0 && n_ws == 0) { return; }
+    g_boot_model = &model;
+    g_cpool_on = true;
+    const char * pb = moe_opt("pin-budget"), * pu = moe_opt("pin-used");
+    const size_t budget = pb ? (size_t) strtoull(pb, nullptr, 10) : 0, used = pu ? (size_t) strtoull(pu, nullptr, 10) : 0;
+    const size_t avail = ram_avail_bytes(), fl = rp_grow_floor();
+    const size_t want = std::min(budget > used ? budget - used : 0, avail > fl ? avail - fl : 0);
+    bool pool = false;
+    if (n_exp > 0 && want > 0) {
+        pool = ggml_rampool_open_fork(want, cpool_alloc, cpool_heat, nullptr, 8);
+        if (pool) { ggml_rampool_fill_fork(); ggml_rampool_evict_fork(true); }   // the fill starts the pool's readers (a demand waits on them); shortcut: no heat yet, it reads in class order
+    }
+    if (n_exp > 0) {
+        if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(cpool_expert_ptr); }
+    }
+    if (n_ws > 0) {
+        if (auto set = (void (*)(size_t (*)(const ggml_tensor *, void *))) cpu_proc_fork("ggml_backend_cpu_set_weight_stream_hook")) { set(cpool_ws_hook); }
+    }
+    LLAMA_LOG_WARN("moe-cache: CPU only: %zu expert tensors (%.1f GiB) in the RAM pool of %.1f GiB%s, the rest read from the SSD into its coldest blocks; %zu dense weights "
+            "(%.1f GiB) read from the file before their node\n", n_exp, b_exp / 1073741824.0, pool ? want / 1073741824.0 : 0.0, pool ? "" : " (no pool: every expert from the file)",
+            n_ws, b_ws / 1073741824.0);
+}
 static const llama_layer * gate_up_split_layer(const llama_model & model, size_t il, std::vector<uint8_t> & tmp) {
     const llama_layer & l = model.layers[il];
     ggml_tensor * gu = l.ffn_gate_up_exps;
