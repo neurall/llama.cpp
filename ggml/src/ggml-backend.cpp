@@ -2395,17 +2395,6 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
                         if (ggml_backend_supports_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.strm"); return b; }
                     }
                 }
-                // fork: a layer's small host weight (norms, biases, gates' scales: under 1 MiB) whatever the batch goes to the first GPU that runs the op: the scheduler
-                // copies it along (KiB a token). On the CPU it split every decode layer into GPU-CPU-GPU, the scheduler synchronized at each split and the next layer's
-                // streamed dense reads waited for the CPU's experts (W10/PC1 Ergo 8g: dense 4.5 s + bell 3.8 s = the 8.6 s token). GGML_SCHED_SMALLW=0: as before
-                static const bool smallw = !(getenv("GGML_SCHED_SMALLW") && atoi(getenv("GGML_SCHED_SMALLW")) == 0);
-                if (smallw && src_backend_id == sched->n_backends - 1 && tensor->op != GGML_OP_MUL_MAT_ID && ggml_backend_buffer_is_host(src->buffer) &&
-                        strncmp(src->name, "blk.", 4) == 0 && ggml_nbytes(src) <= ((size_t) 1 << 20)) {
-                    for (int b = 0; b < src_backend_id; b++) {
-                        if (ggml_backend_dev_type(ggml_backend_get_device(sched->backends[b])) == GGML_BACKEND_DEVICE_TYPE_GPU &&
-                                ggml_backend_supports_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.smallw"); return b; }
-                    }
-                }
                 // fork (--moe dense-gpu=1, default): a prompt pass uploads a layer's pinned dense weight at the link rate instead of computing it on the CPU, whatever
                 // op_offload says (it is off when the output weight's copy does not fit). Ergo 8g p1h: layer 0's dense FFN on the CPU took 7.4 s a 1440-token chunk,
                 // GPUs 0-8% busy. Decode (1 token) and the output weight (not blk.) stay on the CPU
