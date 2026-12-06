@@ -20,6 +20,7 @@
 #include "fit.h"
 #include "log.h"
 #include "llama.h"
+#include "llama-fork-hooks.h"   // fork: llama_arch_layer_major_fork
 #include "sampling.h"
 #include "speculative.h"
 #include "spec-depth-fork.h"
@@ -2885,7 +2886,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
             gguf_free(g);
             // the archs whose builders run the FFN halves (llama-context.cpp lm_arch): Ergo 8g q8b, the default walked a 15.8k prompt as 2 calls of 7936, so the
             // experts went up twice (73.6 ms a token against 59.6 forced, one call)
-            return a == "qwen4exp" || a == "mimo2" || a == "ergo" || a == "qwen35moe";
+            return llama_arch_layer_major_fork(a.c_str());   // one list (llama-arch.cpp): every arch whose builders take a layer window
         }();
         if (lm_dflt || (lm_opt && strcmp(lm_opt, "0") != 0)) {
             // not params.n_ctx: here it is the fit's starting context (8192 on W10), the KV grows per request; the context clamps n_batch to its own n_ctx
