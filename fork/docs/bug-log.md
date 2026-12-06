@@ -878,7 +878,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 - Decode SSD path (same log): 12.97 GiB on demand over 1022 tokens (0.36 GB/s is over the whole 38 s; over the 11.3 s waited ~1.2 GB/s, ~60% of the 2.05 GB/s probe), waited 11.1 ms a token of 37.5; bell read-ahead 6383 reads, 3838 used. Drive shape probe at load: 2.05 GB/s best (16 MiB x 2). At drive rate these bytes cost ~6 ms a token, so both a pool that holds all 16.2 GiB (commit hunt) and a miss path near drive rate are needed. User: a page-faulted 12-05 run cannot honestly beat AIO 32-deep 1 MiB pinned reads; 12-05's pool most likely stayed in RAM (fit in free RAM), the page file only lifted the commit limit.
 - W10 probe (commitprobe.py, 12-06): cuMemAlloc and cuMemCreate charge commit 1:1 with no RAM (WDDM); pinned host charges commit + RAM. So the VRAM pool's 4.7 GiB and ~2 GiB of the load step are the card. Unexplained: ~4.1 GiB of the load step's 7.3 (no VRAM, no RAM): untouched host commits suspected; ledger build k31led_w10 splits it.
 
-## 13. Dense model aborts at its first decode: "the MoE expert cache could not start" , FIXED (verify pending)
+## 13. Dense model aborts at its first decode: "the MoE expert cache could not start" , FIXED
 
 | | |
 |---|---|
@@ -888,5 +888,16 @@ Commits of these three days whose message did not say whether they fix a fault (
 | where | `src/llama-context.cpp` decode, the guard after `llama_moe_cache_init_fork` (commit eaa26758a, the W10 Ergo NoAccess fix) |
 | cause | the guard stopped whenever the cache was not active; a dense model has no experts, so the cache stays off by design and nothing was left unread |
 | solved | b0bb59a60 / dc648efd5: the guard also needs `model.hparams.n_expert > 0` |
-| verified | pending: regress1g on k31rc2 (dc648efd5) |
+| verified | regress1g on k31rc2 (dc648efd5): 12/12 passed, the dense rows answer |
 | class | a guard written for one model family without the case it does not cover (no dense row in the fix's own check) |
+
+## 14. Qwen4 own-head MTP draft: W10 illegal memory access mid-answer, PC1 HTTP 500 , FIXING (verify pending)
+
+| | |
+|---|---|
+| symptom | W10 `qwen4-w10-14k-1k-ours-draft-mtp-own-head` (k31pin_w10, k31rc2_w10): `CUDA error: an illegal memory access` in `ggml_backend_cuda_synchronize` after the KV zone grew mid-answer; PC1 repro at W10's free memory (`q4_pc1_mtpcrash`, sim-vram=7065, sim-ram=25190): HTTP 500 "inconsistent sequence positions" |
+| first sign | load: `vram_guard_report: VRAM outside the block pool: CUDA0 4295.09 MiB`, from the draft context's load probe (`common_context_can_seq_rm(ctx_dft)`); the no-draft row at the same memory shows none |
+| causes | (1) `llama_context` kept `ctx_other` only for draft architectures without their own embeddings: the MTP draft on the target's own model had no link, so the pool never took it for a draft (no area); (2) its KV records were put in the pool's zone but not marked pool-bound (the flag followed `cparams.moe_cache`, off for a draft): its reserves saw its whole 1M-cell context, 662 MiB a decode call and 4295 MiB a catch-up pass; (3) the area held the whole 16384-token catch-up from the start (2827 MiB, over half the lend): refused, the 2.9 MiB decode graph found a 0.5 MiB area and the load aborted; (4) with a draft the target keeps rollback snapshots (`n_rs_seq`), the recurrent memory then refuses to replay, and layer-major aborted at the second request ("the memory cannot replay the call's first pass") |
+| solved | a531db055 (MTP context keeps `ctx_other`), 56dd81cd2 (a draft of a pool target is pool-bound), 3ce478eeb (area falls back to the decode calls and grows), dc958bc0c (layer-major needs `n_rs_seq == 0`), branch mtp_draft_link..mtp_rs_replay off rc_k31 |
+| verified | pending: PC1 `q4_pc1_mtpcrash` 2 runs on mtp_rs_replay; W10 cell on mtp_rs_replay_w10 |
+| class | a draft that does not look like a draft (own weights) skipped every draft rule; one flag (`moe_cache`) stood for "this context's memory is in the pool" |
