@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+k31-2gpu-9k-lm,k31,1,pf9k,64,"-np 1 --moe dense-split=0","--env PERF_MOE_OPTS=layer-major=1,lm-split=0,lm-replan=0"
+k31-2gpu-9k-planner,k31,1,pf9k,64,"-np 1","--env PERF_MOE_OPTS=layer-major=plan,lm-split=0,lm-replan=0"
