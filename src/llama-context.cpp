@@ -6246,7 +6246,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // default the whole call), so the experts of the layer go up once per super-chunk whatever the card holds; the head last. lm_phase: 0 whole, 1 attention, 2 FFN
     // default off (2026-12-05, Ergo 8g p1s/p1t: the default rule's walk through the FFN super-chunks stopped after its first 7936- or 3968-token FFN graph in 3
     // cells of 2 builds, no layer finished; the whole-layer walk ran). --moe lm-experts=1 runs it
-    const bool lm_exp = [&] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : false; }();
+    // Kimi K3.1: no FFN halves (whole layers instead): the second 32k call of --moe lm-experts=1 ended in NaN logits (k31ds2 row 42468, 2x3090; the first
+    // call's output matched passes and whole layers), and its layer (5.9 GB of experts) is larger than the lend, so the halves ran 10 super-chunks, slower
+    // than 8 whole-layer chunks (69 vs 75 prompt i/s). Lifted when the NaN is found
+    const bool lm_exp = [&] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : false; }() && !lm_k31_ok;
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
     // a looped model: one visit a group (the cache knows a group by its physical layer, lm_visit_phys_fork)
