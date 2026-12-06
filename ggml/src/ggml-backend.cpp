@@ -5123,7 +5123,9 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // fork: the bell thread's wait is deferred to the next split that needs it (one with bells: the thread serves one split at a time; one on the CPU: it may
     // use the host) or to the graph's end. With the wait right after the launch, the scheduler thread read no streamed dense weight while the bell of the
     // layer before was served: W10 Ergo decode 12.2 s a token = 6.6 s of dense reads + the bells, one after the other. GGML_SCHED_BELL_DEFER=0: the old wait.
-    static const bool bell_defer = !(getenv("GGML_SCHED_BELL_DEFER") && atoi(getenv("GGML_SCHED_BELL_DEFER")) == 0);
+    // Off by default: W10 r1zd Ergo decode 13.1 s a token with it against 11.7-12.0 without (bell 64 against 56 ms a layer): the dense reads and the bell's
+    // reads then share the drive, both slow down, and the scheduler still waits on the card at the read ring. GGML_SCHED_BELL_DEFER=1 turns it on.
+    static const bool bell_defer = getenv("GGML_SCHED_BELL_DEFER") && atoi(getenv("GGML_SCHED_BELL_DEFER")) != 0;
     const int64_t tg0 = ggml_time_us();
     struct graph_time_t {
         int64_t t0; int n;
