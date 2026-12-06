@@ -3747,10 +3747,15 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
 
     // fork: a dense weight streamed from its file (the loader left it in the no-access space; the expert cache registered its file place, ggml_backend_set_moe_read_fn_fork):
     // read from the file into the card's pinned ring and uploaded on the split's stream; nothing reads input->data (user 2026-12-05: dense beyond VRAM and RAM is seek-read)
-    if (ggml_backend_sched_is_host_weight(input) && g_moe_read_fn && g_moe_read_fn(input, 0, 0, NULL, 0, g_moe_read_ud) != NULL && input->ne[2] <= 1 &&
+    // a whole-tensor view of a streamed weight (K3.1: ggml_reshape_3d(ssm_a)) reads its base's file bytes: the view itself is not registered, and its copy read the
+    // no-access space at the load probe (2026-12-06)
+    const struct ggml_tensor * wsrc = input;
+    if (input->view_src && input->view_offs == 0 && ggml_nbytes(input) == ggml_nbytes(input->view_src) && ggml_is_contiguous(input->view_src) &&
+            g_moe_read_fn && g_moe_read_fn(input, 0, 0, NULL, 0, g_moe_read_ud) == NULL) { wsrc = input->view_src; }
+    if (ggml_backend_sched_is_host_weight(input) && g_moe_read_fn && g_moe_read_fn(wsrc, 0, 0, NULL, 0, g_moe_read_ud) != NULL && wsrc->ne[2] <= 1 &&
             ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU && ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy)) {
         int64_t * ue = ggml_backend_sched_up_begin(split_backend, ggml_nbytes(input));
-        ggml_backend_sched_upload_weight_file(sched, split_backend, input, input_cpy, 0, ggml_nbytes(input));
+        ggml_backend_sched_upload_weight_file(sched, split_backend, wsrc, input_cpy, 0, ggml_nbytes(input));
         if (ggml_is_quantized(input_cpy->type)) { ggml_backend_tensor_zero_tail_fork(split_backend, input_cpy); }
         ggml_backend_sched_up_end(split_backend, ue);
         return;
