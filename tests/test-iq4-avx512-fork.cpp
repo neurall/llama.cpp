@@ -4,6 +4,8 @@
 //   "bench": ns a row of both forms, rows in cache and rows streamed from RAM
 #include "../src/llama-iq4-avx512-fork.h"
 
+#include <cpuid.h>
+
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -12,7 +14,8 @@
 
 #if defined(__AVX512VNNI__) && defined(__AVX512BW__)
 int main(int argc, char ** argv) {
-    if (!__builtin_cpu_supports("avx512vnni") || !__builtin_cpu_supports("avx512bw")) {
+    unsigned ca = 0, cb = 0, cc = 0, cd = 0;   // cpuid itself: clang's Windows link has no __cpu_model for __builtin_cpu_supports
+    if (!__get_cpuid_count(7, 0, &ca, &cb, &cc, &cd) || !((cb >> 16) & 1) || !((cb >> 30) & 1) || !((cc >> 11) & 1)) {   // AVX-512 F, BW, VNNI
         printf("test-iq4-avx512-fork: skipped, this CPU has no AVX-512 VNNI\n");
         return 0;
     }
