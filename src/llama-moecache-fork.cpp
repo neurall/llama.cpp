@@ -15490,7 +15490,7 @@ static int64_t pp_blocks(moe_cache * mc, layer_state & ls, bool landed = false) 
         for (int32_t b = ps.ring_lo, nb = std::min<int32_t>((int32_t) ps.owner.size(), ps.ring_hi); b < nb; ++b) {   // the ring reserve (staging=0) or the whole class
             const int32_t o = ps.owner[b];
             n += o == -1 || (landed && o == -4) || (o >= 0 && (landed || !mc->layers[o].slot_in_flight[b]) && !mc->layers[o].is_stream[b])   // -4: the ring claims it (cls_claim)
-               || (o <= POOLX_SHADOW0 && !cs_shadow_kept(mc, (size_t) (POOLX_SHADOW0 - o)));   // a shadow's: given back at the next pass (cs_shadow_drop), unless the walk keeps it
+               || o <= POOLX_SHADOW0;   // a shadow's: given back at the next pass (cs_shadow_drop), or taken by the ring when its graph does not use it
         }
         return n;
     }
@@ -15918,7 +15918,7 @@ static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32
         if (lo.is_stream[x] || (lo.slot_in_flight[x] && !(late && poolx_late_yields(false, q, p)))) { return false; }
         const int32_t e = lo.slot_expert[x];
         if (e < 0) { return true; }
-        if (q < 0 && lm_done_layer(lo.pub.il)) { return true; }   // layer-major: a group the call finished (POOLX_TIER_LM_DONE)
+        if (q < 0 && (lm_done_layer(lo.pub.il) || (size_t) lx >= mc->layers.size())) { return true; }   // layer-major: a group the call finished (POOLX_TIER_LM_DONE); a shadow outside this graph
         if (q < 0 && lm_later_layer(lo.pub.il) && (force || !pinned(mc, lo, e))) {   // layer-major: a later group's expert, like a layer still to come, furthest first
             const int32_t lq = (int32_t) mc->cs_order.size() + lo.pub.il;   // past every entry of this graph: the nearest use counts (as below)
             fut_q = fut_q < 0 ? lq : std::min(fut_q, lq);
@@ -16920,7 +16920,9 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         if (x < 0) { c.push_back({ 1, b, lx, i, -1 }); continue; }   // the layer's, empty
         const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
         if (q < 0) {   // a layer outside the cstream graph (its path may read the block); layer-major: a group the call finished is not read again in it
-            if (lm_done_layer(lo.pub.il)) { c.push_back({ POOLX_TIER_LM_DONE, b, lx, i, -1, 0.0, 0.0 }); continue; }
+            // a shadow outside this graph (a walked group's kept part after the split dropped or re-planned, k31ds6 K3.1 9k abort "286 outside the pass"):
+            // no kernel of this graph reads it, so its block goes like a finished layer's (cs_evict unmaps it; the next graph with it uploads again)
+            if (lm_done_layer(lo.pub.il) || (size_t) lx >= mc->layers.size()) { c.push_back({ POOLX_TIER_LM_DONE, b, lx, i, -1, 0.0, 0.0 }); continue; }
             // layer-major: a later group's block is taken like a layer still to come (tier 4, only for the entry needed now), its furthest layer first; kept out, a
             // group of 12 layers of Qwen3.8 at 8 GiB found 130 takeable blocks with 727 held by layers 12-47 and the stream aborted (layer_major_v4 lmv-g12, 2026-12-01)
             if (lm_later_layer(lo.pub.il) && (force || !pinned(mc, lo, x))) {
