@@ -974,13 +974,23 @@ static void dsf_load() {   // under g_dsf_mu: this build's factors from the stat
 
 // the moe-cache's posteriors go to the same section and key as the split's (this model, cards and build). false: the section is not known yet (before the
 // first managed prompt pass); true with v empty: known, nothing stored
+// with the state file off (the default): this process's own values in memory, so a measurement kept between requests (kvkeep.*, the KV tier's) still
+// adds up within the session; a fresh process starts empty (no state from another session)
+static std::mutex g_mem_state_mu;
+static std::map<std::string, std::string> g_mem_state;
 bool llama_dsplit_state_get_fork(const char * what, std::string & v) {
-    if (!dsplit_state_on()) { return false; }
+    if (!dsplit_state_on()) {
+        std::lock_guard<std::mutex> lk(g_mem_state_mu);
+        auto it = g_mem_state.find(what);
+        if (it == g_mem_state.end()) { v.clear(); } else { v = it->second; }
+        return true;
+    }
     if (!moe_state_get(g_calib_section, dsplit_state_key(rls_key(what)), v)) { v.clear(); }   // (only the moe-cache's pp.rls.* use these two)
     return true;
 }
 void llama_dsplit_state_set_fork(const char * what, const std::string & v) {
-    if (dsplit_state_on()) { moe_state_set(g_calib_section, { { dsplit_state_key(rls_key(what)), v } }); }
+    if (!dsplit_state_on()) { std::lock_guard<std::mutex> lk(g_mem_state_mu); g_mem_state[what] = v; return; }
+    moe_state_set(g_calib_section, { { dsplit_state_key(rls_key(what)), v } });
 }
 
 // the copy fill this prompt still owes (us): 0 while the copies are in place, else the learned fill (the planner's estimate before the first one). Under g_dsf_mu.
