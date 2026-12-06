@@ -98,6 +98,28 @@ int main() {
         printf("1-row round measured cold once, a row costs a token: last pick %d, %d of the last 300 rounds without drafts\n", last, n0);
         assert(n0 >= 270);
     }
+    // proposals that say their match length: a short match (3 tokens) holds at 0.1 (one draft pays from 0.15 on), a long one (20) at 0.95, half of each, a row costs 3 ms beside a
+    // 17 ms round. Told the length, the policy verifies the long ones whole and drops the short ones; not told, it has one acceptance for both
+    {
+        double rate[2] = {}; int long_pick = 0, short_pick = 0;
+        for (int told = 0; told < 2; ++told) {
+            spec_window_fork w; std::mt19937 rng(8); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000000; int n_gen = 0; double t_meas = 0.0; int n_meas = 0;
+            for (int r = 0; r < 1500; ++r) {
+                w.round(now, n_gen);
+                const bool lng = (rng() & 1) != 0;
+                const int j = w.pick(7, told ? (lng ? 20 : 3) : 0);
+                int acc = 0; while (acc < j && u(rng) < (lng ? 0.95 : 0.1)) { ++acc; }
+                const double dt = 17000 + 3000 * (j + 1) + (w.seen[j + 1] == 0 ? 12000 : 0);
+                now += (int64_t) dt; n_gen += 1 + acc;
+                if (r >= 500) { t_meas += dt; n_meas += 1 + acc; }
+                if (told && r >= 1400) { (lng ? long_pick : short_pick) += j; }
+            }
+            rate[told] = n_meas / (t_meas / 1e3);
+        }
+        printf("match length told: %.3f t/ms against %.3f not told; the last 100 rounds verified %d drafts of long matches, %d of short ones\n", rate[1], rate[0], long_pick, short_pick);
+        assert(rate[1] > 1.1 * rate[0] && long_pick > 250 && short_pick < 40);
+    }
     printf("ok\n");
     return 0;
 }

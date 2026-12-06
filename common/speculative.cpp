@@ -1,5 +1,6 @@
 #include "speculative.h"
 #include "spec-depth-fork.h"
+#include "spec-suffix-fork.h"
 
 #include "common.h"
 #include "ggml.h"
@@ -2943,8 +2944,19 @@ struct common_speculative_impl_ngram_map_k : public common_speculative_impl {
     }
 };
 
+// fork: tokens the last lookup proposal of a sequence agreed with the text's end (0: the drafter does not say). The server sizes the verify window by it
+static std::vector<int> g_spec_match_fork;
+int common_speculative_last_match_fork(llama_seq_id seq_id) {
+    return seq_id >= 0 && (size_t) seq_id < g_spec_match_fork.size() ? g_spec_match_fork[seq_id] : 0;
+}
+
 struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     common_params_speculative_ngram_mod params;
+
+    // fork: --moe spec-suffix=1: the proposal comes from the longest earlier copy of the text's end (common/spec-suffix-fork.h), n_match its shortest
+    // match, in place of the n-gram map
+    const bool suffix = [] { const char * o = llama_moe_get_opt("spec-suffix"); return o && std::atoi(o) > 0; }();
+    std::vector<spec_suffix_fork> sfx;
 
     // shared across all sequences
     common_ngram_mod mod;
@@ -2986,6 +2998,10 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         }
 
         sinfos.resize(n_seq);
+        sfx.resize(n_seq);
+        for (auto & x : sfx) { x.configure(this->params.n_match, 64); }
+        if (g_spec_match_fork.size() < n_seq) { g_spec_match_fork.resize(n_seq, 0); }
+        if (suffix) { SPC_WRN("ngram-mod: proposals from the longest earlier copy of the text's end (match of %d tokens or more)\n", sfx.empty() ? 0 : sfx[0].min_match); }
     }
 
     void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
@@ -2993,6 +3009,11 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
 
         sinfo.i_last = 0;
         sinfo.n_draft_last = 0;
+
+        if (suffix) {
+            sfx[seq_id].sync(prompt.data(), prompt.size());
+            return;
+        }
 
         const size_t n = mod.get_n();
         if (prompt.size() < n) {
@@ -3025,6 +3046,19 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         const auto & prompt = *dparams.prompt;
 
         sinfo.n_draft_last = 0;
+        g_spec_match_fork[seq_id] = 0;
+
+        if (suffix) {
+            auto & x = sfx[seq_id];
+            x.sync(prompt.data(), prompt.size());
+            int match = 0;
+            result.resize(std::max(0, (int) params.n_max));
+            const int k = x.propose(dparams.id_last, (int) result.size(), result.data(), &match);
+            result.resize(k < params.n_min ? 0 : k);
+            if (!result.empty()) { g_spec_match_fork[seq_id] = match; }
+            sinfo.n_draft_last = result.size();
+            return;
+        }
 
         const size_t cur_len = prompt.size();
         if (cur_len < mod.get_n()) {
@@ -3091,7 +3125,7 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     }
 
     void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
-        if (is_other) {
+        if (is_other || suffix) {   // fork: the suffix index is the text itself, nothing to reset
             return;
         }
 

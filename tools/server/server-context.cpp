@@ -1027,6 +1027,12 @@ struct server_slot {
                     if (w->seen[r] > 0) { t += string_format(" %d rows: %d rounds, %.1f ms;", r, w->seen[r], w->measured(r) ? w->cost[r] / w->cw[r] / 1e3 : 0.0); }
                 }
                 if (!t.empty()) { SLT_WRN(*this, "spec window (%s):%s draft 1 holds %.2f\n", w == &spec_win ? "lookup" : "model draft", t.c_str(), w->q(1)); }
+                std::string m;   // drafts by the proposal's match length, when its drafter says it
+                static const char * const len[spec_window_fork::NB] = { "3", "4-7", "8-15", "16+" };
+                for (int b = 0; b < spec_window_fork::NB; ++b) {
+                    if (w->mtested[b] > 0.0) { m += string_format(" match %s: holds %.2f (weight %.1f);", len[b], (w->mtaken[b] + 1.0) / (w->mtested[b] + 2.0), w->mtested[b]); }
+                }
+                if (!m.empty()) { SLT_WRN(*this, "spec window by match length:%s\n", m.c_str()); }
             }
         }
 
@@ -4209,7 +4215,9 @@ private:
                 const bool lookup = by < 0 || by == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K ||
                                     by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V || by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || by == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
                 auto & win = lookup ? slot.spec_win : slot.spec_win_mtp;
-                const size_t j = (size_t) win.pick((int) draft.size());
+                int common_speculative_last_match_fork(llama_seq_id seq_id);
+                const int match = by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD ? common_speculative_last_match_fork(slot.id) : 0;   // 0: the drafter does not say
+                const size_t j = (size_t) win.pick((int) draft.size(), match);
                 if (win.why[0]) { SLT_INF(slot, "%s (%s)\n", win.why, lookup ? "lookup" : "model draft"); win.why[0] = 0; }
                 if (draft.size() > j) { draft.resize(j); }
                 if (slot.spec_draft_q.size() > j) { slot.spec_draft_q.resize(j); }

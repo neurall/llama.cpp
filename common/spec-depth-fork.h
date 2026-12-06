@@ -273,6 +273,12 @@ struct spec_window_fork {
     int     seen[T_MAX + 1] = {};                       // [t] rounds run at t rows (the first is not measured)
     double  tested[T_MAX + 1] = {}, taken[T_MAX + 1] = {};   // [k] rounds that offered draft k with the drafts before it accepted / and accepted it
     int     cur_t = 0;                                  // rows of the window running now (0: none)
+    // a proposal that says how long its match with the text's end was (the suffix lookup, common/spec-suffix-fork.h) is weighed by matches of about that
+    // length: a 3-token match and a 40-token one hold very differently, one acceptance for both verified too much of the first and too little of the second
+    static constexpr int NB = 4;                        // match lengths by doubling: up to 3, 4-7, 8-15, 16 and more
+    static int bucket(int match) { return match >= 16 ? 3 : match >= 8 ? 2 : match >= 4 ? 1 : 0; }
+    double  mtested[NB] = {}, mtaken[NB] = {};          // [b] drafts of proposals of bucket b offered with the drafts before them accepted / and accepted
+    int     cur_b = -1;                                 // bucket of the window running now; -1: its proposal gave no match length
     int64_t t0 = 0;
     int     n0 = 0;
     char    why[200] = "";
@@ -286,8 +292,12 @@ struct spec_window_fork {
             // have turned into a copy of the context since it last lost)
             for (int k = 1; k < T_MAX; ++k) {
                 tested[k] *= DECAY; taken[k] *= DECAY;
-                if (k <= cur_t - 1 && acc >= k - 1) { tested[k] += 1.0; taken[k] += acc >= k ? 1.0 : 0.0; }
+                if (k <= cur_t - 1 && acc >= k - 1) {
+                    tested[k] += 1.0; taken[k] += acc >= k ? 1.0 : 0.0;
+                    if (cur_b >= 0) { mtested[cur_b] += 1.0; mtaken[cur_b] += acc >= k ? 1.0 : 0.0; }
+                }
             }
+            for (int b = 0; b < NB; ++b) { mtested[b] *= DECAY; mtaken[b] *= DECAY; }
             const bool stall = cw[cur_t] >= 4.0 && dt > 5.0 * cost[cur_t] / cw[cur_t];   // another slot, a context shift: no round of this size
             // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
             // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
@@ -298,9 +308,9 @@ struct spec_window_fork {
                 cw  [cur_t] += 1.0;
             }
         }
-        t0 = now_us; n0 = n_gen; cur_t = 0;
+        t0 = now_us; n0 = n_gen; cur_t = 0; cur_b = -1;
     }
-    void begin() { t0 = 0; cur_t = 0; }   // a pause between requests is no round
+    void begin() { t0 = 0; cur_t = 0; cur_b = -1; }   // a pause between requests is no round
 
     // the chance draft k holds when the drafts before it did: its own rounds while it has about one round's weight, else the deepest draft before it that
     // has (drafts of one proposal hold about alike), else a prior of one taken of two (draft 1 not offered for long falls back to it: it is offered again)
@@ -308,7 +318,19 @@ struct spec_window_fork {
         for (int j = k; j >= 1; --j) { if (tested[j] >= 1.0) { return (taken[j] + 1.0) / (tested[j] + 2.0); } }
         return (taken[1] + 1.0) / (tested[1] + 2.0);
     }
-    double tokens(int j) const { double t = 1.0, p = 1.0; for (int k = 1; k <= j; ++k) { p *= q(k); t += p; } return t; }
+    // the chance a draft of a proposal with this match length holds when the drafts before it did (one chance for every draft of it: they are one copy);
+    // < 0: no proposal of that length was verified lately, the chance by draft position stands in and such a proposal is offered again
+    double q_match(int match) const {
+        if (match <= 0) { return -1.0; }
+        const int b = bucket(match);
+        return mtested[b] >= 0.25 ? (mtaken[b] + 1.0) / (mtested[b] + 2.0) : -1.0;   // as measured(): a verified draft counts for about 90 rounds
+    }
+    double tokens(int j, int match = 0) const {
+        const double qm = q_match(match);
+        double t = 1.0, p = 1.0;
+        for (int k = 1; k <= j; ++k) { p *= qm >= 0.0 ? qm : q(k); t += p; }
+        return t;
+    }
     bool   measured(int t) const { return cw[t] >= 0.25; }   // a sample counts for about 90 rounds (0.985^92 = 0.25), then the size is measured again
     // round time of t rows: measured, or from the measured sizes; < 0: fewer than two sizes measured and t is not one of them
     double cost_est(int t) const {
@@ -327,8 +349,9 @@ struct spec_window_fork {
         return c;
     }
     // drafts to verify of a proposal of n_prop (0: none, the round runs one row); best() only says it, pick() also starts that window's round
-    int pick(int n_prop) { const int b = best(n_prop); cur_t = b + 1; return b; }
-    int best(int n_prop) {
+    // match: tokens the proposal's source agreed with the text's end (0: not known)
+    int pick(int n_prop, int match = 0) { const int b = best(n_prop, match); cur_t = b + 1; cur_b = b > 0 && match > 0 ? bucket(match) : -1; return b; }
+    int best(int n_prop, int match = 0) {
         n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
         int b = 0;
         double r_best = -1.0;
@@ -343,7 +366,7 @@ struct spec_window_fork {
                 snprintf(why, sizeof(why), "spec window: %d drafts of %d to measure a %d-row round", j, n_prop, j + 1);
                 break;
             }
-            const double r = tokens(j) / c;
+            const double r = tokens(j, match) / c;
             if (r > r_best) { r_best = r; b = j; }
         }
         return b;
