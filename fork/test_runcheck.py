@@ -48,7 +48,7 @@ assert rc.prompt_feed_fault(12562, 8448, 0.0, True, True) == "no prompt rate" an
 assert rc.prompt_feed_fault(12562, 12563, 21.5, True, False) is None and rc.prompt_feed_fault(12562, 8448, 21.5, True, False) == "feed"
 assert rc.prompt_feed_fault(12562, 12562, 300.0, False, False) is None and rc.prompt_feed_fault(12562, 0, 0.0, False, False) == "feed" and rc.prompt_feed_fault(12587, 12600, 9.0, False, False) == "feed"
 # a whole stock cell gets -c for its prompt + answer
-assert rc.stock_full_ctx(12562, 1024) == 14336 and rc.stock_full_ctx(1024, 1024) == 3072 and rc.stock_full_ctx(None, 1024) is None and rc.stock_full_ctx(0, 1024) is None
+assert rc.stock_full_ctx(12562, 1024) == 17408 and rc.stock_full_ctx(1024, 1024) == 3072 and rc.stock_full_ctx(12000, 1024) == 16384 and rc.stock_full_ctx(None, 1024) is None and rc.stock_full_ctx(0, 1024) is None
 # the table suffix of a cut run, from the stored note: settle cut once settled -stl, other cuts -cut, a whole run none
 assert rc.cut_suffix("boxed: settle: pp 8448 tok settled; answer 64 out (settled 2.20/s after 64 tok, rate for 1024 incl. the start) prompt_n=8448") == "-stl"
 assert rc.cut_suffix("boxed: settle: pp 12562 tok whole; answer 1024 out prompt_n=12562") == ""
