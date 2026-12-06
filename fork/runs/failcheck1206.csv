@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+fc-k31-2gpu-9k-lm-expsplit,k31,1,pf9k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,prefill-split=1",
+fc-k31-2gpu-32k-lm-expsplit,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,prefill-split=1",
+fc-k31-2gpu-32k-lm-dsplit,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-experts=1,lm-split=1,lm-replan=0,split-experts=0",
+fc-ergo-2gpu-8g-ram24g-lm,ergo,1,pf12k,64,"-np 1 --moe sim-vram=8192,sim-ram=24576,layer-major=1,lm-split=0,lm-replan=0,dense-split=0",
+fc-ergo-w10sim-tetris,ergo,1,tetrisc,32,"-np 1 --moe sim-vram=6963,sim-ram=28672",
+fc-ergo-cpu-ram28g-tetris,ergo,1,tetrisc,32,-np 1 --moe sim-ram=28672,
+fc-ergo-cpu-ram28g-pf5k,ergo,1,pf5k,8,-np 1 --moe sim-ram=28672,
