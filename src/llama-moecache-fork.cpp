@@ -9005,7 +9005,7 @@ static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
             ggml_backend_dev_name(ap.dev), (ap.tail_real - was) / 1048576.0, (ap.tail_real - ap.room_lo) / 1048576.0, ng, u / 1048576.0);
 }
 
-static void cs_shadow_drop(moe_cache * mc);   // below
+static void cs_shadow_drop(moe_cache * mc, bool all = false);   // below
 static void cs_drain(moe_cache * mc);         // below: the cards' upload workers have copied every ring job
 static bool cs_worker_has(int link);
 static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<std::mutex> & lk);
@@ -12962,6 +12962,9 @@ ggml_tensor * llama_moe_cache_dev_scale_fork(const ggml_tensor * host_scale) {
 // layer-major prompt (fork/docs/layer-major-prompt.md): the layers [g_lm_lo, g_lm_hi) of the group this call runs now; the layers below g_lm_lo belong to groups it
 // finished (cs_plan takes their blocks first, POOLX_TIER_LM_DONE). -1: no layer-major call (every layer outside the graph keeps its blocks, as before)
 static std::atomic<int> g_lm_lo{-1}, g_lm_hi{-1};
+// set by llama_moe_cache_lm_one_entry_fork: the walk's hold of one entry per card under an expert split was granted for this call (the shadows of the walked
+// group then keep their blocks); a refused hold leaves the layer in several chunk shadows a pass, dropped as before
+static std::atomic<bool> g_lm_split_hold{false};
 static int lm_walk_lo() { return g_lm_lo.load(std::memory_order_relaxed); }
 bool llama_moe_cache_file_weight_fork(const ggml_tensor * t) { moe_cache * mc = g_cache; if (!mc) { return false; } const auto it = mc->rd_src.find(t); return it != mc->rd_src.end() && it->second.first >= 0; }
 // il < 0: the hold ends. Returns whether a hold was in force (false after a lend ended it: llama_moe_cache_pp_short_fork)
@@ -13001,6 +13004,7 @@ void llama_moe_cache_lm_group_fork(int il_lo, int il_hi) {
     g_lm_lo.store(il_lo); g_lm_hi.store(il_hi);
     if (il_hi == il_lo + 1) { lm_read_ahead(il_lo); }
 }
+bool llama_moe_cache_lm_split_hold_fork() { return g_lm_split_hold.load(std::memory_order_relaxed); }   // the walk holds one entry per card (expert split)
 // bytes uploaded to the cards so far (layer-major: what each half of a layer uploads)
 int64_t llama_moe_cache_up_bytes_fork() { return g_cache ? g_cache->up_bytes.load() : 0; }
 bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { return res_query(pub); }
@@ -15970,12 +15974,12 @@ static void cls_claim(moe_cache * mc, int32_t pc, int32_t b) {   // cache lock h
 }
 // a pass's shadow blocks back to their class (cache lock held; what reads or writes them next waits for the last pass: the ring's uploads for cs_start_ev, a lend or a
 // zone move for the scheduler's sync): free in the class's home, another class's bytes again outside it (-4), as cls_home leaves them
-static void cs_shadow_drop(moe_cache * mc) {
+static void cs_shadow_drop(moe_cache * mc, bool all) {
     if (mc->shadows.empty()) { return; }
     // layer-major with an expert split (user 2026-12-06: each card holds its share of the walked layer, uploaded once a call): the shadows of the group's
     // layers (the other cards' parts) keep their blocks and tables over the group's chunks; the next group's first pass drops them
     const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed);
-    const bool walk = cs_share(mc) < 1.0 && lo >= 0 && hi > lo;
+    const bool walk = !all && g_lm_split_hold.load(std::memory_order_relaxed) && cs_share(mc) < 1.0 && lo >= 0 && hi > lo;
     const auto kept = [&](size_t k) { return walk && k < mc->shadows.size() && mc->shadows[k].pub.il >= lo && mc->shadows[k].pub.il < hi; };
     for (auto & ps : mc->pool) { poolx_shadow_drop(ps, [&](int32_t k) { return kept((size_t) k); }); }   // shadows only: CUDA's room (POOLX_ROOM) stays
     if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gtbl_mu); for (size_t k = 0; k < mc->shadows.size(); ++k) { if (!kept(k)) { g_gtbl.erase(&mc->shadows[k].pub); } } }   // read again only behind the next pass's copy
@@ -17805,7 +17809,8 @@ static void cs_end(moe_cache * mc) {
             l.ring_slots.clear();
             l.ring_pending = false;
         }
-        cs_shadow_drop(mc);
+        g_lm_split_hold.store(false);
+        cs_shadow_drop(mc, true);   // the call's end: every shadow, a walked group's kept ones too, before the classes go home
         if (!mc->v2.on) { cls_home(mc); }   // pool-v2: no claims of other classes' bytes
         if (mc->cs_masked) {   // device tables held only their pass's range of experts: every layer's goes out again from its host table
             mc->cs_masked = false;
@@ -21634,11 +21639,13 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
         c = ok ? cs_cap(mc, n, ub, cells_end, n_hold) : 0;
         for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
     }
+    g_lm_split_hold.store(false);
     if (c < 64 || !cs_apply(mc, n_hold)) {
         LLAMA_LOG_WARN("moe-cache: layer-major hold: one entry a layer %s (the call keeps %d)\n", c < 64 ? "cannot run beside the graph and the KV" : "refused by the ring", g_cs_n.load());
         return 0;
     }
     mc->cs_req_pick = n_hold;
+    g_lm_split_hold.store(n_hold > 1);
     LLAMA_LOG_WARN("moe-cache: layer-major hold: one entry a layer (the layer held over its chunks, uploaded once a call): chunks of at most %u tokens\n", c);
     return c;
 }

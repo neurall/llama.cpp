@@ -79,6 +79,7 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
 int llama_moe_cache_cs_chunks_fork();                                             // --moe cs-chunks: a layer's experts in that many parts per card
 int llama_moe_cache_cs_shadow_ix_fork(const llama_moe_cache_layer_fork * part);   // a part's shadow index, -1: the layer itself   // the same: --moe staging=0 expert split
 void llama_moe_cache_cs_range_fork(const llama_moe_cache_layer_fork * part, int32_t lo, int32_t hi);
+bool llama_moe_cache_lm_split_hold_fork();   // fork: layer-major walk holds one entry per card under an expert split (llama-moecache-fork.cpp)
 bool llama_moe_cache_cs_mix_call_fork();                                                    // --moe staging=0: the planner gave this call the prompt mix
 ggml_backend_dev_t llama_moe_cache_cs_mix_dev_fork(const llama_moe_cache_layer_fork * pub);   // the mix's fastest link card for a layer behind a slower one, else null
 void llama_moe_cache_cs_mix_fork(const llama_moe_cache_layer_fork * part, int role);        // 1: the mix's home part, 2: its shadow on the fastest link's card
@@ -4031,6 +4032,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                         }
                         LLAMA_LOG_WARN("prefill split: layer %d, %lld tokens:%s\n", il, (long long) n_tokens, txt.c_str());
                     }
+                }
+                // layer-major with an expert split: each card's ring holds an equal share of the layer as one entry for the whole call (cs_shadow_drop keeps
+                // it), so the shares stay equal and fixed while the walk holds (the share controller's moves would outgrow an entry or re-upload a part)
+                if (llama_moe_cache_lm_split_hold_fork()) {
+                    n_of.assign(parts.size(), 0);
+                    for (size_t i = 0; i < parts.size(); ++i) { n_of[i] = (int64_t) ((i + 1) * (size_t) n_expert / parts.size() - i * (size_t) n_expert / parts.size()); }
                 }
                 int64_t lo = 0;
                 std::vector<split_part> kept;
