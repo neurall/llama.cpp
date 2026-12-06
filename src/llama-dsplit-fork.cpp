@@ -978,7 +978,11 @@ static void dsf_load() {   // under g_dsf_mu: this build's factors from the stat
 // adds up within the session; a fresh process starts empty (no state from another session)
 static std::mutex g_mem_state_mu;
 static std::map<std::string, std::string> g_mem_state;
+// only the KV tier's measurements (kvkeep.*) live in memory: the prompt-path posteriors (pp.rls.*, pp.dec) start empty every call's process as with no store
+// (92983de436: stored posteriors picked k x2 / k x4, 30% slower)
+static bool mem_state_key(const char * what) { return strncmp(what, "kvkeep.", 7) == 0; }
 bool llama_dsplit_state_get_fork(const char * what, std::string & v) {
+    if (!dsplit_state_on() && !mem_state_key(what)) { return false; }
     if (!dsplit_state_on()) {
         std::lock_guard<std::mutex> lk(g_mem_state_mu);
         auto it = g_mem_state.find(what);
@@ -989,7 +993,7 @@ bool llama_dsplit_state_get_fork(const char * what, std::string & v) {
     return true;
 }
 void llama_dsplit_state_set_fork(const char * what, const std::string & v) {
-    if (!dsplit_state_on()) { std::lock_guard<std::mutex> lk(g_mem_state_mu); g_mem_state[what] = v; return; }
+    if (!dsplit_state_on()) { if (mem_state_key(what)) { std::lock_guard<std::mutex> lk(g_mem_state_mu); g_mem_state[what] = v; } return; }
     moe_state_set(g_calib_section, { { dsplit_state_key(rls_key(what)), v } });
 }
 
