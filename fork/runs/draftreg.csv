@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+draftreg-qwen38-mtp-shared-12k,qn_iq4xs,2,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+draftreg-qwen38-nodraft-12k,qn_iq4xs,2,pf12k1k,1024,,
+draftreg-ds-dspark-jig-1k,ds,2,1k1k,1024,-md /m/ds/dspark/DeepSeek-V4.1-Flash-DSpark.sp.gguf --spec-type draft-dspark --spec-draft-n-max 5,
+draftreg-ds-dspark-luce-1k,ds,2,1k1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 5,
+draftreg-qwen4-mtp-own-head-14k,qwen4,2,pf14k1k,1024,--spec-type draft-mtp,
+draftreg-qwen4-mtp-own-head-8g-14k,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768 --spec-type draft-mtp",
+draftreg-qwen4-nodraft-14k,qwen4,2,pf14k1k,1024,,
