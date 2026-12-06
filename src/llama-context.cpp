@@ -5633,7 +5633,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
         llama_moe_cache_init_fork(model, cparams.moe_cache_slots, cparams.moe_cache_inserts, cparams.prefetch_experts_slots < 0 ? 3 : cparams.prefetch_experts_slots, cparams.moe_cache_window,
                 cparams.moe_predict, cparams.moe_predict_train);
-        if (cparams.moe_cache && !llama_moe_cache_active_fork()) {
+        if (cparams.moe_cache && !llama_moe_cache_active_fork() && model.hparams.n_expert > 0) {   // a dense model (rg-q27 regress cell, 2026-12-06): no experts, no cache, nothing left unread
             // the experts were left unread for the cache to stream (no RAM copy, no mapping): without it every expert read faults. W10 4060 Ergo r1g_w10, r1h_w10
             // 2026-12-06: "cache disabled", then an access violation in ggml-cpu-zen4.dll at the first graph (the buffer is not NoAccess there). Stop with the reason
             GGML_ABORT("the MoE expert cache could not start (see the lines above) and the experts are not in memory without it");   // in decode: a throw is uncaught here
