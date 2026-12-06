@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+k31-2gpu-32k-passes,k31,1,pf32k,64,"-np 1 --moe layer-major=0,lm-split=0,lm-replan=0,dense-split=0",
+k31-2gpu-32k-lm,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0",
+k31-2gpu-32k-dsplit,k31,1,pf32k,64,"-np 1 --moe layer-major=0,lm-split=0,lm-replan=0,dense-split=1,split-experts=0",
+k31-2gpu-32k-lm+dsplit,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-experts=1,lm-split=1,lm-replan=0,split-experts=0",
+k31-2gpu-32k-lm+dsplit+exp,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-experts=1,lm-split=1,lm-replan=0,split-experts=1",
+k31-2gpu-32k-planner,k31,1,pf32k,64,-np 1,
