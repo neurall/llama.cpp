@@ -1086,7 +1086,9 @@ llama_context::llama_context(
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
         }
 
+        { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("before the context's first reserve"); }
         sched_reserve();
+        { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("after the context's first reserve"); }
 
         // the expert cache starts on the first non-warmup decode (moe_cache_start), so auto
         // sizing (-1) sees the free VRAM left after every model and context is loaded,
@@ -2167,6 +2169,15 @@ static const ggml_tensor * decode_graph_team_node(ggml_backend_sched_t sched, gg
     return nullptr;
 }
 
+// fork: will the expert pool lend the graphs their memory once it exists (the rule of the cache's start in decode)? --moe alias=0, pool=0 and the
+// predictor's per-layer layout (pred-pool=0) keep the graphs' own buffers
+static bool pre_pool_alias_fork(int moe_predict) {
+    const char * alias_opt = llama_moe_get_opt("alias");
+    const char * pool_opt  = llama_moe_get_opt("pool");
+    const char * ppool_opt = llama_moe_get_opt("pred-pool");
+    return (!alias_opt || atoi(alias_opt) != 0) && (!pool_opt || atoi(pool_opt) != 0) && (moe_predict <= 0 || !ppool_opt || atoi(ppool_opt) != 0);
+}
+
 void llama_context::sched_reserve() {
     sampler_reserve_fork & sr = g_sampler_reserve_fork[this];
     if (!sched_need_reserve && sr.dirty) {
@@ -2653,6 +2664,12 @@ void llama_context::sched_reserve() {
         (void) draft_area_fork(n_tokens, n_seqs, n_outputs_pp, mctx.get());
     }
     const bool draft_in_area = cparams.ctx_other && !cparams.moe_cache && !model.no_alloc() && !llama_moe_cache_alias_buffers_fork().empty();
+    // fork: nothing is allocated for a prompt graph before the pool can lend it (user 2026-12-06). The context is made before the expert cache starts, and its
+    // reserve of the full prompt graph took real buffers the pool's start then gave back: W10 Qwen4 (no page file: the commit limit is the RAM) 3283 MiB on the
+    // card and 662 MiB of pinned host memory at 16384 tokens, and 4.5 GiB of the commit stayed taken after it, so the RAM pool stopped at 6.4 of the 11.7 GiB
+    // its experts need and decode fell from 35-38 to 26 o/s. Until the cache has started the prompt reserves only measure (as a draft in its area); the decode
+    // graph is reserved for real, and a graph that runs before the pool exists grows the allocator once. Not when the pool will not lend (pre_pool_alias_fork).
+    const bool pre_pool = cparams.moe_cache && !cparams.moe_cache_started && !model.no_alloc() && pre_pool_alias_fork(cparams.moe_predict);
 
     // reserve pp (prompt processing) graph first so that buffers are only allocated once
     {
@@ -2661,7 +2678,8 @@ void llama_context::sched_reserve() {
         if (!moe_alias_bufs.empty()) { llama_moe_cache_measure_stream_fork(true); }
         // a draft in its area: the prompt reserve only measures (the area grows to a graph when it runs)
         auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(),
-                model.no_alloc() || draft_in_area, model.no_alloc() ? backend_buf_exp_size.data() : nullptr);
+                model.no_alloc() || draft_in_area || pre_pool, model.no_alloc() ? backend_buf_exp_size.data() : nullptr);
+        { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("after the first prompt reserve"); }
         if (!gf) {
             if (cparams.pipeline_parallel) {
                 LLAMA_LOG_WARN("%s: compute buffer allocation failed, retrying without pipeline parallelism\n", __func__);
@@ -2720,6 +2738,7 @@ void llama_context::sched_reserve() {
         n_nodes_tg         = ggml_graph_n_nodes(gf);
         n_inputs_tg        = get_gf_res_reserve()->inputs.size();
         n_input_tensors_tg = this->n_input_tensors;
+        { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("after the decode graph's reserve"); }
     }
 
     // The pinned host buffer of a pass (the attention masks and other inputs that live in host memory) grows with the pass tokens u and the cells k. Measure how, from the real graph of this
@@ -2793,10 +2812,10 @@ void llama_context::sched_reserve() {
                 // [TAG_RESERVE_DIAG_DECAY]
                 // the `inp_diag_decay` tensor size scales with `n_seq_tokens^2` which
                 // makes `n_seqs == 1` use more memory for the compute graph compared to `n_seqs > 1`
-                gf = graph_reserve(n_tokens, 1,      n_outputs_pp, mctx.get(), model.no_alloc() || draft_in_area);
+                gf = graph_reserve(n_tokens, 1,      n_outputs_pp, mctx.get(), model.no_alloc() || draft_in_area || pre_pool);
                 break;
             default:
-                gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), model.no_alloc() || draft_in_area);   // fork: a draft in its area measures only
+                gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), model.no_alloc() || draft_in_area || pre_pool);   // fork: a draft in its area measures only, and a context before its pool
         };
         llama_moe_cache_measure_stream_fork(false);
 
@@ -5580,12 +5599,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
     if (cparams.moe_cache && !cparams.moe_cache_started && !moe_cache_defer) {
         cparams.moe_cache_started = true;
-        const char * alias_opt = llama_moe_get_opt("alias");
-        const char * pool_opt  = llama_moe_get_opt("pool");
         // default on; the pool decides whether there is anything to lend. Not without the block pool (--moe pool=0, or router prediction: per-layer cache tensors,
         // llama_moe_cache_init_fork): nothing lends the graphs back, so their buffers stay (Kimi K3.1 with pred-top: the cache filled them, the reserve crashed the load)
-        const char * ppool_opt = llama_moe_get_opt("pred-pool");   // the predictor keeps the block pool, which lends as without it; --moe pred-pool=0: the old per-layer layout
-        const bool   alias     = (!alias_opt || atoi(alias_opt) != 0) && (!pool_opt || atoi(pool_opt) != 0) && (cparams.moe_predict <= 0 || !ppool_opt || atoi(ppool_opt) != 0);
+        // the predictor keeps the block pool, which lends as without it; --moe pred-pool=0: the old per-layer layout (pre_pool_alias_fork)
+        const bool   alias     = pre_pool_alias_fork(cparams.moe_predict);
+        { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("the cache's start, before the graphs' buffers go back"); }
         if (alias) {   // the compute buffers go back to the devices first: the pool is sized with that memory and lends it back to the graphs
             for (auto & be : backends) {
                 if (ggml_backend_dev_is_gpu(ggml_backend_get_device(be.get()))) {
@@ -5599,6 +5617,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 if (o != this && o->get_cparams().ctx_other == this && !o->get_cparams().moe_cache) { o->pool_release_fork(); }
             }
         }
+        { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("the graphs' buffers went back to the cards"); }
         llama_moe_cache_kv_tail_detach_fork();   // --moe kv-tail=1: the KV records' small buffers go back to the card before the pool is sized
         for (auto & be : backends) {   // every stream's cuBLAS handle before the pool reads the free VRAM (ggml_backend_cuda_warm_cublas_fork)
             ggml_backend_dev_t d = ggml_backend_get_device(be.get());
