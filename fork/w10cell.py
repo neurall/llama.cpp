@@ -129,6 +129,34 @@ def get(u, t=5):
     try: return urllib.request.urlopen(u, timeout=t).status == 200
     except Exception: return False
 
+JOBS = []
+def no_pagefile_job(proc):
+    """--env W10_NO_PAGEFILE=1: the server gets the commit it would have on this machine without a page file, as a job's process memory limit: RAM total less
+    what everything else has committed now. The machine's page file setting is not touched (user 2026-12-06: no page file must not cost speed; the engine reads
+    the limit as Windows' commit left, llama-hostroom-fork.h). VRAM counts against it as against the system's commit (private bytes hold it)."""
+    import ctypes, ctypes.wintypes as w
+    class MS(ctypes.Structure):
+        _fields_ = [("dwLength", w.DWORD), ("dwMemoryLoad", w.DWORD)] + [(n, ctypes.c_ulonglong) for n in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual")]
+    class BASIC(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong), ("LimitFlags", w.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", w.DWORD), ("Affinity", ctypes.c_size_t), ("PriorityClass", w.DWORD), ("SchedulingClass", w.DWORD)]
+    class EXT(ctypes.Structure):
+        _fields_ = [("Basic", BASIC), ("Io", ctypes.c_ulonglong * 6), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = w.HANDLE; k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    ms = MS(); ms.dwLength = ctypes.sizeof(ms); k32.GlobalMemoryStatusEx(ctypes.byref(ms))
+    others = ms.ullTotalPageFile - ms.ullAvailPageFile   # committed now by everything else (this server has committed next to nothing yet)
+    lim = ms.ullTotalPhys - min(others, ms.ullTotalPhys)
+    e = EXT(); e.Basic.LimitFlags = 0x100; e.ProcessMemoryLimit = lim   # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    j = k32.CreateJobObjectW(None, None)
+    ok = bool(j) and k32.SetInformationJobObject(j, 9, ctypes.byref(e), ctypes.sizeof(e)) and k32.AssignProcessToJobObject(j, int(proc._handle))
+    JOBS.append(j)
+    log(f"no-page-file limit: {'set' if ok else 'FAILED (error %d)' % ctypes.get_last_error()}: the server may commit {lim / 2**30:.1f} GiB = RAM {ms.ullTotalPhys / 2**30:.1f} - committed by others {others / 2**30:.1f} GiB "
+        f"(the system's limit now {ms.ullTotalPageFile / 2**30:.1f} GiB)")
+
 port = random.randrange(20000, 40000)
 while get(f"http://127.0.0.1:{port}/health", 1): port = random.randrange(20000, 40000)
 log(f"start {time.time():.2f}")
@@ -136,6 +164,10 @@ sl = open(os.path.join(run, "server.log"), "w")
 if engine == "strata":
     plain = "--plain" in sargs
     sargs = [a for a in sargs if a != "--plain"]
+    # Strata 0.2.28 takes a model path of a family it knows only with the family and the size named ("this is not a model size Strata knows", 12-06 Qwen4)
+    fam = next((f for pre, f in (("Qwen4-35B-A3B", "qwen4-35b-a3b"),) if os.path.basename(model).startswith(pre)), None)
+    size = re.search(r"-((?:UD-)?I?Q\d\w*?)(?:-\d{5}-of-\d{5})?\.gguf$", os.path.basename(model))
+    if fam and size: sargs = ["--family", fam, "--model", size.group(1)] + sargs
     cmd = [STRATA, "launch", "--yes", "--no-tui", "--model-path", model, "--gpu", "0", "--context", "32k", "--parallel", "1", "--vision", "off", "--tune", "skip", "--access", "local",
            "--port", str(port), "--no-api-key", "--data-dir", r"N:\strata-models"] + (["--kv", "fp16", "--drafting", "off", "--mtp", "off"] if plain else []) + sargs
     subprocess.run([STRATA, "launch", "--stop"], capture_output=True)   # a server a killed run left behind
@@ -148,6 +180,7 @@ else:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True); log(f"stale server {pid} of an earlier cell stopped")
     save_start_state(run)   # after the stale servers are gone: what this cell's server finds
     srv = subprocess.Popen([engine, "-m", model, "--port", str(port)] + sargs, stdout=sl, stderr=subprocess.STDOUT, cwd=os.path.dirname(engine))
+    if os.environ.get("W10_NO_PAGEFILE") == "1": no_pagefile_job(srv)
     open(os.path.join(run, "pid"), "w").write(f"{srv.pid} {port}\n")   # run.py stops this server by its pid when the cell is stopped (cmd_remote)
     stop = lambda: subprocess.run(["taskkill", "/F", "/T", "/PID", str(srv.pid)], capture_output=True)
 try:
