@@ -1786,7 +1786,14 @@ uint32_t llama_context::draft_area_fork(uint32_t n_tokens, uint32_t n_seqs, uint
         need[dev] = std::max(tg[bi], tm[bi] / 100 * pct);
         const size_t f = pool_front_locked(dev);   // the target's h_nextn rows hold the area's start
         ggml_backend_buffer_t buf = nullptr;
-        const size_t c = llama_moe_cache_draft_area_fork(dev, f + need[dev], &buf);
+        size_t c = llama_moe_cache_draft_area_fork(dev, f + need[dev], &buf);
+        if (c <= f && need[dev] > tg[bi]) {
+            // the catch-up pass held from the start does not fit (Qwen4 own-head MTP at W10's 6.9 GiB: 2827 MiB of a 4592 MiB lend): the decode calls only,
+            // the area grows while a bigger graph runs (draft_area_grow_fork). Refused outright, the draft's 2.9 MiB decode graph found a 0.5 MiB area and the load aborted
+            need[dev] = tg[bi];
+            buf = nullptr;
+            c = llama_moe_cache_draft_area_fork(dev, f + need[dev], &buf);
+        }
         if (c > f && buf) { ggml_backend_sched_set_external_buffer(sched.get(), backend_ptrs[bi], buf, f, c - f); }
         LLAMA_LOG_WARN("%s: draft area on %s: %.1f MiB for its graphs (decode calls %.1f MiB at %u tokens, a catch-up pass %.1f MiB at %u tokens, %u%% of it held), "
                        "behind %.1f MiB of the target's h_nextn rows; a bigger graph grows it while it runs\n", __func__, ggml_backend_dev_name(dev),
