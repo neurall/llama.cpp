@@ -257,3 +257,87 @@ struct spec_depth_fork {
     // the depth to store for the next start: not one that is still being measured
     int settled() const { return from >= 0 ? from : cur; }
 };
+
+// fork: the verify window of a lookup draft (ngram-mod, ngram-simple, ...: no draft model), picked every round from the proposal in hand. A lookup proposes
+// k tokens that followed an earlier copy of the context; verifying all k is worth it only when enough of them hold, and a window of more rows costs more
+// (each row brings its own experts). Expected tokens of a window with j drafts: 1 + q1 + q1 q2 + ... (q_k: the measured share of draft k accepted when
+// the drafts before it were, decayed); its cost: the measured round time of a window of that many rows. The window with the most tokens per microsecond
+// is taken. Built for the target park (llama-context.cpp): every window size keeps its graph, so a change of size costs nothing and the pick can follow each
+// proposal. Before, the depth tuner above (made for an MTP head, where a change rebuilt the graph) held lookup drafts at 1-2 tokens.
+// The first round of a size captures its graph: not measured. A size with no measured time: its cost from the measured ones (the line through the two
+// nearest, never below the next smaller), and while fewer than two are measured the smallest unmeasured size within the proposal is tried.
+struct spec_window_fork {
+    static constexpr int    T_MAX = spec_depth_fork::D_MAX + 1;   // rows of a window at most
+    static constexpr double DECAY = spec_depth_fork::DECAY;
+    double  cost[T_MAX + 1] = {}, cw[T_MAX + 1] = {};   // [t] decayed sum and weight of the round time (us) of windows of t rows
+    int     seen[T_MAX + 1] = {};                       // [t] rounds run at t rows (the first is not measured)
+    double  tested[T_MAX + 1] = {}, taken[T_MAX + 1] = {};   // [k] rounds that offered draft k with the drafts before it accepted / and accepted it
+    int     cur_t = 0;                                  // rows of the window running now (0: none)
+    int64_t t0 = 0;
+    int     n0 = 0;
+    char    why[200] = "";
+
+    // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
+    void round(int64_t now_us, int n_gen) {
+        if (cur_t > 0 && t0 != 0 && n_gen > n0) {
+            const double dt  = (double) (now_us - t0);
+            const int    acc = std::min(n_gen - n0 - 1, cur_t - 1);
+            // every round ages what was seen, offered or not: a draft not offered for long goes back toward the prior and is offered again (the text may
+            // have turned into a copy of the context since it last lost)
+            for (int k = 1; k < T_MAX; ++k) {
+                tested[k] *= DECAY; taken[k] *= DECAY;
+                if (k <= cur_t - 1 && acc >= k - 1) { tested[k] += 1.0; taken[k] += acc >= k ? 1.0 : 0.0; }
+            }
+            const bool stall = cw[cur_t] >= 4.0 && dt > 5.0 * cost[cur_t] / cw[cur_t];   // another slot, a context shift: no round of this size
+            if (seen[cur_t]++ > 0 && !stall) {
+                cost[cur_t] = cost[cur_t] * DECAY + dt;
+                cw  [cur_t] = cw  [cur_t] * DECAY + 1.0;
+            }
+        }
+        t0 = now_us; n0 = n_gen; cur_t = 0;
+    }
+    void begin() { t0 = 0; cur_t = 0; }   // a pause between requests is no round
+
+    // the chance draft k holds when the drafts before it did: its own rounds while it has about one round's weight, else the deepest draft before it that
+    // has (drafts of one proposal hold about alike), else a prior of one taken of two (draft 1 not offered for long falls back to it: it is offered again)
+    double q(int k) const {
+        for (int j = k; j >= 1; --j) { if (tested[j] >= 1.0) { return (taken[j] + 1.0) / (tested[j] + 2.0); } }
+        return (taken[1] + 1.0) / (tested[1] + 2.0);
+    }
+    double tokens(int j) const { double t = 1.0, p = 1.0; for (int k = 1; k <= j; ++k) { p *= q(k); t += p; } return t; }
+    bool   measured(int t) const { return cw[t] >= 1.0; }
+    // round time of t rows: measured, or from the measured sizes; < 0: fewer than two sizes measured and t is not one of them
+    double cost_est(int t) const {
+        if (measured(t)) { return cost[t] / cw[t]; }
+        int a = 0, b = 0;   // the two measured sizes nearest to t
+        for (int d = 1; d <= T_MAX && (a == 0 || b == 0); ++d) {
+            for (int s : { t - d, t + d }) {
+                if (s < 1 || s > T_MAX || !measured(s)) { continue; }
+                if (a == 0) { a = s; } else if (b == 0 && s != a) { b = s; }
+            }
+        }
+        if (a == 0 || b == 0) { return -1.0; }
+        const double ca = cost[a] / cw[a], cb = cost[b] / cw[b];
+        double c = ca + (cb - ca) * (double) (t - a) / (double) (b - a);
+        for (int s = t - 1; s >= 1; --s) { if (measured(s)) { c = std::max(c, cost[s] / cw[s]); break; } }   // more rows never cost less
+        return c;
+    }
+    // drafts to verify of a proposal of n_prop (0: none, the round runs one row)
+    int pick(int n_prop) {
+        n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
+        int best = 0;
+        double r_best = -1.0;
+        for (int j = 0; j <= n_prop; ++j) {
+            const double c = cost_est(j + 1);
+            if (c < 0.0) {   // not enough measured: try the smallest size not measured yet
+                best = j;
+                snprintf(why, sizeof(why), "spec window: %d drafts of %d to measure a %d-row round", j, n_prop, j + 1);
+                break;
+            }
+            const double r = tokens(j) / c;
+            if (r > r_best) { r_best = r; best = j; }
+        }
+        cur_t = best + 1;
+        return best;
+    }
+};

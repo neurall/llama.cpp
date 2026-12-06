@@ -421,6 +421,12 @@ struct server_slot {
     bool spec_is_replay = false;
     std::mt19937 spec_synth_rng;
     mutable spec_depth_fork spec_tune;
+    mutable spec_window_fork spec_win;   // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
+    // a lookup draft (no draft model) with the target park on: the window follows each proposal; otherwise the depth tuner holds one depth (a change rebuilt the graph)
+    bool spec_window_on() const {
+        static const bool park = [] { const char * e = getenv("LLAMA_TGT_PARK"); const char * m = llama_moe_get_opt("tgt-park"); return !(e && atoi(e) == 0) && !(m && atoi(m) == 0); }();
+        return park && spec && ctx_dft == nullptr;
+    }
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
     //       see https://github.com/ggml-org/llama.cpp/pull/18283#issuecomment-3710175837
@@ -551,6 +557,7 @@ struct server_slot {
 
         spec_is_replay = false;
         spec_tune.begin();   // fork: what the rounds before showed is kept, the pause is no round
+        spec_win.begin();
 
         last_nl_pos    = 0;
         generated      = {};
@@ -737,7 +744,10 @@ struct server_slot {
             n_draft_max = std::min(n_draft_max, n_remaining() - 1);
         }
 
-        if (spec) {
+        if (spec && spec_window_on()) {   // the proposal's full length: the window is cut once it is known (spec_win.pick)
+            spec_win.round(ggml_time_us(), stats.n_gen);
+            n_draft_max = std::min(n_draft_max, common_speculative_n_max(spec));
+        } else if (spec) {
             n_draft_max = std::min(n_draft_max, spec_depth(stats.n_gen, common_speculative_n_max(spec)));
         }
 
@@ -4178,6 +4188,13 @@ private:
         iterate(drafting, [&](server_slot & slot) {
             auto & draft = slot.spec_draft;
             auto & ckpt  = slot.spec_ckpt;
+
+            if (slot.spec_window_on()) {   // fork: the drafts worth verifying of this proposal, by measured acceptance and round time per window size
+                const size_t j = (size_t) slot.spec_win.pick((int) draft.size());
+                if (slot.spec_win.why[0]) { SLT_INF(slot, "%s\n", slot.spec_win.why); slot.spec_win.why[0] = 0; }
+                if (draft.size() > j) { draft.resize(j); }
+                if (slot.spec_draft_q.size() > j) { slot.spec_draft_q.resize(j); }
+            }
 
             slot.stats.n_draft_tokens += draft.size();
 
