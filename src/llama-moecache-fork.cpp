@@ -11060,7 +11060,11 @@ static size_t rp_start_want(moe_cache * mc, const std::string & section) {
     if (mc->rp_want0 != SIZE_MAX) { return mc->rp_want0; }
     const char * pb = moe_opt("pin-budget"), * pu = moe_opt("pin-used"), * g = moe_opt("rp-grow");
     const size_t budget = pb ? (size_t) strtoull(pb, nullptr, 10) : 0, used = pu ? (size_t) strtoull(pu, nullptr, 10) : 0;
-    const size_t eq = budget > used ? budget - used : 0;
+    // "pin-pool-extra" (common_auto_pin): what the pool may take above the loader's budget where the commit is the limit (Windows without a page file). The
+    // loader's pin keeps the RAM margin off the commit for the buffers that come after it; the pool's chunks check the commit themselves (rp_alloc), so they
+    // are not cut twice (W10 Qwen4: budget 8.3 GiB at 21.1 GiB of commit left and 23.9 GiB of free RAM, its experts need 11.7 GiB of pool)
+    const char * px = moe_opt("pin-pool-extra");
+    const size_t eq = (budget > used ? budget - used : 0) + (px ? (size_t) strtoull(px, nullptr, 10) : 0);
     mc->rp_avail0 = ram_avail_bytes();
     mc->rp_want0 = rp_start_pick({ eq, mc->rp_avail0, 0, 0, rp_grow_floor() });   // a fresh start too: never above RAM available less the floor
     std::string v, n;
@@ -11094,8 +11098,8 @@ static void mem_ledger(const char * stage) {
     PROCESS_MEMORY_COUNTERS_EX pm = {};   // this process's own share: private bytes (its commit) and working set (its RAM)
     pm.cb = sizeof(pm);
     K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *) &pm, sizeof(pm));
-    LLAMA_LOG_WARN("moe-cache: memory ledger %s: free RAM %.2f GiB, commit left %.2f GiB (this process: private %.2f GiB, working set %.2f GiB)\n", stage,
-                   phys / 1073741824.0, commit / 1073741824.0, pm.PrivateUsage / 1073741824.0, pm.WorkingSetSize / 1073741824.0);
+    LLAMA_LOG_WARN("moe-cache: memory ledger %s: free RAM %.2f GiB, commit left %.2f GiB (this process: private %.2f GiB, its peak %.2f GiB, working set %.2f GiB)\n", stage,
+                   phys / 1073741824.0, commit / 1073741824.0, pm.PrivateUsage / 1073741824.0, pm.PeakPagefileUsage / 1073741824.0, pm.WorkingSetSize / 1073741824.0);
 #else
     size_t anon = 0, shm = 0;   // kB: what this process holds, for the sim-commit breakdown (the rest of the commit used is its VRAM)
     if (FILE * f = fopen("/proc/self/status", "r")) {
@@ -11524,6 +11528,7 @@ static void dec_stats_log(moe_cache * mc) {
     const double h = (double) (e.h - s.h), m = (double) (e.m - s.m), t = std::max(1.0, h + m);
     const double ra = (double) (e.rp_asked - s.rp_asked);
     const double ram = ra > 0 ? m * (double) (e.rp_hit - s.rp_hit) / ra : 0.0, ssd = ra > 0 ? m * (double) (e.rp_ssd - s.rp_ssd) / ra : m;
+    mem_ledger("at the request's end");
     LLAMA_LOG_WARN("moe-cache: decode stats: start cache %llu of %llu blocks (%.2f GiB), RAM pool %.2f GiB; over %llu tokens: card hit %.1f%%, RAM %.1f%%, SSD %.1f%%\n",
             (unsigned long long) s.blocks, (unsigned long long) s.total, s.gib, s.rp_gib, (unsigned long long) (e.steps - s.steps), 100.0 * h / t, 100.0 * ram / t, 100.0 * ssd / t);
     // what moved during decode beside its compute (user 2026-12-03: does background traffic steal the drive, the link or the RAM bus from decode?)

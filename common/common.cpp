@@ -2326,6 +2326,7 @@ static void common_auto_pin(common_params & params) {
         // 6.9 GiB of free VRAM): Inkling's 10.6 GiB passed the whole-pin test on the commit with the margin added back, the VRAM pool left 1.02 GiB of commit
         // and the third prompt call ended in "bad allocation" (rel_q6a_w10, inkdecw10b; b17509 pinned 6 GiB and ran)
         size_t whole_cap = SIZE_MAX;
+        size_t commit_cap = SIZE_MAX;   // what the commit leaves a part pin (SIZE_MAX: no commit limit read); avail_ram: the RAM side alone
 #if defined(_WIN32)
         {   // fork: the devices' allocations still to come are committed too (WDDM): the pin leaves them their share of the commit, free VRAM as their ceiling.
             // W10 2026-11-26: 21.8 GiB of commit left, 14.7 GiB pinned, 6.3 GiB left for a 3.3 GiB KV arena, the graphs and CUDA: "bad allocation" at the first decode
@@ -2352,6 +2353,7 @@ static void common_auto_pin(common_params & params) {
             // the commit and the bell's host chains aborted (r1u/r1v Ergo 6.8g/28g/20 GiB, 12-06)
             avail_part = std::min(avail_part, part > keep_host + pass_buf ? part - keep_host - pass_buf : 0);
             whole_cap  = part > keep_host + pass_buf ? part - keep_host - pass_buf : 0;
+            commit_cap = whole_cap;
             if (room < avail) {
                 LOG_INF("%s: %.1f GiB of host memory for the pin: %.1f GiB of commit left less %.1f GiB of free VRAM the devices commit too (RAM %.1f GiB free)\n", __func__,
                         room / 1073741824.0, commit / 1073741824.0, vram / 1073741824.0, phys / 1073741824.0);
@@ -2382,6 +2384,7 @@ static void common_auto_pin(common_params & params) {
                 avail = std::min(avail, room);
                 avail_part = std::min(avail_part, room_part);
                 whole_cap  = room_part;
+                commit_cap = room_part;
             }
         }
 #endif
@@ -2436,6 +2439,20 @@ static void common_auto_pin(common_params & params) {
             const size_t engram = common_model_tensor_bytes(params.model.path, [](const char * name) { return strstr(name, "engram_kv") != nullptr; });
             const double eq = ((double) mem - (double) margin - h * (double) (model_size - std::min(engram, model_size))) / (1.0 - h);
             params.load_pin_budget = pool + (eq > 0 ? (size_t) eq : 0);
+            // The RAM pool above the loader's budget where the commit is the limit: `mem` is min(RAM available, commit cap) and the margin (RAM for the OS) came
+            // off it, so off the commit too, which is already net of every other process and of the host work kept above (commit_cap). The pool's start is
+            // min(RAM available - margin, commit cap); its chunks check the commit left themselves (rp_alloc). The loader's pin keeps the lower budget (the
+            // buffers after it are not checked: Ergo 8g sim, 12-05). W10 Qwen4 without a page file, 12-06: 8.3 GiB where 12.3 fit, its experts need 11.7.
+            if (rampool && commit_cap != SIZE_MAX && h == 0.0) {
+                const size_t ram_side = avail > margin ? avail - margin : 0;   // avail: RAM available (and the whole-pin commit room)
+                const size_t pool_eq  = std::min(ram_side, commit_cap);
+                const size_t base     = eq > 0 ? (size_t) eq : 0;
+                if (pool_eq > base) {
+                    llama_moe_set_opt("pin-pool-extra", std::to_string(pool_eq - base).c_str());
+                    LOG_INF("%s: the RAM pool may start %.1f GiB above that: min(RAM available %.1f - kept free %.1f, commit cap %.1f GiB)\n", __func__,
+                            (pool_eq - base) / 1073741824.0, avail / 1073741824.0, margin / 1073741824.0, commit_cap / 1073741824.0);
+                }
+            }
             LOG_INF("%s: pin start %.1f GiB = (available %.1f - kept free %.1f - %.2f x (model %.1f - Engram %.1f)) / (1 - %.2f), reserved pool %.1f GiB\n", __func__,
                     params.load_pin_budget / 1073741824.0, mem / 1073741824.0, margin / 1073741824.0, h, model_size / 1073741824.0, engram / 1073741824.0, h, pool / 1073741824.0);
             // --moe pin-pct=N: at most N% of the machine's RAM pinned (the reserved pool always counts). Pinning all it can left DeepSeek (232 GiB) 12 GiB beside 109 GiB pinned: the page cache of the

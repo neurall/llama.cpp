@@ -112,9 +112,12 @@ static inline size_t host_room_fork(size_t * avail_phys = nullptr, size_t * avai
         return 0;
     }
     if (avail_phys)   { *avail_phys   = (size_t) ms.ullAvailPhys; }
-    const size_t commit = (size_t) ms.ullAvailPageFile + host_pagefile_growth_fork();   // the limit grows with the page file while its drive has room
+    // the limit grows with the page file while its drive has room; a job's process memory limit is a commit limit of its own (the lower one counts for
+    // every reader of the commit left: the pool's chunks check this value alone, rp_alloc)
+    const size_t job = host_job_room_fork();
+    const size_t commit = std::min((size_t) ms.ullAvailPageFile + host_pagefile_growth_fork(), job);
     if (avail_commit) { *avail_commit = commit; }
-    return host_room_equiv_calc((size_t) ms.ullAvailPhys, commit, host_job_room_fork());
+    return host_room_equiv_calc((size_t) ms.ullAvailPhys, commit, job);
 }
 
 // the budget beside a RAM margin, read now (host_budget_calc; commit reserve 512 MiB)
