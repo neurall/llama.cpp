@@ -1,3 +1,9 @@
 name,model,n,test,tokens,args,extra
 k31-2gpu-9k-lm-expsplit,k31,1,pf9k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,prefill-split=1",
 k31-2gpu-9k-lm,k31,1,pf9k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0",
+ergo-2gpu-8g-ram24g-12k-passes,ergo,1,pf12k,64,"-np 1 --moe layer-major=0,sim-vram=8192,sim-ram=24576",
+ergo-2gpu-8g-ram24g-12k-lm,ergo,1,pf12k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,sim-vram=8192,sim-ram=24576",
+ergo-2gpu-8g-ram24g-12k-lm-expsplit,ergo,1,pf12k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,prefill-split=1,sim-vram=8192,sim-ram=24576",
+glm35-2gpu-8g-ram24g-12k-passes,glm35,1,pf12k,64,"-np 1 --moe layer-major=0,sim-vram=8192,sim-ram=24576",
+glm35-2gpu-8g-ram24g-12k-lm,glm35,1,pf12k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,sim-vram=8192,sim-ram=24576",
+glm35-2gpu-8g-ram24g-12k-lm-expsplit,glm35,1,pf12k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,prefill-split=1,sim-vram=8192,sim-ram=24576",
