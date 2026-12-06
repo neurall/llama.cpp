@@ -1,10 +1,12 @@
 #include "models.h"
+#include "../llama-dsplit-fork.h"
 #include "llama-impl.h"
 
 #include "llama-kv-cache-dsv4.h"
 #include "lm-half-fork.h"
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
+bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
 
 #include <algorithm>
@@ -982,6 +984,55 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
     if (lm_phase == 2) {
         const int il = lm_lo;
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
+        // --moe lm-split (as ernie5-5.cpp): the FFN half over the cards, a token range each with its copies of the dense weights (hc mixes, collapse and merge,
+        // norm, router, shared expert); the routed experts for all tokens on the layer's home card, where the walk holds the layer
+        if (llama_lm_split_fork() && ds_plan(64) && ubatch.embd == nullptr) {
+            ggml_tensor * x_all = lm_rows_input_fork(*this, st_w);
+            const size_t NR = ds_r.size();
+            size_t home = NR - 1;
+            for (size_t r = 0; r < NR; ++r) { if (ds_r[r].dev == model.dev_layer(il)) { home = r; } }
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+            std::vector<ggml_tensor *> h(NR), fpre(NR), post(NR), comb(NR), c(NR), lg(NR), y(NR);
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * apre = nullptr;
+                st_split(ggml_cont(ctx0, ds_rows(x_all, r)), h[r], apre);
+                const hc_mixes m = build_hc_mixes(h[r], L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il);
+                fpre[r] = m.pre; post[r] = m.post; comb[r] = m.comb;
+                c[r]  = build_norm(build_hc_pre(h[r], apre, il), L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
+                lg[r] = build_lora_mm(L[r].ffn_gate_inp, c[r]);
+                ds_pin(ds_r[r].b);
+            }
+            ds_skip();
+            ggml_tensor * logits = lg[0], * call = c[0];
+            for (size_t r = 1; r < NR; ++r) { logits = ggml_concat(ctx0, logits, lg[r], 1); call = ggml_concat(ctx0, call, c[r], 1); }
+            ds_pin(ds_r[home].b);
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, c[r], nullptr }); }
+            const auto & ml = model.layers[il];
+            build_moe_ffn(call, llama_dsplit_mirror_fork(model, ml.ffn_gate_inp, ds_r[home].dev), ml.ffn_up_exps, ml.ffn_gate_exps, ml.ffn_down_exps,
+                    llama_dsplit_mirror_fork(model, ml.ffn_exp_probs_b, ds_r[home].dev), n_expert, hparams.n_expert_used(),
+                    LLM_FFN_SILU, hparams.expert_weights_norm && hparams.n_expert_used() > 1, hparams.expert_weights_scale,
+                    (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits);
+            std::vector<ggml_tensor *> mo(NR);
+            for (size_t r = 0; r < NR; ++r) { mo[r] = moe_ranges[r].out; }
+            moe_ranges.clear();
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * sh = build_ffn(c[r], L[r].ffn_up_shexp, nullptr, nullptr, L[r].ffn_gate_shexp, nullptr, nullptr, L[r].ffn_down_shexp, nullptr, nullptr,
+                        nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                ggml_tensor * o = build_cvec(build_hc_post(ggml_add(ctx0, mo[r], sh), h[r], post[r], comb[r], il), il);
+                y[r] = st_join(o, fpre[r]);
+                ds_pin(ds_r[r].b);
+            }
+            ggml_tensor * out = ds_join(y, 1, ds_backend(model.dev_layer(il)));
+            ggml_set_output(out);
+            cb(out, "lm_state_out", -1);
+            res->t_embd = out;
+            ggml_build_forward_expand(gf, out);
+            return;
+        }
         lm_ffn_half_fork(*this, st_w, [&](ggml_tensor * x, int64_t nt) {
             GGML_UNUSED(nt);
             ggml_tensor * h, * apre, * fpre;
