@@ -13048,6 +13048,21 @@ void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }   // res_query: in the anonymous namespace
 
+// fork: decode starts with the prompt passes' host buffer still at its prompt size, but nothing was lent for it (the pool had no room to lend: an 8 GB card's
+// box, PC1 sim r1w Ergo 12-06: 2.75 GiB of pinned compute buffer through decode beside a RAM pool of 0 GiB, every decode miss from the SSD). The caller released
+// the buffer; its room goes to the pool as a repaid loan would (the next prompt's pass borrows it back through rp_give).
+bool llama_moe_cache_rp_on_fork() { return g_cache != nullptr && g_cache->rp_on && g_cache->rp_evict; }
+void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
+    moe_cache * mc = g_cache;
+    if (mc == nullptr || !mc->rp_on || released == 0) { return; }
+    ggml_rampool_stats st0;
+    ggml_rampool_stats_fork(&st0, false);
+    g_rp_lent.fetch_add(released);
+    size_t none = 0;
+    g_rp_pre.compare_exchange_strong(none, std::max<size_t>(1, (size_t) st0.bytes));
+    llama_moe_cache_rp_repay_fork(released, dec_buf);
+}
+
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
                           int32_t predict, int32_t predict_train) {
     std::lock_guard<std::mutex> init_lock(g_init_mtx);
