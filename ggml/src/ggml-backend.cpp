@@ -5125,8 +5125,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // layer before was served: W10 Ergo decode 12.2 s a token = 6.6 s of dense reads + the bells, one after the other. GGML_SCHED_BELL_DEFER=0: the old wait.
     // Off by default: W10 r1zd Ergo decode 13.1 s a token with it against 11.7-12.0 without (bell 64 against 56 ms a layer): the dense reads and the bell's
     // reads then share the drive, both slow down, and the scheduler still waits on the card at the read ring. GGML_SCHED_BELL_DEFER=1 turns it on.
-    // Measured per machine, live: W10 Ergo decode 13.1 s a token with it against 11.7-12.0 without (its drive shared by the two read streams), PC1 Ergo 8g 7.1
-    // against 8.3-8.6. So the decode graphs (bells, 300+ splits) try both, in turns, and keep the faster: after 2 graphs to settle, 6 of each alternating,
+    // Measured per machine, live: W10 Ergo decode 13.1 s a token with it against 11.7-12.0 without (its drive shared by the two read streams); PC1 may differ
+    // (its drive is faster). So the decode graphs (bells, 300+ splits) try both, in turns, and keep the faster: after 2 graphs to settle, 6 of each alternating,
     // then the pick for 512 graphs and a new probe (the hit rate and the drive change). GGML_SCHED_BELL_DEFER=0/1 fixes it.
     static const int bell_defer_env = getenv("GGML_SCHED_BELL_DEFER") ? atoi(getenv("GGML_SCHED_BELL_DEFER")) : -1;
     static struct { int64_t sum[2] = {0, 0}; int cnt[2] = {0, 0}; int skip = 2; int pick = -1; int left = 0; } dt;
