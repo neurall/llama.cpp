@@ -1692,14 +1692,11 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             if (pin_used + ggml_nbytes(t_meta) <= pin_budget) {
                 pin_used += ggml_nbytes(t_meta);
                 llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
-            } else if (op == GGML_OP_MUL_MAT || ggml_nbytes(t_meta) >= ((size_t) 1 << 20)) {   // small odd weights stay (r1r_w10: all non-MUL_MAT in RAM, 486 weights 1.3 GiB, cost Ergo's walk 28.8 -> 44 ms a token)
+            } else {
+                // every dense weight past the budget streams (a small one in RAM made its op a CPU split: r1s_w10 Ergo's walk 28.8 -> 40 ms a token with 432 norms
+                // and biases in RAM). K3.1's ssm_a faulted on this path at the load probe (2026-12-06): open, the stream path must take it (see todo)
                 buft = noaccess_buft();
                 LLAMA_LOG_DEBUG("%s: %s (%zu MiB) past the RAM budget: read from its file when a card computes with it\n", __func__, t_meta->name, ggml_nbytes(t_meta) >> 20);
-            } else {
-                // only a matrix product's weight streams (the scheduler reads it into the card that multiplies with it); any other op's weight stays in RAM past the
-                // budget: K3.1 blk.9.ssm_a (an SSM op the CPU computes) was read from the no-access space at the load probe (2 x 6.8 GiB, 2026-12-06)
-                pin_used += ggml_nbytes(t_meta);
-                llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str());
             }
         }
 
