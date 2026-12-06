@@ -3556,8 +3556,9 @@ def server_run(build, env, args, path, body, render=None):
             try:
                 rq = urllib.request.Request(f"http://127.0.0.1:{PORT}/moe-opts", json.dumps({"set": os.environ["PERF_MOE_OPTS"]}).encode(), {"Content-Type": "application/json"})
                 runlog(f"moe-opts: {urllib.request.urlopen(rq, timeout=30).read().decode(errors='replace')[:200]}")
-            except Exception as ex:
+            except Exception as ex:   # the row's mode did not reach the server: its numbers would be another mode's (12-06: K3.1 passes arm ran layer-major)
                 runlog(f"moe-opts failed: {ex}")
+                raise RuntimeError(f"PERF_MOE_OPTS={os.environ['PERF_MOE_OPTS']} not applied (/moe-opts: {ex}); put the keys in the row's --moe args for an uncut row")
         if os.environ.get("PERF_CUT", "0") not in ("", "0") and not _box:   # PERF_CUT=<s>: the planner's pick only (cut_request)
             if os.environ.get("PERF_MOE_OPTS") is not None:   # this row's mode on the kept server (user 2026-12-05: one load for n modes; the server needs --moe cut)
                 try:
