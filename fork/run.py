@@ -9732,6 +9732,34 @@ def cmd_lmcurve(a):
             print(f"  biggest valid gain: {best[0]:.2f}x at {best[1]} GiB RAM, {best[2] // 1024}k prompt (pass size {P} at this card limit)")
 
 
+def cmd_pickcheck(a):
+    """planner vs the forced arms of the same row group (user 2026-12-06: "make sure planner picks best one"): rows named <group>-<arm>, arm one of
+    passes / lm / lm-expsplit / lm+dsplit / lm+dsplit+exp / dsplit / planner; the planner fails when its prompt speed is under a.tol of the best arm's"""
+    import sqlite3, statistics
+    arms = ["lm+dsplit+exp", "lm-expsplit", "lm+dsplit", "dsplit", "passes", "planner", "lm"]
+    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+    groups, picks = {}, {}
+    for camp, test, pp, mode in c.execute("select campaign, test, pp, lm_mode from runs where build=? and ok=1 and pp>0", (a.build,)):
+        name = camp[len(a.build) + 1:] if camp.startswith(a.build + "-") else camp
+        if test and name.endswith("-" + test): name = name[: -len(test) - 1]
+        arm = next((x for x in arms if name.endswith("-" + x)), None)
+        if not arm or (a.list and not any(name.startswith(r) for r in a.list.split(","))): continue
+        g = name[: -len(arm) - 1] + " " + (test or "")
+        groups.setdefault(g, {}).setdefault(arm, []).append(pp)
+        if arm == "planner": picks.setdefault(g, set()).add(mode or "?")
+    bad = 0
+    for g in sorted(groups):
+        v = groups[g]
+        if "planner" not in v or len(v) < 2: continue
+        med = {k: statistics.median(x) for k, x in v.items()}
+        best = max((k for k in med if k != "planner"), key=lambda k: med[k])
+        ok = med["planner"] >= a.tol * med[best]
+        bad += not ok
+        arms_txt = "  ".join(f"{k} {med[k]:.0f}" for k in sorted(med, key=lambda k: -med[k]))
+        print(f"{'ok  ' if ok else 'FAIL'} {g:45s} planner {med['planner']:.0f} ({'/'.join(sorted(picks.get(g, [])))}) best {best} {med[best]:.0f} | {arms_txt}")
+    print(f"pickcheck {a.build}: {bad} planner pick(s) under {a.tol:.0%} of the best arm")
+    return 1 if bad else 0
+
 def cmd_onepass(a):
     """`run.py onepass [-b BUILD] [--write]`: the best one-pass input prompt of every model, from the runs of the list `run onepass -b BUILD` (fork/runs/onepass.csv: every model at 12k down to 4k, two
     runs of 64 answer tokens each; the first run is cold, the last warm and decides). Per model: the sizes that ran in ONE pass (pf_passes = 1 in the last run), the biggest of them whose prompt
@@ -14440,6 +14468,8 @@ if __name__ == "__main__":
     sx.add_argument("rest", nargs=argparse.REMAINDER, help="run options of the list (-b BUILD ...)")
     sd = sp.add_parser("ssd", help="place a model's experts on more drives for llama-server --multissd (fork/ssd_place.py): MODEL DIR[:SHARE],... ; SHARE optional, by default each drive's share of the summed read speed (fio)")
     sd.add_argument("model"); sd.add_argument("dirs"); sd.add_argument("--trim", action="store_true", help="punch the rest out of whole copies already there"); sd.add_argument("--dry", action="store_true")
+    pk = sp.add_parser("pickcheck", help="planner vs the best forced arm per row group (rows <group>-<arm>): FAIL under --tol of the best")
+    pk.add_argument("-b", "--build", required=True); pk.add_argument("-l", "--list", help="comma list of row-name prefixes"); pk.add_argument("--tol", type=float, default=0.95)
     op = sp.add_parser("onepass", help="the best one-pass input prompt of every model from the runs of `run onepass -b BUILD` (pass count and prompt speed per size); --write stores it in models.ini")
     op.add_argument("-b", "--build", default="latest"); op.add_argument("--write", action="store_true")
     lc = sp.add_parser("lmcurve", help="the layer-major gain curve (RAM limit x prompt length) of each probed model from its decision line; probe: `run LIST -b BUILD --cut-at 'DECISION layer_major:'`")
@@ -14501,7 +14531,7 @@ if __name__ == "__main__":
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
     rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
-     "show": cmd_show, "lmcurve": cmd_lmcurve, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "ssd": cmd_ssd, "calib": cmd_calib,
+     "show": cmd_show, "lmcurve": cmd_lmcurve, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "pickcheck": cmd_pickcheck, "ssd": cmd_ssd, "calib": cmd_calib,
      "exp": lambda a: runexp.run_exp(a.spec, sys.modules[__name__], a.dry, a.only.split(",") if a.only else None, a.rounds)}[a.cmd](a)
     # the command's result is the process's exit code: dropped, a failed cell exited 0 and every list said "failed: none" under FAIL rows (bug log, 4 times)
     sys.exit(rc if isinstance(rc, int) and not isinstance(rc, bool) else 0)
