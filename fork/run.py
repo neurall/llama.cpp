@@ -11193,11 +11193,11 @@ def remote_test(name):
         text = config.prompt(name); toks = int(ut.get("tokens") or 1024)
         fp = os.path.join(QDIR, f"req-{name}.json")
         json.dump({"messages": [{"role": "user", "content": text}], "max_tokens": toks, "temperature": 0, "top_p": 1, "top_k": 1, "cache_prompt": False}, open(fp, "w"))
-        ctx = int(ut.get("ctx") or (len(text) // 3 + toks + 512 + 1023) // 1024 * 1024)   # characters / 3 over-counts tokens a little: room, not a measurement
+        ctx = int(ut.get("ctx") or (len(text) // 2 + toks + 512 + 1023) // 1024 * 1024)   # characters / 2: room, not a measurement (characters / 3 under-counted Qwen4's 14k code prompt, stock HTTP 400, 2026-12-06)
         return fp, "-np 1", f"-c {ctx}"   # ours sizes its context itself (user 2026-11-21: "dont use -c, our ctx is automatic"); a chars/3 -c refused Inkling 60k on W10, 2026-11-30
     rq = os.path.join(PROMPT_DIR, f"req-{name}.json")
     if os.path.exists(rq):
-        d = json.load(open(rq)); ctx = (sum(len(m.get("content", "")) for m in d.get("messages", [])) // 3 + int(d.get("max_tokens") or 1024) + 512 + 1023) // 1024 * 1024
+        d = json.load(open(rq)); ctx = (sum(len(m.get("content", "")) for m in d.get("messages", [])) // 2 + int(d.get("max_tokens") or 1024) + 512 + 1023) // 1024 * 1024
         return rq, "-np 1", f"-c {ctx}"   # ours: no -c (see above); stock needs one
     return None
 
