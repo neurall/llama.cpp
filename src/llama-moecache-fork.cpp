@@ -13352,6 +13352,14 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     for (int tries = 0; !pbuf && tries < 4 && !order.empty(); ++tries) {
                         size_t fr = 0, tt = 0;
                         ggml_backend_dev_memory(ggml_backend_buft_get_device(buft), &fr, &tt);
+                        // the commit left too: WDDM commits VRAM allocations against the page file (W10 r1h_w10: 6017 MiB refused at 6540 MiB free, commit left 4.86 GiB)
+                        size_t cl = SIZE_MAX;
+#ifdef _WIN32
+                        { size_t ph = 0; host_room_fork(&ph, &cl); }
+#else
+                        cl = ggml_sim_commit_left_fork();
+#endif
+                        fr = std::min(fr, cl);
                         const size_t  c = order.back(), B = pl.cls[c].B, want = fr > ((size_t) 256 << 20) ? fr - ((size_t) 256 << 20) : 0;
                         const int32_t E = (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2];
                         const int32_t cut = (int32_t) std::min<size_t>((size_t) std::max(0, nblk[c] - E), total > want ? (total - want + B - 1) / B : (size_t) std::max(1, nblk[c] / 16));
