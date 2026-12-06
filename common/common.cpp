@@ -498,6 +498,17 @@ static LONG WINAPI fork_win_seh(EXCEPTION_POINTERS * ep) {
             }
         }
     }
+    {   // the throwing or faulting thread's stack (the filter runs on it before any unwind): module+offset per frame, for llvm-symbolizer with the build's PDB
+        void * fr[32];
+        const USHORT n = RtlCaptureStackBackTrace(0, 32, fr, nullptr);
+        for (USHORT i = 0; i < n; ++i) {
+            HMODULE m = nullptr;
+            char mn[MAX_PATH] = "?";
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR) fr[i], &m)) { GetModuleFileNameA(m, mn, MAX_PATH); }
+            const char * sl = strrchr(mn, '\\');
+            fprintf(stderr, "FATAL:   #%u %s+0x%llx\n", (unsigned) i, sl ? sl + 1 : mn, (unsigned long long) ((const char *) fr[i] - (const char *) m));
+        }
+    }
     fflush(stderr);
     _exit(3);   // no error box or report queue: the r1k_w10 server sat 18 minutes after its crash and the list waited on it
 }
