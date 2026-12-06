@@ -27,6 +27,11 @@
 #if defined(__linux__)
 #include <pthread.h>
 #include <sched.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 #include <immintrin.h>
@@ -93,8 +98,20 @@ static inline void bellpool_split(int64_t total, int n, int w, int64_t & lo, int
     hi = lo + base + (w < extra ? 1 : 0);
 }
 
+// the calling thread on one CPU only; cpu < 0: left where the OS puts it. Linux and Windows (processor group 0), a no-op elsewhere
+static inline void bellpool_pin_self(int cpu) {
+    if (cpu < 0) { return; }
+#if defined(__linux__)
+    cpu_set_t set; CPU_ZERO(&set); CPU_SET(cpu, &set);
+    pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+#elif defined(_WIN32)
+    if (cpu < 64) { SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR) 1 << cpu); }
+#endif
+}
+
 struct bellpool {
     int n_workers = 1;   // worker 0 is the caller
+    std::vector<int> cpus;   // the CPU of each thread, [0] the caller's; -1 or past the end: not pinned
     int64_t spin_us = 20000;
     std::vector<std::thread> th;
     std::atomic<uint64_t> gen{0};
@@ -113,18 +130,12 @@ struct bellpool {
     std::vector<std::vector<uint8_t>> qh;      // per worker: quantized hidden vectors
     std::vector<float> hu;                     // swiglu outputs, n * n_ff
 
-    // pin_base >= 0: worker w runs on CPU pin_base + w - 1 only (one physical core each; Linux numbers the SMT siblings after all cores)
-    explicit bellpool(int n, int pin_base = -1) : n_workers(std::max(1, n)) {
+    // pin: the CPU each thread runs on only (bell_pool_cpus, llama-bellsize-fork.h); a worker pins itself as it starts, the caller at its first layer
+    explicit bellpool(int n, std::vector<int> pin = {}) : n_workers(std::max(1, n)), cpus(std::move(pin)) {
         for (auto & p : phase_done) { p = 0; }
         for (auto & p : next_row) { p = 0; }
         for (int w = 1; w < n_workers; ++w) {
             th.emplace_back([this, w] { loop(w); });
-#if defined(__linux__)
-            if (pin_base >= 0) {
-                cpu_set_t set; CPU_ZERO(&set); CPU_SET(pin_base + w - 1, &set);
-                pthread_setaffinity_np(th.back().native_handle(), sizeof(set), &set);
-            }
-#endif
         }
     }
     ~bellpool() {
@@ -216,6 +227,7 @@ struct bellpool {
     }
 
     void loop(int w) {
+        if (w < (int) cpus.size()) { bellpool_pin_self(cpus[(size_t) w]); }
         uint64_t seen = 0;
         auto idle_from = std::chrono::steady_clock::now();
         uint32_t checks = 0;
@@ -254,6 +266,8 @@ struct bellpool {
     // one layer: returns when every out row is written
     void run(const bellpool_layer & L) {
         if (L.n <= 0) { return; }
+        // shortcut: every thread that calls pins to cpus[0] (one bell thread a card: two cards' callers would share that CPU), upgrade to a CPU per caller
+        if (!cpus.empty()) { static thread_local bool pinned = false; if (!pinned) { pinned = true; bellpool_pin_self(cpus[0]); } }
         static const bool timed = [] { const char * e = getenv("LLAMA_BELL_TIME"); return e && atoi(e) != 0; }();
         int64_t t0 = timed ? now_ns() : 0, t1 = 0;
         job = &L;

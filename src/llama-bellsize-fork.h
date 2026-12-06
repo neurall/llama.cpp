@@ -20,3 +20,17 @@
 static inline int bell_pool_size(int n_allowed, int n_physical, int n_team, int n_l3) {
     return std::max(1, std::min(n_physical, n_allowed - n_team - n_l3));
 }
+
+#include <vector>
+
+static inline std::vector<int> bell_pool_cpus(int n_workers, bool pin_set, int pin_k, bool pin_default, const std::vector<int> & phys) {
+    std::vector<int> cpus;
+    if (pin_set) {
+        if (pin_k < 0) { return cpus; }
+        cpus.assign((size_t) std::max(1, n_workers), -1);
+        for (int w = 1; w < n_workers; ++w) { cpus[(size_t) w] = pin_k + w - 1; }
+        return cpus;
+    }
+    if (pin_default && n_workers >= 1 && (int) phys.size() >= n_workers) { cpus.assign(phys.begin(), phys.begin() + n_workers); }
+    return cpus;
+}

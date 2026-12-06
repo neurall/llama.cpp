@@ -45,6 +45,16 @@ int main() {
     check(bell_pool_size(24, 24, 0, 2) == 22, "no SMT, a waiting decode team: the cores less a CPU an L3 domain");
     check(bell_pool_size(2, 1, 2, 1) == 1, "never under the bell thread itself");
 
+    {   // bell_pool_cpus: who is pinned where
+        const std::vector<int> w10 = { 0, 2, 4, 6, 8, 10, 12, 14 };   // W10 laptop: 8 cores, the first CPU of each
+        check(bell_pool_cpus(8, false, -1, true, w10) == w10, "Windows, no switch: a core each, the bell thread on the first");
+        check(bell_pool_cpus(7, false, -1, true, w10) == std::vector<int>({ 0, 2, 4, 6, 8, 10, 12 }), "Windows, 7 threads: the first 7 cores");
+        check(bell_pool_cpus(8, false, -1, false, w10).empty(), "Linux, no switch: nobody pinned");
+        check(bell_pool_cpus(12, false, -1, true, w10).empty(), "more threads than cores: nobody pinned");
+        check(bell_pool_cpus(8, true, -1, true, w10).empty(), "bell-pin=-1: nobody pinned, on Windows too");
+        check(bell_pool_cpus(3, true, 4, false, w10) == std::vector<int>({ -1, 4, 5 }), "bell-pin=4: workers on 4, 5, the caller free");
+    }
+
     fprintf(stderr, "rule:\n");
     const int n_new = failed(rule);
     fprintf(stderr, "old rule (a worker a core):\n");
