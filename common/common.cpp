@@ -1,4 +1,5 @@
 #include "../ggml/src/ggml-sim-fork.h"
+#include <csignal>
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "gguf.h"
@@ -460,10 +461,39 @@ bool parse_cpu_mask(const std::string & mask, bool (&boolmask)[GGML_MAX_N_THREAD
     return true;
 }
 
+#if defined(_WIN32)
+// fork: Windows deaths that left no line (W10 Ergo r1j_w10 2026-12-06: 0xc0000409 in ucrtbase.dll at the first decode, nothing in the log): the CRT's invalid
+// parameter check, abort(), and any unhandled exception now say what and where on stderr before the process ends
+static void fork_win_invalid_param(const wchar_t * expr, const wchar_t * func, const wchar_t * file, unsigned line, uintptr_t) {
+    fprintf(stderr, "\nFATAL: CRT invalid parameter: %ls in %ls (%ls:%u)\n", expr ? expr : L"?", func ? func : L"?", file ? file : L"?", line);
+    fflush(stderr);
+    _exit(3);
+}
+static void fork_win_sigabrt(int) {
+    fprintf(stderr, "\nFATAL: abort() called\n");
+    fflush(stderr);
+    _exit(3);
+}
+static LONG WINAPI fork_win_seh(EXCEPTION_POINTERS * ep) {
+    HMODULE mod = nullptr;
+    char name[MAX_PATH] = "?";
+    const void * addr = ep->ExceptionRecord->ExceptionAddress;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR) addr, &mod)) { GetModuleFileNameA(mod, name, MAX_PATH); }
+    fprintf(stderr, "\nFATAL: exception 0x%08lx at %p (%s+0x%llx)\n", (unsigned long) ep->ExceptionRecord->ExceptionCode, addr, name,
+            (unsigned long long) ((const char *) addr - (const char *) mod));
+    fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 void common_init() {
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
+    _set_invalid_parameter_handler(fork_win_invalid_param);
+    signal(SIGABRT, fork_win_sigabrt);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);   // abort() raises SIGABRT above instead of the silent fail-fast
+    SetUnhandledExceptionFilter(fork_win_seh);
 #endif
 
     common_log_set_prefix(common_log_main(), true);
