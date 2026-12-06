@@ -363,7 +363,8 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
     llama_lm_window_fork(V, lo, hi);
     const bool head = hi >= V;
 
-    ggml_tensor * embd = build_inputs(hi > lo, head, lo == 0);
+    // a later layer-major group: the state rows come in as the embd rows (no token ids, so no norm): llama-context passes a non-hc model's stream through ubatch.embd
+    ggml_tensor * embd = build_inputs(hi > lo, head, true);
 
     // the readers of every X_k: the visits that read it (input, block mixes, bank) and the head (reader V)
     std::map<int, std::vector<int>> readers;
@@ -382,11 +383,11 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
     // X_k in this graph: computed here, the state rows (the stream after the visit before the window), else carried rows of an earlier group
     const size_t row_b = (size_t) n_embd * sizeof(float);
     std::map<int, ggml_tensor *> X;
-    if (lo == 0) { X[-1] = embd; }
+    X[lo - 1] = embd;   // the embeddings (lo 0) or the state rows (the stream after visit lo - 1)
     auto get_x = [&](int k) -> ggml_tensor * {
         auto it = X.find(k);
         if (it != X.end()) { return it->second; }
-        ggml_tensor * t = k == lo - 1 ? lm_rows_input_fork(*this, n_embd) : lm_carry_input_fork(*this, inkling2_x_name(k), row_b, GGML_TYPE_F32, n_embd);
+        ggml_tensor * t = lm_carry_input_fork(*this, inkling2_x_name(k), row_b, GGML_TYPE_F32, n_embd);
         X[k] = t;
         return t;
     };
