@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+glm30-1gpu,glm,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env CUDA_VISIBLE_DEVICES=1
+glm35-1gpu,glm35,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env CUDA_VISIBLE_DEVICES=1
+mimo-1gpu,mimo,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env CUDA_VISIBLE_DEVICES=1
+ds-1gpu,ds,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env CUDA_VISIBLE_DEVICES=1
+q35-1gpu,qwen36,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env CUDA_VISIBLE_DEVICES=1
+qni4-1gpu,qn_iq4xs,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env CUDA_VISIBLE_DEVICES=1
+ernie-1gpu,ernie55,2,pf12k1k,1024,,--env PERF_LEDGER=0 --env CUDA_VISIBLE_DEVICES=1
