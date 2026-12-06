@@ -15288,3 +15288,4 @@ k31ds2-k31-2gpu-32k-lm-pf32k,2026-12-06 12:10:04,bench /m/k/1/Kimi-K3.1-Pro-IQ1_
 k31ds2-k31-2gpu-32k-dsplit-pf32k,2026-12-06 12:28:42,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds k31ds2 variants v test pf32k n=2,,
 k31ds2-k31-2gpu-32k-lm+dsplit-pf32k,2026-12-06 13:01:57,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds k31ds2 variants v test pf32k n=2,,
 k31ds2-k31-2gpu-32k-lm+dsplit+exp-pf32k,2026-12-06 13:20:48,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds k31ds2 variants v test pf32k n=2,,
+k31ds2-k31-2gpu-32k-planner-pf32k,2026-12-06 13:39:53,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds k31ds2 variants v test pf32k n=2,,
