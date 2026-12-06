@@ -23429,6 +23429,7 @@ static void bell_pool_obs(bell_chain & c) {
 }
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 
+static std::atomic<int64_t> g_bell_fetch_us{0};   // the parallel fetch of the misses (bell_pool_serve), for the bell time line
 static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     bellpool * pool = bell_pool();
     if (!pool) { return false; }
@@ -23463,6 +23464,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     // its own vectors before its thread ends (bell_pool_expert), so the pointers outlive the threads. --moe bell-par=0: one after another, as before
     static const int par = [] { const char * e = moe_opt("bell-par"); return e ? atoi(e) : 16; }();
     std::vector<const char *> pw((size_t) n_pick * 3, nullptr);
+    const int64_t f0 = ggml_time_us();
     {
         std::vector<int> todo;
         for (int i = 0; i < n_pick; ++i) { if (miss[i] >= 0) { todo.push_back(i); } }
@@ -23484,6 +23486,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             for (auto & o : owns) { for (auto & v : o) { own.push_back(std::move(v)); } }   // a moved vector keeps its bytes' address
         }
     }
+    g_bell_fetch_us += ggml_time_us() - f0;   // the misses' file reads of the parallel fetch (bell time line)
     for (int i = 0; i < n_pick; ++i) {
         if (miss[i] < 0) { continue; }
         if (L.scaled) { L.s_up[L.n] = scale_at(c.s_up, miss[i]); L.s_gate[L.n] = scale_at(c.s_gate, miss[i]); L.s_down[L.n] = scale_at(c.s_down, miss[i]); }
@@ -23657,8 +23660,8 @@ static bool bell_serve(bell_chain & c) {
             s_comp += bt1 - bt0; s_copy += ggml_time_us() - bt1; s_miss += n_run; ++s_n;
             const int64_t us = bt1 - bt0; s_hist[us < 20 ? 0 : us < 50 ? 1 : us < 100 ? 2 : us < 200 ? 3 : 4]++;
             if (s_n % 512 == 0) {   // 4096 never printed in a 32-token Ergo row (64 layers a token)
-                LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us, rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld\n",
-                    (long long) s_n, (double) s_miss / s_n, (double) s_comp / s_n, (double) s_copy / s_n,
+                LLAMA_LOG_WARN("bell time: %lld layers with misses, %.2f misses each, host chain %.1f us (of it the misses' fetch %.1f us), rows copy %.1f us; chain <20 %lld, <50 %lld, <100 %lld, <200 %lld, more %lld\n",
+                    (long long) s_n, (double) s_miss / s_n, (double) s_comp / s_n, (double) g_bell_fetch_us.load() / s_n, (double) s_copy / s_n,
                     (long long) s_hist[0], (long long) s_hist[1], (long long) s_hist[2], (long long) s_hist[3], (long long) s_hist[4]);
                 s_comp = s_copy = s_miss = s_n = 0; for (auto & h : s_hist) { h = 0; }
             }
