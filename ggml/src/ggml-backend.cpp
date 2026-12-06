@@ -5125,14 +5125,43 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // layer before was served: W10 Ergo decode 12.2 s a token = 6.6 s of dense reads + the bells, one after the other. GGML_SCHED_BELL_DEFER=0: the old wait.
     // Off by default: W10 r1zd Ergo decode 13.1 s a token with it against 11.7-12.0 without (bell 64 against 56 ms a layer): the dense reads and the bell's
     // reads then share the drive, both slow down, and the scheduler still waits on the card at the read ring. GGML_SCHED_BELL_DEFER=1 turns it on.
-    static const bool bell_defer = getenv("GGML_SCHED_BELL_DEFER") && atoi(getenv("GGML_SCHED_BELL_DEFER")) != 0;
+    // Measured per machine, live: W10 Ergo decode 13.1 s a token with it against 11.7-12.0 without (its drive shared by the two read streams), PC1 Ergo 8g 7.1
+    // against 8.3-8.6. So the decode graphs (bells, 300+ splits) try both, in turns, and keep the faster: after 2 graphs to settle, 6 of each alternating,
+    // then the pick for 512 graphs and a new probe (the hit rate and the drive change). GGML_SCHED_BELL_DEFER=0/1 fixes it.
+    static const int bell_defer_env = getenv("GGML_SCHED_BELL_DEFER") ? atoi(getenv("GGML_SCHED_BELL_DEFER")) : -1;
+    static struct { int64_t sum[2] = {0, 0}; int cnt[2] = {0, 0}; int skip = 2; int pick = -1; int left = 0; } dt;
+    const bool big = sched->n_splits >= 300;
+    bool bell_defer = bell_defer_env > 0;
+    int dt_arm = -1;
+    if (bell_defer_env < 0 && big) {
+        if (dt.pick >= 0 && dt.left > 0) { bell_defer = dt.pick == 1; dt.left--; }
+        else {
+            if (dt.pick >= 0) { dt = {}; dt.skip = 0; }   // a new probe
+            dt_arm = dt.skip > 0 ? 0 : ((dt.cnt[0] + dt.cnt[1]) & 1);
+            bell_defer = dt_arm == 1;
+        }
+    }
     const int64_t tg0 = ggml_time_us();
+    bool graph_bells = false;   // a split of this graph had bells (the defer probe counts only such graphs)
     struct graph_time_t {
-        int64_t t0; int n;
+        int64_t t0; int n; int arm; bool * bells; decltype(dt) * d;
         ~graph_time_t() {
             static int64_t s_wall = 0, s_l = 0, s_b = 0, s_n = 0;
             if (n < 300) { return; }
-            s_wall += ggml_time_us() - t0; s_l += g_sched_tl_fork; s_b += g_sched_tb_fork; s_n++;
+            const int64_t wall = ggml_time_us() - t0;
+            if (arm >= 0 && *bells) {   // the defer probe (above): only graphs that served bells count
+                if (d->skip > 0) { d->skip--; }
+                else {
+                    d->sum[arm] += wall; d->cnt[arm]++;
+                    if (d->cnt[0] >= 6 && d->cnt[1] >= 6) {
+                        const double m0 = d->sum[0] / 1e3 / d->cnt[0], m1 = d->sum[1] / 1e3 / d->cnt[1];
+                        d->pick = m1 < m0 ? 1 : 0; d->left = 512;
+                        GGML_LOG_WARN("DECISION bell_defer: %s (graphs of %d splits: waits right after the launch %.1f ms, deferred %.1f ms, 6 each)\n",
+                                d->pick ? "deferred" : "after the launch", n, m0, m1);
+                    }
+                }
+            }
+            s_wall += wall; s_l += g_sched_tl_fork; s_b += g_sched_tb_fork; s_n++;
             if (s_n == 8) {
                 GGML_LOG_WARN("sched time: %lld graphs of %d splits, %.1f ms a graph on the scheduler thread: launches %.1f, waits for the bell thread %.1f, the rest (input copies, weight reads) %.1f\n",
                         (long long) s_n, n, s_wall/1e3/s_n, s_l/1e3/s_n, s_b/1e3/s_n, (s_wall - s_l - s_b)/1e3/s_n);
@@ -5140,7 +5169,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             }
             g_sched_tl_fork = g_sched_tb_fork = 0;
         }
-    } graph_time{ tg0, sched->n_splits };
+    } graph_time{ tg0, sched->n_splits, dt_arm, &graph_bells, &dt };
     struct bell_pending_t {
         bool on = false;
         void wait() { if (on) { const int64_t tw0 = ggml_time_us(); g_bell_thread->wait(); g_sched_tb_fork += ggml_time_us() - tw0; g_bell_cancel_fork.store(0); on = false; } }
@@ -5514,6 +5543,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 g_bell_cancel_fork.store(1);
             }
             if (bells) {   // every bell of the split is served before the next split that may use the host (see bell_pending)
+                graph_bells = true;
                 bell_pending.on = true;
                 if (!bell_defer || ec != GGML_STATUS_SUCCESS) { bell_pending.wait(); }
             }
