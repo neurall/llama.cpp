@@ -396,18 +396,21 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
     // the router. The attention block (its short convs run over the tokens in order with the conv history in the recurrent state) and the FFN's output conv
     // run for all tokens on the layer's card; the routed experts are shared by id range (build_moe_ffn in range mode). Not in a layer-major window, for a
     // draft's layer read-outs or several sequences in one pass.
-    const bool ds_ok = lo == 0 && hi >= V && ubatch.n_seqs == 1 && ubatch.token != nullptr &&
+    const bool ds_ok = hi > lo && ubatch.n_seqs == 1 &&
             std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
     if (ds_ok && ds_plan(4 * hparams.n_shortconv_l_cache)) {
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
-        std::map<int, std::vector<ggml_tensor *>> XR;   // X_k per range
-        {
+        std::map<int, std::vector<ggml_tensor *>> XR;   // X_k per range: computed here, or a value from before the window (embeddings, state rows, carried rows) cut
+        auto xr_of = [&](int k) -> const std::vector<ggml_tensor *> & {
+            auto it = XR.find(k);
+            if (it != XR.end()) { return it->second; }
+            ggml_tensor * t = get_x(k);
             std::vector<ggml_tensor *> e(NR);
-            for (size_t r = 0; r < NR; ++r) { ds_skip(); e[r] = ggml_cont(ctx0, ds_rows(embd, r)); ds_pin(ds_r[r].b); }
-            XR[-1] = e;
-        }
-        for (int v = 0; v < V; ++v) {
+            for (size_t r = 0; r < NR; ++r) { ds_skip(); e[r] = ggml_cont(ctx0, ds_rows(t, r)); ds_pin(ds_r[r].b); }
+            return XR[k] = e;
+        };
+        for (int v = lo; v < hi; ++v) {
             const auto & p = plan[(size_t) v];
             const int il = p.slot;
             const auto & layer = model.layers[il];
@@ -430,13 +433,13 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
                 const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
-                cur[r] = XR.at(p.in)[r];
-                for (int k : p.blocks) { blocks[r].push_back(XR.at(k)[r]); }
+                cur[r] = xr_of(p.in)[r];
+                for (int k : p.blocks) { blocks[r].push_back(xr_of(k)[r]); }
                 msg[r] = nullptr;
                 if (p.bank_out != -2) {
                     std::vector<ggml_tensor *> bank;
-                    for (int k : p.bank) { bank.push_back(XR.at(k)[r]); }
-                    msg[r] = mix(bank, XR.at(p.bank_out)[r], p.loop->msg_query);
+                    for (int k : p.bank) { bank.push_back(xr_of(k)[r]); }
+                    msg[r] = mix(bank, xr_of(p.bank_out)[r], p.loop->msg_query);
                 }
                 auto message = [&](int ctrl) { return ggml_view_2d(ctx0, msg[r], n_embd, nr, msg[r]->nb[2], ctrl*msg[r]->nb[1]); };
                 ggml_tensor * in3[3] = { cur[r], cur[r], cur[r] };
@@ -524,11 +527,27 @@ void llama_model_inkling2::graph::build_walk(const std::vector<visit_plan> & pla
             }
             XR[v] = out;
         }
+        if (!head) {   // a layer-major group: the values later groups read, the ranges joined, as carried rows; the state rows last (as below)
+            ggml_backend_t bs = ds_backend(model.dev_layer(plan[(size_t) (hi - 1)].slot));
+            for (const auto & kv : XR) {
+                const int k = kv.first;
+                if (!(k >= lo && k < hi)) { continue; }
+                bool later = false;
+                for (int r : readers[k]) { if (r >= hi && !(k == hi - 1 && r == hi)) { later = true; } }
+                if (later) { lm_carry_output_fork(*this, inkling2_x_name(k), row_b, ds_join(kv.second, 1, bs)); }
+            }
+            ggml_tensor * st = ds_join(XR.at(hi - 1), 1, bs);
+            ggml_set_output(st);
+            cb(st, "lm_state_out", -1);
+            res->t_embd = st;
+            ggml_build_forward_expand(gf, st);
+            return;
+        }
         // the ranges back together for the head, on the output card
         ggml_backend_t bo = ds_backend(model.dev_output());
         std::vector<ggml_tensor *> hb;
-        for (int k : head_blocks) { hb.push_back(ds_join(XR.at(k), 1, bo)); }
-        build_output(ds_join(XR.at(head_in), 1, bo), hb);
+        for (int k : head_blocks) { hb.push_back(ds_join(xr_of(k), 1, bo)); }
+        build_output(ds_join(xr_of(head_in), 1, bo), hb);
         return;
     }
 
