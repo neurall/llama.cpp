@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+qwen4-w10-14k-1k-ours-default-nsys-decode-window,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,1,14k-1k,1024,,--env W10_NSYS=6:4

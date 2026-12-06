@@ -161,6 +161,12 @@ port = random.randrange(20000, 40000)
 while get(f"http://127.0.0.1:{port}/health", 1): port = random.randrange(20000, 40000)
 log(f"start {time.time():.2f}")
 sl = open(os.path.join(run, "server.log"), "w")
+# --env W10_NSYS=DELAY:SECONDS: the server runs under Nsight Systems (`nsys launch`, CUDA calls and kernels traced) and a window of SECONDS is collected from DELAY s after
+# request 1's first answer token into the run's nsys.nsys-rep (decode only: a traced 14k prompt is a huge report). Such a row's speeds are not comparable: each traced call costs time
+nsys_w = [float(x) for x in (os.environ.get("W10_NSYS") or "").split(":") if x]
+nsys_exe = (sorted(__import__("glob").glob(r"C:\Program Files\NVIDIA Corporation\Nsight Systems*\target-windows-x64\nsys.exe")) or [None])[-1] if len(nsys_w) == 2 else None
+nsys_pre = [nsys_exe, "launch", "--trace=cuda", "--session-new=w10cell"] if nsys_exe else []
+if nsys_w: log(f"nsys {nsys_exe} window {nsys_w}")
 if engine == "strata":
     plain = "--plain" in sargs
     sargs = [a for a in sargs if a != "--plain"]
@@ -172,14 +178,14 @@ if engine == "strata":
            "--port", str(port), "--no-api-key", "--data-dir", r"N:\strata-models"] + (["--kv", "fp16", "--drafting", "off", "--mtp", "off"] if plain else []) + sargs
     subprocess.run([STRATA, "launch", "--stop"], capture_output=True)   # a server a killed run left behind
     save_start_state(run)
-    srv = subprocess.Popen(cmd, stdout=sl, stderr=subprocess.STDOUT)   # `launch` starts the engine and returns once it serves
+    srv = subprocess.Popen(nsys_pre + cmd, stdout=sl, stderr=subprocess.STDOUT)   # `launch` starts the engine and returns once it serves
     stop = lambda: subprocess.run([STRATA, "launch", "--stop"], capture_output=True)
 else:
     root = os.path.dirname(os.path.dirname(engine))   # N:\\dev\\fork\\build: the builds' directory, every cell's server runs from a build under it
     for pid in stale_servers(procs_now(), root):   # a server a stopped cell left: it holds pinned and committed memory the new one needs
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True); log(f"stale server {pid} of an earlier cell stopped")
     save_start_state(run)   # after the stale servers are gone: what this cell's server finds
-    srv = subprocess.Popen([engine, "-m", model, "--port", str(port)] + sargs, stdout=sl, stderr=subprocess.STDOUT, cwd=os.path.dirname(engine))
+    srv = subprocess.Popen(nsys_pre + [engine, "-m", model, "--port", str(port)] + sargs, stdout=sl, stderr=subprocess.STDOUT, cwd=os.path.dirname(engine))
     if os.environ.get("W10_NO_PAGEFILE") == "1": no_pagefile_job(srv)
     open(os.path.join(run, "pid"), "w").write(f"{srv.pid} {port}\n")   # run.py stops this server by its pid when the cell is stopped (cmd_remote)
     stop = lambda: subprocess.run(["taskkill", "/F", "/T", "/PID", str(srv.pid)], capture_output=True)
@@ -193,6 +199,7 @@ try:
         log("SERVER_DIED"); cause()
     else:
         log(f"server ready {time.time():.2f}")
+        DEC_T = {}   # DEC_T[r]: this clock when request r's first decoded token showed in the poll below (any engine; the nsys window starts from it)
         REQ_POS = [0]; FIRST_TOK = {}; REQ_R = [0]   # FIRST_TOK[r]: this clock when request r's first answer token showed (Strata --plain misreports its timings)
         def poll():   # the server's /slots progress, one line a second into stats.log (as run.sh on Linux): run.py on PC1 tails it for the `now:` line
             import re, threading
@@ -210,9 +217,18 @@ try:
                         if st_.get("busy") and st_.get("generated", 0) > 0: FIRST_TOK.setdefault(REQ_R[0], time.time())
                         if st_.get("busy"):
                             ks = [f'"n_prompt_tokens":{st_.get("prompt_tokens", 0)}', f'"n_decoded":{st_.get("generated", 0)}'] + ([f'"n_prompt_tokens_done":{st_.get("prompt_tokens", 0)}'] if st_.get("phase") == "answering" else [])
+                    if any(k.startswith('"n_decoded":') and int(k.split(":")[1]) > 0 for k in ks): DEC_T.setdefault(REQ_R[0], time.time())
                     f.write(f"{time.time():.3f} " + " ".join(ks) + (f' "n_prompt_tokens_done":{int(dn[-1])}' if dn and engine != "strata" else "") + "\n"); f.flush()
                     time.sleep(1)
         import threading; threading.Thread(target=poll, daemon=True).start()
+        def nsys_window():   # W10_NSYS: one window of request 1's decode
+            while 1 not in DEC_T: time.sleep(0.2)
+            time.sleep(nsys_w[0])
+            r0_ = subprocess.run([nsys_exe, "start", "--session=w10cell", "-o", os.path.join(run, "nsys"), "--force-overwrite=true"], capture_output=True, text=True)
+            time.sleep(nsys_w[1])
+            r1_ = subprocess.run([nsys_exe, "stop", "--session=w10cell"], capture_output=True, text=True)
+            log(f"nsys start {r0_.returncode} {(r0_.stdout + r0_.stderr).strip()[-300:]!r} stop {r1_.returncode} {(r1_.stdout + r1_.stderr).strip()[-300:]!r}")
+        if nsys_exe: threading.Thread(target=nsys_window, daemon=True).start()
         for r in range(1, n + 1):
             REQ_POS[0] = os.path.getsize(os.path.join(run, "server.log")); REQ_R[0] = r
             body_ = open(os.path.join(run, "req.json"), "rb").read()
