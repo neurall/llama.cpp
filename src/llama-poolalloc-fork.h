@@ -293,7 +293,7 @@ template <class PS, class F, class G> static int poolx_lend(PS & ps, int32_t fro
         const int32_t o = ps.owner[b];
         if (o == -3) { bad++; continue; }
         if (o == -4) { take_bytes(b); }   // another class's grid holds these bytes (staging=0): its block goes first (poolx_take_bytes)
-        if (o >= 0) { evict(o, b); }
+        if (o >= 0 || o <= POOLX_SHADOW0) { evict(o, b); }   // a shadow kept over a walked group's chunks (lm + expert split) too: its table entry goes, or it reads the graph's bytes (NaN, k31ds4 32k)
         else if (o == -1) {
             auto it = std::find(ps.free.begin(), ps.free.end(), b);
             if (it != ps.free.end()) { ps.free.erase(it); }
@@ -324,7 +324,7 @@ template <class PS, class F, class G> static void poolx_zone_take(PS & ps, const
     for (int32_t b : take) {
         const int32_t o = ps.owner[b];
         if (o == -4) { take_bytes(b); }   // another class's grid holds these bytes (staging=0): its block goes first (poolx_take_bytes)
-        if (o >= 0) { evict(o, b); }
+        if (o >= 0 || o <= POOLX_SHADOW0) { evict(o, b); }   // a kept shadow's too (as poolx_lend)
         else if (o == -1) {
             if (free_mark.empty()) { free_mark.assign(ps.owner.size(), 0); }
             free_mark[b] = 1;

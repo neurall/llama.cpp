@@ -1736,6 +1736,23 @@ static void test_shadow_drop() {
         const int32_t n = poolx_shadow_drop(p, [](int32_t s) { return s == 1; });
         report("keep(k) spares only shadow k", n == 1 && p.owner == std::vector<int32_t>{ -1, POOLX_SHADOW0 - 1, 5 }, fmt("%d", n));
     }
+    // regression k31ds4 K3.1 32k lm + expert split (NaN on the first request): a lend or the KV zone over a KEPT shadow's block must take it out of the
+    // shadow's table (evict); before, only layers' blocks (owner >= 0) were evicted, the kept shadow read the graph's bytes
+    {
+        tps p;
+        p.owner = { POOLX_SHADOW0, 3, POOLX_SHADOW0 - 2, -1 };
+        p.free = { 3 };
+        std::vector<int32_t> ev;
+        poolx_lend(p, 0, 4, [&](int32_t o, int32_t) { ev.push_back(o); }, [](int32_t) {});
+        report("a lend over kept shadow blocks evicts them (and the layer's)", ev == std::vector<int32_t>{ POOLX_SHADOW0, 3, POOLX_SHADOW0 - 2 } && p.free.empty(), fmt("%zu", ev.size()));
+        tps z;
+        z.owner = { POOLX_SHADOW0 - 1, -1 };
+        z.free = { 1 };
+        ev.clear();
+        int32_t blocked = 99;
+        poolx_zone_take(z, std::vector<int32_t>{ 0, 1 }, &blocked, [&](int32_t o, int32_t) { ev.push_back(o); }, [](int32_t) {});
+        report("the KV zone over a kept shadow's block evicts it", ev == std::vector<int32_t>{ POOLX_SHADOW0 - 1 } && z.owner[0] == -3 && z.free.empty(), fmt("%zu", ev.size()));
+    }
 }
 
 // a sliding-window ring grows with the zone's horizon and stops at its own size (Ergo: 16896 cells of 102400 B, 1.65 GiB from the first token before 2026-12-04)
