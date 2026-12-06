@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+k31-2gpu-9k-lm-expsplit,k31,1,pf9k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0,prefill-split=1",
+k31-2gpu-9k-lm,k31,1,pf9k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0",
