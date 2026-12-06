@@ -14,6 +14,8 @@
 #include "draft-ubatch-fork.h"
 #include "../src/llama-nextnrows-fork.h"   // fork: h_nextn_tail_row (the target keeps the tail rows of a call)
 #include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork
+bool        llama_mtp_fold_on_fork(const llama_model * model);                                         // src/models/qwen4exp.cpp (no header edit): --moe mtp-fold=1
+llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);     // src/llama-context.cpp: the folded MTP layer's draft behind tok
 void llama_draft_area_shrink_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit): the draft's area back to its decode calls
 bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.cpp (no header edit): the draft's KV is the target's (Gemma4Assistant)
 
@@ -2188,6 +2190,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     std::vector<char>      mtp_answering;   // the answer of seq has started (begin), its steps go into the draft at once
     std::vector<llama_pos> mtp_answer_pos0;
     int64_t kept_passes = 0, kept_rows_seen = 0;
+    // fork (--moe mtp-fold=1): the target's own graph runs the MTP layer and picks the draft; the draft context is not called
+    bool fold = false;
 
     common_speculative_impl_draft_mtp(const common_params_speculative & params, uint32_t n_seq)
         : common_speculative_impl(COMMON_SPECULATIVE_TYPE_DRAFT_MTP, n_seq, params.draft.n_max)
@@ -2245,8 +2249,15 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         is_mem_shared = llama_get_ctx_other(ctx_dft) == ctx_tgt && llama_kv_shared_fork(ctx_dft);
         chain_heads   = n_mtp_layers > 1 && !is_mem_shared;
 
-        llama_set_embeddings_nextn(ctx_tgt, true, /*masked*/ is_mem_shared);
-        llama_set_embeddings_nextn(ctx_dft, true, /*masked*/ true);
+        fold = llama_mtp_fold_on_fork(llama_get_model(ctx_tgt)) && n_seq == 1;
+        if (fold) {
+            chain_heads = false;
+            this->params.n_max = 1;
+            LOG_WRN("%s: MTP draft: folded into the target's graph (--moe mtp-fold=1): one draft a round, the draft context is not called\n", __func__);
+        } else {
+            llama_set_embeddings_nextn(ctx_tgt, true, /*masked*/ is_mem_shared);
+            llama_set_embeddings_nextn(ctx_dft, true, /*masked*/ true);
+        }
 
         if (chain_heads) {
             this->params.n_max = std::min(this->params.n_max, n_mtp_layers);
@@ -2259,7 +2270,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         // fork 2026-11-28: the default cap (3) became the bell's room: a verify call of depth + 1 tokens rings each layer once up to
         // llama_bell_max_tok_fork tokens (Qwen3.8 10 picks: 6, depth 5); the server's depth tuner measures which depth is fastest within it (Adamant
         // drafts up to 7 with the same MTP weights). shortcut: an explicit --spec-draft-n-max equal to the default counts as unset.
-        if (!chain_heads) {
+        if (!chain_heads && !fold) {
             // and within the outputs the target context was created for (spec_depth_cap_fork): the server sizes them for the deepest bell
             // (common_speculative_n_max), another caller may not have
             const int32_t cap = spec_depth_cap_fork(this->params.n_max, this->params.n_max == common_params_speculative_draft{}.n_max,
@@ -2292,7 +2303,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         // (0: the full catch-up, the test arm). Not for shared memory, chained heads or several sequences: those keep the full catch-up.
         {
             const char * o   = llama_moe_get_opt("draft-prompt-rows");
-            const bool   can = !is_mem_shared && !chain_heads && n_seq == 1;
+            const bool   can = !is_mem_shared && !chain_heads && n_seq == 1 && !fold;
             const int32_t want = o ? std::atoi(o) : (int32_t) llama_n_ubatch(ctx_dft);
             if (o && want > 0 && !can) {
                 LOG_WRN("%s: --moe draft-prompt-rows is for one sequence and a single MTP head with its own KV: not used here\n", __func__);
@@ -2307,7 +2318,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             }
         }
         // shared memory and chained heads keep the host rows
-        if (!is_mem_shared && !chain_heads) {
+        if (!is_mem_shared && !chain_heads && !fold) {
             n_tail_rows = n_keep_prompt > 0 ? n_keep_prompt + 1 : 0;   // + 1: the kept token k pairs with row k - 1
             const int64_t base = llama_set_embeddings_nextn_tail_fork(ctx_tgt, n_tail_rows);
             dev_rows = base >= 0 && llama_set_ctx_state_src(ctx_dft, ctx_tgt);
@@ -2351,6 +2362,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             return;
         }
 
+        if (fold) { return; }
         auto * ctx_dft = this->params.ctx_dft;
         if (n_keep_prompt > 0 && seq_id < (llama_seq_id) kept_rows.size()) {
             mtp_answering[seq_id]   = 1;
@@ -2458,6 +2470,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
         const int32_t n_tokens = batch_in.size();
         n_call_tgt = n_tokens;   // fork: the target's rows of this call (h_nextn_tail_row)
+        if (fold) { return true; }
 
         // remember the first and last batch index for each sequence
         std::fill(i_batch_beg.begin(), i_batch_beg.end(), -1);
@@ -2599,6 +2612,16 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
     void draft(common_speculative_draft_params_vec & dparams) override {
         auto & ctx_dft = params.ctx_dft;
+
+        if (fold) {   // id_last was sampled from the target's row at pos0 - 1: that row's graph drafted the token behind its own pick
+            auto & dp = dparams[0];
+            if (dp.drafting) {
+                dp.result_q = nullptr;
+                const llama_token d = llama_mtp_fold_draft_fork(params.ctx_tgt, dp.pos0 - 1, dp.id_last);
+                if (d >= 0) { dp.result->push_back(d); }
+            }
+            return;
+        }
 
         batch.clear();
 

@@ -3614,6 +3614,7 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
     return layers[il].rope_short;
 }
 
+bool llama_mtp_fold_on_fork(const llama_model * model);   // src/models/qwen4exp.cpp (no header edit)
 llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
     llama_memory_i * res;
 
@@ -4051,6 +4052,13 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                             filter_idx = [&](uint32_t il) {
                                 return il < hparams.n_layer() && !hparams.is_recr(il);
                             };
+                        }
+
+                        // fork (--moe mtp-fold=1): the target runs the MTP layer in its own graph: its cells beside the trunk's
+                        if (arch == LLM_ARCH_QWEN4EXP && params.ctx_type != LLAMA_CONTEXT_TYPE_MTP && llama_mtp_fold_on_fork(this)) {
+                            const bool idx = filter_idx != nullptr;
+                            filter_attn = [&](uint32_t il) { return il >= hparams.n_layer() || !hparams.is_recr(il); };
+                            if (idx) { filter_idx = [&](uint32_t il) { return il >= hparams.n_layer() ? hparams.dsv4_compress_ratios[il] > 0 : !hparams.is_recr(il); }; }
                         }
 
                         // the MTP draft context holds the MTP block alone: its attention and indexer, no recurrent layer

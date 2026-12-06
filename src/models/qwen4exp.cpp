@@ -18,6 +18,8 @@ int  llama_lm_phase_fork();                                    // fork: which ha
 #include "lm-half-fork.h"
 
 #include <algorithm>
+#include <atomic>
+#include <vector>
 #include <cinttypes>
 
 // fork (llama-graph.cpp), declared here so that no shared header changes: the index in ds_r of the expert card's range (where it sits in token order
@@ -28,6 +30,35 @@ size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r)
 std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);
 
 // bad metadata must be catchable: GGML_ASSERT aborts the whole process
+// fork: the MTP layer folded into the target's graph (--moe mtp-fold=1): a call that makes logits also picks each output row's token on the card, runs
+// the MTP layer on (that token, the row's h) and picks the draft for the token after it. One captured graph a round, no draft context, no call between
+// the draft and its verify. The MTP layer's cells live in the target's memory, in the row's own cell (its attention is relative: the shift by one cell
+// against a draft context changes nothing). Exact for greedy requests; a sampled token that is not the row's top one gets no draft that round.
+// shortcut: depth 1, one sequence, no layer-major walk and no dense split (those passes leave the MTP layer's cells unwritten: drafts degrade after them).
+bool llama_mtp_fold_on_fork(const llama_model * model);
+bool llama_mtp_fold_on_fork(const llama_model * model) {
+    static const bool on = [] { const char * o = llama_moe_get_opt("mtp-fold"); return o && atoi(o) != 0; }();
+    return on && model->arch == LLM_ARCH_QWEN4EXP && model->hparams.n_layer_nextn == 1;
+}
+static std::atomic<llama_token> g_mtp_fold_next { -1 };   // the token after the call's last one when the caller knows it (a prompt cut into calls), else -1
+void llama_mtp_fold_next_fork(llama_token t);
+void llama_mtp_fold_next_fork(llama_token t) { g_mtp_fold_next.store(t, std::memory_order_relaxed); }
+
+// each row's next token: the batch's own (row i + 1), the last row's from the caller. A row with logits takes the card's pick instead.
+class llm_graph_input_mtp_fold_next : public llm_graph_input_i {
+public:
+    ggml_tensor * next = nullptr;   // I32 [n_tokens]
+    void set_input(const llama_ubatch * ubatch) override {
+        if (!next || !ubatch->token) { return; }
+        const int64_t n = ubatch->n_tokens;
+        std::vector<llama_token> v((size_t) n, 0);
+        for (int64_t i = 0; i + 1 < n; ++i) { v[i] = ubatch->token[i + 1]; }
+        const llama_token last = g_mtp_fold_next.load(std::memory_order_relaxed);
+        if (n > 0) { v[n - 1] = last >= 0 ? last : 0; }
+        ggml_backend_tensor_set(next, v.data(), 0, (size_t) n * sizeof(llama_token));
+    }
+};
+
 static void qwen4exp_require_nonzero(const llama_model_loader & ml, llm_kv kid, uint32_t value) {
     if (value == 0) {
         throw std::runtime_error(format("%s must be greater than zero, got %u", ml.llm_kv(kid).c_str(), value));
@@ -657,6 +688,12 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     ggml_tensor * inp_pos     = build_inp_pos();
     ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;   // an unused input asserts in set_input
     bool cropped = false;   // fork: the rows were cut to the outputs (in the last layer, or below for a head-only group)
+    // fork (--moe mtp-fold=1): this call also runs the MTP layer. Only a token call of one sequence whose outputs are every row (a verify call) or the last
+    // row alone (a prompt call), or none (a prompt call before the last)
+    const int64_t fold_no = n_outputs;
+    const bool fold = llama_mtp_fold_on_fork(&model) && lm_phase == 0 && lm_lo == 0 && lm_hi == n_layer && ubatch.token && ubatch.n_seqs_unq == 1 &&
+            cparams.ctx_type != LLAMA_CONTEXT_TYPE_MTP && model.layers[n_layer].nextn.eh_proj &&
+            (fold_no == 0 || fold_no == n_tokens || (fold_no == 1 && ubatch.output && ubatch.output[n_tokens - 1]));
 
     // the wide residual starts as hc identical copies of the embedding (a later layer-major group: the state rows)
     ggml_tensor * res_hc = lm_h ? ggml_reshape_3d(ctx0, lm_h, n_embd, hc, n_tokens) : ggml_repeat_4d(ctx0,
@@ -1170,7 +1207,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
             cur = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il);
         }
 
-        if (il == n_layer - 1 && lm_phase == 0 && crop_before_nextn(inp_out_ids)) {
+        if (il == n_layer - 1 && lm_phase == 0 && !fold && crop_before_nextn(inp_out_ids)) {
             // everything below is per token, so drop the rows that produce no output
             cropped = true;
             cur = ggml_get_rows(ctx0, cur, inp_out_ids);
@@ -1213,7 +1250,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
     // fork (layer-major, lm-experts): the head-only group runs no layer, so the crop above never ran: without it the head made logits for every token of
     // the chunk (5184 x 262144 vocab, a 9.9 GiB graph the pool refused, which restarted the whole call; Qwen3.8 14k, 2026-12-02)
-    if (!cropped && crop_before_nextn(inp_out_ids)) {
+    if (!cropped && !fold && crop_before_nextn(inp_out_ids)) {
         res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
         res_hc = ggml_get_rows(ctx0, res_hc, inp_out_ids);
         res_hc = ggml_reshape_3d(ctx0, res_hc, n_embd, hc, res_hc->ne[1]);
@@ -1224,7 +1261,8 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     cb(res->t_h_nextn, "h_nextn", -1);
     ggml_build_forward_expand(gf, res->t_h_nextn);
 
-    if (crop_after_nextn(inp_out_ids)) {
+    ggml_tensor * fold_h = res_hc;   // every row's h (the fold reads it)
+    if (crop_after_nextn(inp_out_ids) || (fold && inp_out_ids)) {
         res_hc = ggml_reshape_2d(ctx0, res_hc, n_embd*hc, res_hc->ne[2]);
         res_hc = ggml_get_rows(ctx0, res_hc, inp_out_ids);
         res_hc = ggml_reshape_3d(ctx0, res_hc, n_embd, hc, res_hc->ne[1]);
@@ -1242,6 +1280,65 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     cur = build_lora_mm(model.output, cur, model.output_s);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
+
+    if (fold && !ds_done) {
+        const int il = n_layer;
+        const auto & layer = model.layers[il];
+        auto fin = std::make_unique<llm_graph_input_mtp_fold_next>();
+        fin->next = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
+        ggml_set_input(fin->next);
+        ggml_tensor * e = nullptr;   // [n_embd, n_tokens]: each row's next token, embedded
+        ggml_tensor * pick = nullptr;
+        if (fold_no > 0) {
+            pick = ggml_argmax(ctx0, res->t_logits);   // I32 [n_out]
+            ggml_set_name(pick, "mtp_fold_pick");
+            ggml_set_output(pick);
+            ggml_build_forward_expand(gf, pick);
+        }
+        if (fold_no == n_tokens) {
+            e = ggml_get_rows(ctx0, model.tok_embd, pick);
+            ggml_build_forward_expand(gf, fin->next);   // an input of the graph either way (set_input fills it)
+        } else {
+            e = ggml_get_rows(ctx0, model.tok_embd, fin->next);
+            if (fold_no == 1 && n_tokens > 1) {
+                ggml_tensor * head_rows = ggml_cont(ctx0, ggml_view_2d(ctx0, e, e->ne[0], n_tokens - 1, e->nb[1], 0));
+                e = ggml_concat(ctx0, head_rows, ggml_get_rows(ctx0, model.tok_embd, pick), 1);
+            } else if (fold_no == 1) {
+                e = ggml_get_rows(ctx0, model.tok_embd, pick);
+            }
+        }
+        res->add_input(std::move(fin));
+        cb(e, "mtp_tok_embd", il);
+
+        ggml_tensor * h_norm = build_norm(fold_h, layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
+        ggml_tensor * e_norm = build_norm(e, layer.nextn.enorm, nullptr, LLM_NORM_RMS, il);
+        e_norm = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, e_norm, n_embd, 1, n_tokens), n_embd, hc, n_tokens, 1);
+        ggml_tensor * m_hc = build_lora_mm(layer.nextn.eh_proj, ggml_concat(ctx0, e_norm, h_norm, 0));   // [n_embd, hc, n_tokens]
+        cb(m_hc, "mtp_eh_proj", il);
+
+        hc_mix m_attn = build_hc_mix(m_hc, layer.hc_attn_norm, layer.hc_attn_down, layer.hc_attn_up, layer.hc_attn_inject, layer.hc_attn_down_inject, il);
+        ggml_tensor * mc = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, m_attn.cur, inp_pos, il);
+        m_hc = build_hc_combine(m_hc, mc, m_attn.inject, il);
+        if (fold_no == 0) {   // a prompt call before the last: the layer's cells are written, nothing else is read
+            ggml_build_forward_expand(gf, m_hc);
+            return;
+        }
+        if (inp_out_ids) {   // the FFN and the head for the rows with logits only
+            auto rows = [&](ggml_tensor * t, int64_t d0, int64_t d1) {
+                ggml_tensor * f = ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, t, d0 * d1, n_tokens), inp_out_ids);
+                return d1 > 1 ? ggml_reshape_3d(ctx0, f, d0, d1, f->ne[1]) : f;
+            };
+            m_hc = rows(m_hc, n_embd, hc);
+        }
+        hc_mix m_ffn = build_hc_mix(m_hc, layer.hc_ffn_norm, layer.hc_ffn_down, layer.hc_ffn_up, layer.hc_ffn_inject, layer.hc_ffn_down_inject, il);
+        mc   = build_layer_ffn(m_ffn.cur, il);
+        m_hc = build_hc_combine(m_hc, mc, m_ffn.inject, il);
+        hc_mix m_head = build_hc_mix(m_hc, layer.nextn.hc_head_norm, layer.nextn.hc_head_down, layer.nextn.hc_head_up, nullptr, nullptr, il);
+        ggml_tensor * draft = ggml_argmax(ctx0, build_lora_mm(model.output, m_head.cur, model.output_s));   // I32 [n_out]
+        ggml_set_name(draft, "mtp_fold_draft");
+        ggml_set_output(draft);
+        ggml_build_forward_expand(gf, draft);
+    }
 }
 
 llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :

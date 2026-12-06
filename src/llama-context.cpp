@@ -3216,6 +3216,20 @@ float * llama_context::get_embeddings_seq(llama_seq_id seq_id) {
     return it->second.data();
 }
 
+// fork (--moe mtp-fold=1): what the last call's graph picked: per output row its position, the card's top token and the MTP layer's draft behind it
+struct mtp_fold_row { llama_pos pos; int32_t pick, draft; };
+static std::mutex g_mtp_fold_mtx;
+static std::unordered_map<const llama_context *, std::vector<mtp_fold_row>> g_mtp_fold_rows;
+// the draft for the token after `tok`, when `tok` (the token sampled from the row at `pos`) is the one the card picked there; else -1
+llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);
+llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok) {
+    std::lock_guard<std::mutex> lk(g_mtp_fold_mtx);
+    const auto it = g_mtp_fold_rows.find(ctx);
+    if (it == g_mtp_fold_rows.end()) { return -1; }
+    for (const auto & r : it->second) { if (r.pos == pos) { return r.pick == tok ? r.draft : -1; } }
+    return -1;
+}
+
 float * llama_context::get_embeddings_nextn() {
     output_reorder();
 
@@ -7164,6 +7178,22 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         auto * t_logits  = res->get_logits();
         auto * t_embd    = cparams.embeddings       ? res->get_embd()     : nullptr;
         auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn()  : nullptr;
+
+        // fork (--moe mtp-fold=1): the card's pick and the MTP layer's draft of each output row, by the row's position
+        if (ggml_tensor * t_draft = ggml_graph_get_tensor(res->get_gf(), "mtp_fold_draft")) {
+            ggml_tensor * t_pick = ggml_graph_get_tensor(res->get_gf(), "mtp_fold_pick");
+            const int64_t no = t_draft->ne[0];
+            std::vector<int32_t> pk((size_t) no), dr((size_t) no);
+            ggml_backend_sched_synchronize(sched.get());
+            ggml_backend_tensor_get(t_pick,  pk.data(), 0, (size_t) no * sizeof(int32_t));
+            ggml_backend_tensor_get(t_draft, dr.data(), 0, (size_t) no * sizeof(int32_t));
+            std::lock_guard<std::mutex> lk(g_mtp_fold_mtx);
+            auto & rows = g_mtp_fold_rows[this];
+            rows.clear();
+            for (uint32_t i = 0, j = 0; i < ubatch.n_tokens && (int64_t) j < no; ++i) {
+                if (ubatch.output[i]) { rows.push_back({ ubatch.pos[i], pk[j], dr[j] }); ++j; }
+            }
+        }
 
         if (t_embd && res->get_embd_pooled()) {
             t_embd = res->get_embd_pooled();
