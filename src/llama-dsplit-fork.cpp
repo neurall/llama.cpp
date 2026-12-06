@@ -183,6 +183,18 @@ void llama_dsplit_mirror_build_fork(llama_model & model) {
             src.push_back(t);
             bytes += ggml_nbytes(t);
         }
+        if (src.empty() && n_host > 0 && n_same == 0 && n_weak == 0) {
+            // every dense weight spilled to RAM (dense + KV did not fit the cards): nothing to copy, each card's share of a pass uploads the layer's dense from
+            // RAM as one card alone does (no mirror: llama_dsplit_mirror_fork hands out the RAM tensor). The split then halves the compute and doubles the links.
+            // user 2026-12-06: "if dense still doesnt fit starts dense split"
+            dsplit_copies c;
+            c.placed = true; c.valid = true;
+            S.mirror[D];   // the card takes part, with no copies
+            S.copies[D] = std::move(c);
+            LLAMA_LOG_WARN("%s: dense split: %s takes part with the dense in RAM (%d tensors spilled, nothing copied: each pass uploads its layer's dense)\n",
+                           __func__, ggml_backend_dev_name(D), n_host);
+            continue;
+        }
         if (src.empty()) {   // say why (Ergo 2026-12-05: no copies and no line, the prefill said only "dense split not set up")
             LLAMA_LOG_WARN("%s: dense split: nothing to copy to %s: dense tensors without a buffer %d, in host memory %d, already on it %d, on a card too slow %d\n",
                            __func__, ggml_backend_dev_name(D), n_nobuf, n_host, n_same, n_weak);
