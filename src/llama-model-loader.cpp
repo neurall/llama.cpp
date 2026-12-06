@@ -1715,7 +1715,10 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                 budget_counted = true;   // not the RAM budget's
             }
         }
-        if (g_pool_nomap && !budget_counted && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
+        // a table with a row per expert (Ergo's ffn_post_exp_norm [n_embd, n_expert]) is read by GET_ROWS of the picked experts whatever op its tensor info names
+        // (MUL): it stays in RAM. Streamed it sat in the no-access space and the CPU's get_rows faulted at the load probe (Ergo 2 x 8 GB / 24 GB RAM, k31ds4 2026-12-06)
+        const bool per_expert_table = op != GGML_OP_MUL_MAT && hparams.n_expert > 1 && t_meta->ne[2] <= 1 && t_meta->ne[1] == (int64_t) hparams.n_expert;   // not the router (a matmul on the card)
+        if (g_pool_nomap && !budget_counted && !per_expert_table && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
                 buft == ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU))) {
             // CPU only: a weight under 1 MiB (norms, biases) stays in RAM past the budget; streamed, each was a read of its own before its node
             if (pin_used + ggml_nbytes(t_meta) <= pin_budget || (cpu_only_layers && ggml_nbytes(t_meta) < ((size_t) 1 << 20))) {
