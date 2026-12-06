@@ -5006,6 +5006,24 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
     { int llama_lm_phase_fork(); const int ph = llama_lm_phase_fork(); if (ph > 0 && g_st_m[5] - g_st_m[4] > 1000000) { int lo = 0, hi = 0; void llama_lm_window_fork(int, int &, int &); llama_lm_window_fork(1 << 20, lo, hi);
         LLAMA_LOG_WARN("%s: layer-major: inputs of a %u-token %s graph of layer %d took %.2f s\n", __func__, ubatch.n_tokens, ph == 1 ? "attention" : "FFN", lo, (g_st_m[5] - g_st_m[4]) / 1e6); } }
     { int llama_lm_phase_fork(); const int ph = llama_lm_phase_fork(); if (ph >= 0 && ph < 3) { g_lm_prep_us[ph] += g_st_m[7] - g_st_m[0]; g_lm_ub_n[ph]++; for (int q = 0; q < 7; ++q) { g_lm_step_us[ph][q] += std::max<int64_t>(0, g_st_m[q + 1] - g_st_m[q]); } } }   // layer-major: graph build, alloc and inputs per half
+    if (cparams.ctx_other && !cparams.moe_cache && !llama_moe_cache_alias_buffers_fork().empty()) {
+        // fork: a draft's graph takes its CUDA scratch in its area, behind its tensors (llama_moe_cache_draft_scratch_fork); the area grows to hold both
+        size_t llama_moe_cache_draft_scratch_fork(ggml_backend_sched_t, ggml_backend_dev_t, size_t, size_t, bool);   // llama-moecache-fork.cpp (no header edit)
+        for (size_t bi = 0; bi < backend_ptrs.size(); ++bi) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[bi]);
+            if (!ggml_backend_dev_is_gpu(dev)) { continue; }
+            const size_t f = pool_front_fork(dev), all = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
+            size_t area = all > f ? all - f : 0;
+            const size_t want = llama_moe_cache_draft_scratch_fork(sched.get(), dev, f, area, false);
+            if (want > area) {
+                cparams.ctx_other->synchronize();
+                ggml_backend_buffer_t buf = nullptr;
+                const size_t c = llama_moe_cache_draft_area_set_fork(dev, f + want, &buf);
+                area = c > f ? c - f : 0;
+            }
+            (void) llama_moe_cache_draft_scratch_fork(sched.get(), dev, f, area, true);
+        }
+    }
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
