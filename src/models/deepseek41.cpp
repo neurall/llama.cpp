@@ -5,6 +5,9 @@
 #include "llama-kv-cache-dsv4.h"
 #include "lm-half-fork.h"
 
+// fork (llama-graph.cpp): the index in ds_r of the expert card's range (as ergo.cpp)
+size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
 bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 int  llama_lm_phase_fork();                                    // fork: which half of the window's layer (llama-graph.cpp)
