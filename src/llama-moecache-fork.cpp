@@ -13346,6 +13346,22 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         }
                     }
                     if (!pbuf) { pbuf = ggml_backend_buft_alloc_buffer(buft, total); }
+                    // refused: the last class gives blocks back to what the device has free now, less 256 MiB, never under one layer's experts. W10 4060 Ergo
+                    // r1g_w10 2026-12-06: 6536 MiB refused at 6.4 GiB free (a failed first context's leftovers, WDDM), the cache went off and the CPU backend
+                    // crashed on experts never read
+                    for (int tries = 0; !pbuf && tries < 4 && !order.empty(); ++tries) {
+                        size_t fr = 0, tt = 0;
+                        ggml_backend_dev_memory(ggml_backend_buft_get_device(buft), &fr, &tt);
+                        const size_t  c = order.back(), B = pl.cls[c].B, want = fr > ((size_t) 256 << 20) ? fr - ((size_t) 256 << 20) : 0;
+                        const int32_t E = (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2];
+                        const int32_t cut = (int32_t) std::min<size_t>((size_t) std::max(0, nblk[c] - E), total > want ? (total - want + B - 1) / B : (size_t) std::max(1, nblk[c] / 16));
+                        if (cut <= 0) { break; }
+                        nblk[c] -= cut;
+                        total   -= (size_t) cut * B;
+                        LLAMA_LOG_WARN("%s: the MoE cache pool refused on %s: %d blocks fewer (%.1f MiB now, %.0f MiB free)\n", __func__, ggml_backend_buft_name(buft), cut,
+                                total / 1048576.0, fr / 1048576.0);
+                        pbuf = ggml_backend_buft_alloc_buffer(buft, total);
+                    }
                     if (!pbuf) {
                         LLAMA_LOG_WARN("%s: failed to allocate the MoE cache pool (%.1f MiB) on %s - cache disabled\n", __func__, total / 1048576.0, ggml_backend_buft_name(buft));
                         return false;
