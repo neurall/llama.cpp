@@ -1683,47 +1683,60 @@ static void dsplit_mm_bench(const llama_model & model, const std::vector<ggml_ba
 // copy (both cards drained, then the bytes moved; Vulkan copies async only within one device) returns when the bytes are over, and the dense split pays that at
 // every crossing with both cards idle (MiMo 11k on two Vulkan cards, 2026-11-17: split 13.5-16.5 s against one card 11.0 s, planned at 0.91 x one card).
 // us per crossing and per byte from two sizes (dsxn_in::xb_a, xb_b); 0, 0 when the call returned in under a quarter of the copy's time.
-// shortcut: the first two cards stand for every pair; per pair once 3+ cards mix backends or links.
+// Every ordered pair of cards is timed (any number of cards, mixed backends or links: user 2026-12-06 "as many gpus as hw has"); the plan prices the slowest
+// pair, as a crossing can go between any two ranges (the conv / state chain range to range, every range to and from the expert card).
 static void dsplit_xcopy_probe(const std::vector<ggml_backend_dev_t> & devs) {
     static bool done = false;
     if (done || devs.size() < 2) { return; }
     done = true;
-    ggml_backend_t bs = ggml_backend_dev_init(devs[1], nullptr), bd = ggml_backend_dev_init(devs[0], nullptr);
     const int64_t S[2] = { 4ll << 20, 32ll << 20 };   // bytes: 512 and 4096 tokens of 4096 f16 values
-    ggml_init_params ip = { 4 * ggml_tensor_overhead(), nullptr, true };
-    ggml_context * cs = ggml_init(ip), * cd = ggml_init(ip);
-    ggml_tensor * src[2], * dst[2];
-    for (int k = 0; k < 2; ++k) { src[k] = ggml_new_tensor_1d(cs, GGML_TYPE_I8, S[k]); dst[k] = ggml_new_tensor_1d(cd, GGML_TYPE_I8, S[k]); }
-    ggml_backend_buffer_t buf_s = bs ? ggml_backend_alloc_ctx_tensors(cs, bs) : nullptr, buf_d = bd ? ggml_backend_alloc_ctx_tensors(cd, bd) : nullptr;
-    double call[2] = { 1e30, 1e30 }, all[2] = { 1e30, 1e30 };
-    if (buf_s && buf_d) {
-        ggml_backend_buffer_clear(buf_s, 0); ggml_backend_buffer_clear(buf_d, 0);
-        for (int k = 0; k < 2; ++k) {
-            for (int r = 0; r < 6; ++r) {   // the first is the warm-up (staging buffers, kernels)
-                const int64_t t0 = ggml_time_us();
-                ggml_backend_tensor_copy_async(bs, bd, src[k], dst[k]);
-                const int64_t t1 = ggml_time_us();
-                ggml_backend_synchronize(bs); ggml_backend_synchronize(bd);
-                const int64_t t2 = ggml_time_us();
-                if (r > 0) { call[k] = std::min(call[k], (double) (t1 - t0)); all[k] = std::min(all[k], (double) (t2 - t0)); }
+    double worst_a = 0.0, worst_b = 0.0;
+    for (size_t si = 0; si < devs.size(); ++si) {
+        for (size_t di = 0; di < devs.size(); ++di) {
+            if (si == di) { continue; }
+            ggml_backend_t bs = ggml_backend_dev_init(devs[si], nullptr), bd = ggml_backend_dev_init(devs[di], nullptr);
+            ggml_init_params ip = { 4 * ggml_tensor_overhead(), nullptr, true };
+            ggml_context * cs = ggml_init(ip), * cd = ggml_init(ip);
+            ggml_tensor * src[2], * dst[2];
+            for (int k = 0; k < 2; ++k) { src[k] = ggml_new_tensor_1d(cs, GGML_TYPE_I8, S[k]); dst[k] = ggml_new_tensor_1d(cd, GGML_TYPE_I8, S[k]); }
+            ggml_backend_buffer_t buf_s = bs ? ggml_backend_alloc_ctx_tensors(cs, bs) : nullptr, buf_d = bd ? ggml_backend_alloc_ctx_tensors(cd, bd) : nullptr;
+            double call[2] = { 1e30, 1e30 }, all[2] = { 1e30, 1e30 };
+            if (buf_s && buf_d) {
+                ggml_backend_buffer_clear(buf_s, 0); ggml_backend_buffer_clear(buf_d, 0);
+                for (int k = 0; k < 2; ++k) {
+                    for (int r = 0; r < 6; ++r) {   // the first is the warm-up (staging buffers, kernels)
+                        const int64_t t0 = ggml_time_us();
+                        ggml_backend_tensor_copy_async(bs, bd, src[k], dst[k]);
+                        const int64_t t1 = ggml_time_us();
+                        ggml_backend_synchronize(bs); ggml_backend_synchronize(bd);
+                        const int64_t t2 = ggml_time_us();
+                        if (r > 0) { call[k] = std::min(call[k], (double) (t1 - t0)); all[k] = std::min(all[k], (double) (t2 - t0)); }
+                    }
+                }
+                double xa = 0.0, xb = 0.0;
+                if (call[1] >= 0.25 * all[1]) {
+                    xb = std::max(0.0, (call[1] - call[0]) / (double) (S[1] - S[0]));
+                    xa = std::max(0.0, call[0] - xb * (double) S[0]);
+                }
+                if (xa + xb * (double) S[1] > worst_a + worst_b * (double) S[1]) { worst_a = xa; worst_b = xb; }
+                BENCH_LOG("split planner: hand-off copy %s -> %s: the call returns in %.0f / %.0f us, done in %.0f / %.0f us (%lld / %lld MiB): %s\n",
+                        ggml_backend_dev_name(devs[si]), ggml_backend_dev_name(devs[di]), call[0], call[1], all[0], all[1], (long long) (S[0] >> 20), (long long) (S[1] >> 20),
+                        xa > 0.0 || xb > 0.0 ? format("it blocks the host (both cards drained): %.0f us a crossing + %.1f GB/s",
+                                                      xa, xb > 0.0 ? 1e-3 / xb : 0.0).c_str() : "in stream order (link speed)");
+            } else {
+                BENCH_LOG("split planner: hand-off copy %s -> %s not measured (no buffer)\n", ggml_backend_dev_name(devs[si]), ggml_backend_dev_name(devs[di]));
             }
+            if (buf_s) { ggml_backend_buffer_free(buf_s); }
+            if (buf_d) { ggml_backend_buffer_free(buf_d); }
+            ggml_free(cs); ggml_free(cd);
+            if (bs) { ggml_backend_free(bs); }
+            if (bd) { ggml_backend_free(bd); }
         }
-        if (call[1] >= 0.25 * all[1]) {
-            g_xb_b = std::max(0.0, (call[1] - call[0]) / (double) (S[1] - S[0]));
-            g_xb_a = std::max(0.0, call[0] - g_xb_b * (double) S[0]);
-        }
-        BENCH_LOG("split planner: hand-off copy %s -> %s: the call returns in %.0f / %.0f us, done in %.0f / %.0f us (%lld / %lld MiB): %s\n",
-                ggml_backend_dev_name(devs[1]), ggml_backend_dev_name(devs[0]), call[0], call[1], all[0], all[1], (long long) (S[0] >> 20), (long long) (S[1] >> 20),
-                g_xb_a > 0.0 || g_xb_b > 0.0 ? format("it blocks the host (both cards drained): %.0f us a crossing + %.1f GB/s, priced serial in the split's plan",
-                                                      g_xb_a, g_xb_b > 0.0 ? 1e-3 / g_xb_b : 0.0).c_str() : "in stream order (the plan prices the bytes at link speed)");
-    } else {
-        BENCH_LOG("split planner: hand-off copy not measured (no buffer): priced in stream order\n");
     }
-    if (buf_s) { ggml_backend_buffer_free(buf_s); }
-    if (buf_d) { ggml_backend_buffer_free(buf_d); }
-    ggml_free(cs); ggml_free(cd);
-    if (bs) { ggml_backend_free(bs); }
-    if (bd) { ggml_backend_free(bd); }
+    g_xb_a = worst_a; g_xb_b = worst_b;
+    BENCH_LOG("split planner: hand-off priced at the slowest of %zu card pairs: %s\n", devs.size() * (devs.size() - 1),
+            g_xb_a > 0.0 || g_xb_b > 0.0 ? format("blocks the host, %.0f us a crossing + %.1f GB/s, serial in the plan", g_xb_a, g_xb_b > 0.0 ? 1e-3 / g_xb_b : 0.0).c_str()
+                                         : "in stream order (the plan prices the bytes at link speed)");
 }
 
 // The matmul and attention latencies are timed when the first context is created, before its KV cache and the expert pool take the VRAM. At the first prompt
