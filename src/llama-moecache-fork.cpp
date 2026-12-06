@@ -17215,6 +17215,14 @@ static void cs_begin(moe_cache * mc) {
         if (mc->cs_snap_buf) { ggml_backend_buffer_free(mc->cs_snap_buf); }
         ggml_backend_buffer_type_t hb = mc->link_dev[0] ? ggml_backend_dev_host_buffer_type(mc->link_dev[0]) : nullptr;
         mc->cs_snap_buf = hb ? ggml_backend_buft_alloc_buffer(hb, std::max<size_t>(n_snap, 1)*sizeof(int32_t)) : nullptr;
+        if (!mc->cs_snap_buf && hb && mc->rp_on) {
+            // no commit left (the RAM pool grew into it): the pool gives back what the snapshots need and a little more, then the snapshots are pinned again.
+            // Ergo 2 x 6.8 GiB at W10's 17.2 GiB commit (ews-17c, r1j 2026-12-06): a 0.2 MiB snapshot asserted here with 0.0 MiB of commit left
+            const size_t want = std::max<size_t>(n_snap, 1)*sizeof(int32_t) + ((size_t) 64 << 20);
+            const size_t got  = ggml_rampool_shrink_now_fork(want, rp_chunk_free);
+            LLAMA_LOG_WARN("moe-cache: cstream: no host memory for the table snapshots: the RAM pool gave back %.1f MiB\n", got / 1048576.0);
+            mc->cs_snap_buf = ggml_backend_buft_alloc_buffer(hb, std::max<size_t>(n_snap, 1)*sizeof(int32_t));
+        }
         GGML_ASSERT(mc->cs_snap_buf && "cstream: no pinned host memory for the table snapshots");
         mc->cs_snap   = (int32_t *) ggml_backend_buffer_get_base(mc->cs_snap_buf);
         mc->cs_snap_n = n_snap;
