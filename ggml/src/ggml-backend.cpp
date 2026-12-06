@@ -2391,7 +2391,7 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
             if (src->buffer != NULL && src->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
                 int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
                 // fork: a dense weight streamed from its file (no host copy: its data is no-access) runs on the first GPU that can, whatever the batch
-                if (src_backend_id == sched->n_backends - 1 && tensor->op != GGML_OP_MUL_MAT_ID && src->ne[2] <= 1 && g_moe_read_fn &&
+                if (src_backend_id == sched->n_backends - 1 && tensor->op != GGML_OP_MUL_MAT_ID && tensor->op != GGML_OP_GET_ROWS && src->ne[2] <= 1 && g_moe_read_fn &&   // GET_ROWS: rows from the file on the CPU (a card would upload the whole table)
                         g_moe_read_fn(src, 0, 0, NULL, 0, g_moe_read_ud) != NULL) {
                     for (int b = 0; b < src_backend_id; b++) {
                         if (ggml_backend_supports_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.strm"); return b; }

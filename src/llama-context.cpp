@@ -5540,6 +5540,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             LLAMA_LOG_INFO("%s: the fork's per-call hooks are skipped (stock path): %s\n", __func__, fo && atoi(fo) != 0 ? "--fork off" : "all weights are on the GPU and there is no expert cache");
         }
     }
+    { void llama_moe_rows_fork(const llama_model &); llama_moe_rows_fork(model); }   // a row table left in the no-access space: rows from the file (once)
     if (!cparams.moe_cache) { void llama_moe_cpu_pool_fork(const llama_model &); llama_moe_cpu_pool_fork(model); }   // no card: RAM pool + streamed dense (once; llama-moecache-fork.cpp)
     llama_moe_uniq_start(model);   // --moe uniqdump=PATH: the full expert set of every request (llama-moecache-fork.cpp)
     llama_moe_uniq_step((int) batch_inp.tokens.size());
