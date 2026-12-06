@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+qwen4-w10-14k-1k-default-event-log-all,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,1,14k-1k,1024,-np 1,--env GGML_EVLOG=all --env GGML_EVLOG_FILE=N:/dev/fork/evlog-q4def.tsv --env LLAMA_BELL_TIME=1
+qwen4-w10-14k-1k-static-cache-event-log-all,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,1,14k-1k,1024,-np 1 --moe admit=9999,--env GGML_EVLOG=all --env GGML_EVLOG_FILE=N:/dev/fork/evlog-q4static.tsv --env LLAMA_BELL_TIME=1
