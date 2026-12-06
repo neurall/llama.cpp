@@ -1702,6 +1702,19 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // no-access space; the scheduler reads it from the file into the card that computes with it (ggml-backend.cpp, "a dense weight streamed from its file").
         // A table read by rows (GET_ROWS) is read by the CPU and stays in RAM.
         // Plain RAM counts against the same budget as the pinned weights (pin_used): dense before experts, the pool gets what is left ("pin-used").
+        // fork: --moe dense-vram=MIB: dense weights (every token reads them all) take that much VRAM before the expert pool sizes itself, in tensor order (layer
+        // order). A token reads a VRAM dense byte instead of a drive byte for sure; the pool's last blocks save only their hit rate (W10 Ergo: 6.4 GB of expert
+        // blocks saved 2.7 GB of drive reads a token). A/B first (-ot rows eb-dv*/ex-dv*), the planner's measured share after.
+        static const size_t dv_budget = [] { const char * e = llama_moe_get_opt("dense-vram"); return e ? (size_t) atoll(e) << 20 : (size_t) 0; }();
+        static size_t dv_used = 0;
+        if (dv_budget > 0 && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
+                buft == ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) && dv_used + ggml_nbytes(t_meta) <= dv_budget) {
+            if (ggml_backend_dev_t gd = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
+                buft = ggml_backend_dev_buffer_type(gd);
+                dv_used += ggml_nbytes(t_meta);
+                budget_counted = true;   // not the RAM budget's
+            }
+        }
         if (g_pool_nomap && !budget_counted && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
                 buft == ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU))) {
             // CPU only: a weight under 1 MiB (norms, biases) stays in RAM past the budget; streamed, each was a read of its own before its node
@@ -1714,6 +1727,14 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                 buft = noaccess_buft();
                 LLAMA_LOG_DEBUG("%s: %s (%zu MiB) past the RAM budget: read from its file when a card computes with it\n", __func__, t_meta->name, ggml_nbytes(t_meta) >> 20);
             }
+        }
+
+        // fork: the token embedding past the RAM budget: a decode token reads one row of it (Ergo: 2.1 GiB in RAM for ~7 KB a token, 12-06), so its rows are read
+        // from the file on demand (ggml-cpu GET_ROWS row hook, llama_moe_rows_fork). Only with a separate output weight: a tied one is a matmul over the whole table
+        if (g_pool_nomap && op == GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && strcmp(ggml_get_name(t_meta), "token_embd.weight") == 0 &&
+                weights_map.find("output.weight") != weights_map.end() && ggml_backend_buft_is_host(buft)) {
+            if (budget_counted) { pin_used -= std::min(pin_used, ggml_nbytes(t_meta)); llama_moe_set_opt("pin-used", std::to_string(pin_used).c_str()); }
+            buft = noaccess_buft();
         }
 
         if (buft != buft_list->front().second) {
