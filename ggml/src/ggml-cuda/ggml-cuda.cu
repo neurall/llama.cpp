@@ -4657,6 +4657,14 @@ static size_t ggml_backend_cuda_nodes_scratch_fork(int device, const ggml_tensor
             case GGML_OP_MUL_MAT: {
                 const size_t mm = ggml_cuda_mm_scratch_fork(device, node->src[0], node->src[1], node, 0);
                 need = std::max(need, mm);
+                {
+                    static const bool dbg = getenv("GGML_CUDA_SCRATCH_DEBUG") != nullptr;
+                    static int said = 0;
+                    if (dbg && strncmp(node->name, "mtp_", 4) == 0 && said++ < 40) {
+                        GGML_LOG_WARN("scratch est: %s %s x %s [%lld,%lld] -> %zu\n", node->name, ggml_type_name(node->src[0]->type), ggml_type_name(node->src[1]->type),
+                                (long long) node->src[1]->ne[0], (long long) node->src[1]->ne[1], mm);
+                    }
+                }
                 if (ggml_nbytes(node) <= GGML_STREAMS_NODE_MAX) { side = std::max(side, mm); }
                 break;
             }
