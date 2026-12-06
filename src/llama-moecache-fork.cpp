@@ -11479,6 +11479,14 @@ static void dec_stats_log(moe_cache * mc) {
     LLAMA_LOG_WARN("moe-cache: decode traffic: over %.0f tokens in %.1f s: reads ahead %llu (used %llu), SSD %.2f GiB on demand (%.2f GB/s), waited %.1f ms (%.1f ms a token), card uploads %.2f GB (%.2f GB/s) + %.2f GB by the scheduler (%.2f GB/s), CPU expert reads %.2f GB (%.2f GB/s of the RAM bus)\n",
             tok, sec, (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.cold_b - s.cold_b) / 1e9 / sec,
             (e.wait_us - s.wait_us) / 1e3, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9, (e.up_b - s.up_b) / 1e9 / sec, (e.wup_b - s.wup_b) / 1e9, (e.wup_b - s.wup_b) / 1e9 / sec, (e.cpu_b - s.cpu_b) / 1e9, (e.cpu_b - s.cpu_b) / 1e9 / sec);
+    {   // the dense stream at decode (since the last prompt call's line reset them): file bytes a token and the read rate the scheduler thread saw
+        uint64_t ups[6] = { 0 };
+        ggml_backend_upload_stats_fork(ups, true);
+        if (ups[2] > 0) {
+            LLAMA_LOG_WARN("moe-cache: decode dense stream: file %.2f GB a token in %.0f reads (%.2f GB/s while reading: %.0f ms a token of the scheduler thread, %.0f ms more waiting for a ring slot)\n",
+                    ups[2] / 1e9 / tok, (double) ups[3] / tok, ups[4] ? (double) ups[2] / ((double) ups[4] * 1e3) : 0.0, ups[4] / 1e3 / tok, ups[5] / 1e3 / tok);
+        }
+    }
     LLAMA_LOG_WARN("moe-cache: decode reads ahead by source: predictor %llu, map fill %llu, layer-major walk %llu, cstream %llu, prediction bell %llu\n",
             (unsigned long long) g_ra_src[0].load(), (unsigned long long) g_ra_src[1].load(), (unsigned long long) g_ra_src[2].load(), (unsigned long long) g_ra_src[3].load(),
             (unsigned long long) g_ra_src[4].load());
