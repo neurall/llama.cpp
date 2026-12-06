@@ -15396,3 +15396,4 @@ k31rc2-ds-1gpu-pf12k1k,2026-12-06 20:25:08,bench /m/ds/DeepSeek-V4.1-Flash-1017-
 strata-0.2.28-nomtp-qwen4-1gpu-full-14k-1k-vs-strata-pf14k1k,2026-12-06 20:36:24,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds strata-0.2.28-nomtp variants v test pf14k n=2,,
 strata-0.2.28-qwen4-1gpu-full-14k-1k-vs-strata-pf14k1k,2026-12-06 20:45:03,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds strata-0.2.28 variants v test pf14k n=2,,
 k31rc2-qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-06 20:45:49,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds k31rc2 variants v test pf14k n=2,,
+k31rc2-qwen4-1gpu-w10mem-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-06 20:48:33,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds k31rc2 variants v test pf14k n=2,,
