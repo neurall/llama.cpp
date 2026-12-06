@@ -1713,6 +1713,29 @@ static void test_shadow_drop() {
     report("regression k31hold row a: 4 entries, 22 super-chunks -> 16.75 x", std::fabs(r22 - 16.75) < 1e-9, fmt("%.2f", r22));
     report("regression k31hold row b: 4 entries, 26 super-chunks -> 19.75 x", std::fabs(r26 - 19.75) < 1e-9, fmt("%.2f", r26));
     report("held as one entry: 22 super-chunks -> 1 x", std::fabs(r1 - 1.0) < 1e-9, fmt("%.2f", r1));
+    // layer-major + expert split (2026-12-06): the other card's part of the walked layer is a shadow; kept over the group's chunks it goes up once, not per chunk
+    {
+        auto split = [](bool keep, int k) {
+            tps p;
+            const int E = 384, half = E / 2;
+            p.owner.assign(half + 2, -1);
+            for (int32_t b = half + 1; b >= 0; --b) { p.free.push_back(b); }
+            int64_t up = 0;
+            for (int g = 0; g < k; ++g) {
+                poolx_shadow_drop(p, [&](int32_t s) { return keep && s == 0; });
+                int have = 0;
+                for (int32_t o : p.owner) { have += o == POOLX_SHADOW0; }
+                for (int i = have; i < half && !p.free.empty(); ++i) { p.owner[p.free.back()] = POOLX_SHADOW0; p.free.pop_back(); up++; }
+            }
+            return (double) up / half;
+        };
+        const double drop8 = split(false, 8), keep8 = split(true, 8);
+        report("expert split, card B's half as a shadow, 8 chunks: dropped -> 8 x, kept -> 1 x", std::fabs(drop8 - 8.0) < 1e-9 && std::fabs(keep8 - 1.0) < 1e-9, fmt("%.2f / %.2f", drop8, keep8));
+        tps p;
+        p.owner = { POOLX_SHADOW0, POOLX_SHADOW0 - 1, 5 };
+        const int32_t n = poolx_shadow_drop(p, [](int32_t s) { return s == 1; });
+        report("keep(k) spares only shadow k", n == 1 && p.owner == std::vector<int32_t>{ -1, POOLX_SHADOW0 - 1, 5 }, fmt("%d", n));
+    }
 }
 
 // a sliding-window ring grows with the zone's horizon and stops at its own size (Ergo: 16896 cells of 102400 B, 1.65 GiB from the first token before 2026-12-04)
