@@ -466,6 +466,14 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
             break;
     }
 
+    // fork: GGML_CUDA_MMQ_IQ1M=0 sends IQ1_M back to dequantize + cuBLAS (A/B of the IQ1_M tiles, 755e5f2e49, against the path before them)
+    if (type == GGML_TYPE_IQ1_M) {
+        static const bool iq1m_off = [] { const char * e = getenv("GGML_CUDA_MMQ_IQ1M"); return e && atoi(e) == 0; }();
+        if (iq1m_off) {
+            mmq_supported = false;
+        }
+    }
+
     if (!mmq_supported) {
         return false;
     }
