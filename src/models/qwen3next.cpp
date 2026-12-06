@@ -154,7 +154,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
     ggml_tensor * inp_pos     = build_inp_pos();
     ggml_tensor * inp_out_ids = build_inp_out_ids();
 
-    // ---- fork: dense split (token ranges on two cards, the shared kit in llama-graph.cpp) -------------------------------------------------------------------
+    // ---- fork: dense split (token ranges, one per card, any number of cards; the shared kit in llama-graph.cpp) ---------------------------------------------------------------
     // Every card computes its token range of every layer: norms, the linear-attention block (conv window and recurrent state handed from range to range, the
     // last range writes both to the memory), the full-attention projections and attention over the KV cache (ds_attn_kv), the shared expert and the router
     // logits; the experts are shared by id range (build_moe_ffn range mode). Only the optimized projection layout (wqkv) is handled; otherwise one card.
