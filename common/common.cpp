@@ -3325,6 +3325,30 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
             lctx = llama_init_from_model(model, cparams);
         }
     }
+#if defined(_WIN32)
+    // fork: WDDM commits VRAM allocations against the system commit, and the expert cache's pool (sized from free VRAM at the first decode) comes after the
+    // compute buffers. A context whose host buffers leave less commit than the free VRAM is made again at half the ubatch. W10 4060 Ergo 2026-12-06: 4608-token
+    // buffers left 4.7 GiB of commit, the pool (6.0 GiB at its floor) was refused and the cache could not start.
+    while (lctx && (!params.ubatch_user || common_autotune_on(params)) && cparams.n_ubatch / 2 / 32 * 32 >= 512) {
+        size_t phys = 0, commit = 0, vram = 0;
+        host_room_fork(&phys, &commit);
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (!ggml_backend_dev_is_gpu(dev)) { continue; }
+            size_t fr = 0, tot = 0;
+            ggml_backend_dev_memory(dev, &fr, &tot);
+            vram += fr;
+        }
+        if (commit == SIZE_MAX || vram == 0 || commit >= vram + ((size_t) 512 << 20)) { break; }
+        const uint32_t was = cparams.n_ubatch;
+        cparams.n_ubatch = was / 2 / 32 * 32;
+        LOG_WRN("%s: ubatch %u leaves %.1f GiB of commit for %.1f GiB of free VRAM (the devices commit too): trying %u\n", __func__, was,
+                commit / 1073741824.0, vram / 1073741824.0, cparams.n_ubatch);
+        llama_free(lctx);
+        make_samplers();
+        lctx = llama_init_from_model(model, cparams);
+    }
+#endif
     // still no room: offloading host-weight ops to the GPU needs a staging buffer the size of a weight tensor on top of the compute buffers, which
     // a card near its limit does not have; without it the same graph needs less (and ran faster at low VRAM share in our tests)
     if (lctx == NULL && cparams.op_offload && !params.no_op_offload && !common_gpus_in_use_fork(params)) {   // no GPU in use (none found, -ngl 0, -dev none): as before
