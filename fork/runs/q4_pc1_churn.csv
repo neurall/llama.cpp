@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+qwen4-1gpu-8g-ram32g-14k-1k-default-churn-reference,qwen4,2,14k-1k,1024,"--moe sim-vram=8192,sim-ram=32768",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-8g-ram32g-14k-1k-swap-lead-4,qwen4,2,14k-1k,1024,"--moe sim-vram=8192,sim-ram=32768,swap-lead=4",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-8g-ram32g-14k-1k-swap-lead-8,qwen4,2,14k-1k,1024,"--moe sim-vram=8192,sim-ram=32768,swap-lead=8",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-8g-ram32g-14k-1k-swap-lead-16,qwen4,2,14k-1k,1024,"--moe sim-vram=8192,sim-ram=32768,swap-lead=16",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-8g-ram32g-14k-1k-swaps-per-token-2,qwen4,2,14k-1k,1024,"--moe sim-vram=8192,sim-ram=32768,swaps-per-step=2",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-8g-ram32g-14k-1k-swaps-per-token-4,qwen4,2,14k-1k,1024,"--moe sim-vram=8192,sim-ram=32768,swaps-per-step=4",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
+qwen4-1gpu-8g-ram32g-14k-1k-admit-4-uses,qwen4,2,14k-1k,1024,"--moe sim-vram=8192,sim-ram=32768,admit=4",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1
