@@ -141,7 +141,8 @@ def prompt_feed_fault(want, got, rate, clocked, cut):
 def stock_full_ctx(prompt_tokens, answer_tokens):
     """-c of a whole stock request: prompt + answer + 256 (the chat template's tokens) rounded up to 1024 (stock's --fit cut big models to 4096 and refused a 13k prompt); None when the prompt length is unknown"""
     p, a = num(prompt_tokens), num(answer_tokens) or 0
-    return -(-int(p + a + 256) // 1024) * 1024 if p and p > 0 else None
+    # the prompt size is nominal (prompts.ini "12k"): tokenizers differ, Qwen4 makes 13757 tokens of the 12k code review (stock refused it at -c 13312, 2026-12-06), so 25% room
+    return -(-int(p * 1.25 + a + 256) // 1024) * 1024 if p and p > 0 else None
 
 
 def cut_suffix(note):
