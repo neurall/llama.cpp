@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+qwen4-24g-pf12k1k,qwen4,2,pf12k1k,1024,"-np 1",--env CUDA_VISIBLE_DEVICES=0
