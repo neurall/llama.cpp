@@ -15979,7 +15979,8 @@ static void cs_shadow_drop(moe_cache * mc, bool all) {
     // layer-major with an expert split (user 2026-12-06: each card holds its share of the walked layer, uploaded once a call): the shadows of the group's
     // layers (the other cards' parts) keep their blocks and tables over the group's chunks; the next group's first pass drops them
     const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed);
-    const bool walk = !all && g_lm_split_hold.load(std::memory_order_relaxed) && cs_share(mc) < 1.0 && lo >= 0 && hi > lo;
+    static const bool keep_on = [] { const char * e = moe_opt("lm-split-keep"); return !e || atoi(e) != 0; }();   // --moe lm-split-keep=0: drop as before (NaN hunt, k31ds4 K3.1 9k/32k)
+    const bool walk = keep_on && !all && g_lm_split_hold.load(std::memory_order_relaxed) && cs_share(mc) < 1.0 && lo >= 0 && hi > lo;
     const auto kept = [&](size_t k) { return walk && k < mc->shadows.size() && mc->shadows[k].pub.il >= lo && mc->shadows[k].pub.il < hi; };
     for (auto & ps : mc->pool) { poolx_shadow_drop(ps, [&](int32_t k) { return kept((size_t) k); }); }   // shadows only: CUDA's room (POOLX_ROOM) stays
     if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gtbl_mu); for (size_t k = 0; k < mc->shadows.size(); ++k) { if (!kept(k)) { g_gtbl.erase(&mc->shadows[k].pub); } } }   // read again only behind the next pass's copy
@@ -21621,7 +21622,8 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
     if (!any) { return 0; }
     // an expert split (--moe prefill-split): each card holds its share of the layer as one entry (the layer in n_links entries, a card's half is one entry
     // as it is, llama-graph.cpp), so the ring keeps a card's share, not the whole layer (K3.1: 5.9 GB a layer did not fit a card's 4.7 GB, half of it does)
-    const int n_hold = cs_share(mc) < 1.0 ? std::max(1, mc->n_links) : 1;
+    static const int hold_opt = [] { const char * e = moe_opt("lm-split-hold"); return e ? atoi(e) : 1; }();   // --moe lm-split-hold=0: one entry a layer even under a split (NaN hunt)
+    const int n_hold = hold_opt != 0 && cs_share(mc) < 1.0 ? std::max(1, mc->n_links) : 1;
     std::vector<size_t> old;
     for (const auto & a : mc->alias) { old.push_back(a.floor_end); }
     std::vector<size_t> fe(mc->alias.size(), 0);
