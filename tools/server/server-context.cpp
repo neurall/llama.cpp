@@ -1020,6 +1020,14 @@ struct server_slot {
                     draft_ratio, n_draft_accepted, n_draft_total, mean_acc_len);
             SLT_TRC(*this,
                     "     acc per pos = (%s)\n", acceptance_rates_per_pos.c_str());
+            // fork: what the window policy measured, so a row's log shows why it drafted (or not): rounds and round time per window size
+            for (const auto * w : { &spec_win, &spec_win_mtp }) {
+                std::string t;
+                for (int r = 1; r <= spec_window_fork::T_MAX; ++r) {
+                    if (w->seen[r] > 0) { t += string_format(" %d rows: %d rounds, %.1f ms;", r, w->seen[r], w->measured(r) ? w->cost[r] / w->cw[r] / 1e3 : 0.0); }
+                }
+                if (!t.empty()) { SLT_WRN(*this, "spec window (%s):%s draft 1 holds %.2f\n", w == &spec_win ? "lookup" : "model draft", t.c_str(), w->q(1)); }
+            }
         }
 
         common_speculative_print_stats(spec);
