@@ -81,6 +81,33 @@ int main() {
         else        { printf("  KNOWN FAIL now passes: remove the marker and count it\n"); }
     }
 
+    // bug-log 2026-12-06, W10 Qwen3.6 12k (k31rel_w10 rows 42477 / 42484): the stream measured here 5.9 s a pass; k x1..x4 came from a stored posterior
+    // (n 5, another session, cold and warm passes mixed) with lower means, and the trial took them (8.9-18.9 s a pass). No stored state (user): a k arm that
+    // never ran here has the stream's posterior as its prior (pp_rls), a tie: the stream, or k x1 tried once at the tie; a higher k only after k x1 ran.
+    {
+        double mu[PP_PATHS], var[PP_PATHS];
+        bool ok[PP_PATHS], known[PP_PATHS], tonly[PP_PATHS], kn[PP_PATHS];
+        int runs[PP_PATHS];
+        for (int p = 0; p < PP_PATHS; ++p) { mu[p] = 9000e3; var[p] = 3000e3 * 3000e3; ok[p] = true; kn[p] = false; runs[p] = 0; }
+        ok[PP_DENSE] = false; ok[PP_CHAIN] = false; ok[PP_DEC] = false; ok[PP_MIX] = false; ok[PP_LP] = false;
+        mu[PP_RING] = 5900e3; var[PP_RING] = 300e3 * 300e3; runs[PP_RING] = 2; kn[PP_RING] = true;
+        bool ok0[PP_PATHS]; for (int p = 0; p < PP_PATHS; ++p) { ok0[p] = ok[p]; }
+        // with the stored posteriors (the bug): k arms at 5.2 s, counted as runs here
+        double mu_s[PP_PATHS], var_s[PP_PATHS]; int runs_s[PP_PATHS]; bool kn_s[PP_PATHS];
+        for (int p = 0; p < PP_PATHS; ++p) { mu_s[p] = mu[p]; var_s[p] = var[p]; runs_s[p] = runs[p]; kn_s[p] = kn[p]; }
+        for (int i = 0; i < 3; ++i) { const int p = (int) PP_K + i; mu_s[p] = 5200e3; var_s[p] = 200e3 * 200e3; runs_s[p] = 5; kn_s[p] = true; }
+        pp_path_rules(13740, 256, true, false, mu_s, runs_s, kn_s, ok, known, tonly);
+        const pp_pick_out bad = pp_pick(mu_s, var_s, ok, known, tonly, 2.0, nullptr);
+        printf("  with the stored posteriors: pick %d (%s)\n", bad.pick, bad.why);
+        // no stored state: the k arms' prior is the stream's posterior
+        for (int p = 0; p < PP_PATHS; ++p) { ok[p] = ok0[p]; }
+        for (int i = 0; i < 3; ++i) { const int p = (int) PP_K + i; mu[p] = mu[PP_RING]; var[p] = var[PP_RING]; }
+        pp_path_rules(13740, 256, true, false, mu, runs, kn, ok, known, tonly);
+        const pp_pick_out o = pp_pick(mu, var, ok, known, tonly, 2.0, nullptr);
+        check("Qwen3.6 12k W10: no stored posteriors, the stream or one tie trial of k x1 (never k x2 / k x4, which the stored ones picked)",
+              (o.pick == PP_RING || o.pick == PP_K) && bad.pick > PP_K && bad.pick < PP_K + PP_KN);
+    }
+
     printf("test-bugreplay-fork: %s\n", n_failed ? "FAILED" : "ok");
     return n_failed ? 1 : 0;
 }
