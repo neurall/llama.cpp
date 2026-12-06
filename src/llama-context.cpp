@@ -6251,7 +6251,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // Kimi K3.1: no FFN halves (whole layers instead): the second 32k call of --moe lm-experts=1 ended in NaN logits (k31ds2 row 42468, 2x3090; the first
     // call's output matched passes and whole layers), and its layer (5.9 GB of experts) is larger than the lend, so the halves ran 10 super-chunks, slower
     // than 8 whole-layer chunks (69 vs 75 prompt i/s). Lifted when the NaN is found
-    const bool lm_exp = [&] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) != 0 : false; }() && !lm_k31_ok;
+    // --moe lm-experts=2: the halves on K3.1 too (the NaN hunt: suspect keep-hot moves at the lends of the second call, the first call has no decode-hot experts)
+    const int lm_exp_opt = [] { const char * x = llama_moe_get_opt("lm-experts"); return x ? atoi(x) : 0; }();
+    const bool lm_exp = lm_exp_opt == 2 || (lm_exp_opt != 0 && !lm_k31_ok);
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
     // a looped model: one visit a group (the cache knows a group by its physical layer, lm_visit_phys_fork)
