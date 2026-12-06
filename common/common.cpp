@@ -2308,6 +2308,11 @@ static void common_auto_pin(common_params & params) {
         llama_moe_decision_fork("pin", "off", "the GPU shares system RAM: pinned host memory comes out of its share; weights read into plain RAM (no host buffer, not mapped)");
         return;
     }
+    if (g_gpu_shared_only && !g_shared_ram_place && (params.auto_pin || params.pin_explicit) && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
+        // the expert cache on an iGPU (model past RAM): the same budget below, in plain RAM (no host buffer: its pinned pages come out of the iGPU's share)
+        params.no_host = true;
+        llama_moe_decision_fork("pin", "plain RAM", "the GPU shares system RAM: no pinned host memory, the budget below holds weights in plain RAM");
+    }
     if ((params.auto_pin || params.pin_explicit) && params.load_mode == LLAMA_LOAD_MODE_AUTO) {
         size_t avail = std::min(common_ram_available(true), common_cgroup_room());
         // the room for a part pin (the model does not fit): the commit left WITHOUT the margin added back. A part pin means weights stream, and the buffers that
