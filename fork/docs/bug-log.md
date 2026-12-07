@@ -1217,7 +1217,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | canary (t11, t12) | no-draft: 60/60 in both runs of t12 (43460/43461, 93.8 / 104.5 o/s), so its run-2 part at char 68 is near-tie drift, not damage. MTP: 59/60 in t11 (43452), one wrong record. The off-lm Ergo canary also missed 1 record (59/60, 43449), so a single miss is not draft-specific |
 | next | MTP 59/60 against stock on the same canary prompt (a stock miss = the model's own error); the 2% repeat-parts rule gives way to the canary score |
 
-## 36. Harness: the remote (W10) path dropped --canary: rows 43441/43442 ran the normal 12k prompt , FIXED (verify pending)
+## 36. Harness: the remote (W10) path dropped --canary: rows 43441/43442 ran the normal 12k prompt , FIXED (verified: W10 canary rows 43472-43477 carry scores)
 
 | | |
 |---|---|
