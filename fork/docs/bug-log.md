@@ -1163,6 +1163,9 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
   - Next (env A/B on the t15 binary, cells e2g-lm-canary-drain and -noreuse): GGML_SCHED_DRAIN=1 (async user inputs: set_inputs of graph k+1 over host
     memory graph k's H2D copy still reads, pipeline parallelism off so events are NULL) and LLAMA_GRAPH_REUSE_DISABLE=1 (a reused graph keeping KV addresses
     from before the move).
+  - Drain A/B (e2g-lm-canary-drain, GGML_SCHED_DRAIN=1, night cap 20:05): run 1 60/60, run 2 `NaN logits at generated token 64` (43529). The async
+    user-input path is not the source. Pending: no graph reuse, then GGML_CUDA_STREAMS=0 (decode side streams; the NaN shows in decode, token 0 or 64)
+    and GGML_SCHED_XORDER_CHECK=1 (counts a skipped cross-card barrier that mattered, schedule unchanged).
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verified t13, build rel_ergo_t13_zone_door)
 
