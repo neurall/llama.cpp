@@ -15198,7 +15198,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
 
     for (ggml_type type_a : { GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0 }) {
-        for (int v : { 0, 4, 8, 12 }) {
+        for (int v : { 0, 1, 2, 3, 4, 8, 12 }   /* fork: 1-3 strided first 3 dims (DeepSeek 4.1 q8_0 KV window view) */) {
             for (int dim : { 0, 1, 2, 3, }) {
                 test_cases.emplace_back(new test_concat(type_a, {128, 12, 13, 14}, dim == 0 ? 256 : 7, dim, v));
             }
