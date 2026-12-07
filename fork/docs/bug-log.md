@@ -956,6 +956,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | bedf3107b: the line reads the option too |
 | class | harness / misreport: a log line that summarizes state from one of two inputs |
 
+| verify (rel_ergo_t3, row 43230) | the line is right now ("weights pinned as far as they reach: up to 90.0 GiB ... the rest mapped"); the row still fails the no-mmap rule: a pin budget below the model pins in tensor order, so later blocks' dense tensors stay mapped. Answer fine (326 i/s, 23.6 o/s). OPEN, class mmap-fallback: under a pin budget, dense tensors first (the experts have the O_DIRECT cache path), or the cell's budget computed from the model's dense bytes |
 ## 20. HY4 "draft" rows ran without a draft , CLOSED (feature gap)
 
 | | |
