@@ -1030,7 +1030,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | class guard | 5c3aad87e request end logs the fall against the give-back; c361bb383 `moe-cache: INV rampool: ... the give-back emptied the pool` when the give-back exceeds the fall plus the floor: run.py's engine check fails the cell |
 | class | stale-number (a value measured at another moment than where it is used) |
 
-## 26. Ergo two cards: run.py's guard killed the server during the RAM pool fill (1 of 2 starts) , OPEN
+## 26. Ergo two cards: run.py's guard killed the server during the RAM pool fill (1 of 2 starts) , FIXED (harness)
 
 | | |
 |---|---|
@@ -1039,6 +1039,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | cause | not settled: the fill pins about 225 GiB in place while it reads (mlock + register), page reclaim and compaction stall every task; first read was the cross-card staging pin (the hook gives 0 MiB mid-graph), but those blocks are 4-248 MiB and came after the load |
 | next | the fill's PSI over time (watch log) on a start; pin in smaller steps or after compaction; guard: PSI full during the load phase with RAM free above the floor is a stall to report, not an OOM to kill |
 | class | pool-owner (host side) / harness guard |
+| solved | run.py guard_kill (pure, asserts in run.py): PSI full > 40 kills only with the available RAM within twice the guard minimum of the kernel floor (sys_floor_gb, zone high watermarks, as the engine's floor); a stall with RAM free is logged "GUARD: stall ... not killed" every 30 s. Not reproduced in 4 later starts (rel_ergo_t3 e2g-passes-split day + 100 W); the fill's stall itself stays a gain item |
 
 ## Power at failure of the open crashes (user 2026-12-07: timing matters in races; night = 20:00-09:00, both cards capped at 100 W)
 
