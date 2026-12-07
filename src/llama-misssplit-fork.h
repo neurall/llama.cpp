@@ -52,3 +52,9 @@ static inline bool moe_all_resident_fork(const std::vector<std::vector<int32_t>>
     for (const auto & s : slots) { for (int32_t v : s) { if (v < 0) { return false; } } }
     return true;
 }
+// the prompt call's path when nothing is fetched: one batched graph (no chain cut) replaces the path drawn, unless that path runs layer parallel (each card
+// computes its own layers' experts): it fetches nothing either, and it uses both cards. Qwen3.6 12k on two cards (2026-12-07): the override took layer
+// parallel's 1574-1634 i/s down to 1180-1308 (b17509 against mtp_fold_rc1, same session)
+static inline bool moe_no_fetch_override_fork(bool all_resident, bool layer_parallel) {
+    return all_resident && !layer_parallel;
+}

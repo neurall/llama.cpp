@@ -22904,7 +22904,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     if (!force) {
         std::vector<std::vector<int32_t>> sl;
         for (const auto & l : mc->layers) { sl.push_back(l.expert_slot); }
-        if (moe_all_resident_fork(sl)) {
+        if (moe_no_fetch_override_fork(moe_all_resident_fork(sl), lp)) {
             chain = true; dec = false; mix = false; lp = false; m = 0.0;
             g_pp_dec = false; g_pp_mb = ub_max; g_pp_mix_call = false; g_pp_lp_call = false;
             why = "every expert is on the card: nothing to fetch, one batched graph";
