@@ -19,3 +19,5 @@ e2g-lm-noclamp,ergo,2,pf12k1k,256,"--moe layer-major=1,lm-clamp=0",--clean-state
 e2g-lm-dbg-nan,ergo,2,pf12k1k,256,"--moe layer-major=1,verify=2","--clean-state --env GGML_SCHED_NAN_CHECK=1 --env GGML_SCHED_NAN_CHECK_MIN_SPLITS=1"
 e2g-lm-dbg-node,ergo,2,pf12k1k,256,"--moe layer-major=1,lm-clamp=0","--clean-state --env GGML_SCHED_NAN_CHECK=2 --env GGML_SCHED_NAN_CHECK_MIN_SPLITS=1"
 e2g-lm-kvdump,ergo,2,pf12k1k,256,"--moe layer-major=1,kv-dump=p2",--clean-state
+qwen4-1gpu-8g-ram32g-14k-1k-nodraft,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+qwen4-1gpu-8g-ram32g-14k-1k-mtp-kvdump,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768,kv-dump=p2 --spec-type draft-mtp",--env CUDA_VISIBLE_DEVICES=0
