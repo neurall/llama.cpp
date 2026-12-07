@@ -337,6 +337,19 @@ template <class PS, class F, class G> static void poolx_zone_take(PS & ps, const
         ps.free.erase(std::remove_if(ps.free.begin(), ps.free.end(), [&](int32_t b) { return free_mark[b] != 0; }), ps.free.end());
     }
 }
+// Which blocks of one class a region [lo, hi) with owner tag `tag` (-3 the KV zone, -2 the draft area) takes and gives back: a block it overlaps and that is
+// not yet the region's is taken, a block of the region it no longer overlaps is given back. The one rule kv_blocks_apply and the tests use (after it, the
+// owners agree with the map: kvz_owners_bad).
+template <class S, class O> static void poolx_zone_diff(const S & sg, const O & owner, size_t lo, size_t hi, int32_t tag, bool do_take, bool do_give,
+                                                         std::vector<int32_t> & take, std::vector<int32_t> & give) {
+    for (int32_t b = 0; b < sg.n; ++b) {
+        const size_t b0 = sg.base + (size_t) b * sg.B, b1 = b0 + sg.B;
+        const bool want = lo < hi && lo < b1 && hi > b0;
+        const int32_t o = owner[(size_t) b];
+        if (want) { if (o != tag && do_take) { take.push_back(b); } }
+        else if (o == tag && do_give) { give.push_back(b); }
+    }
+}
 // Blocks the zone (or CUDA's room, tag -5) left go back to the free list.
 template <class PS> static size_t poolx_zone_give(PS & ps, const std::vector<int32_t> & give, int32_t tag = -3) {
     size_t n = 0;
@@ -579,12 +592,15 @@ template <class PS> static int32_t poolx_dense_give(PS & ps, size_t base, size_t
 static inline int32_t poolx_ring_end(size_t base, size_t B, size_t end, int32_t n) { return B == 0 || end <= base ? 0 : (int32_t) std::min<size_t>((size_t) n, (end - base) / B); }
 
 // ---- region map and gate ----------------------------------------------------------------------------------------------------------------------
-template <class P> static size_t poolx_kv_end(const P & ap) { return ap.kv_h > 0 ? ap.kv_start + ap.kv_fixed + ap.kv_h * ap.kv_row : ap.kv_start; }
+// the zone holds bytes: growing rows (kv_h) or the sliding-window rings alone (kv_fixed, laid before the first growing cell): the map, the gate and the owner
+// check all ask this one question (a zone of rings only was absent from the map while its blocks were the zone's)
+template <class P> static bool poolx_kv_on(const P & ap) { return ap.kv_h > 0 || ap.kv_fixed > 0; }
+template <class P> static size_t poolx_kv_end(const P & ap) { return poolx_kv_on(ap) ? ap.kv_start + ap.kv_fixed + ap.kv_h * ap.kv_row : ap.kv_start; }
 struct poolx_region { const char * kind; int32_t pcls; size_t lo, hi; };
 template <class P> static std::vector<poolx_region> poolx_regions(const P & ap) {
     std::vector<poolx_region> m;
     if (ap.want_b > 0) { m.push_back({ "lend", -1, 0, ap.want_b }); }
-    if (ap.kv_h > 0)   { m.push_back({ "zone", -1, ap.kv_start, poolx_kv_end(ap) }); }
+    if (poolx_kv_on(ap)) { m.push_back({ "zone", -1, ap.kv_start, poolx_kv_end(ap) }); }
     for (const auto & sg : ap.segs) {
         m.push_back({ "blocks", sg.pcls, sg.base, sg.base + (size_t) sg.n * sg.B });
     }
@@ -592,7 +608,7 @@ template <class P> static std::vector<poolx_region> poolx_regions(const P & ap) 
 }
 // The gate every write into an expert block consults first: nullptr when [lo, hi) is clear, else "zone" (and the region in *rlo / *rhi). No allocation.
 template <class P> static const char * poolx_gate_kind(const P & ap, size_t lo, size_t hi, size_t * rlo, size_t * rhi) {
-    if (ap.kv_h > 0 && lo < poolx_kv_end(ap) && hi > ap.kv_start) { *rlo = ap.kv_start; *rhi = poolx_kv_end(ap); return "zone"; }
+    if (poolx_kv_on(ap) && lo < poolx_kv_end(ap) && hi > ap.kv_start) { *rlo = ap.kv_start; *rhi = poolx_kv_end(ap); return "zone"; }
     // CUDA's room, a growth asked for included: its chunks are unmapped, and a copy there is no GPU fault but a CPU write inside libcuda (the driver takes an
     // unknown address for host memory: segfault, glm-i and mimo-i 2026-11-16)
     const size_t r0 = std::min(ap.room_lo, ap.room_lo_want);
@@ -653,6 +669,13 @@ template <class K> struct poolx_ranges {
         const bool ok = idle() || cv.wait_for(lk, std::chrono::seconds(timeout_s), idle);
         if (now_us() - t0 > 50) { st_move_n++; st_move_us += now_us() - t0; }
         return ok;
+    }
+    // a move announced on this pool covers [lo, hi) whole: every copy into the KV zone outside a graph runs inside one (kv_move_bytes checks it; user 2026-12-07:
+    // "moves changes that pool map doesnt know about is big problem and shall not happen")
+    bool moving_covers(K ap, size_t lo, size_t hi) {
+        std::lock_guard<std::mutex> lk(mu);
+        for (int i = 0; i < moving.n; ++i) { if (moving.e[i].ap == ap && moving.e[i].lo <= lo && hi <= moving.e[i].hi) { return true; } }
+        return false;
     }
     void move_end(K ap) {
         {
