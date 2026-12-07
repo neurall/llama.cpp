@@ -1111,6 +1111,16 @@ static void ram_watch_start() {
     });
 }
 
+// a pinned chunk of the RAM pool itself (its fill, a piece, its growth at repay): inside the pool's account, so the outside ledger does not count it (bug-log 30:
+// the repay's regrowth of 7 GiB was reported as pinned memory outside the pool, and INV pool-owner fired on the pool's own chunks). Every pool chunk is pinned here
+// (fork/tests/test_pool_own_alloc_lint.py).
+extern "C" GGML_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-fork.cpp, declared here: no header edit
+static ggml_backend_buffer_t rp_pin_buffer(moe_cache * mc, size_t bytes) {
+    ggml_pheap_lent_fork(true);
+    ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, bytes);
+    ggml_pheap_lent_fork(false);
+    return b;
+}
 // the pinned copy of expert e's slice of tensor k, or nullptr. Made on the SECOND upload of the expert (the first only marks it: an expert that is never evicted and uploaded again gains
 // nothing from a copy, and every copy duplicates the page cache) while the pinr budget lasts
 // the next sz bytes of the pinned chunk pool (--moe pinr / the preheat), nullptr when the budget is spent or RAM is low
@@ -1129,7 +1139,7 @@ static char * pin_alloc(moe_cache * mc, size_t sz, size_t align = 1) {   // alig
             mc->pin_budget = mc->pin_used;
             return nullptr;
         }
-        ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, chunk);
+        ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, chunk);   // the pinr budget's chunk (pin_used): not the RAM pool's, the ledger counts it
         if (!b) {
             mc->pin_budget = mc->pin_used;
             return nullptr;
@@ -11102,7 +11112,7 @@ static void * rp_alloc(size_t bytes, void * ud) {
         return m;
     }
 #endif
-    ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, bytes);
+    ggml_backend_buffer_t b = rp_pin_buffer(mc, bytes);
     if (!b) { return nullptr; }
     char * base = (char *) ggml_backend_buffer_get_base(b);
 #ifndef _WIN32
@@ -11271,7 +11281,7 @@ extern "C" GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint
 static void * rp_grow_alloc(size_t bytes, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
     if (ram_avail_bytes() < bytes + ram_floor_bytes()) { return nullptr; }
-    ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, bytes);
+    ggml_backend_buffer_t b = rp_pin_buffer(mc, bytes);
     if (!b) { return nullptr; }
     char * base = (char *) ggml_backend_buffer_get_base(b);
 #ifndef _WIN32
@@ -11457,7 +11467,7 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
             f0.push_back({ d, f });
         }
         const size_t k0 = kernel_pin_kb();
-        ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, RP_PIECE);
+        ggml_backend_buffer_t b = rp_pin_buffer(mc, RP_PIECE);
         if (b) {
             // what one pinned GiB costs the kernel (the driver's page arrays in vmalloc, page tables): PC1 580 driver ~12 MiB a GiB, 2.7 GiB for a 227 GiB pool,
             // most of the 4 GiB reserve; uncounted, the pin under the fill drove the kernel into swap at 11 GiB free (Ergo rel_q4za, 2026-12-05). The start shrinks by it.
@@ -11500,7 +11510,7 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
     auto worker = [&] {
         for (size_t i; !stop && (i = next++) < n_want; ) {
             if (mem_available_bytes() < RP_PIECE + ram_floor_bytes()) { stop = true; break; }   // a fixed 6 GiB floor here left W10 with under 7 GiB free no piece: the pool pinned after the sizing and nvcuda64 crashed
-            ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, RP_PIECE);
+            ggml_backend_buffer_t b = rp_pin_buffer(mc, RP_PIECE);
             if (!b) { stop = true; break; }
 #ifndef _WIN32
             if (const char * ml = moe_opt("pin-mlock"); !(ml && ml[0] == '0')) { (void) mlock(ggml_backend_buffer_get_base(b), RP_PIECE); }
