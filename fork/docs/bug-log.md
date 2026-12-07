@@ -1138,7 +1138,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
   - Measuring line: `kv-tail ...: the zone moves inside a call` (a first-time pass size only).
   - Check on t14: e2g-lm-canary 4 runs 60/60, the line absent from request 2 on.
 
-## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , OPEN (part fixed: f932aca48 lends the state rows; second consumer found)
+## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verified t13, build rel_ergo_t13_zone_door)
 
 | | |
 |---|---|
@@ -1304,3 +1304,10 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
   - one reserve covers 64 allocations with no growth inside the request (block by block: 64 growths);
   - a step bigger than the room still serves the need.
 - **Check on t14:** no `from glibc (a block a graph reads)` lines of a pool block or more; the heap step line present; prompt and decode o/s not below t13.
+
+### 30, verified 2026-12-07 (t13, rel_ergo_t13_zone_door = engine 28e799114)
+
+- Kimi K3.1 32k layer-major, rows 43464/43465: answers ok, prompt 77.0 / 75.5 i/s, decode 1.56 / 1.40 o/s (t12: 74.7-76.5 i/s, 1.26-1.57 o/s: no regression).
+- Every big host allocation now shows as asked of the pool: the 3072 MiB scheduler buffer (twice), the 893.6 MiB carried rows, the 1094.4 MiB server spare, and the driver pins.
+- At both request ends: `0.00 GiB live` outside the pool's account and no `INV pool-owner`. Lowest RAM available 3.93 / 3.87 GiB against the 3.77 GiB floor (t12: 3.48 and 3.13 GiB).
+- Still open: the spare's allocation fell to glibc (`a block a graph reads`), though inside the account now. The heap step (follow-up 3) is in t14.
