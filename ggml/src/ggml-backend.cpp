@@ -239,6 +239,10 @@ extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t)) {
 static size_t (*g_host_pin_hook)(size_t) = nullptr;
 extern "C" GGML_API void   ggml_backend_host_pin_hook_fork(size_t (*f)(size_t)) { g_host_pin_hook = f; }
 extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes) { return g_host_pin_hook != nullptr && bytes > 0 ? g_host_pin_hook(bytes) : 0; }
+// RAM available over the floor, for pins that size themselves (the CUDA cross-card staging, xstage-piece-fork.h); set by the RAM pool's owner
+static size_t (*g_host_over_floor_hook)(void) = nullptr;
+extern "C" GGML_API void   ggml_backend_host_over_floor_hook_fork(size_t (*f)(void)) { g_host_over_floor_hook = f; }
+extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void) { return g_host_over_floor_hook != nullptr ? g_host_over_floor_hook() : SIZE_MAX; }
 static ggml_backend_buffer_t buft_alloc_once(ggml_backend_buffer_type_t buft, size_t size);
 
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
