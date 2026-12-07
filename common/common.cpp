@@ -2580,6 +2580,12 @@ static void common_moe_cache_auto(common_params & params) {
     common_hog();
     common_moe_cache_auto_impl(params);
     common_auto_pin(params);
+    // a budget given by hand (--moe pin-budget, run.py -nm GB, with -lm mmap) takes the same RAM pool default as a computed one (above): the experts past it
+    // live in the pool and are read O_DIRECT, not mapped. Was unset on this path: DeepSeek 4.1 + DSpark -nm 90 kept 33.6 GiB of experts mapped (bug-log 19)
+    if (!llama_moe_get_opt("rampool") && llama_moe_get_opt("pin-budget") && atoll(llama_moe_get_opt("pin-budget")) > 0) {
+        llama_moe_set_opt("rampool", g_moe_place_stock ? "0" : "2");
+        LOG_INF("%s: pin budget given: RAM pool %s for the experts past it (--moe rampool=0: mapped)\n", __func__, g_moe_place_stock ? "off (stock placement)" : "on");
+    }
     // The VRAM the expert pool leaves free for CUDA's own use after it is the need an earlier session measured on the same card, driver and build (the
     // engine stores it, vram_margin), else 384 MiB; --moe margin_mb=N sets it by hand. The rule that stood here (0.1 MiB per micro-batch token, 8% on
     // small cards) set margin_mb, which no engine setting read until 2026-10-22: every pool was sized with the 384 MiB default. The build is part of the
@@ -3393,8 +3399,13 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     } else if (params.load_pin_budget == 0 && llama_moe_get_opt("pin-budget") && atoll(llama_moe_get_opt("pin-budget")) > 0) {
         // fork: the budget came as an option (--moe pin-budget=B, run.py -nm GB) with -lm mmap: the loader pinned up to it, this line said "NOT pinned"
         // although 89.5 GiB were pinned in place (DeepSeek 4.1 + DSpark, -nm 90, rows 40162/40163 failed on that line, 2026-12-02)
-        LOG_INF("%s: weights pinned as far as they reach: up to %.1f GiB pinned (--moe pin-budget, in tensor order), the rest mapped (mmap / page cache)\n", __func__,
-            atoll(llama_moe_get_opt("pin-budget")) / 1073741824.0);
+        if (llama_moe_get_opt("pool-nomap")) {   // the loader took the no-mapping mode (llama-model-loader: g_pool_nomap)
+            LOG_INF("%s: no mmap: up to %.1f GiB pinned (--moe pin-budget), the experts past it read from the file by the RAM pool\n", __func__,
+                atoll(llama_moe_get_opt("pin-budget")) / 1073741824.0);
+        } else {
+            LOG_INF("%s: weights pinned as far as they reach: up to %.1f GiB pinned (--moe pin-budget, in tensor order), the rest mapped (mmap / page cache)\n", __func__,
+                atoll(llama_moe_get_opt("pin-budget")) / 1073741824.0);
+        }
     } else if (params.load_pin_budget > 0 && llama_moe_get_opt("pool-nomap")) {
         LOG_INF("%s: no mmap: the other weights read into host buffers (up to %.1f GiB pinned), the experts read from the file by the RAM pool (hottest first)\n", __func__,
             params.load_pin_budget / 1073741824.0);
