@@ -5350,9 +5350,9 @@ private:
             // shifted according to the current sub-batch
             const int tok_idx = slot.i_batch - off;
 
-            // fork: NaN logits sample token 0 for ever: a '!!!!' answer at a fine speed, and nobody is told. At a request's first token and every 64th after it (a scan of the
+            // fork: NaN logits sample token 0 for ever: a '!!!!' answer at a fine speed, and nobody is told. At every token (a scan of the
             // vocabulary, far under 1% of a token) they fail the request with the reason instead.
-            if (slot.stats.n_gen % 64 == 0) {
+            if (true) {   // every token (bug-log 29b: name the first bad token; a scan of the vocabulary is about 30 us against a token of tens of ms)
                 const float * lg = llama_get_logits_ith(slot.ctx_tgt, tok_idx);
                 const int     nv = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(slot.ctx_tgt)));
                 bool bad = false;

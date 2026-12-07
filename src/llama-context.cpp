@@ -4424,6 +4424,21 @@ extern void llama_dsplit_veto_fork(int n_tokens);   // llama-dsplit-fork.cpp (de
 bool llama_dsplit_prev_split_fork();
 void llama_dsplit_pass_done_fork();
 extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched);   // ggml-backend.cpp (bug-log 29)
+// bug-log 29b class: a reused graph whose view still points at its source's old place (the source moved and no epoch told the reuse check). Every view in the
+// graph must sit at view_src->data + view_offs now; the first that does not is named and the graph is built again. One pass over the nodes and their sources.
+static const ggml_tensor * llama_graph_stale_view_fork(ggml_cgraph * gf) {
+    auto bad = [](const ggml_tensor * t) {
+        return t != nullptr && t->view_src != nullptr && t->data != nullptr && t->view_src->data != nullptr &&
+               t->data != (const char *) t->view_src->data + t->view_offs;
+    };
+    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+        const ggml_tensor * n = ggml_graph_node(gf, i);
+        if (bad(n)) { return n; }
+        for (int j = 0; j < GGML_MAX_SRC; ++j) { if (bad(n->src[j])) { return n->src[j]; } }
+    }
+    return nullptr;
+}
+static std::atomic<int64_t> g_stale_view_n{0};
 extern "C" GGML_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset);   // the settles that waited and their microseconds
 extern "C" GGML_API void ggml_backend_host_touch_stats_fork(int64_t out[2], int reset);   // the host hazard map: every host touch that waited for a copy in flight
 extern "C" GGML_API int64_t ggml_backend_host_map_peak_fork(void);                         // the most copies in the map at once
@@ -4910,6 +4925,15 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     // fork (--moe dynhot): the pass that ends a prompt (its last token has the output) copies the key rows out; a reused graph without the copies is built again
     const bool want_key = cparams.moe_cache_started && !cparams.ctx_other && ubatch.output != nullptr && ubatch.output[ubatch.n_tokens - 1] &&
                           llama_moe_topic_key_wanted_fork();
+    if (reuse) {   // bug-log 29b: a view at an old place is never reused (and the source that moved without an epoch is named)
+        if (const ggml_tensor * sv = llama_graph_stale_view_fork(res->get_gf())) {
+            if (g_stale_view_n.fetch_add(1) < 16) {
+                LLAMA_LOG_ERROR("%s: STALE VIEW in a graph about to be reused: '%s' at %p, its source '%s' now at %p + %zu = %p (the source moved and no epoch stopped the reuse); built again\n",
+                        __func__, sv->name, sv->data, sv->view_src->name, sv->view_src->data, sv->view_offs, (void *) ((const char *) sv->view_src->data + sv->view_offs));
+            }
+            reuse = false;
+        }
+    }
     if (reuse && want_key && ggml_graph_get_tensor(res->get_gf(), "dynkey-final") == nullptr && ggml_graph_get_tensor(res->get_gf(), "dynkey-0") == nullptr) {
         reuse = false;
     }
