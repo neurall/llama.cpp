@@ -1240,3 +1240,13 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | 37 | rp_give under a queued graph | that graph's expert blocks | review | rp_give drains the caller's scheduler |
 
 Suspects the user named and their traps: growing and shrinking KV (zone and ring moves: stale view, kv-move-check, pool-ledger OVERLAP on moves); reading while uploading (rp_give drain; pool-guard DMA begin; a stream-ordered read check is the upgrade, noted in guard_split_cb); kernel padding written past a boundary (outputs and matmul reads by their allocated size; SET_ROWS ids against the destination's rows).
+
+## 38. KV zone changed by writers the region map was not told about (class: one source of truth) - FIXED in the tree, verify pending
+
+- **Found:** design audit for bug 29 (user 2026-12-07: "if mechanism for growing shrinking is not using single source of truth poolmap fix it", "moves changes that pool map doesnt know about is big problem and shall not happen").
+- **Cause:** three code paths wrote the zone by hand: `kv_layout`, the KV retype (`llama_moe_cache_kv_retype_fork`) and `kv_tail_bind`. Each set the place and size, the block owners, the views and the epoch itself. The retype copied rows with no `pool_move_begin` (uploads and the map did not hear it) and skipped the zone check. The attn-split rewrite of rows was not announced either. The map (`poolx_regions`, the gate, `kvz_bad`) left out a zone of rings only (`kv_h` 0, `kv_fixed` > 0), whose blocks were the zone's.
+- **Fix:** `kv_zone_commit` is the one writer. It sets the fields, then derives everything else from them: blocks taken and given by one rule (`poolx_zone_diff`), owners checked against the map (`kvz_owners_bad`, abort with the block), views attached at the map's addresses, epoch bumped when any view address changes, then the pad window, counts, `kvz_bad` and the ledger map line. `kv_move_bytes` aborts on a copy outside an announced move (`poolx_ranges::moving_covers`). The retype and attn-split now announce their moves. `poolx_kv_on` puts a ring-only zone into the map, the gate and `kvz_bad`.
+- **Class tests:**
+  - `test-pool-fork` `test_regress_zone_one_writer`: ring-only zone in the map and gate; owners agree after random placements; a hand-changed owner is named; `moving_covers`. The old gate oracle encoded the hole and failed on the new rule; it is updated.
+  - `fork/tests/test_kvzone_writer_lint.py`: zone fields, attach and `kv_move_bytes` appear only in `kv_zone_commit` or reviewed movers. On the old tree it fails with 8 writers; on the new tree it passes.
+- **Verify:** e2g-lm-canary + guard, K3.1 32k lm, a retype cell (kv-fit). No `kv-zone owners`/`kv-move:` abort; answers equal; token time not slower.
