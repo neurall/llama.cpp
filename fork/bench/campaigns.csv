@@ -15549,3 +15549,6 @@ rel_ergo_t6-e2g-lm-split-peer-pf12k1k,2026-12-07 12:16:44,bench /mw5/ergo/Ergo-I
 rel_ergo_t6-e2g-lm-split-x2-pf12k1k,2026-12-07 12:20:57,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t6 variants v test pf12k n=2,,
 rel_q6a-glm35-pf12k1k,2026-12-07 12:27:01,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_q6a variants v test pf12k n=2,,
 k31rc2-glm35-pf12k1k,2026-12-07 12:29:03,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds k31rc2 variants v test pf12k n=2,,
+mtp_fold_rc1-glm35-pf12k1k,2026-12-07 12:31:13,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds mtp_fold_rc1 variants v test pf12k n=2,,
+mtp_fold_rc3c-glm35-pf12k1k,2026-12-07 12:33:31,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds mtp_fold_rc3c variants v test pf12k n=2,,
+rel_ergo_t6-glm35-pf12k1k,2026-12-07 12:35:48,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t6 variants v test pf12k n=2,,
