@@ -5177,6 +5177,10 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
 }
 
 bool llama_kv_parts_on_fork();   // llama-kv-cache.cpp
+// fork: the caller wants only the layer's K and V written (a call whose rows feed nothing after this layer's attention: a draft's catch-up, the
+// fold's prompt rows): build_attn puts the K and V stores into the graph and returns nullptr, no Q, no attention. Before, the attention output was
+// put into the graph anyway (build_attn_mha ends with an expand): computed over every row and read by nothing (fold, Qwen4 14k: 242 MiB FLASH_ATTN_EXT)
+thread_local bool g_attn_kv_only_fork = false;
 static thread_local bool g_attn_part_other_card = false;   // fork: --moe attn-split: build_attn is building the part of a layer on another card
 
 ggml_tensor * llm_graph_context::build_attn_mha(
@@ -5580,6 +5584,12 @@ ggml_tensor * llm_graph_context::build_attn(
     const auto * mctx_cur = inp->mctx;
 
     build_attn_scale_kv_inputs(ctx0, mctx_cur, q_cur, k_cur, v_cur, il);
+
+    if (g_attn_kv_only_fork && !cparams.training && mctx_cur->get_n_parts(il) == 1) {
+        ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, inp->get_k_idxs(), il));
+        ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, inp->get_v_idxs(), il));
+        return nullptr;
+    }
 
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced

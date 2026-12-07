@@ -17,6 +17,8 @@ int  llama_lm_phase_fork();                                    // fork: which ha
 
 #include "lm-half-fork.h"
 
+extern thread_local bool g_attn_kv_only_fork;   // llama-graph.cpp: build_attn builds the K and V stores only
+
 #include <algorithm>
 #include <atomic>
 #include <vector>
@@ -1323,12 +1325,13 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         cb(m_hc, "mtp_eh_proj", il);
 
         hc_mix m_attn = build_hc_mix(m_hc, layer.hc_attn_norm, layer.hc_attn_down, layer.hc_attn_up, layer.hc_attn_inject, layer.hc_attn_down_inject, il);
-        ggml_tensor * mc = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, m_attn.cur, inp_pos, il);
-        m_hc = build_hc_combine(m_hc, mc, m_attn.inject, il);
-        if (fold_no == 0) {   // a prompt call before the last: the layer's cells are written, nothing else is read
-            ggml_build_forward_expand(gf, m_hc);
+        g_attn_kv_only_fork = fold_no == 0;   // a prompt call before the last: only the layer's cells are written, nothing reads its output (the combine
+        ggml_tensor * mc = build_layer_attn(inp->get_attn(), mctx_hyb, inp_kpool, m_attn.cur, inp_pos, il);   // expanded here stayed unread: 485 MiB,
+        g_attn_kv_only_fork = false;                                                                           // then the attention: 242 MiB at 15.5k rows)
+        if (fold_no == 0) {
             return;
         }
+        m_hc = build_hc_combine(m_hc, mc, m_attn.inject, il);
         if (inp_out_ids) {   // the FFN and the head for the rows with logits only
             auto rows = [&](ggml_tensor * t, int64_t d0, int64_t d1) {
                 ggml_tensor * f = ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, t, d0 * d1, n_tokens), inp_out_ids);
@@ -1408,7 +1411,15 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     }
 
     ggml_tensor * inp_pos     = build_inp_pos();
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    // fork: a call with no output rows (the catch-up after a verify, the prompt's kept rows: every row output=false) only fills the layer's KV; with the
+    // h rows masked nothing reads what follows attention. Before, it ran the layer's MoE and head on every row: up to 16k rows of layer 40's experts on
+    // the CPU, and galloc flagged ffn_moe_weighted-40 and ffn_moe_gate-40 (152 MiB) as computed for nothing (Qwen4 14k + MTP, 2026-12-07)
+    const bool kv_only = cparams.embeddings_nextn_masked && n_outputs == 0;
+    ggml_tensor * inp_out_ids = kv_only ? nullptr : build_inp_out_ids();   // an input no node reads asserts in set_input
+    if (kv_only) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true)) { LLAMA_LOG_WARN("%s: MTP draft call with no output rows (%d): attention only, its KV is all it leaves\n", __func__, (int) n_tokens); }
+    }
 
     ggml_tensor * h_norm = build_norm(ggml_reshape_3d(ctx0, h, n_embd, hc, n_tokens), layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
     cb(h_norm, "mtp_hnorm", il);
@@ -1422,7 +1433,12 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
 
     hc_mix attn_mix = build_hc_mix(res_hc, layer.hc_attn_norm, layer.hc_attn_down, layer.hc_attn_up, layer.hc_attn_inject, layer.hc_attn_down_inject, il);
     ggml_tensor * cur    = attn_mix.cur;
+    g_attn_kv_only_fork = kv_only;
     cur    = build_layer_attn(inp_hyb->get_attn(), mctx_hyb, inp_kpool, cur, inp_pos, il);
+    g_attn_kv_only_fork = false;
+    if (kv_only) {
+        return;   // a QSA layer or a split layer computed its attention all the same (nullptr: the K and V stores only); nothing after it is built
+    }
     res_hc = build_hc_combine(res_hc, cur, attn_mix.inject, il);
 
     hc_mix ffn_mix = build_hc_mix(res_hc, layer.hc_ffn_norm, layer.hc_ffn_down, layer.hc_ffn_up, layer.hc_ffn_inject, layer.hc_ffn_down_inject, il);
@@ -1707,7 +1723,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     // expand k later to enable rope fusion which directly writes into k-v cache
-    ggml_build_forward_expand(gf, q_cur);
+    if (!g_attn_kv_only_fork) {
+        ggml_build_forward_expand(gf, q_cur);
+    }
     ggml_build_forward_expand(gf, v_cur);
     ggml_build_forward_expand(gf, k_cur);
 
@@ -1720,6 +1738,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
 
         ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+    }
+    if (g_attn_kv_only_fork) {
+        return nullptr;   // the K and V stores only (llama-graph.cpp, g_attn_kv_only_fork); the indexer's own stores were built by build_qsa_sel
     }
 
     ggml_tensor * q = q_cur;
@@ -1757,6 +1778,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
     const bool qsa = inp_kpool != nullptr && hparams.dsv4_compress_ratios[il] > 0;
 
     ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il) : nullptr;
+    if (qsa && g_attn_kv_only_fork) {
+        // only the K and V stores (and the indexer's own, above) run: the selection is not built. Its inputs stay in the graph by a one-element view each
+        // (no compute), set_input_kpool fills every one of them; a graph whose only QSA layer is this one (the MTP draft) would leave them unallocated
+        for (ggml_tensor * t : { inp_kpool->pool_cells, inp_kpool->pool_idxs, inp_kpool->pool_mask, inp_kpool->tail_idxs, inp_kpool->new_pool_idxs,
+                                 inp_kpool->new_pool_rep, inp_kpool->new_pool_pos }) {
+            if (t) { ggml_build_forward_expand(gf, ggml_view_1d(ctx0, t, 1, 0)); }
+        }
+    }
 
     // Qwen3Next uses a single Q projection that outputs query + gate
     ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s); // [ (n_embd_head * 2) * n_head, n_tokens ]
@@ -1805,6 +1834,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
         cur = build_attn(inp,
                     nullptr, nullptr, nullptr,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+    }
+    if (cur == nullptr) {
+        return nullptr;   // g_attn_kv_only_fork (llama-graph.cpp): only the K and V stores were built
     }
     cb(cur, "attn_pregate", il);
 
