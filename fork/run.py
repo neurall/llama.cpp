@@ -1479,11 +1479,17 @@ def canary_note(got, want, miss, at, real, plan="", cut=None, omit=None):
     if not miss: return head + tail
     unit = "prompt tokens " if real else "tokens ~"
     om = set(omit or ())
+    k = len(want)
+    # a missing tail (every record from m to the last named nowhere) in an answer that ended by itself: the model lost the prompt from there, damage (bug-log
+    # 29, row 43530: 18 records then the answer stopped, 42 "skips"); a skip is a gap with named records after it
+    m = min(om) if om else k
+    lost = not cut and len(om) >= 2 and om == set(range(m, k))
     wr = [str(a) for i, a in zip(miss, at) if i not in om]
     sk = [str(a) for i, a in zip(miss, at) if i in om]
     out = head
     if wr: out += f" WRONG VALUE at {unit}{','.join(wr[:24])}"
-    if sk: out += f" omitted (named nowhere: a recall skip, no value given) at {unit}{','.join(sk[:24])}"
+    if lost: out += f" LOST from {unit}{sk[0]} on (records {m + 1}-{k} never named and the answer ended by itself: damage, not a skip)"
+    elif sk: out += f" omitted (named nowhere: a recall skip, no value given) at {unit}{','.join(sk[:24])}"
     return out + tail
 
 

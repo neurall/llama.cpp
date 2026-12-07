@@ -103,6 +103,20 @@ class CanaryPositions(unittest.TestCase):
         self.assertIsNone(tb(body3, None))   # no tokenizer (Strata): as sent, key gone
         self.assertEqual(body3, {"max_tokens": 5})
 
+    def test_lost_tail_is_damage(self):
+        """bug-log 29 row 43530: 18 records named, then the answer ended by itself: the 42 missing are the prompt lost from there, not skips"""
+        want = {f"R-{1000 + i}": str(2000 + i) for i in range(6)}
+        out = "\n".join(f"R-{1000 + i}={2000 + i}" for i in range(3))
+        miss = []; run.canary_score(out, want, miss)
+        om = run.canary_omitted(out, want, miss)
+        n = run.canary_note(3, want, miss, [400, 500, 600], True, "", None, om)
+        self.assertIn("LOST from prompt tokens 400 on (records 4-6", n)
+        self.assertNotIn("recall skip", n)
+        gap = "\n".join(f"R-{1000 + i}={2000 + i}" for i in (0, 1, 3, 4, 5))   # record 3 skipped, later ones named: a skip
+        miss2 = []; run.canary_score(gap, want, miss2)
+        n2 = run.canary_note(5, want, miss2, [300], True, "", None, run.canary_omitted(gap, want, miss2))
+        self.assertIn("recall skip", n2)
+
     def test_stored_w10_answer(self):
         """the stored rows of bug 39 (runs.db outputs, W10 rel_ergo_t14_w10 / pkg_mtp_w10, 2026-12-07 17:25-17:28) judged again: cut, every reached record right"""
         import sqlite3, zlib
