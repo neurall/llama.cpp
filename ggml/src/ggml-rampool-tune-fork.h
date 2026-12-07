@@ -55,6 +55,18 @@ static inline size_t rp_start_pick(const rp_size_rule & r) {
 static inline size_t rp_need_now(size_t avail0, size_t pool, size_t low) {
     return avail0 > pool + low ? avail0 - pool - low : 0;
 }
+// RAM a request start gives back from the pool (between calls, no graph runs): what the request is expected to take beside the pool on top of the floor, less
+// what is free. The growth expected: the largest fall of available RAM inside an earlier request of this process (measured); before the first request, the
+// fall since the pool filled (the context's host buffers, rings and graphs that came after it). A shrink during a big prompt cannot help: a chunk goes only
+// whole, with no block read by the last two graphs, and a layer-major prompt reads a block of every chunk (PC1 2026-12-07: K3.1 32k and Ergo 12k at 224 GiB
+// of pool, the in-step give-back freed 0.00 GiB at 2.7-3.4 GiB available, run.py's guard killed both at 0.6-0.7)
+static inline size_t rp_begin_grow(size_t drop_max, size_t avail_filled, size_t avail_now) {
+    if (drop_max > 0) { return drop_max; }
+    return avail_filled > avail_now ? avail_filled - avail_now : 0;
+}
+static inline size_t rp_begin_ask(size_t avail_now, size_t floor, size_t grow) {
+    return floor + grow > avail_now ? floor + grow - avail_now : 0;
+}
 // a grow of `want` bytes stops where the measured need and the grow floor stay free (0 need: none measured, the grow's own rule)
 // shortcut: a fresh state measures its first requests only, a later heavier one can still find the pool grown into its room; upgrade with a give-back during a request
 static inline size_t rp_grow_cap(size_t want, size_t avail0, size_t pool, size_t need, size_t gfloor) {

@@ -163,6 +163,12 @@ static void test_start() {
     CHECK(rp_grow_with_loan(0, SIZE_MAX, gib(3.4), gib(6.0), gib(4.0)) == gib(1.0));
     CHECK(near(rp_repay_bytes(gib(3.4), gib(2.0), gib(0.5)), 1.5));   // less RAM came back than was lent: what is above the floor and the decode buffer
     CHECK(rp_repay_bytes(gib(3.4), gib(0.3), gib(0.5)) == 0);
+    // request start (rp_begin_ask): K3.1 32k on PC1, 2026-12-07: 9.6 GiB free after the fill, 3.6 at the first request (the context's buffers took 6.0),
+    // the prompt took 3 GiB more and the guard killed the server at 0.7. The start now gives back floor + 6.0 - 3.6 = 6.2 GiB
+    CHECK(near(rp_begin_grow(0, gib(9.6), gib(3.6)), 6.0));
+    CHECK(near(rp_begin_ask(gib(3.6), gib(3.77), rp_begin_grow(0, gib(9.6), gib(3.6))), 6.17));
+    CHECK(rp_begin_grow(gib(2.5), gib(9.6), gib(3.6)) == gib(2.5));   // a request measured: its fall, not the load's
+    CHECK(rp_begin_ask(gib(20.0), gib(3.77), gib(2.5)) == 0);          // room enough: nothing given back
     CHECK(rp_repay_bytes(0, gib(6.0), gib(0.1)) == 0);
 }
 
