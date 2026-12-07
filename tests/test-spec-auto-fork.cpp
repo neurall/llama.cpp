@@ -63,38 +63,35 @@ int main() {
     CHECK(spec_auto_room_ok(spec_auto_cap_parse("nopool"), 1808ull << 20, 262144));   // no expert pool: the load's fit decides
     CHECK(spec_auto_room_lost(q38, 1808ull << 20) > 50000);
 
-    // drafting per request: the last 10 winning and the last 10 losing decisions, by bracket (context length, in/out ratio)
+    // drafting per request: winners and losers against the median without the draft, by bracket (context length, in/out ratio)
     {
-        spec_req_ring g; bool won = false;
+        spec_req_ring g; int k = 9;
         CHECK(spec_req_bracket(12000, 1000) == spec_req_bracket(13000, 1024));
         CHECK(spec_req_bracket(12000, 1000) != spec_req_bracket(200, 60));
-        CHECK(spec_req_decide(g, 12000, 1000));                         // nothing known: the draft first
-        spec_req_add(g, true, 12000, 1000, 900, 25.0, &won); CHECK(won); // the first of a bracket sits on its median
-        CHECK(!spec_req_decide(g, 12000, 1000));                        // then without
-        spec_req_add(g, false, 12000, 1000, 900, 30.0, &won); CHECK(!won);   // slower than the bracket's median 27.5: a losing decision
-        CHECK(spec_req_decide(g, 12000, 1000));                         // the draft won, without lost
-        for (int i = 0; i < 20; ++i) { CHECK(spec_req_decide(g, 12500, 1000)); spec_req_add(g, true, 12500, 1000, 900, 25.0 + 0.01 * (i % 3)); }
-        CHECK(g.win.size() <= 10 && g.lose.size() <= 10);               // no timer: the draft keeps running while it wins
-        CHECK(g.base.empty());                                          // without lost its only run: no fastest-without yet
-        {   // the fastest without stays known while drafted decisions fill both lists
-            spec_req_ring h;
-            spec_req_add(h, false, 12000, 1000, 900, 20.0);              // without: fast (a win, kept in base)
-            for (int i = 0; i < 30; ++i) { spec_req_add(h, true, 12000, 1000, 900, 25.0 + (i % 2)); }
-            CHECK(h.base.size() == 1 && h.base[0].ms_tok == 20.0);
-            bool in_win = false; for (auto & r : h.win) { in_win = in_win || !r.drafted; }
-            CHECK(!in_win);                                             // it left the winning list
-            CHECK(spec_req_decide(h, 12000, 1000) == (/*drafted wins*/ 10 > /*drafted losses + base*/ 10 + 1));   // 10 won, 10 lost with; 1 won without: without
-        }
-        // short chats: the draft loses there, its own bracket
-        spec_req_add(g, true, 200, 60, 60, 40.0); spec_req_add(g, false, 200, 60, 60, 30.0);
-        spec_req_add(g, true, 200, 60, 60, 41.0, &won); CHECK(!won);
+        CHECK(!spec_req_decide(g, 12000, 1000));                        // no pace yet: without the draft first
+        spec_req_add(g, false, 12000, 1000, 900, 28.0, &k); CHECK(k == 0);
+        CHECK(spec_req_decide(g, 12000, 1000));                         // then the draft
+        const spec_req_rec r = spec_req_add(g, true, 12000, 1000, 900, 25.2, &k);
+        CHECK(k == 1 && r.median == 28.0);                              // 10% faster than the median without: a winning decision
+        for (int i = 0; i < 25; ++i) { CHECK(spec_req_decide(g, 12500, 1000)); spec_req_add(g, true, 12500, 1000, 900, 25.0 + 0.01 * (i % 3)); }
+        CHECK(g.win.size() == 10 && g.lose.empty());                    // it keeps running while it wins, no timer
+        // short chats, their own bracket: the draft loses there
+        CHECK(spec_req_decide(g, 200, 60) == spec_req_decide(g, 12000, 1000));   // never seen: the nearest seen bracket's lists
+        spec_req_add(g, false, 200, 60, 60, 30.0);
+        spec_req_add(g, true, 200, 60, 60, 40.0, &k); CHECK(k == -1);
         CHECK(!spec_req_decide(g, 210, 64));
         CHECK(spec_req_decide(g, 12000, 1000));                         // the long bracket is untouched
-        CHECK(spec_req_decide(g, 9000, 1000) == spec_req_decide(g, 12000, 1000));   // a bracket never seen: the nearest one's verdict
-        const size_t n = g.win.size() + g.lose.size();
-        spec_req_add(g, true, 1, 1, 0, 5.0); spec_req_add(g, true, 1, 1, 5, 0.0);
-        CHECK(g.win.size() + g.lose.size() == n);                       // empty answers are no sample
-        std::string why; spec_req_decide(g, 12000, 1000, &why); CHECK(why.find("with the draft") != std::string::npos && why.find("won") != std::string::npos);
+        for (int i = 0; i < 9; ++i) { spec_req_add(g, false, 200, 60, 60, 30.0); CHECK(!spec_req_decide(g, 200, 60)); }
+        spec_req_add(g, false, 200, 60, 60, 30.0);
+        CHECK(spec_req_decide(g, 200, 60));                             // 10 requests without it since the loss: tried again
+        spec_req_add(g, true, 200, 60, 60, 29.0, &k); CHECK(k == 1);
+        CHECK(spec_req_decide(g, 200, 60));                             // 1 won, 1 lost: with
+        const uint64_t n = g.seq;
+        spec_req_add(g, true, 1, 1, 0, 5.0, &k); CHECK(k == 3); spec_req_add(g, true, 1, 1, 5, 0.0);
+        CHECK(g.seq == n);                                              // empty answers are no sample
+        spec_req_add(g, true, 90000, 100, 100, 5.0, &k); CHECK(k == 2); // drafted in a bracket with no pace: not judged
+        std::string why; spec_req_decide(g, 12000, 1000, &why);
+        CHECK(why.find("median without the draft 28.000") != std::string::npos && why.find("won") != std::string::npos);
     }
     if (g_fail == 0) { printf("test-spec-auto-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
