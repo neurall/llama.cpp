@@ -1086,7 +1086,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | class | strided-copy (with 15: concat on strided quantized views). Class guard: tests/test-run2d-fork.cpp, every run formed from random batches is a valid 2D copy; fails on the old rule |
 | verify | relsmoke lmg-off at day power and at -pl 100 (night crash) |
 
-## 29. Ergo two cards lm-split: NaN logits at the first generated token of request 2 , OPEN (not a release blocker: --moe layer-major=1 only)
+## 29. Ergo two cards lm-split: NaN logits at the first generated token of request 2 , FIXED (verify pending, c6f2becb2)
 
 | | |
 |---|---|
@@ -1100,6 +1100,9 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | A/B (rel_ergo_t6, 12:20-12:26) | staging off (GGML_CUDA_XCOPY=peer): run 1 pass 209 i/s 8.3 o/s, run 2 illegal memory access at layer-major layer 15 of 64 (row 43281). Staging on: run 1 228/9.0, run 2 215/8.1 pass (43284/43287). Not the staging ring. Every run 2 (t3 NaN, t6 crash, t6 pass) differs from run 1 the same way: chunks of 7008 instead of 6912 (the stored stream-cap correction), the layer-major hold on (hold_gb 4.29 vs 0), the KV rings re-grown behind a zone already at 5885/6061 MiB, and on CUDA1 "a 7008-token pass ending at 14080 cells is refused" (a 6122.6 MiB graph estimate against the zone at 6061.6). The pool-gate check (a lend reaching the zone) never fired, so the overlap is not shown; a chunk clamp to the zone's fit is parked (not committed) until the cause is shown |
 | scope | only with --moe layer-major=1: the default on Ergo two cards is layer-major off (DECISION layer_major: rule=off, passes). Known issue for ergo, switch: leave layer-major at its default |
 | poison A/B (rel_ergo_t7, 12:53-13:02) | poison=1 with the hold: 169 / 183 i/s, 5.7 / 7.4 o/s, both runs pass; poison=1, lm-split-hold=0: 190 / 177 i/s, 8.4 / 3.5 o/s, both pass. No NaN, no fault in 4 run 2's with poison on: poison did not make it deterministic (or its fills change the timing that exposes it). Still open, still layer-major=1 only |
+| cause (13:25) | every failing run 2 (t3 NaN 43237, t6 illegal address 43281) logs "kv-tail CUDA1: a 7008-token pass ending at 14080 cells is refused" right after "chunks of at most 7008"; the four t7 run 2's that passed chunked at 7008 without the refusal, and t6 x2 (refused, passed) shows it is the timing that decides. The layer-major chunk came from cs_cap (the hold's ring fit), the KV slot from kv_tail_cap_n (graph lend + zone in one gap): two fits of one quantity. The refused prepare is rescued by memory_update (the zone rearranged) and the 7008-token graph then runs over a zone placed for fewer cells |
+| fix | c6f2becb2: kvt_pass_cells, one fit for both: kv_tail_cap_n calls it, and lm_one_entry shrinks the chunk until it passes at the call's end cells on every card (layer-major holds every cell of the call during each chunk). Log "layer-major hold: chunk A -> B tokens". Verify: chain53 on rel_ergo_t9, e2g-lm-split-n4 (4 requests) + x2 |
+| class | two-fits (a size decided by one estimate and admitted by another): guard = one function per quantity; the refuse line is the tell, a run with it is a FAIL candidate |
 | next | deterministic repro: poison=1 (stale or overlapping bytes become garbage every time), A/B lm-split-hold=0 on run 2 (cells e2g-lm-poison, e2g-lm-poison-nohold) |
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , OPEN (part fixed: f932aca48 lends the state rows; second consumer found)
