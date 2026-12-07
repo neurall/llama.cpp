@@ -1059,8 +1059,12 @@ static size_t ram_floor_bytes() {
 // live view took 4-5 GiB for 2 s every few minutes on PC1, 2026-11-10); a read of /proc/meminfo costs about 30 us
 static std::atomic<size_t> g_ram_low{SIZE_MAX};
 static std::atomic<size_t> g_req_low{SIZE_MAX};   // the least RAM available since this request began (rp_request_begin): its fall sizes the next start's give-back
+static size_t g_req_avail0 = 0;   // RAM available when the request began (after its give-back); the sampler thread reads it for a log line only
+static std::atomic<bool> g_req_under_said{true};   // the under-floor line of this request is out (rp_request_begin clears it)
+static void ram_under_floor_report(size_t a);           // below: the live allocations when a request takes RAM under the floor
 static void ram_sample() {
     const size_t a = ram_avail_bytes();
+    if (a < ram_floor_bytes() && !g_req_under_said.exchange(true)) { ram_under_floor_report(a); }
     size_t cur = g_ram_low.load(std::memory_order_relaxed);
     while (a < cur && !g_ram_low.compare_exchange_weak(cur, a, std::memory_order_relaxed)) {}
     cur = g_req_low.load(std::memory_order_relaxed);
@@ -11517,6 +11521,23 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
 // stats.log RPL and the log: what the pool served since the last line (per request, at exit). RAM share = asked found in the pool; SSD = read into the pool now + refused (old path)
 extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
 static void mt_line(const char * l) { LLAMA_LOG_WARN("%s\n", l); }
+// a request took the available RAM under the system's floor: what this process holds, once per request (bug-log 30: K3.1 32k fell 5.0 to 0.6 GiB in its prompt, nothing logged)
+static void ram_under_floor_report(size_t a) {
+    size_t anon = 0, lck = 0;
+#ifdef __linux__
+    if (FILE * f = fopen("/proc/self/status", "r")) {
+        char line[128]; size_t v = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "RssAnon: %zu", &v) == 1) { anon = v << 10; } else if (sscanf(line, "VmLck: %zu", &v) == 1) { lck = v << 10; }
+        }
+        fclose(f);
+    }
+#endif
+    LLAMA_LOG_WARN("moe-cache: INV-RAM: available %.2f GiB under the floor %.2f GiB inside a request (it started at %.2f GiB): process anon %.2f GiB, locked %.2f GiB, unlocked anon %.2f GiB%s\n",
+            a / 1073741824.0, ram_floor_bytes() / 1073741824.0, g_req_avail0 / 1073741824.0, anon / 1073741824.0, lck / 1073741824.0,
+            (anon > lck ? anon - lck : 0) / 1073741824.0, getenv("LLAMA_MALLOC_TRACK") ? "; live allocations follow" : " (LLAMA_MALLOC_TRACK=1 names the allocations)");
+    ggml_malloc_track_report_fork(mt_line);
+}
 static void rp_log(const char * when) {
     ggml_malloc_track_report_fork(mt_line);
     {
@@ -12416,7 +12437,6 @@ static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
 static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less)
     for (int i = 0; gen != 0 && g_room_gen.load() < gen && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 }
-static size_t g_req_avail0 = 0;   // RAM available when the request began (after its give-back)
 static size_t g_req_gave = 0;     // what this request's start gave back from the pool (rp_request_measure compares it with the fall inside the request)
 static size_t g_rp_drop_max = 0;  // the most RAM one request of this process held for a while (measured, never stored)
 static bool g_rp_req_seen = false;   // a request ended and measured it
@@ -12437,6 +12457,7 @@ static void rp_request_begin(moe_cache * mc) {
     }
     g_req_avail0 = ram_avail_bytes();
     g_req_low.store(SIZE_MAX);
+    g_req_under_said.store(false);
 }
 static void rp_request_measure() {   // request end: this request's fall of available RAM
     if (g_req_avail0 == 0) { return; }
