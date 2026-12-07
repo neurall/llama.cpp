@@ -1056,10 +1056,13 @@ static size_t ram_floor_bytes() {
 // The least RAM available since the pool last resized (rp_resize), sampled 4 times a second by a thread of its own: another program's short burst shows too (run.py's
 // live view took 4-5 GiB for 2 s every few minutes on PC1, 2026-11-10); a read of /proc/meminfo costs about 30 us
 static std::atomic<size_t> g_ram_low{SIZE_MAX};
+static std::atomic<size_t> g_req_low{SIZE_MAX};   // the least RAM available since this request began (rp_request_begin): its fall sizes the next start's give-back
 static void ram_sample() {
     const size_t a = ram_avail_bytes();
     size_t cur = g_ram_low.load(std::memory_order_relaxed);
     while (a < cur && !g_ram_low.compare_exchange_weak(cur, a, std::memory_order_relaxed)) {}
+    cur = g_req_low.load(std::memory_order_relaxed);
+    while (a < cur && !g_req_low.compare_exchange_weak(cur, a, std::memory_order_relaxed)) {}
 }
 // bytes the kernel swapped out since boot (/proc/vmstat pswpout, pages): reclaim pushing pages out is pressure whatever MemAvailable says (user 2026-11-02: "unpin the
 // last step when pressure shows (swap-in, cache starved)"); 0 where there is no such count
@@ -10869,8 +10872,10 @@ static void stats_status_run(moe_cache * mc) {
 }
 
 void llama_cut_request_fork();   // llama-context.cpp: --moe cut's clock starts with the request
+static void rp_request_begin(moe_cache * mc);   // below: room for the request beside the RAM pool, given back between calls
 void llama_moe_request_begin_fork(const int32_t * prompt, int32_t n_prompt, bool own_text) {
     llama_cut_request_fork();
+    rp_request_begin(g_cache);
     llama_moe_stats_log_fork("REQ", format("begin: %d prompt tokens", n_prompt).c_str());
     llama_moe_stats_log_fork("PHA", format("idle -> prefill: %d prompt tokens", n_prompt).c_str());
     g_req_prompt.assign(prompt, prompt + (prompt != nullptr ? std::max(0, n_prompt) : 0));
@@ -10882,6 +10887,7 @@ void llama_tokheat_dump_fork(void);   // llama-context.cpp: --moe tokheat=DIR
 
 static void rp_log(const char * when);
 // --moe rampool (fork/docs/rampool.md): expert slices that stayed mapped (the loader pinned no expert tensor, see llama-model-loader.cpp) go to a pinned pool chosen by heat
+static std::atomic<size_t> g_rp_avail_filled{0};   // RAM available right after the pool's fill (rp_begin_grow before any request was measured)
 static std::atomic<bool> g_rp_ready{false};   // the RAM pool is open and filled: the host-room hook may shrink it (during its open it crashed in ggml_rampool_shrink_fork, W10 r1t_w10)
 static constexpr size_t RP_PIECE = (size_t) 1 << 30;   // the pool's chunk ceiling (ggml_rampool_open_fork) and the prepin's piece: 1 GiB takes the CUDA host allocator's fast pin
 // The pool's raw chunks lie in ONE reserved address range after the pool heap (ggml-malloc-track-fork.cpp: the heap grows into the lowest blocks)
@@ -11399,6 +11405,7 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
         return;
     }
     rp_pre_free(mc);
+    g_rp_avail_filled.store(ram_avail_bytes());
     g_rp_ready = true;
     // rampool=2 (the default, common.cpp): the pool evicts by heat during the run, a newcomer only by the admission rule (rp_admit; --moe rp-admit=0: every miss evicts, the
     // A/B arm: GLM 3.5 pool churn, fork/docs/rampool.md; Kimi K3.1 834k reads in 432 tokens). rampool=1 keeps the fill's set for the run (heat moves it between runs, heat file)
@@ -11695,6 +11702,7 @@ void llama_moe_request_end_fork(void) {
         }
     }
     pp_pred_log(g_cache);
+    rp_request_measure();
     rp_resize(g_cache);
     g_warm.store(true);
     if (g_pjit_layers.load() > 0) {   // prompt calls of this request: what the JIT saw and did (uploads against CPU-computed misses)
@@ -12401,6 +12409,30 @@ static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
 }
 static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less)
     for (int i = 0; gen != 0 && g_room_gen.load() < gen && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+}
+static size_t g_req_avail0 = 0;   // RAM available when the request began (after its give-back)
+static size_t g_rp_drop_max = 0;  // the largest fall of available RAM inside one request of this process (measured, never stored)
+static void rp_request_begin(moe_cache * mc) {
+    if (mc == nullptr || !mc->rp_on || !g_rp_ready.load() || g_rp_growing.load()) { g_req_avail0 = 0; return; }
+    const size_t avail = ram_avail_bytes(), floor = ram_floor_bytes();
+    const size_t grow = rp_begin_grow(g_rp_drop_max, g_rp_avail_filled.load(), avail);
+    const size_t ask = rp_begin_ask(avail, floor, grow);
+    if (ask > 0) {
+        ggml_rampool_graph_fork();   // no graph runs between requests: the last two graphs' blocks may go (as rp_resize)
+        ggml_rampool_graph_fork();
+        const size_t freed = ggml_rampool_shrink_now_fork(ask, rp_chunk_free);
+        LLAMA_LOG_WARN("moe-cache: rampool: request start: %.2f GiB given back of %.2f GiB asked: RAM available %.2f GiB, floor %.2f, growth expected %.2f GiB (%s)\n",
+                freed / 1073741824.0, ask / 1073741824.0, avail / 1073741824.0, floor / 1073741824.0, grow / 1073741824.0,
+                g_rp_drop_max > 0 ? "the largest fall inside a request so far" : "the fall since the pool filled");
+    }
+    g_req_avail0 = ram_avail_bytes();
+    g_req_low.store(SIZE_MAX);
+}
+static void rp_request_measure() {   // request end: this request's fall of available RAM
+    if (g_req_avail0 == 0) { return; }
+    const size_t low = std::min(ram_avail_bytes(), g_req_low.load());
+    if (g_req_avail0 > low) { g_rp_drop_max = std::max(g_rp_drop_max, g_req_avail0 - low); }
+    g_req_avail0 = 0;
 }
 static void rp_resize(moe_cache * mc) {
     // rampool=1 keeps the fill's set: a block taken away would send its misses to the mapping. A grow still pinning: the next request's end looks again
