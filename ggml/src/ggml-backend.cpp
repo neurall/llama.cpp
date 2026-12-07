@@ -684,21 +684,7 @@ static void ggml_backend_tensor_buft_groups(size_t n_tensors, cb_get_buffer && g
 // fork: how many entries from i on make one 2D transfer (same tensor and size, offsets and data offsets each a fixed stride apart), at least 1. The fallback of
 // get_n / set_n ran one transfer per entry unless the whole batch was one such run: the KV state's save in the token-major layout (one entry per cell, layer and
 // K/V) was ~1M blocking transfers for a 12k MiMo state on Vulkan, which has no get/set_tensor_n (2026-11-17, tests/test-vk-gappy-copy-fork.cpp).
-static size_t ggml_backend_tensor_run_2d(const struct ggml_tensor * const * tensors, const size_t * offsets, const size_t * sizes, const size_t * data_offsets,
-        size_t i, size_t n, size_t * stride_tensor, size_t * stride_data) {
-    *stride_tensor = *stride_data = 0;
-    if (i + 1 >= n || tensors[i + 1] != tensors[i] || sizes[i + 1] != sizes[i] || offsets[i + 1] < offsets[i] || data_offsets[i + 1] < data_offsets[i]) {
-        return 1;
-    }
-    *stride_tensor = offsets[i + 1] - offsets[i];
-    *stride_data   = data_offsets[i + 1] - data_offsets[i];
-    size_t j = i + 2;
-    while (j < n && tensors[j] == tensors[i] && sizes[j] == sizes[i] && offsets[j] == offsets[i] + (j - i) * *stride_tensor &&
-           data_offsets[j] == data_offsets[i] + (j - i) * *stride_data) {
-        j++;
-    }
-    return j - i;
-}
+#include "ggml-run2d-fork.h"   // fork: ggml_backend_tensor_run_2d (tests/test-run2d-fork.cpp)
 
 // fork: the parts of a get_n batch that lie close together in one allocation, copied as one span each through a host landing buffer and spread to their places
 // with memcpy (ggml-span-fork.h: the rule and the case, Inkling's 51264-part prompt save). Parts of host buffers, large parts and parts far apart are left out.
@@ -1226,7 +1212,8 @@ static bool ggml_backend_tensor_copy_rows(const struct ggml_tensor * src, struct
     int g = 1;
     for (; g < GGML_MAX_DIMS && (src->ne[g] == 1 || src->nb[g] == run); ++g) { run *= src->ne[g]; }
     int c = g;   // the 2D read's dim (none when the source has no gap)
-    for (int d = g + 1; d < GGML_MAX_DIMS; ++d) { if (src->ne[d] > src->ne[c]) { c = d; } }
+    for (int d = g + 1; d < GGML_MAX_DIMS; ++d) { if (src->ne[d] > src->ne[c] && src->nb[d] >= run) { c = d; } }
+    if (c < GGML_MAX_DIMS && src->nb[c] < run) { c = GGML_MAX_DIMS; }   // a 2D read needs its pitch at least the run (cudaMemcpy2D): else the loop reads run by run
     int64_t nl[GGML_MAX_DIMS] = { 1, 1, 1, 1 };   // the loop's dims
     for (int d = g; d < GGML_MAX_DIMS; ++d) { nl[d] = d == c ? 1 : src->ne[d]; }
     char * tmp = (char *) malloc(ggml_nbytes(dst));
