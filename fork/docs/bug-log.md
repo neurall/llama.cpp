@@ -1086,3 +1086,14 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | suspects | (a) the ring shrink moving rows after a layer-major pass (graphs or views built before the move), (b) the cross-card staging pieces new in this build (race between a slot's reuse and its reader) |
 | next | A/B on one binary: e2g-lm-split-peer (GGML_CUDA_XCOPY=peer, staging off) vs e2g-lm-split-x2, two runs each (chain38) |
 | class | kv-zone-move (graph epoch) or pool-owner host side, to be settled by the A/B |
+
+## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verify pending)
+
+| | |
+|---|---|
+| found | 2026-12-07 relsmoke on rel_ergo_t3, rows 43248/43249 (GUARD 11:30:06, 11:32:01: MemAvailable 0.5 / 0.8 GiB), day power, two cards |
+| symptom | `layer-major: 32679 tokens in 93 groups of 1 layers, state 1787.1 MiB`, pinned at 3.0 GiB available (floor 3.77); the pool was asked only for the pass buffer (0.37 GiB) |
+| cause | the state rows' pinned buffer never asked the RAM pool, and it stayed pinned for the context's life (decode too). 318c73670 hid it by giving back the whole pool at every request start (bug 25 review) |
+| solved | src/llama-context.cpp: rp_give for what the RAM over the margin lacks before the pin; release at decode start before the repay; both log a line |
+| class | pool-owner (host side): every host buffer a request pins asks the pool first. Guard: run.py engine check `moe-cache: INV rampool` (a give-back that empties the pool) and the RAM guard rows; open: a lint that a host buffer allocation in src/llama-context.cpp sits behind an rp_give |
+| verify | relsmoke k31-2gpu-32k-lm on the next build |
