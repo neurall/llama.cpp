@@ -8664,6 +8664,48 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
     const size_t n_back = alias_release(mc);
     LLAMA_LOG_WARN("moe-cache: call of %u tokens in passes of %u: the lend kept from the call before comes down to this call's pass, %zu blocks back to the experts\n", n_call, n_pass, n_back);
 }
+// the most cells (whole pads) a pass of n_tokens leaves room for on this card: a zone of c cells in ONE gap behind the lend of that pass at c cells, and the
+// pool holding lend + zone up to the experts' floor (the fit of llama_moe_cache_kv_tail_cap_n_fork, which explains each bound). SIZE_MAX: no growing record or
+// no graph measured, the card does not bound the pass. One function for the KV slot limit and the layer-major chunk (bug-log 29: the chunk came from another
+// fit, 7008 tokens, whose graph reached 61 MiB into the zone run 1 had placed for 6912: NaN at t3, illegal address at t6)
+// the lend of a pass of n_tokens when the cache holds c cells (the graph's inputs grow with them), from the line pp_cap_to_pool fits (ppx_lend_line). A size measured as
+// this very pass size: the layout (kv_tail_plan) lends exactly that, so the fit must too (OLMoE 1900-token prompt retried with 512: the line through the two largest
+// sizes gave less than the 121.6 MiB the 512 graph borrows, the zone was cut to 1481 under a read of 1536 cells)
+static size_t kvt_lend_at(moe_cache::alias_pool & ap, uint32_t n_tokens, size_t c) {
+    const auto ex = need_exact(ap, (int32_t) n_tokens);
+    if (ex != ap.need_tok.end()) { return kv_lend_round(ap, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), c)); }
+    double a = 0.0, b = 0.0;
+    if (!ppx_lend_line(need_pts(ap, c), a, b)) { return kv_lend_round(ap, ap.dec_need); }
+    return kv_lend_round(ap, (size_t) (a + (double) n_tokens * b));   // on the block edge the zone starts on
+}
+// the most cells (whole pads) a pass of n_tokens leaves room for on this card: a zone of c cells in ONE gap behind THE LEND OF THIS PASS AT c CELLS, and the pool
+// holding lend + zone up to the experts' floor. Not at the decode lend or the 64-token lend: the pass the call really runs borrows more, and fewer gaps hold the zone
+// (OLMoE 1900-token prompt, 0.8 GiB free: advertised 2048 cells, the 64-token pass at 1088 cells borrowed 125 MiB, the gap behind it held 1481, cell 1343 was written
+// to a zone read to 1536, 2026-10-18). The lend only grows with c and the gap only shrinks with the lend: bisection. SIZE_MAX: no growing record or no graph measured,
+// the card does not bound the pass. ONE function for the KV slot limit (kv_tail_cap_n) and the layer-major chunk (lm_one_entry), bug-log 29: the chunk came from
+// another fit, 7008 tokens; the slot refused it on CUDA1 ("a 7008-token pass ending at 14080 cells is refused"), the cache rearranged to rescue the prepare and
+// the 7008-token graph ran over a zone placed for less: NaN at t3, illegal address at t6; every run without the refusal passed
+static size_t kvt_pass_cells(moe_cache::alias_pool & ap, uint32_t n_tokens, size_t cap) {
+    bool grow = false;
+    for (const auto & r : ap.kvt) { if (!r.fixed) { grow = true; } }
+    if (!grow || ap.kv_row == 0 || ap.need_tok.empty()) { return SIZE_MAX; }
+    bool any = false;
+    for (const auto & kv : ap.need_tok) { if (kv.first >= 64) { any = true; } }
+    if (!any) { return SIZE_MAX; }
+    const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
+    size_t pad = 1;
+    for (const auto & q : ap.kvt) { if (!q.fixed) { pad = std::max<size_t>(pad, q.pad); } }
+    auto fits = [&](size_t c) -> bool {
+        const size_t lend = kvt_lend_at(ap, n_tokens, c);
+        return lend + kvz_zone_bytes(ap, c) <= ap.floor_end && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c in whole pads: the attention reads exactly c rows
+    };
+    size_t lo = 0, hi = cap / pad;   // in pads: lo fits (0 cells), hi is the advertised limit
+    while (lo < hi) {
+        const size_t mid = (lo + hi + 1) / 2;
+        if (fits(mid * pad)) { lo = mid; } else { hi = mid - 1; }
+    }
+    return lo * pad;
+}
 size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
     const size_t cap = llama_moe_cache_kv_tail_cap_fork(owner);
     moe_cache * mc = g_cache;
@@ -8680,29 +8722,10 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
             const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
             size_t pad = 1;
             for (const auto & q : ap.kvt) { if (!q.fixed) { pad = std::max<size_t>(pad, q.pad); } }
-            // the lend of a pass of n_tokens when the cache holds c cells (the graph's inputs grow with them), from the line pp_cap_to_pool fits (ppx_lend_line)
-            auto lend_at = [&](size_t c) -> size_t {
-                // a size measured as this very pass size: the layout (kv_tail_plan) lends exactly that, so the fit must too (OLMoE 1900-token prompt retried with 512: the line
-                // through the two largest sizes gave less than the 121.6 MiB the 512 graph borrows, the zone was cut to 1481 under a read of 1536 cells)
-                const auto ex = need_exact(ap, (int32_t) n_tokens);
-                if (ex != ap.need_tok.end()) { return kv_lend_round(ap, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), c)); }
-                double a = 0.0, b = 0.0;
-                if (!ppx_lend_line(need_pts(ap, c), a, b)) { return kv_lend_round(ap, ap.dec_need); }
-                return kv_lend_round(ap, (size_t) (a + (double) n_tokens * b));   // on the block edge the zone starts on
-            };
-            // the most cells c (whole pads) for which a zone of c cells lies in ONE gap between the zero blocks behind THE LEND OF THIS PASS AT c CELLS, and the pool holds lend + zone
-            // + the experts' two blocks and one for the rounding. Not at the decode lend or the 64-token lend: the pass the call really runs borrows more, and fewer gaps hold the zone
-            // (OLMoE 1900-token prompt, 0.8 GiB free: advertised 2048 cells, the 64-token pass at 1088 cells borrowed 125 MiB, the gap behind it held 1481, cell 1343 was written to a
-            // zone read to 1536, 2026-10-18). The lend only grows with c and the gap only shrinks with the lend: bisection.
-            auto fits = [&](size_t c) -> bool {
-                const size_t lend = lend_at(c);
-                return lend + kvz_zone_bytes(ap, c) <= ap.floor_end && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c is in whole pads: the attention reads exactly c rows   // one pad of margin: the lend is a fit through measured sizes and the real graph came 0.3% bigger (Qwen3.6 PC1, gap 13780 for 13824 cells)
-            };
-            size_t lo = 0, hi = cap / pad;   // in pads: lo fits (0 cells), hi is the advertised limit
-            while (lo < hi) {
-                const size_t mid = (lo + hi + 1) / 2;
-                if (fits(mid * pad)) { lo = mid; } else { hi = mid - 1; }
-            }
+            auto lend_at = [&](size_t c) -> size_t { return kvt_lend_at(ap, n_tokens, c); };
+            const size_t lo_c = kvt_pass_cells(ap, n_tokens, cap);   // the fit the layer-major chunk passes too (bug-log 29)
+            if (lo_c == SIZE_MAX) { break; }
+            const size_t lo = lo_c / pad;
             res = std::min(res, lo * pad);
             {   // a pass this limit refuses names its numbers (find_slot only prints the limit: "n_tokens = 7064 > size = 0" took a log read to explain, 2026-11-12)
                 size_t used = 0;
@@ -21969,6 +21992,18 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
         }
         c = ok ? cs_cap(mc, n, ub, cells_end, n_hold) : 0;
         for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
+    }
+    if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
+        const uint32_t c0 = c;
+        for (auto & a : mc->alias) {
+            size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+            const size_t want = kvz_read_cells(cells, pad);
+            while (c >= 64 && kvt_pass_cells(a, c, std::max(want, (size_t) a.kv_h)) < want) { c = c > 96 ? (c - 32) / 32 * 32 : 0; }
+        }
+        if (c != c0) {
+            LLAMA_LOG_WARN("moe-cache: layer-major hold: chunk %u -> %u tokens: the KV zone of the call's end and the graph of a %u-token chunk do not fit together on a card\n", c0, c, c0);
+        }
     }
     g_lm_split_hold.store(false);
     if (c < 64 || !cs_apply(mc, n_hold)) {
