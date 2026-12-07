@@ -223,3 +223,12 @@ def draft_missing(args, log_text):
             j = log_text.rfind("\n", 0, i) + 1
             return log_text[j:log_text.find("\n", i) if log_text.find("\n", i) >= 0 else None][:200]
     return ""
+
+
+def repeat_parts_early(first, out, vary=False):
+    """character where a repeat of the cell's first answer parts from it when that is in the first 2% (a prompt computed differently: bug-log 29, Ergo
+    layer-major request 2 parting at char 8-12 of ~1000), else -1. Late parting is the expert cache's normal numeric drift. --vary (another prompt each run): -1"""
+    if vary or not first or not out or first == out:
+        return -1
+    k = next((i for i, (x, y) in enumerate(zip(first, out)) if x != y), min(len(first), len(out)))
+    return k if k * 50 < len(first) else -1

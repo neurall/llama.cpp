@@ -4426,7 +4426,10 @@ def answer_checks(row, key):
     k = next((i for i, (x, y) in enumerate(zip(first, out)) if x != y), min(len(first), len(out)))
     # Nor is a repeat that parts in the first 2%: a damaged prompt, with a coherent answer and no NaN to show for it (2026-11-02: the unwritten rows of a fused GLU, parting at
     # character 5 of 802 where the normal drift parts at 342).
-    if k * 50 < len(first) and not OVR.get("vary"):   # (--vary: another prompt each run. A short prompt's answer drifts from its first tokens: 80 of 989 is normal, so the first 2% only)
+    # (--vary: another prompt each run. A short prompt's answer drifts from its first tokens: 80 of 989 is normal, so the first 2% only)
+    if __import__("runcheck").repeat_parts_early(first, out, bool(OVR.get("vary"))) >= 0:
+        # a failed row (bug-log 29: Ergo layer-major request 2 parted at char 8-12 and was stored ok=1, so the release check never saw it)
+        row["ok"] = 0
         row["note"] = f"repeat parts at char {k} of {len(first)} | " + str(row.get("note") or "")
         print(col("1;93", f"    REPEAT PARTS EARLY from the cell's first run: at character {k} of {len(first)}: the prompt was computed differently: ...{out[max(0, k - 40):k + 40]!r}"), flush=True)
         return
