@@ -181,3 +181,22 @@ def cut_sql(spec):
     """the SQL condition (with its leading " and ") that keeps only the rows cut_show(spec) takes; "" when every row is taken"""
     sh = cut_show(spec)
     return "" if sh >= {"", "-cut", "-stl", "-slots"} else " and " + CUT_SFX_SQL + " in (" + ",".join("'%s'" % x for x in sorted(sh)) + ")"
+
+
+# bug-log 20 (class silent-fallback): a row whose args ask for a draft while the server says it serves without one is a no-draft row stored as a draft
+# row (HY4: "the MTP block is not supported yet", 0.79x "draft" against no draft). Any engine fallback that drops what the row asked for belongs here.
+DRAFT_MISSING = ("serving without the MTP draft", "failed to create MTP context", "failed to load draft model", "serving without the draft",
+                 "speculative decoding would be slower here, not loading it")
+def draft_asked(args):
+    a = " " + (args or "") + " "
+    return " -md " in a or " --model-draft " in a or "--spec-type draft" in a
+def draft_missing(args, log_text):
+    """the log line that says the draft the row asked for is not running, or '' (a row without draft args: '')"""
+    if not draft_asked(args) or not log_text:
+        return ""
+    for k in DRAFT_MISSING:
+        i = log_text.find(k)
+        if i >= 0:
+            j = log_text.rfind("\n", 0, i) + 1
+            return log_text[j:log_text.find("\n", i) if log_text.find("\n", i) >= 0 else None][:200]
+    return ""
