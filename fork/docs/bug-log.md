@@ -1079,7 +1079,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | class | strided-copy (with 15: concat on strided quantized views). Class guard: tests/test-run2d-fork.cpp, every run formed from random batches is a valid 2D copy; fails on the old rule |
 | verify | relsmoke lmg-off at day power and at -pl 100 (night crash) |
 
-## 29. Ergo two cards lm-split: NaN logits at the first generated token of request 2 , OPEN
+## 29. Ergo two cards lm-split: NaN logits at the first generated token of request 2 , OPEN (not a release blocker: --moe layer-major=1 only)
 
 | | |
 |---|---|
@@ -1089,6 +1089,10 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | suspects | (a) the ring shrink moving rows after a layer-major pass (graphs or views built before the move), (b) the cross-card staging pieces new in this build (race between a slot's reuse and its reader) |
 | next | A/B on one binary: e2g-lm-split-peer (GGML_CUDA_XCOPY=peer, staging off) vs e2g-lm-split-x2, two runs each (chain38) |
 | class | kv-zone-move (graph epoch) or pool-owner host side, to be settled by the A/B |
+
+| A/B (rel_ergo_t6, 12:20-12:26) | staging off (GGML_CUDA_XCOPY=peer): run 1 pass 209 i/s 8.3 o/s, run 2 illegal memory access at layer-major layer 15 of 64 (row 43281). Staging on: run 1 228/9.0, run 2 215/8.1 pass (43284/43287). Not the staging ring. Every run 2 (t3 NaN, t6 crash, t6 pass) differs from run 1 the same way: chunks of 7008 instead of 6912 (the stored stream-cap correction), the layer-major hold on (hold_gb 4.29 vs 0), the KV rings re-grown behind a zone already at 5885/6061 MiB, and on CUDA1 "a 7008-token pass ending at 14080 cells is refused" (a 6122.6 MiB graph estimate against the zone at 6061.6). The pool-gate check (a lend reaching the zone) never fired, so the overlap is not shown; a chunk clamp to the zone's fit is parked (not committed) until the cause is shown |
+| scope | only with --moe layer-major=1: the default on Ergo two cards is layer-major off (DECISION layer_major: rule=off, passes). Known issue for ergo, switch: leave layer-major at its default |
+| next | deterministic repro: poison=1 (stale or overlapping bytes become garbage every time), A/B lm-split-hold=0 on run 2 (cells e2g-lm-poison, e2g-lm-poison-nohold) |
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , OPEN (part fixed: f932aca48 lends the state rows; second consumer found)
 
