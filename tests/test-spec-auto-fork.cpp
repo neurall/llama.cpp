@@ -45,6 +45,19 @@ int main() {
     CHECK(spec_auto_rec_parse(nullptr).n == 0);
     CHECK(spec_auto_rec_add({}, 0.0).n == 0);
 
+    // KV room: W10 8 GB Qwen3.8 (bug-log 31): q4_0 8960+57000 tokens without the head, f16 4352+..., 1.8 GiB head: refused under a 262144 context
+    spec_auto_cap q38; q38.k4 = 65000; q38.f16 = 25000; q38.row_f16 = 65536.0;
+    CHECK(!spec_auto_room_ok(q38, 1808ull << 20, 262144));
+    // PC1 24 GB: capacity past the model's maximum with and without the draft: allowed
+    spec_auto_cap pc1; pc1.k4 = 900000; pc1.f16 = 300000; pc1.row_f16 = 65536.0;
+    CHECK(spec_auto_room_ok(pc1, 1808ull << 20, 262144));
+    CHECK(!spec_auto_room_ok(pc1, 1808ull << 20, 0));                 // no context cap known: any loss refuses
+    CHECK(spec_auto_room_ok(pc1, 0, 0));                              // the target's own MTP layers: no extra bytes
+    CHECK(!spec_auto_room_ok(spec_auto_cap{}, 1, 262144));             // none never measured: no draft yet
+    CHECK(spec_auto_cap_parse(spec_auto_cap_str(pc1).c_str()).k4 == 900000);
+    CHECK(spec_auto_room_ok(spec_auto_cap_parse("nopool"), 1808ull << 20, 262144));   // no expert pool: the load's fit decides
+    CHECK(spec_auto_room_lost(q38, 1808ull << 20) > 50000);
+
     if (g_fail == 0) { printf("test-spec-auto-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
 }
