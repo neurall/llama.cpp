@@ -1034,3 +1034,18 @@ Commits of these three days whose message did not say whether they fix a fault (
 | cause | not settled: the fill pins about 225 GiB in place while it reads (mlock + register), page reclaim and compaction stall every task; first read was the cross-card staging pin (the hook gives 0 MiB mid-graph), but those blocks are 4-248 MiB and came after the load |
 | next | the fill's PSI over time (watch log) on a start; pin in smaller steps or after compaction; guard: PSI full during the load phase with RAM free above the floor is a stall to report, not an OOM to kill |
 | class | pool-owner (host side) / harness guard |
+
+## Power at failure of the open crashes (user 2026-12-07: timing matters in races; night = 20:00-09:00, both cards capped at 100 W)
+
+| bug | rows | when | power |
+|---|---|---|---|
+| GLM 5.3 3.5bit CUDA error cu:172 | 43026/43027 | 12-07 02:21 | night 100 W |
+| 17 Ergo two cards, connection closed | 43122/43125 | 12-07 07:10, 07:26 | night 100 W |
+| 18 K3.1 split | 43119, 43169 / 43188 | 06:37, 08:23 / 09:09 | night 100 W / day |
+| 22 Qwen4 8 GB HTTP 500 | 42860-42863 | 12-06 20:46-20:57 | night 100 W |
+| 23 Inkling two 8 GB cards | 43218/43219 | 12-07 09:51 | day |
+| 26 Ergo fill kill | 43222 | 12-07 10:11 | day |
+| Qwen3.8 IQ3_S exit | 42711/42715 | 12-06 19:00 | day |
+| #470 K3.1 best prompt, guard kill | pkg_mtp 12-02 | 14:47 | day |
+
+A night-only crash that passes at day power is not fixed: its verify run repeats at 100 W (`run.py power 100`).
