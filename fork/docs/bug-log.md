@@ -1060,3 +1060,14 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | solved | engine: copies in 64 MiB pieces through the ring (bounded, no pin mid-request once the slots exist) |
 | class | pool-owner (host side). Class guard: tests/test_pool_alloc_lint.py test_no_new_host_pin_site: every cudaHostRegister/cudaHostAlloc/hipHost* site in ggml and src is on tests/pool_alloc_allow.tsv with the bound of what it pins; a new pin site fails until it states one |
 | verify | relsmoke k31-2gpu-9k-planner + e2g cells on the rebuilt release: staging lines at most 64 MiB, no guard kill |
+
+## 28. GLM 5.3 3.5bit one card (layer-major off): CUDA "invalid argument" in get_tensor_2d at the first 2-token call , FIXED (verify pending)
+
+| | |
+|---|---|
+| found | 2026-12-07 02:21 cell lmg-off on k31rc2, rows 43026/43027, night 100 W, one card |
+| symptom | `CUDA error: invalid argument ... ggml_backend_cuda_buffer_get_tensor_2d` right after the scratch plan of the first 2-token call |
+| cause | ggml_backend_tensor_run_2d joined entries with offsets that repeat or overlap into one cudaMemcpy2D (pitch 0 or under the width); copy_rows could pick a 2D dim whose pitch is under the run |
+| solved | both rules ask pitch >= width; the run rule in ggml/src/ggml-run2d-fork.h |
+| class | strided-copy (with 15: concat on strided quantized views). Class guard: tests/test-run2d-fork.cpp, every run formed from random batches is a valid 2D copy; fails on the old rule |
+| verify | relsmoke lmg-off at day power and at -pl 100 (night crash) |
