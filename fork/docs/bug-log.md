@@ -892,7 +892,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | regress1g on k31rc2 (dc648efd5): 12/12 passed, the dense rows answer |
 | class | a guard written for one model family without the case it does not cover (no dense row in the fix's own check) |
 
-## 14. Qwen4 own-head MTP draft: W10 illegal memory access mid-answer, PC1 HTTP 500 , FIXING (verify pending)
+## 14. Qwen4 own-head MTP draft: W10 illegal memory access mid-answer, PC1 HTTP 500 , FIXED (verified PC1 rel_ergo_t3: rows 43264/43265 at -pl 100, 83-106 o/s at day power)
 
 | | |
 |---|---|
@@ -988,7 +988,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | pending: chain35 on rc3e |
 | class | cold-start / stale-number: a sample from one size class priced another |
 
-## 23. Inkling 2 Mini two cards at 8 GB: dense-split copies outside the pool, then GGML_ASSERT reshape_3d , FIXING
+## 23. Inkling 2 Mini two cards at 8 GB: dense-split copies outside the pool, then GGML_ASSERT reshape_3d , FIXED (verified rel_ergo_t3 rg8g-ink2m-12k, both runs)
 
 | | |
 |---|---|
@@ -1089,7 +1089,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | next | A/B on one binary: e2g-lm-split-peer (GGML_CUDA_XCOPY=peer, staging off) vs e2g-lm-split-x2, two runs each (chain38) |
 | class | kv-zone-move (graph epoch) or pool-owner host side, to be settled by the A/B |
 
-## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verify pending)
+## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , OPEN (part fixed: f932aca48 lends the state rows; second consumer found)
 
 | | |
 |---|---|
@@ -1099,6 +1099,8 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | solved | src/llama-context.cpp: rp_give for what the RAM over the margin lacks before the pin; release at decode start before the repay; both log a line |
 | class | pool-owner (host side): every host buffer a request pins asks the pool first. Guard: run.py engine check `moe-cache: INV rampool` (a give-back that empties the pool) and the RAM guard rows; open: a lint that a host buffer allocation in src/llama-context.cpp sits behind an rp_give |
 | verify | relsmoke k31-2gpu-32k-lm on the next build |
+
+| verify (rel_ergo_t6, f932aca48 in) | killed again, both runs (rows 43276/43277), at layer 38 of 93 of the layer-major prompt. The state-row loan works ("RAM over the margin 729.5 MiB: the RAM pool lent 2041.8 MiB", available 5.0 GiB after the pin), then available fell 5.0 to 0.59 GiB during the prompt with nothing logged; RssAnon +0.9 GiB in its last minute, SUnreclaim 3.96 GiB (0.53 after the kill). The request start found 3.78 GiB available against a floor of 3.77 and expected 0.02 GiB of growth (first request: no request measured yet). Never passed on any build in layer-major mode (only expsplit, k31ds7); not in b17509. Next: RAM sampler run on rel_ergo_t7 (ramsample_k31.txt) to name the consumer |
 
 ## 31. W10 8 GB Qwen3.8 14k: request refused (kv-fit), spec-auto loaded a 1.8 GiB MTP head on a no-draft row , FIXED (spec-auto off by default)
 
