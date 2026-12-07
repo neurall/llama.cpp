@@ -20,6 +20,23 @@ def sites(tree):
                 out[k] = out.get(k, 0) + 1
     return out
 
+# pinned host memory (bug-log #470: the cross-card staging grew to about 7 GiB pinned outside the RAM pool): every pin site in ggml's backends is listed
+# with the bound of what it pins (a fixed ring, the pool's own chunks, a size known at load); a new site fails until it states one
+HPAT = re.compile(r"\b(cudaHostRegister|cudaHostAlloc|cudaMallocHost|hipHostRegister|hipHostMalloc)\s*\(")
+
+def host_sites(tree):
+    out = {}
+    for f in sorted(glob.glob(f"{tree}/ggml/src/**/*.cu", recursive=True) + glob.glob(f"{tree}/ggml/src/**/*.cpp", recursive=True) + glob.glob(f"{tree}/src/*.cpp")):
+        if "/vendors/" in f: continue
+        fn = "?"
+        for l in open(f, errors="replace"):
+            m = FN.match(l)
+            if m and not l.startswith(("if", "for", "while", "return", "#")): fn = m.group(1)
+            if HPAT.search(l) and not l.strip().startswith("//") and "#define" not in l:
+                k = ("host:" + os.path.relpath(f, tree), fn)
+                out[k] = out.get(k, 0) + 1
+    return out
+
 def allowed():
     a = {}
     for l in open(ALLOW):
@@ -34,9 +51,15 @@ def test_no_new_alloc_site():
     assert not new, "buffer allocations outside the allowlist (route them through the pool or add them with a reason): " + \
         "; ".join(f"{f} {fn} x{v} (allowed {a.get((f, fn), 0)})" for (f, fn), v in new.items())
 
+def test_no_new_host_pin_site():
+    s, a = host_sites(TREE), allowed()
+    new = {k: v for k, v in s.items() if v > a.get(k, 0)}
+    assert not new, "pinned host memory outside the allowlist (state the bound of what it pins, or pin through the RAM pool): " + \
+        "; ".join(f"{f} {fn} x{v} (allowed {a.get((f, fn), 0)})" for (f, fn), v in new.items())
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--baseline":
-        for (f, fn), n in sorted(sites(TREE).items()): print(f"{f}\t{fn}\t{n}\tbaseline 2026-12-07 (review)")
+        for (f, fn), n in sorted({**sites(TREE), **host_sites(TREE)}.items()): print(f"{f}\t{fn}\t{n}\tbaseline 2026-12-07 (review)")
         sys.exit(0)
     test_no_new_alloc_site()
     print("test_pool_alloc_lint: all passed")

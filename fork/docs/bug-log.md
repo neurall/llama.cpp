@@ -1049,3 +1049,14 @@ Commits of these three days whose message did not say whether they fix a fault (
 | #470 K3.1 best prompt, guard kill | pkg_mtp 12-02 | 14:47 | day | 2 |
 
 A night-only crash that passes at day power is not fixed: its verify run repeats at 100 W (`run.py run ... -pl 100`). The verify cell keeps the failing GPU count (the GLM 5.3 crash was one card, layer-major off: the two-card glm35 cell does not cover it).
+
+## 27. (#470) K3.1 best-prompt cell stops "asked 12562, counted 0": cross-card staging grew to about 7 GiB pinned outside the RAM pool , FIXED (verify pending)
+
+| | |
+|---|---|
+| found | 2026-12-02 14:47 pkg_mtp (b17509) gainers2 k31-i, two cards, day power (GUARD: MemAvailable 2.6 GiB) |
+| symptom | server killed mid-prompt; the client counted 0 prompt tokens. Server log: `new 462 ... 578 ... 694 ... 810 ... 924 MiB staging block` in both directions |
+| cause | a big ring slot grew to each larger hand-off (exact size, a new pin each time), 4 slots x 2 directions; the pool hook (e968f2a3f) gives 0 mid-graph |
+| solved | engine: copies in 64 MiB pieces through the ring (bounded, no pin mid-request once the slots exist) |
+| class | pool-owner (host side). Class guard: tests/test_pool_alloc_lint.py test_no_new_host_pin_site: every cudaHostRegister/cudaHostAlloc/hipHost* site in ggml and src is on tests/pool_alloc_allow.tsv with the bound of what it pins; a new pin site fails until it states one |
+| verify | relsmoke k31-2gpu-9k-planner + e2g cells on the rebuilt release: staging lines at most 64 MiB, no guard kill |
