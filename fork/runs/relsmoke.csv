@@ -11,3 +11,5 @@ qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head,qwen4,2,pf14k1k,1024,"--moe 
 k31-2gpu-32k-lm,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0",
 e2g-lm-split-peer,ergo,2,pf12k1k,256,"--moe layer-major=1","--clean-state --env GGML_CUDA_XCOPY=peer"
 e2g-lm-split-x2,ergo,2,pf12k1k,256,"--moe layer-major=1",--clean-state
+e2g-lm-poison,ergo,2,pf12k1k,256,"--moe layer-major=1,poison=1",--clean-state
+e2g-lm-poison-nohold,ergo,2,pf12k1k,256,"--moe layer-major=1,poison=1,lm-split-hold=0",--clean-state
