@@ -15552,3 +15552,4 @@ k31rc2-glm35-pf12k1k,2026-12-07 12:29:03,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5
 mtp_fold_rc1-glm35-pf12k1k,2026-12-07 12:31:13,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds mtp_fold_rc1 variants v test pf12k n=2,,
 mtp_fold_rc3c-glm35-pf12k1k,2026-12-07 12:33:31,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds mtp_fold_rc3c variants v test pf12k n=2,,
 rel_ergo_t6-glm35-pf12k1k,2026-12-07 12:35:48,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t6 variants v test pf12k n=2,,
+rel17509-q35-def-pf12k1k,2026-12-07 12:40:46,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel17509 variants v test pf12k n=2,,
