@@ -403,6 +403,7 @@ MT_EXP void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want, int *
 MT_EXP void ggml_pheap_outside_on_fork(size_t min_bytes) { pthread_mutex_lock(&g_ph_mu); const bool on = ph_on(); pthread_mutex_unlock(&g_ph_mu); g_out_min.store(on ? min_bytes : 0); }
 // on: the RAM pool gave the bytes of this thread's next allocations first (rp_give, a pin's shrink): they are kept as lent, inside the pool's account; off after them
 MT_EXP void ggml_pheap_lent_fork(bool on) { t_lent = on; }
+MT_EXP bool ggml_pheap_lent_is_fork(void) { return t_lent; }   // the mark is on: the caller asked the pool already (ggml_backend_buft_alloc_buffer asks once)
 // memory no hook sees: the GPU driver's pinned pages (cudaHostAlloc maps them from its device file). bytes 0: freed
 MT_EXP void ggml_pheap_outside_note_fork(void * p, size_t bytes) {
     if (bytes > 0) { out_add(p, bytes, outside::W_DRIVER); } else { out_del(p); }
@@ -500,6 +501,7 @@ MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t) { free(p); return true
 MT_EXP void ggml_pheap_take_fn_fork(size_t (*)(char *, size_t, int *)) {}
 MT_EXP void ggml_pheap_outside_on_fork(size_t) {}
 MT_EXP void ggml_pheap_lent_fork(bool) {}
+MT_EXP bool ggml_pheap_lent_is_fork(void) { return false; }
 MT_EXP void ggml_pheap_outside_note_fork(void *, size_t) {}
 MT_EXP void ggml_pheap_outside_fork(size_t * a, size_t * b, size_t * c, size_t * d) { *a = *b = *c = *d = 0; }
 MT_EXP void ggml_pheap_outside_report_fork(void (*)(const char *), bool) {}

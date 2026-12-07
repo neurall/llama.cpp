@@ -261,6 +261,9 @@ extern "C" GGML_API void ggml_xstage_trace_set_fork(int on) { g_xs_trace.store(o
 extern "C" GGML_API int  ggml_xstage_trace_fork(void) { return g_xs_trace.load(std::memory_order_relaxed); }
 extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void) { return g_host_over_floor_hook != nullptr ? g_host_over_floor_hook() : SIZE_MAX; }
 static ggml_backend_buffer_t buft_alloc_once(ggml_backend_buffer_type_t buft, size_t size);
+extern "C" GGML_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-fork.cpp: this thread's next allocations were asked of the RAM pool first
+extern "C" GGML_API bool ggml_pheap_lent_is_fork(void);
+extern "C" GGML_API size_t ggml_rampool_block_min_fork(void);   // ggml-rampool-fork.cpp
 
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     GGML_ASSERT(buft);
@@ -271,9 +274,22 @@ ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t 
         // return a dummy buffer for zero-sized allocations
         return ggml_backend_buffer_init(buft, {}, NULL, 0);
     }
+    // fork: every host buffer asks the RAM pool first, here, for the part the RAM over the floor does not cover, and is marked as asked for the outside
+    // ledger (ggml-outside-fork.h). One rule for every caller (bug-log 30 class pool-owner: the scheduler regrew a 3 GiB pinned compute buffer inside a
+    // Kimi K3.1 32k layer-major call while only the first one was asked; the state rows and the carried rows each had an ask of their own). A caller that
+    // asked already (the mark is on: the state rows, the RAM pool's own chunks) is passed by, so nothing is asked twice
+    const bool host = ggml_backend_buft_is_host(buft) && !strstr(ggml_backend_buft_name(buft), "NoAccess");
+    // only from the pool's fill on and from its smallest block up (0 before the fill): what the outside ledger keeps, so small buffers skip the RAM reading.
+    // The mark first: the pool's own chunks (mark on) are allocated under its lock
+    const bool ask = host && g_host_pin_hook != nullptr && !ggml_pheap_lent_is_fork() && ggml_rampool_block_min_fork() > 0 && size >= ggml_rampool_block_min_fork();
+    if (ask) {
+        const size_t over = ggml_backend_host_over_floor_fork();
+        if (size > over) { (void) g_host_pin_hook(size - over); }
+        ggml_pheap_lent_fork(true);
+    }
     ggml_backend_buffer_t b = buft_alloc_once(buft, size);
     static thread_local bool in_hook = false;
-    if (!b && g_host_room_hook && !in_hook && ggml_backend_buft_is_host(buft) && !strstr(ggml_backend_buft_name(buft), "NoAccess")) {
+    if (!b && g_host_room_hook && !in_hook && host) {
         in_hook = true;
         const size_t got = g_host_room_hook(size + ((size_t) 64 << 20));
         in_hook = false;
@@ -282,6 +298,7 @@ ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t 
             b = buft_alloc_once(buft, size);
         }
     }
+    if (ask) { ggml_pheap_lent_fork(false); }
     return b;
 }
 

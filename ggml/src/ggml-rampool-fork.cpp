@@ -1641,13 +1641,18 @@ GGML_API size_t ggml_rampool_block_of_fork(const void * chunk) {   // the block 
     for (const auto & c : p->cls) { for (char * b : c.chunks) { if (b == chunk) { return c.size; } } }
     return 0;
 }
+static std::atomic<size_t> g_rp_block_min{0};   // ggml_rampool_block_min_fork
 extern "C" GGML_API void ggml_pheap_outside_on_fork(size_t min_bytes);   // ggml-malloc-track-fork.cpp: the ledger of memory outside the pool counts from here
 GGML_API void ggml_rampool_heap_on_fork(void) {   // after the fill: the heap may take blocks; allocations of a block or more that it does not serve are kept outside
     ggml_pheap_take_fn_fork(rp_heap_take);
     size_t mn = 0;
     if (rp_pool * p = g_rp) { std::lock_guard<std::mutex> lk(p->mu); for (const auto & c : p->cls) { if (c.size && (mn == 0 || c.size < mn)) { mn = c.size; } } }
+    g_rp_block_min.store(mn);
     ggml_pheap_outside_on_fork(mn);
 }
+// the pool's smallest block from its fill on (0 before): a host buffer of at least this asks the pool first (ggml_backend_buft_alloc_buffer). No lock: the
+// caller may be the pool's own chunk allocation under its lock
+GGML_API size_t ggml_rampool_block_min_fork(void) { return g_rp_block_min.load(std::memory_order_relaxed); }
 GGML_API uint64_t ggml_rampool_heap_bytes_fork(void) { return g_rp ? g_rp->st_heap_b.load() : 0; }
 GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset) {
     *moved = *dropped = 0;
