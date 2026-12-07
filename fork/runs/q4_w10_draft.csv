@@ -5,3 +5,6 @@ qwen4-w10-14k-1k-lookup3,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-
 qwen4-w10-14k-1k-lookup3-mtp,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,"--spec-type ngram-mod,draft-mtp --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 7 --spec-draft-n-max 7",
 qwen4-w10-14k-1k-mtp-fold,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,"--spec-type draft-mtp --moe mtp-fold=1",
 qwen4-w10-14k-1k-lookup3-suffix,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,--spec-type ngram-mod --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 7 --spec-draft-n-max 7 --moe spec-suffix=1,
+qwen4-w10-14k-1k-nodraft-decstart-dec,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,--moe dec-start=dec,
+qwen4-w10-14k-1k-nodraft-decstart-mix,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,--moe dec-start=mix,
+qwen4-w10-14k-1k-nodraft-decstart-head,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,--moe dec-start=head,

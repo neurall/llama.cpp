@@ -12,3 +12,7 @@ qwen4-1gpu-w10mem-14k-1k-lookup3-suffix,qwen4,1,pf14k1k,1024,"-np 1 --spec-type 
 qwen4-1gpu-w10mem-14k-1k-mtp-rows512,qwen4,1,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe draft-prompt-rows=512,sim-vram=7065,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1 --env LLAMA_STEP_TIME=1
 qwen4-1gpu-w10mem-14k-1k-mtp-rows2048,qwen4,1,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe draft-prompt-rows=2048,sim-vram=7065,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1 --env LLAMA_STEP_TIME=1
 qwen4-1gpu-w10mem-14k-1k-nodraft-steptime,qwen4,1,pf14k1k,1024,"-np 1 --moe sim-vram=7065,sim-ram=25190",--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_BELL_TIME=1 --env LLAMA_STEP_TIME=1
+qwen4-1gpu-w10mem-14k-1k-nodraft-trace,qwen4,1,pf14k1k,1024,"-np 1 --moe sim-vram=7065,sim-ram=25190,uniqdump=/p/bw/data/traces/q4w10/u,uniqtrace=1024,observe=0",--env CUDA_VISIBLE_DEVICES=0
+qwen4-1gpu-w10mem-14k-1k-nodraft-decstart-dec,qwen4,1,pf14k1k,1024,"-np 1 --moe sim-vram=7065,sim-ram=25190,dec-start=dec",--env CUDA_VISIBLE_DEVICES=0
+qwen4-1gpu-w10mem-14k-1k-nodraft-decstart-mix,qwen4,1,pf14k1k,1024,"-np 1 --moe sim-vram=7065,sim-ram=25190,dec-start=mix",--env CUDA_VISIBLE_DEVICES=0
+qwen4-1gpu-w10mem-14k-1k-nodraft-decstart-head,qwen4,1,pf14k1k,1024,"-np 1 --moe sim-vram=7065,sim-ram=25190,dec-start=head",--env CUDA_VISIBLE_DEVICES=0
