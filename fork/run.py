@@ -1449,12 +1449,36 @@ def pass_plan(log_text, req=-1):
     return f"passes {'+'.join(map(str, sizes))} (start at {','.join(map(str, starts))})" if starts else f"one pass of {t}"
 
 
-def canary_note(got, want, miss, at, real, plan=""):
-    """the row note of a canary answer, one format for the local and the remote path; plan: the request's prompt passes (pass_plan)"""
+def canary_note(got, want, miss, at, real, plan="", cut=None):
+    """the row note of a canary answer, one format for the local and the remote path; plan: the request's prompt passes (pass_plan); cut: (tokens, records
+    reached) of an answer the token limit ended before its list did (canary_verdict): the records past it were never answered, so they are not named wrong"""
     tail = f"; {plan}" if plan else ""
-    if not miss: return f"canary {got}/{len(want)}{tail}"
+    head = f"canary {got}/{len(want)}" + (f", CUT at {cut[0]} tokens with {cut[1]} of {len(want)} records reached (the rest not answered: a test without its answer, "
+                                          f"not an engine verdict)" if cut else "")
+    if not miss: return head + tail
     pos = ",".join(map(str, at[:24]))
-    return (f"canary {got}/{len(want)} wrong at prompt tokens {pos}" if real else f"canary {got}/{len(want)} wrong at tokens ~{pos}") + tail
+    return head + (f" wrong at prompt tokens {pos}" if real else f" wrong at tokens ~{pos}") + tail
+
+
+def canary_verdict(out, want, n_got, n_req):
+    """the canary answer judged on what it reached (bug-log 39: Inkling 2 thought at its default effort through --nothink, listed 32 of 60 records in its
+    reasoning and hit the 1024-token limit; the 28 records it never reached were reported as wrong prompt tokens 9032+ and sent a KV-corruption hunt).
+    Returns (got, miss, cut): miss = the wrong records the answer reached; cut = (n_got, reached) when the answer ran to the limit n_req before naming the
+    last record, else None. reached = 1 + the last record, in prompt order, the answer names"""
+    miss = []
+    got = canary_score(out, want, miss)
+    keys = list(want)
+    reached = max((i for i, k in enumerate(keys) if k in (out or "")), default=-1) + 1
+    cut = (n_got, reached) if n_req and n_got and n_got >= n_req and reached < len(keys) else None
+    if cut: miss = [i for i in miss if i < reached]
+    return got, miss, cut
+
+
+def reasoning_off():
+    """the request fields that turn a model's reasoning off, one rule for every template (bug-log 39, class: a switch the template does not read):
+    enable_thinking for the templates that read it, the OpenAI reasoning_effort "none" for the ones that pick a level (Inkling 2: reasoning_effort, default
+    0.9, enable_thinking ignored; the server maps "none" to the template's own level or drops it when the template has none, server-common.cpp)"""
+    return {"chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none"}
 
 
 def canary_score(out, want, missed=None):
@@ -3851,7 +3875,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             if OVR.get("prefix") or _canary:   # an instruction (12kin_1kout_code_review): an instruct model needs its chat template or a long answer loops, so it goes through the chat endpoint
                 res, logf = server_run(build, env, args, "/v1/chat/completions",
                                        {"messages": [{"role": "user", "content": _pf_text}], "max_tokens": int(OVR.get("tokens") or 1024), **GREEDY, "cache_prompt": _pf_cache,
-                                        "reasoning_format": "none", **({"chat_template_kwargs": {"enable_thinking": False}} if OVR.get("nothink") else {}),
+                                        "reasoning_format": "none", **(reasoning_off() if OVR.get("nothink") else {}),
                                         **({"logprobs": True, "top_logprobs": max(1, int(os.environ.get("RUN_DBG_TOKENS") or 1))} if os.environ.get("RUN_DBG_TOKENS") else {})})   # DeepSeek V4.1 chat answers came back with content "" (everything generated is thinking, 256 of 256 tokens, finish length, no reasoning_content): the parser dropped it; "none" leaves the raw text in content, so every answer is stored and loop-checked (2026-10-26)
             else:
               _np = int(OVR.get("tokens") or os.environ.get("PERF_NPRED", 64 if test == "pf128k" else 256 if test == "fix12k" else 32))
@@ -3915,7 +3939,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                     # turn2: reasoning off on these requests only (the answers are text); the measured request keeps its exact prompt length (--nothink would add
                     # MiMo's 2 template tokens to it: PROMPT LENGTH MISMATCH 11015 / 11017, 2026-11-18)
                     _r = post("/v1/chat/completions", {"messages": _msgs, "max_tokens": 64 if _t2 and _tag != "B" else 1, **GREEDY, "cache_prompt": True, "reasoning_format": "none",
-                                                       **({"chat_template_kwargs": {"enable_thinking": False}} if _t2 or OVR.get("nothink") else {})})
+                                                       **(reasoning_off() if _t2 or OVR.get("nothink") else {})})
                     _w = (time.time() - _t0) * 1000
                     _tm = _r.get("timings", {})
                     _sw.append(f"{_tag}: wall {_w:.0f} ms, prompt {_tm.get('prompt_n')} tokens in {_tm.get('prompt_ms', 0):.0f} ms, "
@@ -3958,15 +3982,15 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             row.update(cache_stats(open(logf).read()))
             row.update(ok=1 if row.get("pp_tps") or __import__("runcheck").box_ok(row.get("note"), row.get("tps")) else 0, args=" ".join(args))   # a boxed row without a prompt rate keeps its measured decode (runcheck.box_ok)
             if _canary:   # exact answer check: a wrong code means the prompt was computed wrong (or the model cannot recall it: compare with a stock or one-card row)
-                _miss = []
-                _got = canary_score(row["output"], _canary_want, _miss)
+                _tm = res.get("timings") or {}
+                _got, _miss, _cut = canary_verdict(row["output"], _canary_want, int(_tm.get("predicted_n") or 0), int(OVR.get("tokens") or 1024))
                 # the prompt tokens of the wrong records (their place scaled by the measured prompt tokens) name the passes that computed them
-                _pn = int(((res.get("timings") or {}).get("prompt_n")) or 0)
+                _pn = int(_tm.get("prompt_n") or 0)
                 _at = canary_positions(_pf_text, _canary_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_canary_want) * _canary) for i in _miss]
-                row["note"] = canary_note(_got, _canary_want, _miss, _at, bool(_pn), pass_plan(open(logf, errors="replace").read())) + " | " + str(row.get("note") or "")
+                row["note"] = canary_note(_got, _canary_want, _miss, _at, bool(_pn), pass_plan(open(logf, errors="replace").read()), _cut) + " | " + str(row.get("note") or "")
                 if _got < len(_canary_want):
                     row["ok"] = 0
-                    print(col("1;91", f"    CANARY FAILED: {_got} of {len(_canary_want)} record codes right; wrong: records {_miss} at about tokens {_at}"), flush=True)
+                    print(col("1;91", f"    CANARY {'CUT' if _cut else 'FAILED'}: {_got} of {len(_canary_want)} record codes right" + (f", {_cut[1]} reached in {_cut[0]} tokens" if _cut else "") + f"; wrong: records {_miss} at about tokens {_at}"), flush=True)
                 else:
                     print(col("1;92", f"    canary: {_got} of {len(_canary_want)} record codes right"), flush=True)
             return row
@@ -4080,7 +4104,7 @@ def generate(build, env, args, prompt, n, chat, extra=None, tag=None):
     body = {"messages": [{"role": "user", "content": prompt}], "max_tokens": n, **GREEDY} if chat and not templ else {"prompt": prompt, "n_predict": n, **GREEDY}
     body.update(extra or {})
     if chat and not templ and OVR.get("nothink"):
-        body["chat_template_kwargs"] = {"enable_thinking": False}   # --nothink: reasoning off, the answer starts at once
+        body.update(reasoning_off())   # --nothink: reasoning off, the answer starts at once
     res, logf = server_run(build, env, args, "/completion" if templ else "/v1/chat/completions" if chat else "/completion", body, render=[{"role": "user", "content": prompt}] if templ else None)
     PROCSTAT["endpoint"] = "completion-templated" if templ else "chat" if chat else "completion"
     if chat and not templ:
@@ -6013,7 +6037,7 @@ def cmd_remote(a):
         _ctext, _can_want = canary_text(open(config.prompt_path("src128k" if _can > 12500 else "src12k")).read(), _can, int(getattr(a, "canary_k", 0) or 5))
         rq["messages"] = [{"role": "user", "content": _ctext}]
         rq["reasoning_format"] = "none"
-        if getattr(a, "nothink", False): rq["chat_template_kwargs"] = {"enable_thinking": False}
+        if getattr(a, "nothink", False): rq.update(reasoning_off())
     body = json.dumps(rq); sha = hashlib.sha1(body.encode()).hexdigest()[:16]   # the final request (clamped, tweaked, antiloop): kept on the machine by content, uploaded once, reused by every later cell
     pf = f'{m["root"]}{S}prompts{S}{sha}.json'
     if "ok" not in remote_sh(m, f'if exist "{pf}" echo ok' if W else f"test -s {pf} && echo ok", 30):
@@ -6154,12 +6178,12 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
                          tps=t.get("predicted_per_second"), pp_tps=t.get("prompt_per_second"), n_gen=t.get("predicted_n"), output=txt, ok=0 if loop or not t else 1, args=a.args,
                          note=f"remote {m['ssh']}:{run}" + (" LOOP" if loop else "") + (f" {err}" if err else "")))
         if _can_want:   # exact answer check, as a local canary cell: a wrong code marks the pass that computed it; no record at all is a fail too
-            _miss = []; _got = canary_score(txt, _can_want, _miss); _pn = int(t.get("prompt_n") or 0)
+            _got, _miss, _cut = canary_verdict(txt, _can_want, int(t.get("predicted_n") or 0), int(rq.get("max_tokens") or rq.get("n_predict") or 0)); _pn = int(t.get("prompt_n") or 0)
             _at = canary_positions(_ctext, _can_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_can_want) * _can) for i in _miss]
             _lgp = os.path.join(QDIR, f"{a.campaign}.remote.server.log")
-            rows[-1]["note"] = canary_note(_got, _can_want, _miss, _at, bool(_pn), pass_plan(open(_lgp, errors="replace").read(), len(rows) - 1) if os.path.exists(_lgp) else "") + " | " + rows[-1]["note"]
+            rows[-1]["note"] = canary_note(_got, _can_want, _miss, _at, bool(_pn), pass_plan(open(_lgp, errors="replace").read(), len(rows) - 1) if os.path.exists(_lgp) else "", _cut) + " | " + rows[-1]["note"]
             if _got < len(_can_want): rows[-1]["ok"] = 0
-            print(f"request {r}: canary {_got} of {len(_can_want)} record codes right" + (f"; wrong: records {_miss} at about tokens {_at}" if _miss else ""), flush=True)
+            print(f"request {r}: canary {_got} of {len(_can_want)} record codes right" + (f", CUT: {_cut[1]} records reached in {_cut[0]} tokens" if _cut else "") + (f"; wrong: records {_miss} at about tokens {_at}" if _miss else ""), flush=True)
         if err: print(f"request {r}: server error: {err}")
         print(f"request {r}: prompt {t.get('prompt_n')} tokens {t.get('prompt_per_second') or 0:.1f} t/s | decode {t.get('predicted_n')} tokens {t.get('predicted_per_second') or 0:.2f} t/s"
               f" | {len(w)} words, distinct 4-grams {len(g4)}{' LOOP' if loop else ''}")
