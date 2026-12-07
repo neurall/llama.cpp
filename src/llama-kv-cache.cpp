@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstdint>
 
+// fork: set by the DeepSeek 4 cache (llama-kv-cache-dsv4.cpp) while it builds its compressed caches: no tier rotation for them (see n_rot_k_tier)
+thread_local bool g_kv_no_tier_rot_fork = false;
+
 #include "llama-impl.h"
 #include "llama-io.h"
 #include "llama-model.h"
@@ -725,7 +728,9 @@ llama_kv_cache::llama_kv_cache(
         // The conversion rotates the rows it quantizes (kv_convert_run), and the graphs rotate while the type is quantized (get_k_rot, get_v_rot), so a tier keeps the
         // quality of a cache built quantized. --moe kv-tier-rot=0 leaves the rows plain.
         static const bool tier_rot = [] { const char * e = llama_moe_get_opt("kv-tier-rot"); return !e || atoi(e) != 0; }();
-        if (kv_tail_on && tier_rot && !attn_rot_disable && !idx_cache) {
+        // a DeepSeek 4 compressed cache (CSA, HCA) keeps its rows plain in every type: the graph rotates them after the read with the window's rotation
+        // (deepseek41.cpp comp_k). A tier rotation turned them in the conversion while new rows came in plain: q8_0 -> f16 at request 2 NaN (row 43100).
+        if (kv_tail_on && tier_rot && !attn_rot_disable && !idx_cache && !g_kv_no_tier_rot_fork) {
             if (!n_rot_k && n_embd_head_k_all > 0 && hparams.n_embd_head_k() % 64 == 0) {
                 n_rot_k_tier = 64;
                 while (n_embd_head_k_all % (2*n_rot_k_tier) == 0) {
