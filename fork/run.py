@@ -10794,6 +10794,12 @@ def run_list(name, argv):
     if o.no_pool and o.no_pool != "0":   # -nm GB: every non-stock row pins at most GB GiB of the model, the rest is mapped (row-level -nm GB, see nomount_args)
         for r in rows:
             if not r["_b"].startswith("stock") and "-nm" not in shlex.split(r.get("args") or ""): r["args"] = ((r.get("args") or "") + f" -nm {o.no_pool}").strip()
+    for r in rows:   # the engine picks a draft by itself when draft files sit beside the model (--moe spec-auto, 2026-12-07); a row measures what it names:
+        _t = shlex.split(r.get("args") or "")   # no -md / --spec-type / spec-auto in it: no draft, as the row says (a clean state would try a draft on every start)
+        if r["_b"].startswith(("stock", "strata", "adamant")) or (r.get("engine") or "").strip() not in ("", "ours", "fork") or "spec-auto" in (r.get("args") or "") + (r.get("extra") or "") or {"-md", "--spec-type", "--model-draft"} & set(_t): continue
+        if "--moe" in _t: _i = _t.index("--moe") + 1; _t[_i] += ",spec-auto=0"
+        else: _t += ["--moe", "spec-auto=0"]
+        r["args"] = shlex.join(_t)
     auto_pin = {b: has_auto_pin(b) for b in dict.fromkeys(r["_b"] for r in rows)}
     # a numeric -nm in a row or on the command line reaches every build: the user sets the best pin budget per model (2026-11-08; before, auto-pin builds dropped it)
     ram_gib = int(open("/proc/meminfo").readline().split()[1]) >> 20
