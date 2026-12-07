@@ -4,12 +4,14 @@
 //
 // Candidates: every GGUF beside the target that is a draft for it (spec_auto_compatible), the target's own MTP layers ("mtp"), and no draft ("none").
 // Each start runs one candidate and records its decode time per token at the end of each request (the state file, one key per target, GPU set and
-// candidate). The pick: a candidate never measured first (in the order given: drafts before "none", so a new draft file gets its run), then the one with
-// the lowest recorded time per token. A draft that does not pay loses to "none" by its own numbers, not by a size guess.
+// candidate). The pick: a candidate never measured first (in the order given: "none" first, it measures the KV room spec_auto_room_ok reads, then the
+// drafts), then the one with the lowest recorded time per token. A draft that does not pay loses to "none" by its own numbers, not by a size guess.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -20,6 +22,7 @@ struct spec_auto_meta {
     uint64_t    bytes    = 0;  // file size (all shards)
     bool        mtp      = false;   // holds nextn layers (an MTP head, or a model with built-in MTP)
     bool        dflash   = false;   // a DFlash family draft (DSpark, DFlash)
+    int64_t     n_ctx_train = 0;    // <arch>.context_length (0: unknown)
 };
 
 // a draft for this target: the same vocabulary, small next to the target (a head or a small model, not another full model in the same directory),
@@ -55,4 +58,35 @@ static inline size_t spec_auto_pick(const std::vector<std::string> & names, cons
     size_t best = 0;
     for (size_t i = 1; i < names.size() && i < recs.size(); ++i) { if (recs[i].ms_tok < recs[best].ms_tok) { best = i; } }
     return best;
+}
+
+// KV room (user 2026-12-07: "KV room check"): a draft is a speed option, it must not shrink the largest request the server accepts. The capacity a start
+// without a draft measured (the KV tiers with the expert cache at its floor, recorded at its first prompt) against the same less the draft's weights at
+// the q4_0 tier's bytes per token, both capped at the model's context. A draft that leaves the capped capacity unchanged may run. Was: no check, the 1.8 GiB
+// MTP head beside Qwen3.8 on an 8 GB card left room for 8960 tokens and a 14810-token request was refused (bug-log 31).
+struct spec_auto_cap { uint64_t k4 = 0, f16 = 0; double row_f16 = 0; };   // tokens at q4_0 and f16, f16 KV bytes per token over all cards
+static inline spec_auto_cap spec_auto_cap_parse(const char * s) {
+    spec_auto_cap c;
+    unsigned long long a = 0, b = 0; double r = 0;
+    if (s && strcmp(s, "nopool") == 0) { c.k4 = c.f16 = UINT64_MAX; return c; }   // no expert pool: the KV is the context's own, the load's fit places a draft
+    if (s && sscanf(s, "%llu %llu %lf", &a, &b, &r) == 3) { c.k4 = a; c.f16 = b; c.row_f16 = r; }
+    return c;
+}
+static inline std::string spec_auto_cap_str(const spec_auto_cap & c) {
+    char b[96]; snprintf(b, sizeof b, "%llu %llu %.1f", (unsigned long long) c.k4, (unsigned long long) c.f16, c.row_f16); return b;
+}
+// the tokens the draft's bytes take at the q4_0 tier (q4_0 bytes per token = f16 bytes per token x f16 tokens / q4_0 tokens, as measured)
+static inline uint64_t spec_auto_room_lost(const spec_auto_cap & none, uint64_t draft_bytes) {
+    if (none.k4 == 0 || none.f16 == 0 || !(none.row_f16 > 0)) { return UINT64_MAX; }
+    const double row_k4 = none.row_f16 * (double) none.f16 / (double) none.k4;
+    return (uint64_t) ((double) draft_bytes / row_k4 + 0.5);
+}
+// true: the draft keeps the largest request (capped at the model's context); none measured: false (the start without a draft measures first)
+static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_bytes, int64_t n_ctx_train) {
+    if (none.k4 == UINT64_MAX) { return true; }
+    const uint64_t lost = spec_auto_room_lost(none, draft_bytes);
+    if (lost == UINT64_MAX) { return false; }
+    const uint64_t cap  = n_ctx_train > 0 ? (uint64_t) n_ctx_train : UINT64_MAX;
+    const uint64_t with = none.k4 > lost ? none.k4 - lost : 0;
+    return std::min(with, cap) >= std::min(none.k4, cap);
 }

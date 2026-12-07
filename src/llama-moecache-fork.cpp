@@ -7667,6 +7667,8 @@ bool llama_moe_cache_kv_tail_prepare_fork(ggml_backend_sched_t sched, int32_t n_
             LLAMA_LOG_WARN("kv-fit: KV tiers with the expert cache at its floor: f16 up to %zu tokens, q8_0/q8_0 up to %zu, q4_0/q4_0 up to %zu (%.1f KB of f16 KV per token over all cards); beyond that the KV would have to live in RAM\n",
                     cp.f16, cp.k8v8, cp.k4v4, cp.row_f16 / 1024.0);
             llama_moe_decision_fork("stage", "KV size fit computed", "");
+            // for the draft pick's KV room (common spec-auto): q4_0 tokens, f16 tokens, f16 bytes per token over all cards
+            llama_moe_set_opt("kv-caps", format("%zu %zu %.1f", cp.k4v4, cp.f16, (double) cp.row_f16).c_str());
         }
     }
     const bool reset = n_tokens < 64;   // a decode graph ends the plan of the last prompt
