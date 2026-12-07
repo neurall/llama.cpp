@@ -12418,12 +12418,13 @@ static void rp_room_wait(uint64_t gen) {   // until a lend applied the room aske
 }
 static size_t g_req_avail0 = 0;   // RAM available when the request began (after its give-back)
 static size_t g_req_gave = 0;     // what this request's start gave back from the pool (rp_request_measure compares it with the fall inside the request)
-static size_t g_rp_drop_max = 0;  // the largest fall of available RAM inside one request of this process (measured, never stored)
+static size_t g_rp_drop_max = 0;  // the most RAM one request of this process held for a while (measured, never stored)
+static bool g_rp_req_seen = false;   // a request ended and measured it
 static void rp_request_begin(moe_cache * mc) {
     g_req_gave = 0;
     if (mc == nullptr || !mc->rp_on || !g_rp_ready.load() || g_rp_growing.load()) { g_req_avail0 = 0; return; }
     const size_t avail = ram_avail_bytes(), floor = ram_floor_bytes();
-    const size_t grow = rp_begin_grow(g_rp_drop_max, g_rp_avail_filled.load(), avail);
+    const size_t grow = rp_begin_grow(g_rp_req_seen, g_rp_drop_max, g_rp_avail_filled.load(), avail);
     const size_t ask = rp_begin_ask(avail, floor, grow);
     if (ask > 0) {
         ggml_rampool_graph_fork();   // no graph runs between requests: the last two graphs' blocks may go (as rp_resize)
@@ -12432,20 +12433,22 @@ static void rp_request_begin(moe_cache * mc) {
         g_req_gave = freed;
         LLAMA_LOG_WARN("moe-cache: rampool: request start: %.2f GiB given back of %.2f GiB asked: RAM available %.2f GiB, floor %.2f, growth expected %.2f GiB (%s)\n",
                 freed / 1073741824.0, ask / 1073741824.0, avail / 1073741824.0, floor / 1073741824.0, grow / 1073741824.0,
-                g_rp_drop_max > 0 ? "the largest fall inside a request so far" : "the fall since the pool filled");
+                g_rp_req_seen ? "the most a request held for a while so far" : "the fall since the server was ready");
     }
     g_req_avail0 = ram_avail_bytes();
     g_req_low.store(SIZE_MAX);
 }
 static void rp_request_measure() {   // request end: this request's fall of available RAM
     if (g_req_avail0 == 0) { return; }
-    const size_t low = std::min(ram_avail_bytes(), g_req_low.load());
+    const size_t end = ram_avail_bytes(), low = std::min(end, g_req_low.load());
     const size_t fell = g_req_avail0 > low ? g_req_avail0 - low : 0;
-    g_rp_drop_max = std::max(g_rp_drop_max, fell);
+    const size_t held = rp_request_transient(end, low);   // what the next request's start must find room for (the kept part shows in its available RAM)
+    g_rp_drop_max = std::max(g_rp_drop_max, held);
+    g_rp_req_seen = true;
     // the decision's check (bug-log 25: a start that gave back 220 GiB for a request that fell 2 GiB emptied the pool, decode at a third): what the start gave
     // back against what the request took; runcheck flags a give-back far over the fall
-    LLAMA_LOG_WARN("moe-cache: rampool: request end: RAM fell %.2f GiB inside the request (lowest available %.2f GiB), its start gave back %.2f GiB of the pool\n",
-            fell / 1073741824.0, low / 1073741824.0, g_req_gave / 1073741824.0);
+    LLAMA_LOG_WARN("moe-cache: rampool: request end: RAM fell %.2f GiB inside the request (lowest available %.2f GiB, %.2f GiB of it held only for a while), its start gave back %.2f GiB of the pool\n",
+            fell / 1073741824.0, low / 1073741824.0, held / 1073741824.0, g_req_gave / 1073741824.0);
     if (const size_t floor = ram_floor_bytes(); g_req_gave > fell + floor) {   // the class guard: run.py's engine check fails the cell on INV
         LLAMA_LOG_WARN("moe-cache: INV rampool: the request start gave back %.2f GiB of the pool for a request that fell %.2f GiB (floor %.2f): the give-back emptied the pool\n",
                 g_req_gave / 1073741824.0, fell / 1073741824.0, floor / 1073741824.0);

@@ -62,8 +62,15 @@ static inline size_t rp_need_now(size_t avail0, size_t pool, size_t low) {
 // xstage-piece-fork.h (the RAM over the floor), so it needs no room here. A shrink during a big prompt cannot help: a chunk goes only
 // whole, with no block read by the last two graphs, and a layer-major prompt reads a block of every chunk (PC1 2026-12-07: K3.1 32k and Ergo 12k at 224 GiB
 // of pool, the in-step give-back freed 0.00 GiB at 2.7-3.4 GiB available, run.py's guard killed both at 0.6-0.7)
-static inline size_t rp_begin_grow(size_t drop_max, size_t avail_filled, size_t avail_now) {
-    if (drop_max > 0) { return drop_max; }
+// what a request takes for a while and gives back before its end: the RAM available at its end less the least during it. The part a request keeps
+// (the prompt cache's spare, the pool heap) already shows in the next request's available RAM and is what the resize's under-floor give-back covers;
+// counting it as growth again gave the pool away twice (Qwen4 8 GB, rel_ergo_t3: request 1 fell 4.03 GiB, kept 3.55 of it, the resize grew 1.10 GiB,
+// request 2's start gave back 4.14 GiB: its prompt 2173 against 3782 t/s, bug-log 33)
+static inline size_t rp_request_transient(size_t avail_end, size_t low) {
+    return avail_end > low ? avail_end - low : 0;
+}
+static inline size_t rp_begin_grow(bool measured, size_t drop_max, size_t avail_filled, size_t avail_now) {
+    if (measured) { return drop_max; }   // a request measured: what it held, even 0 (0 is no reason to fall back to the load's fall)
     return avail_filled > avail_now ? avail_filled - avail_now : 0;
 }
 static inline size_t rp_begin_ask(size_t avail_now, size_t floor, size_t grow) {
