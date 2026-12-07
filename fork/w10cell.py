@@ -7,17 +7,29 @@ RUN = directory (holds req.json), N = requests, PATH = /v1/chat/completions, ENG
 import json, os, random, re, subprocess, sys, threading, time, urllib.request
 
 
-def token_budget(body, tokenize):
-    """a request whose answer has a known size carries "_tokens_for": [[text, times], ...] (run.py canary_budget). The answer's token budget is the sum of times x
-    the tokens of each text, counted by the serving model's own tokenizer (bug-log 39 class 2: Inkling 2 restates every record in its thinking even at effort
-    0; 1024 tokens reached 32 of 60 records). max_tokens / n_predict become at least that. The key leaves the body either way. tokenize(text) -> ids, or None
-    (no tokenizer: the budget stays as sent). Returns the budget (None when the body had no key)"""
+def token_budget(body, tokenize, n_ctx=None):
+    """a request that must not be cut by its own budget carries "_tokens_for": [[text, times], ...] (run.py canary_budget): the budget is the sum of times x
+    the tokens of each text, counted by this server's tokenizer, never past the slot's room (n_ctx from /props less the prompt's tokens). bug-log 39 class 2:
+    Inkling 2 restates every record in its thinking even at effort 0, numbered and quoted, after restating the instruction: 1024 tokens reached 32 of 60
+    records, a count without the numbering and the instruction 59 of 60. max_tokens / n_predict become at least that. The key leaves the body either way.
+    tokenize(text) -> ids, or None (no tokenizer: the budget stays as sent). Returns the budget (None: no key or no tokenizer)"""
     spec = body.pop("_tokens_for", None)
     if not spec or tokenize is None: return None
     need = sum(int(w) * len(tokenize(t)) for t, w in spec)
+    if n_ctx:   # never past the slot's room (the fork's slots grow their KV per call: n_ctx can be 1M, so the room is a bound, never the budget itself)
+        msgs = body.get("messages") or []
+        txt = "".join(m.get("content") if isinstance(m.get("content"), str) else "".join(c.get("text", "") for c in (m.get("content") or [])) for m in msgs) or body.get("prompt") or ""
+        if isinstance(txt, str): need = min(need, int(n_ctx) - len(tokenize(txt)))
+    if need <= 0: return None
     for k in ("max_tokens", "n_predict"):
         if k in body: body[k] = max(int(body[k]), need)
     return need
+
+
+def slot_ctx(props):
+    """the slot's context from a llama-server /props answer (None when it has none)"""
+    g = (props or {}).get("default_generation_settings") or {}
+    return g.get("n_ctx") or (props or {}).get("n_ctx")
 
 
 def _busy():   # the judge (judge_w10.py) keeps its server off the card while this flag is fresh or a cell runs
@@ -249,7 +261,9 @@ try:
                 j_ = json.loads(body_)
                 tk_ = None if engine == "strata" else (lambda t_: json.loads(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/tokenize",
                         data=json.dumps({"content": t_}).encode(), headers={"Content-Type": "application/json"}), timeout=60).read())["tokens"])
-                try: nb_ = token_budget(j_, tk_)
+                try:
+                    nc_ = slot_ctx(json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/props", timeout=30).read())) if tk_ else None
+                    nb_ = token_budget(j_, tk_, nc_)
                 except Exception as e_: j_.pop("_tokens_for", None); nb_ = None; log(f"answer budget: no tokenizer ({e_}): max_tokens stays {j_.get('max_tokens')}")
                 if nb_: log(f"answer budget: {nb_} tokens from the model's tokenizer (max_tokens {j_.get('max_tokens')})")
                 body_ = json.dumps(j_).encode()
