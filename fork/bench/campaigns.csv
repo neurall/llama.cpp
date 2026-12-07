@@ -15567,3 +15567,8 @@ bis32_79ac351ac-glm35-pf12k1k,2026-12-07 13:08:47,bench /m/gl/3/GLM-5.3-Flash-GS
 bis32_9f8c6df10-glm35-pf12k1k,2026-12-07 13:11:33,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds bis32_9f8c6df10 variants v test pf12k n=2,,
 bis32_fbf52b051-glm35-pf12k1k,2026-12-07 13:14:18,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds bis32_fbf52b051 variants v test pf12k n=2,,
 bis32_958f62ff3-glm35-pf12k1k,2026-12-07 13:16:58,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds bis32_958f62ff3 variants v test pf12k n=2,,
+rel17509-q35-def-pf12k1k,2026-12-07 13:25:28,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel17509 variants v test pf12k n=2,,
+rel_ergo_t9-q35-def-pf12k1k,2026-12-07 13:26:21,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t9 variants v test pf12k n=2,,
+rel17509-q35-def-nopark-pf12k1k,2026-12-07 13:27:22,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel17509 variants v test pf12k n=2,,
+rel_ergo_t9-q35-def-nopark-pf12k1k,2026-12-07 13:28:16,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t9 variants v test pf12k n=2,,
+rel_ergo_t9-glm35-pf12k1k,2026-12-07 13:29:29,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t9 variants v test pf12k n=2,,

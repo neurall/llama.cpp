@@ -1000,7 +1000,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | pending: chain36 on rc3e (core dumps on) |
 | class | pool-owner (device side) |
 
-## 24. q35 one card: first request 19% slower than b17509 (0.86 s stalls) , FIXED (verify pending, 6ec86fc29; same cause as 32)
+## 24. q35 one card: first request 19% slower than b17509 (0.86 s stalls) , FIXED, verified on rel_ergo_t9 (6ec86fc29 + 827f78885; same cause as 32)
 
 | | |
 |---|---|
@@ -1018,6 +1018,9 @@ Commits of these three days whose message did not say whether they fix a fault (
 
 | bisect end (13:19) | first bad: 9f8c6df10 (fbf52b051 1013 good, 958f62ff3 1010 good) |
 | fix 2 | 827f78885: start rule as a pure function (src/llama-park-fork.h, tests/test-park-fork.cpp fails on the rule of 6ec86fc29: a 2-token chain call with both rows out started the park without a draft). The park runs only when the server holds a speculative decoder (opt spec-on, set after common_speculative_init) and from the first verify call. Counter: "hot path park, request: N schedulers built" (must not appear without a draft) |
+
+| verified (rel_ergo_t9, 827f78885, 13:25-13:29, same session) | q35-def: rel17509 8361 / 8927 i/s, 173.8 / 173.6 o/s; t9 7920 / 8816 i/s, 172.9 / 173.0 o/s (rows 43348-43351; t7 was 4298 / 6024, 157 / 164). No "target park starts" and no "hot path park" line in the t9 log. Run 1 stays 5% under rel17509 (7920 vs 8361; with tgt-park=0 the same: 7998 vs 8245), run 2 1%: not the park, noted |
+| fix 3 | 8da35cee3: a request that does not draft never uses the park, started or not (opt draft-req) |
 
 ### Class fixes of 2026-12-07 (user: "bug fix shall consult buglog and try solve bug class not just instance")
 
