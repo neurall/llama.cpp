@@ -6113,6 +6113,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // card idle (perf of the decode thread, Qwen3.8, 2026-11-19), for a limit that one token never reaches
     const bool req_new = pass_call && g_req_new_fork.exchange(false);   // the first call of a request: a loan the last request never repaid comes back first
     if (cparams.moe_cache && memory && (!pass_call || req_new)) {   // what the block below keeps current for the RAM checks, without its file reads
+        // fork: decode needs no layer-major state rows: they go back here, before the loan's repay reads the free RAM (Kimi K3.1 32k: 1787 MiB pinned beside
+        // the RAM pool for the whole decode). The next layer-major prompt pins them again, asking the pool first (lm state below)
+        if (!pass_call) {
+            std::lock_guard<std::mutex> lk(lm_buf_mtx);
+            if (auto it = lm_bufs.find(this); it != lm_bufs.end() && it->second) {
+                synchronize();
+                LLAMA_LOG_WARN("%s: layer-major: state rows released at decode start (%.1f MiB)\n", __func__, ggml_backend_buffer_get_size(it->second.get()) / 1048576.0);
+                lm_bufs.erase(it);
+            }
+        }
         // a request that ended without decode (a prompt-only request, a cut test row) left its prompt passes' loan open (rp_give): repaid at the next request's
         // start, or the RAM pool shrank with every such request (Qwen4 matrix 12-05: the first request 1904-2004 i/s, the later ones 1100-1600 on the same server)
         if (backend_cpu && llama_moe_cache_rp_owed_fork()) {
@@ -6685,6 +6695,19 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             lb.reset();
             ggml_backend_dev_t od = model.dev_output();
             ggml_backend_buffer_type_t hb = od ? ggml_backend_dev_host_buffer_type(od) : nullptr;
+            // the RAM pool gives way first, as for a pass's host buffer (rp_give): only the part the RAM over the margin does not cover. Kimi K3.1 32k on two
+            // cards (rel_ergo_t3): 1787 MiB pinned at 3.0 GiB available, the RAM guard killed the server; the pool had been asked only for the pass buffer
+            if (cparams.moe_cache) {
+                size_t llama_moe_cache_rp_give_fork(size_t bytes);
+                size_t llama_moe_mem_available_fork();
+                const size_t want = lm_state_n * sizeof(float), avail = llama_moe_mem_available_fork(), margin = (size_t) ram_margin_bytes();
+                const size_t room = avail > margin ? avail - margin : 0;
+                if (want > room) {
+                    const size_t got = llama_moe_cache_rp_give_fork(want - room);
+                    LLAMA_LOG_WARN("%s: layer-major: state rows %.1f MiB, RAM over the margin %.1f MiB: the RAM pool lent %.1f MiB\n", __func__,
+                                   want / 1048576.0, room / 1048576.0, got / 1048576.0);
+                }
+            }
             lb.reset(ggml_backend_buft_alloc_buffer(hb ? hb : ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float)));
             if (!lb && hb) { lb.reset(ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float))); }   // no pinned memory left: pageable
         }
