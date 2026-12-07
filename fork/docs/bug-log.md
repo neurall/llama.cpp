@@ -1393,3 +1393,25 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
 - Every big host allocation now shows as asked of the pool: the 3072 MiB scheduler buffer (twice), the 893.6 MiB carried rows, the 1094.4 MiB server spare, and the driver pins.
 - At both request ends: `0.00 GiB live` outside the pool's account and no `INV pool-owner`. Lowest RAM available 3.93 / 3.87 GiB against the 3.77 GiB floor (t12: 3.48 and 3.13 GiB).
 - Still open: the spare's allocation fell to glibc (`a block a graph reads`), though inside the account now. The heap step (follow-up 3) is in t14.
+
+### 29, class fix 2026-12-07 (branch `robust`, engine aaf4d0f15): the host hazard map
+
+- **Class:** an async copy whose host bytes someone else touches before it ran. Seen three times: bug 29a (a layer-major chunk ran on the next chunk's input rows), the fence ledger's 2026-12-02 case (a decode scheduler's input copies overwrote the draft catch-up graph's row ids), and the scheduler comment that said "the caller synchronizes before setting new inputs" when layer-major did not.
+- **Why the class kept coming back:** each caller had to know which copies were still queued over its bytes. 33 async copy calls in `src`, 18 in `ggml-backend.cpp`; 4 of them went through a map.
+- **Design (user 2026-12-07: "do it smart", "most robust system that is not slow", "prevents nightmares like this"):** one map of every async copy in flight over host memory (`ggml/src/ggml-hazard-fork.h`): host range, agent (the backend, its stream), read or write, and the batch it ends behind.
+  - A copy enters the map inside the copy function itself (`ggml_backend_tensor_set_async`, `get_async`, the 2d forms, the one async tensor-copy door). No call site changed and none can forget.
+  - Whoever touches host bytes asks first: the blocking tensor set / get / memset, a host buffer's free, and `ggml_backend_host_touch_fork` for writers through raw pointers (the settle before `set_inputs`).
+  - Waits only where bytes overlap and conflict: read after write, write after read, write after write. Read with read, other bytes, and the same agent's own copies do not wait.
+  - Every event the code already records ends the backend's batch; every host wait for an event and every backend drain retires the copies before it. The map stays short without new waits.
+  - The scheduler's private marks from fix 8c827c326 are gone: it keeps the host ranges of the inputs it uploaded and the settle asks the map about exactly those.
+- **Not slow:** no copy in flight costs one atomic load per call. A copy costs two short locks. A wait happens only on a real overlap and ends at the copy's own batch event, so the graph queued behind it keeps running.
+- **Debug trap:** `GGML_HAZARD_CHECK=1`. An upload's source is summed at the call and again when its fence passed: a write that did not ask aborts and names the bytes and the backend. A download's destination holds 0xFF bytes until the copy landed: a read that did not ask sees NaN. Cell `e2g-lm-canary-hazcheck` (relsmoke).
+- **Class tests:**
+  - `tests/test-hazard-fork.cpp` (simulated streams, ASan/UBSan and TSan): the old rule hands chunks 1 and 2 chunk 3's rows; with the map each chunk reads its own and the graph queued behind the upload has not been waited for.
+  - `fork/tests/test_host_input_upload_lint.py`: the backend interface's async copies, drains and event calls appear only inside their doors and each door talks to the map; the scheduler keeps each uploaded input's range; every `set_inputs` settles first; raw async copies in the CUDA backend are a reviewed count per file. 16 problems on 8c827c326, 0 on aaf4d0f15.
+- **Measuring line:** `layer-major: input writes that waited ... (host hazard map since start: N waits, S s, at most M copies in the map)` and `host touches that waited for a copy in flight` in the perf print.
+- **Limits, open:**
+  - The pool's own DMAs (stream ring, expert uploads through the CUDA backend's own functions) stay in the pool's range map (`src/llama-poolalloc-fork.h`), not in this one. Both use the same rules.
+  - Check mode reads an upload's source again when it retires: a source that was freed without passing a door is read after free.
+  - A copy from pageable memory is read by the driver at the call; the map still holds it until its batch passed (safe, at most a wait that returns at once).
+- **Verify (t17 = rel_ergo_t17_hazardmap):** canaries 60/60 on `e2g-lm-canary-noreuse`, `e2g-lm-canary` (4 runs, bug 29b's verdict), `e2g-off-canary`, K3.1 lmx, Qwen4, Inkling W10-sim; K3.1 32k i/s not below t15's 77.3/76.9; the check-mode cell ends without a `hazard:` line.
