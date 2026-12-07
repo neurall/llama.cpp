@@ -12701,6 +12701,11 @@ static size_t vram_margin(ggml_backend_dev_t dev, const std::string & section, b
 
 // called by the decode path after every call (llama-context.cpp): prompt calls always, decode tokens every 32nd
 static void rp_floor_guard(moe_cache * mc);   // below: the pool keeps RAM at the floor
+// bug-log 30: a layer-major prompt is one call (K3.1 32k: 7 minutes), so the guard after each call never ran inside it and RAM fell to 2.34 GiB under a
+// floor of 3.77 unchecked. The walk calls this at every layer boundary (llama-context.cpp); the guard limits itself to one check per 100 ms and never frees a
+// block a graph reads (rp_evictable), so it is safe between the walk's graphs.
+void llama_moe_cache_ram_floor_fork();
+void llama_moe_cache_ram_floor_fork() { if (g_cache) { rp_floor_guard(g_cache); } }
 void llama_moe_cache_vram_watch_fork(bool prompt) {
     evict_drain();   // first: an eviction's copy in flight keeps its RAM block "being read", and a chunk with one such block cannot go back
     if (g_cache) { rp_floor_guard(g_cache); }   // every call, prompt passes too (Ergo's guard kill came in a prompt)

@@ -6831,6 +6831,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 llama_moe_cache_ssd_log_fork("layer-major call");
             }
         }
+        {   // bug-log 30: the RAM floor is kept inside a layer-major call too (one call of minutes: the guard after each call came too late)
+            void llama_moe_cache_ram_floor_fork();
+            llama_moe_cache_ram_floor_fork();
+        }
         {   // progress (user 2026-12-04: a cut run takes its token time from the log): after each layer's FFN half, the call's time so far over the layers done
             static int64_t lm_t0 = 0;
             if (lm_g == 0) { lm_t0 = ggml_time_us(); }
