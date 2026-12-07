@@ -1014,3 +1014,23 @@ Commits of these three days whose message did not say whether they fix a fault (
 | silent-fallback | 20 | runcheck.draft_missing: a row asking for a draft fails when the server serves without it (tests/test_runcheck_draft_missing.py) |
 | cold-start / stale-number | 22 | pp_call_teaches: one size rule for every path's learning (test-crossover-fork teach_rule) |
 | kv-type-change | 15, 16 | test-backend-ops concat on strided quantized views; src/llama-kvrot-fork.h (one rule set for writer, reader, conversion; the tier rotation only where every reader honors it) and tests/test-kvrot-fork.cpp: plain, tier, base, indexer and DeepSeek 4 compressed caches through random type changes and appends, rows read back within their quantization; fails on the rule before cd4e970ae (engine 68092600d) |
+
+## 25. Ergo 12k lm-split: decode 1.1 vs 3.5 o/s, the request start gave back 220 GiB of the RAM pool , FIXED (verify pending)
+
+| | |
+|---|---|
+| found | 2026-12-07 ergo2g e2g-lm-split on rc3c, rows 43220/43221 (rc1: 43123/43124 3.4-3.5 o/s) |
+| symptom | `rampool: request start: 220.26 GiB given back of 221.19 GiB asked: RAM available 4.98 GiB, floor 3.77, growth expected 222.40 GiB (the fall since the pool filled)`; decode stats RAM pool 0.99 GiB, misses from SSD 98.9%, waited 1127-2093 ms a token |
+| cause | g_rp_avail_filled was read at the fill's end, before the pool's own pages and the load's later buffers were charged to MemAvailable; the fall since then (the pool itself) was taken as the first request's growth (318c73670) |
+| solved | 7ad1f5381: the snapshot is taken again at the server's ready point (llama_moe_boot_wait_fork) |
+| class | stale-number (a value measured at another moment than where it is used) |
+
+## 26. Ergo two cards: xstage staging still pinned outside the RAM pool, RAM guard kill , OPEN
+
+| | |
+|---|---|
+| found | 2026-12-07 e2g-passes-split on rc3c row 43222 (GUARD 10:11:33: MemAvailable 119 GiB, swap-out 6622 pages/s, pressure 45) |
+| symptom | every staging block: `the RAM pool gave 0 MiB for it first` (e968f2a3f's hook) |
+| cause | the hook's non-forced shrink cannot give mid-graph: a chunk goes only whole, with no block read by this graph or the one before, and a prompt pass reads a block of every chunk (the same limit rp_begin_grow's comment names) |
+| next | the stage's blocks from the pool's own pinned chunks (pinned already, no second pin), or sized at the pass decision between calls (shrink_now) |
+| class | pool-owner (host side) |
