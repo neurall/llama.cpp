@@ -1,9 +1,11 @@
 #include "llama-kv-cache.h"
 #include "llama-moecache-fork.h"
+#include "llama-kvrot-fork.h"   // fork: who rotates a KV row and who turns it back (tests/test-kvrot-fork.cpp)
 #include <algorithm>
 #include <cstdint>
 
-// fork: set by the DeepSeek 4 cache (llama-kv-cache-dsv4.cpp) while it builds its compressed caches: no tier rotation for them (see n_rot_k_tier)
+// fork: set by the DeepSeek 4 cache (llama-kv-cache-dsv4.cpp) while it builds its compressed caches: their readers ignore the cache's rotation tensors (the graph
+// rotates after the read, deepseek41.cpp comp_k), so the readers do not honor the tier rotation (kvrot_tier_on)
 thread_local bool g_kv_no_tier_rot_fork = false;
 
 #include "llama-impl.h"
@@ -730,7 +732,7 @@ llama_kv_cache::llama_kv_cache(
         static const bool tier_rot = [] { const char * e = llama_moe_get_opt("kv-tier-rot"); return !e || atoi(e) != 0; }();
         // a DeepSeek 4 compressed cache (CSA, HCA) keeps its rows plain in every type: the graph rotates them after the read with the window's rotation
         // (deepseek41.cpp comp_k). A tier rotation turned them in the conversion while new rows came in plain: q8_0 -> f16 at request 2 NaN (row 43100).
-        if (kv_tail_on && tier_rot && !attn_rot_disable && !idx_cache && !g_kv_no_tier_rot_fork) {
+        if (kvrot_tier_on(kv_tail_on, tier_rot, attn_rot_disable, idx_cache, /*readers_honor_rot =*/ !g_kv_no_tier_rot_fork)) {
             if (!n_rot_k && n_embd_head_k_all > 0 && hparams.n_embd_head_k() % 64 == 0) {
                 n_rot_k_tier = 64;
                 while (n_embd_head_k_all % (2*n_rot_k_tier) == 0) {
@@ -2043,7 +2045,7 @@ ggml_tensor * llama_kv_cache::build_input_v_idxs(ggml_context * ctx, const llama
 std::vector<ggml_tensor *> llama_kv_cache::get_k_rot() const {
     std::vector<ggml_tensor *> res(hparams.n_layer_all, nullptr);
     for (const auto & [il, idx] : map_layer_ids) {
-        res[il] = !n_rot_k_tier || ggml_is_quantized(layers[idx].k->type) ? layers[idx].k_rot : nullptr;
+        res[il] = kvrot_stored_rotated(n_rot_k != 0, n_rot_k_tier != 0, ggml_is_quantized(layers[idx].k->type)) ? layers[idx].k_rot : nullptr;
     }
     return res;
 }
@@ -2051,7 +2053,7 @@ std::vector<ggml_tensor *> llama_kv_cache::get_k_rot() const {
 std::vector<ggml_tensor *> llama_kv_cache::get_v_rot() const {
     std::vector<ggml_tensor *> res(hparams.n_layer_all, nullptr);
     for (const auto & [il, idx] : map_layer_ids) {
-        res[il] = !n_rot_v_tier || (layers[idx].v && ggml_is_quantized(layers[idx].v->type)) ? layers[idx].v_rot : nullptr;
+        res[il] = kvrot_stored_rotated(n_rot_v != 0, n_rot_v_tier != 0, layers[idx].v && ggml_is_quantized(layers[idx].v->type)) ? layers[idx].v_rot : nullptr;
     }
     return res;
 }
