@@ -5252,8 +5252,8 @@ static bool ggml_cuda_xstage_on() {
 extern "C" GGML_API void ggml_backend_xstage_pin_add_fork(uint64_t us);   // ggml-backend.cpp (no header edit): pin time, read by moe_mirror_fill
 extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes);   // ggml-backend.cpp: the RAM pool gives the bytes of a new pin first
 
-// false: no pinned memory for the block (the caller falls back to the peer copy)
-static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
+// one piece through one ring slot; false: no pinned memory for the block
+static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
     std::lock_guard<std::mutex> lk(g_xstage_mu);
     ggml_cuda_xstage_ring & R = g_xstage[ctx_src->device][ctx_dst->device];
     const bool small = n <= GGML_CUDA_XSTAGE_SMALL;
@@ -5364,6 +5364,23 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
     ggml_cuda_link_end(ctx_dst->stream(), lu);
     CUDA_CHECK(cudaEventRecord(e.h2d_done, ctx_dst->stream()));
     e.used = true;
+    return true;
+}
+
+// fork: a big tensor crosses in pieces through the ring (bug-log #470: Kimi K3.1 13k grew each slot 462 -> 924 MiB over the prompt, five new pins a slot, about
+// 7 GiB pinned outside the RAM pool and run.py's RAM guard killed the server at 2.6 GiB available). Pieces keep the staging at the ring's slots times one piece
+// for any tensor, take no new pin mid-request once the slots exist, and overlap one piece's upload with the next one's download (each slot waits only for its
+// own previous piece). A copy reaches the link's rate well below a piece (PCIe 4: 2.6 ms for 64 MiB, the per-copy cost about 10 us).
+// shortcut: fixed piece size, upgrade to the link's measured rate curve if a smaller piece ever shows in the copy times
+static const size_t GGML_CUDA_XSTAGE_PIECE = (size_t) 64 << 20;
+// false: a piece found no pinned memory (the caller falls back to the peer copy of the whole tensor)
+static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
+    for (size_t off = 0; off < n; off += GGML_CUDA_XSTAGE_PIECE) {
+        const size_t m = std::min(GGML_CUDA_XSTAGE_PIECE, n - off);
+        if (!ggml_cuda_xstage_copy1(ctx_src, ctx_dst, (const char *) src_data + off, (char *) dst_data + off, m)) {
+            return false;   // the peer copy redoes the whole tensor: pieces already queued write the same bytes
+        }
+    }
     return true;
 }
 
