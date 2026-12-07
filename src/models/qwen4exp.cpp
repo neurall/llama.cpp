@@ -57,6 +57,12 @@ public:
         if (n > 0) { v[n - 1] = last >= 0 ? last : 0; }
         ggml_backend_tensor_set(next, v.data(), 0, (size_t) n * sizeof(llama_token));
     }
+    // its tensor depends on the call's token count only (the outputs and the rows are compared by the graph's own reuse check). Without this the
+    // default (false) made every folded call build its graph again: "graphs reused = 0" over 1100 rounds, about 75 ms of host time a round before the
+    // card's wait (Qwen4 14k + --moe mtp-fold=1, W10 limits, 2026-12-07)
+    bool can_reuse(const llm_graph_params & params) override {
+        return next != nullptr && next->ne[0] == (int64_t) params.ubatch.n_tokens;
+    }
 };
 
 static void qwen4exp_require_nonzero(const llama_model_loader & ml, llm_kv kid, uint32_t value) {
