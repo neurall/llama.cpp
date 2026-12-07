@@ -396,4 +396,23 @@ struct spec_window_fork {
         }
         return b;
     }
+    // the most tokens per microsecond a window of this proposal is expected to give, over the sizes whose round time is known; < 0: no size known yet
+    // (the source is then let through, so its rounds get measured)
+    double rate(int n_prop, int match = 0) const {
+        n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
+        double r = -1.0;
+        for (int j = 0; j <= n_prop; ++j) {
+            const double c = cost_est(j + 1);
+            if (c > 0.0) { r = std::max(r, tokens(j, match) / c); }
+        }
+        return r;
+    }
 };
+
+// fork: one policy over two draft sources. The lookup drafter runs first and costs nothing to ask; before, any proposal it had ended the round's drafting,
+// so a 3-token match that holds 1 time in 10 kept the MTP head (0.85 a draft) from drafting at all. Now the lookup's proposal is kept only when its best
+// window is expected to give at least the model draft's best tokens per time; else it is dropped and the model drafts. A source with nothing measured yet is
+// let through (its rate is not known until it runs); measurements age, so a source dropped for long is tried again.
+static inline bool spec_keep_lookup_fork(double r_lookup, double r_model) {
+    return r_lookup < 0.0 || r_model < 0.0 || r_lookup >= r_model;
+}
