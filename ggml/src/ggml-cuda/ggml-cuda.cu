@@ -5202,7 +5202,6 @@ struct ggml_cuda_xstage_ring {
     ggml_cuda_xstage_block small[GGML_CUDA_XSTAGE_N_SMALL];
     ggml_cuda_xstage_block big[GGML_CUDA_XSTAGE_N_BIG];
     unsigned cur_small = 0, cur_big = 0;
-    size_t piece = 0;   // bytes a big copy crosses in (ggml_cuda_xstage_copy): a quarter of the first big hand-off, fixed from then on
     std::vector<ggml_cuda_xstage_block> retired;   // blocks a bigger one replaced inside a pass: freed by ggml_cuda_xstage_reap (a card's synchronize), never in the copy
 };
 static std::mutex            g_xstage_mu;
@@ -5368,19 +5367,28 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
     return true;
 }
 
-// fork: a big tensor crosses in pieces through the ring (bug-log #470: Kimi K3.1 13k grew each slot 462 -> 924 MiB over the prompt, five new pins a slot, about
-// 7 GiB pinned outside the RAM pool and run.py's RAM guard killed the server at 2.6 GiB available). The piece is set by the first big hand-off of the card
-// pair and direction, split over the ring's slots (the ring then holds one such tensor, what crossing it needs at all); a later, larger tensor crosses in
-// more pieces through the same blocks: no new pin mid-request, the staging stays at the first hand-off's size, and a piece's upload overlaps the next one's
-// download (each slot waits only for its own previous piece).
+// fork: a big tensor crosses in pieces through the ring when a new pin would take more than the RAM allows (bug-log #470; the rule and its reasons:
+// xstage-piece-fork.h). Each slot waits only for its own previous piece, so a piece's upload overlaps the next one's download.
+#include "xstage-piece-fork.h"
+extern "C" GGML_API size_t ggml_rampool_block_max_fork(void);   // ggml-rampool-fork.cpp: the RAM pool's largest block (0: no pool)
+extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
 // false: a piece found no pinned memory (the caller falls back to the peer copy of the whole tensor)
 static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
     size_t piece = n;
     if (n > GGML_CUDA_XSTAGE_SMALL) {
-        std::lock_guard<std::mutex> lk(g_xstage_mu);
-        size_t & p = g_xstage[ctx_src->device][ctx_dst->device].piece;
-        if (p == 0) { p = GGML_PAD((n + GGML_CUDA_XSTAGE_N_BIG - 1) / GGML_CUDA_XSTAGE_N_BIG, (size_t) 2 << 20); }
-        piece = std::max(p, GGML_CUDA_XSTAGE_SMALL + 1);   // a piece stays in the big ring
+        size_t ring_max = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_xstage_mu);
+            for (const auto & b : g_xstage[ctx_src->device][ctx_dst->device].big) { ring_max = std::max(ring_max, b.cap); }
+        }
+        if (n > ring_max) {   // a new pin: what the RAM allows (read only here, a handful of times per process)
+            const size_t unit = ggml_rampool_block_max_fork();
+            piece = std::max(xstage_piece(n, ring_max, unit, unit ? ggml_backend_host_over_floor_fork() : 0, 2 * GGML_CUDA_XSTAGE_N_BIG), GGML_CUDA_XSTAGE_SMALL + 1);
+            if (piece < n) {   // the decision's line: a split copy (the pin lines below show what it pinned)
+                GGML_LOG_WARN("%s: %.0f MiB CUDA%d -> CUDA%d crosses in pieces of %.0f MiB (RAM pool block %.1f MiB, largest staging block %.0f MiB)\n", __func__,
+                              n / 1048576.0, ctx_src->device, ctx_dst->device, piece / 1048576.0, unit / 1048576.0, ring_max / 1048576.0);
+            }
+        }
     }
     for (size_t off = 0; off < n; off += piece) {
         const size_t m = std::min(piece, n - off);

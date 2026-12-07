@@ -1626,6 +1626,14 @@ static size_t rp_heap_take(char * at, size_t want) {
     }
     return 0;
 }
+GGML_API size_t ggml_rampool_block_max_fork(void) {   // the largest block of any class (an expert slice of this model), 0: no pool
+    rp_pool * p = g_rp;
+    if (p == nullptr) { return 0; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    size_t m = 0;
+    for (const auto & c : p->cls) { m = std::max(m, c.size); }
+    return m;
+}
 GGML_API size_t ggml_rampool_block_of_fork(const void * chunk) {   // the block size of the class that owns this chunk, 0: none
     rp_pool * p = g_rp;
     if (p == nullptr) { return 0; }
