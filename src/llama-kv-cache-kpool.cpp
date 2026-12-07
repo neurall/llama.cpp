@@ -459,7 +459,17 @@ llama_kv_cache_kpool_context::kpool_access llama_kv_cache_kpool_context::get_kpo
         ggml_context * ctx, int32_t il, int64_t n_embd) const {
     GGML_ASSERT(mem != nullptr);
 
-    return kpool_access(ctx, mem->get_cache()->get_k_storage(il), n_embd);
+    ggml_tensor * k = mem->get_cache()->get_k_storage(il);
+    // fork: one stream: the views cover the cells this call can index (n_kv), not the whole storage. A context sized for the model's maximum
+    // (kv-tail: 1048576 cells, only the zone's cells backed) gave a 20 GiB view; when the scheduler copied it to another backend, CUDA refused
+    // the 2D copy ("invalid argument", GLM-5.3 8 GiB warmup, cache_idx_k_l3, 2026-12-07). Pool indices point at cells below n_kv.
+    if (k->ne[2] == 1) {
+        const int64_t n_kv = std::max<int64_t>(1, std::min<int64_t>(k->ne[1], (int64_t) get_idx()->get_n_kv()));
+        if (n_kv < k->ne[1]) {
+            k = ggml_view_3d(ctx, k, k->ne[0], n_kv, 1, k->nb[1], k->nb[2], 0);
+        }
+    }
+    return kpool_access(ctx, k, n_embd);
 }
 
 // k-pool DSA indexer (glm5-next, qwen4exp QSA)
