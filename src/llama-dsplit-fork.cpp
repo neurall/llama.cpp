@@ -3427,9 +3427,16 @@ double llama_dsplit_kernel_share_fork(long * gen) {
 }
 
 bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
+    const int64_t t_lk0 = ggml_time_us();
     std::lock_guard<std::mutex> lk(g_mu);
+    const int64_t t_lk1 = ggml_time_us();
     if (n_tokens >= 64) {   // the load-time timing's lines, once (they were written while the parameter fit muted the log)
         std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
+        {   // fork: q35 one card, first request 2026-12-07: 0.86 s between the pass plan and this function's first line (b17509: 17 ms); which lock waited
+            static bool said = false;
+            const int64_t t_lk2 = ggml_time_us();
+            if (!said && t_lk2 - t_lk0 > 50000) { said = true; LLAMA_LOG_WARN("split planner: the first decision waited %.0f ms for the plan lock and %.0f ms for the bench lock\n", (t_lk1 - t_lk0) / 1e3, (t_lk2 - t_lk1) / 1e3); }
+        }
         if (!g_bench_logged && !g_bench_log.empty()) { g_bench_logged = true; LLAMA_LOG_WARN("%s", g_bench_log.c_str()); }
     }
     {   // the look at the cards (sysfs reads, a device query) is 67 to 80 us: a decode token takes it at most once a second, a prompt pass always
