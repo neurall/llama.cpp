@@ -37,5 +37,29 @@ int main() {
     unsigned char * z = (unsigned char *) ph::alloc(h, 1000); memset(z, 7, 1000); ph::release(h, z);
     z = (unsigned char *) ph::calloc(h, 10, 100); for (int i = 0; i < 1000; ++i) { assert(z[i] == 0); }
     assert(ph::calloc(h, SIZE_MAX / 2, 3) == nullptr);
+    {   // the step: one growth of the measured demand serves the request's allocations; a growth that stops short past the need still serves it
+        ph::heap g; g.base = g.top = g.lim = mem; g.grow = grow; g.ud = mem;
+        const size_t MiB = (size_t) 1 << 20;
+        std::vector<void *> v;
+        for (int i = 0; i < 64; ++i) { v.push_back(ph::alloc(g, MiB)); }
+        const size_t grows_nostep = g.n_grow;
+        for (void * q : v) { ph::release(g, q); }
+        ph::heap s2; s2.base = s2.top = s2.lim = mem; s2.grow = grow; s2.ud = mem; s2.step = 64 * (MiB + 64);
+        assert(ph::reserve(s2, s2.step) >= s2.step);
+        const size_t grows_reserved = s2.n_grow;
+        v.clear();
+        for (int i = 0; i < 64; ++i) { v.push_back(ph::alloc(s2, MiB)); assert(v.back()); }
+        assert(s2.n_grow == grows_reserved);   // nothing grew inside the "request": the reserve covered it
+        assert(grows_nostep >= 32);            // block by block without a step
+        for (void * q : v) { ph::release(s2, q); }
+        // a step bigger than the room: the need is still served (the grow gives a prefix)
+        g_cap = (size_t) (s2.lim - mem) + 4 * MiB;
+        s2.step = (size_t) 1 << 29;
+        void * big = ph::alloc(s2, (size_t) (s2.lim - s2.top) + 2 * MiB);
+        assert(big != nullptr);
+        ph::release(s2, big);
+        g_cap = (size_t) 1 << 30;
+        printf("ok: step: %zu grows block by block, 0 inside the request after one reserve\n", grows_nostep);
+    }
     printf("ok: 400k random allocs/frees (aligned, calloc), contents intact, all merged back, peak lim %zu MiB, grows %zu\n", (size_t) (h.lim - h.base) >> 20, h.n_grow);
 }

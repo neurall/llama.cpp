@@ -20,6 +20,7 @@ struct heap {
     char * bin[NB] = {};
     uint64_t map[NB / 64] = {};
     size_t used = 0, n_grow = 0;
+    size_t step = 0;   // the least one growth asks for (the owner's measure of a request's demand, 0: what the block needs): fewer, bigger takes of the pool's blocks
 };
 
 inline size_t & hd(char * b) { return *(size_t *) b; }
@@ -72,7 +73,9 @@ inline char * take(heap & h, size_t need) {
     }
     if ((size_t) (h.lim - h.top) < need) {
         if (!h.grow) { return nullptr; }
-        const size_t got = h.grow(h.lim, need - (size_t) (h.lim - h.top), h.ud);
+        const size_t short_b = need - (size_t) (h.lim - h.top);
+        size_t got = h.grow(h.lim, short_b > h.step ? short_b : h.step, h.ud);   // the step's part past the need may stop short (a block in use): the need is what counts
+        if (got < short_b && h.step > short_b) { got += h.grow(h.lim + got, short_b - got, h.ud); }   // a grow that gave nothing of a big ask: once more for the need alone
         h.lim += got; h.n_grow += got > 0;
         if ((size_t) (h.lim - h.top) < need) { return nullptr; }
     }
@@ -132,4 +135,9 @@ inline void * calloc(heap & h, size_t a, size_t b) {   // phcalloc: a recycled b
 }
 inline size_t usable(void * p) { char * b = block_of(p); return (size_t) (b + bsize(b) - (char *) p); }
 inline void release(heap & h, void * p) { give(h, block_of(p)); }
+// at least `bytes` granted and unused at the top (a quiet time's growth: no allocation waits for it); returns the bytes granted and unused after it
+inline size_t reserve(heap & h, size_t bytes) {
+    if (h.grow && (size_t) (h.lim - h.top) < bytes) { const size_t got = h.grow(h.lim, bytes - (size_t) (h.lim - h.top), h.ud); h.lim += got; h.n_grow += got > 0; }
+    return (size_t) (h.lim - h.top);
+}
 }

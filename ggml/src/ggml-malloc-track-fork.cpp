@@ -103,6 +103,8 @@ size_t            g_va_size = 0;
 char *            g_fence = nullptr;     // the first pool chunk's start: the heap grows past it only through the pool
 char *            g_ph_limit = nullptr;  // the heap's end inside the pool: the unpinned room the pool left it (ggml_pheap_limit_fork); nullptr: none
 size_t            g_ph_fallback = 0, g_ph_fallback_b = 0;   // allocations the heap could not serve (lock busy, no block)
+std::atomic<size_t> g_out_min{0};      // 0: not counting (before the fill, no pool, the heap off)
+size_t            g_req_take = 0, g_req_fb = 0;   // this request: the pool's blocks the heap took, the bytes of a pool block or more glibc served instead (the heap's demand)
 size_t (*g_ph_take)(char * at, size_t want, int * why) = nullptr;   // the pool gives its blocks at `at` (ggml_pheap_take_fn_fork); why: outside::why of a stop
 int               g_ph_why = 0;          // why the heap's last growth stopped short (outside::why), under g_ph_mu
 struct ph_chunk { char * p; size_t n; };
@@ -152,6 +154,7 @@ size_t ph_grow(char * at, size_t want, void *) {
         const size_t t = g_ph_take(a, std::min(want - got, (size_t) (g_chunks[k].p + g_chunks[k].n - a)), &tw);
         if (t == 0) { g_ph_why = tw ? tw : outside::W_INUSE; break; }
         got += t;
+        g_req_take += t;
     }
     return got;
 }
@@ -179,7 +182,7 @@ void * ph_alloc(size_t n, size_t al, int * why = nullptr) {
     pthread_mutex_lock(&g_ph_mu);
     g_ph_why = 0;
     void * p = ph_on() ? ph::alloc(g_ph, n, al) : nullptr;
-    if (!p && g_ph_state == 1) { g_ph_fallback++; g_ph_fallback_b += n; }
+    if (!p && g_ph_state == 1) { g_ph_fallback++; g_ph_fallback_b += n; if (n >= g_out_min.load(std::memory_order_relaxed) && g_out_min.load(std::memory_order_relaxed) > 0) { g_req_fb += n; } }
     if (!p && why) { *why = g_ph_state != 1 ? outside::W_OFF : g_ph_why ? g_ph_why : outside::W_END; }
     pthread_mutex_unlock(&g_ph_mu);
     t_ph = false;
@@ -204,7 +207,6 @@ size_t libc_usable(void * p) { const size_t h = ((size_t *) p)[-1]; return (h & 
 // (cudaHostAlloc, mapped from its device file) are told by ggml-cuda (ggml_pheap_outside_note_fork).
 outside::ledger     g_out;
 std::atomic_flag    g_out_lock = ATOMIC_FLAG_INIT;
-std::atomic<size_t> g_out_min{0};      // 0: not counting (before the fill, no pool, the heap off)
 std::atomic<size_t> g_out_n{0};        // allocations it holds: a free looks it up only while there are some
 __attribute__((tls_model("initial-exec"))) thread_local bool t_lent = false;   // this thread's allocations now: the pool gave their bytes first
 struct out_guard { out_guard() { while (g_out_lock.test_and_set(std::memory_order_acquire)) {} } ~out_guard() { g_out_lock.clear(std::memory_order_release); } };
@@ -403,7 +405,26 @@ MT_EXP void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want, int *
 MT_EXP void ggml_pheap_outside_on_fork(size_t min_bytes) { pthread_mutex_lock(&g_ph_mu); const bool on = ph_on(); pthread_mutex_unlock(&g_ph_mu); g_out_min.store(on ? min_bytes : 0); }
 // on: the RAM pool gave the bytes of this thread's next allocations first (rp_give, a pin's shrink): they are kept as lent, inside the pool's account; off after them
 MT_EXP void ggml_pheap_lent_fork(bool on) { t_lent = on; }
-MT_EXP bool ggml_pheap_lent_is_fork(void) { return t_lent; }   // the mark is on: the caller asked the pool already (ggml_backend_buft_alloc_buffer asks once)
+MT_EXP bool ggml_pheap_lent_is_fork(void) { return t_lent; }
+// a request starts (no graph runs: the pool's lowest blocks may go): the heap's step becomes the last request's demand (the pool blocks it took and the
+// allocations of a pool block or more glibc served instead), and that much is granted now in one growth, not taken block by block under the request's
+// graphs (a block a graph reads stops a growth, and the allocation goes to glibc outside the pool: 1.07 GiB on Kimi K3.1 32k, t12). The jump is measured,
+// never a fixed size; the first request has none. Returns the bytes granted and unused at the heap's top; *step: the step.
+MT_EXP size_t ggml_pheap_request_fork(size_t * step) {
+    pthread_mutex_lock(&g_ph_mu);
+    size_t room = 0, st = 0;
+    if (ph_on()) {
+        st = g_req_take + g_req_fb;
+        g_ph.step = st;
+        t_ph = true;   // the grow runs the pool's take: nothing it allocates comes back here
+        room = ph::reserve(g_ph, st);
+        t_ph = false;
+        g_req_take = g_req_fb = 0;   // after the reserve: its own take is not the next request's demand
+    }
+    pthread_mutex_unlock(&g_ph_mu);
+    if (step) { *step = st; }
+    return room;
+}   // the mark is on: the caller asked the pool already (ggml_backend_buft_alloc_buffer asks once)
 // memory no hook sees: the GPU driver's pinned pages (cudaHostAlloc maps them from its device file). bytes 0: freed
 MT_EXP void ggml_pheap_outside_note_fork(void * p, size_t bytes) {
     if (bytes > 0) { out_add(p, bytes, outside::W_DRIVER); } else { out_del(p); }
@@ -502,6 +523,7 @@ MT_EXP void ggml_pheap_take_fn_fork(size_t (*)(char *, size_t, int *)) {}
 MT_EXP void ggml_pheap_outside_on_fork(size_t) {}
 MT_EXP void ggml_pheap_lent_fork(bool) {}
 MT_EXP bool ggml_pheap_lent_is_fork(void) { return false; }
+MT_EXP size_t ggml_pheap_request_fork(size_t * step) { if (step) { *step = 0; } return 0; }
 MT_EXP void ggml_pheap_outside_note_fork(void *, size_t) {}
 MT_EXP void ggml_pheap_outside_fork(size_t * a, size_t * b, size_t * c, size_t * d) { *a = *b = *c = *d = 0; }
 MT_EXP void ggml_pheap_outside_report_fork(void (*)(const char *), bool) {}
