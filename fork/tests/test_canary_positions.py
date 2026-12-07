@@ -117,6 +117,15 @@ class CanaryPositions(unittest.TestCase):
         n2 = run.canary_note(5, want, miss2, [300], True, "", None, run.canary_omitted(gap, want, miss2))
         self.assertIn("recall skip", n2)
 
+    def test_garbage_at_limit_is_not_cut(self):
+        """row 43531: 2980 tokens of "record=100", "record=101" ... and no record of the prompt, at the limit: LOST from the start, not CUT"""
+        want = {f"R-{1000 + i}": str(2000 + i) for i in range(4)}
+        out = "\n".join(f"record={100 + i}" for i in range(50))
+        got, miss, cut = run.canary_verdict(out, want, 2980, True)
+        self.assertIsNone(cut)
+        n = run.canary_note(got, want, miss, [10, 20, 30, 40], True, "", cut, run.canary_omitted(out, want, miss))
+        self.assertIn("LOST from prompt tokens 10 on (records 1-4", n)
+
     def test_stored_w10_answer(self):
         """the stored rows of bug 39 (runs.db outputs, W10 rel_ergo_t14_w10 / pkg_mtp_w10, 2026-12-07 17:25-17:28) judged again: cut, every reached record right"""
         import sqlite3, zlib
