@@ -15529,3 +15529,8 @@ mtp_fold_rc3c-e2g-lm-split-pf12k1k,2026-12-07 09:52:49,bench /mw5/ergo/Ergo-IQ2_
 mtp_fold_rc3c-e2g-passes-split-pf12k1k,2026-12-07 10:10:25,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds mtp_fold_rc3c variants v test pf12k n=2,,
 rel_q6a-glm35-pf12k1k,2026-12-07 10:21:05,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_q6a variants v test pf12k n=2,,
 rel_ergo_t3-ds-i-sp-pf14k1k,2026-12-07 10:52:02,bench /m/ds/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf builds rel_ergo_t3 variants v test pf14k n=2,,
+rel_ergo_t3-rg8g-qwen4-12k-pf12k1k,2026-12-07 10:55:00,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
+rel_ergo_t3-rg8g-ink2m-12k-pf12k1k,2026-12-07 10:56:36,bench /m/i/3/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
+rel_ergo_t3-e2g-lm-split-pf12k1k,2026-12-07 10:58:08,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
+rel_ergo_t3-glm35-pf12k1k,2026-12-07 11:03:24,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
+rel_ergo_t3-e2g-passes-split-pf12k1k,2026-12-07 11:05:29,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
