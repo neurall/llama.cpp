@@ -1701,7 +1701,7 @@ void common_spec_auto_pick_fork(common_params & params) {
                 char x[200];
                 snprintf(x, sizeof x, "%s%s: %s", room.empty() ? "" : "; ", names[i].c_str(), none_cap.k4 == 0 ? "waits for the start without a draft to measure the KV room" :
                          (std::to_string(none_cap.k4) + " q4_0 tokens without it, " + std::to_string(none_cap.k4 - std::min<uint64_t>(none_cap.k4, spec_auto_room_lost(none_cap, dbytes[i]))) +
-                          " with it, model maximum " + std::to_string(tgt.n_ctx_train) + (ok ? ": kept" : ": out")).c_str());
+                          " with it, f16 holds " + std::to_string(none_cap.f16) + " without it" + (ok ? ": fits" : ": out (a request the cards hold at f16 would not fit at q4_0)")).c_str());
                 room += x;
             }
             if (!ok) { continue; }

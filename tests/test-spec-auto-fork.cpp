@@ -51,7 +51,12 @@ int main() {
     // PC1 24 GB: capacity past the model's maximum with and without the draft: allowed
     spec_auto_cap pc1; pc1.k4 = 900000; pc1.f16 = 300000; pc1.row_f16 = 65536.0;
     CHECK(spec_auto_room_ok(pc1, 1808ull << 20, 262144));
-    CHECK(!spec_auto_room_ok(pc1, 1808ull << 20, 0));                 // no context cap known: any loss refuses
+    CHECK(spec_auto_room_ok(pc1, 1808ull << 20, 0));                  // judged against the f16 range, not the model maximum
+    // Inkling 2 Mini on 8 GB: DSpark takes 37538 of 427776 q4_0 tokens, f16 holds 120000 without it: fits (was out under "no loss up to 1M")
+    spec_auto_cap ink; ink.k4 = 427776; ink.f16 = 120000; ink.row_f16 = 65536.0;
+    CHECK(spec_auto_room_ok(ink, (uint64_t) (37538.0 * ink.row_f16 * (double) ink.f16 / (double) ink.k4), 1048576));
+    spec_auto_cap q38w; q38w.k4 = 130816; q38w.f16 = 36000; q38w.row_f16 = 65536.0;   // W10 Qwen3.8: 10650 left with the head, below the f16 range
+    CHECK(!spec_auto_room_ok(q38w, (uint64_t) (120166.0 * q38w.row_f16 * (double) q38w.f16 / (double) q38w.k4), 262144));
     CHECK(spec_auto_room_ok(pc1, 0, 0));                              // the target's own MTP layers: no extra bytes
     CHECK(!spec_auto_room_ok(spec_auto_cap{}, 1, 262144));             // none never measured: no draft yet
     CHECK(spec_auto_cap_parse(spec_auto_cap_str(pc1).c_str()).k4 == 900000);
