@@ -1061,7 +1061,24 @@ static std::atomic<size_t> g_ram_low{SIZE_MAX};
 static std::atomic<size_t> g_req_low{SIZE_MAX};   // the least RAM available since this request began (rp_request_begin): its fall sizes the next start's give-back
 static size_t g_req_avail0 = 0;   // RAM available when the request began (after its give-back); the sampler thread reads it for a log line only
 static std::atomic<bool> g_req_under_said{true};   // the under-floor line of this request is out (rp_request_begin clears it)
-static void ram_under_floor_report(size_t a);           // below: the live allocations when a request takes RAM under the floor
+extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
+// a request took the available RAM under the system's floor: what this process holds, once per request (bug-log 30: K3.1 32k fell 5.0 to 0.6 GiB in its prompt, nothing logged)
+static void ram_under_floor_report(size_t a) {
+    size_t anon = 0, lck = 0;
+#ifdef __linux__
+    if (FILE * f = fopen("/proc/self/status", "r")) {
+        char line[128]; size_t v = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "RssAnon: %zu", &v) == 1) { anon = v << 10; } else if (sscanf(line, "VmLck: %zu", &v) == 1) { lck = v << 10; }
+        }
+        fclose(f);
+    }
+#endif
+    LLAMA_LOG_WARN("moe-cache: INV-RAM: available %.2f GiB under the floor %.2f GiB inside a request (it started at %.2f GiB): process anon %.2f GiB, locked %.2f GiB, unlocked anon %.2f GiB%s\n",
+            a / 1073741824.0, ram_floor_bytes() / 1073741824.0, g_req_avail0 / 1073741824.0, anon / 1073741824.0, lck / 1073741824.0,
+            (anon > lck ? anon - lck : 0) / 1073741824.0, getenv("LLAMA_MALLOC_TRACK") ? "; live allocations follow" : " (LLAMA_MALLOC_TRACK=1 names the allocations)");
+    ggml_malloc_track_report_fork([](const char * l) { LLAMA_LOG_WARN("%s\n", l); });
+}
 static void ram_sample() {
     const size_t a = ram_avail_bytes();
     if (a < ram_floor_bytes() && !g_req_under_said.exchange(true)) { ram_under_floor_report(a); }
@@ -11523,23 +11540,6 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
 // stats.log RPL and the log: what the pool served since the last line (per request, at exit). RAM share = asked found in the pool; SSD = read into the pool now + refused (old path)
 extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
 static void mt_line(const char * l) { LLAMA_LOG_WARN("%s\n", l); }
-// a request took the available RAM under the system's floor: what this process holds, once per request (bug-log 30: K3.1 32k fell 5.0 to 0.6 GiB in its prompt, nothing logged)
-static void ram_under_floor_report(size_t a) {
-    size_t anon = 0, lck = 0;
-#ifdef __linux__
-    if (FILE * f = fopen("/proc/self/status", "r")) {
-        char line[128]; size_t v = 0;
-        while (fgets(line, sizeof line, f)) {
-            if (sscanf(line, "RssAnon: %zu", &v) == 1) { anon = v << 10; } else if (sscanf(line, "VmLck: %zu", &v) == 1) { lck = v << 10; }
-        }
-        fclose(f);
-    }
-#endif
-    LLAMA_LOG_WARN("moe-cache: INV-RAM: available %.2f GiB under the floor %.2f GiB inside a request (it started at %.2f GiB): process anon %.2f GiB, locked %.2f GiB, unlocked anon %.2f GiB%s\n",
-            a / 1073741824.0, ram_floor_bytes() / 1073741824.0, g_req_avail0 / 1073741824.0, anon / 1073741824.0, lck / 1073741824.0,
-            (anon > lck ? anon - lck : 0) / 1073741824.0, getenv("LLAMA_MALLOC_TRACK") ? "; live allocations follow" : " (LLAMA_MALLOC_TRACK=1 names the allocations)");
-    ggml_malloc_track_report_fork(mt_line);
-}
 static void rp_log(const char * when) {
     ggml_malloc_track_report_fork(mt_line);
     {
