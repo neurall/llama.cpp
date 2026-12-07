@@ -9,3 +9,8 @@ date,list,out,model,build,prompt_tokens,prompt_ms_per_tok_run2,decode_ms_per_tok
 2026-11-25,relgate1k,1k,mimo,room_moves_not_evicts b16835,,0.7272,21.505,1375.1,46.5,
 2026-11-25,relgate1k,1k,qni4,rel_multissd4 b16041,,0.3759,12.893,2660.1,77.56,
 2026-11-25,relgate1k,1k,qni4,room_moves_not_evicts b16835,,0.3855,12.686,2593.8,78.83,
+2026-12-07,relgate1k night-cap 120W,1k,qwen3.6-35b,rel17509 b17509,13744,0.6146,28.588,1627.0,34.98,1590.1
+2026-12-07,relgate1k night-cap 120W,1k,qwen3.6-35b,mtp_fold_rc1 b17981,13744,0.6736,28.514,1484.5,35.07,1203.3
+2026-12-07,relgate1k night-cap 120W,1k,glm-5.3-flash,mtp_fold_rc1 b17981,12438,5.4348,117.096,184.0,8.54,177.4
+2026-12-07,relgate1k night-cap 120W,1k,mimo,mtp_fold_rc1 b17981,,4.0339,74.074,247.9,13.5,234.0
+2026-12-07,relgate1k night-cap 120W,1k,qni4,mtp_fold_rc1 b17981,13786,2.2311,64.144,448.2,15.59,415.9

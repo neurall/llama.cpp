@@ -1025,12 +1025,12 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | 7ad1f5381: the snapshot is taken again at the server's ready point (llama_moe_boot_wait_fork) |
 | class | stale-number (a value measured at another moment than where it is used) |
 
-## 26. Ergo two cards: xstage staging still pinned outside the RAM pool, RAM guard kill , OPEN
+## 26. Ergo two cards: run.py's guard killed the server during the RAM pool fill (1 of 2 starts) , OPEN
 
 | | |
 |---|---|
-| found | 2026-12-07 e2g-passes-split on rc3c row 43222 (GUARD 10:11:33: MemAvailable 119 GiB, swap-out 6622 pages/s, pressure 45) |
-| symptom | every staging block: `the RAM pool gave 0 MiB for it first` (e968f2a3f's hook) |
-| cause | the hook's non-forced shrink cannot give mid-graph: a chunk goes only whole, with no block read by this graph or the one before, and a prompt pass reads a block of every chunk (the same limit rp_begin_grow's comment names) |
-| next | the stage's blocks from the pool's own pinned chunks (pinned already, no second pin), or sized at the pass decision between calls (shrink_now) |
-| class | pool-owner (host side) |
+| found | 2026-12-07 e2g-passes-split on rc3c row 43222 (GUARD 10:11:33: MemAvailable 119.2 GiB, swap-out 6622 pages/s, memory pressure some 45.1, full 44.8); the rerun 43223 loaded fine |
+| symptom | killed at the pool's fill (log ends at `rampool: class 0 ... blocks by heat`), with RAM free: the kill is on PSI full > 40, not on available RAM |
+| cause | not settled: the fill pins about 225 GiB in place while it reads (mlock + register), page reclaim and compaction stall every task; first read was the cross-card staging pin (the hook gives 0 MiB mid-graph), but those blocks are 4-248 MiB and came after the load |
+| next | the fill's PSI over time (watch log) on a start; pin in smaller steps or after compaction; guard: PSI full during the load phase with RAM free above the floor is a stall to report, not an OOM to kill |
+| class | pool-owner (host side) / harness guard |
