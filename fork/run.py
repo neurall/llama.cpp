@@ -1404,10 +1404,15 @@ GREEDY = {"temperature": 0, "top_p": 1, "top_k": 1}
 def canary_text(src, n_tok, k=5):
     """--canary N: about N tokens of the source with k record codes hidden in comment lines across it, and a question at the end that only a correct
     prompt pass can answer (user 2026-11-03: "a complex prompt that cannot be answered correctly with corrupt memory", before any poison bug fishing).
-    Returns the text and the wanted {record: code}; deterministic per N"""
-    rnd = random.Random(n_tok)
+    --canary-k K spreads K records (one every N/K tokens): a copied code has a margin no rounding at a batch boundary moves, so a wrong one marks the
+    cells it sat in as computed wrong or overwritten, and their positions name the pass (user 2026-12-07: "logit tests crafted to detect ppl noise vs
+    randomly overwritten matrices in random place"). Returns the text and the wanted {record: code}; deterministic per N and K"""
+    rnd = random.Random(n_tok if k == 5 else n_tok * 1000 + k)
     body = src[:int(n_tok * 3.8)]   # ~3.8 characters per token of code on the tokenizers here: the list sets -c with room to spare
-    want = {f"R-{rnd.randrange(1000, 10000)}": str(rnd.randrange(1000, 10000)) for _ in range(k)}
+    want = {}
+    while len(want) < k:   # distinct records (k draws of 9000 ids collide from about a hundred on)
+        rid = f"R-{rnd.randrange(1000, 10000)}"
+        if rid not in want: want[rid] = str(rnd.randrange(1000, 10000))
     cuts = sorted(body.rfind("\n", 0, int(len(body) * f)) + 1 for f in [(i + 0.5) / k for i in range(k)])
     parts, last = [], 0
     for c, (rid, code) in zip(cuts, want.items()):
@@ -1418,9 +1423,11 @@ def canary_text(src, n_tok, k=5):
     return "".join(parts) + q, want
 
 
-def canary_score(out, want):
-    """record codes the answer gives right (any separator, the last 20 characters before the code)"""
-    return sum(bool(re.search(re.escape(rid) + r"\D{0,20}" + code + r"(?!\d)", out or "")) for rid, code in want.items())
+def canary_score(out, want, missed=None):
+    """record codes the answer gives right (any separator, the last 20 characters before the code); missed: the list gets the records it got wrong, in prompt order"""
+    ok = [bool(re.search(re.escape(rid) + r"\D{0,20}" + code + r"(?!\d)", out or "")) for rid, code in want.items()]
+    if missed is not None: missed += [i for i, g in enumerate(ok) if not g]
+    return sum(ok)
 ANTILOOP = {"repeat_penalty": 1.15, "repeat_last_n": 256}   # --antiloop: the same penalty for every build of a cell; it changes the text, so a loop-prone base model (OLMoE) produces a real answer. Speed and cache hit rate are not touched by it (a sampler step on the logits)
 if sys.argv[1:2] == ["run"] and "-al" in sys.argv:   # run ... -al: the same switch on demand for a list run (a cell option of its own, so no other subcommand's -al is touched)
     sys.argv.remove("-al"); sys.argv.insert(1, "--antiloop")
@@ -3804,7 +3811,8 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             _pf_text = OVR.get("prefix", "") + _pf_text
             _canary = int(OVR.get("canary") or 0)
             if _canary:
-                _pf_text, _canary_want = canary_text(_pf_text, _canary)
+                _canary_k = int(OVR.get("canary_k") or 5)
+                _pf_text, _canary_want = canary_text(_pf_text, _canary, _canary_k)
             _pf_cache = bool(env.get("RUN_CACHE_PROMPT"))   # a row's --env RUN_CACHE_PROMPT=1: the request may reuse a stored prompt state (the SSD KV tier's test; off: every run computes its prompt)
             if OVR.get("prefix") or _canary:   # an instruction (12kin_1kout_code_review): an instruct model needs its chat template or a long answer loops, so it goes through the chat endpoint
                 res, logf = server_run(build, env, args, "/v1/chat/completions",
@@ -3916,11 +3924,14 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             row.update(cache_stats(open(logf).read()))
             row.update(ok=1 if row.get("pp_tps") or __import__("runcheck").box_ok(row.get("note"), row.get("tps")) else 0, args=" ".join(args))   # a boxed row without a prompt rate keeps its measured decode (runcheck.box_ok)
             if _canary:   # exact answer check: a wrong code means the prompt was computed wrong (or the model cannot recall it: compare with a stock or one-card row)
-                _got = canary_score(row["output"], _canary_want)
-                row["note"] = f"canary {_got}/{len(_canary_want)} | " + str(row.get("note") or "")
+                _miss = []
+                _got = canary_score(row["output"], _canary_want, _miss)
+                # the records sit at (i + 0.5) / K of the prompt: the tokens of the wrong ones name the passes that computed them
+                _at = [int((i + 0.5) / len(_canary_want) * _canary) for i in _miss]
+                row["note"] = f"canary {_got}/{len(_canary_want)}" + (f" wrong at tokens ~{','.join(map(str, _at[:24]))}" if _at else "") + " | " + str(row.get("note") or "")
                 if _got < len(_canary_want):
                     row["ok"] = 0
-                    print(col("1;91", f"    CANARY FAILED: {_got} of {len(_canary_want)} record codes right; wanted {_canary_want}"), flush=True)
+                    print(col("1;91", f"    CANARY FAILED: {_got} of {len(_canary_want)} record codes right; wrong: records {_miss} at about tokens {_at}"), flush=True)
                 else:
                     print(col("1;92", f"    canary: {_got} of {len(_canary_want)} record codes right"), flush=True)
             return row
@@ -5392,7 +5403,7 @@ def set_overrides(a):
             GREEDY[k] = json.loads(v)   # numbers, true / false
         except ValueError:
             GREEDY[k] = v
-    for k in ("prompt", "tokens", "ctx", "pidx", "repeat", "clamp", "vary", "par", "lead", "chat", "nothink", "gen", "canary", "state_from"):
+    for k in ("prompt", "tokens", "ctx", "pidx", "repeat", "clamp", "vary", "par", "lead", "chat", "nothink", "gen", "canary", "canary_k", "state_from"):
         if getattr(a, k, None) is not None:
             OVR[k] = getattr(a, k)
     if OVR.get("gen") is not None: a.test = "gen"   # --gen on any run: generated prompts in place of the test's own
@@ -5962,6 +5973,12 @@ def cmd_remote(a):
         cut = txt[:int(a.clamp * CHARS_PER_TOKEN)]
         if isinstance(msg["content"], str): msg["content"] = cut
         else: msg["content"][0]["text"] = cut
+    _can = int(getattr(a, "canary", 0) or 0); _can_want = None
+    if _can:   # the same canary prompt as a local cell (canary_text on the same source), scored here on the answers it leaves (bug-log 36)
+        _ctext, _can_want = canary_text(open(config.prompt_path("src128k" if _can > 12500 else "src12k")).read(), _can, int(getattr(a, "canary_k", 0) or 5))
+        rq["messages"] = [{"role": "user", "content": _ctext}]
+        rq["reasoning_format"] = "none"
+        if getattr(a, "nothink", False): rq["chat_template_kwargs"] = {"enable_thinking": False}
     body = json.dumps(rq); sha = hashlib.sha1(body.encode()).hexdigest()[:16]   # the final request (clamped, tweaked, antiloop): kept on the machine by content, uploaded once, reused by every later cell
     pf = f'{m["root"]}{S}prompts{S}{sha}.json'
     if "ok" not in remote_sh(m, f'if exist "{pf}" echo ok' if W else f"test -s {pf} && echo ok", 30):
@@ -6101,6 +6118,11 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
         rows.append(dict(_ss, start_ts=time.strftime("%F %T", time.localtime(_now - _el)), end_ts=time.strftime("%F %T", time.localtime(_now)), wall_s=_el,
                          tps=t.get("predicted_per_second"), pp_tps=t.get("prompt_per_second"), n_gen=t.get("predicted_n"), output=txt, ok=0 if loop or not t else 1, args=a.args,
                          note=f"remote {m['ssh']}:{run}" + (" LOOP" if loop else "") + (f" {err}" if err else "")))
+        if _can_want:   # exact answer check, as a local canary cell: a wrong code marks the pass that computed it; no record at all is a fail too
+            _miss = []; _got = canary_score(txt, _can_want, _miss); _at = [int((i + 0.5) / len(_can_want) * _can) for i in _miss]
+            rows[-1]["note"] = f"canary {_got}/{len(_can_want)}" + (f" wrong at tokens ~{','.join(map(str, _at[:24]))}" if _at else "") + " | " + rows[-1]["note"]
+            if _got < len(_can_want): rows[-1]["ok"] = 0
+            print(f"request {r}: canary {_got} of {len(_can_want)} record codes right" + (f"; wrong: records {_miss} at about tokens {_at}" if _miss else ""), flush=True)
         if err: print(f"request {r}: server error: {err}")
         print(f"request {r}: prompt {t.get('prompt_n')} tokens {t.get('prompt_per_second') or 0:.1f} t/s | decode {t.get('predicted_n')} tokens {t.get('predicted_per_second') or 0:.2f} t/s"
               f" | {len(w)} words, distinct 4-grams {len(g4)}{' LOOP' if loop else ''}")
@@ -6550,6 +6572,7 @@ def add_overrides(sub):
     sub.add_argument("--gen", help="generated prompts in place of the test's own, repetition k = prompt k: in=A:B,out=A:B,task=kinds of GEN_TASKS (latin|french|german|medical|legal|equations|scifi|py|js|cpp|java|html|code|prose|explain|data|math|chat) or free text,topic=a|b,seed=N,first=K (see gen_prompt; '' = defaults)")
     sub.add_argument("--canary", type=lambda v: int(float(v[:-1]) * 1000) if v.lower().endswith("k") else int(v), metavar="N[k]",
                      help="pf tests: about N tokens of the source with 5 record codes hidden in it and a question at the end; the answer is checked exactly (a wrong code fails the row)")
+    sub.add_argument("--canary-k", type=int, metavar="K", help="--canary: K records spread over the prompt (default 5): the wrong ones' token positions name the passes that computed them")
     sub.add_argument("--state-from", metavar="DIR", help="put a saved learned state back before the server starts (a state_snap path of runs.db: moe-state.ini and the model's globalhot.ini of a best run)")
     sub.add_argument("--nothink", action="store_const", const=True, help="chat tests (tetrisc, edit4c ...): reasoning off (chat_template_kwargs enable_thinking=false), the answer is the text itself")
     sub.add_argument("--lead", type=int, help="first a request with a prompt of about N tokens to the same server, then the measured one (the KV grows, then shrinks)")
@@ -11385,7 +11408,7 @@ def _run_list_remote(o, rows, name, m, here, bad):
                     CLAMPED_SHOWN.add((base, mx)); print(f"[{name}] {base} holds {ctx_train} tokens of context: the prompt is cut to about {mx} tokens", flush=True)
             cmd = [sys.executable, os.path.abspath(__file__), "rcell", tag, found, r["_b"], str(r["n"] or 2), r["test"], args, "--machine", o.machine, "--req", os.path.join(here, req), "--clamp", str(mx or 0),
                    "--results", f"{QDIR}/{tag}-{r['test']}.run.out", "--slots", REMOTE_SLOTS[0], "--campaign", key]
-            cmd += [x for kv in re.findall(r"--env\s+(\S+=\S*)", r.get("extra") or "") for x in ("--env", kv)]   # a list row's --env reaches the machine's server (2026-11-26: GGML_CUDA_STREAMS=0 on W10 was dropped)
+            cmd += remote_extra_flags(r.get("extra") or "")
             if not o.dry and not m["win"]: live_clear(); push_build(m, r["_b"])   # a build the machine does not have yet goes there first (once)
             if o.dry: print(f"[{name}] {tag} on {o.machine}: {found} {r['test']} -n {r['n'] or 2} args: {args}", flush=True); continue
             if m["win"]: require_gpu_free(m)
@@ -11408,11 +11431,22 @@ def _run_list_remote(o, rows, name, m, here, bad):
     finally: REMOTE_SLOTS[0] = None
 
 
+def remote_extra_flags(extra):
+    """the rcell flags of a list row's extra options that the remote cell honours: --env K=V (the machine's server; 2026-11-26: GGML_CUDA_STREAMS=0 on W10
+    was dropped), --canary N, --canary-k K and --nothink (bug-log 36: the remote path dropped the canary and ran the normal prompt). tests/test_remote_flags.py"""
+    out = [x for kv in re.findall(r"--env\s+(\S+=\S*)", extra) for x in ("--env", kv)]
+    if (c := re.search(r"--canary\s+(\S+)", extra)): out += ["--canary", c.group(1)]
+    if (k := re.search(r"--canary-k\s+(\d+)", extra)): out += ["--canary-k", k.group(1)]
+    if re.search(r"--nothink\b", extra): out += ["--nothink"]
+    return out
+
+
 def cmd_rcell(a):
     """`rcell TAG MODEL BUILD N TEST ARGS --machine ID ...`: one list cell on another machine, the remote counterpart of `cell` (run_list_remote starts it under run_watched)"""
     for k in range(4):   # a looping answer is stored as a failed run and repeated with k newlines added to the prompt (as for a local cell)
         try: cmd_remote(argparse.Namespace(id=a.machine, what="test", builds=[a.build], model=a.model, req=a.req, clamp=int(a.clamp or 0), tweak=k, path="/v1/chat/completions", args=a.args, n=int(a.n), stats=False, record=True,
-                                  tail="run", campaign=a.campaign, test=ALIASES.get(a.test, a.test), results=a.results, slots=a.slots, env=a.env))
+                                  tail="run", campaign=a.campaign, test=ALIASES.get(a.test, a.test), results=a.results, slots=a.slots, env=a.env,
+                                  canary=a.canary, canary_k=a.canary_k, nothink=a.nothink))
         except SystemExit as e:
             if e.code != 3 or k == 3: raise   # 3 = loop: repeat; any other code ends the cell
             print(f"loop: repeating ({k + 1}/3) with {k + 1} newline(s) added to the prompt", flush=True)
@@ -11546,7 +11580,7 @@ def cmd_cell(a):
         args += " --moe " + hog
     out = os.path.join(Q5, f"{a.tag}-{a.test}.run.out")
     cmd = ["timeout", "5400", sys.executable, os.path.abspath(__file__), "bench", "--models", a.model, "--builds", a.builds, "--variant", "v=" + args, "--variants", "v",
-           "-t", a.test, "-n", str(a.n), "--no-probe", "--campaign", f"{a.tag}-{a.test}"] + (["--keep-loops"] if a.keep_loops else []) + (["--warm"] if a.warm else []) + (["--keep-server"] if a.keep_server else []) + (["--clean-state"] if a.clean_state else []) + (["--wrap", a.wrap] if a.wrap else []) + (["--ctx", str(a.ctx)] if a.ctx else []) + (["--tokens", str(a.tokens)] if a.tokens else []) + (["--lead", str(a.lead)] if a.lead else []) + (["--clamp", str(a.clamp)] if a.clamp else []) + (["--vary"] if getattr(a, "vary", None) else []) + (["--prompt", a.prompt] if getattr(a, "prompt", None) else []) + (["--chat", a.chat] if getattr(a, "chat", None) else []) + (["--nothink"] if getattr(a, "nothink", None) else []) + (["--canary", str(a.canary)] if getattr(a, "canary", None) else []) + (["--gen", a.gen] if getattr(a, "gen", None) is not None else []) + (["--state-from", a.state_from] if getattr(a, "state_from", None) else [])
+           "-t", a.test, "-n", str(a.n), "--no-probe", "--campaign", f"{a.tag}-{a.test}"] + (["--keep-loops"] if a.keep_loops else []) + (["--warm"] if a.warm else []) + (["--keep-server"] if a.keep_server else []) + (["--clean-state"] if a.clean_state else []) + (["--wrap", a.wrap] if a.wrap else []) + (["--ctx", str(a.ctx)] if a.ctx else []) + (["--tokens", str(a.tokens)] if a.tokens else []) + (["--lead", str(a.lead)] if a.lead else []) + (["--clamp", str(a.clamp)] if a.clamp else []) + (["--vary"] if getattr(a, "vary", None) else []) + (["--prompt", a.prompt] if getattr(a, "prompt", None) else []) + (["--chat", a.chat] if getattr(a, "chat", None) else []) + (["--nothink"] if getattr(a, "nothink", None) else []) + (["--canary", str(a.canary)] if getattr(a, "canary", None) else []) + (["--canary-k", str(a.canary_k)] if getattr(a, "canary_k", None) else []) + (["--gen", a.gen] if getattr(a, "gen", None) is not None else []) + (["--state-from", a.state_from] if getattr(a, "state_from", None) else [])
     env = dict(os.environ, PERF_LD_EXTRA=U, NVIDIA_SMI=SMI, PERF_LOG=LOG_LETTERS)   # r unless the caller set PERF_LOG (PERF_LOG=rp run ...: the periodic cache stats reach the server's --moe log=)
     if os.path.ismount("/mnt/huge1g") and not nomount and not too_big: env["GGML_CUDA_HUGEFS"] = "/mnt/huge1g"   # no pool mounted: the binary pins from ordinary RAM
     if env.get("PERF_WATCH"): env.setdefault("PERF_ANSWER", os.path.join(Q5, f"{a.tag}-{a.test}.answer.txt"))   # debug cells: the text the server streamed, kept even when it crashed or the cell was stopped
@@ -11619,7 +11653,7 @@ def cmd_cell(a):
     return 0
 # lines that fail a cell (robustness review 2026-11-14: a check that only logs caught nothing): the graph planner's unread tensors and a probe far above the first
 # reserve (tests/test-graphcheck-fork.cpp), the cache's and the split planner's invariants, the pool ledger's overlaps, the pool guard, a short CUDA scratch, NaN checks
-ENGINE_CHECK = re.compile(r"galloc: UNREAD .*largest|GRAPH JUMP|moe-cache: INV |split planner: INV |pool-ledger: OVERLAP|pool-guard: VIOLATION|SCRATCH SHORT|nan-check: graph |pool-dump: first NaN|moe-cache: OFF, no expert layer can be cached")   # the last: the cache asked for (placement cache) and left with no layer, the run is stock expert placement (Inkling 2 fused gate_up, 2026-11-28)
+ENGINE_CHECK = re.compile(r"galloc: UNREAD .*largest|GRAPH JUMP|moe-cache: INV |split planner: INV |pool-ledger: OVERLAP|pool-guard: VIOLATION|kv-move: VIOLATION|SCRATCH SHORT|nan-check: graph |pool-dump: first NaN|moe-cache: OFF, no expert layer can be cached")   # the last: the cache asked for (placement cache) and left with no layer, the run is stock expert placement (Inkling 2 fused gate_up, 2026-11-28)
 def engine_check_lines(paths, t0, skip=None):
     """The lines of ENGINE_CHECK in the server logs written since t0 (skip: bytes at a log's start that are not this cell's, a kept server's earlier requests)."""
     found = []
@@ -14410,6 +14444,9 @@ if __name__ == "__main__":
     for x in ("--machine", "--req", "--results", "--slots", "--campaign"): rc.add_argument(x)
     rc.add_argument("--env", action="append", default=[], help="K=V for the server on the machine (a list row's --env)")
     rc.add_argument("--clamp", type=int, default=0)
+    rc.add_argument("--canary", type=lambda v: int(float(v[:-1]) * 1000) if v.lower().endswith("k") else int(v), default=0, help="the list row's --canary: the prompt built and scored here")
+    rc.add_argument("--canary-k", type=int, default=0)
+    rc.add_argument("--nothink", action="store_true")
     sp.add_parser("schedule", help="set the GPU power limits and the CPU clock cap to the day/night schedule now (night: 2 GHz CPU, until NIGHT_END_H)")
     rm = sp.add_parser("remote", help="a server test on a machine reached over ssh: remote ID push BUILD... | remote ID test BUILD --model PATH (server and request run there, files tailed here)")
     rm.add_argument("id", help="a machine from `run.py machine` (the ssh target may be an alias from ~/.ssh/config)")
@@ -14543,6 +14580,7 @@ if __name__ == "__main__":
     ce.add_argument("--clamp", type=lambda v: int(float(v[:-1]) * 1000) if v.lower().endswith("k") else int(v), help="cut the prompt to N[k] tokens (pf128k clamped to 48k = a 48k prompt)")
     ce.add_argument("--vary", action="store_const", const=True, help="with --clamp: every run the next slice of the prompt text")
     ce.add_argument("--canary", type=lambda v: int(float(v[:-1]) * 1000) if v.lower().endswith("k") else int(v), help="pf tests: N[k] tokens with 5 hidden record codes, answer checked exactly")
+    ce.add_argument("--canary-k", type=int, help="--canary: K records spread over the prompt (default 5)")
     ce.add_argument("--state-from", metavar="DIR", help="bench --state-from: every run of the cell starts from this saved learned state (a state_snap path of runs.db)")
     br = sp.add_parser("branches", help="local branches with commits not in TARGET (counts, dates); --merge a,b,c merges them in the checkout of TARGET (refuses on another branch or a dirty tree)")
     br.add_argument("target", nargs="?", default="prerelease2")

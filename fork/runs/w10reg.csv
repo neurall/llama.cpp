@@ -1,2 +1,3 @@
 name,model,n,test,tokens,args,extra
 w10reg-ink2m-12k,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
+w10reg-ink2m-12k-canary,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,2,pf12k1k,1024,"--moe spec-auto=0","--canary 12k --canary-k 60 --nothink"

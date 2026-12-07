@@ -1,0 +1,10 @@
+# function	reason it may let graph-held pool memory go without draining a scheduler itself (bug-log 37 class: give or move under a running graph)
+kv_move_bytes	the copy primitive: its callers (kv_layout, kv_cv_rot) drain
+kv_layout	callers drain: llama_moe_cache_alias_fork syncs sched before it; kv_tail_grow paths sync at their start
+kv_cv_rot	called from the KV tier convert, which runs between calls after a sync
+rp_raw_free	frees chunks no graph holds (no graph element)
+rp_request_begin	request start: no graph of this request is queued yet
+rp_resize	between calls (call end hook)
+llama_moe_cpu_pool_tick_fork	UNREVIEWED (bug-log 37 open): CPU pool tick
+llama_moe_cache_step_fork	UNREVIEWED (bug-log 37 open): decode step
+llama_moe_cache_bell_fork	UNREVIEWED (bug-log 37 open): bell graph marks
