@@ -1127,6 +1127,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | found | 2026-12-07 same-session A/B (chain39): rel_q6a 1026/1075 i/s, 28.9/29.6 o/s (rows 43266/43267); rel_ergo_t3 894/973 i/s, 27.2/27.5 o/s (43268/43269), day power |
 | release | b17509 crashes at load on this cell (rows 43076-43079): against the last release it is a fix, not a regression |
 | range | ffe5a74b3c (rel_q6a) .. 700587bc4, 116 commits; chain42 runs glm35 on k31rc2 (48), mtp_fold_rc1 (82), rc3c (97), rel_ergo_t6 to narrow it, then a bisect by builds |
+| narrowed (chain42, same session 12:28-12:37) | rel_q6a 1012/1064 i/s 28.3/28.7 o/s; k31rc2 1021/1068, 27.8/28.7 (good); mtp_fold_rc1 891/965, 26.6/28.1; rc3c 886/969; rel_ergo_t6 887/965 (bad): in dc648efd5..9aa8a493b, 34 commits (MTP fold, target park 9f8c6df10, scratch estimate 958f62ff3, indexer views 9aa8a493b, lm/dense picks). Logs: same plan (stream, layer parallel, 1 pass of 12448), the 12434-token pass 11.0 -> 12.0 s, and the 2- and 4-token calls 0.3 -> 0.7 s and 0.2 -> 1.0 s (the 0.86 s stalls of bug 24 on q35: likely one cause). Bisect by builds queued (bisect_glm.py, chain48, run 1 >= 956 i/s good) |
 | class | open until the commit is found |
 
 ## 33. Qwen4 8 GB 12k: run 2's prompt 2173 against 3782 t/s: the request start gave back 4.14 GiB of the RAM pool , FIXED (unverified)
