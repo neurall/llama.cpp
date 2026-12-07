@@ -5011,10 +5011,18 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
                 }
                 break;
             }
-            // fork: a draft graph bigger than its area (a prompt catch-up of a long batch): the area grows to exactly its size, placed again
-            if (attempt < 2 && draft_area_grow_fork(gf)) {
+            // fork: a draft graph bigger than its area (a prompt catch-up of a long batch): the area grows to exactly its size, placed again. Measured on a graph
+            // built for the measure alone: the failed placement split gf, which points its nodes at the split's copies, and gf split once more had tensors no node
+            // read (galloc: "UNREAD mtp_tok_embd-40 GET_ROWS 30 MiB: no node reads it", Qwen4 + MTP catch-up, 2026-12-07; the run itself never had it)
+            if (attempt < 2 && cparams.ctx_other && !cparams.moe_cache && !llama_moe_cache_alias_buffers_fork().empty()) {
                 res->reset();
-                continue;
+                ggml_backend_sched_reset(sched.get());
+                ggml_cgraph * gm = model.build_graph(gparams);
+                const bool grew = gm != nullptr && draft_area_grow_fork(gm);
+                res->reset();
+                if (grew) {
+                    continue;
+                }
             }
             // fork: a split pass with experts on the helpers that does not fit: the experts go back to the expert card (the dense split alone) and the graph is
             // built again; only a dense split alone that does not fit gives the split up for passes of this size
