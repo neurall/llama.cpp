@@ -6582,7 +6582,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     if (!did_optimize) {
                         did_optimize = true;
 
-                        if (memory_update(true)) {
+                        const bool mu = memory_update(true);
+                        if (cparams.moe_cache) { LLAMA_LOG_WARN("%s: the memory refused the batch (pass of %u tokens%s): cache optimization %s\n", __func__, n_ubatch_call, lm_groups.empty() ? "" : ", layer-major", mu ? "changed it, the same pass again" : "changed nothing"); }
+                        if (mu) {
                             LLAMA_LOG_DEBUG("%s: retrying batch size %d after cache optimization\n", __func__, balloc->get_n_tokens());
 
                             continue;

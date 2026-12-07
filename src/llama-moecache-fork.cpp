@@ -8727,6 +8727,14 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
             if (lo_c == SIZE_MAX) { break; }
             const size_t lo = lo_c / pad;
             res = std::min(res, lo * pad);
+            {   // hot path trace (bug-log 29): every prompt pass's slot limit on this card, with what it was judged by
+                size_t used = 0;
+                for (const auto & q : ap.kvt) { if (!q.fixed) { used = std::max(used, q.rows ? q.rows() : 0); } }
+                const size_t lend = lend_at(lo * pad);
+                LLAMA_LOG_WARN("moe-cache: kv-tail %s: slot limit for a %u-token pass: %zu cells (%zu in use, graph %.1f MiB at that many, zone starts %.1f MiB, floor %.1f MiB, rings %.1f MiB, hold %s)\n",
+                        ggml_backend_dev_name(ap.dev), n_tokens, lo * pad, used, lend / 1048576.0, ap.kv_start / 1048576.0, ap.floor_end / 1048576.0,
+                        kvz_fixed_at(ap, (size_t) -1) / 1048576.0, g_cs_live.load() ? "on" : "off");
+            }
             {   // a pass this limit refuses names its numbers (find_slot only prints the limit: "n_tokens = 7064 > size = 0" took a log read to explain, 2026-11-12)
                 size_t used = 0;
                 for (const auto & q : ap.kvt) { if (!q.fixed) { used = std::max(used, q.rows ? q.rows() : 0); } }
@@ -22006,6 +22014,8 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
         // under the hold's own floors (still in force here, as cs_cap saw them and as the slot will see them once cs_apply sets them): judged at the floors of
         // before the hold, the 7008-token chunk passed and the slot refused it 7 ms later at the hold's floor of 7160 MiB (rel_ergo_t9, row 43371)
         const auto clamp_fit = [&](const char * at) {
+            static const bool off = [] { const char * e = moe_opt("lm-clamp"); return e && atoi(e) == 0; }();   // --moe lm-clamp=0: the chunk as cs_cap gave it (bug-log 29 repro)
+            if (off) { return; }
             if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
                 const uint32_t c0 = c;
                 for (auto & a : mc->alias) {
