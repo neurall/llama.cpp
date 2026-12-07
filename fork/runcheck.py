@@ -27,6 +27,9 @@ def flags(r):
     if u is not None and u < LOOP_UNIQ4: f.append(f"repeats itself (uniq4 {u:.2f})")
     n, c = num(r.get("n_gen")), num(r.get("out_chars"))
     if n is not None and n > 1 and c == 0: f.append("no answer text stored")
+    m = re.search(r"canary (\d+)/(\d+)", note)
+    if m and m.group(1) == m.group(2) and "CUT" not in note:   # a canary answer that named every record ended where its task ended: short by design, not cut
+        f = [x for x in f if not x.startswith("short: ")]
     if "boxed: " in note:   # a stock cell measured by the clock (PERF_BOX, the default for stock): cut short and without text by design
         f = [x for x in f if not x.startswith(("short: ", "no answer text"))]
     if str(r.get("judge") or "").startswith("nonsense"):
