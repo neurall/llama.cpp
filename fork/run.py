@@ -1488,7 +1488,7 @@ def canary_note(got, want, miss, at, real, plan="", cut=None, omit=None):
     sk = [str(a) for i, a in zip(miss, at) if i in om]
     out = head
     if wr: out += f" WRONG VALUE at {unit}{','.join(wr[:24])}"
-    if lost: out += f" LOST from {unit}{sk[0]} on (records {m + 1}-{k} never named and the answer ended by itself: damage, not a skip)"
+    if lost: out += f" LOST from {unit}{sk[0]} on (records {m + 1}-{k} never named: damage, not a skip)"
     elif sk: out += f" omitted (named nowhere: a recall skip, no value given) at {unit}{','.join(sk[:24])}"
     return out + tail
 
@@ -1510,7 +1510,9 @@ def canary_verdict(out, want, n_got, at_limit):
     got = canary_score(out, want, miss)
     keys = list(want)
     reached = max((i for i, k in enumerate(keys) if k in (out or "")), default=-1) + 1
-    cut = (n_got, reached) if at_limit and reached < len(keys) else None
+    # a cut needs an answer that was listing the records (reached >= 1): an answer at its limit that names none is garbage (row 43531: "record=100",
+    # "record=101", ... 2980 tokens, no record of the prompt), damage, never "a test without its answer"
+    cut = (n_got, reached) if at_limit and 0 < reached < len(keys) else None
     if cut: miss = [i for i in miss if i < reached]
     return got, miss, cut
 
