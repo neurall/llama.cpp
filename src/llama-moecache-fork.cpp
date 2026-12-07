@@ -24650,6 +24650,10 @@ LLAMA_API void llama_moe_boot_wait_fork() {
     std::unique_lock<std::mutex> wlk(mc->wmtx);
     const size_t n = (size_t) std::count_if(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; });
     mc->dcv.wait(wlk, [mc]() { return mc->stop || (mc->in_flight == 0 && std::none_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; })); });
+    // the first request's expected growth (rp_begin_grow) counts the fall of available RAM from here: what the load still charged after the fill (the pool's own
+    // pages, the boot fill, the context's buffers) is not the request's. Ergo 12k on rc3c (2026-12-07): measured from the fill's end, 222.4 GiB "growth expected",
+    // the request start gave back 220.3 GiB of the pool, decode read 98.9% of its misses from the SSD: 1.1 against 3.5 o/s
+    if (g_rp_ready.load()) { g_rp_avail_filled.store(ram_avail_bytes()); }
     LLAMA_LOG_WARN("moe-cache: ready after all is loaded: weights read %.1f ms, RAM pool grow %.1f ms, boot fill %.1f ms (%zu experts were still queued)\n",
         (t1 - t0) / 1e3, (t2 - t1) / 1e3, (ggml_time_us() - t2) / 1e3, n);
 }
