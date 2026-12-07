@@ -1097,3 +1097,14 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | solved | src/llama-context.cpp: rp_give for what the RAM over the margin lacks before the pin; release at decode start before the repay; both log a line |
 | class | pool-owner (host side): every host buffer a request pins asks the pool first. Guard: run.py engine check `moe-cache: INV rampool` (a give-back that empties the pool) and the RAM guard rows; open: a lint that a host buffer allocation in src/llama-context.cpp sits behind an rp_give |
 | verify | relsmoke k31-2gpu-32k-lm on the next build |
+
+## 31. W10 8 GB Qwen3.8 14k: request refused (kv-fit), spec-auto loaded a 1.8 GiB MTP head on a no-draft row , FIXED (spec-auto off by default)
+
+| | |
+|---|---|
+| found | 2026-12-07 w10regfull on rel_ergo_t5_w10, rows 43259/43260 (b17509 failed the same cell on 12-05 with `decode() failed: bad allocation`, row 41846) |
+| symptom | `DECISION spec_auto: mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf (never measured ...)`, draft weights 1808 MiB, then `kv-fit: 14810 tokens fit no enabled tier: f16 4352, q8_0 5888, q4_0 8960`: HTTP 400 |
+| cause | the spec-auto pick runs before the target loads and cannot see the KV room a draft takes (1.8 GiB = about 57k tokens of this model's KV on a 6.9 GiB card); the remote W10 path never passed spec-auto=0 for no-draft rows (1d837a69c covered PC1 only) |
+| solved | engine 4b0f1e181: spec-auto off by default (--moe spec-auto=1). Harness: runcheck.draft_unasked fails a no-draft row whose server picked a draft (tests/test_runcheck_draft_unasked.py) |
+| class | auto-decision without its resource (a planner choice that cannot see what it costs). Upgrade: a capacity gate after the KV zone binds and before the draft loads: the largest request with and without the draft, capped at the model's context, equal or no draft |
+| review note (bug 30) | the state-row ask uses llama-context's ram_margin_bytes (4 GiB, a fixed constant, older than this fix) and the pool ram_floor_bytes (zone watermarks): margin >= floor on PC1 (3.77) and W10 (<= 64 MiB), so the pin cannot land under the floor; one threshold for both is open |
