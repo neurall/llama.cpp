@@ -1268,3 +1268,15 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
   - 1.07 GiB from one `operator new` in the server (a `std::future` result);
   - 0.08 GiB `ggml_aligned_malloc`;
   - 19 MiB of CUDA graph node properties.
+
+### 30, follow-up 2 2026-12-07 (class: an allocation path that skips the pool's ask)
+
+- **Instance:** t12 K3.1 32k: `OUTSIDE the RAM pool: 3072.0 MiB mapped ... ggml_backend_cuda_host_buffer_type_alloc_buffer < ggml_backend_sched_alloc_graph < process_ubatch`. The scheduler regrew the pinned CPU compute buffer inside the layer-major call. The same 3 GiB buffer's first allocation (decode start) had been asked of the pool; the regrowth had not. It is part of the 12.13 GiB request peak.
+- **Cause (design):** each caller had its own ask (state rows, carried rows, xstage blocks). Any host buffer allocated by another caller (the scheduler, a regrowth) took RAM beside the pool.
+- **Fix (engine 31d826c07):** one door. `ggml_backend_buft_alloc_buffer` asks the pool (`g_host_pin_hook`, the mid-graph shrink that keeps the last two graphs' blocks) for the part the RAM over the floor lacks, then marks the bytes for the ledger. It applies to every host buffer from the pool's smallest block up, after the fill (`ggml_rampool_block_min_fork`). A caller whose mark is already on (state rows, the pool's own chunks) is passed by. pinr chunks now ask at the door too.
+- **Class test:** `fork/tests/test_host_alloc_one_door_lint.py`:
+  - the door asks and marks before it allocates;
+  - no code calls a buffer type's `alloc_buffer` past the door;
+  - direct pins (`cudaHostAlloc`, `cudaMallocHost`, `cudaHostRegister`) stay at 15 reviewed sites; a new one fails until reviewed.
+  It fails on the old door (3 checks) and passes now.
+- **Check on t13:** no `OUTSIDE ... ggml_backend_sched_alloc_graph` line; request peak below 12 GiB; K3.1 prompt i/s not below t12's 74.7-76.5.

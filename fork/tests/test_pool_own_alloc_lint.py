@@ -5,7 +5,7 @@ run: python3 fork/tests/test_pool_own_alloc_lint.py"""
 import os, re, sys
 
 TREE = os.environ.get("ENGINE_TREE", "/p/bw/build-tmp/k31ds")
-ALLOW = {"rp_pin_buffer": "the one place", "pin_alloc": "the pinr budget's chunks (pin_used): not the RAM pool's, outside its account by design"}
+ALLOW = {"rp_pin_buffer": "the one place", "pin_alloc": "the pinr budget's chunks (pin_used): not the RAM pool's chunks; asked of the pool at the door like any host buffer"}
 bad = []
 for f in sorted(os.listdir(f"{TREE}/src")):
     if not f.endswith(".cpp"): continue
