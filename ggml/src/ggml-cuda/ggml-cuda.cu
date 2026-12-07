@@ -5202,6 +5202,7 @@ struct ggml_cuda_xstage_ring {
     ggml_cuda_xstage_block small[GGML_CUDA_XSTAGE_N_SMALL];
     ggml_cuda_xstage_block big[GGML_CUDA_XSTAGE_N_BIG];
     unsigned cur_small = 0, cur_big = 0;
+    size_t piece = 0;   // bytes a big copy crosses in (ggml_cuda_xstage_copy): a quarter of the first big hand-off, fixed from then on
     std::vector<ggml_cuda_xstage_block> retired;   // blocks a bigger one replaced inside a pass: freed by ggml_cuda_xstage_reap (a card's synchronize), never in the copy
 };
 static std::mutex            g_xstage_mu;
@@ -5368,15 +5369,21 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
 }
 
 // fork: a big tensor crosses in pieces through the ring (bug-log #470: Kimi K3.1 13k grew each slot 462 -> 924 MiB over the prompt, five new pins a slot, about
-// 7 GiB pinned outside the RAM pool and run.py's RAM guard killed the server at 2.6 GiB available). Pieces keep the staging at the ring's slots times one piece
-// for any tensor, take no new pin mid-request once the slots exist, and overlap one piece's upload with the next one's download (each slot waits only for its
-// own previous piece). A copy reaches the link's rate well below a piece (PCIe 4: 2.6 ms for 64 MiB, the per-copy cost about 10 us).
-// shortcut: fixed piece size, upgrade to the link's measured rate curve if a smaller piece ever shows in the copy times
-static const size_t GGML_CUDA_XSTAGE_PIECE = (size_t) 64 << 20;
+// 7 GiB pinned outside the RAM pool and run.py's RAM guard killed the server at 2.6 GiB available). The piece is set by the first big hand-off of the card
+// pair and direction, split over the ring's slots (the ring then holds one such tensor, what crossing it needs at all); a later, larger tensor crosses in
+// more pieces through the same blocks: no new pin mid-request, the staging stays at the first hand-off's size, and a piece's upload overlaps the next one's
+// download (each slot waits only for its own previous piece).
 // false: a piece found no pinned memory (the caller falls back to the peer copy of the whole tensor)
 static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
-    for (size_t off = 0; off < n; off += GGML_CUDA_XSTAGE_PIECE) {
-        const size_t m = std::min(GGML_CUDA_XSTAGE_PIECE, n - off);
+    size_t piece = n;
+    if (n > GGML_CUDA_XSTAGE_SMALL) {
+        std::lock_guard<std::mutex> lk(g_xstage_mu);
+        size_t & p = g_xstage[ctx_src->device][ctx_dst->device].piece;
+        if (p == 0) { p = GGML_PAD((n + GGML_CUDA_XSTAGE_N_BIG - 1) / GGML_CUDA_XSTAGE_N_BIG, (size_t) 2 << 20); }
+        piece = std::max(p, GGML_CUDA_XSTAGE_SMALL + 1);   // a piece stays in the big ring
+    }
+    for (size_t off = 0; off < n; off += piece) {
+        const size_t m = std::min(piece, n - off);
         if (!ggml_cuda_xstage_copy1(ctx_src, ctx_dst, (const char *) src_data + off, (char *) dst_data + off, m)) {
             return false;   // the peer copy redoes the whole tensor: pieces already queued write the same bytes
         }
