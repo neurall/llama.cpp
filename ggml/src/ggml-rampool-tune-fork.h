@@ -57,7 +57,9 @@ static inline size_t rp_need_now(size_t avail0, size_t pool, size_t low) {
 }
 // RAM a request start gives back from the pool (between calls, no graph runs): what the request is expected to take beside the pool on top of the floor, less
 // what is free. The growth expected: the largest fall of available RAM inside an earlier request of this process (measured); before the first request, the
-// fall since the pool filled (the context's host buffers, rings and graphs that came after it). A shrink during a big prompt cannot help: a chunk goes only
+// fall since the server's ready point (llama_moe_boot_wait_fork; was the fall since the fill's end, which counted the pool's own pages charged after the
+// fill: 219-224 GiB "growth" on Ergo and Kimi K3.1, the whole pool given back, bug-log 25). The staging the first request pins is bounded by
+// xstage-piece-fork.h (the RAM over the floor), so it needs no room here. A shrink during a big prompt cannot help: a chunk goes only
 // whole, with no block read by the last two graphs, and a layer-major prompt reads a block of every chunk (PC1 2026-12-07: K3.1 32k and Ergo 12k at 224 GiB
 // of pool, the in-step give-back freed 0.00 GiB at 2.7-3.4 GiB available, run.py's guard killed both at 0.6-0.7)
 static inline size_t rp_begin_grow(size_t drop_max, size_t avail_filled, size_t avail_now) {
