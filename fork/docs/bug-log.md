@@ -1000,7 +1000,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | pending: chain36 on rc3e (core dumps on) |
 | class | pool-owner (device side) |
 
-## 24. q35 one card: first request 19% slower than b17509 (0.86 s stalls) , OPEN
+## 24. q35 one card: first request 19% slower than b17509 (0.86 s stalls) , OPEN (release blocker)
 
 | | |
 |---|---|
@@ -1009,6 +1009,8 @@ Commits of these three days whose message did not say whether they fix a fault (
 | ruled out | probe re-run (the line is a replay), fence ledger waits (3-4 us), library size |
 | next | 69175bd3b logs the decision's lock waits; chain34 q35 on rc3e |
 | class | cold-start (first-call setup) |
+
+| A/B (12:48, rel17509 vs rel_ergo_t7, same session) | rel17509 8123/8839 i/s, 172.3/172.8 o/s; t7 4599/6092 i/s, 157.9/165.2 o/s (rows 43310-43313): prompt -43%/-31%, decode -8%/-4%. The 7 passes run alike (0.1-0.2 s each); the time goes before the first graph: "host buffer check" to the split planner's first line 14 ms on rel17509, 498 ms on t7, then 155 ms more to the first scratch plan (6 ms); the 2-token call 0.1 -> 0.5 s, pass 1 0.3 -> 0.9 s. Same signature as bug 32 (GLM 5.3: 2- and 4-token calls 0.3 -> 0.7 and 0.2 -> 1.0 s), whose range is dc648efd5..9aa8a493b (it holds 9f8c6df10 target park: a scheduler and graph per call size). Next: q35 with --moe tgt-park=0 against on (q35-def-nopark), then the GLM bisect |
 
 ### Class fixes of 2026-12-07 (user: "bug fix shall consult buglog and try solve bug class not just instance")
 
