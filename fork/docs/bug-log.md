@@ -1236,6 +1236,16 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | solved | at the source, for every caller: llama_moe_cache_rp_give_fork(bytes, sched) drains the caller's scheduler before the holds go; the pass give, the state rows and the carried rows pass theirs |
 | class | lifetime (a give or eviction under a running graph). Same family as the 11-02 expert uploaded during decode and bug 29's suspects |
 
+## 39. W10 Inkling 2 Mini 12k: the canary's records past ~token 6500 are wrong (32/60), every run, both builds , OPEN (pre-existing: pkg_mtp_w10)
+
+| | |
+|---|---|
+| found | 2026-12-07 17:30 w10reg-ink2m-12k-canary, the first W10 canary rows after the bug 36 fix: pkg_mtp_w10 43472/43473 and rel_ergo_t14_w10 43476/43477, all 32/60, wrong records at tokens ~6500 to ~11100 (run 1 of 43476 also at ~2500) |
+| why it counts | a wrong answer on the release's main 8 GB target, from the first request on; the normal 12k cell (code review) scored ok and hid it |
+| shape | 16759-token prompt in 4 passes of 4192 on one card (layer-major chose passes). Pass 2 start: the zone moves up 1830 MiB (no overlap). Pass 3 start (8384 cells in use): 904.2 MiB (rings 765 + rows) moved up by 206.3 MiB, `ranges overlap`. The same overlapping zone move inside a prompt as bug 29 (Ergo, request 2, NaN) |
+| class | the KV zone moves inside a call under rows the call wrote (bug 29 family): an overlapping move is followed by wrong attention over the moved rows |
+| next | PC1 repro with W10 limits: relsmoke ink2m-w10sim-12k-canary(-border) on rel_ergo_t14_kvborder (chain72). kv-border names the row, the byte and when it changed |
+
 ### Overwrites so far: who wrote, what it hit, how it was found, the trap now (user 2026-12-07: "check where we had all last overwrites ... usual suspects and put traps in place")
 
 | bug | writer (source) | victim (destination) | found by | trap / guard now |
