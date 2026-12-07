@@ -22003,19 +22003,25 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
             if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
         }
         c = ok ? cs_cap(mc, n, ub, cells_end, n_hold) : 0;
+        // under the hold's own floors (still in force here, as cs_cap saw them and as the slot will see them once cs_apply sets them): judged at the floors of
+        // before the hold, the 7008-token chunk passed and the slot refused it 7 ms later at the hold's floor of 7160 MiB (rel_ergo_t9, row 43371)
+        const auto clamp_fit = [&](const char * at) {
+            if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
+                const uint32_t c0 = c;
+                for (auto & a : mc->alias) {
+                    size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+                    for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+                    const size_t want = kvz_read_cells(cells, pad);
+                    while (c >= 64 && kvt_pass_cells(a, c, std::max(want, (size_t) a.kv_h)) < want) { c = c > 96 ? (c - 32) / 32 * 32 : 0; }
+                }
+                if (c != c0) {
+                    LLAMA_LOG_WARN("moe-cache: layer-major hold: chunk %u -> %u tokens: the KV zone of the call's end and the graph of a %u-token chunk do not fit together on a card (at %s)\n", c0, c, c0, at);
+                }
+            }
+        };
+        clamp_fit("the hold's floors");
         for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
-    }
-    if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
-        const uint32_t c0 = c;
-        for (auto & a : mc->alias) {
-            size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
-            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-            const size_t want = kvz_read_cells(cells, pad);
-            while (c >= 64 && kvt_pass_cells(a, c, std::max(want, (size_t) a.kv_h)) < want) { c = c > 96 ? (c - 32) / 32 * 32 : 0; }
-        }
-        if (c != c0) {
-            LLAMA_LOG_WARN("moe-cache: layer-major hold: chunk %u -> %u tokens: the KV zone of the call's end and the graph of a %u-token chunk do not fit together on a card\n", c0, c, c0);
-        }
+        clamp_fit("the floors before the hold");   // and as the cache stands now: whichever floor the slot reads, the chunk passes
     }
     g_lm_split_hold.store(false);
     if (c < 64 || !cs_apply(mc, n_hold)) {

@@ -6599,6 +6599,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         const size_t hold = kv_tier == 0 ? cp.f16 : kv_tier == 1 ? cp.k8v8 : kv_tier == 2 ? cp.k4v4 : cp.ram;
                         if (cp.valid && need <= hold) {
                             if (n_ubatch_call > 64) {
+                                LLAMA_LOG_WARN("%s: the KV slot refused a pass of %u tokens: passes of %u instead%s\n", __func__, n_ubatch_call,
+                                        std::max<uint32_t>(64, n_ubatch_call * 3 / 4 / 32 * 32), lm_groups.empty() ? "" : " (layer-major: the hold was sized for the refused pass)");
                                 n_ubatch_call = std::max<uint32_t>(64, n_ubatch_call * 3 / 4 / 32 * 32);
                                 llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call);   // fork: the KV did not fit (a fact); the features follow the smaller pass
                                 continue;
