@@ -4953,6 +4953,10 @@ def store(row, build, test, rec, note, hw, vstr):
             _lt = open(lg, errors="replace").read()
             for k, v in server_params(_lt).items(): row.setdefault(k, v)
             _mm = "" if "stock" in build else mmap_violation(_lt)   # stock llama.cpp maps by design; ours never may
+            _dm = __import__("runcheck").draft_missing(" ".join(str(x) for x in (rec.get("args"), row.get("args")) if x), _lt)
+            if _dm and row.get("ok", 1):   # bug-log 20: a draft row that ran without its draft
+                row["ok"] = 0; row["note"] = ("NO DRAFT: " + _dm + " | " + str(row.get("note") or ""))[:400]
+                print(f"NO DRAFT in {build}: {_dm[:120]} (the row asked for a draft), row stored as failed", flush=True)
             if _mm and row.get("ok", 1):
                 row["ok"] = 0; row["note"] = ("MMAP: " + _mm + " | " + str(row.get("note") or ""))[:400]
                 print(f"MMAP READ in {build}: {_mm[:120]} (rule: no mmap reads), row stored as failed", flush=True)
