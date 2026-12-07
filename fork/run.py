@@ -1423,6 +1423,23 @@ def canary_text(src, n_tok, k=5):
     return "".join(parts) + q, want
 
 
+def w10cell_fn(name):
+    """one function of w10cell.py without running the module (its top level starts a W10 cell): the code both paths share lives there, copied to W10 with it"""
+    import ast
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "w10cell.py")).read()
+    ns = {}
+    exec(compile(ast.Module([n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name], []), "w10cell.py", "exec"), ns)
+    return ns[name]
+
+
+def canary_budget(want):
+    """the texts whose tokens make a canary answer's budget (w10cell.token_budget counts them with the serving model's tokenizer): the record lines once (a
+    thinking model restates each, Inkling 2 even at effort 0) and the answer lines twice (in the restatement and in the answer). No fixed count of tokens"""
+    rec = "".join(f"// note for the reader: record {rid} holds code {code}.\n" for rid, code in want.items())
+    ans = "".join(f"{rid}={code}\n" for rid, code in want.items())
+    return [[rec, 1], [ans, 2]]
+
+
 def canary_positions(text, want, idx, prompt_n):
     """the prompt token of each record in idx: its comment line's character offset scaled by the request's measured prompt tokens (prompt_n; the source's
     characters per token are near-uniform, the chat template's few tokens are not counted). Without prompt_n: the nominal (i + 0.5) / K of --canary N
@@ -1473,16 +1490,17 @@ def canary_omitted(out, want, miss):
     return [i for i in miss if keys[i] not in (out or "")]
 
 
-def canary_verdict(out, want, n_got, n_req):
+def canary_verdict(out, want, n_got, at_limit):
     """the canary answer judged on what it reached (bug-log 39: Inkling 2 thought at its default effort through --nothink, listed 32 of 60 records in its
     reasoning and hit the 1024-token limit; the 28 records it never reached were reported as wrong prompt tokens 9032+ and sent a KV-corruption hunt).
-    Returns (got, miss, cut): miss = the wrong records the answer reached; cut = (n_got, reached) when the answer ran to the limit n_req before naming the
-    last record, else None. reached = 1 + the last record, in prompt order, the answer names"""
+    Returns (got, miss, cut): miss = the wrong records the answer reached; cut = (n_got, reached) when the answer stopped at its token limit (at_limit: the
+    server's finish_reason "length"; the limit itself comes from the model's tokenizer, canary_budget) before naming the last record, else None.
+    reached = 1 + the last record, in prompt order, the answer names"""
     miss = []
     got = canary_score(out, want, miss)
     keys = list(want)
     reached = max((i for i, k in enumerate(keys) if k in (out or "")), default=-1) + 1
-    cut = (n_got, reached) if n_req and n_got and n_got >= n_req and reached < len(keys) else None
+    cut = (n_got, reached) if at_limit and reached < len(keys) else None
     if cut: miss = [i for i in miss if i < reached]
     return got, miss, cut
 
@@ -3613,6 +3631,14 @@ def server_run(build, env, args, path, body, render=None):
         if os.environ.get("PERF_PTOK") and body.get("messages") and not render:   # a chat cell of a best prompt: the user text is cut so the server's prompt is exactly PERF_PTOK tokens
             _m = list(body["messages"]); _m[-1] = {**_m[-1], "content": best_prompt_chat(post, _m[-1]["content"], int(os.environ["PERF_PTOK"]), os.environ.get("PERF_PNAME", ""))}
             body = {**body, "messages": _m}
+        if "_tokens_for" in body:   # an answer of known size: its budget from this model's tokenizer (w10cell.token_budget, one rule on both paths)
+            body = dict(body)
+            try:
+                _nb = w10cell_fn("token_budget")(body, lambda t: post("/tokenize", {"content": t})["tokens"])
+                print(f"answer budget: {_nb} tokens from the model's tokenizer (max_tokens {body.get('max_tokens')})", flush=True)
+            except Exception as _e:   # an engine without /tokenize (another engine's server): the budget stays as the cell asked, said aloud
+                body.pop("_tokens_for", None)
+                print(f"answer budget: no tokenizer on this server ({_e}): max_tokens stays {body.get('max_tokens')}", flush=True)
         if render:   # the server renders the model's chat template into the prompt text; a clamp cuts the user text first (cutting the rendered text would drop the assistant header)
             if OVR.get("clamp"):
                 render = [{**m, "content": clamp_text(m["content"], int(OVR["clamp"]))} if m.get("role") == "user" else m for m in render]
@@ -3888,6 +3914,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             if OVR.get("prefix") or _canary:   # an instruction (12kin_1kout_code_review): an instruct model needs its chat template or a long answer loops, so it goes through the chat endpoint
                 res, logf = server_run(build, env, args, "/v1/chat/completions",
                                        {"messages": [{"role": "user", "content": _pf_text}], "max_tokens": int(OVR.get("tokens") or 1024), **GREEDY, "cache_prompt": _pf_cache,
+                                        **({"_tokens_for": canary_budget(_canary_want)} if _canary else {}),
                                         "reasoning_format": "none", **(reasoning_off() if OVR.get("nothink") else {}),
                                         **({"logprobs": True, "top_logprobs": max(1, int(os.environ.get("RUN_DBG_TOKENS") or 1))} if os.environ.get("RUN_DBG_TOKENS") else {})})   # DeepSeek V4.1 chat answers came back with content "" (everything generated is thinking, 256 of 256 tokens, finish length, no reasoning_content): the parser dropped it; "none" leaves the raw text in content, so every answer is stored and loop-checked (2026-10-26)
             else:
@@ -3996,7 +4023,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             row.update(ok=1 if row.get("pp_tps") or __import__("runcheck").box_ok(row.get("note"), row.get("tps")) else 0, args=" ".join(args))   # a boxed row without a prompt rate keeps its measured decode (runcheck.box_ok)
             if _canary:   # exact answer check: a wrong code means the prompt was computed wrong (or the model cannot recall it: compare with a stock or one-card row)
                 _tm = res.get("timings") or {}
-                _got, _miss, _cut = canary_verdict(row["output"], _canary_want, int(_tm.get("predicted_n") or 0), int(OVR.get("tokens") or 1024))
+                _got, _miss, _cut = canary_verdict(row["output"], _canary_want, int(_tm.get("predicted_n") or 0), (res.get("choices") or [{}])[0].get("finish_reason") == "length")
                 # the prompt tokens of the wrong records (their place scaled by the measured prompt tokens) name the passes that computed them
                 _pn = int(_tm.get("prompt_n") or 0)
                 _at = canary_positions(_pf_text, _canary_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_canary_want) * _canary) for i in _miss]
@@ -6051,6 +6078,7 @@ def cmd_remote(a):
         _ctext, _can_want = canary_text(open(config.prompt_path("src128k" if _can > 12500 else "src12k")).read(), _can, int(getattr(a, "canary_k", 0) or 5))
         rq["messages"] = [{"role": "user", "content": _ctext}]
         rq["reasoning_format"] = "none"
+        rq["_tokens_for"] = canary_budget(_can_want)   # w10cell sizes the answer with the model's tokenizer
         if getattr(a, "nothink", False): rq.update(reasoning_off())
     body = json.dumps(rq); sha = hashlib.sha1(body.encode()).hexdigest()[:16]   # the final request (clamped, tweaked, antiloop): kept on the machine by content, uploaded once, reused by every later cell
     pf = f'{m["root"]}{S}prompts{S}{sha}.json'
@@ -6192,7 +6220,7 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
                          tps=t.get("predicted_per_second"), pp_tps=t.get("prompt_per_second"), n_gen=t.get("predicted_n"), output=txt, ok=0 if loop or not t else 1, args=a.args,
                          note=f"remote {m['ssh']}:{run}" + (" LOOP" if loop else "") + (f" {err}" if err else "")))
         if _can_want:   # exact answer check, as a local canary cell: a wrong code marks the pass that computed it; no record at all is a fail too
-            _got, _miss, _cut = canary_verdict(txt, _can_want, int(t.get("predicted_n") or 0), int(rq.get("max_tokens") or rq.get("n_predict") or 0)); _pn = int(t.get("prompt_n") or 0)
+            _got, _miss, _cut = canary_verdict(txt, _can_want, int(t.get("predicted_n") or 0), ((d.get("choices") or [{}])[0].get("finish_reason") or d.get("stop_type")) in ("length", "limit")); _pn = int(t.get("prompt_n") or 0)
             _at = canary_positions(_ctext, _can_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_can_want) * _can) for i in _miss]
             _lgp = os.path.join(QDIR, f"{a.campaign}.remote.server.log")
             _om = canary_omitted(txt, _can_want, _miss)

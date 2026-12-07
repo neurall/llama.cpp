@@ -7,6 +7,19 @@ RUN = directory (holds req.json), N = requests, PATH = /v1/chat/completions, ENG
 import json, os, random, re, subprocess, sys, threading, time, urllib.request
 
 
+def token_budget(body, tokenize):
+    """a request whose answer has a known size carries "_tokens_for": [[text, times], ...] (run.py canary_budget). The answer's token budget is the sum of times x
+    the tokens of each text, counted by the serving model's own tokenizer (bug-log 39 class 2: Inkling 2 restates every record in its thinking even at effort
+    0; 1024 tokens reached 32 of 60 records). max_tokens / n_predict become at least that. The key leaves the body either way. tokenize(text) -> ids, or None
+    (no tokenizer: the budget stays as sent). Returns the budget (None when the body had no key)"""
+    spec = body.pop("_tokens_for", None)
+    if not spec or tokenize is None: return None
+    need = sum(int(w) * len(tokenize(t)) for t, w in spec)
+    for k in ("max_tokens", "n_predict"):
+        if k in body: body[k] = max(int(body[k]), need)
+    return need
+
+
 def _busy():   # the judge (judge_w10.py) keeps its server off the card while this flag is fresh or a cell runs
     try: open(r"N:\dev\fork\tmp\w10busy", "w").close()
     except OSError: pass
@@ -232,6 +245,14 @@ try:
         for r in range(1, n + 1):
             REQ_POS[0] = os.path.getsize(os.path.join(run, "server.log")); REQ_R[0] = r
             body_ = open(os.path.join(run, "req.json"), "rb").read()
+            if b'"_tokens_for"' in body_:   # the answer's budget from this model's tokenizer (Strata has no /tokenize: the budget stays as sent)
+                j_ = json.loads(body_)
+                tk_ = None if engine == "strata" else (lambda t_: json.loads(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/tokenize",
+                        data=json.dumps({"content": t_}).encode(), headers={"Content-Type": "application/json"}), timeout=60).read())["tokens"])
+                try: nb_ = token_budget(j_, tk_)
+                except Exception as e_: j_.pop("_tokens_for", None); nb_ = None; log(f"answer budget: no tokenizer ({e_}): max_tokens stays {j_.get('max_tokens')}")
+                if nb_: log(f"answer budget: {nb_} tokens from the model's tokenizer (max_tokens {j_.get('max_tokens')})")
+                body_ = json.dumps(j_).encode()
             if engine == "strata" and r > 1:   # Strata keeps its prefix cache even with cache_prompt false (run 2 computed 5 of 13786 tokens): a run tag at the START makes it compute the whole prompt, as our run 2 does
                 j_ = json.loads(body_); m_ = (j_.get("messages") or [{}])[0]
                 if isinstance(m_.get("content"), str): m_["content"] = f"(run {r})\n" + m_["content"]
