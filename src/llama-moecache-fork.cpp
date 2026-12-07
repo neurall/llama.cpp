@@ -12607,6 +12607,7 @@ static void rp_room_wait(uint64_t gen) {   // until a lend applied the room aske
 }
 extern "C" GGML_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: cross-card staging counters
 extern "C" GGML_API void ggml_xstage_trace_set_fork(int on);
+extern "C" GGML_API size_t ggml_pheap_request_fork(size_t * step);   // ggml-malloc-track-fork.cpp
 static size_t g_req_gave = 0;     // what this request's start gave back from the pool (rp_request_measure compares it with the fall inside the request)
 static size_t g_rp_drop_max = 0;  // the most RAM one request of this process held for a while (measured, never stored)
 static bool g_rp_req_seen = false;   // a request ended and measured it
@@ -12624,6 +12625,16 @@ static void rp_request_begin(moe_cache * mc) {
         LLAMA_LOG_WARN("moe-cache: rampool: request start: %.2f GiB given back of %.2f GiB asked: RAM available %.2f GiB, floor %.2f, growth expected %.2f GiB (%s)\n",
                 freed / 1073741824.0, ask / 1073741824.0, avail / 1073741824.0, floor / 1073741824.0, grow / 1073741824.0,
                 g_rp_req_seen ? "the most a request held for a while so far" : "the fall since the server was ready");
+    }
+    {   // the pool heap's growth for this request in one step, now, while no graph reads the pool's lowest blocks (ggml_pheap_request_fork)
+        ggml_rampool_graph_fork();
+        ggml_rampool_graph_fork();
+        size_t step = 0;
+        const size_t room = ggml_pheap_request_fork(&step);
+        if (step > 0) {
+            LLAMA_LOG_WARN("moe-cache: pool heap: request start: grows in steps of %.1f MiB (the last request's demand), %.1f MiB granted and unused now\n",
+                           step / 1048576.0, room / 1048576.0);
+        }
     }
     g_req_avail0 = ram_avail_bytes();
     g_req_low.store(SIZE_MAX);
