@@ -1692,24 +1692,16 @@ void common_spec_auto_pick_fork(common_params & params) {
         char b[96] = {0};
         if (llama_state_get(sect.c_str(), ("none." + gpus + ".cap").c_str(), b, sizeof b)) { none_cap = spec_auto_cap_parse(b); }
     }
-    // the largest request this target and GPU set was asked for (the engine records it at each request start, refused ones too: kv_fit_select)
-    uint64_t req_max = 0;
-    {
-        char b[32] = {0};
-        if (llama_state_get(sect.c_str(), ("req_max." + gpus).c_str(), b, sizeof b)) { req_max = strtoull(b, nullptr, 10); }
-    }
-    llama_moe_set_opt("spec-auto-sect", sect.c_str());
-    llama_moe_set_opt("spec-auto-gpus", gpus.c_str());
     std::string room;
     {
         std::vector<std::string> n2, p2; std::vector<std::vector<common_speculative_type>> t2; std::vector<spec_auto_rec> r2;
         for (size_t i = 0; i < names.size(); ++i) {
-            const bool ok = i == 0 || spec_auto_room_ok(none_cap, dbytes[i], tgt.n_ctx_train, req_max);
+            const bool ok = i == 0 || spec_auto_room_ok(none_cap, dbytes[i], tgt.n_ctx_train);
             if (i > 0) {
                 char x[200];
                 snprintf(x, sizeof x, "%s%s: %s", room.empty() ? "" : "; ", names[i].c_str(), none_cap.k4 == 0 ? "waits for the start without a draft to measure the KV room" :
                          (std::to_string(none_cap.k4) + " q4_0 tokens without it, " + std::to_string(none_cap.k4 - std::min<uint64_t>(none_cap.k4, spec_auto_room_lost(none_cap, dbytes[i]))) +
-                          " with it, largest request asked " + std::to_string(req_max) + ", model maximum " + std::to_string(tgt.n_ctx_train) + (ok ? ": kept" : ": out")).c_str());
+                          " with it, model maximum " + std::to_string(tgt.n_ctx_train) + (ok ? ": kept" : ": out")).c_str());
                 room += x;
             }
             if (!ok) { continue; }

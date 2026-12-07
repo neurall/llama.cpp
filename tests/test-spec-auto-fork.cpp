@@ -55,13 +55,6 @@ int main() {
     CHECK(spec_auto_room_ok(pc1, 0, 0));                              // the target's own MTP layers: no extra bytes
     CHECK(!spec_auto_room_ok(spec_auto_cap{}, 1, 262144));             // none never measured: no draft yet
     CHECK(spec_auto_cap_parse(spec_auto_cap_str(pc1).c_str()).k4 == 900000);
-    // the largest request asked (option 2): Inkling 2 Mini 8 GB, 427776 q4_0 tokens, DSpark takes 37538, requests up to 14810: kept; strict without a request seen
-    spec_auto_cap ink; ink.k4 = 427776; ink.f16 = 120000; ink.row_f16 = 65536.0;
-    const uint64_t dsb = (uint64_t) (37538.0 * ink.row_f16 * (double) ink.f16 / (double) ink.k4);
-    CHECK(spec_auto_room_ok(ink, dsb, 1048576, 14810));
-    CHECK(!spec_auto_room_ok(ink, dsb, 1048576, 0));
-    CHECK(!spec_auto_room_ok(ink, dsb, 1048576, 400000));          // a request of 400k was asked once: the draft goes
-    CHECK(!spec_auto_room_ok(q38, 1808ull << 20, 262144, 14810));   // the request of bug 31 does not fit beside the head
     CHECK(spec_auto_room_ok(spec_auto_cap_parse("nopool"), 1808ull << 20, 262144));   // no expert pool: the load's fit decides
     CHECK(spec_auto_room_lost(q38, 1808ull << 20) > 50000);
 

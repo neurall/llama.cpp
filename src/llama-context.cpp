@@ -2025,15 +2025,6 @@ void llama_context::sched_new(const sched_params & params) {
 // rebuilt (the caller drops what it knew of the old one).
 int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char * note, size_t note_size) {
     if (min_tier >= 0) { g_request_tokens_fork = n_tokens; }   // the server asks at a request's start, with its whole size (--moe attn-split=2, decode)
-    if (min_tier >= 0) {   // the largest request asked for this target and GPU set, refused ones too: the draft pick's KV room (common spec_auto_room_ok)
-        const char * sect = llama_moe_get_opt("spec-auto-sect"), * gpus = llama_moe_get_opt("spec-auto-gpus");
-        if (sect && gpus) {
-            const std::string key = std::string("req_max.") + gpus;
-            char b[32] = {0};
-            const uint64_t old = llama_state_get(sect, key.c_str(), b, sizeof b) ? strtoull(b, nullptr, 10) : 0;
-            if (n_tokens > old) { llama_state_set(sect, key.c_str(), std::to_string(n_tokens).c_str()); }
-        }
-    }
     bool llama_dsplit_state_get_fork(const char * what, std::string & v);   // llama-dsplit-fork.cpp: this model's, cards' and build's state section
     void llama_dsplit_state_set_fork(const char * what, const std::string & v);
     // --moe kv-keep-experts correction: the request before this one ran with the KV type now in place; its measured prompt and answer us per token go to its size bucket
