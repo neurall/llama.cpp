@@ -2241,6 +2241,11 @@ struct ggml_backend_sched {
     uint32_t xcopy_touched;                                  // fork: bit b = a copy between two GPUs was just queued with backend b as its source or destination (read and cleared by the split loop)
     uint32_t xcopy_src;                                      // fork: the same, source cards only (the stamp behind a card's hand-off, see ggml_sched_chain_stat)
     uint32_t h2d_pending;                                    // fork: bit b = an upload from the CPU's graph memory is queued on backend b's stream and may not have run yet (ggml_backend_sched_copy_input); the next CPU split waits for it
+    // fork (bug-log 29): bit b = an async upload of a user input (host memory the caller writes: positions, the layer-major state rows, masks) is queued on backend b's
+    // stream and may not have run yet. The caller's next set of inputs waits for it (ggml_backend_sched_inputs_settle_fork): in_ev[b] is recorded behind the upload
+    uint32_t in_pending;
+    uint32_t in_unrec;   // marked, the event not recorded yet (ggml_backend_sched_in_record, behind the split's input copies)
+    ggml_backend_event_t in_ev[GGML_SCHED_MAX_BACKENDS];
     uint32_t ev_waited;                                      // fork: bit b = this graph has host-waited for events[b][cur_copy] (pipeline): the user inputs of b's later splits go in without a wait (ggml_backend_sched_first_wait)
     // fork: the fence ledger (ggml-fence-ledger-fork.h): this scheduler's placement per backend (ggml_backend_sched_set_external_buffer) and the event behind
     // its last graph there; fl_claimed: the backends this graph claimed (their fence is recorded at its end)
@@ -2374,6 +2379,48 @@ static char causes[GGML_DEFAULT_GRAPH_SIZE*16 + GGML_SCHED_MAX_SPLITS_DEBUG*GGML
 // the attention mask and the KV row indices per card with views (ds_rows in llama-graph.cpp); the flag lives only on the original, so the checks that read the
 // flag alone took every slice for a computed tensor: its copy drained the destination card on the host (16 drains of ~240 ms in one 12k-token pass of
 // Qwen3.8-Flash-Next, 3.85 s of 8.2 s, 2026-10-24) while the one-card graph, reading the flagged tensor itself, never did. Every check of the flag goes through here.
+// fork (bug-log 29, class: an async upload whose host source the caller rewrites): an async user-input upload was queued on backend id; the event behind it
+// is what the caller's next set of inputs waits for (ggml_backend_sched_inputs_settle_fork). No event (a backend without them): the settle drains the backend
+static void ggml_backend_sched_in_mark(ggml_backend_sched_t sched, int id, ggml_backend_t backend) {
+    (void) backend;
+    sched->in_unrec |= 1u << id;   // the event goes in once behind a split's input copies (ggml_backend_sched_in_record): one record per split, not one per input
+}
+// the split's input copies are queued: one event per backend behind its marked uploads
+static void ggml_backend_sched_in_record(ggml_backend_sched_t sched) {
+    for (int b = 0; sched->in_unrec != 0 && b < sched->n_backends; b++) {
+        if (!(sched->in_unrec >> b & 1)) { continue; }
+        ggml_backend_t be = sched->backends[b];
+        if (sched->in_ev[b] == NULL) {
+            ggml_backend_dev_props props;
+            ggml_backend_dev_get_props(ggml_backend_get_device(be), &props);
+            if (props.caps.events) { sched->in_ev[b] = ggml_backend_event_new(ggml_backend_get_device(be)); }
+        }
+        if (sched->in_ev[b] == NULL) { continue; }   // no events: stays unrecorded, the settle drains the backend
+        ggml_backend_event_record(sched->in_ev[b], be);
+        sched->in_pending |= 1u << b;
+        sched->in_unrec &= ~(1u << b);
+    }
+}
+static std::atomic<int64_t> g_in_settle_n{0}, g_in_settle_us{0};
+// before the caller writes a graph's inputs (llm_graph_result::set_inputs): every user-input upload queued for an earlier graph has read its host source. The
+// wait ends when that upload ran: behind the graph before it on the card's stream, so the graph queued last keeps running while its successor is prepared
+extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched) {
+    if (sched == NULL || (sched->in_pending | sched->in_unrec) == 0) { return; }
+    const int64_t t0 = ggml_time_us();
+    for (int b = 0; b < sched->n_backends; b++) {
+        if (sched->in_unrec >> b & 1) { ggml_backend_synchronize(sched->backends[b]); continue; }   // no event behind it: the backend drains
+        if (sched->in_pending >> b & 1) { ggml_backend_event_synchronize(sched->in_ev[b]); }
+    }
+    sched->in_pending = 0; sched->in_unrec = 0;
+    g_in_settle_n.fetch_add(1, std::memory_order_relaxed);
+    g_in_settle_us.fetch_add(ggml_time_us() - t0, std::memory_order_relaxed);
+}
+// settles that waited, and the microseconds they waited (the measuring line of the fix); reset: zero them after the read
+extern "C" GGML_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset) {
+    out[0] = reset ? g_in_settle_n.exchange(0) : g_in_settle_n.load();
+    out[1] = reset ? g_in_settle_us.exchange(0) : g_in_settle_us.load();
+}
+
 static bool ggml_backend_sched_is_user_input(const struct ggml_tensor * t) {
     for (; t != NULL; t = t->view_src) {
         if (t->flags & GGML_TENSOR_FLAG_INPUT) { return true; }
@@ -3667,6 +3714,9 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
             int64_t * ue = ggml_backend_sched_up_begin(split_backend, ggml_nbytes(input));   // the card's upload time (see ggml_sched_up_stamp)
             ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
             ggml_backend_sched_up_end(split_backend, ue);
+            // the host buffer is read when the copy runs, behind what the stream holds: the caller may not write it again before (bug-log 29: a layer-major chunk
+            // got the next chunk's state rows, written by that chunk's set_inputs while this upload still waited behind the chunk before)
+            ggml_backend_sched_in_mark(sched, split_backend_id, split_backend);
             NVTX_POP();
             return;
         }
@@ -3732,6 +3782,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
         ggml_backend_sched_up_end(split_backend, ue);
         sched->h2d_pending |= 1u << split_backend_id;
+        ggml_backend_sched_in_mark(sched, split_backend_id, split_backend);   // bug-log 29: the caller's next input writes wait for it too (one door for every async upload from host memory)
         return;
     }
 
@@ -5345,6 +5396,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         for (ggml_backend_t b : d2h_pending) {
             SYNC_TIMED(4, ggml_backend_synchronize(b));
         }
+        ggml_backend_sched_in_record(sched);   // fork (bug-log 29): the event behind this split's user-input uploads
         if (h2d_wait) {   // the cards this split read nothing from; one it read from is idle here already
             for (int b = 0; b < sched->n_backends; b++) {
                 if (sched->h2d_pending >> b & 1) { SYNC_TIMED(5, ggml_backend_synchronize(sched->backends[b])); }
@@ -5396,6 +5448,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                         ahead_w_done[split_id + 1] = 1;
                     }
                     g_cs_cur_entry = g_cs_cur_set >= 0 ? cs_idx[split_id] : -1;
+                    ggml_backend_sched_in_record(sched);   // fork (bug-log 29): the next split's user-input uploads issued ahead
                 }
             }
         }
@@ -5965,6 +6018,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     for (int b = 0; b < sched->n_backends; b++) {
         if (sched->fl_ev[b] != NULL) { ggml_backend_event_free(sched->fl_ev[b]); sched->fl_ev[b] = NULL; }
     }
+    for (int b = 0; b < sched->n_backends; b++) {   // fork: the user-input upload events (bug-log 29)
+        if (sched->in_ev[b] != NULL) { ggml_backend_event_synchronize(sched->in_ev[b]); ggml_backend_event_free(sched->in_ev[b]); sched->in_ev[b] = NULL; }
+    }
     for (int b = 0; b < sched->n_backends; b++) {
         for (int c = 0; c < sched->n_copies; c++) {
             ggml_backend_event_free(sched->events[b][c]);
@@ -6334,6 +6390,7 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
     for (int i = 0; i < sched->n_backends; i++) {
         ggml_backend_synchronize(sched->backends[i]);
     }
+    sched->in_pending = 0; sched->in_unrec = 0;   // fork: every queued upload ran
     if (!sched->is_alloc) {
         // if the graph is not already allocated, always use copy 0 after a synchronization
         // this ensures that during generation the same copy is used every time,

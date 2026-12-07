@@ -44,6 +44,7 @@ uint64_t llama_moe_cache_kv_backed_of_fork(const void * owner);   // fork: the s
 static std::atomic<uint32_t> g_kv_decode_pad_fork { [] { const char * e = getenv("LLAMA_KV_DECODE_PAD"); return e && atoi(e) == 0 ? 256u : 1024u; }() };
 void     llama_kv_decode_pad_set_fork(uint32_t pad) { g_kv_decode_pad_fork.store(pad); }
 uint32_t llama_kv_decode_pad_get_fork(void) { return g_kv_decode_pad_fork.load(std::memory_order_relaxed); }
+extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched);   // ggml-backend.cpp (bug-log 29)
 
 // fork: the token-major record's row (kv-token-major, fork/docs/kv-grow.md): K and V of each layer of the record, in layer order, each at a multiple of the
 // unit of its type. A float row starts on 256 bytes (the attention kernels load rows with wide vector reads). A quantized row starts on a multiple of 16
@@ -1326,6 +1327,7 @@ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_co
                 }
             }
 
+            ggml_backend_sched_inputs_settle_fork(sched);   // the uploads of an earlier graph from this host memory ran (bug-log 29)
             res->set_inputs(nullptr);
 
             if (lctx->graph_compute(gf, false) != GGML_STATUS_SUCCESS) {
