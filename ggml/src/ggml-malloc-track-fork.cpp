@@ -15,8 +15,13 @@
 #include <malloc.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/statfs.h>
 #include <unistd.h>
 #include "ggml-pheap-fork.h"
+#include "ggml-outside-fork.h"
+#include <cxxabi.h>
+#include <cstdarg>
+#include <sys/syscall.h>
 
 extern "C" {
 void * __libc_malloc(size_t);
@@ -26,6 +31,9 @@ void * __libc_realloc(void *, size_t);
 void * __libc_memalign(size_t, size_t);
 }
 
+// the file's own mappings go straight to the kernel: the mmap hook below counts the process's anonymous maps outside the pool
+static inline void * sys_mmap(void * a, size_t n, int prot, int fl, int fd, off_t off) { return (void *) syscall(SYS_mmap, a, n, prot, fl, fd, off); }
+static inline int sys_munmap(void * a, size_t n) { return (int) syscall(SYS_munmap, a, n); }
 namespace {
 constexpr int    MT_DEPTH = 8;
 constexpr size_t MT_SLOTS = 1 << 16;
@@ -95,7 +103,8 @@ size_t            g_va_size = 0;
 char *            g_fence = nullptr;     // the first pool chunk's start: the heap grows past it only through the pool
 char *            g_ph_limit = nullptr;  // the heap's end inside the pool: the unpinned room the pool left it (ggml_pheap_limit_fork); nullptr: none
 size_t            g_ph_fallback = 0, g_ph_fallback_b = 0;   // allocations the heap could not serve (lock busy, no block)
-size_t (*g_ph_take)(char * at, size_t want) = nullptr;   // the pool gives its blocks at `at` (ggml_pheap_take_fn_fork)
+size_t (*g_ph_take)(char * at, size_t want, int * why) = nullptr;   // the pool gives its blocks at `at` (ggml_pheap_take_fn_fork); why: outside::why of a stop
+int               g_ph_why = 0;          // why the heap's last growth stopped short (outside::why), under g_ph_mu
 struct ph_chunk { char * p; size_t n; };
 ph_chunk          g_chunks[8192];
 int               g_n_chunks = 0;
@@ -107,24 +116,24 @@ inline size_t r2m(size_t n) { return (n + ((size_t) 2 << 20) - 1) & ~(((size_t) 
 bool va_setup() {   // under g_ph_mu
     if (g_va) { return true; }
     const size_t sz = r2m((size_t) sysconf(_SC_PHYS_PAGES) * (size_t) sysconf(_SC_PAGE_SIZE) + ((size_t) 4 << 20));
-    void * r = mmap(nullptr, sz, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void * r = sys_mmap(nullptr, sz, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (r == MAP_FAILED) { return false; }
     g_va = (char *) r2m((uintptr_t) r); g_va_size = sz - (size_t) (g_va - (char *) r) - ((size_t) 2 << 20);
     g_fence = g_va + g_va_size;
     g_ph.base = g_ph.top = g_ph.lim = g_va;
     return true;
 }
-bool fresh(char * at, size_t n) { return mmap(at, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED; }
+bool fresh(char * at, size_t n) { return sys_mmap(at, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED; }
 // more heap at `at`: fresh pages up to the pool, then the pool's blocks; the gap between two chunks gets fresh pages
 size_t ph_grow(char * at, size_t want, void *) {
     size_t got = 0;
     while (got < want) {
         char * a = at + got;
-        if (a >= g_va + g_va_size) { break; }
-        if (a >= g_fence && (!g_ph_limit || a >= g_ph_limit)) { break; }   // past the room the pool left unpinned: glibc serves it (a copy into memory across two pinned pieces fails)
+        if (a >= g_va + g_va_size) { g_ph_why = outside::W_END; break; }
+        if (a >= g_fence && (!g_ph_limit || a >= g_ph_limit)) { g_ph_why = g_ph_take ? outside::W_ROOM : outside::W_NOTAKE; break; }   // past the room the pool left unpinned: glibc serves it (a copy into memory across two pinned pieces fails)
         if (a < g_fence) {
             const size_t n = std::min(r2m(want - got), (size_t) (g_fence - a));
-            if (!fresh(a, n)) { break; }
+            if (!fresh(a, n)) { g_ph_why = outside::W_FRESH; break; }
             got += n; continue;
         }
         int k = -1;
@@ -134,13 +143,14 @@ size_t ph_grow(char * at, size_t want, void *) {
             if (g_chunks[i].p > a && g_chunks[i].p < next) { next = g_chunks[i].p; }
         }
         if (k < 0) {   // a gap (a 2 MiB step's tail, a chunk given back)
-            if (next == g_va + g_va_size) { break; }   // nothing after: the pool is all heap
-            if (!fresh(a, (size_t) (next - a))) { break; }
+            if (next == g_va + g_va_size) { g_ph_why = outside::W_END; break; }   // nothing after: the pool is all heap
+            if (!fresh(a, (size_t) (next - a))) { g_ph_why = outside::W_FRESH; break; }
             got += (size_t) (next - a); continue;
         }
-        if (!g_ph_take) { break; }
-        const size_t t = g_ph_take(a, std::min(want - got, (size_t) (g_chunks[k].p + g_chunks[k].n - a)));
-        if (t == 0) { break; }
+        if (!g_ph_take) { g_ph_why = outside::W_NOTAKE; break; }
+        int tw = 0;
+        const size_t t = g_ph_take(a, std::min(want - got, (size_t) (g_chunks[k].p + g_chunks[k].n - a)), &tw);
+        if (t == 0) { g_ph_why = tw ? tw : outside::W_INUSE; break; }
         got += t;
     }
     return got;
@@ -163,12 +173,14 @@ bool ph_on() {
     return g_ph_state == 1;
 }
 inline bool ph_owns(const void * p) { return g_va && (const char *) p >= g_ph.base && (const char *) p < __atomic_load_n(&g_ph.lim, __ATOMIC_ACQUIRE); }
-void * ph_alloc(size_t n, size_t al) {
-    if (t_ph) { return nullptr; }
+void * ph_alloc(size_t n, size_t al, int * why = nullptr) {
+    if (t_ph) { if (why) { *why = outside::W_NESTED; } return nullptr; }
     t_ph = true;
     pthread_mutex_lock(&g_ph_mu);
+    g_ph_why = 0;
     void * p = ph_on() ? ph::alloc(g_ph, n, al) : nullptr;
     if (!p && g_ph_state == 1) { g_ph_fallback++; g_ph_fallback_b += n; }
+    if (!p && why) { *why = g_ph_state != 1 ? outside::W_OFF : g_ph_why ? g_ph_why : outside::W_END; }
     pthread_mutex_unlock(&g_ph_mu);
     t_ph = false;
     return p;
@@ -179,21 +191,131 @@ void ph_free(void * p) {
     pthread_mutex_unlock(&g_ph_mu);
 }
 size_t libc_usable(void * p) { const size_t h = ((size_t *) p)[-1]; return (h & ~(size_t) 7) - ((h & 2) ? 16 : 8); }   // glibc's chunk head: size | flags, bit 1 = mmapped
+
+// ---- outside the RAM pool (ggml-outside-fork.h; bug-log 30, user 2026-12-07: "spot allocs outside so we can catch and prevent or redir") ----
+// From the pool's fill on (ggml_pheap_outside_on_fork: the pool's smallest block, an expert slice of the model) every allocation of at least that size
+// the pool heap did not serve, and every anonymous mmap, is kept with its call stack. A caller's first one is named at once on stderr (the server log:
+// size, why the heap did not take it, the caller); the request's end names the live ones (ggml_pheap_outside_report_fork) and llama-moecache-fork.cpp
+// fails the cell on what is still live outside the pool's account (INV pool-owner). Allocations made while the pool has given their bytes first
+// (ggml_pheap_lent_fork(true) ... (false) around them, on the allocating thread) are kept apart: inside the account.
+// Why these layers and not the syscalls (user 2026-12-07: "or common syscall if faster and simpler"): glibc maps its arenas and big chunks through its own
+// internal mmap and brk, which no interposed symbol sees, and a seccomp trap on them costs a signal a call. Every glibc allocation passes the malloc hooks
+// above (the pool heap needs them anyway, and glibc's own functions call them), other code's mappings pass mmap and munmap, and the driver's pinned pages
+// (cudaHostAlloc, mapped from its device file) are told by ggml-cuda (ggml_pheap_outside_note_fork).
+outside::ledger     g_out;
+std::atomic_flag    g_out_lock = ATOMIC_FLAG_INIT;
+std::atomic<size_t> g_out_min{0};      // 0: not counting (before the fill, no pool, the heap off)
+std::atomic<size_t> g_out_n{0};        // allocations it holds: a free looks it up only while there are some
+__attribute__((tls_model("initial-exec"))) thread_local bool t_lent = false;   // this thread's allocations now: the pool gave their bytes first
+struct out_guard { out_guard() { while (g_out_lock.test_and_set(std::memory_order_acquire)) {} } ~out_guard() { g_out_lock.clear(std::memory_order_release); } };
+
+// a frame as "function+offset [library+offset]" (demangled, without its argument list) or "library+offset": dladdr names the nearest exported symbol
+// below the address, which for a hidden function is another one; the library offset is what addr2line reads (that build's .so)
+int frame_name(void * a, char * b, int cap) {
+    Dl_info di;
+    if (dladdr(a, &di) && di.dli_sname) {
+        const char * lib = di.dli_fname ? strrchr(di.dli_fname, '/') : nullptr;
+        int st = 0;
+        char * dm = abi::__cxa_demangle(di.dli_sname, nullptr, nullptr, &st);
+        const char * nm = st == 0 && dm ? dm : di.dli_sname;
+        int len = (int) strlen(nm);
+        for (int i = 0, depth = 0; i < len; ++i) {   // the argument list starts at the first '(' outside a template
+            if (nm[i] == '<') { depth++; } else if (nm[i] == '>') { depth--; }
+            else if (nm[i] == '(' && depth == 0 && i > 0 && strncmp(nm + (i >= 8 ? i - 8 : 0), "operator", i >= 8 ? 8 : 0) != 0) { len = i; break; }
+        }
+        const int o = snprintf(b, (size_t) cap, "%.*s+%#lx [%s+%#lx]", len > 120 ? 120 : len, nm, (unsigned long) ((char *) a - (char *) di.dli_saddr),
+                               lib ? lib + 1 : "?", (unsigned long) ((char *) a - (char *) di.dli_fbase));
+        free(dm);
+        return o < cap ? o : cap - 1;
+    }
+    const char * f = di.dli_fname ? strrchr(di.dli_fname, '/') : nullptr;
+    const int o = snprintf(b, (size_t) cap, "%s+%#lx", f ? f + 1 : "?", (unsigned long) ((char *) a - (char *) di.dli_fbase));
+    return o < cap ? o : cap - 1;
+}
+int site_frames(const outside::site & x, char * b, int cap) {
+    int o = 0;
+    for (int f = 0; f < x.d && o < cap - 64; ++f) {
+        if (f) { o += snprintf(b + o, (size_t) (cap - o), " < "); }
+        o += frame_name(x.st[f], b + o, cap - o);
+    }
+    if (o >= cap) { o = cap - 1; }
+    return o;
+}
+// a caller's first allocation outside the pool, named at once (write(2): no stdio lock inside malloc)
+void out_tell(int s, size_t n, int why, bool lent, size_t live) {
+    char line[2048];
+    int o = snprintf(line, sizeof line, "pool heap: %s: %.1f MiB %s (%s), %.2f GiB live outside the pool's account now; caller: ",
+                     lent ? "asked of the RAM pool first" : "OUTSIDE the RAM pool", n / 1048576.0,
+                     why == outside::W_MMAP || why == outside::W_SHM ? "mapped" : why == outside::W_DRIVER ? "pinned" : "from glibc", outside::why_name(why), live / 1073741824.0);
+    outside::site x;
+    { out_guard g; x = g_out.sites[s]; }
+    o += site_frames(x, line + o, (int) sizeof line - o - 2);
+    line[o++] = '\n';
+    ssize_t w = write(2, line, (size_t) o); (void) w;
+}
+__attribute__((noinline)) void out_add(void * p, size_t n, int why) {   // not inlined: its frame and its caller's (the hook) are the 2 skipped
+    const size_t mn = g_out_min.load(std::memory_order_relaxed);
+    if (!p || p == MAP_FAILED || mn == 0 || n < mn || t_in) { return; }
+    t_in = true;
+    const bool lent = t_lent;   // the pool gave these bytes before (ggml_pheap_lent_fork)
+    void * st[outside::D + 2];
+    const int d = backtrace(st, outside::D + 2);
+    bool fresh = false;
+    int s;
+    size_t live;
+    {
+        out_guard g;
+        s = outside::add(g_out, p, n, st + 2, d > 2 ? d - 2 : 0, why, lent, &fresh);
+        live = outside::outside_live(g_out);
+        g_out_n.store(g_out.live_n, std::memory_order_relaxed);
+    }
+    if (fresh && s >= 0) { out_tell(s, n, why, lent, live); }
+    t_in = false;
+}
+void out_del(void * p) {
+    if (!p || g_out_n.load(std::memory_order_relaxed) == 0) { return; }
+    out_guard g;
+    outside::del(g_out, p);
+    g_out_n.store(g_out.live_n, std::memory_order_relaxed);
+}
+size_t out_unmap(void * p, size_t n) {   // munmap: the bytes of every mapping inside [p, p + n) go
+    if (!p || g_out_n.load(std::memory_order_relaxed) == 0) { return 0; }
+    out_guard g;
+    const size_t k = outside::unmap(g_out, p, n);
+    g_out_n.store(g_out.live_n, std::memory_order_relaxed);
+    return k;
+}
+// RAM a mapping holds: anonymous memory, or a shared file on tmpfs (memfd, /dev/shm); a regular file's pages are the page cache, hugetlbfs pages come
+// from the huge page pool, a PROT_NONE reservation holds nothing
+bool out_ram_map(int prot, int fl, int fd) {
+    if (prot == PROT_NONE) { return false; }
+    if (fl & MAP_ANONYMOUS) { return true; }
+    if (!(fl & MAP_SHARED) || fd < 0 || g_out_min.load(std::memory_order_relaxed) == 0) { return false; }
+    struct statfs sf;
+    return fstatfs(fd, &sf) == 0 && (unsigned long) sf.f_type == 0x01021994ul;   // TMPFS_MAGIC
+}
 }
 
 #define MT_EXP __attribute__((visibility("default")))   // ggml builds with hidden visibility: a hidden malloc interposes nothing
 extern "C" {
-MT_EXP void * malloc(size_t n) { void * p = ph_alloc(n, 16); if (!p) { p = __libc_malloc(n); } mt_add(p, n); return p; }
-MT_EXP void   free(void * p) { if (!p) { return; } mt_del(p); if (ph_owns(p)) { ph_free(p); } else { __libc_free(p); } }
+MT_EXP void * malloc(size_t n) { int w = 0; void * p = ph_alloc(n, 16, &w); if (!p) { p = __libc_malloc(n); out_add(p, n, w); } mt_add(p, n); return p; }
+MT_EXP void   free(void * p) {
+    if (!p) { return; }
+    mt_del(p);
+    if (ph_owns(p)) { ph_free(p); return; }
+    if (g_out_n.load(std::memory_order_relaxed) && libc_usable(p) >= g_out_min.load(std::memory_order_relaxed)) { out_del(p); }   // only a chunk the ledger could hold
+    __libc_free(p);
+}
 MT_EXP void * calloc(size_t a, size_t b) {   // phcalloc
     size_t n;
     if (__builtin_mul_overflow(a, b, &n)) { return nullptr; }
-    void * p = ph_alloc(n, 16);
-    if (p) { memset(p, 0, n); } else { p = __libc_calloc(a, b); }
+    int w = 0;
+    void * p = ph_alloc(n, 16, &w);
+    if (p) { memset(p, 0, n); } else { p = __libc_calloc(a, b); out_add(p, n, w); }
     mt_add(p, n);
     return p;
 }
-MT_EXP void * memalign(size_t al, size_t n) { void * p = ph_alloc(n, al); if (!p) { p = __libc_memalign(al, n); } mt_add(p, n); return p; }
+MT_EXP void * memalign(size_t al, size_t n) { int w = 0; void * p = ph_alloc(n, al, &w); if (!p) { p = __libc_memalign(al, n); out_add(p, n, w); } mt_add(p, n); return p; }
 MT_EXP void * aligned_alloc(size_t al, size_t n) { return memalign(al, n); }
 MT_EXP int    posix_memalign(void ** out, size_t al, size_t n) { void * p = memalign(al, n); if (!p) { return 12; } *out = p; return 0; }
 MT_EXP void * valloc(size_t n) { return memalign(4096, n); }
@@ -202,7 +324,7 @@ MT_EXP size_t malloc_usable_size(void * p) { return !p ? 0 : ph_owns(p) ? ph::us
 MT_EXP void * realloc(void * q, size_t n) {
     if (!q) { return malloc(n); }
     if (n == 0) { free(q); return nullptr; }
-    if (!ph_owns(q)) { mt_del(q); void * p = __libc_realloc(q, n); mt_add(p, n); return p; }   // an old glibc block stays there
+    if (!ph_owns(q)) { mt_del(q); out_del(q); void * p = __libc_realloc(q, n); out_add(p, n, outside::W_OLD); mt_add(p, n); return p; }   // an old glibc block stays there
     const size_t have = ph::usable(q);
     if (n <= have) { return q; }
     void * p = malloc(n);
@@ -212,6 +334,24 @@ MT_EXP void * realloc(void * q, size_t n) {
     return p;
 }
 MT_EXP void * reallocarray(void * q, size_t a, size_t b) { size_t n; if (__builtin_mul_overflow(a, b, &n)) { return nullptr; } return realloc(q, n); }
+// anonymous mappings of the process (CUDA's host allocations, libraries, our own buffers): kept like a glibc fallback from the fill on (outside::W_MMAP);
+// file mappings and PROT_NONE reservations hold no RAM of their own and are not kept. The file's own maps go through sys_mmap (above), never through these.
+MT_EXP void * mmap(void * a, size_t n, int prot, int fl, int fd, off_t off) {
+    void * r = sys_mmap(a, n, prot, fl, fd, off);
+    if (r == MAP_FAILED) { return r; }
+    if (fl & MAP_FIXED) { out_unmap(r, n); }   // over an older mapping: what it held there is gone
+    if (out_ram_map(prot, fl, fd)) { out_add(r, n, (fl & MAP_ANONYMOUS) ? outside::W_MMAP : outside::W_SHM); }
+    return r;
+}
+MT_EXP void * mmap64(void * a, size_t n, int prot, int fl, int fd, off_t off) { return mmap(a, n, prot, fl, fd, off); }
+MT_EXP int munmap(void * a, size_t n) { out_unmap(a, n); return sys_munmap(a, n); }
+MT_EXP void * mremap(void * old, size_t old_n, size_t new_n, int fl, ...) {
+    void * na = nullptr;
+    if (fl & MREMAP_FIXED) { va_list ap; va_start(ap, fl); na = va_arg(ap, void *); va_end(ap); }
+    void * r = (void *) syscall(SYS_mremap, old, old_n, new_n, fl, na);
+    if (r != MAP_FAILED && out_unmap(old, old_n) > 0) { out_add(r, new_n, outside::W_MMAP); }   // a kept mapping moved or grew: kept at its new place
+    return r;
+}
 
 // the pool's chunks: in the reserved range after the heap (llama-moecache-fork.cpp rp_alloc). The first one fixes the fence: the heap grows past it only
 // through the pool. MAP_FAILED: no room.
@@ -232,22 +372,22 @@ MT_EXP void * ggml_pheap_chunk_map_fork(size_t bytes) {
         }
         if (off == SIZE_MAX && g_va_top + n <= g_va_size) { off = g_va_top; g_va_top += n; }
         if (off != SIZE_MAX) {
-            void * m = mmap(g_va + off, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+            void * m = sys_mmap(g_va + off, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
             if (m != MAP_FAILED) { g_chunks[g_n_chunks++] = { (char *) m, bytes }; r = m; }
         }
     }
     t_ph = false;
     pthread_mutex_unlock(&g_ph_mu);
-    return r != MAP_FAILED ? r : mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);   // outside the range: a mapping of its own
+    return r != MAP_FAILED ? r : sys_mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);   // outside the range: a mapping of its own
 }
 // a chunk the pool gives back; false: the heap holds part of it (it stays mapped)
 MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes) {
     char * c = (char *) p;
-    if (!g_va || c < g_va || c >= g_va + g_va_size) { munmap(p, bytes); return true; }
+    if (!g_va || c < g_va || c >= g_va + g_va_size) { sys_munmap(p, bytes); return true; }
     pthread_mutex_lock(&g_ph_mu);
     bool ok = c >= g_ph.lim;
     if (ok) {
-        (void) mmap(c, r2m(bytes), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);   // the memory goes back, the range stays reserved
+        (void) sys_mmap(c, r2m(bytes), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);   // the memory goes back, the range stays reserved
         for (int i = 0; i < g_n_chunks; ++i) { if (g_chunks[i].p == c) { g_chunks[i] = g_chunks[--g_n_chunks]; break; } }
         const size_t off = (size_t) (c - g_va);
         if (off + r2m(bytes) == g_va_top) { g_va_top = off; } else if (g_n_holes < 1024) { g_holes[g_n_holes++] = { off, r2m(bytes) }; }
@@ -258,7 +398,53 @@ MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes) {
 MT_EXP void ggml_pheap_limit_fork(void * lim) { pthread_mutex_lock(&g_ph_mu); g_ph_limit = (char *) lim; pthread_mutex_unlock(&g_ph_mu); }
 MT_EXP void * ggml_pheap_fence_fork(void) { pthread_mutex_lock(&g_ph_mu); void * f = g_fence; pthread_mutex_unlock(&g_ph_mu); return f; }
 MT_EXP bool ggml_pheap_on_fork(void) { pthread_mutex_lock(&g_ph_mu); const bool on = ph_on(); pthread_mutex_unlock(&g_ph_mu); return on; }
-MT_EXP void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want)) { pthread_mutex_lock(&g_ph_mu); g_ph_take = take; pthread_mutex_unlock(&g_ph_mu); }
+MT_EXP void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want, int * why)) { pthread_mutex_lock(&g_ph_mu); g_ph_take = take; pthread_mutex_unlock(&g_ph_mu); }
+// from the RAM pool's fill on: allocations of at least min_bytes (the pool's smallest block) outside it are kept (0: no more)
+MT_EXP void ggml_pheap_outside_on_fork(size_t min_bytes) { pthread_mutex_lock(&g_ph_mu); const bool on = ph_on(); pthread_mutex_unlock(&g_ph_mu); g_out_min.store(on ? min_bytes : 0); }
+// on: the RAM pool gave the bytes of this thread's next allocations first (rp_give, a pin's shrink): they are kept as lent, inside the pool's account; off after them
+MT_EXP void ggml_pheap_lent_fork(bool on) { t_lent = on; }
+// memory no hook sees: the GPU driver's pinned pages (cudaHostAlloc maps them from its device file). bytes 0: freed
+MT_EXP void ggml_pheap_outside_note_fork(void * p, size_t bytes) {
+    if (bytes > 0) { out_add(p, bytes, outside::W_DRIVER); } else { out_del(p); }
+}
+// the ledger's totals: live bytes outside the account, live allocations, this request's peak, the size kept from (0: off)
+MT_EXP void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b) {
+    out_guard g;
+    *live_b = outside::outside_live(g_out); *live_n = g_out.live_n; *req_peak_b = g_out.req_peak_b; *min_b = g_out_min.load();
+}
+// the request's end: totals and the callers by live bytes, then by this request's peak (new_request: the peaks start again)
+MT_EXP void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request) {
+    if (!out || g_out_min.load() == 0) { return; }
+    t_in = true;
+    static outside::ledger L;   // a copy: symbols are looked up without the lock
+    { out_guard g; L = g_out; if (new_request) { outside::new_request(g_out); } }
+    char line[2048];
+    int o = snprintf(line, sizeof line, "pool heap: outside the RAM pool's account: %.2f GiB live in %zu allocations (%.2f GiB more asked of the pool first), peak this request %.2f GiB; "
+                     "since the fill %zu allocations, %.2f GiB; why:", outside::outside_live(L) / 1073741824.0, L.live_n, L.lent_live_b / 1073741824.0, L.req_peak_b / 1073741824.0,
+                     L.all_n, L.all_b / 1073741824.0);
+    const auto clamp = [&] { if (o < 0) { o = 0; } if (o > (int) sizeof line - 1) { o = (int) sizeof line - 1; } };   // a cut line never writes past the buffer
+    clamp();
+    for (int w = 0; w < outside::W_N; ++w) { if (L.by_why[w]) { o += snprintf(line + o, sizeof line - (size_t) o, " %s %zu,", outside::why_name(w), L.by_why[w]); clamp(); } }
+    if (L.lost_n) { o += snprintf(line + o, sizeof line - (size_t) o, " %zu not kept (tables full)", L.lost_n); clamp(); }
+    out(line);
+    static bool done[outside::NSITE];
+    memset(done, 0, sizeof done);
+    for (int k = 0; k < 8; ++k) {
+        const int s = outside::top_site(L, done);
+        if (s < 0) { break; }
+        done[s] = true;
+        const outside::site & x = L.sites[s];
+        o = snprintf(line, sizeof line, "pool heap:   %.3f GiB live in %zu (%.3f asked first), peak %.3f GiB this request, %zu since the fill; why:", x.live_b / 1073741824.0, x.live_n,
+                     x.lent_live_b / 1073741824.0, x.req_peak_b / 1073741824.0, x.all_n);
+        clamp();
+        for (int w = 0; w < outside::W_N; ++w) { if (x.by_why[w]) { o += snprintf(line + o, sizeof line - (size_t) o, " %s %zu,", outside::why_name(w), x.by_why[w]); clamp(); } }
+        o += snprintf(line + o, sizeof line - (size_t) o, " caller: ");
+        clamp();
+        if ((int) sizeof line - o > 1) { site_frames(x, line + o, (int) sizeof line - o); }
+        out(line);
+    }
+    t_in = false;
+}
 MT_EXP void ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b) {
     pthread_mutex_lock(&g_ph_mu);
     *heap = (size_t) (g_ph.lim - g_ph.base); *used = g_ph.used; *fallback_n = g_ph_fallback; *fallback_b = g_ph_fallback_b;
@@ -286,7 +472,7 @@ MT_EXP void ggml_malloc_track_report_fork(void (*out)(const char * line)) {
         }
     }
     char line[2048];
-    snprintf(line, sizeof line, "malloc-track: %.2f GiB live in allocations >= %zu bytes, %d call stacks; the largest:", tot / 1073741824.0, g_min);
+    snprintf(line, sizeof line, "malloc-track: %.2f GiB live in allocations >= %zu bytes, %d call stacks; the largest:", tot / 1073741824.0, g_min, ng);
     out(line);
     for (int s = 0; s < 12 && s < ng; ++s) {
         int b = s;
@@ -311,7 +497,12 @@ extern "C" {
 MT_EXP void ggml_malloc_track_report_fork(void (*)(const char *)) {}
 MT_EXP void * ggml_pheap_chunk_map_fork(size_t bytes) { return malloc(bytes); }   // shortcut: no range on other systems, a plain allocation
 MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t) { free(p); return true; }
-MT_EXP void ggml_pheap_take_fn_fork(size_t (*)(char *, size_t)) {}
+MT_EXP void ggml_pheap_take_fn_fork(size_t (*)(char *, size_t, int *)) {}
+MT_EXP void ggml_pheap_outside_on_fork(size_t) {}
+MT_EXP void ggml_pheap_lent_fork(bool) {}
+MT_EXP void ggml_pheap_outside_note_fork(void *, size_t) {}
+MT_EXP void ggml_pheap_outside_fork(size_t * a, size_t * b, size_t * c, size_t * d) { *a = *b = *c = *d = 0; }
+MT_EXP void ggml_pheap_outside_report_fork(void (*)(const char *), bool) {}
 MT_EXP bool ggml_pheap_on_fork(void) { return false; }
 MT_EXP void ggml_pheap_limit_fork(void *) {}
 MT_EXP void * ggml_pheap_fence_fork(void) { return nullptr; }

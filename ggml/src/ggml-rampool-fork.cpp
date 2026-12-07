@@ -165,7 +165,7 @@ struct rp_pool {
 };
 
 rp_pool * g_rp = nullptr;
-extern "C" void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want));   // ggml-malloc-track-fork.cpp
+extern "C" void ggml_pheap_take_fn_fork(size_t (*take)(char * at, size_t want, int * why));   // ggml-malloc-track-fork.cpp
 
 // file offsets of an O_DIRECT read in whole units of this: 4096 is a multiple of every sector size in use
 constexpr size_t RP_SECTOR = 4096;
@@ -1575,27 +1575,27 @@ GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void)) { g_rp_wait_hook = f;
 // start", the fill put the coldest there). Called under the heap's lock with a malloc in flight: only try_lock here (a thread that holds the pool's lock
 // and allocates gets 0 and glibc serves it), and no allocation. Each block's expert moves into a free block above it, else it is dropped (the coldest).
 // Returns the bytes given from `at` on (whole blocks, contiguous), 0 when `at` is not a block start or the first block is being read.
-static size_t rp_heap_take(char * at, size_t want) {
+static size_t rp_heap_take(char * at, size_t want, int * why) {   // why: outside::why of a stop (ggml-outside-fork.h): 4 lock busy, 5 a block a graph reads, 6 the heap's already, 7 not a block start
     rp_pool * p = g_rp;
     if (p == nullptr) { return 0; }
     std::unique_lock<std::mutex> lk(p->mu, std::try_to_lock);
-    if (!lk.owns_lock()) { return 0; }
+    if (!lk.owns_lock()) { if (why) { *why = 4; } return 0; }
     for (auto & c : p->cls) {
         for (size_t k = 0; k < c.chunks.size(); ++k) {
             char * b = c.chunks[k];
             const size_t n = (size_t) c.chunk_n[k] * c.size;
             if (at < b || at >= b + n) { continue; }
-            if ((size_t) (at - b) % c.size) { return 0; }
+            if ((size_t) (at - b) % c.size) { if (why) { *why = 7; } return 0; }
             uint32_t s = (uint32_t) (k * c.per_chunk + (size_t) (at - b) / c.size);
             const uint32_t end = (uint32_t) (k * c.per_chunk + c.chunk_n[k]);
             size_t got = 0;
             for (; got < want && s < end; ++s, got += c.size) {
                 const rp_owner o = c.owner[s];
-                if (o.t == RP_HEAP) { break; }
+                if (o.t == RP_HEAP) { if (why && got == 0) { *why = 6; } break; }
                 if (o.t >= 0) {
                     rp_tensor & t = *p->tensors[o.t];
                     rp_rec & r = t.rec[o.e];
-                    if (!rp_evictable(p, r, false)) { break; }
+                    if (!rp_evictable(p, r, false)) { if (why && got == 0) { *why = 5; } break; }
                     size_t fi = SIZE_MAX;
                     for (size_t i = 0; i < c.free.size(); ++i) { if (c.free[i] > s && (fi == SIZE_MAX || c.free[i] < c.free[fi])) { fi = i; } }
                     if (fi != SIZE_MAX) {   // a free block above: the expert moves there
@@ -1641,7 +1641,13 @@ GGML_API size_t ggml_rampool_block_of_fork(const void * chunk) {   // the block 
     for (const auto & c : p->cls) { for (char * b : c.chunks) { if (b == chunk) { return c.size; } } }
     return 0;
 }
-GGML_API void ggml_rampool_heap_on_fork(void) { ggml_pheap_take_fn_fork(rp_heap_take); }   // after the fill: the heap may take blocks
+extern "C" GGML_API void ggml_pheap_outside_on_fork(size_t min_bytes);   // ggml-malloc-track-fork.cpp: the ledger of memory outside the pool counts from here
+GGML_API void ggml_rampool_heap_on_fork(void) {   // after the fill: the heap may take blocks; allocations of a block or more that it does not serve are kept outside
+    ggml_pheap_take_fn_fork(rp_heap_take);
+    size_t mn = 0;
+    if (rp_pool * p = g_rp) { std::lock_guard<std::mutex> lk(p->mu); for (const auto & c : p->cls) { if (c.size && (mn == 0 || c.size < mn)) { mn = c.size; } } }
+    ggml_pheap_outside_on_fork(mn);
+}
 GGML_API uint64_t ggml_rampool_heap_bytes_fork(void) { return g_rp ? g_rp->st_heap_b.load() : 0; }
 GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset) {
     *moved = *dropped = 0;
