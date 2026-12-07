@@ -8,6 +8,7 @@
 // drafts), then the one with the lowest recorded time per token. A draft that does not pay loses to "none" by its own numbers, not by a size guess.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -92,4 +93,45 @@ static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_
     const uint64_t cap  = n_ctx_train > 0 ? (uint64_t) n_ctx_train : UINT64_MAX;
     const uint64_t with = none.k4 > lost ? none.k4 - lost : 0;
     return with >= std::min(none.f16, cap);
+}
+
+// ---- drafting per request (user 2026-12-07: "keep track what in out ratios and in out lens it was worth it as last 10 winner losers") --------------------
+// The draft stays loaded; whether a request drafts is decided from the last 10 requests that drafted and the last 10 that did not (memory only, nothing
+// stored): each keeps its prompt tokens, answer tokens and decode ms per token. A request takes the side whose record nearest to its prompt length (in
+// log length) decoded faster. A side never run goes first; the losing side runs again once 10 requests have passed since its nearest record, so a
+// change of workload is seen. tests/test-spec-auto-fork.cpp
+struct spec_req_rec { uint32_t n_in = 0, n_out = 0; double ms_tok = 0; uint64_t seq = 0; };
+struct spec_req_ring { std::vector<spec_req_rec> r[2]; uint64_t seq = 0; };   // [0] without the draft, [1] with it
+static constexpr size_t SPEC_REQ_KEEP = 10;   // the user's "last 10"
+
+static inline void spec_req_add(spec_req_ring & g, bool drafted, uint32_t n_in, uint32_t n_out, double ms_tok) {
+    if (ms_tok <= 0.0 || n_out == 0) { return; }
+    auto & v = g.r[drafted ? 1 : 0];
+    v.push_back({ n_in, n_out, ms_tok, ++g.seq });
+    if (v.size() > SPEC_REQ_KEEP) { v.erase(v.begin()); }
+}
+static inline const spec_req_rec * spec_req_nearest(const spec_req_ring & g, int side, uint32_t n_in) {
+    const spec_req_rec * best = nullptr;
+    double bd = 0;
+    for (const auto & x : g.r[side]) {
+        const double d = std::fabs(std::log((double) std::max<uint32_t>(1, x.n_in)) - std::log((double) std::max<uint32_t>(1, n_in)));
+        if (!best || d < bd || (d == bd && x.seq > best->seq)) { best = &x; bd = d; }
+    }
+    return best;
+}
+// true: this request drafts. why: one line for the log
+static inline bool spec_req_decide(const spec_req_ring & g, uint32_t n_in, std::string * why = nullptr) {
+    const spec_req_rec * a = spec_req_nearest(g, 1, n_in), * b = spec_req_nearest(g, 0, n_in);
+    auto say = [&](const char * w) { if (why) {
+        char t[256]; snprintf(t, sizeof t, "%s; nearest of the last %zu with the draft: %s, of the last %zu without: %s", w, g.r[1].size(),
+                a ? (std::to_string(a->n_in) + " in / " + std::to_string(a->n_out) + " out at " + std::to_string(a->ms_tok).substr(0, 6) + " ms a token").c_str() : "none",
+                g.r[0].size(), b ? (std::to_string(b->n_in) + " in / " + std::to_string(b->n_out) + " out at " + std::to_string(b->ms_tok).substr(0, 6) + " ms a token").c_str() : "none");
+        *why = t; } };
+    if (!a) { say("with the draft: never run"); return true; }
+    if (!b) { say("without the draft: never run"); return false; }
+    const bool win = a->ms_tok <= b->ms_tok;
+    const spec_req_rec * lose = win ? b : a;
+    if (g.seq - lose->seq >= SPEC_REQ_KEEP) { say(win ? "without the draft: the slower side, measured again" : "with the draft: the slower side, measured again"); return !win; }
+    say(win ? "with the draft: faster at this prompt length" : "without the draft: faster at this prompt length");
+    return win;
 }
