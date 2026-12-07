@@ -1257,3 +1257,14 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
 - `llama_moe_cpu_pool_tick_fork` reviewed safe: CPU pool only, and CPU graphs are synchronous.
 - `llama_moe_cache_step_fork` reviewed safe: decode graph g+1 needs graph g's sampled token. On prompt passes, pool blocks are read by upload copies, which hold the block until `drop` after a synchronous `pool_set`, or by CPU splits.
 - `graph_drain_allow.tsv` has no UNREVIEWED entry left.
+
+### 30, follow-up 2026-12-07 (t12 K3.1 32k layer-major, ledger readout)
+
+- **Carried and state rows:** both now come from the RAM pool. The log shows `the RAM pool lent 1020.6 MiB` for each.
+- **New instance (class: the pool's own memory counted outside its account):** the request-end report named 7.0 GiB pinned "outside the pool", peak 12-14 GiB per request, and `INV pool-owner` fired. The caller was `ggml_rampool_repay_fork` → `llama_moe_cache_rp_repay_fork` → the pool's chunk allocation: the RAM pool regrowing its own chunks. That is a false positive, which hides the real outside callers under 7 GiB of noise.
+- **Fix:** every RAM pool chunk is allocated through `rp_pin_buffer`, which marks it as the pool's (`ggml_pheap_lent_fork`). The pinr budget's chunks (`pin_alloc`) stay counted, since they are not the RAM pool's.
+- **Class test:** `fork/tests/test_pool_own_alloc_lint.py`. It fails on the old tree (two `rp_prepin` sites) and passes now.
+- **Still outside after it, to read on t13:**
+  - 1.07 GiB from one `operator new` in the server (a `std::future` result);
+  - 0.08 GiB `ggml_aligned_malloc`;
+  - 19 MiB of CUDA graph node properties.
