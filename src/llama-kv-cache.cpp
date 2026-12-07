@@ -680,6 +680,10 @@ llama_kv_cache::llama_kv_cache(
 
         n_rot_k = other->n_rot_k;
         n_rot_v = other->n_rot_v;
+        // fork: the tier rotation too: shared cells read the source's rows, rotated while the source's type is quantized (kvrot_stored_rotated); without it
+        // a draft over the target's cache (Gemma4 assistant) read tier-rotated rows plain after a conversion (tests/test-kvrot-fork.cpp, kind "shared cells")
+        n_rot_k_tier = other->n_rot_k_tier;
+        n_rot_v_tier = other->n_rot_v_tier;
     } else {
         // two knobs turn the same thing off: the environment variable, for the whole process, and
         //   the model setting, for the contexts of one model - see llama_model_set_attn_rot
@@ -3003,7 +3007,7 @@ ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_co
                 layer.k->nb[1],   // one cell (a record apart in the token-major layout)
                 ggml_row_size(layer.k->type, n_embd_nope));
 
-        ggml_tensor * cur = build_rope_shift(cparams, ctx, k, inp->k_shift, !n_rot_k_tier || ggml_is_quantized(layer.k->type) ? layer.k_rot : nullptr, il);
+        ggml_tensor * cur = build_rope_shift(cparams, ctx, k, inp->k_shift, kvrot_stored_rotated(n_rot_k != 0, n_rot_k_tier != 0, ggml_is_quantized(layer.k->type)) ? layer.k_rot : nullptr, il);
 
         ggml_build_forward_expand(gf, cur);
     }

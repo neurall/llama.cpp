@@ -39,10 +39,12 @@ static row store(const row & x, int t) { row y = x; for (double & v : y) { v = s
 struct kind {
     std::string name;
     bool base, tier_opt, idx_cache, readers_honor_rot;
+    bool shared = false;   // shared cells: the reader is another cache over the same rows (a draft over the target's KV); it copies the source's rotation flags
 };
 
 struct cache {
     kind k; bool tier; int type;
+    bool reader_tier = false;   // the tier flag the reader holds (a shared-cells cache: what its constructor copied from the source)
     std::vector<row> rows;   // as stored
     std::vector<row> truth;  // as written
     double err = 0;          // the quantization a row may carry: the coarsest step it went through
@@ -65,14 +67,15 @@ static void convert(cache & c, int t_new) {   // in place, every row (kv_convert
     c.type = t_new;
 }
 static row read_row(const cache & c, size_t i) {   // the reader turns back by the cache's rotation tensors, if it honors them
-    const bool back = c.k.readers_honor_rot && kvrot_stored_rotated(c.k.base, c.tier, quant(c.type));
+    const bool back = c.k.readers_honor_rot && kvrot_stored_rotated(c.k.base, c.k.shared ? c.reader_tier : c.tier, quant(c.type));
     return back ? hadamard(c.rows[i]) : c.rows[i];
 }
 // a reader that ignores the rotation tensors still expects what its own graph wrote: the base rotation applied by its own graph (deepseek41 comp_k)
 static row expect(const cache & c, size_t i) { return c.k.readers_honor_rot || !c.k.base ? c.truth[i] : hadamard(c.truth[i]); }
 
-static bool walk(const kind & k, bool tier, std::mt19937 & rng, std::string & why) {
+static bool walk(const kind & k, bool tier, std::mt19937 & rng, std::string & why, bool copy_tier = true) {
     cache c { k, tier, F16, {}, {} };
+    c.reader_tier = copy_tier ? tier : false;
     std::uniform_real_distribution<double> u(-1.0, 1.0);
     std::uniform_int_distribution<int> pick(0, 2), act(0, 2);
     auto add = [&](int n) { for (int j = 0; j < n; ++j) { row x(D); for (double & v : x) { v = u(rng); } write_row(c, x); } };
@@ -102,6 +105,7 @@ int main() {
         { "base (attention rotation, every type)",    true,  true,  false, true  },
         { "indexer cache (never converted)",          false, true,  true,  true  },
         { "DeepSeek 4 compressed (readers ignore it)", false, true,  false, false },
+        { "shared cells (a draft reads the target's cache)", false, true, false, true, true },
     };
     std::mt19937 rng(7);
     printf("KV conversion round trip, every cache kind through 300 random walks of type changes and appends:\n");
@@ -113,10 +117,17 @@ int main() {
     }
     // the rule before cd4e970ae: the tier rotation went on whatever the readers did; the compressed cache must fail with it (the test sees the bug)
     {
-        const kind k = kinds.back();
+        const kind k = kinds[4];
         bool ok = true; std::string why;
         for (int w = 0; w < 300 && ok; ++w) { ok = walk(k, /*tier =*/ true, rng, why); }
         report("old rule: DeepSeek 4 compressed with the tier rotation fails", !ok, ok ? "it passed: the test cannot see entry 16" : "");
+    }
+    // shared cells before the fix: the reader copied n_rot_k / n_rot_v but not the tier flags (llama_kv_cache's `other` branch)
+    {
+        const kind k = kinds.back();
+        bool ok = true; std::string why;
+        for (int w = 0; w < 300 && ok; ++w) { ok = walk(k, /*tier =*/ true, rng, why, /*copy_tier =*/ false); }
+        report("old rule: shared cells without the source's tier flag fails", !ok, ok ? "it passed: the test cannot see the shared-cells case" : "");
     }
     // the rules themselves
     report("convert rotates only across float <-> quantized under tier", kvrot_convert_rotates(false, true, false, true) && !kvrot_convert_rotates(false, true, true, true) &&
