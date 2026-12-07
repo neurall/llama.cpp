@@ -187,7 +187,7 @@ ggml_tensor * llama_model_inkling2::graph::mix_stack(const std::vector<ggml_tens
         return it->second;
     }
 
-    ggml_tensor * res = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, list.back(), n_embd, 1, n_tokens), 1e-6f);
+    ggml_tensor * res = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, list.back(), n_embd, 1, ggml_nelements(list.back()) / n_embd), 1e-6f);   // its own tokens (a range)
     if (list.size() > 1) {
         res = ggml_concat(ctx0, res, mix_stack(std::vector<ggml_tensor *>(list.begin(), list.end() - 1)), 1);
     }
@@ -199,6 +199,9 @@ ggml_tensor * llama_model_inkling2::graph::mix_stack(const std::vector<ggml_tens
 ggml_tensor * llama_model_inkling2::graph::mix(const std::vector<ggml_tensor *> & blocks, ggml_tensor * cur, ggml_tensor * query) {
     // fork: raw block stacks, one rms_norm over all states and the weighted sum as mul_mat(states^T, scores), [n_embd, n_queries, n_tokens]; not
     // upstream's normalized stacks (mix_stack, #32948) and scores-first product (#32855): the CUDA depth-mix fusion (mix-fork.cu) matches this form
+    // the tokens of cur, not the batch's: the dense split mixes one card's token range (bug-log 23: Inkling two cards, reshape_3d nelements assert at the
+    // first range graph, 4896 tokens cut 3105 + 1791)
+    const int64_t n_tokens = ggml_nelements(cur) / n_embd;
     // the longest prefix of blocks already stacked, then one concat per block after it
     ggml_tensor * stack = nullptr;
     size_t have = blocks.size();
