@@ -1023,6 +1023,8 @@ Commits of these three days whose message did not say whether they fix a fault (
 | symptom | `rampool: request start: 220.26 GiB given back of 221.19 GiB asked: RAM available 4.98 GiB, floor 3.77, growth expected 222.40 GiB (the fall since the pool filled)`; decode stats RAM pool 0.99 GiB, misses from SSD 98.9%, waited 1127-2093 ms a token |
 | cause | g_rp_avail_filled was read at the fill's end, before the pool's own pages and the load's later buffers were charged to MemAvailable; the fall since then (the pool itself) was taken as the first request's growth (318c73670) |
 | solved | 7ad1f5381: the snapshot is taken again at the server's ready point (llama_moe_boot_wait_fork) |
+| review | 318c73670's "verified" K3.1 32k guard fix passed only because its request start gave back 219-224 GiB (the whole pool) on Kimi K3.1 too (mtp_fold_rc3 k31-2gpu-9k rows: 0.2 o/s); the first request's real growth was the cross-card staging (Ergo passes-split rc1: 13 blocks, 10 GiB pinned before the kill), now bounded by xstage-piece-fork.h (#470, 311e0d8cf, 700587bc4) |
+| class guard | 5c3aad87e request end logs the fall against the give-back; c361bb383 `moe-cache: INV rampool: ... the give-back emptied the pool` when the give-back exceeds the fall plus the floor: run.py's engine check fails the cell |
 | class | stale-number (a value measured at another moment than where it is used) |
 
 ## 26. Ergo two cards: run.py's guard killed the server during the RAM pool fill (1 of 2 starts) , OPEN
@@ -1068,6 +1070,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | found | 2026-12-07 02:21 cell lmg-off on k31rc2, rows 43026/43027, night 100 W, one card |
 | symptom | `CUDA error: invalid argument ... ggml_backend_cuda_buffer_get_tensor_2d` right after the scratch plan of the first 2-token call |
 | cause | ggml_backend_tensor_run_2d joined entries with offsets that repeat or overlap into one cudaMemcpy2D (pitch 0 or under the width); copy_rows could pick a 2D dim whose pitch is under the run |
+| cause 2 (open until verified) | a stale tensor->data after the kv-tail zone move logged just before the failing call ("4.8 MiB of rows moved up by 9.6 MiB") gives the same "invalid argument"; kept open until lmg-off passes at -pl 100 |
 | solved | both rules ask pitch >= width; the run rule in ggml/src/ggml-run2d-fork.h |
 | class | strided-copy (with 15: concat on strided quantized views). Class guard: tests/test-run2d-fork.cpp, every run formed from random batches is a valid 2D copy; fails on the old rule |
 | verify | relsmoke lmg-off at day power and at -pl 100 (night crash) |
