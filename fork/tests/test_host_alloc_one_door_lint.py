@@ -1,0 +1,72 @@
+"""bug-log 30 class pool-owner, host side: every host buffer asks the RAM pool first in ONE place, ggml_backend_buft_alloc_buffer (ggml-backend.cpp), for
+the part the RAM over the floor does not cover, and is marked as asked (ggml_pheap_lent_fork) for the outside ledger. Before, each caller had its own ask (the
+state rows, the carried rows, the cross-card staging) and the scheduler's regrowth of a 3 GiB pinned compute buffer inside a Kimi K3.1 32k layer-major call
+had none (t12: "OUTSIDE the RAM pool: 3072.0 MiB ... ggml_backend_sched_alloc_graph"), while the same buffer's first allocation had been asked.
+Checks: (1) the door asks before it allocates and clears the mark after; (2) no other code calls a buffer type's alloc_buffer directly; (3) pinned host memory
+taken outside any buffer (cudaHostAlloc, cudaMallocHost, cudaHostRegister) stays at the reviewed sites below: a new one fails until it is reviewed (it must ask
+ggml_backend_host_pin_ask_fork itself, or be small and fixed by the model, said in REVIEWED). ENGINE_TREE: default /p/bw/build-tmp/k31ds.
+run: python3 fork/tests/test_host_alloc_one_door_lint.py"""
+import os, re, sys
+
+TREE = os.environ.get("ENGINE_TREE", "/p/bw/build-tmp/k31ds")
+bad = []
+
+# (1) the door
+src = open(f"{TREE}/ggml/src/ggml-backend.cpp", errors="replace").read()
+m = re.search(r"\nggml_backend_buffer_t ggml_backend_buft_alloc_buffer\(ggml_backend_buffer_type_t buft, size_t size\) \{(.*?)\n\}\n", src, re.S)
+if not m:
+    bad.append("ggml_backend_buft_alloc_buffer not found")
+else:
+    body = m.group(1)
+    ask = body.find("g_host_pin_hook(")
+    mark = body.find("ggml_pheap_lent_fork(true)")
+    first = body.find("buft_alloc_once(")
+    clear = body.rfind("ggml_pheap_lent_fork(false)")
+    if ask < 0 or mark < 0 or first < 0 or not (ask < first and mark < first):
+        bad.append("the door does not ask the RAM pool (g_host_pin_hook) and mark the bytes (ggml_pheap_lent_fork(true)) before it allocates")
+    if clear < first:
+        bad.append("the door does not clear the mark (ggml_pheap_lent_fork(false)) after it allocates")
+    if "ggml_pheap_lent_is_fork()" not in body:
+        bad.append("the door asks again when the caller asked already (no ggml_pheap_lent_is_fork() check)")
+
+# (2) no side door
+SIDE_OK = {"ggml/src/ggml-backend.cpp": "buft_alloc_once: the door's own call",
+           "ggml/src/ggml-virtgpu/backend/backend-dispatched-buffer-type.cpp": "a remote host's dispatcher: its process has no RAM pool",
+           "ggml/src/ggml-cuda/ggml-cuda.cu": "compares the function pointer, no call"}
+for root in ("src", "ggml/src", "common", "tools"):
+    for d, _, fs in os.walk(f"{TREE}/{root}"):
+        for f in fs:
+            if not f.endswith((".cpp", ".cu", ".c", ".h", ".cuh")): continue
+            p = os.path.join(d, f); rel = os.path.relpath(p, TREE)
+            for i, l in enumerate(open(p, errors="replace")):
+                code = l.split("//", 1)[0]
+                if re.search(r"iface\.alloc_buffer\b", code) and rel not in SIDE_OK:
+                    bad.append(f"{rel}:{i + 1}: a buffer type's alloc_buffer called past ggml_backend_buft_alloc_buffer: {l.strip()[:100]}")
+
+# (3) pinned memory outside any buffer: reviewed sites per file (count)
+REVIEWED = {
+    "ggml/src/ggml-cuda/ggml-cuda.cu": (11, "host_malloc (behind the door), the registered heap and its chunks (behind the door), the xstage blocks (ask "
+                                            "ggml_backend_host_pin_ask_fork), a device-sized probe pair, the weight register in place (the model's own bytes), "
+                                            "the cross-card staging rings (fixed by the cards)"),
+    "ggml/src/ggml-cuda/moe-bell.cu": (1, "the bell's host chains: sized by the layers' expert count"),
+    "ggml/src/ggml-cuda/poolmap-fork.cu": (1, "one pm_req record"),
+    "ggml/src/ggml-cuda/batch-copy.cu": (1, "registers a buffer that came through the door"),
+    "ggml/src/ggml-cuda/allreduce.cu": (1, "the all-reduce exchange buffer, sized by the cards"),
+}
+seen = {}
+for d, _, fs in os.walk(f"{TREE}/ggml/src"):
+    for f in fs:
+        if not f.endswith((".cpp", ".cu", ".c", ".cuh", ".h")) or "/vendors" in d: continue   # vendors/: the HIP and MUSA name maps
+        p = os.path.join(d, f); rel = os.path.relpath(p, TREE)
+        for l in open(p, errors="replace"):
+            code = l.split("//", 1)[0]
+            if re.search(r"\b(cudaHostAlloc|cudaMallocHost|cudaHostRegister)\s*\(", code):
+                seen[rel] = seen.get(rel, 0) + 1
+for rel, n in sorted(seen.items()):
+    want = REVIEWED.get(rel, (0, ""))[0]
+    if n > want:
+        bad.append(f"{rel}: {n} pinned host allocations outside a buffer, {want} reviewed: review the new one (does it ask the RAM pool?) and add it here")
+
+for b in bad: print(f"FAIL: {b}")
+if bad: sys.exit(1)
+print(f"test_host_alloc_one_door_lint: host buffers ask the RAM pool in one place; {sum(seen.values())} reviewed pinned sites outside buffers")
