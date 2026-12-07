@@ -1108,3 +1108,12 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | solved | engine 4b0f1e181: spec-auto off by default (--moe spec-auto=1). Harness: runcheck.draft_unasked fails a no-draft row whose server picked a draft (tests/test_runcheck_draft_unasked.py) |
 | class | auto-decision without its resource (a planner choice that cannot see what it costs). Upgrade: a capacity gate after the KV zone binds and before the draft loads: the largest request with and without the draft, capped at the model's context, equal or no draft |
 | review note (bug 30) | the state-row ask uses llama-context's ram_margin_bytes (4 GiB, a fixed constant, older than this fix) and the pool ram_floor_bytes (zone watermarks): margin >= floor on PC1 (3.77) and W10 (<= 64 MiB), so the pin cannot land under the floor; one threshold for both is open |
+
+## 32. GLM 5.3 3.5bit two cards: prompt about 10% and decode about 6% below rel_q6a , OPEN (regression against an unreleased build)
+
+| | |
+|---|---|
+| found | 2026-12-07 same-session A/B (chain39): rel_q6a 1026/1075 i/s, 28.9/29.6 o/s (rows 43266/43267); rel_ergo_t3 894/973 i/s, 27.2/27.5 o/s (43268/43269), day power |
+| release | b17509 crashes at load on this cell (rows 43076-43079): against the last release it is a fix, not a regression |
+| range | ffe5a74b3c (rel_q6a) .. 700587bc4, 116 commits; chain42 runs glm35 on k31rc2 (48), mtp_fold_rc1 (82), rc3c (97), rel_ergo_t6 to narrow it, then a bisect by builds |
+| class | open until the commit is found |
