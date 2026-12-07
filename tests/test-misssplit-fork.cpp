@@ -80,6 +80,10 @@ int main() {
     CHECK(moe_all_resident_fork({ { 0, 1, 2 }, { 3, 4, 5 } }));
     CHECK(!moe_all_resident_fork({ { 0, 1, 2 }, { 3, -1, 5 } }));
     CHECK(moe_all_resident_fork({}));
+    // the override keeps a layer-parallel pick (both cards compute, nothing fetched); any other pick with nothing to fetch becomes one batched graph
+    CHECK(moe_no_fetch_override_fork(true, false));
+    CHECK(!moe_no_fetch_override_fork(true, true));
+    CHECK(!moe_no_fetch_override_fork(false, false));
 
     if (fails) { fprintf(stderr, "%d checks failed\n", fails); return 1; }
     printf("test-misssplit-fork: OK\n");
