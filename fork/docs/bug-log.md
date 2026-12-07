@@ -1250,3 +1250,10 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
   - `test-pool-fork` `test_regress_zone_one_writer`: ring-only zone in the map and gate; owners agree after random placements; a hand-changed owner is named; `moving_covers`. The old gate oracle encoded the hole and failed on the new rule; it is updated.
   - `fork/tests/test_kvzone_writer_lint.py`: zone fields, attach and `kv_move_bytes` appear only in `kv_zone_commit` or reviewed movers. On the old tree it fails with 8 writers; on the new tree it passes.
 - **Verify:** e2g-lm-canary + guard, K3.1 32k lm, a retype cell (kv-fit). No `kv-zone owners`/`kv-move:` abort; answers equal; token time not slower.
+
+### 37, follow-up 2026-12-07: the three unreviewed sites
+
+- `llama_moe_cache_bell_fork` was a real instance. A bell first built mid-answer (graph build, not "no graph ran yet") gave RAM pool room with two `ggml_rampool_graph_fork()` calls and no drain. Fix: the bell only asks. `llama_moe_cache_bell_room_fork(sched)` gives the room at the next `llama_context::decode` after `ggml_backend_sched_synchronize`; bells short of memory retry at the next build until then.
+- `llama_moe_cpu_pool_tick_fork` reviewed safe: CPU pool only, and CPU graphs are synchronous.
+- `llama_moe_cache_step_fork` reviewed safe: decode graph g+1 needs graph g's sampled token. On prompt passes, pool blocks are read by upload copies, which hold the block until `drop` after a synchronous `pool_set`, or by CPU splits.
+- `graph_drain_allow.tsv` has no UNREVIEWED entry left.

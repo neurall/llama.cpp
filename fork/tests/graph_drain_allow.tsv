@@ -5,6 +5,5 @@ kv_cv_rot	called from the KV tier convert, which runs between calls after a sync
 rp_raw_free	frees chunks no graph holds (no graph element)
 rp_request_begin	request start: no graph of this request is queued yet
 rp_resize	between calls (call end hook)
-llama_moe_cpu_pool_tick_fork	UNREVIEWED (bug-log 37 open): CPU pool tick
-llama_moe_cache_step_fork	UNREVIEWED (bug-log 37 open): decode step
-llama_moe_cache_bell_fork	UNREVIEWED (bug-log 37 open): bell graph marks
+llama_moe_cpu_pool_tick_fork	reviewed 2026-12-07: only with g_cpool_on (no GPU expert cache); CPU graphs compute synchronously, the graph before is over when the next starts
+llama_moe_cache_step_fork	reviewed 2026-12-07: one tick a decode step; a block read by graph g goes only after two ticks, and graph g+1 needs g's sampled token (outputs read), so g is over on every card; prompt passes (no output read between them): pool blocks are read by upload DMAs (r.holds until the copy ends) and by CPU splits (over when graph_compute returns), never by a queued card kernel
