@@ -1258,6 +1258,7 @@ def cmd_memwatch(a):
                     f.write(new); f.flush(); os.fsync(f.fileno())
         except OSError:
             pass
+    last_stall_said = 0.0
     while True:
         p = proc()
         if p is None:
@@ -1278,7 +1279,10 @@ def cmd_memwatch(a):
         short = avail < 2 * a.min_avail or some > 5 or swap > 1 or so > 1000
         # thrash: the page cache of the mapped weights gone and every access a disk read (K3 2026-11-11: cache 0.8 GiB, 7000 major/s, pressure 47 only 14 s later, PC1 froze)
         thrash = m.get("Cached", 0) < 1.5 and mf > 2000
-        bad = bad + 1 if avail < a.min_avail or (so > 25000 and some > 30) or full > 40 or thrash else 0
+        kill, why = guard_kill(avail, so, some, full, thrash, a.min_avail, sys_floor_gb())
+        if why and not kill and now - last_stall_said >= 30:
+            buf.append(time.strftime("%T ") + f"GUARD: {why}\n"); last_stall_said = now
+        bad = bad + 1 if kill else 0
         if bad >= 2:
             try: os.kill(a.pid, signal.SIGKILL)   # first: the write below may block on a stuck journal
             except OSError: pass
@@ -1287,6 +1291,27 @@ def cmd_memwatch(a):
             return
         if short or now - last_flush >= 10: flush()
         time.sleep(2)
+def sys_floor_gb():
+    """the kernel's floor: the sum of every zone's high watermark (GiB), as the engine's ram_floor_bytes; 0 when unreadable"""
+    try:
+        pages = sum(int(l.split()[1]) for l in open("/proc/zoneinfo") if l.split()[:1] == ["high"])
+        return pages * os.sysconf("SC_PAGE_SIZE") / 2**30
+    except (OSError, ValueError, IndexError):
+        return 0.0
+def guard_kill(avail, so, some, full, thrash, min_avail, floor):
+    """(kill, why): the watch's verdict on one sample. Memory pressure (PSI full) kills only while the available RAM is near the floor: a pin of
+    225 GiB in place stalls every task with 119 GiB free and passes (bug-log 26: Ergo two cards killed mid-fill, rc3c row 43222)"""
+    if avail < min_avail: return True, "MemAvailable under the minimum"
+    if thrash: return True, "page cache gone, major faults"
+    if so > 25000 and some > 30: return True, "swapping under pressure"
+    if full > 40:
+        if avail < floor + 2 * min_avail: return True, f"pressure full {full:.1f} with RAM near the floor"
+        return False, f"stall: pressure full {full:.1f} with {avail:.1f} GiB available (floor {floor:.1f}): not killed"
+    return False, ""
+assert guard_kill(119.2, 6622, 45.1, 44.8, False, 1.0, 3.77) == (False, "stall: pressure full 44.8 with 119.2 GiB available (floor 3.8): not killed")
+assert guard_kill(4.0, 0, 50, 45, False, 1.0, 3.77)[0] and guard_kill(0.8, 0, 0, 0, False, 1.0, 3.77)[0]
+assert guard_kill(50, 30000, 40, 10, False, 1.0, 3.77)[0] and not guard_kill(50, 0, 0, 0, False, 1.0, 3.77)[0]
+
 DETACH = [False]      # server_run sets it while it starts a server to keep: no die-with-parent, own session
 
 
