@@ -208,6 +208,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-spec-suffix-fork.cpp)     # the suffix lookup draft (common/spec-suffix-fork.h) against a search of the whole history, no GPU
     llama_build_and_test(test-spec-auto-fork.cpp)       # the draft a start uses: draft files beside the target and the measured pick (common/spec-auto-fork.h), no GPU
     llama_build_and_test(test-kvrot-fork.cpp)           # KV conversion round trip over every cache kind (src/llama-kvrot-fork.h), no GPU
+    llama_build_and_test(test-run2d-fork.cpp)           # 2D copy runs: pitch at least the width (bug-log 28, class strided-copy), no GPU
     llama_build_and_test(test-spec-depth-fork.cpp)      # the server's draft depth from the rounds' own estimates, a simulated slot with rebuild costs (common/spec-depth-fork.h), no GPU
     llama_build_and_test(test-bellsize-fork.cpp)        # the decode bell's pool size beside a spinning decode team (src/llama-bellsize-fork.h), no GPU
     llama_build_and_test(test-hotpath-fork.cpp)         # a slow OS call inside a decode layer's host work is counted, an exempt one and another thread's are not (src/llama-hotpath-fork.h), no GPU
