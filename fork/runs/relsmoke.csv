@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+ds-i-sp,ds,2,pfbest1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1 -nm 90,
+rg8g-qwen4-12k,qwen4,2,pf12k1k,256,"-np 1 --moe sim-vram=6963,sim-ram=24576",--clean-state
+rg8g-ink2m-12k,ink2m,2,pf12k1k,256,"-np 1 --moe sim-vram=6963,sim-ram=24576",--clean-state
+e2g-lm-split,ergo,1,pf12k1k,256,"--moe layer-major=1",--clean-state
+e2g-passes-split,ergo,1,pf12k1k,256,"--moe layer-major=0",--clean-state
+k31-2gpu-9k-planner,k31,1,pf9k,64,"-np 1",
