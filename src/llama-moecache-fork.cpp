@@ -11091,6 +11091,7 @@ extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_all
 extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t));   // ggml-backend.cpp
+extern "C" GGML_API void ggml_backend_host_pin_hook_fork(size_t (*f)(size_t));    // ggml-backend.cpp: pins outside any buffer (CUDA staging) ask the pool first
 extern "C" GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
 extern "C" GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void));
@@ -14552,6 +14553,8 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 size_t n_strm = 0, b_strm = 0;
                 {   // a refused host buffer takes bytes back from the RAM pool (ggml-backend.cpp, ggml_backend_buft_alloc_buffer); never during the pool's own grow
                     ggml_backend_host_room_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() || !g_rp_ready.load() ? 0 : ggml_rampool_shrink_now_fork(b, rp_chunk_free); });
+                    // a pin outside any buffer (CUDA cross-card staging) asks first: a shrink that keeps what this graph and the one before read (it runs mid-graph)
+                    ggml_backend_host_pin_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() || !g_rp_ready.load() ? 0 : ggml_rampool_shrink_fork(b, rp_chunk_free); });
                 }
 #ifndef _WIN32
                 for (const auto & tn : model.tensors_by_name) {
