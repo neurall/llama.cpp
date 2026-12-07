@@ -3293,6 +3293,11 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     if (params.load_pinned_auto) {
         LOG_INF("%s: weights pinned (swapped %.1f GiB while loading, %.1f GiB RAM left)\n", __func__,
             swapped / 1073741824.0, avail / 1073741824.0);
+    } else if (params.load_pin_budget == 0 && llama_moe_get_opt("pin-budget") && atoll(llama_moe_get_opt("pin-budget")) > 0) {
+        // fork: the budget came as an option (--moe pin-budget=B, run.py -nm GB) with -lm mmap: the loader pinned up to it, this line said "NOT pinned"
+        // although 89.5 GiB were pinned in place (DeepSeek 4.1 + DSpark, -nm 90, rows 40162/40163 failed on that line, 2026-12-02)
+        LOG_INF("%s: weights pinned as far as they reach: up to %.1f GiB pinned (--moe pin-budget, in tensor order), the rest mapped (mmap / page cache)\n", __func__,
+            atoll(llama_moe_get_opt("pin-budget")) / 1073741824.0);
     } else if (params.load_pin_budget > 0 && llama_moe_get_opt("pool-nomap")) {
         LOG_INF("%s: no mmap: the other weights read into host buffers (up to %.1f GiB pinned), the experts read from the file by the RAM pool (hottest first)\n", __func__,
             params.load_pin_budget / 1073741824.0);
