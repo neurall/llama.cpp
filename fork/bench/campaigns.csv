@@ -15553,3 +15553,5 @@ mtp_fold_rc1-glm35-pf12k1k,2026-12-07 12:31:13,bench /m/gl/3/GLM-5.3-Flash-GSQ-R
 mtp_fold_rc3c-glm35-pf12k1k,2026-12-07 12:33:31,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds mtp_fold_rc3c variants v test pf12k n=2,,
 rel_ergo_t6-glm35-pf12k1k,2026-12-07 12:35:48,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t6 variants v test pf12k n=2,,
 rel17509-q35-def-pf12k1k,2026-12-07 12:40:46,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel17509 variants v test pf12k n=2,,
+rel_ergo_t7-q35-def-pf12k1k,2026-12-07 12:41:47,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
+rel_ergo_t7-ds-i-sp-pf14k1k,2026-12-07 12:42:34,bench /m/ds/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf builds rel_ergo_t7 variants v test pf14k n=2,,

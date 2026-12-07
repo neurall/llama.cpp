@@ -947,7 +947,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | e707481fc: --moe split-auto off by default (forced split cell 43174 passes); the real fix: the decision prices the split graph's reserve against the lend before choosing it |
 | class | stale-number (the lend sized for another graph shape) |
 
-## 19. DeepSeek 4.1 + DSpark -nm 90: row failed on "weights NOT pinned" although 89.5 GiB were pinned , FIXED (verify pending)
+## 19. DeepSeek 4.1 + DSpark -nm 90: row failed on "weights NOT pinned" although 89.5 GiB were pinned , FIXED (verified rel_ergo_t7)
 
 | | |
 |---|---|
@@ -958,6 +958,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 
 | verify (rel_ergo_t3, row 43230) | the line is right now ("weights pinned as far as they reach: up to 90.0 GiB ... the rest mapped"); the row still fails the no-mmap rule: a pin budget below the model pins in tensor order, so later blocks' dense tensors stay mapped. Answer fine (326 i/s, 23.6 o/s). OPEN, class mmap-fallback: under a pin budget, dense tensors first (the experts have the O_DIRECT cache path), or the cell's budget computed from the model's dense bytes |
 | fix 2 (2026-12-07) | cause: the RAM pool default (rampool, on unless the placement is stock) was set only where the loader computes the pin budget; a budget given by hand (--moe pin-budget, run.py -nm) left it unset, so the loader kept the experts past the budget mapped (33.6 GiB "stayed mapped, read with O_DIRECT"). Engine: common_moe_cache_auto sets the same default for a given budget; the load line names the no-mapping mode. Class: one decision, two input paths (same as fix 1). Verify: ds-i-sp on rel_ergo_t7 |
+| verify (rel_ergo_t7, 20b2ce80f, row 43302) | passes the no-mmap rule: 557 i/s, 16.9 o/s, DSpark acceptance 0.82. Against t3 (row 43230, mapped rest): 326 i/s, 23.6 o/s. The decode difference is the RAM the cell may use: t3's mapped experts sat in the page cache beyond the 90 GiB budget ("RAM pool 0.00 GiB", no SSD wait), t7 keeps them in a pool of 87.56 GiB inside it and waits 114 ms a token on 25.3 GiB of SSD reads (card hit 77.5%, RAM 19.3%, SSD 3.2%). -nm now holds the budget it names; decode with a tight RAM budget is a gain item (read-ahead into the pool), not this bug |
 
 ## 20. HY4 "draft" rows ran without a draft , CLOSED (feature gap)
 
