@@ -1190,6 +1190,8 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
     row 43529) is not proven to be the same race: the drain covers the user-input path. Verify both on t16: e2g-lm-canary-noreuse, e2g-lm-canary
     4 runs, day power and -pl 100. Limit: the marks are per scheduler; chunks of one call on two schedulers over shared host memory are not covered.
     Device-to-host state rows (tensor_get_async into the state) rely on the synchronize at a group's start.
+  - **Confirmed (21:45, t15 binary, night 100 W):** e2g-lm-canary-noreuse-drain (GGML_SCHED_DRAIN=1: the user-input copy waits on the host) 60/60
+    (row 43540), where the same cell without the drain lost every record from token 5268 three times byte for byte (43530, 43534, 43536).
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verified t13, build rel_ergo_t13_zone_door)
 
