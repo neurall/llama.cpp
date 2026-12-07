@@ -15572,3 +15572,5 @@ rel_ergo_t9-q35-def-pf12k1k,2026-12-07 13:26:21,bench /m/q/36/Qwen3.6-35B-A3B-GS
 rel17509-q35-def-nopark-pf12k1k,2026-12-07 13:27:22,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel17509 variants v test pf12k n=2,,
 rel_ergo_t9-q35-def-nopark-pf12k1k,2026-12-07 13:28:16,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t9 variants v test pf12k n=2,,
 rel_ergo_t9-glm35-pf12k1k,2026-12-07 13:29:29,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t9 variants v test pf12k n=2,,
+rel_ergo_t7-qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-07 13:31:44,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_ergo_t7 variants v test pf14k n=2,,
+rel_ergo_t9-qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-07 13:33:17,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_ergo_t9 variants v test pf14k n=2,,
