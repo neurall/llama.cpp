@@ -190,6 +190,16 @@ DRAFT_MISSING = ("serving without the MTP draft", "failed to create MTP context"
 def draft_asked(args):
     a = " " + (args or "") + " "
     return " -md " in a or " --model-draft " in a or "--spec-type draft" in a
+def draft_unasked(args, log_text):
+    """the server's own draft pick on a row that asked for none (bug-log 31: spec-auto loaded a 1.8 GiB MTP head on a W10 no-draft row), or ''"""
+    if draft_asked(args) or not log_text:
+        return ""
+    i = log_text.find("DECISION spec_auto: ")
+    if i < 0 or log_text.startswith("none ", i + len("DECISION spec_auto: ")):
+        return ""
+    return log_text[i:log_text.find("\n", i) if log_text.find("\n", i) >= 0 else None][:200]
+
+
 def draft_missing(args, log_text):
     """the log line that says the draft the row asked for is not running, or '' (a row without draft args: '')"""
     if not draft_asked(args) or not log_text:

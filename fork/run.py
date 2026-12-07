@@ -4954,6 +4954,10 @@ def store(row, build, test, rec, note, hw, vstr):
             for k, v in server_params(_lt).items(): row.setdefault(k, v)
             _mm = "" if "stock" in build else mmap_violation(_lt)   # stock llama.cpp maps by design; ours never may
             _dm = __import__("runcheck").draft_missing(" ".join(str(x) for x in (rec.get("args"), row.get("args")) if x), _lt)
+            _du = __import__("runcheck").draft_unasked(" ".join(str(x) for x in (rec.get("args"), row.get("args")) if x), _lt)
+            if _du and row.get("ok", 1):   # bug-log 31: a no-draft row whose server picked a draft by itself
+                row["ok"] = 0; row["note"] = ("DRAFT UNASKED: " + _du + " | " + str(row.get("note") or ""))[:400]
+                print(f"DRAFT UNASKED in {build}: {_du[:120]} (the row asked for no draft), row stored as failed", flush=True)
             if _dm and row.get("ok", 1):   # bug-log 20: a draft row that ran without its draft
                 row["ok"] = 0; row["note"] = ("NO DRAFT: " + _dm + " | " + str(row.get("note") or ""))[:400]
                 print(f"NO DRAFT in {build}: {_dm[:120]} (the row asked for a draft), row stored as failed", flush=True)
