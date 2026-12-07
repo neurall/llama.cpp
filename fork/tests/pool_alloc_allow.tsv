@@ -52,6 +52,6 @@ host:ggml/src/ggml-cuda/ggml-cuda.cu	ggml_cuda_host_malloc	1	baseline 2026-12-07
 host:ggml/src/ggml-cuda/ggml-cuda.cu	ggml_cuda_host_malloc_registered	1	baseline 2026-12-07 (review the bound)
 host:ggml/src/ggml-cuda/ggml-cuda.cu	ggml_cuda_link_measure	1	baseline 2026-12-07 (review the bound)
 host:ggml/src/ggml-cuda/ggml-cuda.cu	ggml_cuda_register_chunked	2	baseline 2026-12-07 (review the bound)
-host:ggml/src/ggml-cuda/ggml-cuda.cu	ggml_cuda_xstage_copy1	2	ring of 4 big + small slots per card pair and direction, each a quarter of the first big hand-off (ring.piece): bounded, #470
+host:ggml/src/ggml-cuda/ggml-cuda.cu	ggml_cuda_xstage_copy1	2	ring of 4 big + small slots per card pair and direction, a new pin at most the RAM over the floor split over the ring, never below the pool block (xstage-piece-fork.h): bounded, #470
 host:ggml/src/ggml-cuda/moe-bell.cu	ggml_cuda_bell_alloc	1	baseline 2026-12-07 (review the bound)
 host:ggml/src/ggml-cuda/poolmap-fork.cu	ggml_cuda_poolmap_alloc_fork	1	baseline 2026-12-07 (review the bound)
