@@ -165,10 +165,15 @@ static void test_start() {
     CHECK(rp_repay_bytes(gib(3.4), gib(0.3), gib(0.5)) == 0);
     // request start (rp_begin_ask): K3.1 32k on PC1, 2026-12-07: 9.6 GiB free after the fill, 3.6 at the first request (the context's buffers took 6.0),
     // the prompt took 3 GiB more and the guard killed the server at 0.7. The start now gives back floor + 6.0 - 3.6 = 6.2 GiB
-    CHECK(near(rp_begin_grow(0, gib(9.6), gib(3.6)), 6.0));
-    CHECK(near(rp_begin_ask(gib(3.6), gib(3.77), rp_begin_grow(0, gib(9.6), gib(3.6))), 6.17));
-    CHECK(rp_begin_grow(gib(2.5), gib(9.6), gib(3.6)) == gib(2.5));   // a request measured: its fall, not the load's
+    CHECK(near(rp_begin_grow(false, 0, gib(9.6), gib(3.6)), 6.0));
+    CHECK(near(rp_begin_ask(gib(3.6), gib(3.77), rp_begin_grow(false, 0, gib(9.6), gib(3.6))), 6.17));
+    CHECK(rp_begin_grow(true, gib(2.5), gib(9.6), gib(3.6)) == gib(2.5));
+    CHECK(rp_begin_grow(true, 0, gib(9.6), gib(3.6)) == 0);   // a request that held nothing: no fall back to the load fall (bug-log 33 review)   // a request measured: its fall, not the load's
     CHECK(rp_begin_ask(gib(20.0), gib(3.77), gib(2.5)) == 0);          // room enough: nothing given back
+    // bug-log 33: Qwen4 8 GB request 1: 8.9 GiB at its start, 4.87 at its lowest, 5.35 at its end: 0.48 held for a while, 3.55 kept (in the next start's RAM)
+    CHECK(near(rp_request_transient(gib(5.35), gib(4.87)), 0.48));
+    CHECK(rp_begin_ask(gib(4.12), gib(3.77), rp_request_transient(gib(5.35), gib(4.87))) < gib(0.2));   // was 3.68 asked from the whole fall
+    CHECK(rp_request_transient(gib(3.0), gib(3.5)) == 0);
     CHECK(rp_repay_bytes(0, gib(6.0), gib(0.1)) == 0);
 }
 
