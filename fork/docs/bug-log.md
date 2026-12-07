@@ -1000,7 +1000,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | pending: chain36 on rc3e (core dumps on) |
 | class | pool-owner (device side) |
 
-## 24. q35 one card: first request 19% slower than b17509 (0.86 s stalls) , OPEN (release blocker)
+## 24. q35 one card: first request 19% slower than b17509 (0.86 s stalls) , FIXED (verify pending, 6ec86fc29; same cause as 32)
 
 | | |
 |---|---|
@@ -1011,6 +1011,10 @@ Commits of these three days whose message did not say whether they fix a fault (
 | class | cold-start (first-call setup) |
 
 | A/B (12:48, rel17509 vs rel_ergo_t7, same session) | rel17509 8123/8839 i/s, 172.3/172.8 o/s; t7 4599/6092 i/s, 157.9/165.2 o/s (rows 43310-43313): prompt -43%/-31%, decode -8%/-4%. The 7 passes run alike (0.1-0.2 s each); the time goes before the first graph: "host buffer check" to the split planner's first line 14 ms on rel17509, 498 ms on t7, then 155 ms more to the first scratch plan (6 ms); the 2-token call 0.1 -> 0.5 s, pass 1 0.3 -> 0.9 s. Same signature as bug 32 (GLM 5.3: 2- and 4-token calls 0.3 -> 0.7 and 0.2 -> 1.0 s), whose range is dc648efd5..9aa8a493b (it holds 9f8c6df10 target park: a scheduler and graph per call size). Next: q35 with --moe tgt-park=0 against on (q35-def-nopark), then the GLM bisect |
+
+| cause (13:15) | target park (9f8c6df10): q35 on t7 with --moe tgt-park=0 7745 / 8650 i/s, 171.4 o/s (rows 43326/43327) against park on 4298 / 6024, 157-164 o/s and rel17509 8123 / 8839, 172. GLM bisect agrees: 79ac351ac 1011 good, 9f8c6df10 878 bad. Park gave every call shape (prompt passes with and without output rows, single-token decode, the 2- and 4-token calls) a scheduler of its own and dropped them at every KV move or lend change: each request built new schedulers, ~0.5 s each |
+| fix | 6ec86fc29: the park starts at the first verify call (several output rows in a call the bell runs); before it, every call runs on the context's own scheduler as in b17509. Draft runs keep the park. Log line "target park starts". Verify: chain52 on rel_ergo_t9 (q35 vs rel17509, glm35, own-head MTP t7 vs t9) |
+| class | cold-start / per-shape setup: a speed-up for one mode (speculative verify) paid by every mode. Guard: each new per-call cache of schedulers or graphs engages only where its mode runs, and logs when it starts |
 
 ### Class fixes of 2026-12-07 (user: "bug fix shall consult buglog and try solve bug class not just instance")
 
@@ -1125,7 +1129,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | verify (rel_ergo_t8_w10, 20b2ce80f, specauto_w10 starts 1-2) | the gate decides as written: Inkling 2 Mini, "none 28.011 ms/token x2 ... KV room: dspark-Inkling-2-Mini-Q8_0.gguf: 427776 q4_0 tokens without it, 390238 with it, model maximum 1048576: out" (the +15% decode of DSpark given up for 37k of 428k tokens of room); Qwen3.8 start 1 "waits for the start without a draft to measure the KV room" |
 | review note (bug 30) | the state-row ask uses llama-context's ram_margin_bytes (4 GiB, a fixed constant, older than this fix) and the pool ram_floor_bytes (zone watermarks): margin >= floor on PC1 (3.77) and W10 (<= 64 MiB), so the pin cannot land under the floor; one threshold for both is open |
 
-## 32. GLM 5.3 3.5bit two cards: prompt about 10% and decode about 6% below rel_q6a , OPEN (regression against an unreleased build)
+## 32. GLM 5.3 3.5bit two cards: prompt about 10% and decode about 6% below rel_q6a , FIXED (verify pending, 6ec86fc29: target park, bug 24)
 
 | | |
 |---|---|
