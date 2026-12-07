@@ -26,6 +26,7 @@ Added 2026-11-12 (user: "keep storing all the found bugs in bug list so later we
 | twin-path | one step implemented in two code paths (the layer's own chain and the parts, staged and stream): a rule or a fix added to one of them only | 3 |
 | cold-start | a decision taken before its input is measured (a start's first prompt, a path that never measures it) takes a fixed rule or veto instead of the calculated value | 7 |
 | other | named in the entry | 9 |
+| kv-type-change | a KV type or layout changed at run time (kv-fit, tiers, in-place conversion) meets code written for the load-time type (2026-12-07) | 2 (15, 16) |
 
 First reading of the first 55 entries (three days, to be redone once the older entries are classified; 61 after the batch of 2026-11-12 night, 71 after 2026-11-13 01:50, 75 after 05:00, 76 after 06:00, 84 after 2026-11-13 08:00): three classes hold 29 of them, each with one shared cause.
 
@@ -1004,3 +1005,12 @@ Commits of these three days whose message did not say whether they fix a fault (
 | ruled out | probe re-run (the line is a replay), fence ledger waits (3-4 us), library size |
 | next | 69175bd3b logs the decision's lock waits; chain34 q35 on rc3e |
 | class | cold-start (first-call setup) |
+
+### Class fixes of 2026-12-07 (user: "bug fix shall consult buglog and try solve bug class not just instance")
+
+| class | entries | class-wide guard added |
+|---|---|---|
+| pool-owner | 14, 17, 23 | fork/tests/test_pool_alloc_lint.py: every buffer allocation site in the engine on tests/pool_alloc_allow.tsv with its reason; a new site fails until it goes through the pool |
+| silent-fallback | 20 | runcheck.draft_missing: a row asking for a draft fails when the server serves without it (tests/test_runcheck_draft_missing.py) |
+| cold-start / stale-number | 22 | pp_call_teaches: one size rule for every path's learning (test-crossover-fork teach_rule) |
+| kv-type-change | 15, 16 | test-backend-ops concat on strided quantized views; open: an in-place KV conversion round-trip test over every cache kind (rotated, compressed, iswa) |
