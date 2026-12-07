@@ -9,6 +9,10 @@
 #include <cstring>
 #include <new>
 
+// ggml-backend.cpp: host memory asks the RAM pool first (bug-log 30, one rule with every host buffer); declared here, no header edit
+extern "C" bool ggml_backend_host_ask_fork(size_t size);
+extern "C" void ggml_pheap_lent_fork(bool on);
+
 LLAMA_API bool llama_moe_ram_short_fork(uint64_t n_cells, uint64_t bytes);   // src/llama-context.cpp
 
 //
@@ -161,10 +165,14 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     common_state_data state_data_dft;
 
     // check if we can allocate enough memory for the new state
+    // a saved state is host RAM beside the pool for as long as the cache keeps it: asked of the pool first (bug-log 30)
+    const bool asked = ggml_backend_host_ask_fork(state_size_tgt + state_size_dft);
     try {
         state_data_tgt.resize(state_size_tgt);
         state_data_dft.resize(state_size_dft);
+        if (asked) { ggml_pheap_lent_fork(false); }
     } catch (const std::bad_alloc & e) {
+        if (asked) { ggml_pheap_lent_fork(false); }
         SRV_ERR("failed to allocate memory for prompt cache state: %s\n", e.what());
 
         limit_size = std::max<size_t>(1, 0.4*size());
@@ -492,10 +500,13 @@ void server_prompt_cache::spare_prepare(size_t n_tokens, size_t need) {
     spare_bytes = n;
     spare = std::async(std::launch::async, [n]() {
         common_state_data d;
+        const bool asked = ggml_backend_host_ask_fork(n);   // the spare becomes a saved state: asked of the pool first, on this thread (the mark is per thread)
         try {
             d.resize(n);
+            if (asked) { ggml_pheap_lent_fork(false); }
             memset(d.data(), 0, n);   // every page faulted in here, off the next request's path
         } catch (const std::bad_alloc &) {
+            if (asked) { ggml_pheap_lent_fork(false); }
             d = common_state_data();   // too small for any save: the save allocates as before
         }
         return d;

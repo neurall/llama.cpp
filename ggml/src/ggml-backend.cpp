@@ -265,6 +265,19 @@ extern "C" GGML_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-f
 extern "C" GGML_API bool ggml_pheap_lent_is_fork(void);
 extern "C" GGML_API size_t ggml_rampool_block_min_fork(void);   // ggml-rampool-fork.cpp
 
+// fork: the RAM pool's ask for host memory of `size` bytes (the door below, and host memory taken outside a buffer: the server's saved prompt states): the pool
+// gives the part the RAM over the floor does not cover, and this thread's next allocations are marked as asked (inside the pool's account). true: marked, the
+// caller clears the mark (ggml_pheap_lent_fork(false)) after its allocation. false: nothing to ask (no pool yet, a small size, or the caller asked already)
+extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size) {
+    if (g_host_pin_hook == nullptr || ggml_pheap_lent_is_fork()) { return false; }   // the mark first: the pool's own chunks are allocated under its lock
+    const size_t m = ggml_rampool_block_min_fork();
+    if (m == 0 || size < m) { return false; }
+    const size_t over = ggml_backend_host_over_floor_fork();
+    if (size > over) { (void) g_host_pin_hook(size - over); }
+    ggml_pheap_lent_fork(true);
+    return true;
+}
+
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     GGML_ASSERT(buft);
     if (size > 0) {
@@ -281,12 +294,7 @@ ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t 
     const bool host = ggml_backend_buft_is_host(buft) && !strstr(ggml_backend_buft_name(buft), "NoAccess");
     // only from the pool's fill on and from its smallest block up (0 before the fill): what the outside ledger keeps, so small buffers skip the RAM reading.
     // The mark first: the pool's own chunks (mark on) are allocated under its lock
-    const bool ask = host && g_host_pin_hook != nullptr && !ggml_pheap_lent_is_fork() && ggml_rampool_block_min_fork() > 0 && size >= ggml_rampool_block_min_fork();
-    if (ask) {
-        const size_t over = ggml_backend_host_over_floor_fork();
-        if (size > over) { (void) g_host_pin_hook(size - over); }
-        ggml_pheap_lent_fork(true);
-    }
+    const bool ask = host && ggml_backend_host_ask_fork(size);
     ggml_backend_buffer_t b = buft_alloc_once(buft, size);
     static thread_local bool in_hook = false;
     if (!b && g_host_room_hook && !in_hook && host) {
