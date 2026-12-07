@@ -1166,6 +1166,14 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
   - Drain A/B (e2g-lm-canary-drain, GGML_SCHED_DRAIN=1, night cap 20:05): run 1 60/60, run 2 `NaN logits at generated token 64` (43529). The async
     user-input path is not the source. Pending: no graph reuse, then GGML_CUDA_STREAMS=0 (decode side streams; the NaN shows in decode, token 0 or 64)
     and GGML_SCHED_XORDER_CHECK=1 (counts a skipped cross-card barrier that mattered, schedule unchanged).
+  - **No graph reuse (e2g-lm-canary-noreuse, LLAMA_GRAPH_REUSE_DISABLE=1): fails on run 1 too.** Run 1 (43530, chunks 5728, 74 i/s): 18 records right,
+    then the answer ended by itself, everything from prompt token ~5268 lost. Run 2 (43531, chunks 6912, 72 i/s): no record at all, 2980 tokens of
+    "record=100", "record=101", ... Neither run has an overlapping move (run 1: up 1666 and 3194 MiB on CUDA0, 5006 MiB on CUDA1): the overlap was a
+    correlation. Every zone move of a call happens inside group 0 (layer 0), so only layer 0's rows and rings hold data at a move.
+  - Harness: both rows were mislabelled ("recall skip", "CUT, not an engine verdict"). Fixed: a missing tail is LOST (damage); an answer at its limit
+    that names no record is LOST, never CUT (tests test_lost_tail_is_damage, test_garbage_at_limit_is_not_cut).
+  - Controls queued (chain84): noreuse on passes (e2g-off-canary-noreuse: same bug or another?), noreuse + GGML_SCHED_NAN_CHECK=1 (a race at all?),
+    noreuse layer-major again (same first lost record?).
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verified t13, build rel_ergo_t13_zone_door)
 
