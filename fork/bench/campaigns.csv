@@ -15559,3 +15559,6 @@ rel_ergo_t7-rg8g-qwen4-12k-pf12k1k,2026-12-07 12:45:30,bench /mk1/qwen4/Qwen4-35
 rel17509-q35-def-pf12k1k,2026-12-07 12:47:43,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel17509 variants v test pf12k n=2,,
 rel_ergo_t7-q35-def-pf12k1k,2026-12-07 12:48:36,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
 rel_ergo_t7-e2g-lm-poison-pf12k1k,2026-12-07 12:49:54,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
+rel_ergo_t7-e2g-lm-poison-nohold-pf12k1k,2026-12-07 12:56:03,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
+rel_ergo_t7-q35-def-pf12k1k,2026-12-07 13:03:13,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
+rel_ergo_t7-q35-def-nopark-pf12k1k,2026-12-07 13:04:16,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
