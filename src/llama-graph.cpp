@@ -3321,6 +3321,20 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         static const float pp_off = [] { const char * e = moe_opt("pp-off"); return e ? (float) atof(e) : 0.0f; }();
         if (mc_pp && pp_off > 0.0f) { mc_pp = false; mc_ppk = true; }
     }
+    // fork: a draft context's step on the MTP layer (no expert cache of its own): while the answer runs the cache holds every expert of that layer on the card
+    // (mtp_hold), so the step takes the layer's card chain, slots read from the cache's table, no bell and no host chain. Before, its products ran on the CPU
+    // from the host tensors every round (MUL_MAT_ID ffn_moe_gate-40) beside experts that sat on the card unused. Off by default (--moe draft-card=1 on): it
+    // needs every expert of the layer in a slot, and Qwen4's layer 40 has a class of 129 blocks for 256 experts
+    bool mc_draft = false;
+    {
+        static const bool draft_card = [] { const char * e = llama_moe_get_opt("draft-card"); return e && atoi(e) != 0; }();   // off by default (llama-moecache-fork.cpp mtp_hold)
+        bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub);   // llama-moecache-fork.cpp (no header edit)
+        if (draft_card && !mcache && !cparams.moe_cache && cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP && sched && n_tokens > 0 && n_tokens <= llama_moe_cache_max_batch_fork() &&
+                !gate_up_exps && up_exps && down_exps && !up_exps_b && !gate_exps_b && !down_exps_b && mc_type_ok && !weight_before_ffn && loras->empty()) {
+            const llama_moe_cache_layer_fork * m = llama_moe_cache_lookup_fork(up_exps);
+            if (m && llama_moe_cache_draft_layer_fork(m)) { mcache = m; mc_draft = true; }
+        }
+    }
     // The prompt mix, a stream pass on a layer whose cache sits behind a slower link: what the home card holds is computed there from its blocks, nothing crosses a link for it;
     // the rest is streamed to the fastest link's card by its ring and computed there, the two partial sums meet on the home card. Without this the stream pass sends every
     // expert of such a layer over the fastest link, whatever the home card holds (Qwen3.6, 2 x 3090: 19 of 40 layers, 2.9 GB of 8.8 GB per pass held and not used).
@@ -3410,9 +3424,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
                     if (ggml_backend_get_device(ggml_backend_sched_get_backend(sched, i)) == cache_dev) { mc_res_b = ggml_backend_sched_get_backend(sched, i); }
                 }
-                mc_res_bell = mc_res_b && ggml_is_contiguous(mc_inp) ? llama_moe_cache_bell_fork(mcache, n_expert_used, n_embd, n_tokens) : nullptr;
+                mc_res_bell = !mc_draft && mc_res_b && ggml_is_contiguous(mc_inp) ? llama_moe_cache_bell_fork(mcache, n_expert_used, n_embd, n_tokens) : nullptr;   // a draft's picks are not the answer's: not counted
             }
         }
+        GGML_ASSERT((!mc_draft || mc_resident) && "moe-cache: a draft context's layer must run its card chain alone");
         mc_cpu_backend = mc_mix_b ? nullptr : cpu_backend;   // the mix runs on the GPUs alone
         // --moe bell=1 (decode): the layer meets the host through its bell, not through two host steps of the scheduler: the card looks its picks up and publishes
         // them, takes the rows of the picks it does not hold when the host has them, and its layers stay one graph (ggml-bell-fork.h). Not for the layouts with a

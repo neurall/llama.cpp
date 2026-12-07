@@ -5783,6 +5783,7 @@ static void pv2_shadow_check(moe_cache * mc, const char * when) {
 // would go wrong with no error. So the epoch moves when a layer built as resident loses an expert, or a layer gains its last one: no graph built before is
 // reused (llama_moe_cache_graph_reusable_fork). Off: --moe res-skip=0.
 static std::atomic<uint64_t> g_res_epoch{0};
+static std::atomic<uint64_t> g_hold_epoch{0};   // a layer's hold for a draft began or ended (mtp_hold)
 static uint64_t g_res_epoch_built = 0;
 static std::mutex g_res_mtx;
 static std::unordered_map<const llama_moe_cache_layer_fork *, bool> g_res_full;   // the residency a graph build saw, per layer
@@ -9646,13 +9647,62 @@ static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
     bool draft = false;
     for (const auto & ap : mc->alias) { draft = draft || ap.draft_c > 0; }
     static int said = 0;
-    for (auto & ls : mc->layers) {
+    // --moe draft-card=1 (off by default: it never ran the layer on the card in a measured cell, see below)
+    static const bool fill = [] { const char * e = moe_opt("draft-card"); return e && atoi(e) != 0; }();
+    for (size_t li = 0; li < mc->layers.size(); ++li) {
+        layer_state & ls = mc->layers[li];
         if (ls.pub.il < mc->nextn_il0) { continue; }
         const bool h = decode_graph && draft;
-        if (h && !ls.hold && said++ < 4) {
-            LLAMA_LOG_WARN("moe-cache: MTP layer %d: its %zu experts held while the answer runs (the draft's misses ran on the CPU)\n", ls.pub.il, ls.expert_slot.size());
-        }
+        const bool start = h && !ls.hold;
+        if (ls.hold != h) { g_hold_epoch.fetch_add(1); }
         ls.hold = h;
+        if (!h || (!start && (mc->n_steps & 7) != 0)) { continue; }   // then every 8 steps while experts are missing: blocks in flight at the start
+        // the layer runs on the card only with every expert in a slot (llama_moe_cache_draft_layer_fork): a class with fewer blocks than the layer has experts
+        // can never hold it, and the fill would evict the answer's experts for a layer that stays on the CPU. Qwen4: layer 40 has its own class of 129
+        // blocks for 256 experts (2026-12-07: 37 uploaded, 202 found no block, the draft still on the CPU)
+        if (fill && ls.pcls >= 0 && !ls.v2u && mc->pool[ls.pcls].n_active() < (int32_t) ls.expert_slot.size()) {
+            static bool said_small = false;
+            if (!said_small) {
+                said_small = true;
+                LLAMA_LOG_WARN("moe-cache: MTP layer %d: its class has %d blocks for %zu experts: the layer is held as it is, nothing uploaded for it\n",
+                               ls.pub.il, mc->pool[ls.pcls].n_active(), ls.expert_slot.size());
+            }
+            continue;
+        }
+        // (the answer-start refill's uploads) found no block for 158 of 256 experts (2026-12-07)
+        // the hold begins: every expert of the layer the card lacks is uploaded now, in place of the least-scored experts of other layers, so the draft's
+        // graph runs the layer on the card (llama_moe_cache_draft_layer_fork). Before, the hold only kept what the card had: the refill at the answer's start
+        // ran before it and fills free blocks only, 0 of layer 40's 256 experts were on the card and every draft step ran them on the CPU, 35 ms a round
+        // (Qwen4 14k + MTP, W10 limits, 2026-12-07)
+        std::vector<upload_job> jobs;
+        int32_t had = 0, no_room = 0;
+        double bytes = 0.0;
+        for (int32_t e = 0; fill && e < (int32_t) ls.expert_slot.size(); ++e) {
+            if (ls.expert_slot[e] >= 0 || ls.queued[e]) { had++; continue; }
+            double best;
+            const slot_pick pk = pick_slot(mc, li, [&](layer_state & lo, size_t, int32_t x) { return pinned(mc, lo, x) ? -1.0 : xscore(mc, lo, x); }, best);
+            if (pk.slot < 0) { no_room++; continue; }
+            layer_state & lo = pk.owner >= 0 ? mc->layers[pk.owner] : ls;
+            int32_t victim = -1;
+            if (pk.owner >= 0 && lo.slot_expert[pk.slot] >= 0) { t_swap_defer = true; t_swap_victim = -1; evict_slot(mc, lo, pk.slot); t_swap_defer = false; victim = t_swap_victim; }
+            pool_take(mc, li, pk.slot);
+            ls.slot_in_flight[pk.slot] = true;
+            ls.queued[e]               = 1;
+            upload_job j { li, e, pk.slot };
+            if (victim >= 0) { j.victim_li = pk.owner; j.victim_e = victim; }
+            j.t_queued = ggml_time_us();
+            jobs.push_back(j);
+            bytes += (double) ls.pub.nb2_sum();
+        }
+        if (!jobs.empty()) {
+            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            for (const auto & j : jobs) { mc->todo.push_back(j); }
+            mc->wcv.notify_all();
+        }
+        if ((start || !jobs.empty() || no_room > 0) && said++ < 8) {
+            LLAMA_LOG_WARN("moe-cache: MTP layer %d: its %zu experts held while the answer runs: %d on the card or queued, %zu uploaded now (%.0f MiB, in place of the "
+                           "least-scored experts of other layers), %d found no block\n", ls.pub.il, ls.expert_slot.size(), had, jobs.size(), bytes / 1048576.0, no_room);
+        }
     }
 }
 
@@ -13071,6 +13121,36 @@ bool llama_moe_cache_lm_split_hold_fork() { return g_lm_split_hold.load(std::mem
 // bytes uploaded to the cards so far (layer-major: what each half of a layer uploads)
 int64_t llama_moe_cache_up_bytes_fork() { return g_cache ? g_cache->up_bytes.load() : 0; }
 bool llama_moe_cache_resident_fork(const llama_moe_cache_layer_fork * pub) { return res_query(pub); }
+// A draft context's graph may take this layer's card chain: the layer is held for the answer (mtp_hold) and every expert of it has a slot. Its graphs are built
+// again when a held layer's residency changes (llama_moe_cache_graph_reusable_fork, other)
+bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub) {
+    moe_cache * mc = g_cache;
+    // why a draft graph keeps the layer on the CPU, said once per reason: it showed nothing when the draft's rounds still cost 35 ms more than a token
+    static std::atomic<unsigned> said{0};
+    auto why = [&](unsigned bit, const char * what) {
+        if (said.fetch_or(bit) & bit) { return false; }
+        int32_t in = 0, n = 0;
+        if (pub && pub->host_table) {
+            const int32_t * t = (const int32_t *) pub->host_table->data;
+            n = (int32_t) ggml_nelements(pub->host_table);
+            for (int32_t e = 0; e < n; ++e) { in += t[e] >= 0 && t[e] < pub->n_slots; }
+        }
+        LLAMA_LOG_WARN("moe-cache: draft layer %d stays on the CPU: %s (%d of %d experts in a card slot, %d slots, jit %d)\n", pub ? pub->il : -1, what, in, n,
+                       pub ? (int) pub->n_slots : 0, pub ? (int) pub->jit_n : 0);
+        return false;
+    };
+    if (!mc || !pub) { return false; }
+    if (pub->pred_on && (pub->pred_all || pub->pred_w)) { return why(1, "predictor layout"); }
+    {
+        std::lock_guard<std::mutex> lk(mc->mtx);
+        bool held = false;
+        for (const auto & ls : mc->layers) { if (&ls.pub == pub) { held = ls.hold; break; } }
+        if (!held) { return why(2, "not held (no answer running)"); }
+    }
+    if (!res_query(pub)) { return why(4, "held, but not every expert is in a slot"); }
+    if (!(said.fetch_or(8) & 8)) { LLAMA_LOG_WARN("moe-cache: draft layer %d runs on the card (every expert in a slot)\n", pub->il); }
+    return true;
+}
 
 // fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
 // is cut only by what is still missing. Before, the pool kept what it grew in request 1, and request 2's pass was cut from 5568 to 2112 and 1344 tokens:
@@ -23411,14 +23491,18 @@ void llama_moe_cache_measure_stream_fork(bool on) {
 
 static bool g_starved_built = false;
 static std::mutex g_ctx_epoch_mtx;
+static std::map<const void *, uint64_t> g_ctx_res_built;   // per context: the residency + hold epochs its last graph was built at
 static std::map<const void *, std::pair<int, int>> g_ctx_epoch_built;   // per context: the KV and lend epochs its last graph was built at
 bool llama_moe_cache_graph_reusable_fork(const void * ctx, bool other) {
     {
         std::lock_guard<std::mutex> lk(g_ctx_epoch_mtx);
         auto it = g_ctx_epoch_built.find(ctx);
         if (it == g_ctx_epoch_built.end() || it->second.first != g_kv_epoch.load() || it->second.second != g_lend_epoch.load()) { return false; }
+        if (other) {   // a draft's graph reads a held layer's slots (llama_moe_cache_draft_layer_fork): not reused once a layer's residency or its hold changed
+            const auto ir = g_ctx_res_built.find(ctx);
+            return ir != g_ctx_res_built.end() && ir->second == g_res_epoch.load() + g_hold_epoch.load();
+        }
     }
-    if (other) { return true; }
     g_cs_order_graph.clear();   // asked right before a graph is built or reused: what a reserve graph's build listed is not the next graph's
     g_cs_rng_graph.clear();
     g_cs_mix_graph.clear();
@@ -24339,11 +24423,13 @@ void llama_moe_cache_tgt_state_free_fork(void * st) {
 void llama_moe_cache_graph_forget_fork(const void * ctx) {   // a freed context: its key goes (a new context may get the same address)
     std::lock_guard<std::mutex> lk(g_ctx_epoch_mtx);
     g_ctx_epoch_built.erase(ctx);
+    g_ctx_res_built.erase(ctx);
 }
 void llama_moe_cache_graph_built_fork(const void * ctx, bool other) {
     {
         std::lock_guard<std::mutex> lk(g_ctx_epoch_mtx);
         g_ctx_epoch_built[ctx] = { g_kv_epoch.load(), g_lend_epoch.load() };
+        g_ctx_res_built[ctx] = g_res_epoch.load() + g_hold_epoch.load();
     }
     if (other) { return; }
     g_starved_built = g_cache && g_cache->starved.load();
