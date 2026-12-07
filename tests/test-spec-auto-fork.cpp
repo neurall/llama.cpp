@@ -63,6 +63,26 @@ int main() {
     CHECK(spec_auto_room_ok(spec_auto_cap_parse("nopool"), 1808ull << 20, 262144));   // no expert pool: the load's fit decides
     CHECK(spec_auto_room_lost(q38, 1808ull << 20) > 50000);
 
+    // drafting per request: the last 10 with and without
+    {
+        spec_req_ring g;
+        CHECK(spec_req_decide(g, 12000));                         // nothing known: the draft first
+        spec_req_add(g, true, 12000, 1000, 25.0);
+        CHECK(!spec_req_decide(g, 12000));                        // then without
+        spec_req_add(g, false, 12000, 1000, 28.0);
+        CHECK(spec_req_decide(g, 12000));                         // the draft wins at 12k
+        spec_req_add(g, true, 200, 60, 40.0); spec_req_add(g, false, 200, 60, 30.0);
+        CHECK(!spec_req_decide(g, 250));                          // short prompts: the draft loses there
+        CHECK(spec_req_decide(g, 9000));                          // nearest by length: 12k
+        for (int i = 0; i < 8; ++i) { CHECK(spec_req_decide(g, 12000)); spec_req_add(g, true, 12000, 1000, 25.0); }
+        CHECK(!spec_req_decide(g, 12000));                        // 10 requests since the loser's record: measured again
+        spec_req_add(g, false, 12000, 1000, 20.0);
+        CHECK(!spec_req_decide(g, 12000));                        // and now it wins
+        CHECK(g.r[1].size() == 10);
+        spec_req_add(g, true, 1, 0, 5.0); spec_req_add(g, true, 1, 5, 0.0);
+        CHECK(g.r[1].size() == 10);                               // empty answers are no sample
+        std::string why; spec_req_decide(g, 12000, &why); CHECK(why.find("12000 in / 1000 out") != std::string::npos);
+    }
     if (g_fail == 0) { printf("test-spec-auto-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
 }
