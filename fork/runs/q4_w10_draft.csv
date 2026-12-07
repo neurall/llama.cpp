@@ -8,3 +8,4 @@ qwen4-w10-14k-1k-lookup3-suffix,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 qwen4-w10-14k-1k-nodraft-decstart-dec,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,--moe dec-start=dec,
 qwen4-w10-14k-1k-nodraft-decstart-mix,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,--moe dec-start=mix,
 qwen4-w10-14k-1k-nodraft-decstart-head,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,--moe dec-start=head,
+qwen4-w10-14k-1k-nodraft-steptime,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,,--env LLAMA_BELL_TIME=1 --env LLAMA_STEP_TIME=1
