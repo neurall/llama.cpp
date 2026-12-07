@@ -15545,3 +15545,4 @@ rel_ergo_t3-qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-
 rel_q6a-glm35-pf12k1k,2026-12-07 12:00:22,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_q6a variants v test pf12k n=2,,
 rel_ergo_t3-glm35-pf12k1k,2026-12-07 12:02:20,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
 rel_ergo_t6-k31-2gpu-32k-lm-pf32k,2026-12-07 12:07:00,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds rel_ergo_t6 variants v test pf32k n=2,,
+rel_ergo_t6-e2g-lm-split-peer-pf12k1k,2026-12-07 12:16:44,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t6 variants v test pf12k n=2,,
