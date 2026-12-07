@@ -19772,7 +19772,8 @@ void llama_moe_cache_step_fork() {
     static int64_t st_sum[8] = {0};
     static int64_t st_n = 0;
     static int64_t st_pick = 0, st_lock = 0, st_sort = 0, st_npick = 0, st_njob = 0, st_npend = 0;
-    static int64_t st_v2 = 0, st_v2ref = 0, st_v2cold = 0, st_v2lock = 0, st_nv2 = 0;   // pool-v2 swaps inside the schedule section (LLAMA_STEP_TIME)
+    static int64_t st_v2 = 0, st_v2ref = 0, st_v2cold = 0, st_v2lock = 0, st_nv2 = 0;
+    static int64_t st_cmin = 0, st_evict = 0, st_take = 0, st_notify = 0, st_nevict = 0;   // the class path of the schedule section   // pool-v2 swaps inside the schedule section (LLAMA_STEP_TIME)
     int64_t st_last = st_on ? ggml_time_us() : 0;
     int st_cur = -1;
     auto step_mark = [&](int k) {
@@ -19792,7 +19793,10 @@ void llama_moe_cache_step_fork() {
             LLAMA_LOG_WARN("step schedule pool-v2 (a step): %.0f us in %.1f swaps, of it heat refresh %.0f, coldest rebuild %.0f, queue lock %.0f\n",
                 st_v2 / 256.0, st_nv2 / 256.0, st_v2ref / 256.0, st_v2cold / 256.0, st_v2lock / 256.0);
             st_pick = st_lock = st_sort = st_npick = st_njob = st_npend = 0;
+            LLAMA_LOG_WARN("step schedule classes (a step): weakest-scan %.0f us, evict %.0f us in %.1f, take %.0f us, notify %.0f us\n",
+                st_cmin / 256.0, st_evict / 256.0, st_nevict / 256.0, st_take / 256.0, st_notify / 256.0);
             st_v2 = st_v2ref = st_v2cold = st_v2lock = st_nv2 = 0;
+            st_cmin = st_evict = st_take = st_notify = st_nevict = 0;
             for (auto & v : st_sum) { v = 0; }
         }
     } };
@@ -20557,7 +20561,9 @@ void llama_moe_cache_step_fork() {
             if (ls.pcls >= 0 && !own_layer && knobs().big == 0) {
                 if (cls_min_step[ls.pcls] != mc->n_steps) {
                     double b0 = 0;
+                    const int64_t tc0 = st_on ? ggml_time_us() : 0;
                     const slot_pick p0 = pick_step(b0);
+                    if (st_on) { st_cmin += ggml_time_us() - tc0; }
                     const int32_t v0 = p0.slot >= 0 && p0.owner >= 0 ? mc->layers[p0.owner].slot_expert[p0.slot] : -1;
                     cls_min[ls.pcls]      = v0 >= 0 ? xscore(mc, mc->layers[p0.owner], v0) : -1e300;   // a free block (or none in reach): no shortcut
                     cls_min_step[ls.pcls] = mc->n_steps;
@@ -20592,9 +20598,13 @@ void llama_moe_cache_step_fork() {
                     break;
                 }
                 mc->pr[5]++;
+                const int64_t te0 = st_on ? ggml_time_us() : 0;
                 evict_slot(mc, lo, slot);
+                if (st_on) { st_evict += ggml_time_us() - te0; ++st_nevict; }
             }
+            const int64_t tt0 = st_on ? ggml_time_us() : 0;
             pool_take(mc, li, slot);
+            if (st_on) { st_take += ggml_time_us() - tt0; }
             mc->pr[4] += victim < 0;
             ls.slot_in_flight[slot] = true;
             ls.queued[id]           = 1;
@@ -20608,7 +20618,9 @@ void llama_moe_cache_step_fork() {
         }
         ls.pending.clear();
     }
+    const int64_t tn0 = st_on ? ggml_time_us() : 0;
     mc->wcv.notify_all();
+    if (st_on) { st_notify += ggml_time_us() - tn0; }
     step_mark(5);
 
     // decay: counts halve every N steps, so recent use dominates old use
