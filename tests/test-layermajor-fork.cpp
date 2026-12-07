@@ -632,7 +632,27 @@ static void test_passes_min() {
     check("passes_min: a call under one granule: one pass", passes_min(z) == 1);
 }
 
+static void test_split_in() {
+    printf("split: the walk priced at each card's share of a layer under an expert split\n");
+    const lm_in in = k31(12558, 5814.0);
+    check("K3.1 plain: one layer alone does not fit (5.52 GiB > the pool)", lm_chunk_max(in, 1) == 0);
+    const lm_in s = lm_in_split(in, 2);
+    const uint32_t c = lm_chunk_max(s, 1);
+    check("K3.1 split over 2 cards: half a layer fits", c > 0, fmt("%u", c));
+    const uint32_t ch = c > 0 ? std::min(c, in.cap > 0 ? in.cap : c) : 1;
+    const double t = estimate_layermajor_time(s, (in.n + ch - 1) / ch);
+    check("K3.1 split: the walk can run (time > 0)", t > 0.0, fmt("%.1f s", t / 1e6));
+    const double tp = estimate_layermajor_time(in, (in.n + ch - 1) / ch);   // plain: every layer streamed again by every chunk
+    check("K3.1 split: faster than the plain walk at the same chunks (held, not streamed)", t > 0.0 && (tp <= 0.0 || t < tp), fmt("%.1f vs %.1f s", t / 1e6, tp / 1e6));
+    double M0 = 0.0, M1 = 0.0, S0 = 0.0, S1 = 0.0;
+    for (const auto & x : in.layers) { M0 += x.M; S0 += x.S; }
+    for (const auto & x : s.layers) { M1 += x.M; S1 += x.S; }
+    check("split: drive bytes whole, upload bytes halved", M1 == M0 && std::fabs(S1 - S0 / 2.0) < 1.0);
+    check("split of 1: the inputs as they are", lm_in_split(in, 1).cards.size() == in.cards.size());
+}
+
 int main() {
+    test_split_in();
     {   // a tie keeps the passes (Qwen4 32k 12-05: 0.565 = 0.565 took the walk, 1186 vs 2084 i/s)
         if (lm_default_take(8.6e9, 0.7e9, 3, 20.2e6, 20.2e6)) { printf("FAIL default: a tie keeps the passes\n"); return 1; }
         if (!lm_default_take(8.6e9, 0.7e9, 3, 19.0e6, 20.2e6)) { printf("FAIL default: a faster walk is taken\n"); return 1; }
