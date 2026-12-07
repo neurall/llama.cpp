@@ -5941,6 +5941,10 @@ static ggml_tensor * build_attn_iswa_impl(
         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
     }
 
+    if (g_attn_kv_only_fork && !cparams.training && n_parts == 1 && store_kv) {   // fork: the K and V stores only (a draft's catch-up: nothing reads the attention)
+        return nullptr;
+    }
+
     ggml_tensor * cur = nullptr;
     if (n_parts > 1) {
         GGML_ASSERT(k_cur && v_cur && kq_b == nullptr && v_mla == nullptr && gctx.cparams.flash_attn && kv_rows == nullptr);   // fork: the parts attend with a dense mask

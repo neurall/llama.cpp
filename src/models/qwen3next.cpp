@@ -1,4 +1,6 @@
 #include "models.h"
+
+extern thread_local bool g_attn_kv_only_fork;   // llama-graph.cpp: build_attn builds the K and V stores only
 #include "lm-half-fork.h"   // fork: layer-major FFN half
 bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
@@ -914,7 +916,14 @@ llama_model_qwen3next::graph_mtp::graph_mtp(const llm_graph_params & params)
     res->add_input(std::move(inp));
 
     ggml_tensor * inp_pos     = build_inp_pos();
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    // fork: a call with no output rows (a draft's catch-up after a verify: every row output=false) only fills the MTP layer's KV; nothing reads
+    // what follows the attention (the same rule as the Qwen4 MTP graph, 2026-12-07: its catch-up ran the layer's MoE and head on every row)
+    const bool kv_only = cparams.embeddings_nextn_masked && n_outputs == 0;
+    ggml_tensor * inp_out_ids = kv_only ? nullptr : build_inp_out_ids();   // an input no node reads asserts in set_input
+    if (kv_only) {
+        static bool said = false;
+        if (!said) { said = true; LLAMA_LOG_WARN("%s: MTP draft call with no output rows (%d): attention only, its KV is all it leaves\n", __func__, (int) n_tokens); }
+    }
 
     auto * inp_attn = build_attn_inp_kv();
 
@@ -966,9 +975,14 @@ llama_model_qwen3next::graph_mtp::graph_mtp(const llm_graph_params & params)
     const float kq_scale = hparams.f_attention_scale == 0.0f
             ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
 
+    g_attn_kv_only_fork = kv_only;
     cur = build_attn(inp_attn,
             nullptr, nullptr, nullptr,
             Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+    g_attn_kv_only_fork = false;
+    if (kv_only) {
+        return;   // the K and V stores only (build_attn returned nullptr)
+    }
     cb(cur, "mtp_attn_pregate", il);
 
     ggml_tensor * gate = ggml_view_3d(ctx0, Qcur_full,
