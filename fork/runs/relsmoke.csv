@@ -8,6 +8,7 @@ e2g-passes-split,ergo,1,pf12k1k,256,"--moe layer-major=0",--clean-state
 k31-2gpu-9k-planner,k31,1,pf9k,64,"-np 1",
 lmg-off,glm35,2,pf12k1k,64,"--moe sim-vram=8192,sim-ram=32768,layer-major=0",--env CUDA_VISIBLE_DEVICES=0
 qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768 --spec-type draft-mtp",--env CUDA_VISIBLE_DEVICES=0
+e2g-lm-canary-border,ergo,2,pf12k1k,1024,"--moe layer-major=1,kv-border=1","--clean-state --canary 15k --canary-k 60 --nothink"
 k31-2gpu-32k-lm,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0",
 e2g-lm-split-peer,ergo,2,pf12k1k,256,"--moe layer-major=1","--clean-state --env GGML_CUDA_XCOPY=peer"
 e2g-lm-split-x2,ergo,2,pf12k1k,256,"--moe layer-major=1",--clean-state
@@ -26,4 +27,3 @@ e2g-off-canary,ergo,2,pf12k1k,1024,"","--clean-state --canary 15k --canary-k 60 
 qwen4-1gpu-8g-ram32g-canary-nodraft,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768,spec-auto=0","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
 qwen4-1gpu-8g-ram32g-canary-mtp,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768 --spec-type draft-mtp","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
 e2g-lm-canary-guard,ergo,2,pf12k1k,1024,"--moe layer-major=1,guard=1,kv-move-check=1","--clean-state --canary 15k --canary-k 60 --nothink"
-e2g-lm-canary-border,ergo,2,pf12k1k,1024,"--moe layer-major=1,kv-border=1","--clean-state --canary 15k --canary-k 60 --nothink"
