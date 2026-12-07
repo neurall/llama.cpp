@@ -4814,7 +4814,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         }
         dslot = &p.slots[key];
     }
-    if (cparams.moe_cache && !cparams.ctx_other && cparams.moe_cache_started && !moe_alias_bufs.empty() && llama_moe_cache_tgt_park_fork()) {
+    // the park starts at the first verify call (several output rows in a call the bell runs: a draft's tokens checked); before it every call runs on the
+    // context's own scheduler as without the park. Prompt passes and single-token decode of a context with no draft built a scheduler per shape, again
+    // after every drop: ~0.5 s each, q35 prompt 4599 against 8123 t/s, GLM 5.3 two cards 878 against 1021 (bug-log 24 and 32, bisect: 9f8c6df10)
+    const bool park_started = [&] { auto it = g_tgt_park.find(this); return it != g_tgt_park.end() && it->second.cur >= 0; }();
+    const bool verify_call  = n_outputs > 1 && (int) ubatch.n_tokens <= llama_bell_max_tok_fork(this);
+    if (cparams.moe_cache && !cparams.ctx_other && cparams.moe_cache_started && !moe_alias_bufs.empty() && llama_moe_cache_tgt_park_fork() && (park_started || verify_call)) {
+        static bool said = false;
+        if (!park_started && !said) { said = true; LLAMA_LOG_WARN("%s: target park starts: a verify call of %d tokens (%d output rows); calls before it ran on the context's own scheduler\n", __func__, (int) ubatch.n_tokens, (int) n_outputs); }
         const int o   = n_outputs > 0;
         const int key = ((int) ubatch.n_tokens <= llama_bell_max_tok_fork(this) ? (int) ubatch.n_tokens : 0) * 2 + o;
         auto & p = g_tgt_park[this];
