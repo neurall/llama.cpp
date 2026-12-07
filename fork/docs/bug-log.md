@@ -1287,3 +1287,16 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
   - direct pins (`cudaHostAlloc`, `cudaMallocHost`, `cudaHostRegister`) stay at 15 reviewed sites; a new one fails until reviewed.
   It fails on the old door (3 checks) and passes now.
 - **Check on t13:** no `OUTSIDE ... ggml_backend_sched_alloc_graph` line; request peak below 12 GiB; K3.1 prompt i/s not below t12's 74.7-76.5.
+
+### 30, follow-up 3 2026-12-07 (class: the pool heap grows block by block under live graphs)
+
+- **Instance:** the server's 1094 MiB spare: `OUTSIDE the RAM pool: 1094.4 MiB from glibc (a block a graph reads)`. The heap grew only by what one allocation needed, during the request. Its next pool block was still read by one of the last two graphs, so the growth stopped and glibc served it outside the pool. Each growth also moves or drops experts under the request (latency).
+- **Fix (engine, after 28e799114):**
+  - The heap grows in steps (`ph::heap::step`). The step is measured: the pool blocks the heap took plus the allocations of a pool block or more that glibc served, over the last request. The first request has none.
+  - At request start, when no graph runs, the heap reserves that step in one growth (`ggml_pheap_request_fork`). Later growths ask for at least the step.
+  - Log: `pool heap: request start: grows in steps of X MiB ..., Y MiB granted and unused now`.
+  - Also: the spare and saved states ask the pool (`ggml_backend_host_ask_fork`, engine 28e799114).
+- **Class test:** `tests/test-pheap-fork.cpp` (ASan/UBSan):
+  - one reserve covers 64 allocations with no growth inside the request (block by block: 64 growths);
+  - a step bigger than the room still serves the need.
+- **Check on t14:** no `from glibc (a block a graph reads)` lines of a pool block or more; the heap step line present; prompt and decode o/s not below t13.
