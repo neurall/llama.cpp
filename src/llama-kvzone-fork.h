@@ -109,13 +109,28 @@ template <class P> static size_t kvz_gap_place(const P & ap, size_t bmax, size_t
 
 // the layout's invariants: nullptr when they hold, else what is broken. The zone lies in one gap (so over no zero block), behind the lend, inside the pool.
 template <class P> static const char * kvz_bad(const P & ap, size_t lend_end) {
-    if (ap.kv_h == 0) { return nullptr; }
+    if (ap.kv_h == 0 && ap.kv_fixed == 0) { return nullptr; }   // as poolx_kv_on: a zone of rings only is a zone
     const size_t lo = ap.kv_start, hi = kvz_end(ap);
     if (hi > ap.tail_end)   { return "zone ends past the pool"; }
     if (hi > ap.floor_end)  { return "zone ends inside the experts' floor (one layer per size class)"; }
     if (lo < lend_end)      { return "zone starts inside the lend"; }
     for (const auto & g : kvz_gaps(ap, 0, 1)) { if (lo >= g.first && hi <= g.second) { return nullptr; } }
     return "zone is not inside the expert blocks";
+}
+
+// The block owners agree with the zone of the region map (poolx_regions): every block of every class that [lo, hi) overlaps is the zone's (-3), and no other block
+// is. nullptr when they agree, else what differs, the first such block in *cls / *blk. owner_of(pcls, b): the block's owner. kv_zone_commit checks it after every
+// change of the zone (bug-log 38: the zone's place, its blocks and its views were written by three movers, each by hand).
+template <class P, class OWN> static const char * kvz_owners_bad(const P & ap, size_t lo, size_t hi, OWN owner_of, int32_t * cls, int32_t * blk) {
+    for (const auto & sg : ap.segs) {
+        for (int32_t b = 0; b < sg.n; ++b) {
+            const size_t b0 = sg.base + (size_t) b * sg.B, b1 = b0 + sg.B;
+            const bool in = lo < hi && b0 < hi && b1 > lo;
+            const bool z = owner_of(sg.pcls, b) == -3;
+            if (in != z) { *cls = sg.pcls; *blk = b; return in ? "a block under the zone is not the zone's" : "a block outside the zone is still the zone's"; }
+        }
+    }
+    return nullptr;
 }
 
 // The largest prompt pass (tokens) whose graph still leaves the zone for the whole prompt: the lend is mirror_b (the dense split's copies) + a + b * tokens (graph and

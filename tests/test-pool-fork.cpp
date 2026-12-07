@@ -104,7 +104,7 @@ static std::string check_pool(const tpool & p) {
         }
     }
     // the zone claims its bytes itself; blocks under it are -3 (counted above through the owner), so count the zone only where no -3 block is: zone bytes must lie in -3 blocks
-    if (p.kv_h > 0) {
+    if (poolx_kv_on(p)) {
         const size_t lo = p.kv_start, hi = poolx_kv_end(p);
         if (hi > p.tail_end) { return "zone past the pool"; }
         for (size_t i = 0; i < p.segs.size(); ++i) {
@@ -261,16 +261,13 @@ static void ledger_run(std::mt19937_64 & rng, long steps, std::string & first, l
             for (size_t i = 0; i < p.segs.size(); ++i) {
                 auto & sg = p.segs[i];
                 std::vector<int32_t> take, give;
-                for (int32_t b = 0; b < sg.n; ++b) {
-                    const size_t b0 = sg.base + (size_t) b * sg.B, b1 = b0 + sg.B;
-                    const bool want = lo < b1 && hi > b0;
-                    const int32_t o = p.ps[i].owner[b];
-                    if (want) { if (o != -3) { take.push_back(b); } } else if (o == -3) { give.push_back(b); }
-                }
+                poolx_zone_diff(sg, p.ps[i].owner, lo, hi, -3, true, true, take, give);   // the engine's rule (kv_blocks_apply)
                 poolx_zone_give(p.ps[i], give);
                 poolx_zone_take(p.ps[i], take, &sg.blocked, evict, [&](int32_t b) { poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, evict); });
             }
             if (const char * why = kvz_bad(p, lend_end)) { if (bad++ == 0) { first = std::string("kvz_bad after placing: ") + why; } }
+            int32_t oc = -1, ob = -1;
+            if (const char * why = kvz_owners_bad(p, lo, hi, [&](int32_t pc, int32_t b) { return p.ps[(size_t) pc].owner[(size_t) b]; }, &oc, &ob)) { if (bad++ == 0) { first = std::string("kvz_owners_bad after placing: ") + why; } }
         } else if (op == 5) {   // experts claim free blocks
             const size_t i = R(0, p.segs.size() - 1);
             const int32_t b = poolx_claim_free(p.ps[i], (int32_t) R(0, 3));
@@ -463,7 +460,7 @@ static void test_gate() {
         // oracle: brute force over every byte
         bool hit = false;
         for (size_t x = lo; x < hi && !hit; ++x) {
-            if (p.kv_h > 0 && x >= p.kv_start && x < poolx_kv_end(p)) { hit = true; }
+            if ((p.kv_h > 0 || p.kv_fixed > 0) && x >= p.kv_start && x < poolx_kv_end(p)) { hit = true; }
             if (p.room_max > 0 && x >= std::min(p.room_lo, p.room_lo_want) && x < p.tail_real) { hit = true; }
         }
         if (hit != (k != nullptr)) { bad++; first = fmt("[%zu,%zu): oracle %d gate %s", lo, hi, (int) hit, k ? k : "clear"); }
@@ -1847,6 +1844,62 @@ static void test_dense_region() {
     report("tags: dense is no room, no shadow, no -1..-4", POOLX_DENSE != POOLX_ROOM && POOLX_DENSE > POOLX_SHADOW0 && POOLX_DENSE < -4);
 }
 
+
+// bug-log 38 (user 2026-12-07: "if mechanism for growing shrinking is not using single source of truth poolmap fix it", "moves changes that pool map doesnt know
+// about is big problem and shall not happen"): the KV zone had three writers (kv_layout, the retype, kv_tail_bind), each setting the place, the blocks and the
+// views by hand, and the map left out a zone of rings only. Now one writer (kv_zone_commit) and these rules: the map, the gate and kvz_bad see a ring-only zone;
+// the owners agree with the map's zone after the shared take/give rule (poolx_zone_diff) and a stray owner is named; a copy outside an announced move is seen.
+static void test_regress_zone_one_writer() {
+    printf("Testing the KV zone's one writer (bug-log 38: the map knows every zone, owners agree with it, no move it was not told):\n");
+    std::mt19937_64 rng(g_seed + 38);
+    tpool p = make_pool(rng, true);
+    // a zone of rings only: kv_h 0, kv_fixed > 0 (the old map had no zone here, the gate let expert writes in)
+    p.kv_start = p.segs[0].base; p.kv_h = 0; p.kv_fixed = p.segs[0].B;
+    bool in_map = false;
+    for (const auto & r : poolx_regions(p)) { in_map = in_map || (std::string(r.kind) == "zone" && r.lo == p.kv_start && r.hi == p.kv_start + p.kv_fixed); }
+    report("a zone of rings only is in the region map", in_map);
+    size_t rlo = 0, rhi = 0;
+    report("the gate refuses an expert write into a zone of rings only", poolx_gate_kind(p, p.kv_start, p.kv_start + 1, &rlo, &rhi) != nullptr);
+    // owners: random zones through the shared rule agree with the map; a stray -3 or a missing one is named
+    auto own = [&](int32_t pc, int32_t b) { return p.ps[(size_t) pc].owner[(size_t) b]; };
+    long agree = 0, n = 0, caught = 0;
+    for (long it = 0; it < std::max<long>(200, g_iters / 50); ++it) {
+        tpool q = make_pool(rng, true);
+        const size_t lo = (size_t) (rng() % q.tail_end), hi = std::min(q.tail_end, lo + 1 + (size_t) (rng() % q.tail_end));
+        for (int pass = 0; pass < 2; ++pass) {   // twice: the second shrinks or moves it, blocks left behind must come back
+            const size_t a = pass == 0 ? lo : (size_t) (rng() % q.tail_end), z = pass == 0 ? hi : std::min(q.tail_end, a + 1 + (size_t) (rng() % q.tail_end));
+            for (size_t i = 0; i < q.segs.size(); ++i) {
+                std::vector<int32_t> take, give;
+                poolx_zone_diff(q.segs[i], q.ps[i].owner, a, z, -3, true, true, take, give);
+                poolx_zone_give(q.ps[i], give);
+                poolx_zone_take(q.ps[i], take, &q.segs[i].blocked, [](int32_t, int32_t) {}, [](int32_t) {});
+            }
+            int32_t c = -1, b = -1;
+            n++; agree += kvz_owners_bad(q, a, z, [&](int32_t pc, int32_t x) { return q.ps[(size_t) pc].owner[(size_t) x]; }, &c, &b) == nullptr;
+            // a writer that changed an owner by hand (a lend over the zone, a block given back while still under it): named
+            const size_t i = (size_t) (rng() % q.segs.size());
+            const int32_t x = (int32_t) (rng() % (uint64_t) q.segs[i].n);
+            const int32_t keep = q.ps[i].owner[(size_t) x];
+            q.ps[i].owner[(size_t) x] = keep == -3 ? -2 : -3;
+            caught += kvz_owners_bad(q, a, z, [&](int32_t pc, int32_t y) { return q.ps[(size_t) pc].owner[(size_t) y]; }, &c, &b) != nullptr;
+            q.ps[i].owner[(size_t) x] = keep;
+        }
+    }
+    (void) own;
+    report("the owners agree with the map's zone after every placement", agree == n, fmt("%ld of %ld", agree, n));
+    report("an owner changed outside the rule is named", caught == n, fmt("%ld of %ld", caught, n));
+    // a move the map was told about covers its copies; one it was not told about does not
+    poolx_ranges<const void *> rg;
+    const int k1 = 1, k2 = 2;
+    report("no move announced: a copy is not covered", !rg.moving_covers(&k1, 10, 20));
+    rg.move_begin(&k1, 100, 400);
+    report("an announced move covers a copy inside it", rg.moving_covers(&k1, 100, 400) && rg.moving_covers(&k1, 150, 200));
+    report("an announced move does not cover a copy reaching past it", !rg.moving_covers(&k1, 350, 401) && !rg.moving_covers(&k1, 99, 120));
+    report("a move on another pool covers nothing here", !rg.moving_covers(&k2, 150, 200));
+    rg.move_end(&k1);
+    report("after the move ends a copy is not covered", !rg.moving_covers(&k1, 150, 200));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1892,6 +1945,7 @@ int main(int argc, char ** argv) {
     test_regress_pool_holds_every_expert();
     test_regress_room_keeps_while_cache_free();
     test_regress_guard_owner();
+    test_regress_zone_one_writer();
     n_failed += test_ring_grows();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
