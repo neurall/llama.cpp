@@ -4562,9 +4562,32 @@ def judge_local_pid():
         return None
 
 
+def pc1_lists_going():
+    """pids of run.py processes on this machine that run lists or builds (run, jobs, build), not this one and not a judge"""
+    out, mine, p = [], set(), os.getpid()
+    while p > 1 and p not in mine:   # this process and its parents (the list that is ending and asks for the judge) do not count
+        mine.add(p)
+        try: p = int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError): break
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) in mine: continue
+        try: argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+        except OSError: continue
+        argv = [x.decode(errors="replace") for x in argv if x]
+        i = next((k for k, x in enumerate(argv) if x.endswith("run.py")), None)
+        if i is not None and i + 1 < len(argv) and argv[i + 1] in ("run", "jobs", "build"): out.append(int(d))
+    return out
+
+
 def judge_local_start(auto=True):
     """starts the reading loop on this machine, on its own: rows and the shell that asked may end. False when one runs already"""
     if judge_local_pid(): return False
+    # user rule: no judge during runs or at night (2026-12-07: started by judge_start_free at 02:07 between two chained lists, it took the CPU and RAM
+    # of the next timed cells: no-draft 18.64 / 16.58 o/s against 20.40 / 20.49, prompt 506 i/s against 900)
+    busy = pc1_lists_going()
+    if is_night() or busy:
+        print(f"judge: not started on this machine ({'night' if is_night() else 'a run list is going: pid ' + str(busy[0])})", flush=True)
+        return False
     log = open(os.path.join(QDIR, "judge-local.log"), "a")
     p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "judge", "--local-loop"] + (["--auto"] if auto else []), stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     open(judge_local_pidfile(), "w").write(str(p.pid))
