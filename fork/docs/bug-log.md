@@ -1181,3 +1181,13 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | cause | a static forward declaration inside one anonymous-namespace block of llama-moecache-fork.cpp and the definition outside it: two functions, one never defined. My pre-build check was clang -fsyntax-only, which does not link |
 | solved | one definition at the point of use (20b2ce80f) |
 | class | check gap: a syntax check passes what the link refuses. Rule: a fix that adds a forward declaration or a new cross-file symbol builds the library target (cmake --build build-dev --target llama) before the commit goes to a release build |
+
+## 35. Qwen4 8 GB own-head MTP: request 2's answer parts from request 1 at char 63-68 of ~3600 , OPEN (pre-existing: t7 and t10 the same)
+
+| | |
+|---|---|
+| found | 2026-12-07 chain57, relsmoke qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head: rel_ergo_t7 row 43394 (char 63 of 3800), rel_ergo_t10 row 43396 (char 68 of 3594); run 1 2561-2575 i/s 84-86 o/s, run 2 1819-2144 i/s 102-103 o/s |
+| why it counts | the same prompt twice, greedy: run 2 differs inside the first 2% (runcheck.repeat_parts_early, now a failed row since b29a2144a). Matches the open release item "MTP answers leave the no-draft answer at character 35 on W10" |
+| suspects | (a) the verify batch's numerics (2-row matmul vs 1-row) choose another token at a near-tie (then it is a draft-exactness gap, not corruption); (b) run 2's prompt ran another path (i/s 1819-2144 vs 2575: other chunks or the decode chain) and its KV differs |
+| next | pair on one build: run 2 with draft vs run 2 without (spec-auto=0, same cell): if no-draft run 2 equals run 1, the draft verify is the source; kv-dump=p2 on both arms for (b) |
+| class | answer-exactness (a repeat of one prompt must give the same text, draft or not) |
