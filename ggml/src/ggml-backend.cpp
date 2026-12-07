@@ -24,6 +24,7 @@
 #include "ggml-bell-fork.h"
 #include "ggml-span-fork.h"
 #include "ggml-fence-ledger-fork.h"
+#include "ggml-hazard-fork.h"
 #include "ggml-impl.h"
 
 #include <assert.h>
@@ -563,11 +564,16 @@ const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
     return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
 }
 
+extern "C" GGML_API void ggml_backend_host_touch_fork(const void * p, size_t len, int write);   // fork: the host hazard map (below)
+
 void ggml_backend_buffer_free(ggml_backend_buffer_t buffer) {
     if (buffer == NULL) {
         return;
     }
 
+    if (buffer->size > 0 && buffer->iface.get_base != NULL && ggml_backend_buffer_is_host(buffer)) {   // fork: no copy in flight over host memory that goes away
+        ggml_backend_host_touch_fork(buffer->iface.get_base(buffer), buffer->size, 1);
+    }
     if (buffer->iface.free_buffer != NULL) {
         buffer->iface.free_buffer(buffer);
     }
@@ -687,9 +693,123 @@ const char * ggml_backend_name(ggml_backend_t backend) {
     return backend->iface.get_name(backend);
 }
 
+// fork: the host hazard map's glue (ggml-hazard-fork.h; bug-log 29 class). Agent = a backend (its stream). Every async copy between host memory and a card
+// enters the map inside the copy functions below (ggml_hz_op), every blocking copy and every host write or read through a raw pointer asks first
+// (ggml_backend_host_touch_fork) and waits for the fences of the copies in flight over its bytes. One event per agent, recorded again behind each batch of copies:
+// a wait for it covers every batch before. GGML_HAZARD_CHECK=1: uploads' sources are summed at the call and when their fence passed (a host write that did not
+// ask aborts, named), and a download's destination holds 0xFF bytes until the copy landed (a read that did not ask sees NaN).
+// Every event recorded on a backend (ggml_backend_event_record) ends the agent's batch, and every host wait for it (ggml_backend_event_synchronize) retires the
+// copies before it: the fences the code already has keep the map short, no call site changed.
+struct ggml_hz_state {
+    hazard_map m;
+    std::mutex ev_mu;
+    std::map<ggml_backend_t, ggml_backend_event_t> ev;                               // the map's own event per agent
+    std::map<ggml_backend_event_t, std::pair<ggml_backend_t, uint64_t>> at;          // every recorded event: its backend and the batch it closed
+    bool check = false;
+};
+// never destroyed: backends are freed from static destructors too
+static ggml_hz_state & ggml_hz() {
+    static ggml_hz_state * h = []() { ggml_hz_state * x = new ggml_hz_state(); x->check = x->m.check = getenv("GGML_HAZARD_CHECK") && atoi(getenv("GGML_HAZARD_CHECK")) == 1; return x; }();
+    return *h;
+}
+#define g_hz       (ggml_hz().m)
+#define g_hz_check (ggml_hz().check)
+#define g_hz_ev_mu (ggml_hz().ev_mu)
+#define g_hz_ev    (ggml_hz().ev)
+static std::atomic<int64_t> g_hz_wait_n{0}, g_hz_wait_us{0};
+static ggml_backend_event_t ggml_hz_event(ggml_backend_t be) {
+    std::lock_guard<std::mutex> lk(g_hz_ev_mu);
+    auto it = g_hz_ev.find(be);
+    if (it != g_hz_ev.end()) { return it->second; }
+    ggml_backend_event_t ev = NULL;
+    ggml_backend_dev_t dev = ggml_backend_get_device(be);
+    if (dev != NULL && be->iface.event_record != NULL) {
+        ggml_backend_dev_props props;
+        ggml_backend_dev_get_props(dev, &props);
+        if (props.caps.events) { ev = ggml_backend_event_new(dev); }
+    }
+    g_hz_ev[be] = ev;   // NULL: a backend without events, a waiter drains it
+    return ev;
+}
+static void ggml_hz_report() {
+    if (!g_hz_check) { return; }
+    const std::vector<hazard_map::bad> bad = g_hz.verify();
+    for (const hazard_map::bad & b : bad) {
+        GGML_LOG_ERROR("hazard: host bytes [%p, %p) (%zu) were rewritten while their upload to %s was still queued: the writer did not ask (ggml_backend_host_touch_fork)\n",
+                (void *) b.lo, (void *) b.hi, (size_t) (b.hi - b.lo), ggml_backend_name((ggml_backend_t) b.ag));
+    }
+    if (!bad.empty()) { abort(); }
+}
+// a batch of copies is queued (a split's inputs): the agent's event goes in behind them, once
+static void ggml_hz_record(ggml_backend_t be) {
+    if (g_hz.n.load(std::memory_order_acquire) == 0 || !g_hz.dirty(be)) { return; }
+    ggml_backend_event_t ev = ggml_hz_event(be);
+    if (ev == NULL) { return; }
+    const uint64_t s = g_hz.close(be);
+    be->iface.event_record(be, ev);   // the interface itself: the map's own event is not in the table of the code's events
+    g_hz.recorded(be, s);
+}
+static void ggml_hz_wait(const hazard_map::need & nd) {
+    ggml_backend_t be = (ggml_backend_t) nd.ag;
+    const int64_t t0 = ggml_time_us();
+    bool waited = false;
+    for (int st; (st = g_hz.state(be, nd.seq)) != 0; waited = true) {
+        ggml_backend_event_t ev = ggml_hz_event(be);
+        if (ev == NULL) {
+            const uint64_t s = g_hz.close(be);
+            if (be->iface.synchronize != NULL) { be->iface.synchronize(be); }
+            g_hz.passed(be, s);
+            continue;
+        }
+        if (st == 2) { const uint64_t s = g_hz.close(be); be->iface.event_record(be, ev); g_hz.recorded(be, s); }
+        const uint64_t r = g_hz.rec_of(be);
+        ev->device->iface.event_synchronize(ev->device, ev);
+        g_hz.passed(be, r);
+    }
+    if (waited) { g_hz_wait_n.fetch_add(1, std::memory_order_relaxed); g_hz_wait_us.fetch_add(ggml_time_us() - t0, std::memory_order_relaxed); ggml_hz_report(); }
+}
+// before a host thread reads (write 0) or writes (write 1) [p, p + len): the async copies in flight over those bytes that conflict have run. No copy in flight: one load
+extern "C" GGML_API void ggml_backend_host_touch_fork(const void * p, size_t len, int write) {
+    if (len == 0 || p == NULL || g_hz.n.load(std::memory_order_acquire) == 0) { return; }
+    std::vector<hazard_map::need> nd;
+    g_hz.begin(NULL, (uintptr_t) p, (uintptr_t) p + len, write != 0, nd);
+    for (const hazard_map::need & d : nd) { ggml_hz_wait(d); }
+}
+// touches that waited and the microseconds they waited (the measuring line); reset: zero them after the read
+extern "C" GGML_API void ggml_backend_host_touch_stats_fork(int64_t out[2], int reset) {
+    out[0] = reset ? g_hz_wait_n.exchange(0) : g_hz_wait_n.load();
+    out[1] = reset ? g_hz_wait_us.exchange(0) : g_hz_wait_us.load();
+}
+extern "C" GGML_API int64_t ggml_backend_host_map_peak_fork(void) { return (int64_t) g_hz.peak.load(std::memory_order_relaxed); }   // the most copies in the map at once
+// one async copy of backend be over host bytes [p, p + len) (w: the copy writes them, a download): in the map from before it is queued until its fence passed
+struct ggml_hz_op {
+    ggml_backend_t be = NULL; uintptr_t lo = 0, hi = 0; bool w = false; uint64_t sum = 0;
+    ggml_hz_op(ggml_backend_t be_, const void * p, size_t len, bool w_) {
+        if (be_ == NULL || p == NULL || len == 0) { return; }
+        be = be_; lo = (uintptr_t) p; hi = lo + len; w = w_;
+        std::vector<hazard_map::need> nd;
+        g_hz.begin(be, lo, hi, w, nd);
+        for (const hazard_map::need & d : nd) { ggml_hz_wait(d); }
+        if (g_hz_check) { if (w) { memset((void *) p, 0xFF, len); } else { sum = hazard_map::sum_of(p, len); } }
+    }
+    void cancel() { if (be != NULL) { g_hz.cancel(be, lo, hi, w); be = NULL; } }
+    ~ggml_hz_op() { if (be != NULL) { g_hz.armed(be, lo, hi, w, sum); ggml_hz_report(); } }
+};
+
 void ggml_backend_free(ggml_backend_t backend) {
     if (backend == NULL) {
         return;
+    }
+    {   // fork: out of the hazard map (its owner drained it)
+        g_hz.forget(backend);
+        ggml_backend_event_t own = NULL;
+        {
+            std::lock_guard<std::mutex> lk(g_hz_ev_mu);
+            auto it = g_hz_ev.find(backend);
+            if (it != g_hz_ev.end()) { own = it->second; g_hz_ev.erase(it); }
+            for (auto a = ggml_hz().at.begin(); a != ggml_hz().at.end(); ) { if (a->second.first == backend) { a = ggml_hz().at.erase(a); } else { ++a; } }
+        }
+        ggml_backend_event_free(own);
     }
 
     backend->iface.free(backend);
@@ -825,6 +945,7 @@ void ggml_backend_tensor_set_async(ggml_backend_t backend, struct ggml_tensor * 
         ggml_backend_synchronize(backend);
         ggml_backend_tensor_set(tensor, data, offset, size);
     } else {
+        ggml_hz_op hz(backend, data, size, false);   // fork: the upload reads these host bytes when the stream gets there
         backend->iface.set_tensor_async(backend, tensor, data, offset, size);
     }
 }
@@ -840,6 +961,7 @@ void ggml_backend_tensor_get_async(ggml_backend_t backend, const struct ggml_ten
         ggml_backend_synchronize(backend);
         ggml_backend_tensor_get(tensor, data, offset, size);
     } else {
+        ggml_hz_op hz(backend, data, size, true);   // fork: the download writes these host bytes when the stream gets there
         backend->iface.get_tensor_async(backend, tensor, data, offset, size);
     }
 }
@@ -862,6 +984,7 @@ void ggml_backend_tensor_set_2d_async(ggml_backend_t backend, struct ggml_tensor
 
     GGML_ASSERT(tensor->data != NULL && "tensor not allocated");
     GGML_ASSERT(offset + (n_copies-1)*stride_tensor + size <= ggml_nbytes(tensor) && "tensor write out of bounds");
+    ggml_hz_op hz(backend, data, (n_copies-1)*stride_data + size, false);
     backend->iface.set_tensor_2d_async(backend, tensor, data, offset, size, n_copies, stride_tensor, stride_data);
 }
 
@@ -883,6 +1006,7 @@ void ggml_backend_tensor_get_2d_async(ggml_backend_t backend, const struct ggml_
 
     GGML_ASSERT(tensor->data != NULL && "tensor not allocated");
     GGML_ASSERT(offset + (n_copies-1)*stride_tensor + size <= ggml_nbytes(tensor) && "tensor read out of bounds");
+    ggml_hz_op hz(backend, data, (n_copies-1)*stride_data + size, true);
     backend->iface.get_tensor_2d_async(backend, tensor, data, offset, size, n_copies, stride_tensor, stride_data);
 }
 
@@ -933,6 +1057,10 @@ void ggml_backend_tensor_set(struct ggml_tensor * tensor, const void * data, siz
 
     GGML_ASSERT(tensor->data != NULL && "tensor not allocated");
     GGML_ASSERT(offset + size <= ggml_nbytes(tensor) && "tensor write out of bounds");
+    if (g_hz.n.load(std::memory_order_acquire) != 0) {   // fork (hazard map): copies in flight
+        ggml_backend_host_touch_fork(data, size, 0);   // a download still in flight into the source
+        if (ggml_backend_buffer_is_host(buf)) { ggml_backend_host_touch_fork((const char *) tensor->data + offset, size, 1); }   // an upload in flight still reads this host tensor (bug-log 29)
+    }
     {   // fork: see ggml_backend_tensor_set_batch_begin_fork
         ggml_set_batch_fork & b = g_set_batch_fork;
         if (b.on && size <= ((size_t) 64 << 10) && buf->iface.set_tensor_n != NULL && !ggml_backend_buffer_is_host(buf)) {
@@ -958,6 +1086,10 @@ void ggml_backend_tensor_get(const struct ggml_tensor * tensor, void * data, siz
 
     GGML_ASSERT(tensor->data != NULL && "tensor not allocated");
     GGML_ASSERT(offset + size <= ggml_nbytes(tensor) && "tensor read out of bounds");
+    if (g_hz.n.load(std::memory_order_acquire) != 0) {   // fork (hazard map): copies in flight
+        if (ggml_backend_buffer_is_host(buf)) { ggml_backend_host_touch_fork((const char *) tensor->data + offset, size, 0); }   // a download in flight into this host tensor
+        ggml_backend_host_touch_fork(data, size, 1);   // an upload in flight still reads the destination
+    }
 
     buf->iface.get_tensor(buf, tensor, data, offset, size);
 }
@@ -984,6 +1116,8 @@ void ggml_backend_tensor_set_2d(struct ggml_tensor * tensor, const void * data, 
     for (size_t i = 0; i < n_copies; i++) {   // fork: the pool guard sees each row, as the loop above passes it through tensor_set
         ggml_backend_fork_pool_access(tensor, (const char *) tensor->data + offset + i*stride_tensor, size, "tensor_set_2d");
     }
+    ggml_backend_host_touch_fork(data, (n_copies-1)*stride_data + size, 0);   // fork (hazard map)
+    if (ggml_backend_buffer_is_host(buf)) { ggml_backend_host_touch_fork((const char *) tensor->data + offset, (n_copies-1)*stride_tensor + size, 1); }
     buf->iface.set_tensor_2d(buf, tensor, data, offset, size, n_copies, stride_tensor, stride_data);
 }
 
@@ -1005,6 +1139,8 @@ void ggml_backend_tensor_get_2d(const struct ggml_tensor * tensor, void * data, 
 
     GGML_ASSERT(tensor->data != NULL && "tensor not allocated");
     GGML_ASSERT(offset + (n_copies-1)*stride_tensor + size <= ggml_nbytes(tensor) && "tensor read out of bounds");
+    if (ggml_backend_buffer_is_host(buf)) { ggml_backend_host_touch_fork((const char *) tensor->data + offset, (n_copies-1)*stride_tensor + size, 0); }   // fork (hazard map)
+    ggml_backend_host_touch_fork(data, (n_copies-1)*stride_data + size, 1);
 
     buf->iface.get_tensor_2d(buf, tensor, data, offset, size, n_copies, stride_tensor, stride_data);
 }
@@ -1018,6 +1154,9 @@ void ggml_backend_tensor_set_n(struct ggml_tensor * const * tensors, const void 
     std::vector<const void *> data_ptrs(n_tensors);
     for (size_t i = 0; i < n_tensors; i++) {
         data_ptrs[i] = (const char *) data + data_offsets[i];
+        ggml_backend_host_touch_fork(data_ptrs[i], sizes[i], 0);   // fork (hazard map): the sources, and a host tensor an upload in flight still reads
+        ggml_backend_buffer_t hb = tensors[i] == NULL ? NULL : tensors[i]->view_src ? tensors[i]->view_src->buffer : tensors[i]->buffer;
+        if (hb != NULL && tensors[i]->data != NULL && ggml_backend_buffer_is_host(hb)) { ggml_backend_host_touch_fork((const char *) tensors[i]->data + offsets[i], sizes[i], 1); }
     }
 
     ggml_backend_buffer_t buf = NULL;
@@ -1093,6 +1232,9 @@ void ggml_backend_tensor_get_n(const struct ggml_tensor * const * tensors, void 
     std::vector<void *> data_ptrs(n_tensors);
     for (size_t i = 0; i < n_tensors; i++) {
         data_ptrs[i] = (char *) data + data_offsets[i];
+        ggml_backend_host_touch_fork(data_ptrs[i], sizes[i], 1);   // fork (hazard map): the destinations, and a host tensor a download in flight still writes
+        ggml_backend_buffer_t hb = tensors[i] == NULL ? NULL : tensors[i]->view_src ? tensors[i]->view_src->buffer : tensors[i]->buffer;
+        if (hb != NULL && tensors[i]->data != NULL && ggml_backend_buffer_is_host(hb)) { ggml_backend_host_touch_fork((const char *) tensors[i]->data + offsets[i], sizes[i], 0); }
     }
 
     ggml_backend_buffer_t buf = NULL;
@@ -1168,6 +1310,7 @@ void ggml_backend_tensor_memset(struct ggml_tensor * tensor, uint8_t value, size
     GGML_ASSERT(tensor->data != NULL && "tensor not allocated");
     GGML_ASSERT(offset + size <= ggml_nbytes(tensor) && "tensor write out of bounds");
     ggml_backend_fork_pool_access(tensor, (const char *) tensor->data + offset, size, "tensor_memset");
+    if (ggml_backend_buffer_is_host(buf)) { ggml_backend_host_touch_fork((const char *) tensor->data + offset, size, 1); }   // fork (hazard map)
 
     if (buf->iface.memset_tensor == NULL) {
         GGML_ASSERT(buf->iface.set_tensor != NULL && "memset not implemented by backend buffer");
@@ -1190,7 +1333,11 @@ void ggml_backend_synchronize(ggml_backend_t backend) {
         return;
     }
 
+    // fork (hazard map): everything queued on this backend up to here has run when the drain returns: its copies leave the map
+    const bool hz = g_hz.n.load(std::memory_order_acquire) != 0;
+    const uint64_t hz_seq = hz ? g_hz.close(backend) : 0;
     backend->iface.synchronize(backend);
+    if (hz) { g_hz.passed(backend, hz_seq); ggml_hz_report(); }
 }
 
 ggml_backend_graph_plan_t ggml_backend_graph_plan_create(ggml_backend_t backend, struct ggml_cgraph * cgraph) {
@@ -1833,6 +1980,18 @@ void ggml_backend_tensor_copy_n(const struct ggml_tensor * const * srcs, struct 
     }
 }
 
+// fork: the one door to a backend's async tensor copy. One side in host memory: the device side's stream reads or writes those bytes later (hazard map).
+// false: nothing was queued, the caller copies blocking
+static bool ggml_backend_cpy_tensor_async_hz(ggml_backend_t backend_src, ggml_backend_t backend_dst, const struct ggml_tensor * src, struct ggml_tensor * dst) {
+    if (backend_dst->iface.cpy_tensor_async == NULL) { return false; }
+    const bool hs = src->buffer && ggml_backend_buffer_is_host(src->buffer), hd = dst->buffer && ggml_backend_buffer_is_host(dst->buffer);
+    ggml_hz_op hz_s(hs && !hd ? backend_dst : NULL, src->data, ggml_nbytes(src), false);
+    ggml_hz_op hz_d(hd && !hs ? backend_src : NULL, dst->data, ggml_nbytes(dst), true);
+    if (backend_dst->iface.cpy_tensor_async(backend_src, backend_dst, src, dst)) { return true; }
+    hz_s.cancel(); hz_d.cancel();
+    return false;
+}
+
 void ggml_backend_tensor_copy_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const struct ggml_tensor * src, struct ggml_tensor * dst) {
     GGML_EV_SCOPE(GGML_EV_COPY, "tensor_copy_async", (int64_t) ggml_nbytes(src));
     GGML_ASSERT(ggml_are_same_layout(src, dst) && "cannot copy tensors with different layouts");
@@ -1843,10 +2002,8 @@ void ggml_backend_tensor_copy_async(ggml_backend_t backend_src, ggml_backend_t b
 
     GGML_ASSERT(backend_dst);
     ggml_backend_fork_pool_access(dst, dst->data, ggml_nbytes(dst), "tensor_copy_async");
-    if (backend_dst->iface.cpy_tensor_async != NULL) {
-        if (backend_dst->iface.cpy_tensor_async(backend_src, backend_dst, src, dst)) {
-            return;
-        }
+    if (ggml_backend_cpy_tensor_async_hz(backend_src, backend_dst, src, dst)) {
+        return;
     }
 
     // an async copy would normally happen after all the queued operations on both backends are completed
@@ -1870,6 +2027,7 @@ void ggml_backend_event_free(ggml_backend_event_t event) {
     if (event == NULL) {
         return;
     }
+    { std::lock_guard<std::mutex> lk(g_hz_ev_mu); ggml_hz().at.erase(event); }   // fork (hazard map)
     event->device->iface.event_free(event->device, event);
 }
 
@@ -1877,14 +2035,25 @@ void ggml_backend_event_record(ggml_backend_event_t event, ggml_backend_t backen
     GGML_ASSERT(backend);
     GGML_ASSERT(backend->iface.event_record != NULL);
 
+    // fork (hazard map): the event ends the backend's batch of copies; a host wait for it later says they ran
+    const uint64_t hz_seq = g_hz.close(backend);
     backend->iface.event_record(backend, event);
+    { std::lock_guard<std::mutex> lk(g_hz_ev_mu); ggml_hz().at[event] = { backend, hz_seq }; }
 }
 
 void ggml_backend_event_synchronize(ggml_backend_event_t event) {
     GGML_ASSERT(event);
     GGML_ASSERT(event->device->iface.event_synchronize);
 
+    // fork (hazard map): what was queued on the event's backend before its record has run: those copies leave the map
+    std::pair<ggml_backend_t, uint64_t> hz_at = { NULL, 0 };
+    if (g_hz.n.load(std::memory_order_acquire) != 0) {
+        std::lock_guard<std::mutex> lk(g_hz_ev_mu);
+        auto it = ggml_hz().at.find(event);
+        if (it != ggml_hz().at.end()) { hz_at = it->second; }
+    }
     event->device->iface.event_synchronize(event->device, event);
+    if (hz_at.first != NULL) { g_hz.passed(hz_at.first, hz_at.second); }
 }
 
 void ggml_backend_event_wait(ggml_backend_t backend, ggml_backend_event_t event) {
@@ -2241,11 +2410,9 @@ struct ggml_backend_sched {
     uint32_t xcopy_touched;                                  // fork: bit b = a copy between two GPUs was just queued with backend b as its source or destination (read and cleared by the split loop)
     uint32_t xcopy_src;                                      // fork: the same, source cards only (the stamp behind a card's hand-off, see ggml_sched_chain_stat)
     uint32_t h2d_pending;                                    // fork: bit b = an upload from the CPU's graph memory is queued on backend b's stream and may not have run yet (ggml_backend_sched_copy_input); the next CPU split waits for it
-    // fork (bug-log 29): bit b = an async upload of a user input (host memory the caller writes: positions, the layer-major state rows, masks) is queued on backend b's
-    // stream and may not have run yet. The caller's next set of inputs waits for it (ggml_backend_sched_inputs_settle_fork): in_ev[b] is recorded behind the upload
-    uint32_t in_pending;
-    uint32_t in_unrec;   // marked, the event not recorded yet (ggml_backend_sched_in_record, behind the split's input copies)
-    ggml_backend_event_t in_ev[GGML_SCHED_MAX_BACKENDS];
+    // fork (bug-log 29): the host ranges of the inputs this scheduler uploaded async (host memory the caller writes: positions, the layer-major state rows, masks,
+    // a CPU split's outputs). The caller's next set of inputs asks the hazard map about exactly these (ggml_backend_sched_inputs_settle_fork). NULL until the first
+    std::vector<std::pair<const void *, size_t>> * in_host;
     uint32_t ev_waited;                                      // fork: bit b = this graph has host-waited for events[b][cur_copy] (pipeline): the user inputs of b's later splits go in without a wait (ggml_backend_sched_first_wait)
     // fork: the fence ledger (ggml-fence-ledger-fork.h): this scheduler's placement per backend (ggml_backend_sched_set_external_buffer) and the event behind
     // its last graph there; fl_claimed: the backends this graph claimed (their fence is recorded at its end)
@@ -2379,41 +2546,28 @@ static char causes[GGML_DEFAULT_GRAPH_SIZE*16 + GGML_SCHED_MAX_SPLITS_DEBUG*GGML
 // the attention mask and the KV row indices per card with views (ds_rows in llama-graph.cpp); the flag lives only on the original, so the checks that read the
 // flag alone took every slice for a computed tensor: its copy drained the destination card on the host (16 drains of ~240 ms in one 12k-token pass of
 // Qwen3.8-Flash-Next, 3.85 s of 8.2 s, 2026-10-24) while the one-card graph, reading the flagged tensor itself, never did. Every check of the flag goes through here.
-// fork (bug-log 29, class: an async upload whose host source the caller rewrites): an async user-input upload was queued on backend id; the event behind it
-// is what the caller's next set of inputs waits for (ggml_backend_sched_inputs_settle_fork). No event (a backend without them): the settle drains the backend
-static void ggml_backend_sched_in_mark(ggml_backend_sched_t sched, int id, ggml_backend_t backend) {
-    (void) backend;
-    sched->in_unrec |= 1u << id;   // the event goes in once behind a split's input copies (ggml_backend_sched_in_record): one record per split, not one per input
+// fork (bug-log 29, class: an async upload whose host source the caller rewrites): an async upload of an input from host memory was queued. The copy itself is in
+// the hazard map (ggml_backend_tensor_set_async); the scheduler keeps the range so the caller's next set of inputs, written through raw pointers, asks about it
+static void ggml_backend_sched_in_mark(ggml_backend_sched_t sched, const struct ggml_tensor * input) {
+    if (sched->in_host == NULL) { sched->in_host = new std::vector<std::pair<const void *, size_t>>(); }
+    for (const auto & r : *sched->in_host) { if (r.first == input->data && r.second == ggml_nbytes(input)) { return; } }
+    sched->in_host->push_back({ input->data, ggml_nbytes(input) });
 }
-// the split's input copies are queued: one event per backend behind its marked uploads
+// the split's input copies are queued: one event per backend behind the copies it got (the fence a writer of their host sources waits for)
 static void ggml_backend_sched_in_record(ggml_backend_sched_t sched) {
-    for (int b = 0; sched->in_unrec != 0 && b < sched->n_backends; b++) {
-        if (!(sched->in_unrec >> b & 1)) { continue; }
-        ggml_backend_t be = sched->backends[b];
-        if (sched->in_ev[b] == NULL) {
-            ggml_backend_dev_props props;
-            ggml_backend_dev_get_props(ggml_backend_get_device(be), &props);
-            if (props.caps.events) { sched->in_ev[b] = ggml_backend_event_new(ggml_backend_get_device(be)); }
-        }
-        if (sched->in_ev[b] == NULL) { continue; }   // no events: stays unrecorded, the settle drains the backend
-        ggml_backend_event_record(sched->in_ev[b], be);
-        sched->in_pending |= 1u << b;
-        sched->in_unrec &= ~(1u << b);
-    }
+    for (int b = 0; b < sched->n_backends; b++) { ggml_hz_record(sched->backends[b]); }
 }
 static std::atomic<int64_t> g_in_settle_n{0}, g_in_settle_us{0};
-// before the caller writes a graph's inputs (llm_graph_result::set_inputs): every user-input upload queued for an earlier graph has read its host source. The
+// before the caller writes a graph's inputs (llm_graph_result::set_inputs): every input upload queued for an earlier graph has read its host source. The
 // wait ends when that upload ran: behind the graph before it on the card's stream, so the graph queued last keeps running while its successor is prepared
 extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched) {
-    if (sched == NULL || (sched->in_pending | sched->in_unrec) == 0) { return; }
-    const int64_t t0 = ggml_time_us();
-    for (int b = 0; b < sched->n_backends; b++) {
-        if (sched->in_unrec >> b & 1) { ggml_backend_synchronize(sched->backends[b]); continue; }   // no event behind it: the backend drains
-        if (sched->in_pending >> b & 1) { ggml_backend_event_synchronize(sched->in_ev[b]); }
-    }
-    sched->in_pending = 0; sched->in_unrec = 0;
-    g_in_settle_n.fetch_add(1, std::memory_order_relaxed);
-    g_in_settle_us.fetch_add(ggml_time_us() - t0, std::memory_order_relaxed);
+    if (sched == NULL || sched->in_host == NULL || sched->in_host->empty()) { return; }
+    int64_t w0[2], w1[2];
+    ggml_backend_host_touch_stats_fork(w0, 0);
+    for (const auto & r : *sched->in_host) { ggml_backend_host_touch_fork(r.first, r.second, 1); }
+    sched->in_host->clear();
+    ggml_backend_host_touch_stats_fork(w1, 0);
+    if (w1[0] != w0[0]) { g_in_settle_n.fetch_add(1, std::memory_order_relaxed); g_in_settle_us.fetch_add(w1[1] - w0[1], std::memory_order_relaxed); }
 }
 // settles that waited, and the microseconds they waited (the measuring line of the fix); reset: zero them after the read
 extern "C" GGML_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset) {
@@ -3716,7 +3870,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
             ggml_backend_sched_up_end(split_backend, ue);
             // the host buffer is read when the copy runs, behind what the stream holds: the caller may not write it again before (bug-log 29: a layer-major chunk
             // got the next chunk's state rows, written by that chunk's set_inputs while this upload still waited behind the chunk before)
-            ggml_backend_sched_in_mark(sched, split_backend_id, split_backend);
+            ggml_backend_sched_in_mark(sched, input);
             NVTX_POP();
             return;
         }
@@ -3782,7 +3936,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
         ggml_backend_sched_up_end(split_backend, ue);
         sched->h2d_pending |= 1u << split_backend_id;
-        ggml_backend_sched_in_mark(sched, split_backend_id, split_backend);   // bug-log 29: the caller's next input writes wait for it too (one door for every async upload from host memory)
+        ggml_backend_sched_in_mark(sched, input);   // bug-log 29: the caller's next input writes wait for it too (one door for every async upload from host memory)
         return;
     }
 
@@ -3885,7 +4039,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
             if (sched->backends[b] == input_backend) { sched->xcopy_src |= 1u << b; }
         }
     }
-    if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
+    if (!ggml_backend_cpy_tensor_async_hz(input_backend, split_backend, input, input_cpy)) {
         SYNC_TIMED_NAMED(2, ggml_backend_synchronize(input_backend), input->name, ggml_backend_name(input_backend), ggml_backend_name(split_backend));
         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
             ggml_backend_sched_first_wait(sched, split_backend_id);   // the copy index is free once per graph (the card's first split), as for a user input
@@ -6019,7 +6173,6 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
         if (sched->fl_ev[b] != NULL) { ggml_backend_event_free(sched->fl_ev[b]); sched->fl_ev[b] = NULL; }
     }
     for (int b = 0; b < sched->n_backends; b++) {   // fork: the user-input upload events (bug-log 29)
-        if (sched->in_ev[b] != NULL) { ggml_backend_event_synchronize(sched->in_ev[b]); ggml_backend_event_free(sched->in_ev[b]); sched->in_ev[b] = NULL; }
     }
     for (int b = 0; b < sched->n_backends; b++) {
         for (int c = 0; c < sched->n_copies; c++) {
@@ -6067,6 +6220,7 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     ggml_lazy_free_fork(sched->context_buffer);
     free(sched->graph.nodes);
     free(sched->graph.leafs);
+    delete sched->in_host;
     free(sched);
 }
 
@@ -6390,7 +6544,7 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
     for (int i = 0; i < sched->n_backends; i++) {
         ggml_backend_synchronize(sched->backends[i]);
     }
-    sched->in_pending = 0; sched->in_unrec = 0;   // fork: every queued upload ran
+    if (sched->in_host != NULL) { sched->in_host->clear(); }   // fork: every queued upload ran (the drains above took them out of the hazard map)
     if (!sched->is_alloc) {
         // if the graph is not already allocated, always use copy 0 after a synchronization
         // this ensures that during generation the same copy is used every time,

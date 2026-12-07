@@ -4425,6 +4425,8 @@ bool llama_dsplit_prev_split_fork();
 void llama_dsplit_pass_done_fork();
 extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched);   // ggml-backend.cpp (bug-log 29)
 extern "C" GGML_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset);   // the settles that waited and their microseconds
+extern "C" GGML_API void ggml_backend_host_touch_stats_fork(int64_t out[2], int reset);   // the host hazard map: every host touch that waited for a copy in flight
+extern "C" GGML_API int64_t ggml_backend_host_map_peak_fork(void);                         // the most copies in the map at once
 bool llama_dsplit_drop_experts_fork(int64_t n_tokens);
 
 // fork: --moe idx-check=1 (debug, slow: the card is drained and every index input read back before each graph). Before a graph runs, in every context (the
@@ -6874,7 +6876,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         g_lm_bld_us[0] / 1e6, g_lm_bld_us[1] / 1e6, (long long) g_lm_bld_us[2], (long long) rs[0], rs[1] / 1e6, rs[2] / 1e6, (long long) rs[3]);
                 {   // bug-log 29: the input writes that waited for an earlier graph's uploads from the same host memory (the measuring line of the fix)
                     int64_t is[2]; ggml_backend_sched_inputs_settle_stats_fork(is, 1);
-                    LLAMA_LOG_WARN("%s: layer-major: input writes that waited for the uploads of the graph before: %lld, %.3f s waiting\n", __func__, (long long) is[0], is[1] / 1e6);
+                    int64_t ht[2]; ggml_backend_host_touch_stats_fork(ht, 0);
+                    LLAMA_LOG_WARN("%s: layer-major: input writes that waited for the uploads of the graph before: %lld, %.3f s waiting (host hazard map since start: %lld waits, %.3f s, at most %lld copies in the map)\n", __func__,
+                            (long long) is[0], is[1] / 1e6, (long long) ht[0], ht[1] / 1e6, (long long) ggml_backend_host_map_peak_fork());
                 }
                 for (int h = 1; h < 3; ++h) {   // the steps between process_ubatch's marks (g_st_m 0..7: entry, apply+tail, graph, alloc, inputs, set_inputs, ...)
                     LLAMA_LOG_WARN("%s: layer-major: %s halves, s between marks 0-1 %.2f 1-2 %.2f (%.2f of it waiting for the previous graph) 2-3 %.2f 3-4 %.2f 4-5 %.2f 5-6 %.2f 6-7 %.2f\n", __func__, h == 1 ? "attention" : "FFN",
@@ -10521,6 +10525,11 @@ void llama_perf_context_print(const llama_context * ctx) {
             __func__, data.t_eval_ms, data.n_eval, data.t_eval_ms / data.n_eval, 1e3 / data.t_eval_ms * data.n_eval);
     LLAMA_LOG_INFO("%s:       total time = %10.2f ms / %5d tokens\n", __func__, (t_end_ms - data.t_start_ms), (data.n_p_eval + data.n_eval));
     LLAMA_LOG_INFO("%s:    graphs reused = %10d\n", __func__, data.n_reused);
+    {   // the host hazard map (bug-log 29 class): host reads and writes that waited for an async copy still in flight over their bytes
+        int64_t ht[2]; ggml_backend_host_touch_stats_fork(ht, 0);
+        LLAMA_LOG_INFO("%s: host touches that waited for a copy in flight = %lld (%.2f ms), at most %lld copies in the map\n", __func__, (long long) ht[0], ht[1] / 1e3,
+                (long long) ggml_backend_host_map_peak_fork());
+    }
     llama_log_tuning(__func__, ctx);
 }
 

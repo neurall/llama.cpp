@@ -247,6 +247,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-kvborder-fork.cpp)        # --moe kv-border: a KV row changed outside its graph's cells, between graphs, a dirty pad row (src/llama-kvborder-fork.h)
     llama_build_and_test(test-outside-hooks-fork.cpp)    # its hooks in a real process: mmap, partial munmap, mremap, memfd, driver notes, asked-first (ggml-malloc-track-fork.cpp)
     llama_build_and_test(test-fence-ledger-fork.cpp)     # the fence ledger: a graph waits for another scheduler's last graph on bytes they share (ggml/src/ggml-fence-ledger-fork.h), no GPU
+    llama_build_and_test(test-hazard-fork.cpp)           # the host hazard map: an async copy and whoever touches its host bytes before it ran (ggml/src/ggml-hazard-fork.h), no GPU
     llama_build_and_test(test-sched-fence-fork.cpp)      # the 2-card MTP crash without a model: B's host-copied input over A's running graph in one buffer (needs a GPU, skips without)
     llama_build_and_test(test-bellwait-fork.cpp)         # the host's wait for a bell ends when the graph's launch failed (src/llama-bellwait-fork.h), no GPU
     llama_build_and_test(test-oomretry-fork.cpp)         # a kernel-load guard trip is run again also with CUDA's room at its most (src/llama-oomretry-fork.h), no GPU
