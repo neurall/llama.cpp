@@ -1244,6 +1244,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | why it counts | a wrong answer on the release's main 8 GB target, from the first request on; the normal 12k cell (code review) scored ok and hid it |
 | shape | 16759-token prompt in 4 passes of 4192 on one card (layer-major chose passes). Pass 2 start: the zone moves up 1830 MiB (no overlap). Pass 3 start (8384 cells in use): 904.2 MiB (rings 765 + rows) moved up by 206.3 MiB, `ranges overlap`. The same overlapping zone move inside a prompt as bug 29 (Ergo, request 2, NaN) |
 | class | the KV zone moves inside a call under rows the call wrote (bug 29 family): an overlapping move is followed by wrong attention over the moved rows |
+| real positions | re-scored with the measured 16759 prompt tokens (run.py canary_positions): the last right record sits at prompt token ~8751, the first wrong at ~9032; passes 4192+4192+4192+4183 (start at 4192, 8384, 12576). The break lies inside pass 3, ~400-650 tokens past its start, not at the pass boundary |
 | next | PC1 repro with W10 limits: relsmoke ink2m-w10sim-12k-canary(-border) on rel_ergo_t14_kvborder (chain72). kv-border names the row, the byte and when it changed |
 
 ### Overwrites so far: who wrote, what it hit, how it was found, the trap now (user 2026-12-07: "check where we had all last overwrites ... usual suspects and put traps in place")
