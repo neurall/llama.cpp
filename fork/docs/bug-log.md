@@ -1117,3 +1117,14 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | release | b17509 crashes at load on this cell (rows 43076-43079): against the last release it is a fix, not a regression |
 | range | ffe5a74b3c (rel_q6a) .. 700587bc4, 116 commits; chain42 runs glm35 on k31rc2 (48), mtp_fold_rc1 (82), rc3c (97), rel_ergo_t6 to narrow it, then a bisect by builds |
 | class | open until the commit is found |
+
+## 33. Qwen4 8 GB 12k: run 2's prompt 2173 against 3782 t/s: the request start gave back 4.14 GiB of the RAM pool , FIXED (unverified)
+
+| | |
+|---|---|
+| found | 2026-12-07 relsmoke rg8g-qwen4-12k on rel_ergo_t3 (bug 22 reopened: same cell, run 2 slower) |
+| cause | request 1: 8.9 GiB available at its start, 4.87 at its lowest, 5.35 at its end. It held 0.48 GiB for a while and kept 3.55 (glibc heap: "120 allocations (5.82 GiB) glibc served instead"). The rule took the whole 4.03 GiB fall as growth to expect; the kept part already showed in request 2's available RAM, so request 2's start gave back 4.14 GiB (pool 13.1 to 9.0 GiB): RAM counted twice. Came with 318c73670 (bug 25 fix) |
+| solved | engine: rp_request_transient(end, low) = what a request held only for a while; the start's expected growth is the largest of those over requests; a measured request that held nothing gives 0, not the load fall (rp_begin_grow(measured, ...)). Request end log names the held part |
+| test | tests/test-rampool-fork.cpp: request 1's numbers ask under 0.2 GiB (was 3.68); measured-zero request; existing K3.1 case unchanged |
+| class | pool-owner (host side): one fall counted by two rules (the start's give-back and the resize's under-floor give-back). 3rd in this class after 25 and 30 |
+| risk | a request whose kept part is freed after its end and taken again in the next request: the start under-gives; the next request's end line shows it (lowest available under the floor) |
