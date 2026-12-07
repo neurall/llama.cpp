@@ -182,6 +182,7 @@ The squeezed answers (cells a, c) equal the roomy run at micro-batch 256 (same m
 | `run.py build` | ran the full regress (24+ min) | fix builds use `--no-regress` |
 | `run.py post` | a crashed run kept no answer text | with `PERF_WATCH=1` `/completion` is streamed, the text so far goes to `PARTIAL` and `q5h/<tag>-<test>.answer.txt`, a failed row stores it |
 | Windows builds | need a committed tree (`--commit`), not an uncommitted one | commit first |
+| `runcheck.flags` (class: a check that reads one field and not the answer) | a canary answer that named all 60 records ends by itself (720 tokens): flagged "short: 720 of 1024" and the list printed FAILED for every clean canary cell (t18 rows 43553-43560) | a full canary score without CUT clears the short flag; partial, LOST or CUT canaries stay flagged. `tests/test_runcheck_canary_short.py` (old rule flags the full row, new does not) |
 
 ## 2026-10-18 silent-failure review (pr-review-toolkit silent-failure-hunter, read-only) of the pool / KV / tier code
 
@@ -1415,3 +1416,5 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
   - Check mode reads an upload's source again when it retires: a source that was freed without passing a door is read after free.
   - A copy from pageable memory is read by the driver at the call; the map still holds it until its batch passed (safe, at most a wait that returns at once).
 - **Verify (t17 = rel_ergo_t17_hazardmap):** canaries 60/60 on `e2g-lm-canary-noreuse`, `e2g-lm-canary` (4 runs, bug 29b's verdict), `e2g-off-canary`, K3.1 lmx, Qwen4, Inkling W10-sim; K3.1 32k i/s not below t15's 77.3/76.9; the check-mode cell ends without a `hazard:` line.
+- **Verified at night, 100 W (t18 = rel_ergo_t18_staleview, engine b75432ee5), 29a:** same cell, same night, same layout (passes 5728+5728+5692): t15 loses the canary from prompt token 5268 on (18/60, rows 43546, 43549), t18 holds 60/60 (rows 43547, 43551; also 8576+8572 rows 43548, 43552). Prompt 229-235 s on both: the waits cost no prompt time (request 1: 92 waits, 13.1 s, the card stayed busy behind them).
+- **29b not yet verified:** night does not reach its layout on any build (t15 2p request 2 passed, row 43550). The day layout comes from request 1 at day power storing measured stream caps (6816 -> 6880); request 2 then runs 3 passes of 6880 and the zone moves +61 MiB with overlap. All five day failures (t11-t15) lack this map; the guard run (same layout, a drain at every KV write) passes. Day verdict: `e2g-lm-canary` x3 on t18 from 09:00.
