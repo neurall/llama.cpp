@@ -8053,6 +8053,10 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                                        dim != 3 &&
                                        ggml_is_contiguous_to_3(op->src[0]) &&
                                        ggml_is_contiguous_to_3(op->src[1])
+                                   ) || (   // fork: strided views of whole-block rows go through the byte kernel (concat.cu, DeepSeek 4.1 q8_0 KV window)
+                                       op->src[0]->nb[0] == ggml_type_size(src0_type) &&
+                                       op->src[1]->nb[0] == ggml_type_size(src0_type) &&
+                                       op->nb[0] == ggml_type_size(src0_type)
                                    )
                                ) &&
                                op->src[0]->ne[0] % ggml_blck_size(src0_type) == 0 &&

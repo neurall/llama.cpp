@@ -267,6 +267,22 @@ void ggml_cuda_op_concat(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     GGML_ASSERT(src0->type == src1->type);
     GGML_ASSERT(dst->type  == src0->type);
 
+    if (ggml_is_quantized(src0->type) && src0->nb[0] == ggml_type_size(src0->type) && src1->nb[0] == ggml_type_size(src1->type) && dst->nb[0] == ggml_type_size(dst->type) &&
+        src0->ne[0] % ggml_blck_size(src0->type) == 0 && src1->ne[0] % ggml_blck_size(src1->type) == 0 &&
+        !(dim == 3 ? ggml_is_contiguous(src0) && ggml_is_contiguous(src1) : ggml_is_contiguous_to_3(src0) && ggml_is_contiguous_to_3(src1))) {
+        // fork: a quantized view whose rows are whole blocks but whose rows/planes are strided (DeepSeek 4.1 q8_0 KV window: k_all = concat(raw_k, comp_k, 2) with
+        // raw_k a view of the cache, rc1 2026-12-07 GGML_ASSERT(ggml_is_contiguous_to_3(src0)) at the first 2-card prompt). Each row is plain bytes: the same
+        // tensors as I8 with ne0 = row bytes go through the strided byte kernel (the CPU backend copies such rows the same way, ggml_concat_copy_rows).
+        ggml_tensor b0 = *src0, b1 = *src1, bd = *dst;
+        for (ggml_tensor * t : { &b0, &b1, &bd }) {
+            t->ne[0] = (int64_t) ggml_row_size(t->type, t->ne[0]);
+            t->nb[0] = 1;
+            t->type  = GGML_TYPE_I8;
+        }
+        concat_cuda<uint8_t>(&b0, &b1, &bd, dim, stream);
+        return;
+    }
+
     if (ggml_is_quantized(src0->type)) {
         if (dim == 3) {
             GGML_ASSERT(ggml_is_contiguous(src0));
