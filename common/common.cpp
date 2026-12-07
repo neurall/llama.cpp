@@ -1723,21 +1723,24 @@ void common_spec_auto_pick_fork(common_params & params) {
 // drafting per request (spec-auto-fork.h, spec_req_*): memory only. --moe spec-req=0: every request drafts
 static spec_req_ring g_spec_req;
 static std::mutex    g_spec_req_mtx;
-bool common_spec_req_start_fork(uint32_t n_in) {
+bool common_spec_req_start_fork(uint32_t n_in, uint32_t n_out_asked) {
     const char * o = llama_moe_get_opt("spec-req");
     if ((o && atoi(o) == 0) || !g_spec_auto_picked) { return true; }   // a draft the user asked for by name drafts every request: only the automatic pick is weighed
     std::lock_guard<std::mutex> lk(g_spec_req_mtx);
     std::string why;
-    const bool on = spec_req_decide(g_spec_req, n_in, &why);
+    const bool on = spec_req_decide(g_spec_req, n_in, n_out_asked, &why);
     llama_moe_set_opt("draft-req", on ? "1" : "0");   // the target park follows (llama-park-fork.h). shortcut: one flag for all slots, per slot when -np > 1 matters
-    LOG_WRN("DECISION draft_request: prompt of %u tokens runs %s\n", n_in, why.c_str());
+    LOG_WRN("DECISION draft_request: %u in, %u out asked: runs %s\n", n_in, n_out_asked, why.c_str());
     return on;
 }
-void common_spec_req_done_fork(bool drafted, uint32_t n_in, uint32_t n_out, double ms_tok) {
+void common_spec_req_done_fork(bool drafted, uint32_t n_in, uint32_t n_out_asked, uint32_t n_out, double ms_tok) {
+    if (!g_spec_auto_picked) { return; }
     std::lock_guard<std::mutex> lk(g_spec_req_mtx);
-    spec_req_add(g_spec_req, drafted, n_in, n_out, ms_tok);
-    LOG_WRN("draft_request done: %u in / %u out %s the draft at %.3f ms a token (in/out ratio %.1f); kept: %zu with, %zu without\n", n_in, n_out, drafted ? "with" : "without",
-            ms_tok, n_out ? (double) n_in / n_out : 0.0, g_spec_req.r[1].size(), g_spec_req.r[0].size());
+    bool won = false;
+    const spec_req_rec r = spec_req_add(g_spec_req, drafted, n_in, n_out_asked, n_out, ms_tok, &won);
+    if (r.seq == 0) { return; }
+    LOG_WRN("draft_request done: %u in / %u out (in/out %.1f) %s the draft at %.3f ms a token, bracket median %.3f: a %s decision; kept: %zu winning, %zu losing\n", n_in, n_out,
+            (double) n_in / n_out, drafted ? "with" : "without", ms_tok, r.median, won ? "winning" : "losing", g_spec_req.win.size(), g_spec_req.lose.size());
 }
 
 void common_spec_auto_record_fork(double ms_tok) {
