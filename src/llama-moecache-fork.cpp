@@ -22069,6 +22069,13 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
     uint64_t kept = 0, prob = 0;
     ggml_rampool_map_fork(&kept, &prob);
     in.hold_b = (double) (st.bytes > st.used ? st.bytes - st.used : 0) + (double) prob;
+    // an expert split: each card holds its share of a layer as one entry (llama_moe_cache_lm_one_entry_fork), so the plan is priced at that share
+    static const int hold_opt = [] { const char * e = moe_opt("lm-split-hold"); return e ? atoi(e) : 1; }();
+    if (hold_opt != 0 && cs_share(mc) < 1.0 && mc->n_links > 1) {
+        in = lm_in_split(in, mc->n_links);
+        static int n_said = 0;
+        if (n_said++ < 2) { LLAMA_LOG_WARN("moe-cache: layer-major inputs: expert split over %d cards: a layer priced at its share on the card with the least room\n", mc->n_links); }
+    }
     return true;
 }
 

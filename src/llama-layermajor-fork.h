@@ -406,3 +406,22 @@ static inline uint32_t passes_min(const pass_room & r) {
     const uint32_t u = pass_tokens_max(r);
     return (r.n_tokens + u - 1) / u;
 }
+// The walk under an expert split (--moe prefill-split; reserved at load, g_split_enabled): every card holds and uploads its share of each layer's experts
+// (one entry a card, llama_moe_cache_lm_one_entry_fork). The plan's inputs as one card does it: the card with the least room, the slowest link, a layer's
+// upload bytes at its share; the drive bytes stay whole (one drive feeds every card). Plain inputs priced a K3.1 layer (5.9 GB) against a card's 4.7 GB:
+// "cannot run", passes taken, while each card's half fits (user 2026-12-07: "planner shall consider it if normal lm doesnt fit").
+// n_split <= 1 or no card: the inputs as they are.
+static inline lm_in lm_in_split(const lm_in & in, int n_split) {
+    if (n_split <= 1 || in.cards.empty()) { return in; }
+    lm_in o = in;
+    size_t lo = 0;
+    double link = 0.0;
+    for (size_t c = 0; c < in.cards.size(); ++c) {
+        if (in.cards[c].free_b - in.cards[c].lend_a < in.cards[lo].free_b - in.cards[lo].lend_a) { lo = c; }
+        if (in.cards[c].link_gbs > 0.0) { link = link > 0.0 ? std::min(link, in.cards[c].link_gbs) : in.cards[c].link_gbs; }
+    }
+    o.cards.assign(1, in.cards[lo]);
+    o.cards[0].link_gbs = link;
+    for (auto & x : o.layers) { x.card = 0; x.S /= (double) n_split; }
+    return o;
+}
