@@ -20432,6 +20432,7 @@ void llama_moe_cache_step_fork() {
         int & budget = budget_total;
         for (auto it = ls.pending.begin(); it != ls.pending.end(); ++it) {
             const int32_t id = *it;
+            int32_t step_victim_li = -1, step_victim_e = -1;   // a deferred eviction's victim (step-evict-defer): its copy card -> RAM rides the upload job
             if (ls.expert_slot[id] >= 0 || ls.queued[id] || score(ls, id) <= 0) {
                 mc->pr[11]++;
                 continue;
@@ -20599,7 +20600,14 @@ void llama_moe_cache_step_fork() {
                 }
                 mc->pr[5]++;
                 const int64_t te0 = st_on ? ggml_time_us() : 0;
+                // the victim's copy card -> RAM goes with the upload job (swap_out_victim on the worker, as the MTP hold and the decode-start fill do), not on
+                // this thread between tokens: W10 Qwen4 14k, LLAMA_STEP_TIME: 265-590 us an eviction here, 7.7 a step = 2.0 ms of a 19 ms token.
+                // --moe step-evict-defer=0: the copy here as before
+                static const bool defer_ev = [] { const char * x = moe_opt("step-evict-defer"); return !x || atoi(x) != 0; }();
+                t_swap_defer = defer_ev; t_swap_victim = -1;
                 evict_slot(mc, lo, slot);
+                t_swap_defer = false;
+                if (defer_ev && t_swap_victim >= 0) { step_victim_li = pk.owner; step_victim_e = t_swap_victim; }
                 if (st_on) { st_evict += ggml_time_us() - te0; ++st_nevict; }
             }
             const int64_t tt0 = st_on ? ggml_time_us() : 0;
@@ -20613,6 +20621,7 @@ void llama_moe_cache_step_fork() {
             std::lock_guard<std::mutex> wlk(mc->wmtx);
             if (st_on) { st_lock += ggml_time_us() - tl0; ++st_njob; }
             upload_job sj { li, id, slot };
+            if (step_victim_e >= 0) { sj.victim_li = step_victim_li; sj.victim_e = step_victim_e; }
             sj.t_queued = ggml_time_us();
             mc->todo.push_back(sj);
         }
