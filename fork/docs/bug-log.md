@@ -1075,3 +1075,14 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | solved | both rules ask pitch >= width; the run rule in ggml/src/ggml-run2d-fork.h |
 | class | strided-copy (with 15: concat on strided quantized views). Class guard: tests/test-run2d-fork.cpp, every run formed from random batches is a valid 2D copy; fails on the old rule |
 | verify | relsmoke lmg-off at day power and at -pl 100 (night crash) |
+
+## 29. Ergo two cards lm-split: NaN logits at the first generated token of request 2 , OPEN
+
+| | |
+|---|---|
+| found | 2026-12-07 relsmoke on rel_ergo_t3 (700587bc4), row 43237, day power, two cards; run 1 fine (224 i/s, 9.4 o/s, was 3.5 o/s on rc1) |
+| symptom | request 2: full 15778-token layer-major pass, then the 4-token decode-chain call after a kv-tail ring shrink (850 -> 279 MiB, rows moved): `NaN logits at generated token 0` |
+| history | rc3c run 2 (row 43221) did the same ring shrink and answered with "repeat parts at char 12" (degraded); rc1 run 2 fine (ring 850 -> 305 MiB) |
+| suspects | (a) the ring shrink moving rows after a layer-major pass (graphs or views built before the move), (b) the cross-card staging pieces new in this build (race between a slot's reuse and its reader) |
+| next | A/B on one binary: e2g-lm-split-peer (GGML_CUDA_XCOPY=peer, staging off) vs e2g-lm-split-x2, two runs each (chain38) |
+| class | kv-zone-move (graph epoch) or pool-owner host side, to be settled by the A/B |
