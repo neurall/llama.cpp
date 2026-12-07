@@ -1094,7 +1094,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | class | strided-copy (with 15: concat on strided quantized views). Class guard: tests/test-run2d-fork.cpp, every run formed from random batches is a valid 2D copy; fails on the old rule |
 | verify | relsmoke lmg-off at day power and at -pl 100 (night crash) |
 
-## 29. Ergo two cards lm-split: NaN logits at the first generated token of request 2 , OPEN (fix 1 c6f2becb2 did not fire on t9; fix 2 pending)
+## 29. Ergo two cards lm-split: NaN logits or garbage in request 2 , OPEN (fix 2 fires on t10, garbage stays: the refusal is not the source)
 
 | | |
 |---|---|
@@ -1115,6 +1115,10 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | direction (user 14:00) | "layer-major is forced or not shall not hallucinate", "not refuse, fix the hallucination source": blocker again; the fallback to passes (1636f276a) is reverted. b1f53610b traces every prompt pass's slot limit with its inputs and the memory's refusal + what the cache optimization changed; --moe lm-clamp=0 (cell e2g-lm-noclamp) reproduces with the trace on rel_ergo_t10. Open question the trace answers: one refusal is logged, then the same 7008 pass is accepted, so either the optimization changed the layout for real or the second judgement reads other inputs |
 | class | two-fits (a size decided by one estimate and admitted by another): guard = one function per quantity; the refuse line is the tell, a run with it is a FAIL candidate |
 | next | deterministic repro: poison=1 (stale or overlapping bytes become garbage every time), A/B lm-split-hold=0 on run 2 (cells e2g-lm-poison, e2g-lm-poison-nohold) |
+| correction (14:30) | the t7 poison rows did NOT pass: run 2 of both (43317 poison, 43323 poison + lm-split-hold=0) answered with "repeat parts at char 8 / 12", stored ok=1 (the runcheck marks repeat parts as a note, not a fail; see the harness gap below). The hold is not the source either |
+| t10 result (rel_ergo_t10 b1f53610b, 14:05-14:20) | e2g-lm-split-x2: run 1 pass 232 i/s 7.8 o/s; run 2 the clamp fires ("chunk 7008 -> 6912 ... at the hold's floors"), no refusal, the zone moves up 45.8 / 61.0 MiB inside the walk (ranges overlap), then `NaN logits at generated token 64` (row 43388). e2g-lm-noclamp (lm-clamp=0): run 2 refused once, "passes of 5248 instead", then `CUDA error: an illegal memory access` at layer-major layer 17 of 64 on CUDA0 (row 43392): a second defect on the debug path, logged, not the default one |
+| discriminator (14:30, every run-2 server log of e2g-lm*) | no single event separates the one passing run 2 (t6 x2, 43287) from the failures: an overlapping zone move (t7, t10 x2 fail; t3, t9 fail without one), a refusal (t3, t6 peer, t9, t10 noclamp fail; t6 x2 passes with one), chunk 6112-7008, ssd_gbs 0.3-4.7, M_gb 9-23, background refills of request 1 queued at the start of run 2 (t6 pass and most failures). Common to all: run 2 of a layer-major prompt on two cards, the zone already high in the pool (5885 / 6061 MiB) from run 1. Intermittent (t6 x2 passed once) |
+| next | chain58 on rel_ergo_t10 (no rebuild): e2g-lm-dbg-nan (verify=2: every expert block read back before each graph of 64+ tokens; GGML_SCHED_NAN_CHECK=1: first NaN tensor with its inputs) and e2g-lm-dbg-node (GGML_SCHED_NAN_CHECK=2: each node drained, the node of the illegal access named). NaN at an attention/KV read: the KV rows are wrong (then a kv-dump of the first call after each prompt, run 1 vs run 2); NaN at an expert matmul with verify clean: the kernel inputs; verify dirty: the block's writer from the ledger |
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , OPEN (part fixed: f932aca48 lends the state rows; second consumer found)
 

@@ -16,3 +16,5 @@ e2g-lm-poison-nohold,ergo,2,pf12k1k,256,"--moe layer-major=1,poison=1,lm-split-h
 k31-2gpu-32k-lm-mt,k31,1,pf32k,64,"-np 1 --moe layer-major=1,lm-split=0,lm-replan=0,dense-split=0",--env LLAMA_MALLOC_TRACK=1 --env LLAMA_MALLOC_TRACK_MIN=67108864
 e2g-lm-split-n4,ergo,4,pf12k1k,256,"--moe layer-major=1",--clean-state
 e2g-lm-noclamp,ergo,2,pf12k1k,256,"--moe layer-major=1,lm-clamp=0",--clean-state
+e2g-lm-dbg-nan,ergo,2,pf12k1k,256,"--moe layer-major=1,verify=2","--clean-state --env GGML_SCHED_NAN_CHECK=1 --env GGML_SCHED_NAN_CHECK_MIN_SPLITS=1"
+e2g-lm-dbg-node,ergo,2,pf12k1k,256,"--moe layer-major=1,lm-clamp=0","--clean-state --env GGML_SCHED_NAN_CHECK=2 --env GGML_SCHED_NAN_CHECK_MIN_SPLITS=1"
