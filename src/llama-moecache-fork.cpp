@@ -24655,6 +24655,22 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
     g_bell_n_graphs++;
 }
 
+static std::atomic<int> g_bell_room_state{0};      // 0: no bell short of memory, 1: room asked (given at the next call), 2: given (a bell still short stays on the host steps)
+static std::atomic<size_t> g_bell_room_ask{0};
+// llama_context::decode, first thing: the room the bells asked for, given back by the RAM pool once the caller's graphs drained (the 64 MiB floor is the size the
+// first bell asked for before 2026-12-07, kept)
+size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched) {
+    if (g_bell_room_state.load(std::memory_order_relaxed) != 1) { return 0; }
+    if (!g_cache || !g_cache->rp_on) { g_bell_room_state.store(2); return 0; }   // no pool to give: the bells stop asking
+    const size_t ask = g_bell_room_ask.exchange(0);
+    if (sched) { ggml_backend_sched_synchronize(sched); }   // no graph of the caller reads a block the give lets go (bug-log 37)
+    ggml_rampool_graph_fork();
+    ggml_rampool_graph_fork();
+    const size_t freed = ggml_rampool_shrink_fork(ask, rp_chunk_free);
+    g_bell_room_state.store(2);
+    LLAMA_LOG_WARN("moe-cache: bell: the RAM pool gave back %.0f MiB of %.0f MiB asked for the bells (graphs drained first)\n", freed / 1048576.0, ask / 1048576.0);
+    return freed;
+}
 void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t n_used, int64_t n_embd, int64_t n_tok) {
     if (!bell_opt() || !pub || !pub->dev_table || !pub->dev_table->buffer || !pub->host_table || pub->jit_n > 0 || n_used > GGML_BELL_MAX_USED) { return nullptr; }
     // a call of n_tok tokens (an MTP verify call) rings once a layer with every token's picks; the bell has room for the most tokens n_used allows
@@ -24672,15 +24688,17 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     // the pinned RAM pool took the mapped memory the later layers' bells need (W10 Qwen3.8: its learned start grew 18.3 -> 18.7 GiB, layers 23-46 lost their
     // bells and computed their misses on the CPU every token, 5.7 against 6.6 o/s, dr7_w10 vs dr5_w10 2026-12-03): the pool gives back room for every bell
     // still to come, once, and the bell tries again
-    static bool gave_back = false;
-    if (!mem && alloc && bl.free_fn && g_cache && g_cache->rp_on && !gave_back) {
-        gave_back = true;
-        const size_t ask = std::max<size_t>((size_t) 64 << 20, bell_b * g_cache->layers.size());
-        ggml_rampool_graph_fork();   // no graph ran yet: no block is held by the last two
-        ggml_rampool_graph_fork();
-        const size_t freed = ggml_rampool_shrink_fork(ask, rp_chunk_free);
-        LLAMA_LOG_WARN("moe-cache: bell: no mapped memory for layer %d: the RAM pool gave back %.0f MiB of %.0f MiB asked for the bells\n", pub->il, freed / 1048576.0, ask / 1048576.0);
-        mem = freed > 0 ? alloc(dev, bell_b) : nullptr;
+    // The give-back runs at the next decode call, after the caller's scheduler drained (llama_moe_cache_bell_room_fork): here a graph is being built and the
+    // one before may still read pool blocks the give would let go (bug-log 37 class: "no graph ran yet" was not true for a bell first built mid-answer).
+    // Until then every bell that finds no memory is tried again at the next build instead of staying on the host steps.
+    if (!mem && alloc && bl.free_fn && g_cache && g_cache->rp_on && g_bell_room_state.load() < 2) {
+        int none = 0;
+        if (g_bell_room_state.compare_exchange_strong(none, 1)) {
+            g_bell_room_ask.store(std::max<size_t>((size_t) 64 << 20, bell_b * g_cache->layers.size()));
+            LLAMA_LOG_WARN("moe-cache: bell: no mapped memory for layer %d: the RAM pool gives back room for the bells at the next call (after its graphs drained)\n", pub->il);
+        }
+        bl.tried = false;
+        return nullptr;
     }
     if (!mem) {
         g_fb_bell_n++;
