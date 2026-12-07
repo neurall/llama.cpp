@@ -46,24 +46,24 @@ class CanaryPositions(unittest.TestCase):
         keys = list(want)
         lines = [f'{i + 1}. "// note for the reader: record {k} holds code {want[k]}." -> {k}={want[k]}' for i, k in enumerate(keys[:32])]
         cut_out = "<|content_thinking|>The user wants me to extract...\n" + "\n".join(lines) + f"\n33. \"// note for the reader: record {keys[32]}"
-        got, miss, cut = run.canary_verdict(cut_out, want, 1024, 1024)
+        got, miss, cut = run.canary_verdict(cut_out, want, 1024, True)
         self.assertEqual(cut, (1024, 33))           # record 33 is named (cut inside its line): reached
         self.assertEqual(miss, [32])               # the one reached without its code; 33-59 not reached, not wrong
         note = run.canary_note(got, want, miss, [9240], True, "", cut)
         self.assertIn("CUT at 1024 tokens with 33 of 60 records reached", note)
         self.assertNotIn(",".join(str(x) for x in range(33, 40)), note)
         # the same answer that ended by itself (not at the limit): every missing record is wrong
-        got2, miss2, cut2 = run.canary_verdict(cut_out, want, 800, 1024)
+        got2, miss2, cut2 = run.canary_verdict(cut_out, want, 800, False)
         self.assertIsNone(cut2)
         self.assertEqual(miss2, list(range(32, 60)))
         # a record skipped inside the reached part stays wrong (a skip is no cut)
         skip = cut_out.replace(f"{keys[12]}", "R-0000")
-        _, miss3, cut3 = run.canary_verdict(skip, want, 1024, 1024)
+        _, miss3, cut3 = run.canary_verdict(skip, want, 1024, True)
         self.assertEqual(cut3, (1024, 33))
         self.assertEqual(miss3, [12, 32])
         # a complete answer at exactly the limit is no cut
         full = "\n".join(f"{k}={want[k]}" for k in keys)
-        self.assertEqual(run.canary_verdict(full, want, 1024, 1024), (60, [], None))
+        self.assertEqual(run.canary_verdict(full, want, 1024, True), (60, [], None))
 
     # bug-log 35, class: a skipped record read as a damaged one. Qwen4 MTP 58/60 (row 43494) named no value for 2 records; every value it named was right
     def test_omitted_is_not_wrong_value(self):
@@ -78,6 +78,23 @@ class CanaryPositions(unittest.TestCase):
         self.assertIn("omitted (named nowhere", n)
         self.assertNotIn("WRONG VALUE at prompt tokens 100", n)
 
+    def test_budget_from_tokenizer(self):
+        """bug-log 39 class 2: the answer budget is counted by the model's tokenizer from what the answer must hold, never a fixed count"""
+        tb = run.w10cell_fn("token_budget")   # the copy W10 runs (w10cell.py), loaded without starting a cell
+        want = {"R-1111": "2222", "R-3333": "4444"}
+        spec = run.canary_budget(want)
+        body = {"max_tokens": 5, "_tokens_for": spec}
+        n = tb(body, lambda t: t.split())   # a whitespace "tokenizer": records 10 words each, answers 1 word each, twice
+        self.assertEqual(n, 2 * 10 + 2 * 2)   # "// note for the reader: record R-1111 holds code 2222." is 10 words
+        self.assertEqual(body["max_tokens"], n)
+        self.assertNotIn("_tokens_for", body)
+        body2 = {"max_tokens": 4096, "_tokens_for": spec}
+        tb(body2, lambda t: t.split())
+        self.assertEqual(body2["max_tokens"], 4096)   # never lower than the cell asked
+        body3 = {"max_tokens": 5, "_tokens_for": spec}
+        self.assertIsNone(tb(body3, None))   # no tokenizer (Strata): as sent, key gone
+        self.assertEqual(body3, {"max_tokens": 5})
+
     def test_stored_w10_answer(self):
         """the stored rows of bug 39 (runs.db outputs, W10 rel_ergo_t14_w10 / pkg_mtp_w10, 2026-12-07 17:25-17:28) judged again: cut, every reached record right"""
         import sqlite3, zlib
@@ -91,7 +108,7 @@ class CanaryPositions(unittest.TestCase):
             try: t = zlib.decompress(blob).decode("utf-8", "replace")
             except Exception: t = blob.decode("utf-8", "replace") if isinstance(blob, bytes) else str(blob)
             if "record R-" not in t: continue
-            got, miss, cut = run.canary_verdict(t, want, 1024, 1024)
+            got, miss, cut = run.canary_verdict(t, want, 1024, True)
             self.assertIsNotNone(cut, rid)
             self.assertLessEqual(len(miss), 2, rid)   # at most the record cut inside its line and one the model skipped (row 23882)
             seen += 1

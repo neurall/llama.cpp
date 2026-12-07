@@ -1292,6 +1292,10 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 
 Suspects the user named and their traps: growing and shrinking KV (zone and ring moves: stale view, kv-move-check, pool-ledger OVERLAP on moves); reading while uploading (rp_give drain; pool-guard DMA begin; a stream-ordered read check is the upgrade, noted in guard_split_cb); kernel padding written past a boundary (outputs and matmul reads by their allocated size; SET_ROWS ids against the destination's rows).
 
+| reopened (t14 PC1 W10-sim rows 43496-43499, 18:42-18:44) | still CUT at 1024 with 32 of 60 reached, with reasoning_effort "none" sent. The Inkling template's "none" only renders "Thinking effort level: 0" (no hard switch); the model still restates every record in its thinking before the answer, about 33 tokens a record, so 1024 tokens hold 32 |
+| class 2 | a test's answer budget fixed by hand (1024) below what the asked answer needs on some models: the answer is cut and the test has no verdict past the cut |
+| fix 2 | run.py canary_budget: the texts the answer must hold (the record lines once, the answer lines twice); w10cell.token_budget counts them with the serving model's own /tokenize and raises max_tokens to at least that (local path in server_run, W10 path in w10cell; an engine without /tokenize keeps the cell's budget, logged). Cut is now the server's finish_reason "length", not a token compare. Log line: "answer budget: N tokens from the model's tokenizer". Test: test_budget_from_tokenizer. Verify: ink2m-w10sim-12k-canary in chain80 (t15): no CUT |
+
 ## 38. KV zone changed by writers the region map was not told about (class: one source of truth) - FIXED in the tree, verify pending
 
 - **Found:** design audit for bug 29 (user 2026-12-07: "if mechanism for growing shrinking is not using single source of truth poolmap fix it", "moves changes that pool map doesnt know about is big problem and shall not happen").
