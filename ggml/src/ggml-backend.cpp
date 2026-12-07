@@ -232,6 +232,12 @@ extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
 // host chains, 63 MiB, "no memory for the host chains"; the cstream snapshots, 0.2 MiB, an assert; W10: an uncaught throw at the first decode)
 static size_t (*g_host_room_hook)(size_t) = nullptr;
 extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t)) { g_host_room_hook = f; }
+// fork: pinned host memory a backend takes outside any buffer (the CUDA cross-card staging blocks, ggml_cuda_xstage_copy) asks the RAM pool for its bytes first:
+// a pin beside a pool sized to the RAM left drops the free RAM by the pin (Ergo two cards 2026-12-07: 13 staging blocks, 10 GiB outside the pool, the RAM guard
+// killed the run). The expert cache sets the hook (a shrink that keeps the blocks this graph and the one before read); 0 without a pool.
+static size_t (*g_host_pin_hook)(size_t) = nullptr;
+extern "C" GGML_API void   ggml_backend_host_pin_hook_fork(size_t (*f)(size_t)) { g_host_pin_hook = f; }
+extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes) { return g_host_pin_hook != nullptr && bytes > 0 ? g_host_pin_hook(bytes) : 0; }
 static ggml_backend_buffer_t buft_alloc_once(ggml_backend_buffer_type_t buft, size_t size);
 
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {

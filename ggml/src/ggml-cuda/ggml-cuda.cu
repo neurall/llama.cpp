@@ -5250,6 +5250,7 @@ static bool ggml_cuda_xstage_on() {
 }
 
 extern "C" GGML_API void ggml_backend_xstage_pin_add_fork(uint64_t us);   // ggml-backend.cpp (no header edit): pin time, read by moe_mirror_fill
+extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes);   // ggml-backend.cpp: the RAM pool gives the bytes of a new pin first
 
 // false: no pinned memory for the block (the caller falls back to the peer copy)
 static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
@@ -5292,6 +5293,9 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
         const size_t cap = small ? GGML_CUDA_XSTAGE_SMALL : GGML_PAD(n, (size_t) 2 << 20);
         ggml_cuda_set_device(ctx_src->device);
         const int64_t t_pin = ggml_time_us();   // the whole pin (THP register or the cudaHostAlloc fallback), counted in ggml_backend_xstage_pin_add_fork
+        // a big block is pinned RAM outside the pool: the pool gives its bytes first, so the free RAM does not drop by the pin (small blocks: 16 MiB a pair, not asked)
+        const size_t pool_gave = small ? 0 : ggml_backend_host_pin_ask_fork(cap);
+        (void) pool_gave;
 #ifdef __linux__
         // A large block is anonymous memory on transparent huge pages, registered with the driver: cudaHostAlloc pins about 1.3 GiB/s, so the 524 MB residual
         // stream of GLM-5.3-Flash cost 0.4 s of a 14 s prompt pass the first time it crossed the cards (nsys: one layer 430 ms longer); registered huge pages
@@ -5319,8 +5323,8 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
                 }
             }
             // one line per new big block (a handful per process): a slow pin here is the mid-request stall above, visible in the server log
-            GGML_LOG_WARN("%s: new %.0f MiB staging block CUDA%d -> CUDA%d slot %u: %s in %.2f s\n", __func__, cap / 1048576.0, ctx_src->device, ctx_dst->device, slot,
-                          e.host ? "pinned" : "pin failed", (ggml_time_us() - t0) / 1e6);
+            GGML_LOG_WARN("%s: new %.0f MiB staging block CUDA%d -> CUDA%d slot %u: %s in %.2f s, the RAM pool gave %.0f MiB for it first\n", __func__, cap / 1048576.0,
+                          ctx_src->device, ctx_dst->device, slot, e.host ? "pinned" : "pin failed", (ggml_time_us() - t0) / 1e6, pool_gave / 1048576.0);
         }
 #endif
         // portable: pinned for every CUDA context, the two cards read and write the same block
