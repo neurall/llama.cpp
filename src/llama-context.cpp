@@ -6402,6 +6402,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 lm_said = true; LLAMA_LOG_WARN("DECISION layer_major: rule=cpu_only tokens=%lld passes=%lld model_gb=%.1f ram_gb=%.1f mode=layer\n", (long long) n_tokens_all,
                         (long long) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call), llama_model_size(&model) / 1e9, llama_moe_mem_available_fork() / 1e9);
             } else if (lm_any && cparams.moe_cache && !cparams.ctx_other && lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) {
+                // fix B (user 2026-12-07): a layer that cannot stay on any card alone while its share over the cards can turns the expert split on, at this
+                // call's size; the compute is reserved again and the inputs are read again at each card's share (lm_in_split)
+                bool llama_moe_cache_split_auto_fork(const lm_in & in, int64_t n_tokens);
+                if (llama_moe_cache_split_auto_fork(in, n_tokens_all)) {
+                    sched_need_reserve = true;
+                    sched_reserve();
+                    if (!lm_in_dense(model, (uint32_t) n_tokens_all, 0, n_ubatch_call, L, sb, in)) { in = lm_in{}; }
+                }
                 double M = 0.0;
                 for (const auto & x : in.layers) { M += x.M; }
                 const uint32_t passes = (uint32_t) ((n_tokens_all + n_ubatch_call - 1) / n_ubatch_call);

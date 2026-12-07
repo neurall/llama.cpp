@@ -425,3 +425,9 @@ static inline lm_in lm_in_split(const lm_in & in, int n_split) {
     for (auto & x : o.layers) { x.card = 0; x.S /= (double) n_split; }
     return o;
 }
+// The expert split chosen at the cache's start (user 2026-12-07, "yes add fix B"): on when a layer cannot stay on any card even alone (no chunk at which it
+// fits beside the graph: the walk would stream it again every chunk) while its share over n_split cards can. A model whose layers fit one card keeps one card
+// (MiMo: the split measured 17-24% slower there, 2026-10-23). The split is reserved at the cache's reserve, so this runs once, before it.
+static inline bool lm_split_needed(const lm_in & in, int n_split) {
+    return n_split > 1 && lm_chunk_max(in, 1) == 0 && lm_chunk_max(lm_in_split(in, n_split), 1) > 0;
+}

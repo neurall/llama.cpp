@@ -649,6 +649,9 @@ static void test_split_in() {
     for (const auto & x : s.layers) { M1 += x.M; S1 += x.S; }
     check("split: drive bytes whole, upload bytes halved", M1 == M0 && std::fabs(S1 - S0 / 2.0) < 1.0);
     check("split of 1: the inputs as they are", lm_in_split(in, 1).cards.size() == in.cards.size());
+    check("split needed: K3.1 over 2 cards (a layer does not stay on a card, half of it does)", lm_split_needed(in, 2));
+    check("split not needed: K3.1 on one card", !lm_split_needed(in, 1));
+    check("split not needed: OLMoE (a layer fits one card)", !lm_split_needed(olmoe(4096), 2));
 }
 
 int main() {

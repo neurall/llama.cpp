@@ -144,6 +144,7 @@ static float    g_split_share = 0.0f; // alpha: 1 = all GPUs by link bandwidth, 
 static uint64_t g_split_epoch = 0, g_split_epoch_built = 0;
 static bool     g_split_enabled = false; // the compute buffers were reserved for a split (decided before the first reserve)
 static double   g_split_speedup = 0.0;   // the transfer speedup that decision was judged by (the per-prompt decision line)
+static bool     g_split_auto = false;    // the split was turned on at the cache's start (llama_moe_cache_split_auto_fork): its share stays 1, no tuning toward one card
 static std::vector<std::pair<ggml_backend_dev_t, double>> g_early_gbs; // early link probe, until the cache's own probe
 static int g_early_rd_threads = 0;   // the O_DIRECT read thread count the early machine benchmark found (0 = it did not run); read_threads_probe is not asked again
 // The rate the model file was read at while the pin loader filled RAM (GB/s, 0 = no pin loader ran): the start of the stream's SSD cost until a stream pass has measured its own (llama_moe_cache_pp_decide_fork)
@@ -18635,8 +18636,8 @@ const llama_moe_cache_layer_fork * llama_moe_cache_lookup_fork(const ggml_tensor
 // confirm it). Works for any GPU count and link widths; a box where splitting doesn't pay ends at 0.
 static void prefill_split_tune(moe_cache * mc, double batch_us) {
     static const char * env = moe_opt("prefill-split");
-    if (env || !g_split_enabled) {
-        return; // fixed by LLAMA_PREFILL_SPLIT, or the buffers weren't reserved for a split
+    if (env || !g_split_enabled || g_split_auto) {
+        return; // fixed by LLAMA_PREFILL_SPLIT, the buffers weren't reserved for a split, or the split is needed (one card cannot hold a layer: alpha 0 would not fit)
     }
     int n_known = 0;
     for (int k = 0; k < mc->n_links; ++k) { n_known += mc->gbs_link[k] > 0 && mc->link_dev[k]; }
@@ -22076,6 +22077,33 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
         static int n_said = 0;
         if (n_said++ < 2) { LLAMA_LOG_WARN("moe-cache: layer-major inputs: expert split over %d cards: a layer priced at its share on the card with the least room\n", mc->n_links); }
     }
+    return true;
+}
+
+// fix B (user 2026-12-07 "yes add fix B"): the expert split turned on at a prompt call (the layer-major default rule, llama-context.cpp) when a layer cannot
+// stay on any card even alone at this call's cells and its share over the cards can (lm_split_needed); the caller reserves again. It stays on for the
+// process (the model's layers do not shrink). Before this the split was off unless --moe prefill-split forced it, and K3.1 on two cards (5.5 GiB a layer,
+// 4.7 GiB of room a card at 9k) went to passes or streamed every layer again each chunk. The fit depends on the call's cells (the lend line grows with the
+// attention's cells), so it is not decided at load: the context is the model's 1M cap there. in: the call's plain inputs. --moe split-auto=0: off.
+bool llama_moe_cache_split_auto_fork(const lm_in & in, int64_t n_tokens) {
+    moe_cache * mc = g_cache;
+    static const bool on = [] { const char * e = moe_opt("split-auto"); return !e || atoi(e) != 0; }();
+    if (!on || !mc || mc->n_links < 2 || g_split_enabled || moe_opt("prefill-split")) { return false; }
+    const uint32_t cells = (uint32_t) n_tokens;
+    const bool need = lm_split_needed(in, mc->n_links);
+    double S_max = 0.0;
+    for (const auto & x : in.layers) { S_max = std::max(S_max, x.S); }
+    std::string rooms;
+    for (size_t c = 0; c < in.cards.size(); ++c) { rooms += format("%s%zu: %.2f GB", c ? ", " : "", c, (in.cards[c].free_b - in.cards[c].lend_a) / 1e9); }
+    const uint32_t c1 = lm_chunk_max(in, 1), cs = lm_chunk_max(lm_in_split(in, mc->n_links), 1);
+    const std::string why = format("largest layer %.2f GB of experts, room a card (%s) for a %u-token call: alone %s, at its share of %d cards %s",
+            S_max / 1e9, rooms.c_str(), cells, c1 > 0 ? format("chunks of %u", c1).c_str() : "no chunk", mc->n_links, cs > 0 ? format("chunks of %u", cs).c_str() : "no chunk");
+    llama_moe_decision_fork("prefill_split", need ? "expert-split" : "one-card", why.c_str());
+    LLAMA_LOG_WARN("DECISION prefill_split: mode=%s %s\n", need ? "expert-split" : "one-card", why.c_str());
+    if (!need) { return false; }
+    g_split_enabled = true;
+    g_split_auto    = true;
+    if (g_split_share != 1.0f) { g_split_share = 1.0f; g_split_epoch++; }
     return true;
 }
 
