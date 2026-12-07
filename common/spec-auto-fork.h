@@ -95,43 +95,88 @@ static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_
     return with >= std::min(none.f16, cap);
 }
 
-// ---- drafting per request (user 2026-12-07: "keep track what in out ratios and in out lens it was worth it as last 10 winner losers") --------------------
-// The draft stays loaded; whether a request drafts is decided from the last 10 requests that drafted and the last 10 that did not (memory only, nothing
-// stored): each keeps its prompt tokens, answer tokens and decode ms per token. A request takes the side whose record nearest to its prompt length (in
-// log length) decoded faster. A side never run goes first; the losing side runs again once 10 requests have passed since its nearest record, so a
-// change of workload is seen. tests/test-spec-auto-fork.cpp
-struct spec_req_rec { uint32_t n_in = 0, n_out = 0; double ms_tok = 0; uint64_t seq = 0; };
-struct spec_req_ring { std::vector<spec_req_rec> r[2]; uint64_t seq = 0; };   // [0] without the draft, [1] with it
+// ---- drafting per request (user 2026-12-07) -------------------------------------------------------------------------------------------------------------
+// "keep last 10 winning and last 10 losing decisions; losing = slower than the median for that in/out ratio + context length bracket". Memory only.
+// A request's bracket: the octave of its context length (prompt + answer asked) and the octave of its in/out ratio. Each bracket keeps the decode ms per
+// token of its last 10 requests (drafted or not): their median is the bracket's pace. A finished request is a winning decision when it decoded at or under
+// that pace, a losing one when slower; the last 10 of each are kept with what was decided (draft or not).
+// The next request of a bracket drafts when the kept decisions say so: drafted winners and undrafted losers speak for the draft, drafted losers and
+// undrafted winners against. A side with no kept decision in the bracket runs first (the draft, then without): both are needed for a median that tells
+// them apart. A bracket never seen takes the nearest one's verdict. No timer: a side is tried again only when its decisions have left the last 10.
+struct spec_req_rec { uint32_t n_in = 0, n_out = 0; double ms_tok = 0, median = 0; bool drafted = false; int b_ctx = 0, b_ratio = 0; uint64_t seq = 0; };
+struct spec_req_ring {
+    std::vector<spec_req_rec> win, lose;                                   // the last 10 winning and the last 10 losing decisions
+    std::vector<spec_req_rec> base;                                        // the last 10 fastest (winning) requests without the draft: the pace to beat stays known
+                                                                           // while drafted decisions fill the two lists above (user 2026-12-07)
+    std::vector<std::pair<std::pair<int, int>, std::vector<double>>> pace; // bracket -> its last 10 ms per token
+    uint64_t seq = 0;
+};
 static constexpr size_t SPEC_REQ_KEEP = 10;   // the user's "last 10"
 
-static inline void spec_req_add(spec_req_ring & g, bool drafted, uint32_t n_in, uint32_t n_out, double ms_tok) {
-    if (ms_tok <= 0.0 || n_out == 0) { return; }
-    auto & v = g.r[drafted ? 1 : 0];
-    v.push_back({ n_in, n_out, ms_tok, ++g.seq });
-    if (v.size() > SPEC_REQ_KEEP) { v.erase(v.begin()); }
+static inline int spec_req_oct(double v) { return (int) std::floor(std::log2(std::max(1.0, v))); }
+static inline std::pair<int, int> spec_req_bracket(uint32_t n_in, uint32_t n_out) {
+    return { spec_req_oct((double) n_in + n_out), spec_req_oct((double) std::max<uint32_t>(1, n_in) / (double) std::max<uint32_t>(1, n_out) * 1024.0) };   // ratio in 1/1024: ratios under 1 keep their octaves
 }
-static inline const spec_req_rec * spec_req_nearest(const spec_req_ring & g, int side, uint32_t n_in) {
-    const spec_req_rec * best = nullptr;
-    double bd = 0;
-    for (const auto & x : g.r[side]) {
-        const double d = std::fabs(std::log((double) std::max<uint32_t>(1, x.n_in)) - std::log((double) std::max<uint32_t>(1, n_in)));
-        if (!best || d < bd || (d == bd && x.seq > best->seq)) { best = &x; bd = d; }
-    }
-    return best;
+static inline double spec_req_median(std::vector<double> v) {
+    if (v.empty()) { return 0.0; }
+    std::sort(v.begin(), v.end());
+    return v.size() % 2 ? v[v.size() / 2] : 0.5 * (v[v.size() / 2 - 1] + v[v.size() / 2]);
+}
+// a finished request: n_out_asked is the answer length its decision's bracket used, n_out the tokens it decoded. Returns the record (win or lose, median)
+static inline spec_req_rec spec_req_add(spec_req_ring & g, bool drafted, uint32_t n_in, uint32_t n_out_asked, uint32_t n_out, double ms_tok, bool * won = nullptr) {
+    spec_req_rec r;
+    if (ms_tok <= 0.0 || n_out == 0) { return r; }
+    const auto b = spec_req_bracket(n_in, n_out_asked);
+    std::vector<double> * pv = nullptr;
+    for (auto & p : g.pace) { if (p.first == b) { pv = &p.second; } }
+    if (!pv) { g.pace.push_back({ b, {} }); pv = &g.pace.back().second; }
+    pv->push_back(ms_tok);
+    if (pv->size() > SPEC_REQ_KEEP) { pv->erase(pv->begin()); }
+    r.n_in = n_in; r.n_out = n_out; r.ms_tok = ms_tok; r.drafted = drafted; r.b_ctx = b.first; r.b_ratio = b.second; r.seq = ++g.seq;
+    r.median = spec_req_median(*pv);   // with this request in it: the first of a bracket sits on its median (a win)
+    const bool w = ms_tok <= r.median;
+    auto & v = w ? g.win : g.lose;
+    v.push_back(r);
+    if (v.size() > SPEC_REQ_KEEP) { v.erase(v.begin()); }
+    if (w && !drafted) { g.base.push_back(r); if (g.base.size() > SPEC_REQ_KEEP) { g.base.erase(g.base.begin()); } }
+    if (won) { *won = w; }
+    return r;
 }
 // true: this request drafts. why: one line for the log
-static inline bool spec_req_decide(const spec_req_ring & g, uint32_t n_in, std::string * why = nullptr) {
-    const spec_req_rec * a = spec_req_nearest(g, 1, n_in), * b = spec_req_nearest(g, 0, n_in);
-    auto say = [&](const char * w) { if (why) {
-        char t[256]; snprintf(t, sizeof t, "%s; nearest of the last %zu with the draft: %s, of the last %zu without: %s", w, g.r[1].size(),
-                a ? (std::to_string(a->n_in) + " in / " + std::to_string(a->n_out) + " out at " + std::to_string(a->ms_tok).substr(0, 6) + " ms a token").c_str() : "none",
-                g.r[0].size(), b ? (std::to_string(b->n_in) + " in / " + std::to_string(b->n_out) + " out at " + std::to_string(b->ms_tok).substr(0, 6) + " ms a token").c_str() : "none");
-        *why = t; } };
-    if (!a) { say("with the draft: never run"); return true; }
-    if (!b) { say("without the draft: never run"); return false; }
-    const bool win = a->ms_tok <= b->ms_tok;
-    const spec_req_rec * lose = win ? b : a;
-    if (g.seq - lose->seq >= SPEC_REQ_KEEP) { say(win ? "without the draft: the slower side, measured again" : "with the draft: the slower side, measured again"); return !win; }
-    say(win ? "with the draft: faster at this prompt length" : "without the draft: faster at this prompt length");
-    return win;
+static inline bool spec_req_decide(const spec_req_ring & g, uint32_t n_in, uint32_t n_out_asked, std::string * why = nullptr) {
+    const auto b = spec_req_bracket(n_in, n_out_asked);
+    // the bracket with kept decisions nearest to this one (itself first)
+    bool any = false; int bd = 0; std::pair<int, int> nb = b;
+    for (const auto * v : { &g.win, &g.lose, &g.base }) {
+        for (const auto & r : *v) {
+            const int d = std::abs(r.b_ctx - b.first) + std::abs(r.b_ratio - b.second);
+            if (!any || d < bd) { any = true; bd = d; nb = { r.b_ctx, r.b_ratio }; }
+        }
+    }
+    int dw = 0, dl = 0, nw = 0, nl = 0;   // drafted winners / losers, undrafted winners / losers of that bracket
+    for (const auto & r : g.win)  { if (r.b_ctx == nb.first && r.b_ratio == nb.second) { (r.drafted ? dw : nw)++; } }
+    for (const auto & r : g.lose) { if (r.b_ctx == nb.first && r.b_ratio == nb.second) { (r.drafted ? dl : nl)++; } }
+    for (const auto & r : g.base) {   // undrafted winners that left the winning list still count
+        bool in_win = false;
+        for (const auto & q : g.win) { in_win = in_win || q.seq == r.seq; }
+        if (!in_win && r.b_ctx == nb.first && r.b_ratio == nb.second) { nw++; }
+    }
+    bool on; const char * w;
+    if (dw + dl == 0)      { on = true;  w = "with the draft: no kept decision with it for this bracket"; }
+    else if (nw + nl == 0) { on = false; w = "without the draft: no kept decision without it for this bracket"; }
+    else {
+        // the fastest kept without the draft against the fastest kept with it, when the counts tie or the lists hold one side's wins only
+        double fb = 0.0, fd = 0.0;
+        for (const auto & r : g.base) { if (r.b_ctx == nb.first && r.b_ratio == nb.second && (fb == 0.0 || r.ms_tok < fb)) { fb = r.ms_tok; } }
+        for (const auto * v : { &g.win, &g.lose }) { for (const auto & r : *v) { if (r.drafted && r.b_ctx == nb.first && r.b_ratio == nb.second && (fd == 0.0 || r.ms_tok < fd)) { fd = r.ms_tok; } } }
+        on = dw + nl != dl + nw ? dw + nl > dl + nw : (fb == 0.0 || (fd > 0.0 && fd <= fb));
+        w = on ? "with the draft: its kept decisions win" : "without the draft: its kept decisions win";
+    }
+    if (why) {
+        char t[320];
+        snprintf(t, sizeof t, "%s (bracket context 2^%d, in/out 2^%d%s; of the last %zu winning and %zu losing decisions here: with the draft %d won %d lost, without %d won %d lost)",
+                w, b.first, b.second - 10, nb == b ? "" : ", nearest seen bracket used", g.win.size(), g.lose.size(), dw, dl, nw, nl);
+        *why = t;
+    }
+    return on;
 }

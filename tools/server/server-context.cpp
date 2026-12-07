@@ -699,7 +699,7 @@ struct server_slot {
     }
 
     bool     draft_req = true;   // fork: this request drafts (decided at its start from the last 10 requests with and without the draft)
-    uint32_t draft_req_in = 0;   // its prompt tokens
+    uint32_t draft_req_in = 0, draft_req_out = 0;   // its prompt tokens and the answer length asked (the decision's bracket)
     bool can_speculate() const {
         return !!spec;
     }
@@ -935,7 +935,7 @@ struct server_slot {
     void print_timings() const {
         common_cards_check(stats.t_prompt_per_token_ms(), (int) stats.n_prompt_processed, stats.t_gen_per_token_ms(), (int) stats.n_gen);
         if (stats.n_gen >= 64 && (!can_speculate() || draft_req)) { void common_spec_auto_record_fork(double); common_spec_auto_record_fork(stats.t_gen_per_token_ms()); }   // fork: the start's draft pick (common/common.cpp)
-        if (can_speculate() && stats.n_gen >= 64) { void common_spec_req_done_fork(bool, uint32_t, uint32_t, double); common_spec_req_done_fork(draft_req, draft_req_in, (uint32_t) stats.n_gen, stats.t_gen_per_token_ms()); }
+        if (can_speculate() && stats.n_gen >= 64) { void common_spec_req_done_fork(bool, uint32_t, uint32_t, uint32_t, double); common_spec_req_done_fork(draft_req, draft_req_in, draft_req_out, (uint32_t) stats.n_gen, stats.t_gen_per_token_ms()); }
         llama_moe_decision_fork("phase", string_format("decode -> idle: %d tokens %.1f s %.1f t/s %.1f ms per token", (int) stats.n_gen, stats.t_gen_ms() / 1e3, stats.n_gen_tps(), stats.t_gen_per_token_ms()).c_str(), "");
         // fork: the request's totals in the decisions, so stats.log (--moe stats) tells requests apart and a drop reads against the picks around it
         llama_moe_decision_fork("request", string_format("prompt %d tokens %.1f s %.1f t/s, decode %d tokens %.1f s %.1f t/s", (int) stats.n_prompt_processed, stats.t_prompt_ms() / 1e3, stats.n_prompt_tps(),
@@ -4399,9 +4399,10 @@ private:
                             char note[512] = { 0 };
                             const int n_out = slot.task->params.n_predict > 0 ? slot.task->params.n_predict : (int) llama_moe_live_get("def_out_len");
                             if (slot.can_speculate()) {   // fork: drafting per request, from the last 10 requests with and without (common/spec-auto-fork.h)
-                                bool common_spec_req_start_fork(uint32_t);
-                                slot.draft_req_in = (uint32_t) input_tokens.size();
-                                slot.draft_req    = common_spec_req_start_fork(slot.draft_req_in);
+                                bool common_spec_req_start_fork(uint32_t, uint32_t);
+                                slot.draft_req_in  = (uint32_t) input_tokens.size();
+                                slot.draft_req_out = (uint32_t) std::max(1, n_out);
+                                slot.draft_req     = common_spec_req_start_fork(slot.draft_req_in, slot.draft_req_out);
                             }
                             llama_kv_fit_out_fork((uint32_t) std::max(0, n_out));   // fork: kv-keep-experts prices the prompt and the answer apart
                             const int32_t r = llama_kv_fit_select(ctx_tgt, (uint32_t) (input_tokens.size() + n_out), 0, note, sizeof(note));
