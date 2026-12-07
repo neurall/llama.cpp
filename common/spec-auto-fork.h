@@ -81,12 +81,15 @@ static inline uint64_t spec_auto_room_lost(const spec_auto_cap & none, uint64_t 
     const double row_k4 = none.row_f16 * (double) none.f16 / (double) none.k4;
     return (uint64_t) ((double) draft_bytes / row_k4 + 0.5);
 }
-// true: the draft keeps the largest request (capped at the model's context); none measured: false (the start without a draft measures first)
+// true: the draft fits. With it the KV at q4_0 still holds every request the cards hold at f16 without it (capped at the model's context): the draft may
+// cost a long request a KV precision tier, never a request served at full precision. Not judged against the model maximum (user 2026-12-07: Inkling 2
+// Mini on 8 GB lost DSpark's +15% decode for 37k of 428k tokens under "no loss up to 1M"; Qwen3.8's 1.8 GiB head on 8 GB, 130816 -> 10650, stays out).
+// none measured: false (the start without a draft measures first)
 static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_bytes, int64_t n_ctx_train) {
     if (none.k4 == UINT64_MAX) { return true; }
     const uint64_t lost = spec_auto_room_lost(none, draft_bytes);
     if (lost == UINT64_MAX) { return false; }
     const uint64_t cap  = n_ctx_train > 0 ? (uint64_t) n_ctx_train : UINT64_MAX;
     const uint64_t with = none.k4 > lost ? none.k4 - lost : 0;
-    return std::min(with, cap) >= std::min(none.k4, cap);
+    return with >= std::min(none.f16, cap);
 }
