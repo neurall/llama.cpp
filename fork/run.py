@@ -11653,7 +11653,7 @@ def cmd_cell(a):
     return 0
 # lines that fail a cell (robustness review 2026-11-14: a check that only logs caught nothing): the graph planner's unread tensors and a probe far above the first
 # reserve (tests/test-graphcheck-fork.cpp), the cache's and the split planner's invariants, the pool ledger's overlaps, the pool guard, a short CUDA scratch, NaN checks
-ENGINE_CHECK = re.compile(r"galloc: UNREAD .*largest|GRAPH JUMP|moe-cache: INV |split planner: INV |pool-ledger: OVERLAP|pool-guard: VIOLATION|kv-move: VIOLATION|SCRATCH SHORT|nan-check: graph |pool-dump: first NaN|moe-cache: OFF, no expert layer can be cached")   # the last: the cache asked for (placement cache) and left with no layer, the run is stock expert placement (Inkling 2 fused gate_up, 2026-11-28)
+ENGINE_CHECK = re.compile(r"galloc: UNREAD .*largest|GRAPH JUMP|moe-cache: INV |split planner: INV |pool-ledger: OVERLAP|pool-guard: VIOLATION|kv-move: VIOLATION|kv-border: VIOLATION|SCRATCH SHORT|nan-check: graph |pool-dump: first NaN|moe-cache: OFF, no expert layer can be cached")   # the last: the cache asked for (placement cache) and left with no layer, the run is stock expert placement (Inkling 2 fused gate_up, 2026-11-28)
 def engine_check_lines(paths, t0, skip=None):
     """The lines of ENGINE_CHECK in the server logs written since t0 (skip: bytes at a log's start that are not this cell's, a kept server's earlier requests)."""
     found = []
