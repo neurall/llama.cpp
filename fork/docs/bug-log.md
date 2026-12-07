@@ -1042,7 +1042,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | GLM 5.3 3.5bit CUDA error cu:172 (cell lmg-off, layer-major off) | 43026/43027 | 12-07 02:21 | night 100 W | 1 |
 | 17 Ergo two cards, connection closed | 43122/43125 | 12-07 07:10, 07:26 | night 100 W | 2 |
 | 18 K3.1 split | 43119, 43169 / 43188 | 06:37, 08:23 / 09:09 | night 100 W / day | 2 |
-| 22 Qwen4 8 GB HTTP 500 (own-head MTP draft) | 42860-42863 | 12-06 20:46-20:57 | night 100 W | 1 |
+| 14 Qwen4 8 GB HTTP 500 (own-head MTP draft) | 42860-42863 | 12-06 20:46-20:57 | night 100 W | 1 |
 | 23 Inkling two 8 GB cards | 43218/43219 | 12-07 09:51 | day | 2 |
 | 26 Ergo fill kill | 43222 | 12-07 10:11 | day | 2 |
 | Qwen3.8 IQ3_S exit | 42711/42715 | 12-06 19:00 | day | 1 |
