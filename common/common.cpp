@@ -1725,7 +1725,7 @@ static spec_req_ring g_spec_req;
 static std::mutex    g_spec_req_mtx;
 bool common_spec_req_start_fork(uint32_t n_in) {
     const char * o = llama_moe_get_opt("spec-req");
-    if (o && atoi(o) == 0) { return true; }
+    if ((o && atoi(o) == 0) || !g_spec_auto_picked) { return true; }   // a draft the user asked for by name drafts every request: only the automatic pick is weighed
     std::lock_guard<std::mutex> lk(g_spec_req_mtx);
     std::string why;
     const bool on = spec_req_decide(g_spec_req, n_in, &why);
