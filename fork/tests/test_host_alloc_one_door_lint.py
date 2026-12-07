@@ -18,16 +18,17 @@ if not m:
     bad.append("ggml_backend_buft_alloc_buffer not found")
 else:
     body = m.group(1)
-    ask = body.find("g_host_pin_hook(")
-    mark = body.find("ggml_pheap_lent_fork(true)")
+    h = re.search(r"\nextern \"C\" GGML_API bool ggml_backend_host_ask_fork\(size_t size\) \{(.*?)\n\}\n", src, re.S)
+    hb = h.group(1) if h else ""
+    if "g_host_pin_hook(" not in hb or "ggml_pheap_lent_fork(true)" not in hb or "ggml_pheap_lent_is_fork()" not in hb:
+        bad.append("ggml_backend_host_ask_fork does not ask the pool, mark the bytes and pass a caller that asked already")
+    ask = mark = body.find("ggml_backend_host_ask_fork(")
     first = body.find("buft_alloc_once(")
     clear = body.rfind("ggml_pheap_lent_fork(false)")
     if ask < 0 or mark < 0 or first < 0 or not (ask < first and mark < first):
-        bad.append("the door does not ask the RAM pool (g_host_pin_hook) and mark the bytes (ggml_pheap_lent_fork(true)) before it allocates")
+        bad.append("the door does not ask the RAM pool (ggml_backend_host_ask_fork) before it allocates")
     if clear < first:
         bad.append("the door does not clear the mark (ggml_pheap_lent_fork(false)) after it allocates")
-    if "ggml_pheap_lent_is_fork()" not in body:
-        bad.append("the door asks again when the caller asked already (no ggml_pheap_lent_is_fork() check)")
 
 # (2) no side door
 SIDE_OK = {"ggml/src/ggml-backend.cpp": "buft_alloc_once: the door's own call",
