@@ -242,6 +242,23 @@ extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes) { return
 // RAM available over the floor, for pins that size themselves (the CUDA cross-card staging, xstage-piece-fork.h); set by the RAM pool's owner
 static size_t (*g_host_over_floor_hook)(void) = nullptr;
 extern "C" GGML_API void   ggml_backend_host_over_floor_hook_fork(size_t (*f)(void)) { g_host_over_floor_hook = f; }
+// fork: cross-card staging counters (ggml-cuda's xstage copies; the backend is a module, the counters live here). Summed per request and printed by
+// the expert cache at the request's end under its debug log letter h; trace: one line per copy that crossed in pieces (user 2026-12-07: heavily changed
+// hot paths perf monitored, talkative in dbg mode)
+static std::atomic<uint64_t> g_xs_n{0}, g_xs_pieced{0}, g_xs_pieces{0}, g_xs_bytes{0}, g_xs_peer{0}, g_xs_us{0};
+static std::atomic<int> g_xs_trace{0};
+extern "C" GGML_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok) {
+    g_xs_n.fetch_add(1, std::memory_order_relaxed); g_xs_bytes.fetch_add(bytes, std::memory_order_relaxed); g_xs_us.fetch_add(issue_us, std::memory_order_relaxed);
+    if (pieces > 1) { g_xs_pieced.fetch_add(1, std::memory_order_relaxed); g_xs_pieces.fetch_add(pieces, std::memory_order_relaxed); }
+    if (!ok) { g_xs_peer.fetch_add(1, std::memory_order_relaxed); }
+}
+// out: copies, copies in pieces, pieces, bytes, copies that fell back to the peer copy, host issue microseconds; reset: zero them after the read
+extern "C" GGML_API void ggml_xstage_stats_fork(uint64_t out[6], int reset) {
+    std::atomic<uint64_t> * v[6] = { &g_xs_n, &g_xs_pieced, &g_xs_pieces, &g_xs_bytes, &g_xs_peer, &g_xs_us };
+    for (int i = 0; i < 6; ++i) { out[i] = reset ? v[i]->exchange(0) : v[i]->load(); }
+}
+extern "C" GGML_API void ggml_xstage_trace_set_fork(int on) { g_xs_trace.store(on, std::memory_order_relaxed); }
+extern "C" GGML_API int  ggml_xstage_trace_fork(void) { return g_xs_trace.load(std::memory_order_relaxed); }
 extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void) { return g_host_over_floor_hook != nullptr ? g_host_over_floor_hook() : SIZE_MAX; }
 static ggml_backend_buffer_t buft_alloc_once(ggml_backend_buffer_type_t buft, size_t size);
 

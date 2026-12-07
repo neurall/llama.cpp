@@ -5372,6 +5372,8 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
 #include "xstage-piece-fork.h"
 extern "C" GGML_API size_t ggml_rampool_block_max_fork(void);   // ggml-rampool-fork.cpp: the RAM pool's largest block (0: no pool)
 extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
+extern "C" GGML_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok);   // ggml-backend.cpp: per-request counters
+extern "C" GGML_API int  ggml_xstage_trace_fork(void);                                                    // ggml-backend.cpp: -dbg trace (log letter h)
 // false: a piece found no pinned memory (the caller falls back to the peer copy of the whole tensor)
 static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
     size_t piece = n;
@@ -5390,11 +5392,20 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
             }
         }
     }
+    const int64_t t0 = ggml_time_us();
+    const size_t n_pieces = (n + piece - 1) / piece;
     for (size_t off = 0; off < n; off += piece) {
         const size_t m = std::min(piece, n - off);
         if (!ggml_cuda_xstage_copy1(ctx_src, ctx_dst, (const char *) src_data + off, (char *) dst_data + off, m)) {
+            ggml_xstage_count_fork(n, n_pieces, (uint64_t) (ggml_time_us() - t0), 0);
+            if (ggml_xstage_trace_fork()) { GGML_LOG_WARN("xstage: %.1f MiB CUDA%d -> CUDA%d: no pinned memory for a piece, the peer copy takes it\n", n / 1048576.0, ctx_src->device, ctx_dst->device); }
             return false;   // the peer copy redoes the whole tensor: pieces already queued write the same bytes
         }
+    }
+    const uint64_t us = (uint64_t) (ggml_time_us() - t0);
+    ggml_xstage_count_fork(n, n_pieces, us, 1);
+    if (n_pieces > 1 && ggml_xstage_trace_fork()) {
+        GGML_LOG_WARN("xstage: %.1f MiB CUDA%d -> CUDA%d in %zu pieces of %.1f MiB, %llu us to issue\n", n / 1048576.0, ctx_src->device, ctx_dst->device, n_pieces, piece / 1048576.0, (unsigned long long) us);
     }
     return true;
 }

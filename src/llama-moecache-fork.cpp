@@ -12439,6 +12439,8 @@ static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
 static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less)
     for (int i = 0; gen != 0 && g_room_gen.load() < gen && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 }
+extern "C" GGML_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: cross-card staging counters
+extern "C" GGML_API void ggml_xstage_trace_set_fork(int on);
 static size_t g_req_gave = 0;     // what this request's start gave back from the pool (rp_request_measure compares it with the fall inside the request)
 static size_t g_rp_drop_max = 0;  // the most RAM one request of this process held for a while (measured, never stored)
 static bool g_rp_req_seen = false;   // a request ended and measured it
@@ -12460,8 +12462,18 @@ static void rp_request_begin(moe_cache * mc) {
     g_req_avail0 = ram_avail_bytes();
     g_req_low.store(SIZE_MAX);
     g_req_under_said.store(false);
+    ggml_xstage_trace_set_fork(moe_log_has("h") ? 1 : 0);   // -dbg: one line per copy that crossed in pieces
+}
+// the request's cross-card staging (log letter h, run.py -dbg): copies, those in pieces, bytes, fallbacks to the peer copy, host time to issue them
+static void xstage_request_line() {
+    uint64_t v[6];
+    ggml_xstage_stats_fork(v, 1);
+    if (!moe_log_has("h") || v[0] == 0) { return; }
+    LLAMA_LOG_WARN("moe-cache: hot path xstage, request: %llu cross-card copies, %.2f GiB, %llu in pieces (%llu pieces), %llu to the peer copy, %.1f ms to issue (%.1f us a copy)\n",
+            (unsigned long long) v[0], v[3] / 1073741824.0, (unsigned long long) v[1], (unsigned long long) v[2], (unsigned long long) v[4], v[5] / 1000.0, (double) v[5] / (double) v[0]);
 }
 static void rp_request_measure() {   // request end: this request's fall of available RAM
+    xstage_request_line();
     if (g_req_avail0 == 0) { return; }
     const size_t end = ram_avail_bytes(), low = std::min(end, g_req_low.load());
     const size_t fell = g_req_avail0 > low ? g_req_avail0 - low : 0;
