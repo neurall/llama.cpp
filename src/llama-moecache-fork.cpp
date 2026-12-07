@@ -272,6 +272,8 @@ struct layer_state {
     std::vector<uint64_t> dec_count;      // expert id -> decode uses only (the hot map's dhot.<layer> lines, then this run's decode steps; user 2026-12-03: two counters,
                                           // the prompt's experts, a short prompt's chat template among them, say little about decode)
     std::vector<uint64_t> pp_count;       // expert id -> prompt uses only (phot.<layer>): the prompt's own map, the decode's twin
+    std::vector<uint64_t> head_count;     // expert id -> uses in each answer's first ANS_HEAD tokens (dhead.<layer>): the decode start's map (--moe dec-start=head);
+                                          // an answer's first tokens (its thinking's opening) use other experts than its body (Qwen4 14k trace 2026-12-07)
     std::vector<uint8_t>  ovl;            // expert id -> in the overlap hot set (--moe overlap=1, ovl_pick): the RAM pool evicts it last during a prompt
     std::vector<uint64_t> glob_base;      // the counts a profile preloaded at start (research emb=1 records this run's counts: glob_count - glob_base)
     std::vector<uint32_t> topic_cnt;      // expert id -> uses in the request being served (prompt and answer): its own term of the eviction score (hot maps per topic, --moe dynhot)
@@ -2018,7 +2020,7 @@ static std::vector<std::pair<std::string, std::string>> hot_kv(const moe_cache *
             v += (e ? " " : "") + std::to_string((uint32_t) (ls.glob_count[e] >> shift));
         }
         kv.emplace_back("hot." + std::to_string(parse_layer_from_name(ls.pub.src[0]->name)), v);   // real layer: dense layers are not cache layers
-        for (const auto & [pre, cnt] : { std::make_pair("dhot.", &ls.dec_count), std::make_pair("phot.", &ls.pp_count) }) {   // the decode-only and prompt-only counters beside it (none yet: no line)
+        for (const auto & [pre, cnt] : { std::make_pair("dhot.", &ls.dec_count), std::make_pair("phot.", &ls.pp_count), std::make_pair("dhead.", &ls.head_count) }) {   // the decode-only and prompt-only counters beside it (none yet: no line)
             if (std::none_of(cnt->begin(), cnt->end(), [](uint64_t x) { return x > 0; })) { continue; }
             std::string d;
             for (size_t e = 0; e < cnt->size(); ++e) { d += (e ? " " : "") + std::to_string((uint32_t) std::min<uint64_t>((*cnt)[e], UINT32_MAX)); }
@@ -2608,12 +2610,31 @@ double score(const layer_state & ls, int32_t id);
 // the decode start after a layer-major call (dec-refill, user 2026-12-03): the cards' drop and refill rank by the hot map's decode counts on this thread;
 // the cache's score would rank by the prompt's last tokens (they feed it). --moe rp-rehot=swap: the score as before
 thread_local bool t_dec_rank = false;
+// the answer's decode steps so far (0 after each prompt graph, +1 a decode step): its first ANS_HEAD count into head_count (dhead.<layer>)
+static constexpr int64_t ANS_HEAD = 100;
+static std::atomic<int64_t> g_ans_step{ANS_HEAD};
 // the decode start's rank: decode-only uses (the saved map and this run's decode); a profile without them: the counts it preloaded (prompt and decode mixed)
 inline uint64_t dec_rank(const moe_cache * mc, const layer_state & ls, int32_t id) {
     const auto & v = mc->dec_map || ls.glob_base.empty() ? ls.dec_count : ls.glob_base;
     return (size_t) id < v.size() ? v[id] : 0;
 }
+// --moe dec-start=mix: the decode start ranks by the decode counts' share of the layer's largest plus this request's prompt use's share of its largest
+// (topic_cnt / topic_max): an expert both use first. t_dec_dmax: per layer the largest decode count, set when the rank starts (dec_start_prep)
+thread_local bool t_dec_mix = false;
+thread_local bool t_dec_head = false;   // --moe dec-start=head: the answer-head map first (head_count), the decode counts break ties
+thread_local std::unordered_map<const layer_state *, uint64_t> t_dec_dmax;
 inline double xscore(const moe_cache * mc, const layer_state & ls, int32_t id) {
+    if (t_dec_rank && t_dec_head && (size_t) id < ls.head_count.size()) {
+        const auto it = t_dec_dmax.find(&ls);
+        const double d = (double) dec_rank(mc, ls, id) / (double) std::max<uint64_t>(1, it == t_dec_dmax.end() ? 1 : it->second);
+        return (double) ls.head_count[id] + 0.5 * d;   // a head use outweighs any decode share
+    }
+    if (t_dec_rank && t_dec_mix) {
+        const auto it = t_dec_dmax.find(&ls);
+        const double d = (double) dec_rank(mc, ls, id) / (double) std::max<uint64_t>(1, it == t_dec_dmax.end() ? 1 : it->second);
+        const double p = (size_t) id < ls.topic_cnt.size() ? (double) ls.topic_cnt[id] / (double) std::max<uint32_t>(1, ls.topic_max) : 0.0;
+        return d + p;
+    }
     if (t_dec_rank) { return (double) dec_rank(mc, ls, id); }
     return ls.pcls >= 0 ? score(ls, id, std::max<uint64_t>(1, mc->gmax_all)) : score(ls, id);
 }
@@ -3188,7 +3209,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
     {   // the decode-only counter (dhot.<layer>): a map saved before it has none, the decode start then ranks by the mixed counts (dec_rank)
         size_t nd = 0;
         for (auto & ls : mc->layers) {
-            for (const auto & [pre, cnt] : { std::make_pair("dhot.", &ls.dec_count), std::make_pair("phot.", &ls.pp_count) }) {
+            for (const auto & [pre, cnt] : { std::make_pair("dhot.", &ls.dec_count), std::make_pair("phot.", &ls.pp_count), std::make_pair("dhead.", &ls.head_count) }) {
                 const std::string key = pre + std::to_string(parse_layer_from_name(ls.pub.src[0]->name));
                 const auto it = std::find_if(sect.begin(), sect.end(), [&](const auto & p) { return p.first == key; });
                 if (it == sect.end()) { continue; }
@@ -4297,6 +4318,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
                 ls->glob_max = std::max(ls->glob_max, ++ls->glob_count[id]);
             }
             (prefill ? ls->pp_count : ls->dec_count)[id]++;
+            if (!prefill && g_ans_step.load(std::memory_order_relaxed) < ANS_HEAD && (size_t) id < ls->head_count.size()) { ls->head_count[id]++; }
             if (!prefill) { vis_stamp(*ls, id, mc->vis_now.load(std::memory_order_relaxed)); if (!ls->heat_cnt.empty()) { ls->heat_cnt[id]++; } }   // the rampool heat: decode visits only (a prompt pass reads every expert anyway)
             const int32_t slot = ls->expert_slot[id];
             if (slot >= 0) {
@@ -14344,6 +14366,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             ls.glob_count.assign(n_expert, 0);
             ls.dec_count.assign(n_expert, 0);
             ls.pp_count.assign(n_expert, 0);
+            ls.head_count.assign(n_expert, 0);
             ls.ovl.assign(n_expert, 0);
             if (const char * rv = moe_opt("rampool"); rv && atoi(rv) != 0) { ls.vis.assign((size_t) n_expert * RP_VIS, 0); }
             ls.topic_cnt.assign(n_expert, 0);
@@ -20232,6 +20255,33 @@ void llama_moe_cache_step_fork() {
     // decode tokens uploaded 2.27 + 1.46 GB to the card, layer-major's with the decode counts 6.88 + 4.93 GB, 4.95 / 6.47 against 6.07 / 7.52 o/s)
     static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"), * c = moe_opt("card-rank"); return (v && strcmp(v, "swap") == 0) || (c && strcmp(c, "x") == 0); }();
     t_dec_rank = lm_end && dec_refill_on() && !rank_swap;
+    // --moe dec-start=dec|mix (A/B, 2026-12-07): every prompt's end, not only a layer-major call's, drops the cached experts outside their layer's top by
+    // the decode-start rank and refills by it. The default (x) keeps the cache's score, which the prompt feeds: W10 Qwen4 14k + 1k (kv_zone_flip_w10) started
+    // decode at card hit 79% / 38 o/s for 100 tokens (6.1 GB uploaded) and reached 92% / 52 o/s only after 300 tokens
+    static const int dec_start = [] { const char * v = moe_opt("dec-start"); return !v ? 0 : strcmp(v, "dec") == 0 ? 1 : strcmp(v, "mix") == 0 ? 2 : strcmp(v, "head") == 0 ? 3 : 0; }();
+    static bool pp_ran = false;   // a prompt graph ran since the last decode step
+    const bool pp_end = decode_graph && pp_ran && !g_rp.active;
+    pp_ran = decode_graph ? false : true;
+    if (decode_graph) { g_ans_step.fetch_add(1, std::memory_order_relaxed); } else { g_ans_step.store(0, std::memory_order_relaxed); }
+    const bool start_rank = dec_start > 0 && pp_end && !lm_end;
+    if (start_rank) {
+        t_dec_rank = true;
+        t_dec_mix  = dec_start == 2;
+        bool any_head = false;
+        for (const auto & l : mc->layers) { for (uint64_t x : l.head_count) { if (x) { any_head = true; break; } } if (any_head) { break; } }
+        t_dec_head = dec_start == 3 && any_head;   // no answer-head map yet: the decode counts alone
+        t_dec_dmax.clear();
+        for (const auto & l : mc->layers) {
+            uint64_t m = 1;
+            for (int32_t x = 0; x < (int32_t) l.expert_slot.size(); ++x) { m = std::max(m, dec_rank(mc, l, x)); }
+            t_dec_dmax[&l] = m;
+        }
+        const int64_t t0 = ggml_time_us();
+        const size_t nd = lm_drop_cold(mc);
+        n_drop += nd;
+        LLAMA_LOG_WARN("moe-cache: decode start (dec-start=%s%s): %zu cached experts outside their layer's top by the decode-start rank dropped (%.2f ms; the refill follows)\n",
+                dec_start == 3 ? "head" : dec_start == 2 ? "mix" : "dec", dec_start == 3 && !t_dec_head ? ", no answer-head map yet: decode counts" : "", nd, (ggml_time_us() - t0) / 1e3);
+    }
     if (lm_end) {
         if (dec_refill_on()) {
             const size_t na = ggml_rampool_ahead_drop_fork();
@@ -20254,6 +20304,8 @@ void llama_moe_cache_step_fork() {
         reheat_free_blocks(mc, det || !reheat_bg());
         g_reheat_all_once = false;
         t_dec_rank = false;
+        t_dec_mix  = false;
+        t_dec_head = false;
         // every model and prompt kind (user 2026-12-04: "do it for all models including ram refill"), not only after layer-major
         if (mc->rp_on) { ovl_where_log(mc); }
         if (mc->rp_on && dec_refill_on()) {   // after the cards' refill is queued (their experts count as held): the next hottest by decode score into the RAM pool
@@ -20286,6 +20338,8 @@ void llama_moe_cache_step_fork() {
         }
     }
     t_dec_rank = false;   // the drop and the refill above are done ranking
+    t_dec_mix  = false;
+    t_dec_head = false;
     if (g_rp.active) {   // replay: the trace says what comes; the reactive swaps below would only fight it
         replay_next_use();
         double bud[MAX_LINKS];   // bytes each link may move during the next token: a share of the token's compute
