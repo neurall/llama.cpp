@@ -899,5 +899,108 @@ Commits of these three days whose message did not say whether they fix a fault (
 | first sign | load: `vram_guard_report: VRAM outside the block pool: CUDA0 4295.09 MiB`, from the draft context's load probe (`common_context_can_seq_rm(ctx_dft)`); the no-draft row at the same memory shows none |
 | causes | (1) `llama_context` kept `ctx_other` only for draft architectures without their own embeddings: the MTP draft on the target's own model had no link, so the pool never took it for a draft (no area); (2) its KV records were put in the pool's zone but not marked pool-bound (the flag followed `cparams.moe_cache`, off for a draft): its reserves saw its whole 1M-cell context, 662 MiB a decode call and 4295 MiB a catch-up pass; (3) the area held the whole 16384-token catch-up from the start (2827 MiB, over half the lend): refused, the 2.9 MiB decode graph found a 0.5 MiB area and the load aborted; (4) with a draft the target keeps rollback snapshots (`n_rs_seq`), the recurrent memory then refuses to replay, and layer-major aborted at the second request ("the memory cannot replay the call's first pass") |
 | solved | a531db055 (MTP context keeps `ctx_other`), 56dd81cd2 (a draft of a pool target is pool-bound), 3ce478eeb (area falls back to the decode calls and grows), dc958bc0c (layer-major needs `n_rs_seq == 0`), branch mtp_draft_link..mtp_rs_replay off rc_k31 |
-| verified | pending: PC1 `q4_pc1_mtpcrash` 2 runs on mtp_rs_replay; W10 cell on mtp_rs_replay_w10 |
+| verified | crash: W10 `mtp_draft_scr3_w10` 2/2 runs, 24.7/26.7 o/s, no OOM, no VRAM outside the pool. Recovered OOM (68 MiB at `mtp_eh_proj`): open, see below |
+| (5) recovered OOM | the draft took its CUDA scratch from CUDA's room beside the pool. f3735c9bd/199798f3e/a7212315f: a draft call borrows the scratch region behind its graph in its area (`llama_moe_cache_draft_scratch_fork`), released after the call. GGML_CUDA_SCRATCH_DEBUG run (2026-12-06, PC1 at W10 memory): the catch-up graph (498 MiB) was lent 35.2 MiB (largest single op, `ggml_backend_cuda_nodes_scratch_fork`), its ops took 72.5 MiB stacked: the rest still goes to CUDA's room. Cause (debug builds mtp_scr_dbg2/3): one op, `mtp_eh_proj-40` (Q5_K x f32 [4096, 4, 1940]), runs few-row MMQ (upstream kernel from the catch-up), which pads its 4 columns to a group of 8: 71.5 MB asked; the scratch estimate had no few-row MMQ branch (MUL_MAT nor MUL_MAT_ID) and counted MMVQ's q8_1, 35.8 MB. 958f62ff3: the estimate follows the dispatch (few-row MMQ, BF16 src1). Also hits the target's MoE graphs of 3-24 tokens (draft verify). Check: test-scratch-fork (its 4/8/17-column Q4_K cases cover it) + the repro |
+| (5) verified PC1 | mtp_scr_mmqfew (958f62ff3), q4_pc1_mtpcrash scrdbg row, 2 runs: 0 "scratch short", no OOM, MTP acceptance 0.48/0.41. Row still FAILED by the engine check: `galloc: UNREAD 152 MiB` (ffn_moe_weighted-40 MUL 121 MiB, ffn_moe_gate-40 MUL_MAT_ID 30 MiB) in the draft's 188-node catch-up graph: the MTP layer's MoE computes a gate and a weighted product nothing reads. Same on mtp_draft_scr3 (before this fix). OPEN: blocks the release (computed for nothing over 15.5k tokens) |
+| (6) draft KV refused | the draft's KV records sit in the target's zone, grown only by the target's calls: every 256 cells the draft's 1-token call found "the zone does not cover cell 15872" and the draft round was lost (4 per 1024 tokens). d7392f74d: a draft of a pool target grows the zone before its call |
 | class | a draft that does not look like a draft (own weights) skipped every draft rule; one flag (`moe_cache`) stood for "this context's memory is in the pool" |
+
+## 15. DeepSeek 4.1 two cards: "Remote end closed connection" = concat assert on a strided quantized KV view , FIXED
+
+| | |
+|---|---|
+| found | 2026-12-07 (rows 43089/43090, ds 2-GPU cells) |
+| symptom | `concat.cu:275 GGML_ASSERT(ggml_is_contiguous_to_3(src0))` after kv-fit converted the KV to q8_0 in place |
+| cause | CUDA concat handled quantized tensors only when contiguous; a view of a converted KV row block is strided by rows |
+| solved | 7d3aae5cf: strided quantized views are concatenated as byte rows (I8), supports_op says so; test-backend-ops quantized concat over v {0,1,2,3,4,8,12} |
+| verified | rows 43172/43173 (rc3), 43190/43191 (rc3c) |
+| class | kv-type-change (new): a KV type changed at run time (kv-fit, tiers) meets an op written for the type/layout chosen at load |
+
+## 16. DeepSeek 4.1 forced dense split: NaN on run 2 , FIXED
+
+| | |
+|---|---|
+| found | 2026-12-07 row 43100 |
+| cause | run 2's kv-fit converted the KV q8_0 -> f16 in place; kv_convert_run rotates rows by tier, but DSV4's CSA/HCA compressed caches store rows plain (rotated after the read): the conversion un-rotated rows never rotated |
+| solved | cd4e970ae: the compressed caches are created with tier rotation off (g_kv_no_tier_rot_fork) |
+| verified | rows 43190/43191 (rc3c): 334.5 -> 613.0 MiB conversion on run 2, answers OK |
+| class | kv-type-change; also flag-coupling (a per-cache property carried in a thread-local flag at creation) |
+
+## 17. Ergo two cards: RAM guard kill, xstage pinned 10 GiB outside the RAM pool , FIXED (verify pending)
+
+| | |
+|---|---|
+| found | 2026-12-07 rows 43122/43125 |
+| cause | ggml_cuda_xstage_copy pinned its own staging host memory; the RAM pool did not know and kept its size |
+| solved | e968f2a3f: the stage asks the pool to shrink first (ggml_backend_host_pin_hook_fork -> ggml_rampool_shrink_fork) |
+| verified | pending: ergo2g e2g-lm-split / e2g-passes-split on rc3c (chain32) |
+| class | pool-owner (host side): a second pinner beside the RAM pool |
+
+## 18. K3.1 two cards 9k, automatic expert split: reserve fails mid-call, RAM guard kill, 3-token answer , MITIGATED (split-auto off)
+
+| | |
+|---|---|
+| found | 2026-12-07 rows 43188/43189 (mtp_fold_rc3, planner cell, default flags) |
+| symptom | `DECISION prefill_split: expert-split`, then `graph needs 5792.7 MiB in 1 chunk(s), the external CUDA1 buffer holds 5596.7 MiB`; run 1 GUARD kill (MemAvailable 10.3 GiB), run 2 answered 3 tokens |
+| cause | the split is decided after the context's reserve; its graph needs more than the lent buffer (estimate of the split graph's need vs the lend) |
+| solved | e707481fc: --moe split-auto off by default (forced split cell 43174 passes); the real fix: the decision prices the split graph's reserve against the lend before choosing it |
+| class | stale-number (the lend sized for another graph shape) |
+
+## 19. DeepSeek 4.1 + DSpark -nm 90: row failed on "weights NOT pinned" although 89.5 GiB were pinned , FIXED (verify pending)
+
+| | |
+|---|---|
+| found | 2026-12-02 rows 40162/40163 (#472) |
+| cause | common_init_result's load line read params.load_pin_budget only; run.py -nm GB passes the budget as --moe pin-budget, the loader pinned to it, the line said NOT pinned and the harness MMAP guard failed the row |
+| solved | bedf3107b: the line reads the option too |
+| class | harness / misreport: a log line that summarizes state from one of two inputs |
+
+## 20. HY4 "draft" rows ran without a draft , CLOSED (feature gap)
+
+| | |
+|---|---|
+| found | 2026-12-07 audit of drafters that never won (#476) |
+| cause | hy_v4_flash has no MTP graph ("the MTP block is not supported yet"); the server serves without the draft and the row was stored as a draft row (0.79x "draft" vs no draft) |
+| solved | class fix: run.py fails a row whose args ask for a draft when the server says it serves without it (runcheck.draft_missing) |
+| class | silent-fallback |
+
+## 21. MiniMax --fork off cell: server exits (13k prompt, 4096 context) , CLOSED (cell)
+
+| | |
+|---|---|
+| found | 2026-12-02 row 40200 (#471) |
+| cause | --fork off is stock defaults: ctx 4096; the cell sends a 13k prompt |
+| solved | cell needs -c; not an engine bug |
+| class | harness |
+
+## 22. Qwen4 at 8 GB limits: run 2 half speed, the prompt chain priced from a 4-token call , FIXED (verify pending)
+
+| | |
+|---|---|
+| found | 2026-12-07 regress rg8g-qwen4-12k on rc3c, rows 43214/43215 |
+| symptom | run 1 stream+layer parallel 2565 i/s 37.8 o/s; run 2 prompt chain 1273 i/s 27.2 o/s; plan line: prompt chain 4155 ms (n=1) vs stream LP 6012 ms (n=1, measured 5.36 s) |
+| cause | the prompt chain arm learned from any call size (n1 >= PP_MIN_BATCH or path == PP_CHAIN); the 4-token call after the prompt, a chain by rule, taught it and the model extrapolated to 13k |
+| solved | 764b68165: pp_call_teaches (n1 >= PP_MIN_BATCH) for every path; test-crossover-fork teach_rule |
+| verified | pending: chain35 on rc3e |
+| class | cold-start / stale-number: a sample from one size class priced another |
+
+## 23. Inkling 2 Mini two cards at 8 GB: dense-split copies outside the pool, then GGML_ASSERT reshape_3d , FIXING
+
+| | |
+|---|---|
+| found | 2026-12-07 regress rg8g-ink2m-12k on rc3c, rows 43218/43219 (new cell: two cards; k31rc2 ran only -1gpu) |
+| symptom | `vram_guard_report: VRAM outside the block pool: CUDA1 615.35 MiB`, `dense split: 616.0 MiB of copies for CUDA1 in a buffer of their own (no expert pool on the card)`, then `ggml.c:3924: GGML_ASSERT(ggml_nelements(a) == ne0*ne1*ne2)` in the 4896-token dense-split warmup graph (CUDA0 0-3105, CUDA1 3105-4896) |
+| cause | (a) the own-buffer branch checks the card's real free memory, not the pool's ownership (sim-vram 8 GB, real 24 GB); (b) reshape assert: open (no backtrace) |
+| solved | (a) 471493808: under the pool guard no own buffer, the card takes no token range; class lint test-pool-alloc-lint (every device buffer allocation in src/ on an allowlist with its reason) |
+| verified | pending: chain36 on rc3e (core dumps on) |
+| class | pool-owner (device side) |
+
+## 24. q35 one card: first request 19% slower than b17509 (0.86 s stalls) , OPEN
+
+| | |
+|---|---|
+| found | 2026-12-07 06:15 (q35_lp_keep vs rel17509: run 1 1300.9 vs 1602.9 i/s, run 2 parity) |
+| symptom | 0.86 s between "host buffer check" and the split planner's first line in the first prompt; ~0.83 s again after pass 7, before the 4-token call, and a decode graph rebuild "costs 804.4 ms" |
+| ruled out | probe re-run (the line is a replay), fence ledger waits (3-4 us), library size |
+| next | 69175bd3b logs the decision's lock waits; chain34 q35 on rc3e |
+| class | cold-start (first-call setup) |
