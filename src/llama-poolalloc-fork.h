@@ -660,16 +660,86 @@ template <class K> struct poolx_ranges {
         }
         cv.notify_all();
     }
-    // false: users of the range were still inside after timeout_s (the move goes on regardless, the caller logs it)
-    bool move_begin(K ap, size_t lo, size_t hi, int timeout_s = 10) {
+    // Async writes (bug-log 29, user 2026-12-07: "all pool moves and changes thru central funcs"; "let dma copies and moves interleave such that thing cant be
+    // moved from under dmaed range"; "safe but not slow"): a DMA queued on a stream (the cstream ring copies) outlives the thread that queued it. Its ranges
+    // stay here, exact (one per contiguous destination run), from before its first copy is queued until its fence (an event recorded behind it) has passed.
+    // job: the queuing thread's key while it queues (a mover overlapping it waits); arm_job: queued, the fence recorded (a mover overlapping it synchronizes the
+    // fence itself, never waits for the thread); retire: the fence passed. A mover touches only the DMAs over its own range: the rest runs on.
+    struct aent { K ap; size_t lo, hi; const void * job; const void * fence; int64_t t0; };
+    std::vector<aent> async;
+    bool clear_of_moves_any(K ap, const std::pair<size_t, size_t> * r, int n) const { for (int i = 0; i < n; ++i) { if (!clear_of_moves(ap, r[i].first, r[i].second)) { return false; } } return true; }
+    void enter_job(K ap, const std::pair<size_t, size_t> * r, int n, const void * job) {
+        std::unique_lock<std::mutex> lk(mu);
+        st_calls++;
+        if (!clear_of_moves_any(ap, r, n)) {
+            const int64_t t0 = now_us();
+            cv.wait(lk, [&]() { return clear_of_moves_any(ap, r, n); });
+            const int64_t d = now_us() - t0;
+            st_enter_n++; st_enter_us += d;
+            int64_t m = st_enter_max.load(); while (d > m && !st_enter_max.compare_exchange_weak(m, d)) {}
+        }
+        const int64_t t = now_us();
+        for (int i = 0; i < n; ++i) { if (r[i].second > r[i].first) { async.push_back({ ap, r[i].first, r[i].second, job, nullptr, t }); } }
+    }
+    void arm_job(const void * job, const void * fence) {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            // an older entry of the same range under the same fence is covered by this one (the event is recorded again behind it, on the same stream): dropped,
+            // so a range copied pass after pass stays one entry until a mover or a drain retires its fence
+            std::vector<aent> mine;
+            for (const auto & a : async) { if (a.job == job && !a.fence) { mine.push_back(a); } }
+            async.erase(std::remove_if(async.begin(), async.end(), [&](const aent & o) {
+                if (o.fence != fence) { return false; }
+                for (const auto & a : mine) { if (a.ap == o.ap && a.lo == o.lo && a.hi == o.hi) { return true; } }
+                return false;
+            }), async.end());
+            for (auto & a : async) { if (a.job == job && !a.fence) { a.fence = fence; } }
+        }
+        cv.notify_all();
+    }
+    void leave_job(const void * job) {   // the job's ranges were stale (its blocks changed before it held them): drop them unarmed, the job resolves again
+        { std::lock_guard<std::mutex> lk(mu); async.erase(std::remove_if(async.begin(), async.end(), [&](const aent & a) { return a.job == job && !a.fence; }), async.end()); }
+        cv.notify_all();
+    }
+    void retire(const void * fence) {
+        { std::lock_guard<std::mutex> lk(mu); async.erase(std::remove_if(async.begin(), async.end(), [&](const aent & a) { return a.fence == fence; }), async.end()); }
+        cv.notify_all();
+    }
+    // every armed DMA's fence synchronized and dropped (a pass's start and end, a lend: the events may be freed after)
+    template <class S> void fence_all(S sync) {
+        for (;;) {
+            const void * f = nullptr;
+            { std::lock_guard<std::mutex> lk(mu); for (const auto & a : async) { if (a.fence) { f = a.fence; break; } } }
+            if (!f) { return; }
+            sync(f);
+            retire(f);
+        }
+    }
+    size_t n_async() { std::lock_guard<std::mutex> lk(mu); return async.size(); }
+    // false: users of the range were still inside after timeout_s (the move goes on regardless, the caller logs it). sync(fence): waits until that fence passed
+    // (the DMAs over the range finished); nullptr: armed DMAs count as users and are waited for like them.
+    template <class S> bool move_begin(K ap, size_t lo, size_t hi, int timeout_s, S sync) {
         std::unique_lock<std::mutex> lk(mu);
         add(moving, { ap, lo, hi, true }, MOVE_MAX);
         const int64_t t0 = now_us();
-        auto idle = [&]() { return clear_of_use(ap, lo, hi); };
-        const bool ok = idle() || cv.wait_for(lk, std::chrono::seconds(timeout_s), idle);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
+        bool ok = true;
+        for (;;) {
+            const void * f = nullptr; bool queuing = false;
+            for (const auto & a : async) {
+                if (a.ap != ap || lo >= a.hi || hi <= a.lo) { continue; }
+                if (a.fence) { f = a.fence; break; }
+                queuing = true;
+            }
+            if (f) { lk.unlock(); sync(f); lk.lock(); async.erase(std::remove_if(async.begin(), async.end(), [&](const aent & a) { return a.fence == f; }), async.end()); st_fence_n++; continue; }
+            if (!queuing && clear_of_use(ap, lo, hi)) { break; }
+            if (cv.wait_until(lk, until) == std::cv_status::timeout) { ok = false; break; }
+        }
         if (now_us() - t0 > 50) { st_move_n++; st_move_us += now_us() - t0; }
         return ok;
     }
+    bool move_begin(K ap, size_t lo, size_t hi, int timeout_s = 10) { return move_begin(ap, lo, hi, timeout_s, [](const void *) {}); }
+    std::atomic<int64_t> st_fence_n{0};   // fences a mover synchronized (DMAs over a moved range)
     // a move announced on this pool covers [lo, hi) whole: every copy into the KV zone outside a graph runs inside one (kv_move_bytes checks it; user 2026-12-07:
     // "moves changes that pool map doesnt know about is big problem and shall not happen")
     bool moving_covers(K ap, size_t lo, size_t hi) {
@@ -690,6 +760,7 @@ template <class K> struct poolx_ranges {
         int n = 0;
         const std::thread::id me = std::this_thread::get_id();   // the caller's own entry is the copy it is making now (one thread, one stream: ordered), not a race
         for (int i = 0; i < use.n; ++i) { if (use.e[i].w && use.e[i].tid != me && ovl(use.e[i], ap, lo, hi)) { if (n < max) { out[n] = use.e[i]; } n++; } }
+        // not the armed async DMAs: their fences are retired lazily, an armed range may be long done (a guard hit there would be no race)
         return n;
     }
 private:

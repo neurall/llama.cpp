@@ -25,6 +25,8 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <memory>
+#include <deque>
 #include <set>
 #include <string>
 #include <thread>
@@ -482,6 +484,132 @@ static void test_range_collision() {
     report("a mover does not wait for a user of a disjoint range", [&]() { m.enter(&a, 10, 20, true); const bool r = m.move_begin(&a, 20, 30, 1); m.move_end(&a); m.leave(&a, 10, 20, true); return r; }());
     report("after move_end the range is open again, tables empty", [&]() { return m.try_enter(&a, 150, 160, true) && (m.leave(&a, 150, 160, true), m.use.n == 0 && m.moving.n == 0); }());
     report("leave of an entry never entered changes nothing", [&]() { m.leave(&a, 1, 2, true); return m.use.n == 0; }());
+}
+
+// ---- range map: async DMAs (bug-log 29 class: a pool writer the map does not see) ---------------------------------------------------------------
+// A DMA queued on a stream outlives its queuing thread. It holds its exact ranges from before its first copy until its fence passed; a mover over them
+// synchronizes that fence (never waits for the thread once armed), a mover elsewhere touches nothing (user 2026-12-07: "safe but not slow").
+static void test_range_async() {
+    printf("Testing async DMAs in the range map:\n");
+    int a; int j1, j2; int F1, F2;
+    poolx_ranges<const void *> m;
+    std::vector<const void *> synced;
+    auto sync = [&](const void * f) { synced.push_back(f); };
+    const std::pair<size_t, size_t> r1[2] = { { 10, 20 }, { 60, 70 } };
+    m.enter_job(&a, r1, 2, &j1);
+    report("a move over a disjoint range neither waits nor fences (not slow)", [&]() { const bool ok = m.move_begin(&a, 30, 40, 1, sync); m.move_end(&a); return ok && synced.empty(); }());
+    report("a move over the gap between a job's two ranges is disjoint too", [&]() { const bool ok = m.move_begin(&a, 20, 60, 1, sync); m.move_end(&a); return ok && synced.empty(); }());
+    report("a move over a job still queuing waits for it (times out here)", [&]() { const bool ok = m.move_begin(&a, 65, 66, 1, sync); m.move_end(&a); return !ok && synced.empty(); }());
+    m.arm_job(&j1, &F1);
+    report("an armed job: the mover synchronizes its fence once and goes on", [&]() { const bool ok = m.move_begin(&a, 15, 16, 1, sync); m.move_end(&a); return ok && synced.size() == 1 && synced[0] == &F1 && m.n_async() == 0; }());
+    synced.clear();
+    {   // a job cannot start inside a running move: enter_job waits for move_end
+        m.move_begin(&a, 0, 100, 1, sync);
+        std::atomic<bool> in{false};
+        std::thread t([&]() { const std::pair<size_t, size_t> r[1] = { { 50, 55 } }; m.enter_job(&a, r, 1, &j2); in = true; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const bool held = !in.load();
+        m.move_end(&a);
+        t.join();
+        report("a job over a moving range waits until the move ends", held && in.load());
+        m.leave_job(&j2);
+        report("leave_job drops the unarmed ranges", m.n_async() == 0);
+    }
+    {   // retire after the stream's own sync; fence_all at a drain
+        const std::pair<size_t, size_t> r[1] = { { 1, 2 } };
+        m.enter_job(&a, r, 1, &j1); m.arm_job(&j1, &F1);
+        m.enter_job(&a, r, 1, &j2); m.arm_job(&j2, &F2);
+        m.retire(&F1);
+        report("retire drops only its fence's ranges", m.n_async() == 1);
+        m.fence_all(sync);
+        report("fence_all synchronizes every armed fence and empties the table", m.n_async() == 0 && synced.size() == 1 && synced[0] == &F2);
+    }
+    {   // threads: jobs enter, queue, arm; a stream lands each job's bytes later and passes its fence; a mover moves. No byte may land in a range while it is moved.
+        constexpr int G = 256;
+        std::atomic<int> moving[G], pending[G];
+        for (int i = 0; i < G; ++i) { moving[i] = 0; pending[i] = 0; }
+        poolx_ranges<const void *> q;
+        int key;
+        struct jb { size_t lo, hi; std::atomic<bool> done{false}; };
+        std::mutex smu; std::deque<jb *> stream;   // queued DMAs, in order
+        std::atomic<long> violations{0}, landed{0}, moves{0}, timeouts{0};
+        std::atomic<bool> stop{false};
+        std::atomic<size_t> mv_lo{0}, mv_hi{0};
+        std::atomic<long> foreign{0};   // fences of DMAs outside the moving range: a slow mover
+        auto fence = [&](const void * f) { const jb * x = (const jb *) f; if (x->hi <= mv_lo.load() || x->lo >= mv_hi.load()) { foreign++; } while (!x->done.load()) { std::this_thread::yield(); } };
+        std::vector<std::unique_ptr<jb>> all;
+        std::mutex amu;
+        auto queuer = [&](unsigned seed) {
+            std::mt19937 rng(seed);
+            for (long i = 0; i < g_iters / 20; ++i) {
+                auto x = std::make_unique<jb>();
+                x->lo = rng() % G; x->hi = std::min<size_t>(G, x->lo + 1 + rng() % 8);
+                const std::pair<size_t, size_t> r[1] = { { x->lo, x->hi } };
+                q.enter_job(&key, r, 1, x.get());
+                for (size_t g = x->lo; g < x->hi; ++g) { pending[g]++; if (moving[g].load()) { violations++; } }
+                jb * p = x.get();
+                { std::lock_guard<std::mutex> lk(amu); all.push_back(std::move(x)); }
+                { std::lock_guard<std::mutex> lk(smu); stream.push_back(p); }
+                q.arm_job(p, p);
+            }
+        };
+        std::thread st([&]() {   // the stream: lands each job's bytes, then its fence passes
+            for (;;) {
+                jb * p = nullptr;
+                { std::lock_guard<std::mutex> lk(smu); if (!stream.empty()) { p = stream.front(); stream.pop_front(); } }
+                if (!p) { if (stop) { break; } std::this_thread::yield(); continue; }
+                for (size_t g = p->lo; g < p->hi; ++g) { if (moving[g].load()) { violations++; } pending[g]--; }
+                landed++;
+                p->done = true;
+                if ((landed.load() & 1) == 0) { q.retire(p); }   // the engine's worker retires what it synchronized itself (cs_worker_run); the rest the mover fences
+            }
+        });
+        std::thread mv([&]() {
+            std::mt19937 rng(9);
+            while (!stop) {
+                const size_t lo = rng() % G, hi = std::min<size_t>(G, lo + 1 + rng() % 32);
+                mv_lo = lo; mv_hi = hi;
+                if (!q.move_begin(&key, lo, hi, 5, fence)) { timeouts++; }
+                for (size_t g = lo; g < hi; ++g) { moving[g]++; if (pending[g].load()) { violations++; } }
+                std::this_thread::yield();
+                for (size_t g = lo; g < hi; ++g) { moving[g]--; }
+                q.move_end(&key);
+                moves++;
+            }
+        });
+        std::vector<std::thread> th;
+        for (unsigned t = 0; t < 4; ++t) { th.emplace_back(queuer, 200 + t); }
+        for (auto & t : th) { t.join(); }
+        stop = true;
+        mv.join(); st.join();
+        mv_lo = 0; mv_hi = G;
+        q.fence_all(fence);
+        report("4 queuers + stream + mover: no DMA lands in a range while it moves, none is queued into one", violations == 0, fmt("%ld violations, %ld landed, %ld moves", violations.load(), landed.load(), moves.load()));
+        report("the mover never waited out its timeout", timeouts == 0);
+        report("the mover fenced only DMAs over its own range (the rest ran on)", foreign == 0 && q.st_fence_n.load() < landed.load(), fmt("%ld outside, %lld fences for %ld DMAs", foreign.load(), (long long) q.st_fence_n.load(), landed.load()));
+    }
+    {   // a range copied again under the same fence stays one entry (pass after pass: no growth)
+        poolx_ranges<const void *> q; int key, F; int jobs[8];
+        const std::pair<size_t, size_t> r[1] = { { 5, 9 } };
+        for (int i = 0; i < 8; ++i) { q.enter_job(&key, r, 1, &jobs[i]); q.arm_job(&jobs[i], &F); }
+        report("the same range armed 8 times under one fence is one entry", q.n_async() == 1);
+    }
+    {   // the engine: every async copy into the pool on an upload stream (rb: a ring stream) goes through the one door, pool_dma_hold, and arms its job
+        std::string src, path = __FILE__;
+        path = path.substr(0, path.rfind('/') + 1) + "../src/llama-moecache-fork.cpp";
+        if (FILE * fp = fopen(path.c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
+        int n_sites = 0; std::string bad;
+        for (const char * pat : { "pool_set(rb,", "pool_copy(rb,", "ggml_backend_tensor_set_2d_async(rb,", "ggml_backend_tensor_copy_async(rb," }) {
+            for (size_t at = src.find(pat); at != std::string::npos; at = src.find(pat, at + 1)) {
+                n_sites++;
+                const size_t f0 = std::max(src.rfind("\nstatic ", at) == std::string::npos ? 0 : src.rfind("\nstatic ", at), src.rfind("\nvoid ", at) == std::string::npos ? 0 : src.rfind("\nvoid "  , at));
+                const size_t f1 = src.find("\n}\n", at);
+                const std::string fn = src.substr(f0, f1 - f0);
+                if (fn.find("pool_dma_hold(") == std::string::npos || fn.find("arm_job(") == std::string::npos) { bad = src.substr(f0 + 1, src.find('(', f0) - f0 - 1); }
+            }
+        }
+        report("the engine: every ring-stream copy into the pool is held by pool_dma_hold and armed (bug-log 29 class)", n_sites > 0 && bad.empty(), bad.empty() ? fmt("%d sites", n_sites) : "not held: " + bad);
+    }
 }
 
 // ---- threads: range map, free list ---------------------------------------------------------------------------------------------------------------
@@ -1918,6 +2046,7 @@ int main(int argc, char ** argv) {
     test_detectors();
     test_gate();
     test_range_collision();
+    test_range_async();
     test_threads();
     test_regress_padded_rows();
     test_experts_floor();

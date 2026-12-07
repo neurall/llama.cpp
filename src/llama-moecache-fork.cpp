@@ -3606,8 +3606,10 @@ static void pool_enter(const moe_cache::alias_pool & ap, size_t lo, size_t hi, b
 // 2026-10-18: "an upload into the blocks taken for the KV never finished"). Inside a move range the job is skipped instead, like a stale stream job.
 static bool pool_try_enter(const moe_cache::alias_pool & ap, size_t lo, size_t hi, bool w) { return g_ranges.try_enter(&ap, lo, hi, w); }
 static void pool_leave(const moe_cache::alias_pool & ap, size_t lo, size_t hi, bool w) { g_ranges.leave(&ap, lo, hi, w); }
+// an async DMA's fence (the ring stream's event recorded behind its copies, cs_copy): a mover over its range waits here for those copies only
+static void pool_fence_sync(const void * f) { ggml_backend_event_synchronize((ggml_backend_event_t) const_cast<void *>(f)); }
 static void pool_move_begin(const moe_cache::alias_pool & ap, size_t lo, size_t hi) {
-    if (!g_ranges.move_begin(&ap, lo, hi, 10)) {
+    if (!g_ranges.move_begin(&ap, lo, hi, 10, pool_fence_sync)) {
         // going on would copy under a DMA or a graph still reading the range: corrupt rows or a corrupt expert block, found many tokens later. Stop here with the numbers.
         GGML_ABORT("pool-map: a move of [%.1f, %.1f) MiB on %s waited 10 s for users of the range (a stuck upload or graph): not moving under them",
                    lo / 1048576.0, hi / 1048576.0, ggml_backend_dev_name(ap.dev));
@@ -3617,8 +3619,9 @@ static void pool_move_end(const moe_cache::alias_pool & ap) {
     static int64_t shown_us = 0;
     if (g_ranges.st_enter_us.load() + g_ranges.st_move_us.load() != shown_us) {   // always when the waiting grew: the time lost to the map is never silent
         shown_us = g_ranges.st_enter_us.load() + g_ranges.st_move_us.load();
-        LLAMA_LOG_WARN("pool-map: stalls so far: %lld of %lld range entries waited for a move (%.2f ms, longest %.2f ms); %lld moves waited for users (%.2f ms)\n", (long long) g_ranges.st_enter_n.load(),
-                (long long) g_ranges.st_calls.load(), g_ranges.st_enter_us.load() / 1e3, g_ranges.st_enter_max.load() / 1e3, (long long) g_ranges.st_move_n.load(), g_ranges.st_move_us.load() / 1e3);
+        LLAMA_LOG_WARN("pool-map: stalls so far: %lld of %lld range entries waited for a move (%.2f ms, longest %.2f ms); %lld moves waited for users (%.2f ms), %lld DMA fences over moved ranges\n", (long long) g_ranges.st_enter_n.load(),
+                (long long) g_ranges.st_calls.load(), g_ranges.st_enter_us.load() / 1e3, g_ranges.st_enter_max.load() / 1e3, (long long) g_ranges.st_move_n.load(), g_ranges.st_move_us.load() / 1e3,
+                (long long) g_ranges.st_fence_n.load());
     }
     g_ranges.move_end(&ap);
 }
@@ -16050,6 +16053,7 @@ static void pp_settle(moe_cache * mc) {
     for (const auto & j : mc->done) { publish_job(mc, j); }
     mc->done.clear();
     for (ggml_backend_t rb : mc->ring_be) { if (rb) { ggml_backend_synchronize(rb); } }   // pp-ahead copies of a call that ended early
+    g_ranges.fence_all(pool_fence_sync);   // their fences passed (the streams are idle): out of the range map
     for (auto & l : mc->layers) {
         for (int32_t s : l.ring_slots) { l.slot_in_flight[s] = false; }
         l.ring_slots.clear();
@@ -17705,10 +17709,77 @@ struct bat_t {
 
 extern "C" void ggml_backend_sched_upload_add_fork(ggml_backend_dev_t dev, uint64_t n);   // ggml-backend.cpp: bytes a card received from host memory (pass statistics)
 // the copies of a planned layer on its card's upload stream, its table, its ready event (no cache lock: the RAM pool's reads may take ms; only the scheduler thread runs it)
-static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, size_t done_at, const std::vector<cs_mv> & mvs = {}) {
+static std::atomic<int64_t> g_dma_stale{0};   // planned copies whose expert lost its block before they were queued (a zone, lend or room move took it)
+// The one door of every async DMA into a pool's expert blocks (bug-log 29: the ring copies were the one pool writer the range map never saw, so a zone move
+// could copy the KV rows over blocks a ring DMA was still filling). The destinations are resolved fresh from each expert's block now, not as planned: a
+// move between the plan and here left the plan's block to the zone (cs_unmap, evict) and that copy is dropped (its table entry says uncached). Then the
+// job holds its exact ranges (one per contiguous run): no move over them starts until the caller has queued its copies and armed the job with the event
+// recorded behind them (g_ranges.arm_job); a mover over them then synchronizes that event, every other DMA runs on. Moves the job makes itself (mvs, --moe
+// cs-tail) are held too. Returns the copies to make (planned order). No cache lock held by the caller (taken here, never while waiting for a move).
+static std::vector<cs_cp> pool_dma_hold(moe_cache * mc, layer_state & ls, const std::vector<cs_cp> & cps_planned, const std::vector<cs_mv> & mvs, const void * job, const char * who) {
+    std::vector<cs_cp> cps;
+    std::vector<std::pair<size_t, size_t>> rr;
+    const moe_cache::alias_pool * jap = nullptr;   // the pool the copies land in (the link's card)
+    for (int round = 0; ; ++round) {
+        cps.clear(); rr.clear();
+        size_t n_stale = 0;
+        {
+            std::lock_guard<std::mutex> lk(mc->mtx);
+            for (const auto & c : cps_planned) {
+                const int32_t b = c.e >= 0 && (size_t) c.e < ls.expert_slot.size() ? ls.expert_slot[(size_t) c.e] : -1;
+                if (b >= 0 && ls.slot_expert[(size_t) b] == c.e) { cps.push_back({ c.e, b }); } else { n_stale++; }
+            }
+        }
+        for (int k = 0; k < ls.pub.n_sl && !cps.empty(); ++k) {
+            const ggml_tensor * d = ls.pub.c[k];
+            for (const auto & ap : mc->alias) {
+                size_t base = 0;
+                if (!pool_off(ap, d, d->data, base)) { continue; }
+                jap = &ap;
+                const size_t B = ls.v2u ? ls.v2p : slot_off(const_cast<ggml_tensor *>(d), ls, 1);
+                for (const auto & c : cps) { const size_t o = ls.v2u ? (size_t) ls.at[(size_t) c.b] * ls.v2u : (size_t) c.b * B; rr.push_back({ base + o, base + o + B }); }
+            }
+        }
+        for (const auto & m : mvs) {
+            for (const auto & ap : mc->alias) {
+                for (const auto & sg : ap.segs) {
+                    if (sg.pcls != m.pcls) { continue; }
+                    jap = &ap;
+                    rr.push_back({ sg.base + (size_t) m.src * sg.B, sg.base + (size_t) (m.src + 1) * sg.B });
+                    rr.push_back({ sg.base + (size_t) m.dst * sg.B, sg.base + (size_t) (m.dst + 1) * sg.B });
+                }
+            }
+        }
+        std::sort(rr.begin(), rr.end());
+        size_t w = 0;
+        for (size_t i = 0; i < rr.size(); ++i) { if (w > 0 && rr[i].first <= rr[w - 1].second) { rr[w - 1].second = std::max(rr[w - 1].second, rr[i].second); } else { rr[w++] = rr[i]; } }
+        rr.resize(w);
+        if (!jap || rr.empty()) { break; }
+        g_ranges.enter_job(jap, rr.data(), (int) rr.size(), job);
+        // held now: no move over these ranges starts. Did one end between the resolve and the hold? Then resolve again.
+        bool same = true;
+        {
+            std::lock_guard<std::mutex> lk(mc->mtx);
+            for (const auto & c : cps) { same = same && ls.expert_slot[(size_t) c.e] == c.b && ls.slot_expert[(size_t) c.b] == c.e; }
+        }
+        if (same) {
+            if (n_stale > 0) {
+                const int64_t ns = g_dma_stale += (int64_t) n_stale;
+                if (ns == (int64_t) n_stale || (ns & 1023) < (int64_t) n_stale) { LLAMA_LOG_WARN("moe-cache: %s: %lld planned copies found their expert's block taken by a move before they were queued: not copied, read as uncached\n", who, (long long) ns); }
+            }
+            break;
+        }
+        g_ranges.leave_job(job);
+        GGML_ASSERT(round < 1000 && "pool dma: a copy's blocks kept changing under it");
+    }
+    return cps;
+}
+static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_planned, size_t done_at, const std::vector<cs_mv> & mvs = {}) {
     layer_state & ls = csl(mc, li);
     const int link = ls.link;
     ggml_backend_t rb = mc->ring_be[link];
+    const void * job = &cps_planned;   // the job's key in the range map until arm_job
+    const std::vector<cs_cp> cps = pool_dma_hold(mc, ls, cps_planned, mvs, job, "cstream");
     if (!mc->cs_started[link]) { ggml_backend_event_wait(rb, mc->cs_start_ev[link]); mc->cs_started[link] = true; }   // the last pass's kernels read the blocks and tables
     if (done_at > mc->cs_waited[link]) {   // the done event of the newest computed entry whose blocks the copies take covers every layer of the card before it (one compute stream per card)
         ggml_backend_event_wait(rb, csl(mc, mc->cs_order[done_at - 1]).cs_done_ev);
@@ -17892,6 +17963,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps, s
         for (auto & x : g) { x = x < 0 ? x : x / ls.tbl_mul; }
     }
     ggml_backend_event_record(ls.ring_ev, rb);
+    g_ranges.arm_job(job, ls.ring_ev);   // queued: a mover over these ranges now waits for this fence, not for this thread
 }
 
 struct cs_job { size_t li; std::vector<cs_cp> cps; size_t done_at; std::vector<cs_mv> mv; };   // done_at: cs_plan's wait_at; mv: --moe cs-tail's moves
@@ -17921,7 +17993,7 @@ static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<std::mutex>
     lk.unlock();
     // one job on the link and the next queued (poolx_ring_retire): the wait is here on the host, outside the driver, so the scheduler thread's launches go on
     auto & fly = g_cs_fly[link];
-    for (size_t r = poolx_ring_retire(fly.size(), cs_depth()); r > 0; --r) { ggml_backend_event_synchronize(fly.front()); fly.pop_front(); }
+    for (size_t r = poolx_ring_retire(fly.size(), cs_depth()); r > 0; --r) { ggml_backend_event_synchronize(fly.front()); g_ranges.retire(fly.front()); fly.pop_front(); }
     cs_copy(mc, j.li, j.cps, j.done_at, j.mv);
     fly.push_back(csl(mc, j.li).ring_ev);
     lk.lock();
@@ -17953,6 +18025,9 @@ static void cs_drain(moe_cache * mc) {   // every planned job copied: a pass's s
         for (int k = 0; k < MAX_LINKS; ++k) { if (!g_cs_q[k].empty() || g_cs_busy[k]) { return false; } }
         return true;
     });
+    lk.unlock();
+    g_ranges.fence_all(pool_fence_sync);   // the ring DMAs landed and leave the range map: a lend may drop the shadows whose events fence them
+    lk.lock();
     for (int k = 0; k < MAX_LINKS; ++k) { g_cs_fly[k].clear(); }   // the workers are idle; a lend may drop the shadows whose events these are
 }
 
@@ -18917,6 +18992,15 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
     }
     for (layer_state * l : ahead_ls) {   // the copies, outside the lock (the pool's reads may take ms)
         ggml_backend_t rb = mc->ring_be[l->link];
+        std::vector<cs_cp> planned;
+        for (const auto & a : ahead_cps) { if (a.l == l) { planned.push_back({ a.e, a.slot }); } }
+        const void * job = &planned;
+        const std::vector<cs_cp> held = pool_dma_hold(mc, *l, planned, {}, job, "pp-ahead");   // the one door: fresh blocks, held against moves until armed
+        std::vector<char> keep(ahead_cps.size(), 0);
+        for (size_t i = 0; i < ahead_cps.size(); ++i) {
+            if (ahead_cps[i].l != l) { continue; }
+            for (const auto & h : held) { if (h.e == ahead_cps[i].e && h.b == ahead_cps[i].slot) { keep[i] = 1; break; } }
+        }
         const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(l->pub.src, l->pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
         ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(l->pub.c, l->pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
         if (mc->rp_on && l->rp_tab[0]) {
@@ -18925,8 +19009,9 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(srcs, srcs + llama_moe_cache_layer_fork::MAX_SL, keys);
             ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size());
         }
-        for (const auto & a : ahead_cps) {
-            if (a.l != l) { continue; }
+        for (size_t ai = 0; ai < ahead_cps.size(); ++ai) {
+            const auto & a = ahead_cps[ai];
+            if (a.l != l || !keep[ai]) { continue; }
             for (int k = 0; k < l->pub.n_sl; ++k) {
                 const size_t sz = srcs[k]->nb[2];
                 const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], a.e) : nullptr;   // shortcut: the pool block is not held until the copy lands (no pool eviction while it fits in RAM)
@@ -18941,6 +19026,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             }
         }
         ggml_backend_event_record(l->ring_ev, rb);
+        g_ranges.arm_job(job, l->ring_ev);   // queued: a mover over these blocks waits for this event
     }
     // the CPU's expert op is not in this graph and the GPU's prompt counters do not see slot ids: the observer gets the pass's ids here (heat for the answer)
     g_pp_obs = true;
