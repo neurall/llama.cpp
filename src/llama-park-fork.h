@@ -7,7 +7,10 @@
 // tests/test-park-fork.cpp
 #include <cstdint>
 
+// spec_on is per request: the server holds a speculative decoder AND this request drafts (a request too big to run beside the draft runs without it,
+// user 2026-12-07). A request that does not draft never uses the park, started or not: its calls stay on the scheduler in place.
 static inline bool tgt_park_runs(bool started, bool spec_on, int32_t n_tokens, int32_t n_outputs, int32_t bell_max_tok) {
+    if (!spec_on) { return false; }
     if (started) { return true; }
-    return spec_on && n_outputs > 1 && n_tokens > 1 && n_tokens <= bell_max_tok;   // a verify call: the drafts' rows checked, a size the bell runs
+    return n_outputs > 1 && n_tokens > 1 && n_tokens <= bell_max_tok;   // a verify call: the drafts' rows checked, a size the bell runs
 }

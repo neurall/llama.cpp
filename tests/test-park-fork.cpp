@@ -21,6 +21,8 @@ int main() {
     CHECK(tgt_park_runs(false, true, 3, 3, bell));
     CHECK(tgt_park_runs(true, true, 1, 1, bell));
     CHECK(tgt_park_runs(true, true, 1963, 1, bell));
+    // a request that does not draft after one that did: no park, whatever the call
+    for (int n : { 1, 2, 4, 1963 }) { CHECK(!tgt_park_runs(true, false, n, n, bell)); CHECK(!tgt_park_runs(true, false, n, 1, bell)); }
     if (g_fail == 0) { printf("test-park-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
 }

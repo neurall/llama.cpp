@@ -4821,7 +4821,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     // after every drop: ~0.5 s each, q35 prompt 4599 against 8123 t/s, GLM 5.3 two cards 878 against 1021 (bug-log 24 and 32, bisect: 9f8c6df10)
     const bool park_started = [&] { auto it = g_tgt_park.find(this); return it != g_tgt_park.end() && it->second.cur >= 0; }();
     // spec-on: the server holds a speculative decoder (set after common_speculative_init, a fact of this start; llama-park-fork.h, tests/test-park-fork.cpp)
-    const bool spec_on = [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }();
+    // draft-req: this request drafts (set at its start; unset: every request of a server with a decoder does)
+    const bool spec_on = [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }() &&
+                         [] { const char * o = llama_moe_get_opt("draft-req"); return !o || atoi(o) > 0; }();
     const bool park_run = tgt_park_runs(park_started, spec_on, (int32_t) ubatch.n_tokens, (int32_t) n_outputs, llama_bell_max_tok_fork(this));
     if (cparams.moe_cache && !cparams.ctx_other && cparams.moe_cache_started && !moe_alias_bufs.empty() && llama_moe_cache_tgt_park_fork() && park_run) {
         static bool said = false;
