@@ -1,6 +1,7 @@
 #if defined(__linux__)
 #include <malloc.h>
 #endif
+#include "llama-kvborder-fork.h"
 #include "llama-misssplit-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"
 #include <array>
@@ -8991,6 +8992,88 @@ static void kv_tail_pad_zero(moe_cache * mc) {
         pool_memset(&z, 0, 0, (size_t) z.ne[0]);
         ap.kv_zhi = hi;
     }
+}
+
+// --moe kv-border=1 (debug, bug-log 29; user 2026-12-07: "focus on instrumenting kv move and growth borders and poison, check kernels"): each prompt graph's
+// KV rows are hashed per cell row and column before it runs and after it (llama-kvborder-fork.h). A graph changes only its own cells' rows [pos0, pos0 + n);
+// nothing changes the rows between two graphs (a zone move keeps the content: hashed by content, not by place); the rows past the cells in use stay zero.
+// A change is "kv-border: VIOLATION" (an engine-check line) with the row (cell), the byte in the combined row (the record and layer), the graph (its
+// layer-major window) and whether the zone moved in between. The rings (sliding-window records, kv_fixed) are not covered: each graph writes them.
+// Costs a device-to-host copy of the zone's rows twice a prompt graph: debug cells only.
+int llama_lm_window_key_fork();   // llama-graph.cpp
+static bool kvb_on() { static const bool on = [] { const char * e = moe_opt("kv-border"); return e && atoi(e) != 0; }(); return on; }
+struct kvb_card { kvb::snap prev, pre; bool have_prev = false; size_t start = 0; int epoch = 0; int key = 0; size_t pos_end = 0; };
+static std::map<const void *, kvb_card> g_kvb;
+static std::vector<uint8_t> g_kvb_buf;
+static std::atomic<int64_t> g_kvb_bad{0}, g_kvb_n{0};
+static size_t kvb_used(const moe_cache::alias_pool & ap) { size_t c = 0; for (auto & r : ap.kvt) { if (!r.fixed) { c = std::max(c, r.rows ? r.rows() : 0); } } return c; }
+static void kvb_take(const moe_cache::alias_pool & ap, kvb::snap & s) {
+    size_t unit = 0;
+    for (auto & r : ap.kvt) { if (!r.fixed) { unit = unit ? std::min(unit, r.unit) : r.unit; } }
+    const size_t R = ap.kv_row, rows = ap.kv_h, cb = std::max<size_t>(1, std::min(unit ? unit : R, R));
+    s.reset(rows, (R + cb - 1) / cb, cb);
+    const size_t step = std::max<size_t>(1, std::min(rows, ap.kv_step));   // a horizon step of rows a copy
+    g_kvb_buf.resize(step * R);
+    uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(ap.buf) + ap.kv_start + ap.kv_fixed;
+    for (size_t r0 = 0; r0 < rows; r0 += step) {
+        const size_t n = std::min(step, rows - r0);
+        ggml_tensor t = {};
+        t.type = GGML_TYPE_I8; t.buffer = ap.buf; t.data = base + r0 * R;
+        t.ne[0] = (int64_t) (n * R); t.ne[1] = t.ne[2] = t.ne[3] = 1;
+        t.nb[0] = 1; t.nb[1] = t.nb[2] = t.nb[3] = n * R;
+        ggml_backend_tensor_get(&t, g_kvb_buf.data(), 0, n * R);
+        kvb::add_rows(s, g_kvb_buf.data(), r0, n, R);
+    }
+}
+static void kvb_report(const moe_cache::alias_pool & ap, const char * when, const kvb::hit & h, const kvb_card & k, int32_t pos0, int32_t n) {
+    g_kvb_bad++;
+    std::string recs;
+    for (auto & r : ap.kvt) { if (!r.fixed) { recs += tr_fmt(" [%zu, %zu)", r.prefix, r.prefix + r.row); } }
+    LLAMA_LOG_ERROR("kv-border: VIOLATION on %s %s: %zu row(s) changed, the first cell %zu at byte %zu of the %zu-byte combined row (growing records at%s); graph cells [%d, %d), "
+                    "layer-major window %d (the graph before: %d); zone at %.1f MiB (before: %.1f MiB), KV epoch %d (before: %d)\n",
+                    led_card(ap), when, h.n_rows, h.row, h.col * k.pre.col_b, ap.kv_row, recs.c_str(), pos0, pos0 + n, llama_lm_window_key_fork(), k.key,
+                    ap.kv_start / 1048576.0, k.start / 1048576.0, g_kv_epoch.load(), k.epoch);
+}
+void llama_moe_cache_kv_border_fork(ggml_backend_sched_t sched, bool after, int32_t pos0, int32_t n_tokens) {
+    moe_cache * mc = g_cache;
+    if (!kvb_on() || !mc || n_tokens <= 1) { return; }   // prompt graphs: the rows a request's answer reads are written there
+    ggml_backend_sched_synchronize(sched);
+    for (auto & ap : mc->alias) {
+        if (ap.kvt.empty() || ap.kv_row == 0 || ap.kv_h == 0) { continue; }
+        kvb_card & k = g_kvb[&ap];
+        kvb::snap now;
+        kvb_take(ap, now);
+        g_kvb_n++;
+        const size_t used = kvb_used(ap);
+        if (!after) {
+            if (pos0 == 0) { k.have_prev = false; }   // a new prompt: no graph before it in this request
+            if (k.have_prev) {   // between the last graph and this one: nothing writes the rows (a move keeps them)
+                const kvb::hit h = kvb::diff(k.prev, now, 0, 0);
+                if (h.found) { k.pre = now; kvb_report(ap, "between two graphs", h, k, pos0, n_tokens); }
+            }
+            const size_t z = kvb::first_nonzero(now, used);
+            if (z < now.rows) {
+                LLAMA_LOG_ERROR("kv-border: VIOLATION on %s before a graph: pad row %zu (cells in use %zu, horizon %zu) is not zero; graph cells [%d, %d), zone at %.1f MiB\n",
+                                led_card(ap), z, used, now.rows, pos0, pos0 + n_tokens, ap.kv_start / 1048576.0);
+                g_kvb_bad++;
+            }
+            k.pre = std::move(now);
+            k.start = ap.kv_start; k.epoch = g_kv_epoch.load(); k.key = llama_lm_window_key_fork();
+        } else {
+            const kvb::hit h = kvb::diff(k.pre, now, (size_t) pos0, (size_t) pos0 + (size_t) n_tokens);   // its own cells' rows only
+            if (h.found) { kvb_report(ap, "inside a graph (a kernel wrote outside its cells)", h, k, pos0, n_tokens); }
+            const size_t z = kvb::first_nonzero(now, used);
+            if (z < now.rows) {
+                LLAMA_LOG_ERROR("kv-border: VIOLATION on %s after a graph: pad row %zu (cells in use %zu, horizon %zu) is not zero; graph cells [%d, %d), layer-major window %d\n",
+                                led_card(ap), z, used, now.rows, pos0, pos0 + n_tokens, llama_lm_window_key_fork());
+                g_kvb_bad++;
+            }
+            k.prev = std::move(now); k.have_prev = true;
+            k.start = ap.kv_start; k.epoch = g_kv_epoch.load(); k.key = llama_lm_window_key_fork();
+        }
+    }
+    static int64_t said = 0;
+    if (g_kvb_n.load() - said >= 64) { said = g_kvb_n.load(); LLAMA_LOG_WARN("kv-border: %lld snapshots, %lld violations\n", (long long) said, (long long) g_kvb_bad.load()); }
 }
 
 std::vector<llama_kv_tail_stat_fork> llama_moe_cache_kv_tail_stats_fork(bool reset) {
