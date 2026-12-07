@@ -40,3 +40,4 @@ ink2m-w10sim-12k-canary-border,ink2m,2,pf12k1k,1024,"--moe sim-vram=7065,sim-ram
 ink2m-w10sim-12k-canary,ink2m,2,pf12k1k,1024,"--moe sim-vram=7065,sim-ram=25190,spec-auto=0","--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
 ink2m-w10sim-12k-canary-kvdump,ink2m,1,pf12k1k,1024,"--moe sim-vram=7065,sim-ram=25190,spec-auto=0,kv-dump=p1","--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
 e2g-lm-canary-noreuse-drain,ergo,2,pf12k1k,1024,"--moe layer-major=1","--clean-state --canary 15k --canary-k 60 --nothink --env LLAMA_GRAPH_REUSE_DISABLE=1 --env GGML_SCHED_DRAIN=1"
+e2g-lm-canary-hazcheck,ergo,1,pf12k1k,1024,"--moe layer-major=1","--clean-state --canary 15k --canary-k 60 --nothink --env GGML_HAZARD_CHECK=1"
