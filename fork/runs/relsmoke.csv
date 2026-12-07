@@ -29,6 +29,8 @@ e2g-lm-canary-nostreams,ergo,2,pf12k1k,1024,"--moe layer-major=1","--clean-state
 e2g-lm-canary-xcheck,ergo,2,pf12k1k,1024,"--moe layer-major=1","--clean-state --canary 15k --canary-k 60 --nothink --env GGML_SCHED_XORDER_CHECK=1 --env GGML_CUDA_STREAMS_CHECK=1"
 k31-2gpu-12k-lmx-canary,k31,2,pf12k1k,1024,"-np 1 --moe layer-major=1,lm-experts=2","--clean-state --canary 12k --canary-k 60 --nothink"
 e2g-off-canary,ergo,2,pf12k1k,1024,"","--clean-state --canary 15k --canary-k 60 --nothink"
+e2g-off-canary-noreuse,ergo,2,pf12k1k,1024,"","--clean-state --canary 15k --canary-k 60 --nothink --env LLAMA_GRAPH_REUSE_DISABLE=1"
+e2g-lm-canary-noreuse-nan,ergo,1,pf12k1k,1024,"--moe layer-major=1","--clean-state --canary 15k --canary-k 60 --nothink --env LLAMA_GRAPH_REUSE_DISABLE=1 --env GGML_SCHED_NAN_CHECK=1"
 qwen4-1gpu-8g-ram32g-canary-nodraft,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768,spec-auto=0","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
 qwen4-1gpu-8g-ram32g-canary-mtp,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768 --spec-type draft-mtp","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
 e2g-lm-canary-guard,ergo,2,pf12k1k,1024,"--moe layer-major=1,guard=1,kv-move-check=1","--clean-state --canary 15k --canary-k 60 --nothink"
