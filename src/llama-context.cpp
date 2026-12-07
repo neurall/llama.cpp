@@ -3223,7 +3223,7 @@ static std::mutex g_mtp_fold_mtx;
 static std::unordered_map<const llama_context *, std::vector<mtp_fold_row>> g_mtp_fold_rows;
 // the draft for the token after `tok`, when `tok` (the token sampled from the row at `pos`) is the one the card picked there; else -1
 llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);
-llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok) {
+LLAMA_API llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok) {
     std::lock_guard<std::mutex> lk(g_mtp_fold_mtx);
     const auto it = g_mtp_fold_rows.find(ctx);
     if (it == g_mtp_fold_rows.end()) { return -1; }

@@ -38,7 +38,7 @@ std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_
 // against a draft context changes nothing). Exact for greedy requests; a sampled token that is not the row's top one gets no draft that round.
 // shortcut: depth 1, one sequence, no layer-major walk and no dense split (those passes leave the MTP layer's cells unwritten: drafts degrade after them).
 bool llama_mtp_fold_on_fork(const llama_model * model);
-bool llama_mtp_fold_on_fork(const llama_model * model) {
+LLAMA_API bool llama_mtp_fold_on_fork(const llama_model * model) {
     static const bool on = [] { const char * o = llama_moe_get_opt("mtp-fold"); return o && atoi(o) != 0; }();
     return on && model->arch == LLM_ARCH_QWEN4EXP && model->hparams.n_layer_nextn == 1;
 }
