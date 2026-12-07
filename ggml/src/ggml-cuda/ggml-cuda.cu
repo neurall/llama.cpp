@@ -5376,17 +5376,17 @@ extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-ba
 static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
     size_t piece = n;
     if (n > GGML_CUDA_XSTAGE_SMALL) {
-        size_t ring_max = 0;
+        size_t ring_min = SIZE_MAX;   // what every slot holds: the ring turns slots and a busy block cannot be borrowed, so a piece past it may pin
         {
             std::lock_guard<std::mutex> lk(g_xstage_mu);
-            for (const auto & b : g_xstage[ctx_src->device][ctx_dst->device].big) { ring_max = std::max(ring_max, b.cap); }
+            for (const auto & b : g_xstage[ctx_src->device][ctx_dst->device].big) { ring_min = std::min(ring_min, b.cap); }
         }
-        if (n > ring_max) {   // a new pin: what the RAM allows (read only here, a handful of times per process)
+        if (n > ring_min) {   // a new pin: what the RAM allows (read only here, a handful of times per slot)
             const size_t unit = ggml_rampool_block_max_fork();
-            piece = std::max(xstage_piece(n, ring_max, unit, unit ? ggml_backend_host_over_floor_fork() : 0, 2 * GGML_CUDA_XSTAGE_N_BIG), GGML_CUDA_XSTAGE_SMALL + 1);
+            piece = std::max(xstage_piece(n, ring_min, unit, unit ? ggml_backend_host_over_floor_fork() : 0, 2 * GGML_CUDA_XSTAGE_N_BIG), GGML_CUDA_XSTAGE_SMALL + 1);
             if (piece < n) {   // the decision's line: a split copy (the pin lines below show what it pinned)
-                GGML_LOG_WARN("%s: %.0f MiB CUDA%d -> CUDA%d crosses in pieces of %.0f MiB (RAM pool block %.1f MiB, largest staging block %.0f MiB)\n", __func__,
-                              n / 1048576.0, ctx_src->device, ctx_dst->device, piece / 1048576.0, unit / 1048576.0, ring_max / 1048576.0);
+                GGML_LOG_WARN("%s: %.0f MiB CUDA%d -> CUDA%d crosses in pieces of %.0f MiB (RAM pool block %.1f MiB, smallest staging block %.0f MiB)\n", __func__,
+                              n / 1048576.0, ctx_src->device, ctx_dst->device, piece / 1048576.0, unit / 1048576.0, ring_min / 1048576.0);
             }
         }
     }
