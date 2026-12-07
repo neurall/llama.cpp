@@ -7713,10 +7713,18 @@ bool llama_moe_cache_kv_tail_prepare_fork(ggml_backend_sched_t sched, int32_t n_
 // --moe kv-dump=N (debug): the calls that find cells in use, up to the Nth, first write the zone's rows in use to kv-dump-<card>-<k>.bin in the log directory (raw
 // combined rows, one after another), so one prompt run on two backends compares row by row and layer by layer (fork/kv_dump_cmp.py). Made for the KV tail on Vulkan,
 // whose answer went wrong after a right first token (2026-11-16): are the prompt's rows wrong in the pool, or read wrong?
-static void kv_dump(moe_cache * mc, ggml_backend_sched_t sched) {
-    static const int want = [] { const char * e = moe_opt("kv-dump"); return e ? atoi(e) : 0; }();
+// --moe kv-dump=pN (bug-log 29): only the first call after each prompt call (n >= 64 tokens), up to N of them, and the fixed part (the sliding-window rings) too
+// (kv-dump-<card>-<k>.rings.bin): request 1 and request 2 of one prompt then compare row by row, the first layer and cell that differ name the writer.
+static void kv_dump(moe_cache * mc, ggml_backend_sched_t sched, uint32_t n_call) {
+    static const char * opt = moe_opt("kv-dump");
+    static const bool post = opt && opt[0] == 'p';
+    static const int want = opt ? atoi(post ? opt + 1 : opt) : 0;
     static int done = 0;
+    static uint32_t n_prev = 0;
+    const bool after_prompt = n_prev >= 64 && n_call < 64;
+    n_prev = n_call;
     if (want <= 0 || done >= want) { return; }
+    if (post && !after_prompt) { return; }
     bool any = false;
     for (auto & ap : mc->alias) {
         size_t cells = 0;
@@ -7733,7 +7741,15 @@ static void kv_dump(moe_cache * mc, ggml_backend_sched_t sched) {
         const std::string path = moe_log_file(tr_fmt("kv-dump-%s-%d.bin", led_card(ap), done + 1).c_str());
         FILE * f = fopen(path.c_str(), "wb");
         if (f) { fwrite(buf.data(), 1, bytes, f); fclose(f); }
-        LLAMA_LOG_WARN("kv-dump: %s: %zu cells of %zu B (fixed part %zu B skipped) at pool offset %zu -> %s\n", led_card(ap), cells, ap.kv_row, ap.kv_fixed, lo, f ? path.c_str() : "(not written)");
+        LLAMA_LOG_WARN("kv-dump: %s: %zu cells of %zu B (fixed part %zu B %s) at pool offset %zu -> %s\n", led_card(ap), cells, ap.kv_row, ap.kv_fixed, post ? "in .rings.bin" : "skipped", lo, f ? path.c_str() : "(not written)");
+        if (post && ap.kv_fixed > 0) {   // the rings: [kv_start, kv_start + kv_fixed)
+            std::vector<uint8_t> rb(ap.kv_fixed);
+            z.data = (uint8_t *) ggml_backend_buffer_get_base(ap.buf) + ap.kv_start;
+            z.ne[0] = (int64_t) ap.kv_fixed; z.nb[1] = z.nb[2] = z.nb[3] = ap.kv_fixed;
+            ggml_backend_tensor_get(&z, rb.data(), 0, ap.kv_fixed);
+            const std::string rp = moe_log_file(tr_fmt("kv-dump-%s-%d.rings.bin", led_card(ap), done + 1).c_str());
+            if (FILE * g = fopen(rp.c_str(), "wb")) { fwrite(rb.data(), 1, rb.size(), g); fclose(g); }
+        }
     }
     if (any) { done++; }
 }
@@ -7742,7 +7758,7 @@ bool llama_moe_cache_kv_tail_grow_fork(ggml_backend_sched_t sched, uint32_t n);
 bool llama_moe_cache_kv_tail_grow_fork(ggml_backend_sched_t sched, uint32_t n) {
     moe_cache * mc = g_cache;
     if (!mc || n == 0) { return false; }
-    kv_dump(mc, sched);
+    kv_dump(mc, sched, n);
     const bool grow = kv_tail_plan(mc, n, false, true, 0, true);
     if (grow) {
         if (sched) { ggml_backend_sched_synchronize(sched); }
