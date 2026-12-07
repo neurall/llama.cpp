@@ -7185,10 +7185,7 @@ def cmd_build(a):
     if os.path.dirname(os.path.abspath(dst)) == os.path.abspath(DEVBUILDS):   # devbuilds/latest -> this build (atomic): queued cells that name "latest" pick it up without a reschedule
         lnk = os.path.join(DEVBUILDS, ".latest.tmp"); os.path.lexists(lnk) and os.remove(lnk); os.symlink(name, lnk); os.replace(lnk, os.path.join(DEVBUILDS, "latest"))
     if a.tree: set_latest_link(a.tree)
-    if not a.no_regress and is_night():
-        # night rule (user 2026-11-28): nothing on the loud Dell at night; the regress list runs on both cards
-        print(f"build {name}: regress skipped at night (both cards); run it after 09:00: python3 run.py run regress -b {name} -nrt", flush=True)
-        sys.exit(0)
+    # night (user 2026-12-07 "enable runs on dell but 100w pl only during night"): the regress runs at night too, the Dell at NIGHT_LOUD_W (power_schedule)
     if not a.no_regress:
         # the regress is the list fork/runs/regress.csv through `run run` (visible in `run.py run`, rows in the run db); the verdict reads those rows
         r = subprocess.run([sys.executable, os.path.abspath(__file__), "run", "regress", "-b", name, "-nrt"])
