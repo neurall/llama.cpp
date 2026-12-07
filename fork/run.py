@@ -1423,6 +1423,40 @@ def canary_text(src, n_tok, k=5):
     return "".join(parts) + q, want
 
 
+def canary_positions(text, want, idx, prompt_n):
+    """the prompt token of each record in idx: its comment line's character offset scaled by the request's measured prompt tokens (prompt_n; the source's
+    characters per token are near-uniform, the chat template's few tokens are not counted). Without prompt_n: the nominal (i + 0.5) / K of --canary N
+    (user 2026-12-07: the estimate at 3.8 characters per token put Inkling's records 1.4x too early, ~6500 where the real token was ~9100)"""
+    keys = list(want)
+    out = []
+    for i in idx:
+        off = text.find(f"record {keys[i]} holds") if text else -1
+        out.append(int(off / max(1, len(text)) * prompt_n) if off >= 0 and prompt_n else None)
+    return out
+
+
+def pass_plan(log_text, req=-1):
+    """the prompt passes of request req (0-based; -1: the last) in a server log: the last 'DECISION ubatch: N (P passes for T tokens' after that request's
+    start, as the pass sizes and the tokens each pass starts at. '' when the log has no such line (one pass, or no fork log)"""
+    segs = re.split(r"launch_slot_", log_text or "")[1:]
+    if not segs: return ""
+    seg = segs[req] if -len(segs) <= req < len(segs) else segs[-1]
+    m = re.findall(r"DECISION ubatch: (\d+) \((\d+) passes for (\d+) tokens", seg)
+    if not m: return ""
+    u, p, t = map(int, m[-1])
+    sizes = [u] * (p - 1) + [t - u * (p - 1)] if p > 1 else [t]
+    starts = [sum(sizes[:i]) for i in range(1, len(sizes))]
+    return f"passes {'+'.join(map(str, sizes))} (start at {','.join(map(str, starts))})" if starts else f"one pass of {t}"
+
+
+def canary_note(got, want, miss, at, real, plan=""):
+    """the row note of a canary answer, one format for the local and the remote path; plan: the request's prompt passes (pass_plan)"""
+    tail = f"; {plan}" if plan else ""
+    if not miss: return f"canary {got}/{len(want)}{tail}"
+    pos = ",".join(map(str, at[:24]))
+    return (f"canary {got}/{len(want)} wrong at prompt tokens {pos}" if real else f"canary {got}/{len(want)} wrong at tokens ~{pos}") + tail
+
+
 def canary_score(out, want, missed=None):
     """record codes the answer gives right (any separator, the last 20 characters before the code); missed: the list gets the records it got wrong, in prompt order"""
     ok = [bool(re.search(re.escape(rid) + r"\D{0,20}" + code + r"(?!\d)", out or "")) for rid, code in want.items()]
@@ -3926,9 +3960,10 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             if _canary:   # exact answer check: a wrong code means the prompt was computed wrong (or the model cannot recall it: compare with a stock or one-card row)
                 _miss = []
                 _got = canary_score(row["output"], _canary_want, _miss)
-                # the records sit at (i + 0.5) / K of the prompt: the tokens of the wrong ones name the passes that computed them
-                _at = [int((i + 0.5) / len(_canary_want) * _canary) for i in _miss]
-                row["note"] = f"canary {_got}/{len(_canary_want)}" + (f" wrong at tokens ~{','.join(map(str, _at[:24]))}" if _at else "") + " | " + str(row.get("note") or "")
+                # the prompt tokens of the wrong records (their place scaled by the measured prompt tokens) name the passes that computed them
+                _pn = int(((res.get("timings") or {}).get("prompt_n")) or 0)
+                _at = canary_positions(_pf_text, _canary_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_canary_want) * _canary) for i in _miss]
+                row["note"] = canary_note(_got, _canary_want, _miss, _at, bool(_pn), pass_plan(open(logf, errors="replace").read())) + " | " + str(row.get("note") or "")
                 if _got < len(_canary_want):
                     row["ok"] = 0
                     print(col("1;91", f"    CANARY FAILED: {_got} of {len(_canary_want)} record codes right; wrong: records {_miss} at about tokens {_at}"), flush=True)
@@ -6119,8 +6154,10 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
                          tps=t.get("predicted_per_second"), pp_tps=t.get("prompt_per_second"), n_gen=t.get("predicted_n"), output=txt, ok=0 if loop or not t else 1, args=a.args,
                          note=f"remote {m['ssh']}:{run}" + (" LOOP" if loop else "") + (f" {err}" if err else "")))
         if _can_want:   # exact answer check, as a local canary cell: a wrong code marks the pass that computed it; no record at all is a fail too
-            _miss = []; _got = canary_score(txt, _can_want, _miss); _at = [int((i + 0.5) / len(_can_want) * _can) for i in _miss]
-            rows[-1]["note"] = f"canary {_got}/{len(_can_want)}" + (f" wrong at tokens ~{','.join(map(str, _at[:24]))}" if _at else "") + " | " + rows[-1]["note"]
+            _miss = []; _got = canary_score(txt, _can_want, _miss); _pn = int(t.get("prompt_n") or 0)
+            _at = canary_positions(_ctext, _can_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_can_want) * _can) for i in _miss]
+            _lgp = os.path.join(QDIR, f"{a.campaign}.remote.server.log")
+            rows[-1]["note"] = canary_note(_got, _can_want, _miss, _at, bool(_pn), pass_plan(open(_lgp, errors="replace").read(), len(rows) - 1) if os.path.exists(_lgp) else "") + " | " + rows[-1]["note"]
             if _got < len(_can_want): rows[-1]["ok"] = 0
             print(f"request {r}: canary {_got} of {len(_can_want)} record codes right" + (f"; wrong: records {_miss} at about tokens {_at}" if _miss else ""), flush=True)
         if err: print(f"request {r}: server error: {err}")
