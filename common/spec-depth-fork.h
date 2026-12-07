@@ -270,7 +270,7 @@ struct spec_window_fork {
     static constexpr int    T_MAX = spec_depth_fork::D_MAX + 1;   // rows of a window at most
     static constexpr double DECAY = spec_depth_fork::DECAY;
     double  cost[T_MAX + 1] = {}, cw[T_MAX + 1] = {};   // [t] decayed sum and weight of the round time (us) of windows of t rows
-    int     seen[T_MAX + 1] = {};                       // [t] rounds run at t rows (the first is not measured)
+    int     seen[T_MAX + 1] = {};                       // [t] rounds run at t rows (measured from the STEADY-th in a row on)
     double  tested[T_MAX + 1] = {}, taken[T_MAX + 1] = {};   // [k] rounds that offered draft k with the drafts before it accepted / and accepted it
     int     cur_t = 0;                                  // rows of the window running now (0: none)
     // a proposal that says how long its match with the text's end was (the suffix lookup, common/spec-suffix-fork.h) is weighed by matches of about that
@@ -281,6 +281,18 @@ struct spec_window_fork {
     int     cur_b = -1;                                 // bucket of the window running now; -1: its proposal gave no match length
     int64_t t0 = 0;
     int     n0 = 0;
+    // a round's time counts from the STEADY-th round in a row of its size on: the rounds right after a size change carry the change (a graph built or taken
+    // again, the CUDA backend runs it node by node once and captures it on the next pass). The 1-row round is measured again only between drafting rounds,
+    // so every sample of it was such a first round: fold, Qwen4 14k at W10 limits (2026-12-07), 1-row rounds 93 ms against 72 ms for 2 rows and 47-49 ms a
+    // token without drafts; the separate draft context settled on 4-row rounds of 122-138 ms for 2.4 tokens, slower than no draft
+    static constexpr int STEADY = 3;
+    int     prev_t = 0, streak = 0;                     // rows of the last round that ended; rounds in a row at that size
+    // a clean sample now costs STEADY rounds of that size, so a size whose time holds still is measured again less often: each new sample that agrees with
+    // what the size had (within AGREE) makes its samples age slower, up to 3x (about 90, 180, 270 rounds before it counts as not measured); one that does not
+    // agree (the cold start was over, the context grew) brings the size back to the normal age
+    static constexpr double AGREE = 0.15;
+    int     agree[T_MAX + 1] = {};
+    static double decay_of(int a) { static const double d2 = std::sqrt(DECAY), d3 = std::cbrt(DECAY); return a >= 2 ? d3 : a == 1 ? d2 : DECAY; }
     char    why[200] = "";
 
     // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
@@ -302,15 +314,28 @@ struct spec_window_fork {
             // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
             // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
             // without drafts). Under one round's weight a size counts as not measured: best() measures the 1-row round again
-            for (int t = 1; t <= T_MAX; ++t) { cost[t] *= DECAY; cw[t] *= DECAY; }
-            if (seen[cur_t]++ > 0 && !stall) {
+            for (int t = 1; t <= T_MAX; ++t) { const double d = decay_of(agree[t]); cost[t] *= d; cw[t] *= d; }
+            streak = cur_t == prev_t ? streak + 1 : 1;
+            prev_t = cur_t;
+            seen[cur_t]++;
+            if (streak >= STEADY && !stall) {
+                // a size measured again starts from this sample: what is left of the old ones (a quarter of a round's weight at most) was taken in another stretch
+                // of the answer, often its cold start (decode-start refill, drive reads), and it kept the 1-row round slow for hundreds of rounds
+                if (!measured(cur_t)) {
+                    const bool had = cw[cur_t] > 1e-9;
+                    const double old = had ? cost[cur_t] / cw[cur_t] : 0.0;
+                    agree[cur_t] = had && std::fabs(dt - old) <= AGREE * old ? std::min(agree[cur_t] + 1, 2) : 0;
+                    cost[cur_t] = 0.0; cw[cur_t] = 0.0;
+                }
                 cost[cur_t] += dt;
                 cw  [cur_t] += 1.0;
             }
+        } else {
+            prev_t = 0; streak = 0;   // no round ended here (a pause, a slot without tokens): the next one starts a new run of rounds
         }
         t0 = now_us; n0 = n_gen; cur_t = 0; cur_b = -1;
     }
-    void begin() { t0 = 0; cur_t = 0; cur_b = -1; }   // a pause between requests is no round
+    void begin() { t0 = 0; cur_t = 0; cur_b = -1; prev_t = 0; streak = 0; }   // a pause between requests is no round
 
     // the chance draft k holds when the drafts before it did: its own rounds while it has about one round's weight, else the deepest draft before it that
     // has (drafts of one proposal hold about alike), else a prior of one taken of two (draft 1 not offered for long falls back to it: it is offered again)

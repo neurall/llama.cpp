@@ -120,6 +120,28 @@ int main() {
         printf("match length told: %.3f t/ms against %.3f not told; the last 100 rounds verified %d drafts of long matches, %d of short ones\n", rate[1], rate[0], long_pick, short_pick);
         assert(rate[1] > 1.1 * rate[0] && long_pick > 250 && short_pick < 40);
     }
+    // a size change costs its first two rounds (the graph taken again: the KV grew past a pad step since the size last ran, or its CUDA graph was evicted;
+    // the backend runs it node by node once and captures it on the next pass), and the answer's first 3 rounds run at a third of the speed (the decode-start
+    // refill). Once the window drafts, the 1-row round is measured again only between drafting rounds, so each of its samples was a first round after a
+    // change: fold, Qwen4 14k at W10 limits (2026-12-07), 1-row rounds 93 ms against 72 ms for 2 rows and 47-49 ms a token without drafts. A 2-row round of
+    // 100 ms at q 0.85 loses (54 ms a token against 47): the policy must leave the drafts; at 72 ms they win (39 ms a token) and it must keep them
+    for (const double two_us : { 100000.0, 72000.0 }) {
+        spec_window_fork w; std::mt19937 rng(9); std::uniform_real_distribution<double> u(0.0, 1.0);
+        int64_t now = 1000000; int n_gen = 0, prev = -1, run = 0, n0 = 0;
+        for (int r = 0; r < 900; ++r) {
+            w.round(now, n_gen);
+            const int j = w.pick(1);
+            run = j == prev ? run + 1 : 1; prev = j;
+            int acc = 0; while (acc < j && u(rng) < 0.85) { ++acc; }
+            double dt = j == 0 ? 47000.0 : two_us;
+            if (run == 1) { dt = dt * 1.8 + 15000.0; } else if (run == 2) { dt *= 1.3; }
+            if (r < 3) { dt *= 3.0; }
+            now += (int64_t) dt; n_gen += 1 + acc;
+            if (r >= 600 && j == 0) { n0++; }
+        }
+        printf("size changes cost their first rounds, 2-row round %.0f ms at q 0.85 against 47 ms: %d of the last 300 rounds without drafts\n", two_us / 1e3, n0);
+        if (two_us > 90000.0) { assert(n0 >= 270); } else { assert(n0 <= 30); }
+    }
     printf("ok\n");
     return 0;
 }
