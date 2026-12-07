@@ -189,7 +189,8 @@ DRAFT_MISSING = ("serving without the MTP draft", "failed to create MTP context"
                  "speculative decoding would be slower here, not loading it")
 def draft_asked(args):
     a = " " + (args or "") + " "
-    return " -md " in a or " --model-draft " in a or "--spec-type draft" in a
+    # --moe spec-auto=1 asks the server to pick a draft itself (specauto_w10 cells: rows 43389/43390 were failed as unasked)
+    return " -md " in a or " --model-draft " in a or "--spec-type draft" in a or re.search(r"--moe\s+\S*\bspec-auto=1\b", a) is not None
 def draft_unasked(args, log_text):
     """the server's own draft pick on a row that asked for none (bug-log 31: spec-auto loaded a 1.8 GiB MTP head on a W10 no-draft row), or ''"""
     if draft_asked(args) or not log_text:

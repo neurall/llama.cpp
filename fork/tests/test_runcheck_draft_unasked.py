@@ -11,3 +11,9 @@ def test_none_pick_and_asked_draft_pass():
     assert draft_unasked("-np 1", "DECISION spec_auto: none (the fastest measured)") == ""
     assert draft_unasked("-np 1 -md /m/x.gguf", "DECISION spec_auto: mtp-x.gguf") == ""
     assert draft_unasked("-np 1", "no decision") == ""
+
+def test_spec_auto_asked_passes():
+    log = "DECISION spec_auto: dspark-Inkling-2-Mini-Q8_0.gguf (never measured on these GPUs)"
+    assert draft_unasked("-np 1 --moe spec-auto=1", log) == ""
+    assert draft_unasked("-np 1 --moe layer-major=1,spec-auto=1", log) == ""
+    assert draft_unasked("-np 1 --moe spec-auto=0", log).startswith("DECISION")
