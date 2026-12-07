@@ -13,6 +13,7 @@ p.add_argument("a"); p.add_argument("b")
 p.add_argument("--row", type=int, required=True, help="bytes per combined row (the kv-dump log line)")
 p.add_argument("--seg", type=int, required=True, help="bytes of one layer's K (or V) in a row")
 p.add_argument("--bands", type=int, default=8)
+p.add_argument("--type", default="f16", choices=["f16", "q8_0"], help="the cache type (the kv-fit line: KV now q8_0/q8_0 ...)")
 a = p.parse_args()
 
 x = np.fromfile(a.a, dtype=np.uint8)
@@ -22,10 +23,21 @@ print(f"A {len(x) // a.row} cells, B {len(y) // a.row} cells: comparing {cells}"
 x = x[:cells * a.row].reshape(cells, a.row)
 y = y[:cells * a.row].reshape(cells, a.row)
 edges = np.linspace(0, cells, a.bands + 1).astype(int)
+
+
+def deq(b):
+    """rows of raw bytes -> float32 values: f16, or q8_0 blocks (an f16 scale and 32 int8 each, 34 bytes)"""
+    if a.type == "f16":
+        return b.view(np.float16).astype(np.float32)
+    n = b.shape[0]
+    blk = b.reshape(n, -1, 34)
+    d = np.ascontiguousarray(blk[:, :, :2]).view(np.float16).astype(np.float32)   # [n, blocks, 1]
+    q = blk[:, :, 2:].view(np.int8).astype(np.float32)
+    return (q * d).reshape(n, -1)
 print(f"{'seg':>8} {'mean rel':>9} {'bad rows':>9} {'first bad':>9}  rel per band of {cells // a.bands} rows")
 for s in range(a.row // a.seg):
-    u = np.ascontiguousarray(x[:, s * a.seg:(s + 1) * a.seg]).view(np.float16).astype(np.float32)
-    v = np.ascontiguousarray(y[:, s * a.seg:(s + 1) * a.seg]).view(np.float16).astype(np.float32)
+    u = deq(np.ascontiguousarray(x[:, s * a.seg:(s + 1) * a.seg]))
+    v = deq(np.ascontiguousarray(y[:, s * a.seg:(s + 1) * a.seg]))
     rel = np.abs(u - v).mean(axis=1) / (np.abs(v).mean(axis=1) + 1e-6)
     rel = np.where(np.isfinite(rel), rel, 1e9)
     bad = np.nonzero(rel > 0.05)[0]
