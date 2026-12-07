@@ -1,4 +1,6 @@
 #include "models.h"
+
+extern thread_local bool g_attn_kv_only_fork;   // llama-graph.cpp: build_attn builds the K and V stores only
 #include "../llama-dsplit-fork.h"
 #include "lm-half-fork.h"
 
@@ -486,7 +488,14 @@ llama_model_mimo2::graph_mtp::graph_mtp(const llm_graph_params & params)
     res->add_input(std::move(inp));
 
     ggml_tensor * inp_pos     = build_inp_pos();
-    ggml_tensor * inp_out_ids = build_inp_out_ids();
+    // fork: a call with no output rows (a draft's catch-up after a verify: every row output=false) only fills the MTP layer's KV; nothing reads
+    // what follows the attention (the same rule as the Qwen4 MTP graph, 2026-12-07: its catch-up ran the layer's MoE and head on every row)
+    const bool kv_only = cparams.embeddings_nextn_masked && n_outputs == 0;
+    ggml_tensor * inp_out_ids = kv_only ? nullptr : build_inp_out_ids();   // an input no node reads asserts in set_input
+    if (kv_only) {
+        static bool said = false;
+        if (!said) { said = true; LLAMA_LOG_WARN("%s: MTP draft call with no output rows (%d): attention only, its KV is all it leaves\n", __func__, (int) n_tokens); }
+    }
     auto        * inp_attn    = build_attn_inp_kv_iswa();
 
     ggml_tensor * h_norm = build_norm(h_input, layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
@@ -526,10 +535,15 @@ llama_model_mimo2::graph_mtp::graph_mtp(const llm_graph_params & params)
     cb(Kcur, "mtp_Kcur", il);
     cb(Vcur, "mtp_Vcur", il);
 
+    g_attn_kv_only_fork = kv_only;
     cur = build_attn(inp_attn,
             layer.wo, nullptr, layer.wo_s,
             Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, nullptr,
             1.0f / sqrtf(float(n_embd_head_k)), il);
+    g_attn_kv_only_fork = false;
+    if (kv_only) {
+        return;   // the K and V stores only (build_attn returned nullptr)
+    }
     cb(cur, "mtp_attn_out", il);
 
     if (v_scale) {
