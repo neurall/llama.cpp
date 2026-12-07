@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "llama-rls-fork.h"   // the learned planner's estimator (one RLS per path)
+extern "C" int ggml_backend_vram_guard_mode_fork(void);   // ggml-backend.cpp: >0 once the pool owns the cards
 LLAMA_API void llama_model_wait_loaded_fork(const struct llama_model * m);
 
 void llama_moe_stats_log_fork(const char * kind, const char * text);   // llama-moestate-fork.cpp: --moe stats
@@ -460,6 +461,13 @@ void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector
         // card, 1.5 GiB of copies, the next graph allocation failed and decode ran at 0.6x of stock). The split is a prefill gain only: leave them out.
         size_t mem_free = 0, mem_total = 0;
         ggml_backend_dev_memory(kv.first, &mem_free, &mem_total);
+        if (ggml_backend_vram_guard_mode_fork() > 0) {   // fork: the pool owns the cards (no VRAM outside it): no buffer of their own. Inkling 2 Mini on two cards at
+            // 8 GB limits (rc3c rows 43218/43219): 616 MiB of copies for CUDA1 outside the pool ("no expert pool on the card"), the guard's error, then the run died
+            LLAMA_LOG_WARN("%s: %.1f MiB of dense weights for %s: %s, and the pool owns the cards: %s takes no token range, the other cards split\n", __func__,
+                    c.bytes / 1048576.0, ggml_backend_dev_name(kv.first), pb ? "more than half of its pool" : "no expert pool on the card", ggml_backend_dev_name(kv.first));
+            S.bad.insert(kv.first);
+            continue;
+        }
         if (mem_free < 2 * c.bytes + ((size_t) 1 << 30)) {
             LLAMA_LOG_WARN("%s: no room to spare for %.1f MiB of dense weights on %s (%.1f MiB free): %s takes no token range, the other cards split\n", __func__,
                     c.bytes / 1048576.0, ggml_backend_dev_name(kv.first), mem_free / 1048576.0, ggml_backend_dev_name(kv.first));
