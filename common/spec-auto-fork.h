@@ -81,12 +81,16 @@ static inline uint64_t spec_auto_room_lost(const spec_auto_cap & none, uint64_t 
     const double row_k4 = none.row_f16 * (double) none.f16 / (double) none.k4;
     return (uint64_t) ((double) draft_bytes / row_k4 + 0.5);
 }
-// true: the draft keeps the largest request (capped at the model's context); none measured: false (the start without a draft measures first)
-static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_bytes, int64_t n_ctx_train) {
+// true: with the draft the KV still holds the largest request this target and GPU set was asked for (req_max: prompt + answer, stored across starts,
+// refused ones too: a refusal raises it and the next start drops the draft), capped at what the start without a draft holds and at the model context.
+// req_max 0 (no request seen yet): the whole capacity, as strict as before (user 2026-12-07 picked "allow a small loss": Inkling 2 Mini on 8 GB gave up
+// the +15% decode of DSpark for 37k of 428k tokens under the strict rule). none measured: false (the start without a draft measures first)
+static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_bytes, int64_t n_ctx_train, uint64_t req_max = 0) {
     if (none.k4 == UINT64_MAX) { return true; }
     const uint64_t lost = spec_auto_room_lost(none, draft_bytes);
     if (lost == UINT64_MAX) { return false; }
-    const uint64_t cap  = n_ctx_train > 0 ? (uint64_t) n_ctx_train : UINT64_MAX;
+    const uint64_t cap  = std::min<uint64_t>(n_ctx_train > 0 ? (uint64_t) n_ctx_train : UINT64_MAX, none.k4);
     const uint64_t with = none.k4 > lost ? none.k4 - lost : 0;
-    return std::min(with, cap) >= std::min(none.k4, cap);
+    const uint64_t need = req_max > 0 ? std::min(req_max, cap) : cap;
+    return with >= need;
 }
