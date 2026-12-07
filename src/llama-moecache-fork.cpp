@@ -501,7 +501,6 @@ struct moe_cache {
         size_t                kv_h     = 0;     // cells the zone backs (the horizon)
         size_t                kv_step  = 10240; // horizon step (from the layer pattern, llama_kv_cache)
         size_t                kv_zhi   = 0, kv_last_cells = 0;   // the zeroed pad window ends here; the cells at the last zeroing
-        size_t                call_n   = 0;     // the tokens of the call being laid out (kv_tail_grow's n): its passes are n_tokens wide and one of call_n % n_tokens
         std::map<int32_t, size_t> need_tok;     // the most a graph of n tokens borrowed from the start of the buffer (graph + scratch + staging slots)
         std::map<int32_t, uint32_t> need_out;   // the output rows (logits) that pass held when its size was measured (need_for_call)
         std::map<int32_t, size_t> need_cells;   // the cells in use when that most was measured (the graph's inputs grow with them: need_at_cells)
@@ -7583,7 +7582,6 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
                 r.cells = c;
                 if (plan_extra > 0) { r.plan = c + plan_extra; } else if (reset_plan) { r.plan = 0; }
             }
-            if (!dry && plan_extra > 0) { ap.call_n = plan_extra; } else if (!dry && reset_plan) { ap.call_n = 0; }
             const size_t plan = !dry ? r.plan : (plan_extra > 0 ? c + plan_extra : (reset_plan ? 0 : r.plan));
             size_t e = std::max(c, plan);
             // every decode-size call, not only a one-token one: a draft's verify call (2+ rows) planned without the decode pad and shrank the zone the draft's own
@@ -7615,15 +7613,9 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         size_t lr = ap.kv_start;
         size_t lend_min = kv_lend_round(ap, ap.dec_need);   // the least any graph borrows (a decode graph's, measured): the zone may go back down to here
         if (n_tokens > 0) {
-            // every pass of the call, not only this one: its passes are n_tokens wide and the last is call_n % n_tokens (it carries the output rows, its graph
-            // can be the larger). Sized for this pass alone, the last pass's bigger lend moved the zone inside the call, under the rows the passes before wrote
-            // (Ergo two cards layer-major, request 2: 61 MiB up under 1105 MiB of rows at pass 3, NaN answer; bug-log 29). KV stays last before the experts.
-            const int32_t rem = ap.call_n > (size_t) n_tokens ? (int32_t) (ap.call_n % (size_t) n_tokens) : 0;
-            for (const int32_t nt : { n_tokens, rem }) {
-                if (nt <= 0) { continue; }
-                const auto it = need_exact(ap, nt);   // (not a start-up estimate once graphs that ran rule: its lend would push the zone past what the pass leaves)
-                if (it == ap.need_tok.end()) { continue; }
-                const size_t nb = kv_lend_round(ap, need_at_cells(ap, nt, it->second, eff));
+            const auto it = need_exact(ap, n_tokens);   // (not a start-up estimate once graphs that ran rule: its lend would push the zone past what the pass leaves)
+            if (it != ap.need_tok.end()) {
+                const size_t nb = kv_lend_round(ap, need_at_cells(ap, n_tokens, it->second, eff));
                 lr = std::max(lr, nb); lend_min = std::max(lend_min, nb);
             }
         }
@@ -9482,14 +9474,6 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 break;   // not return: cards before this one may have lent blocks in this call, and the flush and sync below must still cover them
             }
             ggml_backend_sched_synchronize(sched);   // the previous graph may still read the rows
-            {   // a move under rows this call wrote: its lend was sized short at the call's start (kv_tail_plan: every pass of the call). The measuring line of bug-log 29
-                size_t used = 0;
-                for (auto & r : ap.kvt) { if (!r.fixed) { used = std::max(used, r.rows ? r.rows() : 0); } }
-                if (used > 0 && ap.call_n > (size_t) n_tokens) {
-                    LLAMA_LOG_WARN("moe-cache: kv-tail %s: the zone moves inside a call of %zu tokens (%zu cells in use, a %d-token pass needs %.1f MiB lent, the call's start planned %.1f MiB)\n",
-                                   ggml_backend_dev_name(ap.dev), ap.call_n, used, n_tokens, need_b / 1048576.0, ap.kv_start / 1048576.0);
-                }
-            }
             size_t h = ap.kv_h;
             const size_t room = (ap.floor_end - lr - kvz_fixed_at(ap, (size_t) -1)) / std::max<size_t>(1, ap.kv_row);
             h = std::min(h, std::max(room, cells));
