@@ -1477,6 +1477,12 @@ private:
                                         params_base.speculative.types.end(),
                                         COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end();
         const bool has_spec = has_draft || spec_mtp;
+        // fork: the MTP draft runs folded into the target's calls unless --moe mtp-fold=0 (PC1 at W10 limits, Qwen4 14k + 1k, build mtp_steady_lmport:
+        // 21.94 / 21.63 o/s folded against 20.94 / 20.82 with a draft context and 20.40 / 20.49 without draft). Only with draft-mtp: the fold adds the
+        // MTP layer to every target call
+        if (spec_mtp && llama_moe_get_opt("mtp-fold") == nullptr) {
+            llama_moe_set_opt("mtp-fold", "1");
+        }
 
         if (callback_state) {
             std::vector<std::string> stages = {"text_model"};
