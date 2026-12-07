@@ -10835,7 +10835,7 @@ def run_list(name, argv):
             _soc = ""
             _whole = _isst and ("PERF_BOX" not in (r.get("extra") or "") or "PERF_BOX=off" in (r.get("extra") or ""))   # a stock cell that runs its whole request
             if _isst and (o.stock_opt or _whole) and "--ctx" not in (r.get("extra") or ""):   # a row's own --ctx wins; the context a user would set for this prompt and answer (a whole cell too: --fit cut big models to 4096 and stock refused a 13k prompt)
-                _m = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""); _ti = str(TEST_IN.get(r["test"]) or 0); _pt = int(_m.group(1)) if _m else int(float(_ti[:-1]) * 1000) if _ti[-1:] in "kK" and _ti[:-1] else int(_ti)   # prompts.ini gives "14k"
+                _m = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""); _ti = str(TEST_IN.get(r["test"]) or 0).lstrip("~"); _pt = int(_m.group(1)) if _m else int(float(_ti[:-1]) * 1000) if _ti[-1:] in "kK" and _ti[:-1] else int(_ti)   # prompts.ini gives "14k"
                 _sc = __import__("runcheck").stock_full_ctx(_pt, r.get("tokens") or 0)
                 _soc = f" -c {_sc}" if _sc else ""
             tag = f"{r['_b']}{'-moe' if o.stock_moe else ''}{'-so' if o.stock_opt else ''}{'-res' if (o.stock_args or o.hog_gpu) else ''}-{r['name']}" if _isst and (o.stock_moe or o.stock_opt or o.stock_args or o.hog_gpu) else f"{r['_b']}-{r['name']}"
