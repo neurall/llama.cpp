@@ -84,13 +84,21 @@ class CanaryPositions(unittest.TestCase):
         want = {"R-1111": "2222", "R-3333": "4444"}
         spec = run.canary_budget(want)
         body = {"max_tokens": 5, "_tokens_for": spec}
-        n = tb(body, lambda t: t.split())   # a whitespace "tokenizer": records 10 words each, answers 1 word each, twice
-        self.assertEqual(n, 2 * 10 + 2 * 2)   # "// note for the reader: record R-1111 holds code 2222." is 10 words
+        words = lambda t: t.split()   # a whitespace "tokenizer"
+        n = tb(body, words)
+        self.assertEqual(n, sum(len(words(t)) for t, _ in spec))
+        self.assertIn('1. "// note for the reader: record R-1111 holds code 2222." -> R-1111=2222', spec[1][0])   # the numbered, quoted restatement
         self.assertEqual(body["max_tokens"], n)
         self.assertNotIn("_tokens_for", body)
         body2 = {"max_tokens": 4096, "_tokens_for": spec}
         tb(body2, lambda t: t.split())
         self.assertEqual(body2["max_tokens"], 4096)   # never lower than the cell asked
+        # with the slot's context known: the room the model has (context less the prompt's tokens), whatever the model restates
+        body4 = {"max_tokens": 5, "_tokens_for": spec, "messages": [{"role": "user", "content": "a b c d"}]}
+        self.assertEqual(tb(body4, words, 10), 6)   # the slot's room (10 less 4 prompt words) bounds it
+        body5 = {"max_tokens": 5, "_tokens_for": spec, "messages": [{"role": "user", "content": "a b c d"}]}
+        self.assertEqual(tb(body5, words, 1048576), n)   # a 1M slot: the texts decide, not the room
+        self.assertEqual(run.w10cell_fn("slot_ctx")({"default_generation_settings": {"n_ctx": 32768}}), 32768)
         body3 = {"max_tokens": 5, "_tokens_for": spec}
         self.assertIsNone(tb(body3, None))   # no tokenizer (Strata): as sent, key gone
         self.assertEqual(body3, {"max_tokens": 5})

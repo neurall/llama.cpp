@@ -1433,11 +1433,15 @@ def w10cell_fn(name):
 
 
 def canary_budget(want):
-    """the texts whose tokens make a canary answer's budget (w10cell.token_budget counts them with the serving model's tokenizer): the record lines once (a
-    thinking model restates each, Inkling 2 even at effort 0) and the answer lines twice (in the restatement and in the answer). No fixed count of tokens"""
-    rec = "".join(f"// note for the reader: record {rid} holds code {code}.\n" for rid, code in want.items())
+    """the texts a canary answer must have room for (w10cell.token_budget counts them with the serving model's tokenizer), as the thinking models write it
+    (Inkling 2 at effort 0, rows 43496-43522): the instruction restated, then each record as a numbered line quoting its comment and ending in its answer,
+    then the answer block. A model that answers at once uses less and ends at its end token. No fixed count of tokens"""
+    k = len(want)
+    q = (f"The source above contains {k} comment lines of the form \"record R-xxxx holds code yyyy\". Write each of them as R-xxxx=yyyy, "
+         "one per line, in the order they appear in the source. Write nothing else.")
+    think = "".join(f'{i + 1}. "// note for the reader: record {rid} holds code {code}." -> {rid}={code}\n' for i, (rid, code) in enumerate(want.items()))
     ans = "".join(f"{rid}={code}\n" for rid, code in want.items())
-    return [[rec, 1], [ans, 2]]
+    return [[q, 1], [think, 1], [ans, 1]]
 
 
 def canary_positions(text, want, idx, prompt_n):
@@ -3634,8 +3638,9 @@ def server_run(build, env, args, path, body, render=None):
         if "_tokens_for" in body:   # an answer of known size: its budget from this model's tokenizer (w10cell.token_budget, one rule on both paths)
             body = dict(body)
             try:
-                _nb = w10cell_fn("token_budget")(body, lambda t: post("/tokenize", {"content": t})["tokens"])
-                print(f"answer budget: {_nb} tokens from the model's tokenizer (max_tokens {body.get('max_tokens')})", flush=True)
+                _nc = w10cell_fn("slot_ctx")(json.loads(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/props", timeout=30).read()))
+                _nb = w10cell_fn("token_budget")(body, lambda t: post("/tokenize", {"content": t})["tokens"], _nc)
+                print(f"answer budget: {_nb} tokens (slot context {_nc} less the prompt, this server's tokenizer; max_tokens {body.get('max_tokens')})", flush=True)
             except Exception as _e:   # an engine without /tokenize (another engine's server): the budget stays as the cell asked, said aloud
                 body.pop("_tokens_for", None)
                 print(f"answer budget: no tokenizer on this server ({_e}): max_tokens stays {body.get('max_tokens')}", flush=True)
