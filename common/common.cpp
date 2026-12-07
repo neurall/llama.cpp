@@ -1736,11 +1736,12 @@ bool common_spec_req_start_fork(uint32_t n_in, uint32_t n_out_asked) {
 void common_spec_req_done_fork(bool drafted, uint32_t n_in, uint32_t n_out_asked, uint32_t n_out, double ms_tok) {
     if (!g_spec_auto_picked) { return; }
     std::lock_guard<std::mutex> lk(g_spec_req_mtx);
-    bool won = false;
-    const spec_req_rec r = spec_req_add(g_spec_req, drafted, n_in, n_out_asked, n_out, ms_tok, &won);
-    if (r.seq == 0) { return; }
-    LOG_WRN("draft_request done: %u in / %u out (in/out %.1f) %s the draft at %.3f ms a token, bracket median %.3f: a %s decision; kept: %zu winning, %zu losing\n", n_in, n_out,
-            (double) n_in / n_out, drafted ? "with" : "without", ms_tok, r.median, won ? "winning" : "losing", g_spec_req.win.size(), g_spec_req.lose.size());
+    int kind = 3;
+    const spec_req_rec r = spec_req_add(g_spec_req, drafted, n_in, n_out_asked, n_out, ms_tok, &kind);
+    if (kind == 3) { return; }
+    LOG_WRN("draft_request done: %u in / %u out (in/out %.1f) %s the draft at %.3f ms a token, median without it in this bracket %.3f (%+.1f%%): %s; kept: %zu winning, %zu losing\n",
+            n_in, n_out, (double) n_in / n_out, drafted ? "with" : "without", ms_tok, r.median, r.median > 0.0 ? 100.0 * (r.median - ms_tok) / r.median : 0.0,
+            kind == 0 ? "a pace sample" : kind == 1 ? "a winning decision" : kind == -1 ? "a losing decision" : "not judged (no pace yet)", g_spec_req.win.size(), g_spec_req.lose.size());
 }
 
 void common_spec_auto_record_fork(double ms_tok) {
