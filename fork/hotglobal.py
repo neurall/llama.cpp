@@ -53,7 +53,7 @@ def read_state(state_file, model, name=None):
         if m: hot[int(m.group(1))] = [int(x) for x in m.group(2).split()]
     return s[0], hot
 
-SIDE = re.compile(r"([dp]hot\.\d+)\s*=\s*(.*)$")   # the engine's decode-only and prompt-only counts (dhot./phot., 2026-12-03): carried beside the map, never part of its settling
+SIDE = re.compile(r"((?:[dp]hot|dhead)\.\d+)\s*=\s*(.*)$")   # the engine's decode-only and prompt-only counts (dhot./phot., 2026-12-03): carried beside the map, never part of its settling
 
 def read_side(state_file, model, name=None):
     """{"dhot.<layer>": "uses ...", "phot.<layer>": ...} of the model's section; {} when none"""

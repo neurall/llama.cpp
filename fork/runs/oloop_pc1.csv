@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+wr-olmoe-pc1,olmoe,2,pf12k1k,1024,-np 1,--env CUDA_VISIBLE_DEVICES=0
+pw-olmoe-pc1-off,olmoe,1,chat3k,64,"-np 1",--env CUDA_VISIBLE_DEVICES=0
+pw-olmoe-pc1-ram2g-lm,olmoe,1,chat3k,64,"-np 1 --moe sim-ram=2048,layer-major=1,lm-replan=0",--env CUDA_VISIBLE_DEVICES=0
