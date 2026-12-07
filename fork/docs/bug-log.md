@@ -1222,7 +1222,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | solved | one definition at the point of use (20b2ce80f) |
 | class | check gap: a syntax check passes what the link refuses. Rule: a fix that adds a forward declaration or a new cross-file symbol builds the library target (cmake --build build-dev --target llama) before the commit goes to a release build |
 
-## 35. Qwen4 8 GB own-head MTP: request 2's answer parts from request 1 at char 63-68 of ~3600 , OPEN (pre-existing: t7 and t10 the same)
+## 35. Qwen4 8 GB own-head MTP: request 2's answer parts from request 1 at char 63-68 of ~3600 , CLOSED (near-tie drift, no damage: every value named right over 4 MTP canary runs; harness now tells a skip from a wrong value)
 
 | | |
 |---|---|
@@ -1235,6 +1235,8 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | next | canary cells (chain62: --canary 14k --canary-k 60, no-draft and MTP): all 60 records exact = near-tie drift (then the 2% repeat-parts rule is replaced by a logit-margin check); wrong records name the damaged passes |
 | canary (t11, t12) | no-draft: 60/60 in both runs of t12 (43460/43461, 93.8 / 104.5 o/s), so its run-2 part at char 68 is near-tie drift, not damage. MTP: 59/60 in t11 (43452), one wrong record. The off-lm Ergo canary also missed 1 record (59/60, 43449), so a single miss is not draft-specific |
 | next | MTP 59/60 against stock on the same canary prompt (a stock miss = the model's own error); the 2% repeat-parts rule gives way to the canary score |
+| t14 (rows 43494/43495, 18:40) | MTP canary run 1 58/60, run 2 60/60. No-draft on the same build: 60/60 twice, byte-identical. Run 1 named no value for 2 records (R-3844, R-8352) and swapped one line; run 2 has all 60 with 3 lines moved. Every value either MTP answer gives is right. The pass plans differ (run 1 7456+7409, run 2 5 x 2976), so the rounding differs and greedy picks drift at near-ties. Not damage: damaged rows give wrong values |
+| class (harness) | a skipped record scored like a damaged one: both were "wrong at prompt tokens". Fix: run.py canary_omitted; the note says "WRONG VALUE at ..." (damage) or "omitted (named nowhere: a recall skip, no value given) at ...". The row stays ok=0 either way (answers first), but the verdict names which. Test: tests/test_canary_positions.py test_omitted_is_not_wrong_value |
 
 ## 36. Harness: the remote (W10) path dropped --canary: rows 43441/43442 ran the normal 12k prompt , FIXED (verified: W10 canary rows 43472-43477 carry scores)
 

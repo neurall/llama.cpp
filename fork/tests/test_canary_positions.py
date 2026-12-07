@@ -35,7 +35,7 @@ class CanaryPositions(unittest.TestCase):
     def test_note(self):
         self.assertEqual(run.canary_note(60, {"a": 1}, [], [], True, "one pass of 100"), "canary 60/1; one pass of 100")
         n = run.canary_note(1, {"a": 1, "b": 2}, [1], [9032], True, "passes 2+2 (start at 2)")
-        self.assertIn("wrong at prompt tokens 9032", n)
+        self.assertIn("WRONG VALUE at prompt tokens 9032", n)
         self.assertIn("passes 2+2", n)
 
     # bug-log 39, class: a test verdict over an answer the token limit cut. The W10 Inkling rows listed 32 of 60 records inside their reasoning and hit
@@ -64,6 +64,19 @@ class CanaryPositions(unittest.TestCase):
         # a complete answer at exactly the limit is no cut
         full = "\n".join(f"{k}={want[k]}" for k in keys)
         self.assertEqual(run.canary_verdict(full, want, 1024, 1024), (60, [], None))
+
+    # bug-log 35, class: a skipped record read as a damaged one. Qwen4 MTP 58/60 (row 43494) named no value for 2 records; every value it named was right
+    def test_omitted_is_not_wrong_value(self):
+        want = {"R-1111": "2222", "R-3333": "4444", "R-5555": "6666"}
+        out = "R-1111=2222\nR-5555=6660"   # R-3333 skipped, R-5555 wrong value
+        miss = []
+        run.canary_score(out, want, miss)
+        self.assertEqual(miss, [1, 2])
+        self.assertEqual(run.canary_omitted(out, want, miss), [1])
+        n = run.canary_note(1, want, miss, [100, 200], True, "", None, run.canary_omitted(out, want, miss))
+        self.assertIn("WRONG VALUE at prompt tokens 200", n)
+        self.assertIn("omitted (named nowhere", n)
+        self.assertNotIn("WRONG VALUE at prompt tokens 100", n)
 
     def test_stored_w10_answer(self):
         """the stored rows of bug 39 (runs.db outputs, W10 rel_ergo_t14_w10 / pkg_mtp_w10, 2026-12-07 17:25-17:28) judged again: cut, every reached record right"""
