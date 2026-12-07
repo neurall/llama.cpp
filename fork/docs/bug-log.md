@@ -1133,6 +1133,10 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
   Both failing runs (t11, t12) have the overlapping move; no passing run has it. Read so far: kv_move_bytes copies chunk by chunk, each synchronous
   (cudaMemcpyAsync + cudaStreamSynchronize on the per-thread stream), and the caller drains the scheduler first; no fault found by reading.
   The guard cell (`e2g-lm-canary-guard`, kv-move-check=1) reads each chunk back: next in this list.
+- **t12 guard cell:** both runs 60/60 (43462/43463). Run 2 had the same overlapping 61 MiB move, and every chunk read back equal. So the copy is right, and a writer races the move; the guard's syncs hide it.
+- **Design fix (engine c4abfe6e3, class: the KV zone moves inside a call):** at a call's start the zone is placed behind the lend of the call's largest pass. The passes are n_tokens wide, plus a last one of call_n % n_tokens carrying the output rows. The order stays lend, KV, experts. The blocks between a pass's lend and the zone keep experts until a pass lends them. The race needs a move under rows the call wrote, and that move no longer happens when the pass size was measured before.
+  - Measuring line: `kv-tail ...: the zone moves inside a call` (a first-time pass size only).
+  - Check on t14: e2g-lm-canary 4 runs 60/60, the line absent from request 2 on.
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , OPEN (part fixed: f932aca48 lends the state rows; second consumer found)
 
