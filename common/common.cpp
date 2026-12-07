@@ -1638,8 +1638,11 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
 }
 
 void common_spec_auto_pick_fork(common_params & params) {
+    // off by default for this release (--moe spec-auto=1 turns it on): the pick runs before the target loads and cannot see the KV room a draft takes. W10 8 GB
+    // Qwen3.8 (rel_ergo_t5_w10, 2026-12-07): the 1.8 GiB MTP head left KV room for 8960 q4_0 tokens and a 14810-token request was refused (bug-log 31).
+    // Upgrade: a capacity gate after the KV zone is bound (largest request with and without the draft, capped at the model's context) before the draft loads
     const char * opt = llama_moe_get_opt("spec-auto");
-    if (opt && atoi(opt) == 0) { return; }
+    if (!opt || atoi(opt) == 0) { return; }
     if (!spec_types_none(params) || params.speculative.has_dft() || params.model.path.empty()) { return; }   // the user chose
     namespace fs = std::filesystem;
     const fs::path tp(params.model.path);
@@ -1685,7 +1688,7 @@ void common_spec_auto_pick_fork(common_params & params) {
     g_spec_auto_picked = names[k] != "none";
     params.speculative.types = types[k];
     if (!paths[k].empty()) { params.speculative.draft.mparams.path = paths[k]; }
-    LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
+    LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; --moe spec-auto=1 asked for it)\n", names[k].c_str(),
             recs[k].n == 0 ? "never measured on these GPUs: this start measures it" : "the fastest measured", said.c_str());
 }
 
