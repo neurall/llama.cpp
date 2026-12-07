@@ -932,6 +932,7 @@ struct server_slot {
 
     void print_timings() const {
         common_cards_check(stats.t_prompt_per_token_ms(), (int) stats.n_prompt_processed, stats.t_gen_per_token_ms(), (int) stats.n_gen);
+        if (stats.n_gen >= 64) { void common_spec_auto_record_fork(double); common_spec_auto_record_fork(stats.t_gen_per_token_ms()); }   // fork: the start's draft pick (common/common.cpp)
         llama_moe_decision_fork("phase", string_format("decode -> idle: %d tokens %.1f s %.1f t/s %.1f ms per token", (int) stats.n_gen, stats.t_gen_ms() / 1e3, stats.n_gen_tps(), stats.t_gen_per_token_ms()).c_str(), "");
         // fork: the request's totals in the decisions, so stats.log (--moe stats) tells requests apart and a drop reads against the picks around it
         llama_moe_decision_fork("request", string_format("prompt %d tokens %.1f s %.1f t/s, decode %d tokens %.1f s %.1f t/s", (int) stats.n_prompt_processed, stats.t_prompt_ms() / 1e3, stats.n_prompt_tps(),
@@ -1470,6 +1471,7 @@ private:
 
         const bool is_resume = sleeping;
 
+        { void common_spec_auto_pick_fork(common_params &); if (!is_resume) { common_spec_auto_pick_fork(params); } }   // fork: drafts beside the model, measured pick
         common_spec_auto(params); // may skip drafting where it would be slower
         params_base = params;
         const auto output_limits = server_output_limits(params_base);

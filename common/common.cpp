@@ -24,6 +24,7 @@
 #include "sampling.h"
 #include "speculative.h"
 #include "spec-depth-fork.h"
+#include "spec-auto-fork.h"
 #include "draft-ubatch-fork.h"
 #include "unicode.h"
 
@@ -1604,6 +1605,99 @@ static double place_split_host_bytes(const common_params & params) {
     return bytes;
 }
 
+// fork: the draft a start uses when none was asked for (user 2026-12-07: "make draft use an automatic measured planner decision if compatible draft
+// files are found in the same dir on start"). The candidates: the drafts beside the target (spec_auto_compatible), the target's own MTP layers, no
+// draft. Each start runs one; the server records its decode time per token at the end of each request ([spec-auto <target>] <candidate>.<GPUs>);
+// the pick is the first candidate never measured, then the fastest (common/spec-auto-fork.h). --moe spec-auto=0: off (a start without -md and
+// --spec-type drafts nothing, as before).
+static bool spec_types_none(const common_params & params) {
+    return std::all_of(params.speculative.types.begin(), params.speculative.types.end(), [](auto t) { return t == COMMON_SPECULATIVE_TYPE_NONE; });
+}
+static std::pair<std::string, std::string> g_spec_auto_key;   // where this start's request times go (empty: no pick made)
+static bool g_spec_auto_picked = false;                        // a draft this start runs because of the pick: common_spec_auto keeps it (no size guess)
+std::pair<std::string, std::string> common_spec_auto_key_fork() { return g_spec_auto_key; }
+
+static spec_auto_meta spec_auto_read_meta(const std::string & path) {
+    spec_auto_meta m;
+    std::error_code ec;
+    m.bytes = (uint64_t) std::filesystem::file_size(path, ec);
+    gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context * g = gguf_init_from_file(path.c_str(), gp);
+    if (!g) { return m; }
+    const int64_t ka = gguf_find_key(g, "general.architecture");
+    if (ka >= 0 && gguf_get_kv_type(g, ka) == GGUF_TYPE_STRING) { m.arch = gguf_get_val_str(g, ka); }
+    const int64_t ke = gguf_find_key(g, (m.arch + ".embedding_length").c_str());
+    if (ke >= 0) { m.n_embd = gguf_get_kv_type(g, ke) == GGUF_TYPE_UINT64 ? (int64_t) gguf_get_val_u64(g, ke) : (int64_t) gguf_get_val_u32(g, ke); }
+    const int64_t kt = gguf_find_key(g, "tokenizer.ggml.tokens");
+    if (kt >= 0 && gguf_get_kv_type(g, kt) == GGUF_TYPE_ARRAY) { m.n_vocab = (int64_t) gguf_get_arr_n(g, kt); }
+    gguf_free(g);
+    const auto types = common_speculative_types_from_gguf(path);
+    m.dflash = m.arch == "dflash";
+    m.mtp    = !m.dflash && std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != types.end();
+    return m;
+}
+
+void common_spec_auto_pick_fork(common_params & params) {
+    const char * opt = llama_moe_get_opt("spec-auto");
+    if (opt && atoi(opt) == 0) { return; }
+    if (!spec_types_none(params) || params.speculative.has_dft() || params.model.path.empty()) { return; }   // the user chose
+    namespace fs = std::filesystem;
+    const fs::path tp(params.model.path);
+    spec_auto_meta tgt = spec_auto_read_meta(params.model.path);
+    tgt.bytes = common_model_file_size(params.model.path);
+    // the target's own shards: "<name>-00001-of-00003.gguf" and its siblings
+    std::string stem = tp.filename().string();
+    const size_t of = stem.find("-of-");
+    const std::string shard_base = of != std::string::npos && of >= 6 ? stem.substr(0, of - 6) : std::string();
+    std::vector<std::string> names, paths;
+    std::vector<std::vector<common_speculative_type>> types;
+    std::error_code ec;
+    std::vector<fs::path> files;
+    for (const auto & e : fs::directory_iterator(tp.parent_path().empty() ? fs::path(".") : tp.parent_path(), ec)) {
+        if (e.is_regular_file(ec) && e.path().extension() == ".gguf") { files.push_back(e.path()); }
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto & f : files) {
+        const std::string n = f.filename().string();
+        if (f == tp || (!shard_base.empty() && n.rfind(shard_base, 0) == 0)) { continue; }
+        if (n.find("-of-") != std::string::npos && n.find("-00001-of-") == std::string::npos) { continue; }   // a later shard of another model
+        const spec_auto_meta d = spec_auto_read_meta(f.string());
+        if (!spec_auto_compatible(tgt, d)) { continue; }
+        names.push_back(n); paths.push_back(f.string());
+        types.push_back({ d.dflash ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_MTP });
+    }
+    if (tgt.mtp) { names.push_back("mtp"); paths.push_back(""); types.push_back({ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); }   // the target's own MTP layers
+    if (names.empty()) { return; }   // nothing to choose: no draft, as before
+    names.push_back("none"); paths.push_back(""); types.push_back({ COMMON_SPECULATIVE_TYPE_NONE });
+    const std::string gpus = common_spec_state_key(params).second.substr(6);   // "depth.<GPUs>"
+    const std::string sect = "spec-auto " + tp.filename().string();
+    std::vector<spec_auto_rec> recs;
+    std::string said;
+    for (const auto & n : names) {
+        char b[64] = {0};
+        const bool have = llama_state_get(sect.c_str(), (n + "." + gpus).c_str(), b, sizeof b);
+        recs.push_back(have ? spec_auto_rec_parse(b) : spec_auto_rec{});
+        char x[160]; snprintf(x, sizeof x, "%s%s %s", said.empty() ? "" : ", ", n.c_str(), recs.back().n ? (std::to_string(recs.back().ms_tok).substr(0, 6) + " ms/token x" + std::to_string(recs.back().n)).c_str() : "not measured");
+        said += x;
+    }
+    const size_t k = spec_auto_pick(names, recs);
+    g_spec_auto_key = { sect, names[k] + "." + gpus };
+    g_spec_auto_picked = names[k] != "none";
+    params.speculative.types = types[k];
+    if (!paths[k].empty()) { params.speculative.draft.mparams.path = paths[k]; }
+    LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
+            recs[k].n == 0 ? "never measured on these GPUs: this start measures it" : "the fastest measured", said.c_str());
+}
+
+// the request's decode time per token into this start's candidate record (the server, at the end of each request with enough tokens)
+void common_spec_auto_record_fork(double ms_tok) {
+    if (g_spec_auto_key.first.empty() || !(ms_tok > 0)) { return; }
+    char b[64] = {0};
+    spec_auto_rec r = llama_state_get(g_spec_auto_key.first.c_str(), g_spec_auto_key.second.c_str(), b, sizeof b) ? spec_auto_rec_parse(b) : spec_auto_rec{};
+    r = spec_auto_rec_add(r, ms_tok);
+    llama_state_set(g_spec_auto_key.first.c_str(), g_spec_auto_key.second.c_str(), spec_auto_rec_str(r).c_str());
+}
+
 void common_spec_auto(common_params & params) {
     auto & dft = params.speculative.draft;
     if (std::none_of(params.speculative.types.begin(), params.speculative.types.end(),
@@ -1642,7 +1736,7 @@ void common_spec_auto(common_params & params) {
     }
     // an MTP head loaded with -md (one layer, shares the target's embeddings: Qwen3.8 shared 1.9 GB) is kept like built-in MTP:
     // measured 1 GPU, Qwen3.8 IQ4_XS 3.7x free VRAM, Adamant's MTP 104-109 o/s vs 69 without; the depth tuner measures from 0
-    if (dft.n_start == 0 && !dft.n_max_user && params.speculative.has_dft() && !mtp_head) {
+    if (dft.n_start == 0 && !dft.n_max_user && params.speculative.has_dft() && !mtp_head && !g_spec_auto_picked) {   // fork: a measured pick (common_spec_auto_pick_fork) is not dropped by the size guess
         // measured (GLM-5.3-Flash, 2.3x VRAM, separate -md draft with MoE experts): the draft's VRAM
         // costs the expert cache more than drafting gains, even at depth 0; --spec-draft-n-max N
         // loads it anyway. Built-in MTP (no -md) is kept: MiMo-V2.6 (2.8x VRAM, 3 dense MTP layers)
