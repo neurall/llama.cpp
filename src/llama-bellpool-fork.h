@@ -40,6 +40,23 @@
 // one check of a spin wait: the core's pipeline goes to its SMT sibling meanwhile (x86 pause, Arm yield). A bare spin that read the clock on every
 // check took 57% of a worker's samples in clock_gettime (perf, Qwen3.8 MTP depth 2, 2026-11-29) and the issue slots of the sibling, where the
 // decode thread may run
+// the rows a worker reads ahead of the one it computes (LLAMA_BELL_PF, 0: none). A weight row is ~1 KB and the RAM pool sits on 4 KB pages (Windows
+// refuses large pages): the core's stream prefetcher stops at every page edge, so a worker waited for a miss every ~4 rows. W10 Qwen4 14k, 2026-12-07: the
+// pool computed ~22 GB/s of expert bytes on 8 cores against Strata's 44 GB/s on 7.
+static inline int bellpool_pf_rows() {
+    static const int n = [] { const char * e = getenv("LLAMA_BELL_PF"); return e ? std::max(0, atoi(e)) : 4; }();
+    return n;
+}
+static inline void bellpool_prefetch(const char * p, size_t n) {
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    for (size_t o = 0; o < n; o += 64) { _mm_prefetch(p + o, _MM_HINT_T0); }
+#elif defined(__GNUC__)
+    for (size_t o = 0; o < n; o += 64) { __builtin_prefetch(p + o, 0, 3); }
+#else
+    (void) p; (void) n;
+#endif
+}
+
 static inline void bellpool_pause() {
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
     _mm_pause();
@@ -154,8 +171,14 @@ struct bellpool {
         const int64_t lo = next_row[0].fetch_add(chunk[0], std::memory_order_relaxed);
         if (lo >= total) { break; }
         const int64_t hi = std::min(total, lo + chunk[0]);
+        const int pf = bellpool_pf_rows();
         for (int64_t t = lo; t < hi; ++t) {
             const int e = (int) (t / L.n_ff), r = (int) (t % L.n_ff);
+            if (pf > 0 && t + pf < hi) {   // the row pf ahead in this claim: up and gate (another expert's when the claim crosses one)
+                const int64_t ta = t + pf; const int ea = (int) (ta / L.n_ff), ra = (int) (ta % L.n_ff);
+                bellpool_prefetch(L.w_up[ea] + (size_t) ra * L.up.w_row, L.up.w_row);
+                if (L.act != 2) { bellpool_prefetch(L.w_gate[ea] + (size_t) ra * L.gate.w_row, L.gate.w_row); }
+            }
             const size_t xo = L.xi[e];   // the pick's token
             const void * qu = L.up.quant ? (const void *) (qx_up.data() + xo * L.up.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
             const void * qg = L.gate.quant ? (const void *) ((same_q ? qx_up.data() : qx_gate.data()) + xo * L.gate.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
@@ -204,8 +227,15 @@ struct bellpool {
                 qh_gen[w][e] = g_now;
             }
         }
+        const int pf = bellpool_pf_rows();
         for (int64_t t = lo; t < hi; ) {
             const int e = (int) (t / L.n_embd), r = (int) (t % L.n_embd);
+            if (pf > 0) {   // down rows pf ahead (two rows a step when paired: both)
+                for (int64_t ta = t + pf; ta < std::min(hi, t + pf + 2); ++ta) {
+                    const int ea = (int) (ta / L.n_embd), ra = (int) (ta % L.n_embd);
+                    bellpool_prefetch(L.w_down[ea] + (size_t) ra * L.down.w_row, L.down.w_row);
+                }
+            }
             const void * q = L.down.quant ? (const void *) (qb + (size_t) e * L.down.q_row) : (const void *) (hu.data() + (size_t) e * L.n_ff);
             const char * wr = L.w_down[e] + (size_t) r * L.down.w_row;
             if (L.down2 != nullptr && t + 1 < hi && r + 1 < L.n_embd) {   // the next row is this worker's and this expert's
