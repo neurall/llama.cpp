@@ -2950,6 +2950,16 @@ int common_speculative_last_match_fork(llama_seq_id seq_id) {
     return seq_id >= 0 && (size_t) seq_id < g_spec_match_fork.size() ? g_spec_match_fork[seq_id] : 0;
 }
 
+// fork: the server's choice between a lookup proposal and the model draft that comes after it (spec_keep_lookup_fork, common/spec-depth-fork.h).
+// Not set: the first source with a proposal ends the round's drafting, as before
+static bool (*g_spec_keep_fork)(void * ud, llama_seq_id seq_id, int n_prop, int match) = nullptr;
+static void * g_spec_keep_ud = nullptr;
+void common_speculative_set_keep_fork(bool (*f)(void *, llama_seq_id, int, int), void * ud) { g_spec_keep_fork = f; g_spec_keep_ud = ud; }
+static bool common_speculative_is_lookup_fork(common_speculative_type t) {
+    return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
+           t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
+}
+
 struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     common_params_speculative_ngram_mod params;
 
@@ -4080,6 +4090,14 @@ void common_speculative_draft(common_speculative * spec) {
             }
 
             auto & result = *dp.result;
+
+            // fork: a lookup proposal with a model drafter after it is kept only when its window is expected to pay at least as well as the model's;
+            // dropped, the sequence stays drafting and the next source drafts
+            if (dp.drafting && !result.empty() && g_spec_keep_fork && impl.get() != spec->impls.back().get() && common_speculative_is_lookup_fork(impl->type) &&
+                !g_spec_keep_fork(g_spec_keep_ud, seq_id, (int) result.size(), impl->type == COMMON_SPECULATIVE_TYPE_NGRAM_MOD ? common_speculative_last_match_fork(seq_id) : 0)) {
+                result.clear();
+                if (dp.result_q) { dp.result_q->clear(); }
+            }
 
             // a new draft has been sampled
             if (dp.drafting && !result.empty()) {

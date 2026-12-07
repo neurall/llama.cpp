@@ -423,6 +423,7 @@ struct server_slot {
     mutable spec_depth_fork spec_tune;
     mutable spec_window_fork spec_win;       // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
     mutable spec_window_fork spec_win_mtp;   // fork: the same for a model draft (MTP head, draft model): its own round costs, each of its drafts is a step of its own
+    mutable int spec_arb[2] = {};            // fork: lookup proposals dropped for the model draft / kept, this request (--moe spec-arbiter=1)
     // with the target park on, the window follows each proposal and the drafter that made it (lookup first: a match skips the model draft, as Strata's
     // DraftPolicy); park off: the depth tuner holds one depth (a change rebuilt the graph)
     bool spec_window_on() const {
@@ -561,6 +562,7 @@ struct server_slot {
         spec_tune.begin();   // fork: what the rounds before showed is kept, the pause is no round
         spec_win.begin();
         spec_win_mtp.begin();
+        spec_arb[0] = spec_arb[1] = 0;
 
         last_nl_pos    = 0;
         generated      = {};
@@ -1033,6 +1035,9 @@ struct server_slot {
                     if (w->mtested[b] > 0.0) { m += string_format(" match %s: holds %.2f (weight %.1f);", len[b], (w->mtaken[b] + 1.0) / (w->mtested[b] + 2.0), w->mtested[b]); }
                 }
                 if (!m.empty()) { SLT_WRN(*this, "spec window by match length:%s\n", m.c_str()); }
+            }
+            if (spec_arb[0] + spec_arb[1] > 0) {
+                SLT_WRN(*this, "spec arbiter: %d lookup proposals kept, %d dropped for the model draft\n", spec_arb[1], spec_arb[0]);
             }
         }
 
@@ -1768,6 +1773,22 @@ private:
         if (ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
             try {
                 spec.reset(common_speculative_init(params_base.speculative, params_base.n_parallel));
+                // fork: --moe spec-arbiter=1: a lookup proposal is kept only when its window is expected to give at least the model draft's tokens per
+                // time (spec_keep_lookup_fork); else the model drafts this round. Off: the first source with a proposal ends the round's drafting
+                if (spec && [] { const char * o = llama_moe_get_opt("spec-arbiter"); return o && atoi(o) > 0; }()) {
+                    void common_speculative_set_keep_fork(bool (*f)(void *, llama_seq_id, int, int), void * ud);
+                    common_speculative_set_keep_fork([](void * ud, llama_seq_id seq, int n_prop, int match) -> bool {
+                        auto * self = (server_context_impl *) ud;
+                        if (seq < 0 || (size_t) seq >= self->slots.size()) { return true; }
+                        server_slot & slot = self->slots[seq];
+                        if (!slot.spec_window_on()) { return true; }
+                        const int n_max = common_speculative_get_draft_params(self->spec.get(), seq).n_max;
+                        const bool keep = spec_keep_lookup_fork(slot.spec_win.rate(n_prop, match), slot.spec_win_mtp.rate(n_max));
+                        slot.spec_arb[keep ? 1 : 0]++;
+                        return keep;
+                    }, this);
+                    SRV_INF("%s", "spec arbiter on: a lookup proposal is weighed against the model draft every round\n");
+                }
             } catch (const std::exception & e) {
                 SRV_ERR("failed to initialize speculative decoding context: %s\n", e.what());
                 if (params_base.speculative.has_synth()) {

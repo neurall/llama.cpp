@@ -142,6 +142,47 @@ int main() {
         printf("size changes cost their first rounds, 2-row round %.0f ms at q 0.85 against 47 ms: %d of the last 300 rounds without drafts\n", two_us / 1e3, n0);
         if (two_us > 90000.0) { assert(n0 >= 270); } else { assert(n0 <= 30); }
     }
+    // two sources (spec_keep_lookup_fork): a lookup (free to ask; a proposal in a share of the rounds, long matches hold 0.95, short ones 0.1) and a model
+    // draft (0.85 a draft, each draft a 6 ms step). Rows cost 4 ms beside a 40 ms round. Policies: lookup only, model only, the first source with a proposal
+    // (before), and the arbiter. The arbiter must reach the best of the others within 3% in each mix, and beat "first source" where short matches are common
+    {
+        enum { LOOKUP, MODEL, FIRST, ARBITER };
+        auto sim = [](int pol, double p_prop, double p_long, unsigned seed) {
+            spec_window_fork wl, wm; std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000000; int n_gen = 0; double t_meas = 0.0; int n_meas = 0;
+            for (int r = 0; r < 4000; ++r) {
+                wl.round(now, n_gen); wm.round(now, n_gen);
+                const bool prop = pol != MODEL && u(rng) < p_prop;
+                const bool lng  = u(rng) < p_long;
+                const int  m    = lng ? 20 : 3;
+                bool use_lookup = prop && (pol == LOOKUP || pol == FIRST || spec_keep_lookup_fork(wl.rate(7, m), wm.rate(3)));
+                if (pol == LOOKUP) { use_lookup = true; }
+                int j, acc = 0; double dt;
+                if (use_lookup) {
+                    j = wl.pick(prop ? 7 : 0, prop ? m : 0);
+                    while (acc < j && u(rng) < (lng ? 0.95 : 0.1)) { ++acc; }
+                    dt = 40000 + 4000 * (j + 1) + (wl.seen[j + 1] == 0 ? 12000 : 0);
+                } else {
+                    j = wm.pick(3);
+                    while (acc < j && u(rng) < 0.85) { ++acc; }
+                    dt = 40000 + 4000 * (j + 1) + 6000 * j + (wm.seen[j + 1] == 0 ? 12000 : 0);
+                }
+                now += (int64_t) dt; n_gen += 1 + acc;
+                if (r >= 1000) { t_meas += dt; n_meas += 1 + acc; }
+            }
+            return n_meas / (t_meas / 1e3);
+        };
+        const double mixes[3][2] = { { 0.8, 0.8 }, { 0.6, 0.1 }, { 0.6, 0.5 } };   // share of rounds with a proposal, share of those with a long match
+        for (int i = 0; i < 3; ++i) {
+            double r[4];
+            for (int p = 0; p < 4; ++p) { r[p] = sim(p, mixes[i][0], mixes[i][1], 20 + i); }
+            const double best = std::max(std::max(r[LOOKUP], r[MODEL]), r[FIRST]);
+            printf("two sources, proposals %.0f%%, long %.0f%%: lookup %.4f, model %.4f, first source %.4f, arbiter %.4f t/ms\n",
+                   mixes[i][0] * 100, mixes[i][1] * 100, r[LOOKUP], r[MODEL], r[FIRST], r[ARBITER]);
+            assert(r[ARBITER] >= 0.97 * best);
+            if (i == 1) { assert(r[ARBITER] > 1.05 * r[FIRST]); }
+        }
+    }
     printf("ok\n");
     return 0;
 }
