@@ -12446,6 +12446,10 @@ static void rp_request_measure() {   // request end: this request's fall of avai
     // back against what the request took; runcheck flags a give-back far over the fall
     LLAMA_LOG_WARN("moe-cache: rampool: request end: RAM fell %.2f GiB inside the request (lowest available %.2f GiB), its start gave back %.2f GiB of the pool\n",
             fell / 1073741824.0, low / 1073741824.0, g_req_gave / 1073741824.0);
+    if (const size_t floor = ram_floor_bytes(); g_req_gave > fell + floor) {   // the class guard: run.py's engine check fails the cell on INV
+        LLAMA_LOG_WARN("moe-cache: INV rampool: the request start gave back %.2f GiB of the pool for a request that fell %.2f GiB (floor %.2f): the give-back emptied the pool\n",
+                g_req_gave / 1073741824.0, fell / 1073741824.0, floor / 1073741824.0);
+    }
     g_req_avail0 = 0;
     g_req_gave = 0;
 }
