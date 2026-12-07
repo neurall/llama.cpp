@@ -14,6 +14,7 @@
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-loader.cpp
 #include "llama-moecache-fork.h"
+#include "llama-kvrot-fork.h"   // fork: the KV rotation rules (kv_cv_rot)
 #include "llama-cacheskip-fork.h"
 #include "llama-hotship-fork.h"
 #include "llama-backend-fork.h"
@@ -8017,7 +8018,8 @@ struct kv_cv_part { const std::vector<llama_kv_tail_fork::seg> * so; const std::
 static ggml_tensor * kv_cv_rot(const kv_cv_part & p, size_t i) {
     const auto & o = (*p.so)[i];
     const auto & w = (*p.sn)[i];
-    return p.rot && *p.rot && ggml_is_quantized(o.type) != ggml_is_quantized(w.type) ? (*p.rot)(o.lay, o.v) : nullptr;
+    // the record's rot gives the tier rotation only (nullptr for a cache without it, base rotation included: such rows stay rotated in every type)
+    return p.rot && *p.rot && kvrot_convert_rotates(/*base =*/ false, /*tier =*/ true, ggml_is_quantized(o.type), ggml_is_quantized(w.type)) ? (*p.rot)(o.lay, o.v) : nullptr;
 }
 
 // rows [0, n_rows) of a run: old row i at byte src + i*ss of the buffer, new row i at dst + i*ds, through the staging range [stg, stg + stg_b). up: descending chunks.
