@@ -4423,6 +4423,8 @@ extern void llama_dsplit_veto_fork(int n_tokens);   // llama-dsplit-fork.cpp (de
 // that no shared header changes
 bool llama_dsplit_prev_split_fork();
 void llama_dsplit_pass_done_fork();
+extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched);   // ggml-backend.cpp (bug-log 29)
+extern "C" GGML_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset);   // the settles that waited and their microseconds
 bool llama_dsplit_drop_experts_fork(int64_t n_tokens);
 
 // fork: --moe idx-check=1 (debug, slow: the card is drained and every index input read back before each graph). Before a graph runs, in every context (the
@@ -5087,6 +5089,9 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
         {   // fork: the inputs go to their card as one batch (ggml-backend.cpp, ggml_backend_tensor_set_batch_begin_fork)
             struct set_batch { set_batch() { ggml_backend_tensor_set_batch_begin_fork(); } ~set_batch() { ggml_backend_tensor_set_batch_end_fork(); } } batch;
             GGML_EV_SCOPE(GGML_EV_DECODE, "set_inputs", (int64_t) ubatch.n_tokens);
+            // the host input memory is written again only after the uploads an earlier graph queued from it ran (bug-log 29: layer-major queues its chunks'
+            // graphs back to back; chunk 2's graph read the state rows chunk 3's set_inputs had written)
+            ggml_backend_sched_inputs_settle_fork(sched.get());
             res->set_inputs(&ubatch);
         }
         g_st_m[5] = ggml_time_us();
@@ -6867,6 +6872,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 LLAMA_LOG_WARN("%s: layer-major: stream hooks this call: %lld, %.2f s in them, %.2f s of it planning\n", __func__, (long long) hs[0], hs[1] / 1e6, hs[2] / 1e6);
                 LLAMA_LOG_WARN("%s: layer-major: this call built graphs in %.2f s, allocated them in %.2f s (%lld allocations); %lld reallocations: %.2f s waiting for the backends, %.2f s re-planning; %lld placed by a kept plan\n", __func__,
                         g_lm_bld_us[0] / 1e6, g_lm_bld_us[1] / 1e6, (long long) g_lm_bld_us[2], (long long) rs[0], rs[1] / 1e6, rs[2] / 1e6, (long long) rs[3]);
+                {   // bug-log 29: the input writes that waited for an earlier graph's uploads from the same host memory (the measuring line of the fix)
+                    int64_t is[2]; ggml_backend_sched_inputs_settle_stats_fork(is, 1);
+                    LLAMA_LOG_WARN("%s: layer-major: input writes that waited for the uploads of the graph before: %lld, %.3f s waiting\n", __func__, (long long) is[0], is[1] / 1e6);
+                }
                 for (int h = 1; h < 3; ++h) {   // the steps between process_ubatch's marks (g_st_m 0..7: entry, apply+tail, graph, alloc, inputs, set_inputs, ...)
                     LLAMA_LOG_WARN("%s: layer-major: %s halves, s between marks 0-1 %.2f 1-2 %.2f (%.2f of it waiting for the previous graph) 2-3 %.2f 3-4 %.2f 4-5 %.2f 5-6 %.2f 6-7 %.2f\n", __func__, h == 1 ? "attention" : "FFN",
                             g_lm_step_us[h][0] / 1e6, g_lm_step_us[h][1] / 1e6, g_lm_sync_us[h] / 1e6, g_lm_step_us[h][2] / 1e6, g_lm_step_us[h][3] / 1e6, g_lm_step_us[h][4] / 1e6, g_lm_step_us[h][5] / 1e6, g_lm_step_us[h][6] / 1e6);
