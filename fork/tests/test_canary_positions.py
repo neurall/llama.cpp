@@ -38,6 +38,66 @@ class CanaryPositions(unittest.TestCase):
         self.assertIn("wrong at prompt tokens 9032", n)
         self.assertIn("passes 2+2", n)
 
+    # bug-log 39, class: a test verdict over an answer the token limit cut. The W10 Inkling rows listed 32 of 60 records inside their reasoning and hit
+    # 1024 tokens; the 28 records never reached were reported as "wrong at tokens ~6500..11100" and read as KV damage from prompt token ~9032 on
+    def test_cut_answer_is_not_wrong_records(self):
+        src = open(run.config.prompt_path("src12k")).read()
+        text, want = run.canary_text(src, 12000, 60)
+        keys = list(want)
+        lines = [f'{i + 1}. "// note for the reader: record {k} holds code {want[k]}." -> {k}={want[k]}' for i, k in enumerate(keys[:32])]
+        cut_out = "<|content_thinking|>The user wants me to extract...\n" + "\n".join(lines) + f"\n33. \"// note for the reader: record {keys[32]}"
+        got, miss, cut = run.canary_verdict(cut_out, want, 1024, 1024)
+        self.assertEqual(cut, (1024, 33))           # record 33 is named (cut inside its line): reached
+        self.assertEqual(miss, [32])               # the one reached without its code; 33-59 not reached, not wrong
+        note = run.canary_note(got, want, miss, [9240], True, "", cut)
+        self.assertIn("CUT at 1024 tokens with 33 of 60 records reached", note)
+        self.assertNotIn(",".join(str(x) for x in range(33, 40)), note)
+        # the same answer that ended by itself (not at the limit): every missing record is wrong
+        got2, miss2, cut2 = run.canary_verdict(cut_out, want, 800, 1024)
+        self.assertIsNone(cut2)
+        self.assertEqual(miss2, list(range(32, 60)))
+        # a record skipped inside the reached part stays wrong (a skip is no cut)
+        skip = cut_out.replace(f"{keys[12]}", "R-0000")
+        _, miss3, cut3 = run.canary_verdict(skip, want, 1024, 1024)
+        self.assertEqual(cut3, (1024, 33))
+        self.assertEqual(miss3, [12, 32])
+        # a complete answer at exactly the limit is no cut
+        full = "\n".join(f"{k}={want[k]}" for k in keys)
+        self.assertEqual(run.canary_verdict(full, want, 1024, 1024), (60, [], None))
+
+    def test_stored_w10_answer(self):
+        """the stored rows of bug 39 (runs.db outputs, W10 rel_ergo_t14_w10 / pkg_mtp_w10, 2026-12-07 17:25-17:28) judged again: cut, every reached record right"""
+        import sqlite3, zlib
+        db = "/p/bw/data/runs.db"
+        if not os.path.exists(db): self.skipTest("no runs.db")
+        rows = sqlite3.connect(db).execute("select rowid, text from outputs where hw='pc3' and test='pf12k' and ts between '2026-12-07 17:25' and '2026-12-07 17:29'").fetchall()
+        src = open(run.config.prompt_path("src12k")).read()
+        _, want = run.canary_text(src, 12000, 60)
+        seen = 0
+        for rid, blob in rows:
+            try: t = zlib.decompress(blob).decode("utf-8", "replace")
+            except Exception: t = blob.decode("utf-8", "replace") if isinstance(blob, bytes) else str(blob)
+            if "record R-" not in t: continue
+            got, miss, cut = run.canary_verdict(t, want, 1024, 1024)
+            self.assertIsNotNone(cut, rid)
+            self.assertLessEqual(len(miss), 2, rid)   # at most the record cut inside its line and one the model skipped (row 23882)
+            seen += 1
+        if seen == 0: self.skipTest("rows not in this runs.db")
+
+    def test_every_nothink_site_uses_reasoning_off(self):
+        """--nothink means reasoning off for every template: no request path sets enable_thinking alone under it (Inkling 2 reads reasoning_effort only)"""
+        src = open(RUN_PY).read()
+        self.assertEqual(run.reasoning_off(), {"chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none"})
+        for i, line in enumerate(src.splitlines()):
+            code = line.split("#", 1)[0]
+            if "nothink" in code and '"enable_thinking": False' in code and "help=" not in code:
+                self.fail(f"run.py:{i + 1}: --nothink sets enable_thinking alone; use reasoning_off(): {line.strip()[:120]}")
+        # every other literal is a reviewed site (a new one fails until reviewed: does it mean "reasoning off" for every template? then reasoning_off()):
+        # reasoning_off itself; chatv in run_one and cmd_prompt (short chat answers, also sent to other engines); gen_prompt and cmd_ctl (judge and warm-up asks)
+        REVIEWED = 5
+        n = src.count('"enable_thinking": False')
+        self.assertLessEqual(n, REVIEWED, f"{n} enable_thinking literals in run.py, {REVIEWED} reviewed: route the new one through reasoning_off()")
+
 
 if __name__ == "__main__":
     unittest.main()

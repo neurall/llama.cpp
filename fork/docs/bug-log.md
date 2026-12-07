@@ -1236,7 +1236,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | solved | at the source, for every caller: llama_moe_cache_rp_give_fork(bytes, sched) drains the caller's scheduler before the holds go; the pass give, the state rows and the carried rows pass theirs |
 | class | lifetime (a give or eviction under a running graph). Same family as the 11-02 expert uploaded during decode and bug 29's suspects |
 
-## 39. W10 Inkling 2 Mini 12k: the canary's records past ~token 6500 are wrong (32/60), every run, both builds , OPEN (pre-existing: pkg_mtp_w10)
+## 39. W10 Inkling 2 Mini 12k: the canary's records past ~token 6500 are wrong (32/60), every run, both builds , FIXED (harness, not an engine fault: the answer was cut by the token limit)
 
 | | |
 |---|---|
@@ -1246,6 +1246,12 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | class | the KV zone moves inside a call under rows the call wrote (bug 29 family): an overlapping move is followed by wrong attention over the moved rows |
 | real positions | re-scored with the measured 16759 prompt tokens (run.py canary_positions): the last right record sits at prompt token ~8751, the first wrong at ~9032; passes 4192+4192+4192+4183 (start at 4192, 8384, 12576). The break lies inside pass 3, ~400-650 tokens past its start, not at the pass boundary |
 | next | PC1 repro with W10 limits: relsmoke ink2m-w10sim-12k-canary(-border) on rel_ergo_t14_kvborder (chain72). kv-border names the row, the byte and when it changed |
+| cause (18:20) | the four stored answers (runs.db outputs 23879/23880/23882/23883) are all reasoning (`<\|content_thinking\|>`, no final answer) and end at ~2640 characters = the 1024-token limit, inside the line of record 32 or 33. The model lists each record in its reasoning (~30 tokens a record) and never reaches records 33-60. Every record it names has the right code (one run skips record 12 in its list). `--nothink` sent `chat_template_kwargs.enable_thinking=false`, which Inkling 2's template does not read: its switch is `reasoning_effort` (default 0.9; levels none 0.0 ... in `effort_map`). The "wrong at tokens 9032+" was "never answered" |
+| exact positions (tool) | Inkling's tokenizer on the canary text: record 31 at token 9023, record 32 at 9232 (template prefix ~5 tokens): the break sat at the end of the answer, not at a pass or zone boundary (the SWA cache's 9216 cells, 1024 + 8192, was a coincidence) |
+| class | test-harness: a test verdict over an answer the token limit cut (and a reasoning switch the model's template does not read). Same family as the 11-30 W10 "loop" verdicts on coherent answers |
+| fix (harness) | run.py `reasoning_off()`: every `--nothink` request sends `enable_thinking=false` AND the OpenAI `reasoning_effort: "none"` (the server maps it to the template's own level, or drops it when the template has none: server-common.cpp). `canary_verdict()`: an answer that ran to the limit before naming the last record is CUT: the records past its last named one are not answered, the note says `CUT at N tokens with R of K records reached`, only the reached records can be wrong. Local and remote paths share both |
+| test | tests/test_canary_positions.py: a cut answer names no unreached record wrong; the same answer ended by itself makes them wrong; a skip inside the reached part stays wrong; the stored W10 rows replay as CUT with at most 2 misses; no `--nothink` path sets enable_thinking alone; `"enable_thinking": False` literals capped at the 5 reviewed sites |
+| verify | W10 canary rerun (w10reg-ink2m-12k-canary): the answer has no reasoning block and names 60 records; chain72's PC1 Inkling cells now run with reasoning off |
 
 ### Overwrites so far: who wrote, what it hit, how it was found, the trap now (user 2026-12-07: "check where we had all last overwrites ... usual suspects and put traps in place")
 
