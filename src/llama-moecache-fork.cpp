@@ -22120,7 +22120,9 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
 // attention's cells), so it is not decided at load: the context is the model's 1M cap there. in: the call's plain inputs. --moe split-auto=0: off.
 bool llama_moe_cache_split_auto_fork(const lm_in & in, int64_t n_tokens) {
     moe_cache * mc = g_cache;
-    static const bool on = [] { const char * e = moe_opt("split-auto"); return !e || atoi(e) != 0; }();
+    // off by default (2026-12-07, mtp_fold_rc3 K3.1 2-card 9k planner cell rows 43188/43189): the split turned on mid-call, then the reserve failed
+    // ("graph needs 5792.7 MiB, the external CUDA1 buffer holds 5596.7 MiB"), run 1 was killed by the RAM guard, run 2 answered 3 tokens. --moe split-auto=1: on
+    static const bool on = [] { const char * e = moe_opt("split-auto"); return e && atoi(e) != 0; }();
     if (!on || !mc || mc->n_links < 2 || g_split_enabled || moe_opt("prefill-split")) { return false; }
     const uint32_t cells = (uint32_t) n_tokens;
     const bool need = lm_split_needed(in, mc->n_links);
