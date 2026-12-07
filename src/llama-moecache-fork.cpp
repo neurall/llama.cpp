@@ -1139,7 +1139,7 @@ static char * pin_alloc(moe_cache * mc, size_t sz, size_t align = 1) {   // alig
             mc->pin_budget = mc->pin_used;
             return nullptr;
         }
-        ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, chunk);   // the pinr budget's chunk (pin_used): not the RAM pool's, the ledger counts it
+        ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, chunk);   // the pinr budget's chunk (pin_used): not the RAM pool's; the door asks the pool for what the RAM over the floor lacks (ggml_backend_buft_alloc_buffer)
         if (!b) {
             mc->pin_budget = mc->pin_used;
             return nullptr;
