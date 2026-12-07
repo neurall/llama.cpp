@@ -244,6 +244,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-sim-shared-fork.cpp)       # several simulated machines on one: each sees only its own use (ggml/src/ggml-sim-fork.h), no GPU
     llama_build_and_test(test-lmcarry-fork.cpp)          # layer-major carry: rows a later layer group reads from an earlier one (src/llama-lmcarry-fork.h), no GPU
     llama_build_and_test(test-outside-fork.cpp)          # the ledger of memory outside the RAM pool (ggml/src/ggml-outside-fork.h): sites, frees, partial unmaps
+    llama_build_and_test(test-kvborder-fork.cpp)        # --moe kv-border: a KV row changed outside its graph's cells, between graphs, a dirty pad row (src/llama-kvborder-fork.h)
     llama_build_and_test(test-outside-hooks-fork.cpp)    # its hooks in a real process: mmap, partial munmap, mremap, memfd, driver notes, asked-first (ggml-malloc-track-fork.cpp)
     llama_build_and_test(test-fence-ledger-fork.cpp)     # the fence ledger: a graph waits for another scheduler's last graph on bytes they share (ggml/src/ggml-fence-ledger-fork.h), no GPU
     llama_build_and_test(test-sched-fence-fork.cpp)      # the 2-card MTP crash without a model: B's host-copied input over A's running graph in one buffer (needs a GPU, skips without)

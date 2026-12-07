@@ -5134,7 +5134,11 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
             (void) llama_moe_cache_draft_scratch_fork(sched.get(), dev, f, area, true);
         }
     }
+    void llama_moe_cache_kv_border_fork(ggml_backend_sched_t sched, bool after, int32_t pos0, int32_t n_tokens);   // llama-moecache-fork.cpp (--moe kv-border, debug)
+    const bool kvb = cparams.moe_cache && !cparams.ctx_other && ubatch.pos && ubatch.n_tokens > 1;
+    if (kvb) { llama_moe_cache_kv_border_fork(sched.get(), false, ubatch.pos[0], (int32_t) ubatch.n_tokens); }
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+    if (kvb) { llama_moe_cache_kv_border_fork(sched.get(), true, ubatch.pos[0], (int32_t) ubatch.n_tokens); }
     if (cparams.ctx_other && !cparams.moe_cache && !llama_moe_cache_alias_buffers_fork().empty()) {
         void llama_moe_cache_draft_scratch_done_fork(ggml_backend_dev_t);   // llama-moecache-fork.cpp (no header edit)
         synchronize();   // the draft's kernels are done with the region before it goes back
