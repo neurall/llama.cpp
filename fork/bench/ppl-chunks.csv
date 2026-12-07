@@ -7982,3 +7982,47 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-06 19:33:24,k31rc2 -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
 2026-12-06 19:34:06,k31rc2 -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
 2026-12-06 19:34:06,k31rc2 -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-07 09:21:07,"mtp_fold_rc3c -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.941
+2026-12-07 09:21:07,"mtp_fold_rc3c -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9413
+2026-12-07 09:21:23,"mtp_fold_rc3c -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.938
+2026-12-07 09:21:23,"mtp_fold_rc3c -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9403
+2026-12-07 09:21:55,mtp_fold_rc3c -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6623
+2026-12-07 09:21:55,mtp_fold_rc3c -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5221
+2026-12-07 09:22:24,mtp_fold_rc3c -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6677
+2026-12-07 09:22:24,mtp_fold_rc3c -np 1 --cpu-moe --moe-expert-cache 90,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5251
+2026-12-07 09:23:08,mtp_fold_rc3c -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1326
+2026-12-07 09:23:08,mtp_fold_rc3c -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1153
+2026-12-07 09:24:05,mtp_fold_rc3c -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1273
+2026-12-07 09:24:05,mtp_fold_rc3c -np 1 --cpu-moe,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1119
+2026-12-07 09:25:17,mtp_fold_rc3c -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3712
+2026-12-07 09:25:17,mtp_fold_rc3c -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.427
+2026-12-07 09:26:59,mtp_fold_rc3c -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3685
+2026-12-07 09:26:59,mtp_fold_rc3c -np 1 --cpu-moe,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4171
+2026-12-07 09:28:57,mtp_fold_rc3c -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4536
+2026-12-07 09:28:57,mtp_fold_rc3c -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5734
+2026-12-07 09:30:27,mtp_fold_rc3c -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4424
+2026-12-07 09:30:27,mtp_fold_rc3c -np 1 --cpu-moe,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5692
+2026-12-07 09:32:11,stock-b13043-official -np 1 -c 5120,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-12-07 09:32:11,stock-b13043-official -np 1 -c 5120,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-12-07 09:33:13,stock-b13043-official -np 1 -c 5120,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-12-07 09:33:13,stock-b13043-official -np 1 -c 5120,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-12-07 09:34:28,mtp_fold_rc3c -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-12-07 09:34:28,mtp_fold_rc3c -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-12-07 09:35:32,mtp_fold_rc3c -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-12-07 09:35:32,mtp_fold_rc3c -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-12-07 09:36:54,mtp_fold_rc3c -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1385
+2026-12-07 09:36:54,mtp_fold_rc3c -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1309
+2026-12-07 09:37:59,mtp_fold_rc3c -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1422
+2026-12-07 09:37:59,mtp_fold_rc3c -np 1 --cpu-moe,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1334
+2026-12-07 09:39:20,mtp_fold_rc3c -np 1 -ub 512 -b 512,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-07 09:39:20,mtp_fold_rc3c -np 1 -ub 512 -b 512,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-07 09:40:01,mtp_fold_rc3c -np 1 -ub 512 -b 512,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-07 09:40:01,mtp_fold_rc3c -np 1 -ub 512 -b 512,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-07 09:40:58,stock-b13043-official -np 1 -c 5120,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.3948
+2026-12-07 09:40:58,stock-b13043-official -np 1 -c 5120,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.5945
+2026-12-07 09:42:16,stock-b13043-official -np 1 -c 5120,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.3948
+2026-12-07 09:42:16,stock-b13043-official -np 1 -c 5120,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.5945
+2026-12-07 09:43:44,mtp_fold_rc3c -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-07 09:43:44,mtp_fold_rc3c -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-07 09:44:26,mtp_fold_rc3c -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-07 09:44:26,mtp_fold_rc3c -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
