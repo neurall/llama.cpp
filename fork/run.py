@@ -1449,15 +1449,28 @@ def pass_plan(log_text, req=-1):
     return f"passes {'+'.join(map(str, sizes))} (start at {','.join(map(str, starts))})" if starts else f"one pass of {t}"
 
 
-def canary_note(got, want, miss, at, real, plan="", cut=None):
+def canary_note(got, want, miss, at, real, plan="", cut=None, omit=None):
     """the row note of a canary answer, one format for the local and the remote path; plan: the request's prompt passes (pass_plan); cut: (tokens, records
     reached) of an answer the token limit ended before its list did (canary_verdict): the records past it were never answered, so they are not named wrong"""
     tail = f"; {plan}" if plan else ""
     head = f"canary {got}/{len(want)}" + (f", CUT at {cut[0]} tokens with {cut[1]} of {len(want)} records reached (the rest not answered: a test without its answer, "
                                           f"not an engine verdict)" if cut else "")
     if not miss: return head + tail
-    pos = ",".join(map(str, at[:24]))
-    return head + (f" wrong at prompt tokens {pos}" if real else f" wrong at tokens ~{pos}") + tail
+    unit = "prompt tokens " if real else "tokens ~"
+    om = set(omit or ())
+    wr = [str(a) for i, a in zip(miss, at) if i not in om]
+    sk = [str(a) for i, a in zip(miss, at) if i in om]
+    out = head
+    if wr: out += f" WRONG VALUE at {unit}{','.join(wr[:24])}"
+    if sk: out += f" omitted (named nowhere: a recall skip, no value given) at {unit}{','.join(sk[:24])}"
+    return out + tail
+
+
+def canary_omitted(out, want, miss):
+    """the missed records the answer never names (bug-log 35: Qwen4 MTP 58/60 listed no value for 2 records and every value it gave was right; a wrong value is
+    the mark of damaged prompt rows, a skip is the model's recall under other rounding): the indices of miss whose record id is absent from out"""
+    keys = list(want)
+    return [i for i in miss if keys[i] not in (out or "")]
 
 
 def canary_verdict(out, want, n_got, n_req):
@@ -3987,10 +4000,11 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 # the prompt tokens of the wrong records (their place scaled by the measured prompt tokens) name the passes that computed them
                 _pn = int(_tm.get("prompt_n") or 0)
                 _at = canary_positions(_pf_text, _canary_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_canary_want) * _canary) for i in _miss]
-                row["note"] = canary_note(_got, _canary_want, _miss, _at, bool(_pn), pass_plan(open(logf, errors="replace").read()), _cut) + " | " + str(row.get("note") or "")
+                _om = canary_omitted(row["output"], _canary_want, _miss)
+                row["note"] = canary_note(_got, _canary_want, _miss, _at, bool(_pn), pass_plan(open(logf, errors="replace").read()), _cut, _om) + " | " + str(row.get("note") or "")
                 if _got < len(_canary_want):
                     row["ok"] = 0
-                    print(col("1;91", f"    CANARY {'CUT' if _cut else 'FAILED'}: {_got} of {len(_canary_want)} record codes right" + (f", {_cut[1]} reached in {_cut[0]} tokens" if _cut else "") + f"; wrong: records {_miss} at about tokens {_at}"), flush=True)
+                    print(col("1;91", f"    CANARY {'CUT' if _cut else 'FAILED'}: {_got} of {len(_canary_want)} record codes right" + (f", {_cut[1]} reached in {_cut[0]} tokens" if _cut else "") + f"; wrong value: records {[i for i in _miss if i not in _om]}, omitted: {_om}, at about tokens {_at}"), flush=True)
                 else:
                     print(col("1;92", f"    canary: {_got} of {len(_canary_want)} record codes right"), flush=True)
             return row
@@ -6181,9 +6195,10 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
             _got, _miss, _cut = canary_verdict(txt, _can_want, int(t.get("predicted_n") or 0), int(rq.get("max_tokens") or rq.get("n_predict") or 0)); _pn = int(t.get("prompt_n") or 0)
             _at = canary_positions(_ctext, _can_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_can_want) * _can) for i in _miss]
             _lgp = os.path.join(QDIR, f"{a.campaign}.remote.server.log")
-            rows[-1]["note"] = canary_note(_got, _can_want, _miss, _at, bool(_pn), pass_plan(open(_lgp, errors="replace").read(), len(rows) - 1) if os.path.exists(_lgp) else "", _cut) + " | " + rows[-1]["note"]
+            _om = canary_omitted(txt, _can_want, _miss)
+            rows[-1]["note"] = canary_note(_got, _can_want, _miss, _at, bool(_pn), pass_plan(open(_lgp, errors="replace").read(), len(rows) - 1) if os.path.exists(_lgp) else "", _cut, _om) + " | " + rows[-1]["note"]
             if _got < len(_can_want): rows[-1]["ok"] = 0
-            print(f"request {r}: canary {_got} of {len(_can_want)} record codes right" + (f", CUT: {_cut[1]} records reached in {_cut[0]} tokens" if _cut else "") + (f"; wrong: records {_miss} at about tokens {_at}" if _miss else ""), flush=True)
+            print(f"request {r}: canary {_got} of {len(_can_want)} record codes right" + (f", CUT: {_cut[1]} records reached in {_cut[0]} tokens" if _cut else "") + (f"; wrong value: records {[i for i in _miss if i not in _om]}, omitted: {_om}, at about tokens {_at}" if _miss else ""), flush=True)
         if err: print(f"request {r}: server error: {err}")
         print(f"request {r}: prompt {t.get('prompt_n')} tokens {t.get('prompt_per_second') or 0:.1f} t/s | decode {t.get('predicted_n')} tokens {t.get('predicted_per_second') or 0:.2f} t/s"
               f" | {len(w)} words, distinct 4-grams {len(g4)}{' LOOP' if loop else ''}")
