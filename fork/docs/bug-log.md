@@ -1127,6 +1127,13 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | canary t11 (15:39-15:41, rows 43446/43447) | e2g-lm-canary: run 1 60/60 exact; run 2 `NaN logits at generated token 0`. Both runs shrink the rings at decode start (876.6 -> 385.2 MiB, rows behind moved, 17148 cells): not the source alone. Run 2 only: the zone starts at 5824.6 MiB (left by run 1; run 1 started at 33.0) and inside the layer-major walk, after layer 0 was queued, "1105.0 MiB of rows moved up by 61.0 MiB, ranges overlap: copied from the end in chunks of 61.0 MiB" (4 blocks taken, 4 given back) on both cards. Same move in t7 and t10 failures. Suspect: a zone move inside the walk while a queued graph writes or views the old rows (stale views or a race with the copy). t12 traps aimed at it: stale view, kv-move-check, SET_ROWS rows; cell e2g-lm-canary with --moe guard=1,kv-move-check=1 |
 | tool bug (15:07) | kv-dump-<card>-<k>.bin had no per-server name: chain60's Qwen4 kv-dump cell overwrote the Ergo CUDA0 dumps in bench/ (a Qwen4 file read with Ergo's row layout showed a "jump" every 5th row). t12: kv-dump-<start>-<card>-<k>.bin |
 
+- **t12 (2026-12-07, build rel_ergo_t12):** reproduced. `e2g-lm-canary` run 1 60/60 (row 43458), run 2 0/60 after 4 tokens (row 43459). Same shape as t11:
+  run 2 starts with the zone high (5824.6 MiB on CUDA0), and at the start of pass 3 (13760 cells in use) the zone moves up by only 61 MiB under 1105 MiB of rows:
+  `ranges overlap: copied from the end in chunks of 61.0 MiB`. Run 1's moves inside the walk were 2008 and 3783 MiB (no overlap) and it answered right.
+  Both failing runs (t11, t12) have the overlapping move; no passing run has it. Read so far: kv_move_bytes copies chunk by chunk, each synchronous
+  (cudaMemcpyAsync + cudaStreamSynchronize on the per-thread stream), and the caller drains the scheduler first; no fault found by reading.
+  The guard cell (`e2g-lm-canary-guard`, kv-move-check=1) reads each chunk back: next in this list.
+
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , OPEN (part fixed: f932aca48 lends the state rows; second consumer found)
 
 | | |
