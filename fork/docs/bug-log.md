@@ -1214,6 +1214,8 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | class | answer-exactness (a repeat of one prompt must give the same text, draft or not) |
 | pair (t11, rows 43437-43440) | no-draft (spec-auto=0) run 2 parts at char 68 as well (43438), like MTP (43440): the draft verify is not the source. The run-2 KV dump differs from run 1 from cell 0 (another prompt path on the 8 GB chain), so the pass-boundary rule of bug 29 does not apply |
 | next | canary cells (chain62: --canary 14k --canary-k 60, no-draft and MTP): all 60 records exact = near-tie drift (then the 2% repeat-parts rule is replaced by a logit-margin check); wrong records name the damaged passes |
+| canary (t11, t12) | no-draft: 60/60 in both runs of t12 (43460/43461, 93.8 / 104.5 o/s), so its run-2 part at char 68 is near-tie drift, not damage. MTP: 59/60 in t11 (43452), one wrong record. The off-lm Ergo canary also missed 1 record (59/60, 43449), so a single miss is not draft-specific |
+| next | MTP 59/60 against stock on the same canary prompt (a stock miss = the model's own error); the 2% repeat-parts rule gives way to the canary score |
 
 ## 36. Harness: the remote (W10) path dropped --canary: rows 43441/43442 ran the normal 12k prompt , FIXED (verify pending)
 
