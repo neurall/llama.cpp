@@ -151,6 +151,7 @@ static std::atomic<uint64_t> g_vram_out_n{0}, g_vram_out_b{0};
 extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n);   // committed on first touch (defined before ggml_backend_sched_free)
 extern "C" GGML_API void   ggml_lazy_free_fork(void * p);
 extern "C" GGML_API void ggml_backend_vram_guard_fork(int mode) { g_vram_guard.store(mode); }
+extern "C" GGML_API int  ggml_backend_vram_guard_mode_fork(void) { return g_vram_guard.load(); }   // >0: the pool owns the cards, a device buffer outside it is a bug
 extern "C" GGML_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes) { *n = g_vram_out_n.load(); *bytes = g_vram_out_b.load(); }
 
 static void vram_guard_report(int mode, const char * what, size_t size) {
