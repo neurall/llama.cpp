@@ -1775,6 +1775,7 @@ private:
         if (ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
             try {
                 spec.reset(common_speculative_init(params_base.speculative, params_base.n_parallel));
+                llama_moe_set_opt("spec-on", spec ? "1" : "0");   // fork: the target park runs only beside a speculative decoder (llama-park-fork.h, bug-log 24/32)
                 // fork: --moe spec-arbiter=1: a lookup proposal is kept only when its window is expected to give at least the model draft's tokens per
                 // time (spec_keep_lookup_fork); else the model drafts this round. Off: the first source with a proposal ends the round's drafting
                 if (spec && [] { const char * o = llama_moe_get_opt("spec-arbiter"); return o && atoi(o) > 0; }()) {

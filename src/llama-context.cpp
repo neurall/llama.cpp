@@ -1,6 +1,7 @@
 #include "../ggml/src/ggml-sim-fork.h"
 #include "../ggml/src/ggml-evlog-fork.h"
 #include "llama-context.h"
+#include "llama-park-fork.h"
 #include "llama-layermajor-fork.h"
 #include "llama-lmdense-fork.h"
 #include "llama-model.h"
@@ -1361,6 +1362,7 @@ void * llama_moe_cache_tgt_state_new_fork();
 void   llama_moe_cache_tgt_state_swap_fork(void * st);
 void   llama_moe_cache_tgt_state_free_fork(void * st);
 bool   llama_moe_cache_tgt_park_fork();
+void   llama_moe_cache_park_count_fork(int key, int64_t us);
 int32_t llama_bell_max_tok_fork(const struct llama_context * ctx);
 struct tgt_park_slot {
     llm_graph_result_ptr res;              // while the slot is the current one: a spare, the context's gf_res_prev holds its graph
@@ -4818,8 +4820,10 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     // context's own scheduler as without the park. Prompt passes and single-token decode of a context with no draft built a scheduler per shape, again
     // after every drop: ~0.5 s each, q35 prompt 4599 against 8123 t/s, GLM 5.3 two cards 878 against 1021 (bug-log 24 and 32, bisect: 9f8c6df10)
     const bool park_started = [&] { auto it = g_tgt_park.find(this); return it != g_tgt_park.end() && it->second.cur >= 0; }();
-    const bool verify_call  = n_outputs > 1 && (int) ubatch.n_tokens <= llama_bell_max_tok_fork(this);
-    if (cparams.moe_cache && !cparams.ctx_other && cparams.moe_cache_started && !moe_alias_bufs.empty() && llama_moe_cache_tgt_park_fork() && (park_started || verify_call)) {
+    // spec-on: the server holds a speculative decoder (set after common_speculative_init, a fact of this start; llama-park-fork.h, tests/test-park-fork.cpp)
+    const bool spec_on = [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }();
+    const bool park_run = tgt_park_runs(park_started, spec_on, (int32_t) ubatch.n_tokens, (int32_t) n_outputs, llama_bell_max_tok_fork(this));
+    if (cparams.moe_cache && !cparams.ctx_other && cparams.moe_cache_started && !moe_alias_bufs.empty() && llama_moe_cache_tgt_park_fork() && park_run) {
         static bool said = false;
         if (!park_started && !said) { said = true; LLAMA_LOG_WARN("%s: target park starts: a verify call of %d tokens (%d output rows); calls before it ran on the context's own scheduler\n", __func__, (int) ubatch.n_tokens, (int) n_outputs); }
         const int o   = n_outputs > 0;
@@ -4846,12 +4850,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             if (s.st) { llama_moe_cache_tgt_state_swap_fork(s.st); }   // its graph's host chains and epochs back in force (the globals' empty set goes to the slot)
             if (gf_res_prev[o]->get_max_nodes() != (int64_t) sched_params_cur.max_nodes) { gf_res_prev[o]->set_max_nodes(sched_params_cur.max_nodes); active = false; }
             if (!sched) {   // a size seen first (or dropped): a scheduler of its own, placed in the pool as the context's (apply_moe_alias)
+                const int64_t t_sn = ggml_time_us();
                 sched.reset(ggml_backend_sched_new(backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), sched_params_cur.max_nodes,
                                                    sched_params_cur.parallel, sched_params_cur.op_offload));
                 ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
                 ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
                 apply_moe_alias();
                 active = false;
+                llama_moe_cache_park_count_fork(key, ggml_time_us() - t_sn);   // hot path counter: schedulers the park built this request (log letter h)
             }
             gf_res_prev_active = active ? gf_res_prev[o].get() : nullptr;
             p.cur = key; p.cur_o = o;

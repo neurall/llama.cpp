@@ -12488,6 +12488,17 @@ static void rp_request_begin(moe_cache * mc) {
     ggml_xstage_trace_set_fork(moe_log_has("h") ? 1 : 0);   // -dbg: one line per copy that crossed in pieces
 }
 // the request's cross-card staging (log letter h, run.py -dbg): copies, those in pieces, bytes, fallbacks to the peer copy, host time to issue them
+// hot path counter of the target park (llama_context::process_ubatch): schedulers built since the last request end and their time. Without a draft the count
+// must be 0 (bug-log 24/32); with one, a count that grows request after request means the park is dropped too often
+static std::atomic<uint64_t> g_park_n{0}, g_park_us{0};
+void llama_moe_cache_park_count_fork(int key, int64_t us) {
+    g_park_n.fetch_add(1, std::memory_order_relaxed); g_park_us.fetch_add((uint64_t) std::max<int64_t>(0, us), std::memory_order_relaxed);
+    if (moe_log_has("h")) { LLAMA_LOG_WARN("moe-cache: hot path park: a scheduler for calls of %d tokens (%s output rows) built in %.1f ms\n", key / 2, key % 2 ? "with" : "no", us / 1000.0); }
+}
+static void park_request_line() {
+    const uint64_t n = g_park_n.exchange(0), us = g_park_us.exchange(0);
+    if (n > 0) { LLAMA_LOG_WARN("moe-cache: hot path park, request: %llu schedulers built for new call sizes, %.1f ms\n", (unsigned long long) n, us / 1000.0); }
+}
 static void xstage_request_line() {
     uint64_t v[6];
     ggml_xstage_stats_fork(v, 1);
@@ -12497,6 +12508,7 @@ static void xstage_request_line() {
 }
 static void rp_request_measure() {   // request end: this request's fall of available RAM
     xstage_request_line();
+    park_request_line();
     if (g_req_avail0 == 0) { return; }
     const size_t end = ram_avail_bytes(), low = std::min(end, g_req_low.load());
     const size_t fell = g_req_avail0 > low ? g_req_avail0 - low : 0;
