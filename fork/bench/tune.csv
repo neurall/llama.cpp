@@ -16611,3 +16611,21 @@ ts,commit,line
 2026-12-07 11:25:35,700587bc4,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:16.86 3:13.98 -> 3 (not sure: the value in use stays, 8 slices each)"
 2026-12-07 11:30:16,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-12-07 11:32:10,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:38:40,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:38:40,700587bc4,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:234.13 3:183.32 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-07 11:39:54,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:39:54,700587bc4,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:234.13 3:183.32 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-07 11:39:54,700587bc4,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:221.31 1:104.47 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-07 11:46:38,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:49:35,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:53:15,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:55:58,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:55:58,700587bc4,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:866.79 3:769.82 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-07 11:58:00,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:58:00,700587bc4,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:58.93 3:52.58 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-07 11:59:05,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 11:59:05,700587bc4,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:58.93 3:52.58 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-07 12:01:40,ffe5a74b3c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 12:02:04,ffe5a74b3c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 12:03:54,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-07 12:04:20,700587bc4,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts

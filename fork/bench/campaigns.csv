@@ -15539,3 +15539,8 @@ rel_ergo_t3-lmg-off-pf12k1k,2026-12-07 11:19:07,bench /m/gl/3/GLM-5.3-Flash-GSQ-
 rel_ergo_t3-qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-07 11:24:15,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_ergo_t3 variants v test pf14k n=2,,
 rel_ergo_t3-k31-2gpu-32k-lm-pf32k,2026-12-07 11:25:51,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds rel_ergo_t3 variants v test pf32k n=2,,
 rel_ergo_t3-e2g-passes-split-pf12k1k,2026-12-07 11:32:41,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
+rel_ergo_t3-k31-2gpu-9k-planner-pf9k,2026-12-07 11:40:10,bench /m/k/1/Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf builds rel_ergo_t3 variants v test pf9k n=2,,
+rel_ergo_t3-lmg-off-pf12k1k,2026-12-07 11:49:58,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
+rel_ergo_t3-qwen4-1gpu-8g-ram32g-14k-1k-ours-draft-mtp-own-head-pf14k1k,2026-12-07 11:56:14,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_ergo_t3 variants v test pf14k n=2,,
+rel_q6a-glm35-pf12k1k,2026-12-07 12:00:22,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_q6a variants v test pf12k n=2,,
+rel_ergo_t3-glm35-pf12k1k,2026-12-07 12:02:20,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
