@@ -4983,6 +4983,10 @@ def store(row, build, test, rec, note, hw, vstr):
             if _du and row.get("ok", 1):   # bug-log 31: a no-draft row whose server picked a draft by itself
                 row["ok"] = 0; row["note"] = ("DRAFT UNASKED: " + _du + " | " + str(row.get("note") or ""))[:400]
                 print(f"DRAFT UNASKED in {build}: {_du[:120]} (the row asked for no draft), row stored as failed", flush=True)
+            _rp = __import__("runcheck").refused_pass_ran(_lt)
+            if _rp and row.get("ok", 1):   # bug-log 29: a layer-major chunk the KV slot refused ran all the same
+                row["ok"] = 0; row["note"] = ("REFUSED PASS RAN: " + _rp + " | " + str(row.get("note") or ""))[:400]
+                print(f"REFUSED PASS RAN in {build}: {_rp[:120]}, row stored as failed", flush=True)
             if _dm and row.get("ok", 1):   # bug-log 20: a draft row that ran without its draft
                 row["ok"] = 0; row["note"] = ("NO DRAFT: " + _dm + " | " + str(row.get("note") or ""))[:400]
                 print(f"NO DRAFT in {build}: {_dm[:120]} (the row asked for a draft), row stored as failed", flush=True)

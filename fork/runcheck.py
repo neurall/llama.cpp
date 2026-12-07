@@ -200,6 +200,19 @@ def draft_unasked(args, log_text):
     return log_text[i:log_text.find("\n", i) if log_text.find("\n", i) >= 0 else None][:200]
 
 
+def refused_pass_ran(log_text):
+    """a pass size the KV slot refused that a layer-major call ran all the same (bug-log 29, class two-fits: the chunk came from another fit than the
+    slot's; NaN or an illegal address followed in 2 of 3 such runs), or '' """
+    import re
+    for m in re.finditer(r"kv-tail \S+: a (\d+)-token pass ending at \d+ cells is refused", log_text or ""):
+        j = log_text.rfind("chunks of at most ", 0, m.start())
+        k = log_text.find("decode: layer-major: ", m.end())
+        nxt = log_text.find("is refused", m.end())
+        if j >= 0 and k >= 0 and (nxt < 0 or k < nxt) and log_text[j + 18:j + 18 + len(m.group(1))] == m.group(1):
+            return log_text[log_text.rfind("\n", 0, m.start()) + 1:m.end()][-150:]
+    return ""
+
+
 def draft_missing(args, log_text):
     """the log line that says the draft the row asked for is not running, or '' (a row without draft args: '')"""
     if not draft_asked(args) or not log_text:
