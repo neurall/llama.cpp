@@ -22439,7 +22439,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
                 const double mu = g_pp_pmu[path], sd = std::sqrt(std::max(0.0, g_pp_var[path]));
                 // (a tiny call on the stream family ran on the CPU: its time says nothing about a stream. The 2-token call at start, priced against the uncalibrated link rate, left the upload coefficient about 17x low)
                 // nor does a tiny decode-chain call teach its arm: the 2-token start call (cold kernels, 420 ms) put a 100-token GLM call at 13.9 s and the stream won it (2026-11-10)
-                const bool streamed = n1 >= PP_MIN_BATCH || path == PP_CHAIN;
+                const bool streamed = pp_call_teaches(n1);   // no chain exemption: see pp_call_teaches
                 if (g_pp_cal_on[path] > 0.0 && mu > 0.0 && streamed) {   // it ran on its prior: the prior's miss prices the never-run arms of this size (rls_prior_cal)
                     const double est = mu / g_pp_cal_on[path];
                     g_pp_cal[pp_bucket(n1)] = took / est;
