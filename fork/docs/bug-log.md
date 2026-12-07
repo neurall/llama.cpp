@@ -1022,6 +1022,8 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified (rel_ergo_t9, 827f78885, 13:25-13:29, same session) | q35-def: rel17509 8361 / 8927 i/s, 173.8 / 173.6 o/s; t9 7920 / 8816 i/s, 172.9 / 173.0 o/s (rows 43348-43351; t7 was 4298 / 6024, 157 / 164). No "target park starts" and no "hot path park" line in the t9 log. Run 1 stays 5% under rel17509 (7920 vs 8361; with tgt-park=0 the same: 7998 vs 8245), run 2 1%: not the park, noted |
 | fix 3 | 8da35cee3: a request that does not draft never uses the park, started or not (opt draft-req) |
 
+| verified 32 (rel_ergo_t9, 13:30) | glm35 two cards 1011 / 1068 i/s, 27.8 / 28.8 o/s (rows 43358/43359; t7 878 / 974, k31rc2 1021 / 1068). Draft mode keeps the park: Qwen4 own-head MTP t9 85.9 / 106.4 o/s against t7 82.9 / 93.9 (43362-43365), prompt 2586 / 2048 against 2895 / 2161 i/s (run 1 -11%: one pair, to repeat in t10) |
+
 ### Class fixes of 2026-12-07 (user: "bug fix shall consult buglog and try solve bug class not just instance")
 
 | class | entries | class-wide guard added |
@@ -1139,7 +1141,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | verify 2 (rel_ergo_t8_w10, start 3) | Qwen3.8: "none 125.27 ms/token x4 ... KV room: mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf: 130816 q4_0 tokens without it, 10650 with it, model maximum 262144: out"; rows 43340/43341 pass 263/255 i/s, 8.3/9.2 o/s. w10reg t8_w10 556/543 i/s, 32.4/33.2 o/s against pkg_mtp_w10 530/527, 32.3/32.9 (43344-43347) |
 | review note (bug 30) | the state-row ask uses llama-context's ram_margin_bytes (4 GiB, a fixed constant, older than this fix) and the pool ram_floor_bytes (zone watermarks): margin >= floor on PC1 (3.77) and W10 (<= 64 MiB), so the pin cannot land under the floor; one threshold for both is open |
 
-## 32. GLM 5.3 3.5bit two cards: prompt about 10% and decode about 6% below rel_q6a , FIXED (verify pending, 6ec86fc29: target park, bug 24)
+## 32. GLM 5.3 3.5bit two cards: prompt about 10% and decode about 6% below rel_q6a , FIXED, verified on rel_ergo_t9 (target park, bug 24)
 
 | | |
 |---|---|
