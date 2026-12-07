@@ -1,0 +1,50 @@
+// the draft a start uses (common/spec-auto-fork.h): which files beside a target are its drafts, and the measured pick
+#include "../common/spec-auto-fork.h"
+
+#include <cstdio>
+
+static int g_fail = 0;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+int main() {
+    spec_auto_meta tgt; tgt.arch = "qwen3next"; tgt.n_embd = 2048; tgt.n_vocab = 151936; tgt.bytes = 18ull << 30;
+
+    spec_auto_meta head; head.arch = "qwen4exp"; head.n_embd = 2048; head.n_vocab = 151936; head.bytes = 2ull << 30; head.mtp = true;
+    CHECK(spec_auto_compatible(tgt, head));                         // a shared MTP head (Qwen3.8 Flash-Next, 1.9 GB)
+
+    spec_auto_meta big = head; big.bytes = 16ull << 30; big.n_embd = 5120;
+    CHECK(!spec_auto_compatible(tgt, big));                         // Qwen3.8-27B with its own MTP layers in the same directory: another model
+
+    spec_auto_meta wide = head; wide.n_embd = 4096;
+    CHECK(!spec_auto_compatible(tgt, wide));                        // an MTP head of another width
+
+    spec_auto_meta dsp; dsp.arch = "dflash"; dsp.n_embd = 1024; dsp.n_vocab = 151936; dsp.bytes = 1ull << 30; dsp.dflash = true;
+    CHECK(spec_auto_compatible(tgt, dsp));                          // DSpark: its own width is fine
+
+    spec_auto_meta voc = dsp; voc.n_vocab = 129280;
+    CHECK(!spec_auto_compatible(tgt, voc));                         // another vocabulary
+
+    spec_auto_meta plain = head; plain.mtp = false;
+    CHECK(!spec_auto_compatible(tgt, plain));                       // a small plain model: not a kind the engine drafts with by itself
+
+    // the pick: never measured first, in the order given
+    const std::vector<std::string> names = { "mtp-a.gguf", "dspark.gguf", "none" };
+    CHECK(spec_auto_pick(names, { {}, {}, {} }) == 0);
+    CHECK(spec_auto_pick(names, { { 10.0, 2 }, {}, {} }) == 1);
+    CHECK(spec_auto_pick(names, { { 10.0, 2 }, { 12.0, 1 }, {} }) == 2);
+    // all measured: the lowest time per token (a draft slower than none loses)
+    CHECK(spec_auto_pick(names, { { 10.0, 2 }, { 12.0, 1 }, { 9.0, 3 } }) == 2);
+    CHECK(spec_auto_pick(names, { { 8.0, 2 }, { 12.0, 1 }, { 9.0, 3 } }) == 0);
+
+    // records
+    spec_auto_rec r = spec_auto_rec_parse("10.5 3");
+    CHECK(r.n == 3 && r.ms_tok > 10.49 && r.ms_tok < 10.51);
+    r = spec_auto_rec_add(r, 6.5);
+    CHECK(r.n == 4 && r.ms_tok > 9.49 && r.ms_tok < 9.51);
+    CHECK(spec_auto_rec_parse(spec_auto_rec_str(r).c_str()).n == 4);
+    CHECK(spec_auto_rec_parse(nullptr).n == 0);
+    CHECK(spec_auto_rec_add({}, 0.0).n == 0);
+
+    if (g_fail == 0) { printf("test-spec-auto-fork: all passed\n"); }
+    return g_fail == 0 ? 0 : 1;
+}
