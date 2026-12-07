@@ -350,7 +350,17 @@ static void x5_sims() {
     }
 }
 
+// pp_call_teaches: a call under PP_MIN_BATCH (a chain by rule) teaches no arm, the prompt chain included (rc3c Qwen4 8 GB: the 4-token call after a 13k prompt
+// priced the next 13k prompt on the prompt chain at 4.2 s, it took 10.8 s). The old rule (n1 >= PP_MIN_BATCH || path == PP_CHAIN) let the chain learn from it.
+static void teach_rule() {
+    check("a 4-token call teaches nothing", !pp_call_teaches(4.0), 4);
+    check("a 2-token start call teaches nothing", !pp_call_teaches(2.0), 2);
+    check("a 32-token pass teaches", pp_call_teaches(32.0), 32);
+    check("a 1963-token pass teaches", pp_call_teaches(1963.0), 1963);
+}
+
 int main() {
+    teach_rule();
     x23_replays();
     x23_sims();
     x4_sims();

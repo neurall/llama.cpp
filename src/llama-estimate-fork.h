@@ -803,6 +803,10 @@ static inline int split_variant_pick(const double * took, const bool * ok, int n
 enum { PP_RING = 0, PP_MIX = 1, PP_CHAIN = 2, PP_DENSE = 3, PP_DEC = 4, PP_K = 5, PP_KN = 8, PP_LP = PP_K + PP_KN, PP_PATHS = PP_LP + 1 };
 static constexpr double PP_MIX_COLD = 4096.0;   // below it the prompt mix competes on its mean from the first request, above it only a trial (shortcut: a fixed size, the data has wins to 4.5k and losses at 12k; compute it from the cross-card traffic when 5-10k is measured)
 static constexpr double PP_MIN_BATCH = 32.0;   // GGML_OP_OFFLOAD_MIN_BATCH's default: under it a pass's experts run on the CPU, whichever path was planned
+// whether a prompt call of n1 tokens a pass teaches its path's model. A call under PP_MIN_BATCH ran a chain by rule (pp_path_rules), not by the posterior, and its
+// time is the fixed cost of one small call: the prompt chain learned from the 4-token call after a 13k prompt (Qwen4, 8 GB limits, rc3c 2026-12-07) and
+// priced the next 13k prompt at 4.2 s against 6.0 s for the stream that had run it in 5.4 s; the prompt chain took 10.8 s (1273 against 2565 i/s)
+static inline bool pp_call_teaches(double n1) { return n1 >= PP_MIN_BATCH; }
 
 // The planner's rules over the paths of a prompt call of n tokens, before the engine's own strike-outs (staging=0, the pool's refusals, the router switch).
 // ok: the candidates in, the paths left out. mu: the means; kn: rls_known per path; runs: the passes each path's model learned from; xo: R1's crossover (the measured
