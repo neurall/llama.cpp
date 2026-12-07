@@ -5381,10 +5381,10 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
             std::lock_guard<std::mutex> lk(g_xstage_mu);
             for (const auto & b : g_xstage[ctx_src->device][ctx_dst->device].big) { ring_min = std::min(ring_min, b.cap); }
         }
-        if (n > ring_min) {   // a new pin: what the RAM allows (read only here, a handful of times per slot)
+        if (n > ring_min) {   // a piece past what every slot holds: what the RAM allows now (a meminfo read, tens of us against a copy of milliseconds)
             const size_t unit = ggml_rampool_block_max_fork();
             piece = std::max(xstage_piece(n, ring_min, unit, unit ? ggml_backend_host_over_floor_fork() : 0, 2 * GGML_CUDA_XSTAGE_N_BIG), GGML_CUDA_XSTAGE_SMALL + 1);
-            if (piece < n) {   // the decision's line: a split copy (the pin lines below show what it pinned)
+            if (piece < n && piece > ring_min) {   // the decision's line, only when a new block is pinned for it (once per slot and size, not per copy)
                 GGML_LOG_WARN("%s: %.0f MiB CUDA%d -> CUDA%d crosses in pieces of %.0f MiB (RAM pool block %.1f MiB, smallest staging block %.0f MiB)\n", __func__,
                               n / 1048576.0, ctx_src->device, ctx_dst->device, piece / 1048576.0, unit / 1048576.0, ring_min / 1048576.0);
             }
