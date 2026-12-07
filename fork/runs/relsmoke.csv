@@ -29,3 +29,4 @@ qwen4-1gpu-8g-ram32g-canary-mtp,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ra
 e2g-lm-canary-guard,ergo,2,pf12k1k,1024,"--moe layer-major=1,guard=1,kv-move-check=1","--clean-state --canary 15k --canary-k 60 --nothink"
 ink2m-w10sim-12k-canary-border,ink2m,2,pf12k1k,1024,"--moe sim-vram=7065,sim-ram=25190,spec-auto=0,kv-border=1","--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
 ink2m-w10sim-12k-canary,ink2m,2,pf12k1k,1024,"--moe sim-vram=7065,sim-ram=25190,spec-auto=0","--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
+ink2m-w10sim-12k-canary-kvdump,ink2m,1,pf12k1k,1024,"--moe sim-vram=7065,sim-ram=25190,spec-auto=0,kv-dump=p1","--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
