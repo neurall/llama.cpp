@@ -1174,6 +1174,22 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
     that names no record is LOST, never CUT (tests test_lost_tail_is_damage, test_garbage_at_limit_is_not_cut).
   - Controls queued (chain84): noreuse on passes (e2g-off-canary-noreuse: same bug or another?), noreuse + GGML_SCHED_NAN_CHECK=1 (a race at all?),
     noreuse layer-major again (same first lost record?).
+  - **Cause found (2026-12-07 21:20, kv-dump pair rows 43536 lm / 43538 passes, both no graph reuse, request 1):** on CUDA0 the first full-attention
+    layer's cells 5728-11455 (chunk 2 of 3) hold chunk 3's K/V: lm row 8000 equals the passes run's row 13728 bit for bit. Chunks 1 and 3 match passes,
+    and later layers carry the same misplaced rows. Chunk 2's graph ran on chunk 3's inputs (state rows), with its own k_idxs.
+    Mechanism: the scheduler queues host-resident user inputs as async uploads behind the card's stream ("the caller synchronizes before setting new
+    inputs"). Passes mode synchronizes every pass (split timing). Layer-major queues a group's chunk graphs back to back: chunk 3's set_inputs rewrote
+    the host input memory while chunk 2's upload still waited behind chunk 1. Deterministic: the GPU is always behind the host there.
+  - **Fix (engine 8c827c326, class: an async upload whose host source the caller rewrites before it ran):** every async upload from host memory
+    (user inputs and CPU split outputs) marks its backend. One event per split is recorded behind its input copies.
+    ggml_backend_sched_inputs_settle_fork waits for it before every set_inputs (process_ubatch, K-shift). The wait ends when the graph before ran,
+    so one graph of overlap stays. Measuring line: `layer-major: input writes that waited for the uploads of the graph before: N, S s waiting`.
+    Class guard: fork/tests/test_host_input_upload_lint.py (every async host-source upload marked, settle and synchronize clear it, every set_inputs
+    settles first; fails on 1c7a99e15 with 5 problems).
+  - Open: 29a (this one: no graph reuse, run 1, records LOST) is explained. 29b (graph reuse on, run 2, NaN in decode, also with GGML_SCHED_DRAIN=1,
+    row 43529) is not proven to be the same race: the drain covers the user-input path. Verify both on t16: e2g-lm-canary-noreuse, e2g-lm-canary
+    4 runs, day power and -pl 100. Limit: the marks are per scheduler; chunks of one call on two schedulers over shared host memory are not covered.
+    Device-to-host state rows (tensor_get_async into the state) rely on the synchronize at a group's start.
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verified t13, build rel_ergo_t13_zone_door)
 
