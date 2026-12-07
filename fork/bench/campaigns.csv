@@ -15556,3 +15556,6 @@ rel17509-q35-def-pf12k1k,2026-12-07 12:40:46,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-h
 rel_ergo_t7-q35-def-pf12k1k,2026-12-07 12:41:47,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
 rel_ergo_t7-ds-i-sp-pf14k1k,2026-12-07 12:42:34,bench /m/ds/DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf builds rel_ergo_t7 variants v test pf14k n=2,,
 rel_ergo_t7-rg8g-qwen4-12k-pf12k1k,2026-12-07 12:45:30,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
+rel17509-q35-def-pf12k1k,2026-12-07 12:47:43,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel17509 variants v test pf12k n=2,,
+rel_ergo_t7-q35-def-pf12k1k,2026-12-07 12:48:36,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
+rel_ergo_t7-e2g-lm-poison-pf12k1k,2026-12-07 12:49:54,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t7 variants v test pf12k n=2,,
