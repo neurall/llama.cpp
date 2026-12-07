@@ -19772,6 +19772,7 @@ void llama_moe_cache_step_fork() {
     static int64_t st_sum[8] = {0};
     static int64_t st_n = 0;
     static int64_t st_pick = 0, st_lock = 0, st_sort = 0, st_npick = 0, st_njob = 0, st_npend = 0;
+    static int64_t st_v2 = 0, st_v2ref = 0, st_v2cold = 0, st_v2lock = 0, st_nv2 = 0;   // pool-v2 swaps inside the schedule section (LLAMA_STEP_TIME)
     int64_t st_last = st_on ? ggml_time_us() : 0;
     int st_cur = -1;
     auto step_mark = [&](int k) {
@@ -19788,7 +19789,10 @@ void llama_moe_cache_step_fork() {
                 st_sum[0] / 256.0, st_sum[1] / 256.0, st_sum[2] / 256.0, st_sum[3] / 256.0, st_sum[4] / 256.0, st_sum[5] / 256.0, st_sum[6] / 256.0, st_sum[7] / 256.0);
             LLAMA_LOG_WARN("step schedule (a step): sort %.0f us of %.1f pending, pick %.0f us in %.1f picks, lock %.0f us for %.1f jobs\n",
                 st_sort / 256.0, st_npend / 256.0, st_pick / 256.0, st_npick / 256.0, st_lock / 256.0, st_njob / 256.0);
+            LLAMA_LOG_WARN("step schedule pool-v2 (a step): %.0f us in %.1f swaps, of it heat refresh %.0f, coldest rebuild %.0f, queue lock %.0f\n",
+                st_v2 / 256.0, st_nv2 / 256.0, st_v2ref / 256.0, st_v2cold / 256.0, st_v2lock / 256.0);
             st_pick = st_lock = st_sort = st_npick = st_njob = st_npend = 0;
+            st_v2 = st_v2ref = st_v2cold = st_v2lock = st_nv2 = 0;
             for (auto & v : st_sum) { v = 0; }
         }
     } };
@@ -20436,7 +20440,9 @@ void llama_moe_cache_step_fork() {
             }
             if (ls.v2u) {   // pool-v2: a window of the heap near its heat target, free first, else over residents colder than it by the pay-back margin
                 if (mc->v2.gap_step != mc->n_steps) { size_t mg = 0; for (const auto & g : mc->v2.main.gaps) { mg = std::max(mg, g.second); } mc->v2.max_gap = mg; mc->v2.gap_step = mc->n_steps; }
-                if (pv2_dist_due(mc->n_steps, mc->v2.heat_step)) { pv2_refresh(mc, false, false); mc->v2.heat_step = mc->n_steps; }   // the targets and every resident's heat: the first step and every 64 (a per-step pass over every resident cost decode time)
+                const int64_t tv0 = st_on ? ggml_time_us() : 0;
+                struct st_v2_end { bool on; int64_t t0; int64_t & sum; int64_t & n; ~st_v2_end() { if (on) { sum += ggml_time_us() - t0; ++n; } } } st_v2e { st_on, tv0, st_v2, st_nv2 };
+                if (pv2_dist_due(mc->n_steps, mc->v2.heat_step)) { pv2_refresh(mc, false, false); mc->v2.heat_step = mc->n_steps; if (st_on) { st_v2ref += ggml_time_us() - tv0; } }   // the targets and every resident's heat: the first step and every 64 (a per-step pass over every resident cost decode time)
                 const int64_t hx = pv2_heat(mc, ls, id, false, 0.0);
                 optime_t _os(OP_SWAP);
                 static const bool heatplace = [] { const char * x = moe_opt("pv2-heatplace"); return x && atoi(x) != 0; }();   // as the stream: free gap, else the coldest (fallback below)
@@ -20459,6 +20465,7 @@ void llama_moe_cache_step_fork() {
                     const bool spent = ce != cold.end() && cur[{ ls.v2n, ls.v2u }] >= ce->second.size();
                     if (cold_step == UINT64_MAX || mc->n_steps >= cold_step + cold_every || mc->n_steps < cold_step || spent) {
                         optime_t _oc(OP_SWAP_COLD);
+                        struct st_c_end { bool on; int64_t t0; int64_t & sum; ~st_c_end() { if (on) { sum += ggml_time_us() - t0; } } } st_ce { st_on, st_on ? ggml_time_us() : 0, st_v2cold };
                         cold.clear(); cur.clear(); cold_step = mc->n_steps;
                         static const bool land_too = [] { const char * x = moe_opt("pv2-swap-land"); return x && atoi(x) != 0; }();   // --moe pv2-swap-land=1: landing residents too (GLM 3.5 +1.5%, Qwen3.8 IQ3_S -1%: first request hit 90.2-90.7 vs 92.1-93.0%; off until the cause is known)
                         for (int hk = 0; hk < (land_too ? 2 : 1); ++hk) {
@@ -20513,7 +20520,9 @@ void llama_moe_cache_step_fork() {
                 pv2_take(mc, in_land ? mc->v2.land : mc->v2.main, pkf, li, id, hx, true);
                 ls.slot_in_flight[id] = true;
                 ls.queued[id]         = 1;
+                const int64_t tl2 = st_on ? ggml_time_us() : 0;
                 std::lock_guard<std::mutex> wlk(mc->wmtx);
+                if (st_on) { st_v2lock += ggml_time_us() - tl2; }
                 upload_job sj { li, id, id };
                 sj.t_queued = ggml_time_us();
                 mc->todo.push_back(sj);
