@@ -1094,7 +1094,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | class | strided-copy (with 15: concat on strided quantized views). Class guard: tests/test-run2d-fork.cpp, every run formed from random batches is a valid 2D copy; fails on the old rule |
 | verify | relsmoke lmg-off at day power and at -pl 100 (night crash) |
 
-## 29. Ergo two cards lm-split: NaN logits or garbage in request 2 , FIX IN TEST (writer: ring DMAs outside the range map, engine 1c7a99e15)
+## 29. Ergo two cards lm-split: NaN logits or garbage in request 2 , OPEN (t15: the ring-DMA fix closed a real hole but not this bug)
 
 | | |
 |---|---|
@@ -1156,6 +1156,13 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
     every zone move drains the scheduler first, so they are safe today. They should enter the same door.
   - Verify: e2g-lm-canary 4 runs 60/60 with no trap, guard off, at day power and at -pl 100. Fence count > 0 at run 2's overlapping move. Prompt i/s within
     noise of t14.
+- **t15 result (rel_ergo_t15_dmafence = 1c7a99e15, 19:34-19:42, day power):** e2g-lm-canary run 1 60/60 (43516, 234.7 i/s = t14), run 2 `NaN logits at
+  generated token 0` (43517). Same overlapping 61 MiB move at 3.53.855 (group 0, pass 3 start). No `pool-map: stalls` line: no fence fired, no move waited
+  for a DMA, and no planned copy lost its block. The move ran before any cstream copy of the call. So the ring DMAs were a real gap of the class (kept), not
+  this bug's writer. K3.1 32k on t15: 77.3 / 76.9 i/s (t14 76.0 / 74.5), no regression.
+  - Next (env A/B on the t15 binary, cells e2g-lm-canary-drain and -noreuse): GGML_SCHED_DRAIN=1 (async user inputs: set_inputs of graph k+1 over host
+    memory graph k's H2D copy still reads, pipeline parallelism off so events are NULL) and LLAMA_GRAPH_REUSE_DISABLE=1 (a reused graph keeping KV addresses
+    from before the move).
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verified t13, build rel_ergo_t13_zone_door)
 
