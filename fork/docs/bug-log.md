@@ -1140,3 +1140,12 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | test | tests/test-rampool-fork.cpp: request 1's numbers ask under 0.2 GiB (was 3.68); measured-zero request; existing K3.1 case unchanged |
 | class | pool-owner (host side): one fall counted by two rules (the start's give-back and the resize's under-floor give-back). 3rd in this class after 25 and 30 |
 | risk | a request whose kept part is freed after its end and taken again in the next request: the start under-gives; the next request's end line shows it (lowest available under the floor) |
+
+## 34. Build break: libllama link failed on ram_under_floor_report (c6167d693, 77063c973) , FIXED 20b2ce80f
+
+| | |
+|---|---|
+| found | 2026-12-07 13:40 build rel_ergo_t7 (PC1) and rel_ergo_t8_w10 (W10, BUILD_CPU_FAILED) |
+| cause | a static forward declaration inside one anonymous-namespace block of llama-moecache-fork.cpp and the definition outside it: two functions, one never defined. My pre-build check was clang -fsyntax-only, which does not link |
+| solved | one definition at the point of use (20b2ce80f) |
+| class | check gap: a syntax check passes what the link refuses. Rule: a fix that adds a forward declaration or a new cross-file symbol builds the library target (cmake --build build-dev --target llama) before the commit goes to a release build |
