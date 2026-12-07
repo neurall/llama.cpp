@@ -1094,7 +1094,7 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 | class | strided-copy (with 15: concat on strided quantized views). Class guard: tests/test-run2d-fork.cpp, every run formed from random batches is a valid 2D copy; fails on the old rule |
 | verify | relsmoke lmg-off at day power and at -pl 100 (night crash) |
 
-## 29. Ergo two cards lm-split: NaN logits or garbage in request 2 , OPEN (fix 2 fires on t10, garbage stays: the refusal is not the source)
+## 29. Ergo two cards lm-split: NaN logits or garbage in request 2 , FIX IN TEST (writer: ring DMAs outside the range map, engine 1c7a99e15)
 
 | | |
 |---|---|
@@ -1137,6 +1137,25 @@ A night-only crash that passes at day power is not fixed: its verify run repeats
 - **Design fix (engine c4abfe6e3, class: the KV zone moves inside a call):** at a call's start the zone is placed behind the lend of the call's largest pass. The passes are n_tokens wide, plus a last one of call_n % n_tokens carrying the output rows. The order stays lend, KV, experts. The blocks between a pass's lend and the zone keep experts until a pass lends them. The race needs a move under rows the call wrote, and that move no longer happens when the pass size was measured before.
   - Measuring line: `kv-tail ...: the zone moves inside a call` (a first-time pass size only).
   - Check on t14: e2g-lm-canary 4 runs 60/60, the line absent from request 2 on.
+- **Writer found (2026-12-07 evening, user: "cstream activity around the move in the failing runs: how come they don't go through the central funcs"):** the ring
+  streams' async DMAs (cs_copy: cstream uploads and --moe cs-tail moves; the pp-ahead uploads) were the one pool writer outside the range map and the ledger.
+  kv_layout announced its move (pool_move_begin) and waited only for synchronous users. kv_blocks_apply took a shadow's block with cs_unmap and did not wait.
+  cs_drain waited until the jobs were queued, not until their DMAs landed: it cleared g_cs_fly without a sync. A ring copy still queued behind a compute
+  event could land on KV rows after the synchronous zone copy. A job planned before a move also kept the plan's block, which the zone now owned.
+  Every synchronizing trap (guard, kv-border, NAN_CHECK) drained the ring streams, which is why each one passed.
+- **Fix (engine 1c7a99e15, class: an async pool writer the range map does not see):** pool_dma_hold is the one door for every async copy into the pool on an
+  upload stream. (1) Fresh offsets: each copy's block is read from the expert's slot when the copy is queued, not taken from the plan. A block a move took is
+  dropped, and its table entry reads as uncached. Log line: `moe-cache: <who>: N planned copies found their expert's block taken by a move`. (2) Interleave:
+  the job holds its exact ranges (enter_job), and a move over them waits until it is queued. A DMA does not start inside a move. After queuing, the job is
+  armed with the event recorded behind its copies (arm_job). (3) Not slow: a mover synchronizes only the fences of DMAs over its own range; every other DMA
+  runs on. Count in `pool-map: stalls so far ... N DMA fences over moved ranges`. The cstream worker retires the fences it synchronized; cs_drain and the
+  pp-ahead end fence the rest.
+  - Tests (tests/test-pool-fork): async range-map rules; 4 queuers + a stream + a mover (0 DMAs land in a moving range, 0 fences outside the moved range);
+    same-range dedupe; lint: every ring-stream pool copy is held and armed (6 sites; the old tree has 0 holds, so it fails).
+  - Not covered yet: JIT uploads (llama_moe_cache_jit_fork, pp_upload's link_be copies) go on the compute stream. They are ordered with the graphs, and
+    every zone move drains the scheduler first, so they are safe today. They should enter the same door.
+  - Verify: e2g-lm-canary 4 runs 60/60 with no trap, guard off, at day power and at -pl 100. Fence count > 0 at run 2's overlapping move. Prompt i/s within
+    noise of t14.
 
 ## 30. Kimi K3.1 32k two cards: RAM guard kill at the first prompt, layer-major state rows pinned outside the pool's reach , FIXED (verified t13, build rel_ergo_t13_zone_door)
 
