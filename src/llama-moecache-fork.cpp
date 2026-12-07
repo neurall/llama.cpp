@@ -3950,14 +3950,57 @@ static void guard_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_
         const size_t zlo = ap.kv_start, zhi = ap.kv_h > 0 ? led_kv_end(ap) : 0;
         const auto off = [&](const ggml_tensor * t, size_t & lo) { return pool_off(ap, t, t->data, lo); };
         int64_t n = 0;
+        bool drained = false;
+        // a stale view (user 2026-12-07: "more rigorous boundary checks"; bug-log 29): a view of pool memory points where its source was when the graph was built.
+        // After a KV zone move or a re-attach the source's data moved and the view did not: its reads and writes land at the old place, inside the zone after a
+        // small overlapping move (45.8 MiB on Ergo), where no region check sees them. Every node and every source, before the split runs.
+        const auto stale = [&](const ggml_tensor * v, int j, const char * role) {   // views of the KV zone's tensors: the bytes zone moves shift
+            if (!v || !v->view_src || !v->view_src->data || !v->data || (const char *) v->data == (const char *) v->view_src->data + v->view_offs) { return; }
+            size_t vlo = 0;
+            if (!pool_off(ap, v->view_src, v->view_src->data, vlo) || !(zhi > zlo && vlo >= zlo && vlo < zhi)) { return; }
+            guard_violation(mc, ap, vlo + v->view_offs, vlo + v->view_offs + ggml_nbytes(v), tr_fmt("split %d of %d node %d: %s '%s' is a stale view: its data %p, its source '%s' "
+                    "is now at %p + %zu (the view was made before its source moved: a KV zone move or a re-attach)", split_id, n_splits, j, role, v->name, v->data,
+                    v->view_src->name, v->view_src->data, v->view_offs));
+        };
         for (int j = 0; j < ggml_graph_n_nodes(g); ++j) {
             const ggml_tensor * t = ggml_graph_node(g, j);
+            stale(t, j, "the node");
+            for (int k = 0; k < GGML_MAX_SRC; ++k) { stale(t->src[k], j, "a source"); }
             if (t->op == GGML_OP_NONE || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE) { continue; }
             n++;
+            // the rows a SET_ROWS writes into the KV zone, by its ids (read back after the card drains: the guard is a debug mode): every row inside the
+            // destination's rows and the zone (an id past them writes another layer's or another record's KV: bug-log 29's suspect)
+            if (t->op == GGML_OP_SET_ROWS && t->view_src && t->src[1] && t->src[1]->data && zhi > zlo) {
+                size_t vlo = 0;
+                if (pool_off(ap, t->view_src, t->data, vlo) && vlo >= zlo && vlo < zhi) {
+                    if (!drained) { ggml_backend_synchronize(be); drained = true; }   // the ids were copied in on its stream
+                    const ggml_tensor * ids = t->src[1];
+                    const int64_t n_ids = ggml_nelements(ids);
+                    std::vector<int64_t> v((size_t) n_ids);
+                    bool got = false;
+                    if (ids->type == GGML_TYPE_I64) { ggml_backend_tensor_get(ids, v.data(), 0, (size_t) n_ids * 8); got = true; }
+                    else if (ids->type == GGML_TYPE_I32) { std::vector<int32_t> w((size_t) n_ids); ggml_backend_tensor_get(ids, w.data(), 0, (size_t) n_ids * 4); for (int64_t i = 0; i < n_ids; ++i) { v[(size_t) i] = w[(size_t) i]; } got = true; }
+                    if (got && n_ids > 0) {
+                        int64_t mn = v[0], mx = v[0];
+                        for (const int64_t x : v) { mn = std::min(mn, x); mx = std::max(mx, x); }
+                        const size_t rb = ggml_row_size(t->type, t->ne[0]);
+                        const bool neg = mn < 0, past = t->ne[2] == 1 && t->ne[3] == 1 && mx >= t->ne[1];   // a 2-D destination: its ids index its rows
+                        const size_t w_lo = neg ? vlo : vlo + (size_t) mn * t->nb[1], w_hi = vlo + (size_t) std::max<int64_t>(mx, 0) * t->nb[1] + rb;
+                        if (neg || past || w_hi > zhi) {
+                            guard_violation(mc, ap, w_lo, w_hi, tr_fmt("split %d of %d node %d SET_ROWS '%s' (%s) writes rows %lld..%lld of a %zu-byte stride into %lld rows: %s",
+                                    split_id, n_splits, j, t->name, ggml_type_name(t->type), (long long) mn, (long long) mx, (size_t) t->nb[1], (long long) t->ne[1],
+                                    neg ? "a negative row id" : past ? "a row id past the destination's rows" : "past the KV zone's end"));
+                        }
+                    }
+                }
+            }
             size_t lo = 0;
             if (off(t, lo)) {   // the output: graph memory (the lend), or an in-place write through a view into the zone (KV rows, recurrent state)
                 // an indexed write (SET_ROWS) by its first row: the rows its ids name are not known here
-                const size_t hi = lo + (node_indexed(t, -1) ? std::min(ggml_nbytes(t), ggml_row_size(t->type, t->ne[0])) : ggml_nbytes(t));
+                // a whole output by its allocated size: the padding behind its last row is written too (CUDA clears a quantized tensor's row padding:
+                // the 2026-11-10 class, cached experts zeroed by init_tensor)
+                const size_t whole = !t->view_src && t->buffer ? std::max(ggml_nbytes(t), ggml_backend_buffer_get_alloc_size(t->buffer, t)) : ggml_nbytes(t);
+                const size_t hi = lo + (node_indexed(t, -1) ? std::min(ggml_nbytes(t), ggml_row_size(t->type, t->ne[0])) : whole);
                 if (!(hi <= ap.want_b || (t->view_src && zhi > zlo && lo >= zlo && hi <= zhi))) {
                     guard_violation(mc, ap, lo, hi, tr_fmt("split %d of %d node %d %s '%s' (%s) writes outside %s", split_id, n_splits, j, ggml_op_name(t->op), t->name,
                             ggml_type_name(t->type), t->view_src ? "the lend and the KV zone" : "the lend"));
@@ -3969,6 +4012,8 @@ static void guard_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_
                 const bool padded = k == 0 && (t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) && ggml_is_quantized(sr->type) && !sr->view_src && sr->buffer;
                 const size_t hi = lo + (padded ? ggml_backend_buffer_get_alloc_size(sr->buffer, sr) : ggml_nbytes(sr));
                 std::string why;
+                // shortcut: a read of bytes an upload still writes is not checked here: the split's stream waits for its uploads' events, so a copy in flight
+                // now is no race; a stream-ordered check (a host function on the compute stream before the split) is the upgrade if bug-log 29 points there
                 if (lo < ap.want_b) {
                     if (hi > ap.want_b) { why = "reads past the end of the lend"; }
                 } else if (zhi > zlo && lo >= zlo && lo < zhi) {
@@ -7207,11 +7252,16 @@ static size_t kv_lend_round(const moe_cache::alias_pool & ap, size_t bytes) { re
 
 // n bytes from `from` to `to` inside the pool buffer, on the card (a device copy at ~800 GB/s: 1 GB of KV in ~2.5 ms on an RTX 3090), in chunks that never
 // overlap their own source
+// --moe kv-move-check=1 (dbg; user 2026-12-07: "growing kv, growing and shrinking", bug-log 29): each chunk of a zone move is read back before (its source) and
+// after (its destination); a byte that differs is a move that went wrong or a writer that raced it ("kv-move: VIOLATION", an engine-check line)
+static bool kv_move_check_on() { static const bool on = [] { const char * e = moe_opt("kv-move-check"); return e && atoi(e) != 0; }(); return on; }
+static std::atomic<int64_t> g_kvmv_checked{0}, g_kvmv_bad{0};
 static void kv_move_bytes(moe_cache::alias_pool & ap, size_t from, size_t to, size_t n) {
     if (n == 0 || from == to) { return; }
     uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(ap.buf);
     const size_t d = from > to ? from - to : to - from;
     const size_t chunk = std::min<size_t>(d, (size_t) 256 << 20);
+    std::vector<uint8_t> chk_a, chk_b;
     auto cp = [&](size_t s0, size_t t0, size_t len) {
         ggml_tensor a = {}, b = {};
         for (ggml_tensor * t : { &a, &b }) {
@@ -7220,7 +7270,23 @@ static void kv_move_bytes(moe_cache::alias_pool & ap, size_t from, size_t to, si
             t->nb[0] = 1; t->nb[1] = t->nb[2] = t->nb[3] = len;
         }
         a.data = base + s0; b.data = base + t0;
+        const bool chk = kv_move_check_on();
+        if (chk) { chk_a.resize(len); ggml_backend_tensor_get(&a, chk_a.data(), 0, len); }
         pool_copy(nullptr, &a, &b);
+        if (chk) {
+            chk_b.resize(len);
+            ggml_backend_tensor_get(&b, chk_b.data(), 0, len);
+            g_kvmv_checked += (int64_t) len;
+            if (memcmp(chk_a.data(), chk_b.data(), len) != 0) {
+                size_t k = 0;
+                while (k < len && chk_a[k] == chk_b[k]) { k++; }
+                size_t nd = 0;
+                for (size_t i = k; i < len; ++i) { nd += chk_a[i] != chk_b[i]; }
+                g_kvmv_bad++;
+                LLAMA_LOG_ERROR("kv-move: VIOLATION on %s: a chunk of %zu bytes copied from %.3f to %.3f MiB differs after the copy: %zu bytes, the first at +%zu (row %zu of %zu B)\n",
+                                led_card(ap), len, s0 / 1048576.0, t0 / 1048576.0, nd, k, ap.kv_row ? (t0 + k - ap.kv_start) / ap.kv_row : 0, ap.kv_row);
+            }
+        }
     };
     if (to > from) {   // moving up: copy from the end
         for (size_t left = n; left > 0; ) { const size_t len = std::min(chunk, left); left -= len; cp(from + left, to + left, len); }
@@ -7738,7 +7804,10 @@ static void kv_dump(moe_cache * mc, ggml_backend_sched_t sched, uint32_t n_call)
         z.type = GGML_TYPE_I8; z.buffer = ap.buf; z.data = (uint8_t *) ggml_backend_buffer_get_base(ap.buf) + lo;
         z.ne[0] = (int64_t) bytes; z.ne[1] = z.ne[2] = z.ne[3] = 1; z.nb[0] = 1; z.nb[1] = z.nb[2] = z.nb[3] = bytes;
         ggml_backend_tensor_get(&z, buf.data(), 0, bytes);
-        const std::string path = moe_log_file(tr_fmt("kv-dump-%s-%d.bin", led_card(ap), done + 1).c_str());
+        // the server's start in the name: every cell's server writes into the same directory (bench/), and a later cell's dumps overwrote an earlier one's
+        // (2026-12-07: chain60's Qwen4 kv-dump replaced Ergo's CUDA0 dumps of bug-log 29); the log line below names the file
+        static const long long stamp = (long long) time(nullptr);
+        const std::string path = moe_log_file(tr_fmt("kv-dump-%lld-%s-%d.bin", stamp, led_card(ap), done + 1).c_str());
         FILE * f = fopen(path.c_str(), "wb");
         if (f) { fwrite(buf.data(), 1, bytes, f); fclose(f); }
         LLAMA_LOG_WARN("kv-dump: %s: %zu cells of %zu B (fixed part %zu B %s) at pool offset %zu -> %s\n", led_card(ap), cells, ap.kv_row, ap.kv_fixed, post ? "in .rings.bin" : "skipped", lo, f ? path.c_str() : "(not written)");
@@ -7747,7 +7816,7 @@ static void kv_dump(moe_cache * mc, ggml_backend_sched_t sched, uint32_t n_call)
             z.data = (uint8_t *) ggml_backend_buffer_get_base(ap.buf) + ap.kv_start;
             z.ne[0] = (int64_t) ap.kv_fixed; z.nb[1] = z.nb[2] = z.nb[3] = ap.kv_fixed;
             ggml_backend_tensor_get(&z, rb.data(), 0, ap.kv_fixed);
-            const std::string rp = moe_log_file(tr_fmt("kv-dump-%s-%d.rings.bin", led_card(ap), done + 1).c_str());
+            const std::string rp = moe_log_file(tr_fmt("kv-dump-%lld-%s-%d.rings.bin", stamp, led_card(ap), done + 1).c_str());
             if (FILE * g = fopen(rp.c_str(), "wb")) { fwrite(rb.data(), 1, rb.size(), g); fclose(g); }
         }
     }
@@ -11587,8 +11656,21 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
 // stats.log RPL and the log: what the pool served since the last line (per request, at exit). RAM share = asked found in the pool; SSD = read into the pool now + refused (old path)
 extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
 static void mt_line(const char * l) { LLAMA_LOG_WARN("%s\n", l); }
+extern "C" GGML_API void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b);   // ggml-malloc-track-fork.cpp
+extern "C" GGML_API void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request);
 static void rp_log(const char * when) {
     ggml_malloc_track_report_fork(mt_line);
+    {   // memory outside the RAM pool's account (ggml-outside-fork.h, bug-log 30): the callers, and a failed engine check while some of it is still live at a request's end
+        size_t ob = 0, on = 0, opk = 0, omin = 0;
+        ggml_pheap_outside_fork(&ob, &on, &opk, &omin);
+        const bool req = strcmp(when, "request") == 0;
+        if (omin > 0 && (ob > 0 || opk > 0)) { ggml_pheap_outside_report_fork(mt_line, req); }
+        if (omin > 0 && req && ob >= omin) {
+            LLAMA_LOG_WARN("moe-cache: INV pool-owner: %.2f GiB in allocations of a pool block (%.1f MiB) or more live outside the RAM pool's account at the request's end "
+                           "(neither served by the pool heap nor lent by the pool): RAM the pool does not know, it falls under the floor; the callers in the lines above\n",
+                           ob / 1073741824.0, omin / 1048576.0);
+        }
+    }
     {
         size_t hb = 0, hu = 0, fn = 0, fb = 0;
         ggml_pheap_stats_fork(&hb, &hu, &fn, &fb);
@@ -13330,7 +13412,7 @@ bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub) {
 // fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
 // is cut only by what is still missing. Before, the pool kept what it grew in request 1, and request 2's pass was cut from 5568 to 2112 and 1344 tokens:
 // each pass streams the experts once more (57.7 GB a pass), its prompt fell to 54 from 88 i/s (Qwen3.8 14k, W10 8 GB, 16 GB RAM, 2026-11-29).
-size_t llama_moe_cache_rp_give_fork(size_t bytes) {
+size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     moe_cache * mc = g_cache;
     // a pass takes RAM from the pool instead of being cut (default on since 2026-12-05; --moe rp-give=0: cut as before). A cut pass streams every expert once more
     // (W10 Inkling 12k, rel_q4zm_w10: an 849 MiB buffer beside 304 MiB free cut 4736 -> 1696 tokens, 2 -> 4 passes, prompt 510 -> 340 i/s), a loan costs the
@@ -13340,7 +13422,10 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes) {
     if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return 0; }
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
-    ggml_rampool_graph_fork();   // between calls no graph runs: the last two graphs' elements may go too (as rp_resize)
+    // the last two graphs' elements may go too (as rp_resize): only once no graph of the caller runs. A give inside a call (the layer-major carried rows, first
+    // written after a pass's graph was queued) let blocks go that graph's uploads still read (bug-log 37); the caller's scheduler drains first, every caller
+    if (sched) { ggml_backend_sched_synchronize(sched); }
+    ggml_rampool_graph_fork();
     ggml_rampool_graph_fork();
     const size_t freed = ggml_rampool_lend_fork(bytes, rp_chunk_free);
     if (freed > 0) {   // a loan: decode's first call takes it back (llama_moe_cache_rp_repay_fork), so nothing is learned from it

@@ -5522,6 +5522,48 @@ static void lm_carry_unpin_fork(const llama_context * ctx) {
     g_lm_carry_owner = nullptr; g_lm_carry_hb = nullptr;
 }
 extern "C" void llama_lm_carry_in_stat_fork(size_t bytes, int64_t us) { g_lm_carry_in_b += (int64_t) bytes; g_lm_carry_in_us += us; }
+// fork: a host buffer of a layer-major call (the state rows, the carried rows) asks the RAM pool first: the pool lends what the RAM over the margin does not
+// cover (rp_give, repaid at decode start), and the bytes are marked lent for this thread's next allocation (ggml-outside-fork.h: inside the pool's account).
+// One rule for every such buffer (bug-log 30, class pool-owner host side: the carried rows, 8 x 873 MiB on Kimi K3.1 32k, were never asked for, stayed for the
+// context's life, and RAM fell under the floor inside the prompt with nothing named)
+extern "C" void ggml_pheap_lent_fork(bool on);    // ggml-malloc-track-fork.cpp: this thread's next allocations were asked of the pool first
+size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit): drains sched first
+size_t llama_moe_mem_available_fork();
+// the scheduler of the call that is running: the carried rows are first written after a pass's graph was queued (async); the give drains it first
+static ggml_backend_sched_t g_lm_ask_sched = nullptr;
+static size_t lm_host_ask_fork(size_t want, const char * what, ggml_backend_sched_t sched) {
+    const size_t avail = llama_moe_mem_available_fork(), margin = (size_t) ram_margin_bytes();
+    const size_t room = avail > margin ? avail - margin : 0;
+    size_t got = 0;
+    if (want > room) {
+        got = llama_moe_cache_rp_give_fork(want - room, sched);
+        LLAMA_LOG_WARN("%s: layer-major: %s %.1f MiB, RAM over the margin %.1f MiB: the RAM pool lent %.1f MiB\n", __func__, what, want / 1048576.0, room / 1048576.0, got / 1048576.0);
+    }
+    ggml_pheap_lent_fork(true);   // until the caller's allocation is made (ask_end, or the state rows' buffer)
+    return got;
+}
+#if defined(__linux__)
+#include <sys/mman.h>
+// the carried rows' pageable memory: a mapping of its own, so the pool heap never serves them from the pool's blocks after the pool already gave their bytes
+static void * lm_carry_mem_alloc(size_t bytes, void ** h) {
+    void * p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) { *h = nullptr; return nullptr; }
+    *h = p;
+    return p;
+}
+static void lm_carry_mem_free(void * h, size_t bytes) { if (h) { munmap(h, bytes); } }
+#endif
+static void lm_carry_hooks_fork() {   // once: every new block of the carried rows asks the pool first
+    static std::once_flag once;
+    std::call_once(once, [] {
+        g_lm_carry.ask = [](size_t b, const char * what) -> size_t { return lm_host_ask_fork(b, what, g_lm_ask_sched); };
+        g_lm_carry.ask_end = [] { ggml_pheap_lent_fork(false); };
+#if defined(__linux__)
+        g_lm_carry.mem_alloc = lm_carry_mem_alloc;
+        g_lm_carry.mem_free = lm_carry_mem_free;
+#endif
+    });
+}
 
 struct lm_ffn_rows { double b_tok = 0.0, b_full = 0.0; bool one_sub = false; };   // lm_ffn_super's bytes a token (state rows, a sub-chunk's) and its guard
 // fork (--moe lm-dense, llama-lmdense-fork.h; logged only for now): each card's dense weights as the compute windows would see them, once a process at the
@@ -6137,6 +6179,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 LLAMA_LOG_WARN("%s: layer-major: state rows released at decode start (%.1f MiB)\n", __func__, ggml_backend_buffer_get_size(it->second.get()) / 1048576.0);
                 lm_bufs.erase(it);
             }
+            // the carried rows too (bug-log 30: Kimi K3.1 32k kept 6.98 GiB of them beside the pool through every decode): the next prompt asks for them again
+            if (g_lm_carry.held() > 0) {
+                synchronize();   // their async copies out of the cards end first
+                const size_t fr = g_lm_carry.release();
+                LLAMA_LOG_WARN("%s: layer-major: carried rows released at decode start (%.1f MiB)\n", __func__, fr / 1048576.0);
+            }
         }
         // a request that ended without decode (a prompt-only request, a cut test row) left its prompt passes' loan open (rp_give): repaid at the next request's
         // start, or the RAM pool shrank with every such request (Qwen4 matrix 12-05: the first request 1904-2004 i/s, the later ones 1100-1600 on the same server)
@@ -6238,8 +6286,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 }
                 uint32_t lim = n_ubatch_lim;
                 if (need(lim) > room && cparams.moe_cache) {
-                    size_t llama_moe_cache_rp_give_fork(size_t bytes);   // llama-moecache-fork.cpp (no header edit): the RAM pool gives way before the pass is cut
-                    room += (double) llama_moe_cache_rp_give_fork((size_t) (need(lim) - room));
+                    room += (double) llama_moe_cache_rp_give_fork((size_t) (need(lim) - room), sched.get());   // the RAM pool gives way before the pass is cut
                 }
                 if (need(lim) > room) {
                     // the largest pass that fits, not the next power of two down (user 2026-10-25): the buffer is linear in the pass tokens (the startup fit above), so the pass
@@ -6716,19 +6763,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             ggml_backend_buffer_type_t hb = od ? ggml_backend_dev_host_buffer_type(od) : nullptr;
             // the RAM pool gives way first, as for a pass's host buffer (rp_give): only the part the RAM over the margin does not cover. Kimi K3.1 32k on two
             // cards (rel_ergo_t3): 1787 MiB pinned at 3.0 GiB available, the RAM guard killed the server; the pool had been asked only for the pass buffer
-            if (cparams.moe_cache) {
-                size_t llama_moe_cache_rp_give_fork(size_t bytes);
-                size_t llama_moe_mem_available_fork();
-                const size_t want = lm_state_n * sizeof(float), avail = llama_moe_mem_available_fork(), margin = (size_t) ram_margin_bytes();
-                const size_t room = avail > margin ? avail - margin : 0;
-                if (want > room) {
-                    const size_t got = llama_moe_cache_rp_give_fork(want - room);
-                    LLAMA_LOG_WARN("%s: layer-major: state rows %.1f MiB, RAM over the margin %.1f MiB: the RAM pool lent %.1f MiB\n", __func__,
-                                   want / 1048576.0, room / 1048576.0, got / 1048576.0);
-                }
-            }
+            if (cparams.moe_cache) { lm_host_ask_fork(lm_state_n * sizeof(float), "state rows", sched.get()); }   // one rule with the carried rows (lm_host_ask_fork)
             lb.reset(ggml_backend_buft_alloc_buffer(hb ? hb : ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float)));
             if (!lb && hb) { lb.reset(ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), lm_state_n * sizeof(float))); }   // no pinned memory left: pageable
+            ggml_pheap_lent_fork(false);   // the mark covered this buffer only
         }
         if (!lb) {   // no host memory for them (a commit limit: Ergo 8g p1i, 493 MiB refused with 65 MiB left): this call runs as passes, not an abort
             LLAMA_LOG_WARN("%s: layer-major: no host memory for the state rows (%.1f MiB): this call of %lld tokens runs as passes\n", __func__,
@@ -6750,6 +6788,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 g_lm_carry.pin_alloc = lm_carry_pin_alloc; g_lm_carry.pin_free = lm_carry_pin_free;
             }
         }
+        lm_carry_hooks_fork();            // every new block of them asks the RAM pool first (bug-log 30)
+        g_lm_ask_sched = sched.get();     // ... after this call's queued graphs end (rp_give drains it)
         g_lm_carry.begin(n_tokens_all);   // carried rows of this call (llama-lmcarry-fork.h)
         static int said = 0;
         if (said++ < 4) { LLAMA_LOG_WARN("%s: layer-major: %lld tokens in %zu groups of %d layers, state %.1f MiB\n", __func__, (long long) n_tokens_all, lm_n, lm_size,
@@ -6757,7 +6797,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
     void llama_lm_phase_set_fork(int ph);
     bool llama_moe_cache_lm_hold_fork(int il);
-    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(-1); g_lm_carry.begin(0); } } } lm_reset { lm_n > 1 };   // every return
+    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(-1); g_lm_carry.begin(0); g_lm_ask_sched = nullptr; } } } lm_reset { lm_n > 1 };   // every return
     // fork (--moe cut): the cut stops the call here, at a boundary: its positions leave the memory, the server frees the slot (decode returns 2)
     auto cut_stop = [&]() -> bool {
         if (!g_cut_abort.load()) { return false; }

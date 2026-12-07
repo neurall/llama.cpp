@@ -2658,6 +2658,9 @@ static void * ggml_cuda_heap_pinned(size_t size) {
     return nullptr;
 #endif
 }
+// ggml-malloc-track-fork.cpp (no header edit): the ledger of memory outside the RAM pool (ggml-outside-fork.h) is told what no hook sees
+extern "C" GGML_API void ggml_pheap_outside_note_fork(void * p, size_t bytes);   // the driver's pinned pages; bytes 0: freed
+extern "C" GGML_API void ggml_pheap_lent_fork(bool on);                          // this thread's next allocations were asked of the RAM pool first
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     {
         std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
@@ -2669,6 +2672,7 @@ static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buff
             return;
         }
     }
+    ggml_pheap_outside_note_fork(buffer->context, 0);
     CUDA_CHECK(cudaFreeHost(buffer->context));
 }
 
@@ -2693,6 +2697,7 @@ static void * ggml_cuda_host_malloc(size_t size) {
                            size / 1024.0 / 1024.0, cudaGetErrorString(err));
         return nullptr;
     }
+    ggml_pheap_outside_note_fork(ptr, size);   // the driver's pinned pages: no mmap hook sees them (ggml-outside-fork.h)
 
     return ptr;
 }
@@ -5296,6 +5301,7 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         // a big block is pinned RAM outside the pool: the pool gives its bytes first, so the free RAM does not drop by the pin (small blocks: 16 MiB a pair, not asked)
         const size_t pool_gave = small ? 0 : ggml_backend_host_pin_ask_fork(cap);
         (void) pool_gave;
+        if (!small) { ggml_pheap_lent_fork(true); }   // the pool was asked for it: inside its account (ggml-outside-fork.h)
 #ifdef __linux__
         // A large block is anonymous memory on transparent huge pages, registered with the driver: cudaHostAlloc pins about 1.3 GiB/s, so the 524 MB residual
         // stream of GLM-5.3-Flash cost 0.4 s of a 14 s prompt pass the first time it crossed the cards (nsys: one layer 430 ms longer); registered huge pages
@@ -5328,7 +5334,10 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         }
 #endif
         // portable: pinned for every CUDA context, the two cards read and write the same block
-        const bool pin_ok = e.host != nullptr || cudaHostAlloc(&e.host, cap, cudaHostAllocPortable | cudaHostAllocMapped) == cudaSuccess;
+        const bool pinned_now = e.host == nullptr && cudaHostAlloc(&e.host, cap, cudaHostAllocPortable | cudaHostAllocMapped) == cudaSuccess;
+        const bool pin_ok = e.host != nullptr;
+        if (pinned_now) { ggml_pheap_outside_note_fork(e.host, cap); }   // the driver's pages: no mmap hook sees them
+        ggml_pheap_lent_fork(false);
         // a pin is a one-time cost of the process (the block stays), not of the copy that needed it: counted apart so the fill cost learns the copy alone
         ggml_backend_xstage_pin_add_fork((uint64_t) (ggml_time_us() - t_pin));
         if (!pin_ok) {
@@ -5607,7 +5616,7 @@ static void ggml_cuda_xstage_reap(int restore_device) {
 #ifdef __linux__
                 if (e.mapped) { CUDA_CHECK(cudaHostUnregister(e.host)); munmap(e.host, e.cap); } else
 #endif
-                { CUDA_CHECK(cudaFreeHost(e.host)); }
+                { ggml_pheap_outside_note_fork(e.host, 0); CUDA_CHECK(cudaFreeHost(e.host)); }
                 ggml_cuda_set_device(s); CUDA_CHECK(cudaEventDestroy(e.d2h_done));
                 ggml_cuda_set_device(d); CUDA_CHECK(cudaEventDestroy(e.h2d_done));
                 v.erase(v.begin() + (ptrdiff_t) i);

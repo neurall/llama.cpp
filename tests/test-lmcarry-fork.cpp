@@ -98,6 +98,38 @@ int main() {
     CHECK(lm_ckpt_before_fork(93, 12) == 8);       // the head: banks of layers 0, 12, .., 84
     CHECK(lm_ckpt_before_fork(50, 0) == 0);        // no checkpoints
 
+    // bug-log 30 (class pool-owner host side): every new block asks the RAM pool first, with the bytes it allocates, and ask_end follows; a block the call fits
+    // in asks nothing; release frees every kind of block and the next call asks again. The bug: Kimi K3.1 32k's 8 checkpoint slots (873 MiB each) were vector
+    // resizes nobody was asked for, kept for the context's life
+    {
+        static size_t asked = 0, n_ask = 0, n_end = 0, mem_live = 0;
+        lm_carry_store_fork cs;
+        cs.ask = [](size_t b, const char *) -> size_t { asked += b; n_ask++; return 0; };
+        cs.ask_end = [] { n_end++; };
+        cs.begin(100);
+        CHECK(cs.rows("ck0", 16, true) != nullptr && asked == 1600 && n_ask == 1 && n_end == 1);   // the vector path asks too
+        CHECK(cs.rows("ck1", 16, true) != nullptr && asked == 3200 && n_ask == 2);                 // each slot its own block
+        cs.begin(50);
+        CHECK(cs.rows("ck0", 16, true) != nullptr && n_ask == 2);                                   // fits in the block it has: no ask
+        cs.begin(200);
+        CHECK(cs.rows("ck0", 16, true) != nullptr && n_ask == 3 && asked == 3200 + 3200);           // a bigger call: the new block's bytes
+        const size_t freed = cs.release();
+        CHECK(freed >= 3200 + 1600 && cs.slots[0].rows.capacity() == 0 && cs.slots[1].rows.capacity() == 0);
+        cs.begin(10);
+        CHECK(cs.rows("ck0", 16, true) != nullptr && n_ask == 4);                                   // after a release the next call asks again
+        // the owner's pageable allocator: used when set, freed with its size on release
+        lm_carry_store_fork ms;
+        ms.ask = cs.ask; ms.ask_end = cs.ask_end;
+        ms.mem_alloc = [](size_t b, void ** h) -> void * { mem_live += b; void * p = malloc(b); *h = p; return p; };
+        ms.mem_free  = [](void * h, size_t b) { mem_live -= b; free(h); };
+        ms.begin(64);
+        uint8_t * m0 = ms.rows("ck", 8, true);
+        CHECK(m0 != nullptr && ms.slots[0].mem == m0 && ms.slots[0].rows.empty() && mem_live == 512);
+        ms.begin(128);
+        CHECK(ms.rows("ck", 8, true) != nullptr && mem_live == 1024);                               // the old block went first
+        CHECK(ms.release() == 1024 && mem_live == 0);
+    }
+
     if (g_fail) { fprintf(stderr, "%d failures\n", g_fail); return 1; }
     printf("ok\n");
     return 0;
