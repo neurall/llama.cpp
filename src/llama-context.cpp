@@ -7999,6 +7999,14 @@ ggml_status llama_context::graph_compute(
     { void llama_moe_cpu_pool_tick_fork(); llama_moe_cpu_pool_tick_fork(); }   // CPU only: the RAM pool's graph counter
     int n_threads        = batched ? cparams.n_threads_batch : cparams.n_threads;
     ggml_threadpool_t tp = batched ? threadpool_batch        : threadpool;
+    {   // A draft context's step beside the expert cache runs its CPU nodes on one thread (--moe spec-threads=N: on N; 0: the team, as before). The MTP layer's
+        // experts are host tensors there, its products (MUL_MAT_ID ffn_moe_gate-40, one token) woke the whole team every round, and the team then spun on beside
+        // the bell pool (libomp: 200 ms). PC1 at W10's limits, Qwen4 + MTP, 2026-12-07: 51% of the CPU time in the team's wait, a bell layer waited 2 ms for its
+        // slowest worker (6 us on one thread), 9.8 o/s against 16.1
+        static const int spec_threads = [] { const char * o = llama_moe_get_opt("spec-threads"); return o ? atoi(o) : 1; }();
+        extern bool llama_moe_cache_answer_step_fork();
+        if (spec_threads > 0 && !cparams.moe_cache && llama_moe_cache_answer_step_fork()) { n_threads = std::min(n_threads, spec_threads); }
+    }
 
     decltype(ggml_threadpool_pause) * pause_fn = nullptr;
 
@@ -8033,6 +8041,23 @@ ggml_status llama_context::graph_compute(
             }
         }
         if (team > 0) { llama_moe_cache_decode_team_fork(n_threads); }
+    }
+    if (batched || !cparams.moe_cache) {   // the other graphs of an answer, once each: a verify call (several rows) and a draft context's step
+        static std::atomic<int> said{0};
+        const int key = (cparams.moe_cache ? 1 : 2) << (batched ? 2 : 0);
+        if (!(said.load(std::memory_order_relaxed) & key) && ggml_graph_n_nodes(gf) < 4096) {
+            bool known = false;
+            const ggml_tensor * t = decode_graph_team_node(sched.get(), backend_cpu, gf, &known);
+            if (known) {
+                said.fetch_or(key, std::memory_order_relaxed);
+                char d[2048];
+                ggml_backend_sched_splits_desc_fork(sched.get(), d, sizeof d);
+                LLAMA_LOG_WARN("%s: %s graph of %s (%d nodes, %d threads) %s; splits (%d): %s\n", __func__, batched ? "several-row" : "one-row",
+                               cparams.moe_cache ? "the target" : "a draft context", ggml_graph_n_nodes(gf), n_threads,
+                               t ? format("wakes the thread team (%s %s)", ggml_op_desc(t), t->name).c_str() : "has no CPU node for the thread team",
+                               ggml_backend_sched_get_n_splits(sched.get()), d);
+            }
+        }
     }
 
     copy_experts.reset();

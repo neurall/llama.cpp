@@ -20873,6 +20873,7 @@ static void pv2_early_refill(moe_cache * mc, int k) {   // cache lock held, sche
 
 void llama_moe_last_pass_fork(bool last) { g_last_pass.store(last, std::memory_order_relaxed); }
 
+bool llama_moe_cache_answer_step_fork() { return g_cache != nullptr && !g_prompt_call.load(std::memory_order_relaxed); }   // an expert cache is up and no prompt call runs
 void llama_moe_cache_prompt_call_fork(bool on) {
     if (on) { g_optime_call_t0 = ggml_time_us(); }
     if (!on && g_cache) { cs_end(g_cache); }
