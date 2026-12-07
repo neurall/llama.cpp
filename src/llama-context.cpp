@@ -5691,6 +5691,7 @@ static void lm_est_log(const char * rule, const lm_in & in, uint32_t pass_cap, d
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
     GGML_EV_SCOPE(GGML_EV_DECODE, "llama_decode", (int64_t) batch_inp.tokens.size());   // dev event log: one span a decode call, tokens in a0
+    { size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched); if (cparams.moe_cache) { llama_moe_cache_bell_room_fork(sched.get()); } }   // bells short of memory: the RAM pool gives room, graphs drained first (bug-log 37)
     static const bool st_on_d = getenv("LLAMA_STEP_TIME") != nullptr;
     if (st_on_d) { g_st_entry = ggml_time_us(); g_st_submit = 0; }
     moe_decoded = true;
