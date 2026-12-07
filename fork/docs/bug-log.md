@@ -991,8 +991,8 @@ Commits of these three days whose message did not say whether they fix a fault (
 |---|---|
 | found | 2026-12-07 regress rg8g-ink2m-12k on rc3c, rows 43218/43219 (new cell: two cards; k31rc2 ran only -1gpu) |
 | symptom | `vram_guard_report: VRAM outside the block pool: CUDA1 615.35 MiB`, `dense split: 616.0 MiB of copies for CUDA1 in a buffer of their own (no expert pool on the card)`, then `ggml.c:3924: GGML_ASSERT(ggml_nelements(a) == ne0*ne1*ne2)` in the 4896-token dense-split warmup graph (CUDA0 0-3105, CUDA1 3105-4896) |
-| cause | (a) the own-buffer branch checks the card's real free memory, not the pool's ownership (sim-vram 8 GB, real 24 GB); (b) reshape assert: open (no backtrace) |
-| solved | (a) 471493808: under the pool guard no own buffer, the card takes no token range; class lint test-pool-alloc-lint (every device buffer allocation in src/ on an allowlist with its reason) |
+| cause | (a) the own-buffer branch checks the card's real free memory, not the pool's ownership (sim-vram 8 GB, real 24 GB); (b) the depth mix (mix, mix_stack in src/models/inkling2.cpp) reshaped one card's token range with the whole batch's n_tokens at the first range graph (4896 tokens cut 3105 + 1791) |
+| solved | (b) 88cc028ae: the mix takes its token count from its input (class range-shape: a builder helper called per range must size from its tensors, not the batch; guard: the two-card cells of every dense-split model in regress). (a) 471493808: under the pool guard no own buffer, the card takes no token range; class lint test-pool-alloc-lint (every device buffer allocation in src/ on an allowlist with its reason) |
 | verified | pending: chain36 on rc3e (core dumps on) |
 | class | pool-owner (device side) |
 
