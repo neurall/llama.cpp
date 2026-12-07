@@ -24657,8 +24657,7 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
 
 static std::atomic<int> g_bell_room_state{0};      // 0: no bell short of memory, 1: room asked (given at the next call), 2: given (a bell still short stays on the host steps)
 static std::atomic<size_t> g_bell_room_ask{0};
-// llama_context::decode, first thing: the room the bells asked for, given back by the RAM pool once the caller's graphs drained (the 64 MiB floor is the size the
-// first bell asked for before 2026-12-07, kept)
+// llama_context::decode, first thing: the room the bells asked for, given back by the RAM pool once the caller's graphs drained
 size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched) {
     if (g_bell_room_state.load(std::memory_order_relaxed) != 1) { return 0; }
     if (!g_cache || !g_cache->rp_on) { g_bell_room_state.store(2); return 0; }   // no pool to give: the bells stop asking
@@ -24694,7 +24693,7 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     if (!mem && alloc && bl.free_fn && g_cache && g_cache->rp_on && g_bell_room_state.load() < 2) {
         int none = 0;
         if (g_bell_room_state.compare_exchange_strong(none, 1)) {
-            g_bell_room_ask.store(std::max<size_t>((size_t) 64 << 20, bell_b * g_cache->layers.size()));
+            g_bell_room_ask.store(bell_b * g_cache->layers.size());   // a bell for every layer of the cache: the most the bells still to come can map
             LLAMA_LOG_WARN("moe-cache: bell: no mapped memory for layer %d: the RAM pool gives back room for the bells at the next call (after its graphs drained)\n", pub->il);
         }
         bl.tried = false;
