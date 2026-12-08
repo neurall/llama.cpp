@@ -8,7 +8,6 @@
 #include "../ggml/src/ggml-rampool-fork.h"
 #include "../ggml/src/ggml-rampool-tune-fork.h"
 #include "ggml-backend.h"
-#include "ggml-cpu.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -488,7 +487,8 @@ int main() {
     // gets another element's bytes. Through the door (async_src) the block is held until the event behind the copy passed: graphs, a lend and the give-back
     // leave it, and it goes once the flush sealed it (the CPU backend has no events: its copies are done at the seal) and the reap saw that.
     {
-        ggml_backend_t cpu = ggml_backend_cpu_init();
+        ggml_backend_load_all();   // the release build keeps the CPU backend in a module: through the registry, not linked in
+        ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
         CHECK(cpu != nullptr);
         const int64_t a = out[1], o = out[2], h = out[3];
         CHECK(holds_own_bytes(a) && holds_own_bytes(o) && holds_own_bytes(h));
@@ -510,7 +510,12 @@ int main() {
         uint64_t st[5] = {};
         ggml_rampool_async_stats_fork(st);
         CHECK(st[4] == 1);                   // one read held, not sealed
-        ggml_rampool_async_reap_fork(false); // the reap seals this thread's holds first (no event on the CPU: done at the seal)
+        ggml_rampool_async_reap_fork(false); // a reap between seals asks only sealed events: the hold stays (no event recorded mid-graph)
+        ggml_rampool_async_stats_fork(st);
+        CHECK(st[4] == 1);
+        CHECK(tab(a) == pa && holds_own_bytes(a));
+        ggml_rampool_async_flush_fork();     // the scheduler after the graph: one event behind the copies (none on the CPU: done at the seal)
+        ggml_rampool_async_reap_fork(false);
         ggml_rampool_async_stats_fork(st);
         CHECK(st[4] == 0);
         next_graphs();

@@ -1399,7 +1399,10 @@ extern "C" GGML_API void ggml_rampool_async_flush_fork(void) {
 // their event first. Called at each graph launch, layer boundary and step (no wait), and before the pool shrinks or lends (wait).
 extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait) {
     if (!g_rp) { return; }
-    ggml_rampool_async_flush_fork();
+    // no wait (each graph launch and layer boundary): only what is sealed is asked. Sealing here would put an event on the compute stream at every layer
+    // boundary of a graph whose hooks upload (one record and one query a layer, a card: about 0.2 ms of a 10 ms token); the scheduler seals once per graph.
+    if (wait) { ggml_rampool_async_flush_fork(); }
+    if (g_rp_async_ev.load(std::memory_order_relaxed) == g_rp_async_reaped.load(std::memory_order_relaxed)) { return; }   // nothing sealed in flight: no lock
     std::vector<rp_async_rec> fly;
     {
         std::lock_guard<std::mutex> lk(g_rp_async_mu);
