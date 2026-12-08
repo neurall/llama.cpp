@@ -12938,8 +12938,8 @@ static void rp_request_begin(moe_cache * mc) {
     const size_t avail = ram_avail_bytes(), floor = ram_floor_bytes();
     const size_t grow = rp_begin_grow(g_rp_req_seen, g_rp_drop_max, g_rp_avail_filled.load(), avail);
     const size_t ask = rp_begin_ask(avail, floor, grow);
+    ggml_rampool_async_reap_fork(true);   // an async upload still reading a block keeps it (holds): between requests every one has landed, wait for them (every request, not only when the pool gives back: held blocks are out of every eviction until then)
     if (ask > 0) {
-        ggml_rampool_async_reap_fork(true);   // an async upload still reading a block keeps it (holds): between requests every one has landed, wait for them
         ggml_rampool_graph_fork();   // no graph runs between requests: the last two graphs' blocks may go (as rp_resize)
         ggml_rampool_graph_fork();
         const size_t freed = ggml_rampool_shrink_now_fork(ask, rp_chunk_free);
