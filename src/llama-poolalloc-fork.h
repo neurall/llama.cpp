@@ -763,6 +763,26 @@ template <class K> struct poolx_ranges {
         // not the armed async DMAs: their fences are retired lazily, an armed range may be long done (a guard hit there would be no race)
         return n;
     }
+    // A reader of pool bytes outside a graph (a card -> RAM copy-out: evict_to_ram, swap_out_victim) reads them only after every DMA still writing them (bug-log 41:
+    // a stream steal evicted a block whose ring upload had not landed; the copy-out read the block's previous expert, the RAM pool kept it under the new name
+    // and a later upload from RAM put another layer's weights on the card: NaN / garbage at night on Ergo). wait(fence) is called once per armed DMA over
+    // [lo, hi) (the reader's stream waits for it, or the reader synchronizes it). false: a DMA over the range is still being queued (no fence yet) or another
+    // thread's write is inside it: the bytes are not there yet, the reader must not read them (never waits here: the queuing thread may need the caller's lock).
+    template <class W> bool read_after_writes(K ap, size_t lo, size_t hi, W wait) {
+        std::vector<const void *> f;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            const std::thread::id me = std::this_thread::get_id();   // the caller's own entry: its own copy, on its own stream (ordered)
+            for (int i = 0; i < use.n; ++i) { if (use.e[i].w && use.e[i].tid != me && ovl(use.e[i], ap, lo, hi)) { return false; } }
+            for (const auto & a : async) {
+                if (a.ap != ap || lo >= a.hi || hi <= a.lo) { continue; }
+                if (!a.fence) { return false; }
+                if (std::find(f.begin(), f.end(), a.fence) == f.end()) { f.push_back(a.fence); }
+            }
+        }
+        for (const void * x : f) { wait(x); }
+        return true;
+    }
 private:
     static void add(tab & t, const ent & u, int cap) {
         if (t.n >= cap) { std::abort(); }   // "pool range table full"
