@@ -17023,3 +17023,5 @@ ts,commit,line
 2026-12-08 02:40:12,b75432ee5,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:807.78 3:806.06 -> 3 (not sure: the value in use stays, 8 slices each)"
 2026-12-08 02:42:41,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-12-08 02:43:34,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 02:55:43,c4c4ed6e6,moe-cache: self-tune: 1 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0; the others are tuned first
+2026-12-08 03:08:09,c4c4ed6e6,moe-cache: self-tune: 1 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0; the others are tuned first
