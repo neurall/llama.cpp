@@ -8658,7 +8658,8 @@ def result_lines(res):
     ms = lambda r: col(90, f"  {1000 / r[1]:.0f} / {1000 / r[0]:.0f} ms a token in / out") if r[0] and len(r) > 1 and r[1] else ""   # from the run's mean rates (user 2026-11-21)
     io = lambda r: col(36, f"  in {r[3][0]} out {r[3][1]}") if len(r) > 3 and r[3] else ""
     return "\n".join(f"    run {i}: " + (ppl_txt(r) if len(r) > 2 and r[2] is not None else speed_txt(r[0], r[1], width=7)) + (col(36, "  " + CELL_PROMPT[0]) if CELL_PROMPT[0] else "") + io(r) + ms(r)
-                     for i, r in enumerate(res, 1))   # prompt in/out of the cell after each run
+                     + (col(90, "  " + CELL_WHERE[0]) if CELL_WHERE[0] else "")
+                     for i, r in enumerate(res, 1))   # prompt in/out of the cell after each run; where it ran (user 2026-12-08: "why you dont show in runs pc gpuid and t25")
 
 
 PRELUDE = [0, 0]   # lines of a remote list's start (old servers stopped, disk check) and of its transfer bars still on screen: erased when the transfers are done
@@ -8666,6 +8667,7 @@ LIVE_UP = [0]       # lines of the status block on screen: the next cell redraws
 CELL_PG = [None, None]   # seconds of the finished cell's prompt and generation phases (stored with wall_s)
 CELL_ASKED = [0]    # tokens asked for in the running cell
 CELL_PROMPT = [""]   # the running cell's prompt text (set per row)
+CELL_WHERE = [""]   # the running cell's machine, cards and build ("pc1 gpu 0,1 rel_ergo_t25_evquery"), shown on each run line
 CELL_BUILD = [""]   # the running cell's build: the "vs best" columns leave its own earlier runs out
 BEST_MEMO = {}   # (model, test, build, asked) -> best_prev(...): the live view asks every second
 CELL_REF = [None]   # (model file name, test) of the running cell: its live speeds are held against the best earlier run (best_ref)
@@ -9462,6 +9464,9 @@ def run_watched(cmd, env, expect, label, every=3, total=None, log=None, results=
     out = open(log, "w") if log else None
     try: os.remove(LOAD_FILE)
     except OSError: pass
+    _hw = os.environ.get("PERF_HW") or {"1": "pc1", "2": "pc2", "nb": "pc3"}.get(os.uname().nodename, os.uname().nodename)
+    _cv = (env or os.environ).get("CUDA_VISIBLE_DEVICES")
+    CELL_WHERE[0] = f"{_hw} gpu {_cv if _cv not in (None, '') else ('all' if _cv is None else 'none')}" + (f" {CELL_BUILD[0]}" if CELL_BUILD[0] else "")
     p = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT if out else None); t0 = time.time()
     STRIP["vis"] = next((str(x).split("=", 1)[1] for x in cmd if str(x).startswith("CUDA_VISIBLE_DEVICES=")), None)   # the cell's cards (cuda_idx)
     tty = live_tty(); pexp = gen_expect(*peek) if peek else None
