@@ -959,6 +959,7 @@ static const char * src_expert_file(const ggml_tensor * t, int32_t e) {
 extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
 extern "C" GGML_API void ggml_rampool_async_seal_fork(ggml_backend_t backend);
 extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait);
+extern "C" GGML_API void ggml_rampool_async_head_fork(char * buf, size_t n);   // the head-of-line diagnostic
 extern "C" GGML_API void ggml_rampool_async_stats_fork(uint64_t * out5);
 extern "C" GGML_API const char * ggml_rampool_hold_fork(const void * key, int64_t e);   // held when in RAM (no read started), nullptr: not in RAM; ggml_rampool_drop_fork ends it
 static const char * rp_async_src(const ggml_tensor * t, int32_t e, ggml_backend_t be) { return ggml_rampool_async_src_fork(t, e, be, true); }
@@ -12047,6 +12048,11 @@ static void rp_log(const char * when) {
         LLAMA_LOG_WARN("rampool: %s: async reads held until their copies landed: %llu (since start), %llu of them still in flight where the old graph-stamp rule "
                        "let the block go; %llu events recorded, %llu reaped; %llu reads held now\n", when, (unsigned long long) as[0], (unsigned long long) as[1],
                        (unsigned long long) as[2], (unsigned long long) as[3], (unsigned long long) as[4]);
+        if (as[2] > as[3] || as[4] > 0) {   // events or holds left: which record heads each backend's queue (bug-log 44: reaping stopped at request 2 with door=1)
+            char hb[1024];
+            ggml_rampool_async_head_fork(hb, sizeof(hb));
+            LLAMA_LOG_WARN("rampool: %s: async holds in flight: %s\n", when, hb);
+        }
     }
     pool_door_report(when);
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
