@@ -1553,3 +1553,17 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 - **Class (same as 46: a door call with a side effect far over its purpose):** the full ask is legal only inside the floor-aware ask (`ggml_backend_host_ask_fork`: the pool gives the part the RAM over the floor does not cover).
 - **Fix:** the settle only marks (no ask); staging blocks and bells use the floor-aware ask. Lint check (7): no call of the full ask outside `ggml-backend.cpp` (old tree: 7 failures with checks 6 and 7).
 - **Verify:** `rg8g-qwen4-12k` t25 against the fixed build: "held only for a while" near t25's, no give-back at request 2's start beyond the ask, request 2 decode at t25's.
+
+### 46 + 47 verified (t29 `rel_ergo_t29_floorask`, 2026-12-08, rows 43783-43790, same session, `rg8g-qwen4-12k`)
+| build | request 1 prompt i/s | request 1 decode o/s | request 2 prompt i/s | request 2 decode o/s | RAM pool at decode GiB (req 1 / req 2) | decode SSD GiB (req 1 / req 2) |
+|---|---|---|---|---|---|---|
+| t25 | 3194.6, 3206.3 | 75.4, 72.8 | 2912.9, 2907.2 | 71.9, 82.6 | 14.61, 15.08 / 13.73, 14.71 | 0.15, 0.11 / 0.50, 0.11 |
+| t29 | 3227.5, 3190.1 | 75.6, 74.6 | 2887.3, 2845.6 | 87.6, 84.5 | 14.86, 15.25 / 14.10, 15.12 | 0.12, 0.14 / 0.27, 0.04 |
+- t29 request end: "0.12 GiB held only for a while" (t28: 0.89), "its start gave back 0.00 GiB"; staging blocks: "the RAM pool gave 0 MiB for it first".
+- Still on t29: INV pool-owner "0.00 GiB": the bells' host-chain graph context (0.6 MiB, `ggml_init < llama_moe_cache_bell_expand_fork`), kept until the next graph build. Fixed in t30 (f6f9d298c) with the class: `cudaHostAlloc` only inside `ggml_cuda_host_alloc_mapped_fork`, which asks through the pinned ask (marks whatever the size); lint check 3b (t29's tree fails 9 checks).
+
+## 48. Repay refused whole by one block when the RAM room caps it (open, minor, after the release)
+- **Seen:** request 2 of `rg8g-qwen4-12k`, t25 and t29 alike: "repay: ... 0.00 GiB added of 0.82 GiB lent, 0.53 GiB asked ... in 0 ms". Request 1 repays (0.76 of 0.77 asked).
+- **Cause (read, not yet proven by a test):** `rp_repay_bytes` asks exactly the RAM over the floor; `rp_grow` allocates the chunk's blocks plus one (`k * size + size`); `rp_grow_alloc` refuses what does not leave the floor: short by under one block, and the refusal ends the whole repay. It passes when a class's loan, not the room, caps the chunk.
+- **Class (an estimator and the allocator's guard count different units):** the ask is in pool blocks, the guard in the chunk's real bytes.
+- **Not fixed now:** with it fixed the pool starts request 2's decode 0.53 GiB larger and the available RAM sits at the floor: every new pinned block then makes the pool give a chunk back mid-request. To be measured as a pair (request 2 decode o/s, SSD GiB), with a unit test (an allocator with a room limit: repay of exactly the room adds 0 on the old rule).
