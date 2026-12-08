@@ -15665,3 +15665,8 @@ rel_ergo_t19_hostdoor-e2g-passes-split-nan-pf12k1k,2026-12-08 02:44:42,bench /mw
 rel_ergo_t19_hostdoor-e2g-off-canary-pf12k1k,2026-12-08 03:08:58,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
 rel_ergo_t19_hostdoor-qwen4-1gpu-8g-ram32g-canary-nodraft-pf14k1k,2026-12-08 03:26:03,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_ergo_t19_hostdoor variants v test pf14k n=2,,
 rel_ergo_t3-e2g-passes-split-pf12k1k,2026-12-08 03:29:25,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t3 variants v test pf12k n=2,,
+rel_ergo_t9-e2g-passes-split-pf12k1k,2026-12-08 03:41:09,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t9 variants v test pf12k n=2,,
+rel_ergo_t19_hostdoor-e2g-off-canary-pf12k1k,2026-12-08 03:53:32,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
+rel_ergo_t19_hostdoor-qwen4-1gpu-8g-ram32g-canary-nodraft-pf14k1k,2026-12-08 04:10:32,bench /mk1/qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf builds rel_ergo_t19_hostdoor variants v test pf14k n=2,,
+rel_ergo_t19_hostdoor-e2g-ps-nokh-pf12k1k,2026-12-08 04:13:49,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
+rel_ergo_t19_hostdoor-e2g-ps-norehot-pf12k1k,2026-12-08 04:25:46,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
