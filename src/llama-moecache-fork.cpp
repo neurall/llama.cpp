@@ -12003,12 +12003,18 @@ extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * 
 static void mt_line(const char * l) { LLAMA_LOG_WARN("%s\n", l); }
 extern "C" GGML_API void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b);   // ggml-malloc-track-fork.cpp
 extern "C" GGML_API void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request);
+extern "C" GGML_API size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp
+extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes);                            // ggml-backend.cpp
 static void rp_log(const char * when) {
     ggml_malloc_track_report_fork(mt_line);
     {   // memory outside the RAM pool's account (ggml-outside-fork.h, bug-log 30): the callers, and a failed engine check while some of it is still live at a request's end
+        const bool req = strcmp(when, "request") == 0;
+        if (req) {   // the GPU driver's own memory (lazily loaded kernel modules, BLAS tables; bug-log 40): the pool gives its bytes now, so it is inside the account
+            const size_t drv = ggml_pheap_outside_settle_driver_fork(mt_line);
+            if (drv) { (void) ggml_backend_host_pin_ask_fork(drv); }
+        }
         size_t ob = 0, on = 0, opk = 0, omin = 0;
         ggml_pheap_outside_fork(&ob, &on, &opk, &omin);
-        const bool req = strcmp(when, "request") == 0;
         if (omin > 0 && (ob > 0 || opk > 0)) { ggml_pheap_outside_report_fork(mt_line, req); }
         if (omin > 0 && req && ob >= omin) {
             LLAMA_LOG_WARN("moe-cache: INV pool-owner: %.2f GiB in allocations of a pool block (%.1f MiB) or more live outside the RAM pool's account at the request's end "

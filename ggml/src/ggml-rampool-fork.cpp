@@ -494,6 +494,8 @@ static void rp_bw_roll(rp_pool * p) {
 // the drive's rate at its best read shape (the machine probe, ggml_rampool_drive_gbs_fork), GB/s
 static std::atomic<double> g_rp_drive_gbs{0.0};
 static double rp_ahead_total(const rp_pool * p) { return std::max(p->bw_total, g_rp_drive_gbs.load(std::memory_order_relaxed)); }
+extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: the RAM pool's door for a kept host allocation
+extern "C" GGML_API void ggml_pheap_lent_fork(bool on);            // ggml-malloc-track-fork.cpp
 void rp_reader(rp_pool * p) {
     rp_thread_setup();
     const size_t bn = std::max<size_t>(p->rq, RP_SECTOR);
@@ -501,7 +503,22 @@ void rp_reader(rp_pool * p) {
     char * runbuf = nullptr;
     size_t run_off = 0, runbuf_cap = 0;   // runbuf holds runbuf_cap + 3 sectors (the shape it was made for)
     std::vector<rp_job> run;
+    bool want_run = false;   // a direct read wanted the run buffer: it is made at the loop's top, where this thread holds no claim (bug-log 40)
     for (;;) {
+        // The run buffer is RAM outside the pool's blocks: it asks the pool's door like every kept host allocation (bug-log 40: 23-39 MiB a reader, Kimi K3.1
+        // 0.97 GiB in 31 readers, outside the account). Here, between reads, and not at the read: the ask shrinks the pool under its lock while this thread
+        // holds no claimed block. Made again when the drive's measured shape wants a longer run; until then a read goes element by element (bounce buffer)
+        if (want_run) {
+            const size_t cap = rr_run_cap(sr_blk(), sr_qd());
+            if (runbuf == nullptr || cap > runbuf_cap) {
+                if (runbuf) { rp_bounce_free(runbuf); runbuf = nullptr; }
+                const bool asked = ggml_backend_host_ask_fork(cap + 3 * RP_SECTOR);
+                runbuf = rp_bounce_new(cap + 3 * RP_SECTOR);
+                if (asked) { ggml_pheap_lent_fork(false); }
+                runbuf_cap = runbuf ? cap : 0;
+            }
+            want_run = false;
+        }
         rp_job j;
         struct pf_done {   // an ahead read leaves the flight
             rp_pool * p; bool on = false;
@@ -549,7 +566,7 @@ void rp_reader(rp_pool * p) {
         const auto pad_of = [&](int64_t e) { return e + 1 < t.n && t.fst == t.esz ? t.pad : (size_t) 0; };   // strided: the file holds the other half there, the block gets zeros   // the next element's first bytes come along; behind the last element zeros
         bool run_ok = false;
         if (t.dfd >= 0) {   // a lone slice too: one sector-aligned read and a copy (off the sector grid it went through the bounce buffer in pieces)
-            if (runbuf == nullptr) { runbuf_cap = rr_run_cap(sr_blk(), sr_qd()); runbuf = rp_bounce_new(runbuf_cap + 3 * RP_SECTOR); }
+            if (runbuf == nullptr || rr_run_cap(sr_blk(), sr_qd()) > runbuf_cap) { want_run = true; }   // made at the loop's top (no claim held); this run goes element by element if it does not fit
             const uint64_t o0 = t.off + (uint64_t) run.front().e * t.fst, o1 = t.off + (uint64_t) run.back().e * t.fst + t.esz + pad_of(run.back().e);
             const uint64_t beg = o0 / RP_SECTOR * RP_SECTOR, end = (o1 + RP_SECTOR - 1) / RP_SECTOR * RP_SECTOR;
             run_ok = runbuf != nullptr && end - beg <= runbuf_cap + 2 * RP_SECTOR && sr_read(t.dfd, runbuf, beg, (size_t) (end - beg), (size_t) (o1 - beg));

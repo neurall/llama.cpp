@@ -10,6 +10,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+// fork (bug-log 40): tables sized by the graph and kept across requests (the node and leaf allocs, the stored plans) ask the RAM pool's door like every
+// kept host allocation: the pool gives their bytes first and the outside ledger counts them inside its account (t25 Qwen4 8 GB: 10-24 MiB of them were
+// served by glibc while the next pool block was read by a graph, and failed the request-end check)
+GGML_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp
+GGML_API void ggml_pheap_lent_fork(bool on);            // ggml-malloc-track-fork.cpp
+static void * galloc_kept_alloc(size_t n, size_t sz, bool zero) {
+    const bool asked = ggml_backend_host_ask_fork(n * sz);
+    void * p = zero ? calloc(n, sz) : malloc(n * sz);
+    if (asked) { ggml_pheap_lent_fork(false); }
+    return p;
+}
+
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MAX_FREE_BLOCKS 256
 
@@ -1199,7 +1211,7 @@ static bool ggml_gallocr_reserve_n_impl(
     // set the node_allocs from the hash table
     if (galloc->n_nodes < graph->n_nodes) {
         free(galloc->node_allocs);
-        galloc->node_allocs = calloc(graph->n_nodes, sizeof(struct node_alloc));
+        galloc->node_allocs = galloc_kept_alloc(graph->n_nodes, sizeof(struct node_alloc), true);
         GGML_ASSERT(galloc->node_allocs != NULL);
     }
     galloc->n_nodes = graph->n_nodes;
@@ -1232,7 +1244,7 @@ static bool ggml_gallocr_reserve_n_impl(
     }
     if (galloc->n_leafs < graph->n_leafs) {
         free(galloc->leaf_allocs);
-        galloc->leaf_allocs = calloc(graph->n_leafs, sizeof(galloc->leaf_allocs[0]));
+        galloc->leaf_allocs = galloc_kept_alloc(graph->n_leafs, sizeof(galloc->leaf_allocs[0]), true);
         GGML_ASSERT(galloc->leaf_allocs != NULL);
     }
     galloc->n_leafs = graph->n_leafs;
@@ -1380,9 +1392,9 @@ void ggml_gallocr_plan_store_fork(ggml_gallocr_t galloc, struct ggml_cgraph * gr
     struct galloc_plan * p = &galloc->plans[k];
     free(p->na); free(p->la); free(p->need);
     p->sig = sig; p->used = ++galloc->plan_clock; p->n_nodes = graph->n_nodes; p->n_leafs = graph->n_leafs;
-    p->na   = (struct node_alloc *) malloc(sizeof(struct node_alloc) * (size_t) (p->n_nodes > 0 ? p->n_nodes : 1));
-    p->la   = (struct leaf_alloc *) malloc(sizeof(struct leaf_alloc) * (size_t) (p->n_leafs > 0 ? p->n_leafs : 1));
-    p->need = (size_t *) calloc((size_t) galloc->n_buffers * GGML_VBUFFER_MAX_CHUNKS, sizeof(size_t));
+    p->na   = (struct node_alloc *) galloc_kept_alloc((size_t) (p->n_nodes > 0 ? p->n_nodes : 1), sizeof(struct node_alloc), false);
+    p->la   = (struct leaf_alloc *) galloc_kept_alloc((size_t) (p->n_leafs > 0 ? p->n_leafs : 1), sizeof(struct leaf_alloc), false);
+    p->need = (size_t *) galloc_kept_alloc((size_t) galloc->n_buffers * GGML_VBUFFER_MAX_CHUNKS, sizeof(size_t), true);
     GGML_ASSERT(p->na && p->la && p->need);
     memcpy(p->na, galloc->node_allocs, sizeof(struct node_alloc) * (size_t) p->n_nodes);
     memcpy(p->la, galloc->leaf_allocs, sizeof(struct leaf_alloc) * (size_t) p->n_leafs);

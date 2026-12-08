@@ -467,6 +467,41 @@ MT_EXP void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool 
     }
     t_in = false;
 }
+// the request's end: the GPU driver's own memory outside the account (outside::driver_site: lazily loaded kernel modules, the BLAS library's tables) is
+// settled: the ledger counts it inside, and the caller has the pool give that many bytes (ggml_backend_host_pin_ask_fork). Memory with any frame of ours
+// stays outside and fails the request's check (INV pool-owner). out: one line per settled site. Returns the bytes settled now
+MT_EXP size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * line)) {
+    if (g_out_min.load() == 0) { return 0; }
+    t_in = true;
+    static outside::site S[outside::NSITE];   // a copy: symbols are looked up without the lock
+    int n = 0;
+    { out_guard g; n = g_out.n_sites; for (int i = 0; i < n; ++i) { S[i] = g_out.sites[i]; } }
+    size_t total = 0;
+    for (int i = 0; i < n; ++i) {
+        if (S[i].live_b <= S[i].lent_live_b) { continue; }
+        const char * lib[outside::D]; const char * sym[outside::D];
+        for (int f = 0; f < S[i].d; ++f) {
+            Dl_info di;
+            const bool ok = dladdr(S[i].st[f], &di) != 0;
+            const char * fn = ok && di.dli_fname ? strrchr(di.dli_fname, '/') : nullptr;
+            lib[f] = ok && di.dli_fname ? (fn ? fn + 1 : di.dli_fname) : nullptr;
+            sym[f] = ok ? di.dli_sname : nullptr;
+        }
+        if (!outside::driver_site(lib, sym, S[i].d)) { continue; }
+        size_t got;
+        { out_guard g; got = outside::settle(g_out, i); }
+        total += got;
+        if (out && got) {
+            char line[2048];
+            int o = snprintf(line, sizeof line, "pool heap: settled %.1f MiB the GPU driver made for itself (%zu since the fill): the pool gives those bytes now; caller: ",
+                             got / 1048576.0, S[i].all_n);
+            if (o > 0 && o < (int) sizeof line - 1) { site_frames(S[i], line + o, (int) sizeof line - o); }
+            out(line);
+        }
+    }
+    t_in = false;
+    return total;
+}
 MT_EXP void ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b) {
     pthread_mutex_lock(&g_ph_mu);
     *heap = (size_t) (g_ph.lim - g_ph.base); *used = g_ph.used; *fallback_n = g_ph_fallback; *fallback_b = g_ph_fallback_b;
@@ -531,5 +566,6 @@ MT_EXP bool ggml_pheap_on_fork(void) { return false; }
 MT_EXP void ggml_pheap_limit_fork(void *) {}
 MT_EXP void * ggml_pheap_fence_fork(void) { return nullptr; }
 MT_EXP void ggml_pheap_stats_fork(size_t * a, size_t * b, size_t * c, size_t * d) { *a = *b = *c = *d = 0; }
+MT_EXP size_t ggml_pheap_outside_settle_driver_fork(void (*)(const char *)) { return 0; }
 }
 #endif
