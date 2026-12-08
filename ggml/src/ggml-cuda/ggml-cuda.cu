@@ -4643,6 +4643,9 @@ size_t ggml_cuda_mean_scratch_fork(const ggml_tensor * dst, size_t top);      //
 size_t ggml_cuda_cumsum_scratch_fork(const ggml_tensor * dst, size_t top);    // cumsum.cu
 size_t ggml_cuda_solve_tri_scratch_fork(const ggml_tensor * dst, size_t top); // solve_tri.cu
 size_t ggml_cuda_ssm_scan_scratch_fork(const ggml_tensor * dst, size_t top);  // ssm-scan.cu
+size_t ggml_cuda_mix_scratch_fork(const ggml_tensor * node);                  // mix-fork.cu: Inkling 2's fused depth mix (bug-log 53)
+size_t ggml_cuda_ctrl_scratch_fork(const ggml_tensor * node);                 // ctrl-fork.cu: Inkling 2's fused loop controller (bug-log 53)
+size_t ggml_cuda_hc_mix_scratch_fork(const ggml_tensor * node);               // hcmix-fork.cu: DeepSeek 4's fused hc mix (bug-log 53)
 extern thread_local size_t * ggml_cuda_fattn_plan_fork;                        // fattn.cu, read by launch_fattn (fattn-common.cuh)
 extern bool ggml_cuda_fattn_f16_scratch_fork[GGML_CUDA_MAX_DEVICES];           // fattn.cu
 
@@ -4691,7 +4694,9 @@ static size_t ggml_backend_cuda_nodes_scratch_fork(int device, const ggml_tensor
         switch (node->op) {
             case GGML_OP_MUL_MAT_ID:     need = std::max(need, ggml_cuda_mmid_scratch_fork(device, node));                            break;
             case GGML_OP_MUL_MAT: {
-                const size_t mm = ggml_cuda_mm_scratch_fork(device, node->src[0], node->src[1], node, 0);
+                // a fork fusion that replaces this matmul takes its own scratch, on the main stream or (its group movable) on a side stream (bug-log 53)
+                const size_t mm = std::max({ ggml_cuda_mm_scratch_fork(device, node->src[0], node->src[1], node, 0), ggml_cuda_mix_scratch_fork(node),
+                                             ggml_cuda_ctrl_scratch_fork(node), ggml_cuda_hc_mix_scratch_fork(node) });
                 need = std::max(need, mm);
                 {
                     static const bool dbg = getenv("GGML_CUDA_SCRATCH_DEBUG") != nullptr;
@@ -6260,6 +6265,7 @@ std::vector<int> g_mm_multi_far;   // fork: fusion.cu (the matvec grouping) fill
 // high-water mark around the call, against what ggml_backend_cuda_node_scratch_fork computes for it. A node that took more than computed is a lend that spills
 // to the device pool (the DeepSeek 4.1 out-of-memory, 2026-10-27); less is lent blocks experts could hold. Each distinct (op, took, computed) is logged once,
 // so a run lists every op that still lacks an exact mirror. Main stream only (the other streams do not take from the region); off: one branch per node.
+extern char * g_q8r_buf[GGML_CUDA_MAX_DEVICES];   // the q8 reuse slots of the running graph (below)
 static size_t ggml_cuda_scratch_check_begin_fork(int device) {
     ggml_cuda_scratch_region & s = g_cuda_scratch[device];
     const size_t saved = s.hwm;
@@ -6278,8 +6284,15 @@ static void ggml_cuda_scratch_check_end_fork(int device, const ggml_cgraph * cgr
         GGML_LOG_WARN("scratch check CUDA%d: active (every node's scratch measured against its mirror; mismatches are logged once each)\n", device);
     }
     size_t computed = 0;
+    bool has_mm = false;
     for (int k = i0; k < i0 + n; ++k) {
         computed = std::max(computed, ggml_backend_cuda_node_scratch_fork(device, cgraph->nodes[k]));
+        has_mm = has_mm || cgraph->nodes[k]->op == GGML_OP_MUL_MAT || cgraph->nodes[k]->op == GGML_OP_MUL_MAT_ID;
+    }
+    // the q8 reuse slots are taken at the graph's start and sit under every node: a node without a product is computed without them (bug-log 53:
+    // every such node read "took 1048576, computed 0" and hid the real mismatches)
+    if (!has_mm && g_q8r_buf[device] != nullptr) {
+        computed += GGML_PAD((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES, 256);
     }
     if (took == computed) {
         return;

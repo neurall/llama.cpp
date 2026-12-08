@@ -85,6 +85,20 @@ bool ggml_cuda_ctrl_fuse_on_fork() {
     return on;
 }
 
+// fork (bug-log 53): the scratch the fused controller takes (h, below) when `node` is its down matmul (concat of two rms_norms in), else 0; added to
+// the pool's lend (ggml_backend_cuda_nodes_scratch_fork). Counted from the node alone, as ggml_cuda_mix_scratch_fork.
+size_t ggml_cuda_ctrl_scratch_fork(const ggml_tensor * node) {
+    if (!ggml_cuda_ctrl_fuse_on_fork() || node->op != GGML_OP_MUL_MAT || !node->src[1] || node->src[1]->op != GGML_OP_CONCAT) {
+        return 0;
+    }
+    const ggml_tensor * cat = node->src[1];
+    if (!cat->src[0] || !cat->src[1] || cat->src[0]->op != GGML_OP_RMS_NORM || cat->src[1]->op != GGML_OP_RMS_NORM) {
+        return 0;
+    }
+    const int64_t R = node->ne[0], T = node->ne[1];
+    return R <= GGML_CT_MAX_R && T <= GGML_CT_MAX_T ? (size_t) (T*R) * sizeof(float) : 0;
+}
+
 // returns the nodes to skip after i (0: no fusion)
 int ggml_cuda_try_fuse_ctrl_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
     static const bool on = ggml_cuda_ctrl_fuse_on_fork();

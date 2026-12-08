@@ -134,9 +134,28 @@ static bool hcf_reaches(const ggml_tensor * t, const ggml_tensor * target) {   /
 }
 
 // returns the nodes to skip after i (0: no match)
-int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
+constexpr int HCF_NW = 8, HCF_RPW = 4, HCF_S = 5, HCF_NB = 10;   // the one compiled shape (ggml_cuda_try_fuse_hc_mix_fork)
+
+static bool hcf_on() {
     static const bool on = !getenv("GGML_CUDA_HC_FUSE") || atoi(getenv("GGML_CUDA_HC_FUSE")) != 0;   // on unless GGML_CUDA_HC_FUSE=0 (see the top)
-    if (!on) {
+    return on;
+}
+
+// fork (bug-log 53): the scratch the fused hc mix takes (part, below) when `node` can be its down matmul, else 0; added to the pool's lend
+// (ggml_backend_cuda_nodes_scratch_fork). Counted from the node alone: a q8_0 matvec of the compiled shape that does not fuse is lent the same bytes.
+size_t ggml_cuda_hc_mix_scratch_fork(const ggml_tensor * node) {
+    if (!hcf_on() || node->op != GGML_OP_MUL_MAT || node->src[0]->type != GGML_TYPE_Q8_0 || node->src[1]->type != GGML_TYPE_F32 || node->ne[1] != 1) {
+        return 0;
+    }
+    const int64_t K = node->src[0]->ne[0], R = node->src[0]->ne[1];
+    if (K % (128 * HCF_S) != 0 || R != 32 * HCF_NB || R % (HCF_NW * HCF_RPW) != 0) {
+        return 0;
+    }
+    return (size_t) (K / (128 * HCF_S) * R) * sizeof(float);
+}
+
+int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
+    if (!hcf_on()) {
         return 0;
     }
     const ggml_tensor * down = cgraph->nodes[i];
@@ -171,7 +190,7 @@ int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_c
         if (ggml_node_get_use_count(cgraph, j) != 1) { return 0; }
     }
     const int K = (int) down->src[0]->ne[0], R = (int) down->src[0]->ne[1];
-    constexpr int NW = 8, RPW = 4, S = 5, NB = 10;   // shortcut: one shape (KC 640, K_up 320) compiled; other shapes keep the unfused graph until tuned shapes are added
+    constexpr int NW = HCF_NW, RPW = HCF_RPW, S = HCF_S, NB = HCF_NB;   // shortcut: one shape (KC 640, K_up 320) compiled; other shapes keep the unfused graph until tuned shapes are added
     const int rows_up = NW * RPW, D = rows_up / hc;
     if (K % (128 * S) != 0 || R % (NW * RPW) != 0 || R != 32 * NB || rows_up % hc != 0 || n_embd % D != 0 ||
         down->src[0]->nb[1] != (size_t) (K / 32) * 34 || up->src[0]->nb[1] != (size_t) NB * 34) {
