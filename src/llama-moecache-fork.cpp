@@ -2851,7 +2851,7 @@ thread_local bool    t_swap_defer  = false;
 // A VRAM eviction copies the expert card -> RAM on the card's evict stream and leaves a fence on the bytes it reads. Every write into pool memory goes through
 // pool_set / pool_copy / pool_memset: an async writer's stream waits on the overlapping fences on the GPU (no CPU wait), a sync writer waits on the CPU.
 // Graph lends are written by kernels: evict_drain() at each step and call start retires every fence first. evict_drain also publishes the landed copies.
-struct pool_fence { const char * lo, * hi; ggml_backend_event_t ev; ggml_backend_dev_t dev; const ggml_tensor * src; int32_t e; const char * ram; };
+struct pool_fence { const char * lo, * hi; ggml_backend_event_t ev; ggml_backend_dev_t dev; const ggml_tensor * src; int32_t e; const char * ram; bool counted = false; };
 static std::mutex g_ev_mtx;
 static std::vector<pool_fence> g_fences;
 static std::atomic<size_t> g_fence_n{0};   // g_fences.size(), read without the lock: the door's host-write hook skips the lock when no copy-out is in flight
@@ -2874,43 +2874,66 @@ static ggml_backend_event_t evict_event(ggml_backend_dev_t dev) {
     for (size_t i = 0; i < g_ev_free.size(); ++i) { if (g_ev_free[i].first == dev) { auto e = g_ev_free[i].second; g_ev_free.erase(g_ev_free.begin() + i); return e; } }
     return ggml_backend_event_new(dev);
 }
+// ---- The pool door, VRAM side (bug-log class "uncoordinated access to pool memory"; fork/docs/pool-door.md) ----
+// An expert evicted from a card is copied card -> RAM on the card's evict stream; until that copy has read them, its bytes on the card must not change.
+// g_fences holds those copies in flight: exact bytes, the event behind the copy. Rule: whoever writes pool bytes it did not own a moment ago waits for
+// the copies over exactly those bytes, and for nothing else of the card. One function decides it for every writer, pool_fence_wait:
+//   be      the writer's stream waits on the GPU (cudaStreamWaitEvent): the host goes on, the copy and the writer overlap everything else
+//   nullptr the host waits, and the copy is retired at once (checked, its RAM block live, its event reused)
+// Who calls it (lint: tests/test-pool-fork.cpp "the door, VRAM"):
+//   an owner change: the lend (the graph's stream), a take (KV zone, room, staging, draft area), a move      pool_hand_over
+//   an upload into an expert slot: pool_set, pool_copy, pool_memset, the worker's no-sync copy, the ring      directly
+//   any other host-side write ggml makes (tensor set, memset, copy: they run at once, on the calling thread's stream, in nobody's order)   pool_door_access
+// Writes ggml queues on a backend's own stream (the *_async calls) need no wait of their own: their stream was made to wait by one of the above.
+// landed: the copy is checked (--moe verify=4), its RAM block goes live, its event is reused. g_ev_mtx held.
+static void fence_retire_locked(const pool_fence & f) {
+    ggml_backend_event_synchronize(f.ev);
+    if (f.src && f.ram) { copyout_verify_fork(f.src, f.e, f.ram, (size_t) (f.hi - f.lo)); }
+    if (f.src) { ggml_rampool_put_end_fork(f.src, f.e, true); }
+    g_ev_free.push_back({ f.dev, f.ev });
+}
+struct door_stat { std::atomic<int64_t> n{0}, bytes{0}, us{0}; };
+static door_stat g_door_gpu, g_door_host, g_door_join;   // copies waited for on a stream / on the host (us: host time); moves that joined another context's graph
 static int pool_fence_wait(ggml_backend_t be, const void * p, size_t n) {   // the number of copies waited for
+    if (n == 0 || g_fence_n.load(std::memory_order_acquire) == 0) { return 0; }   // no copy in flight (the usual case): no lock
     std::lock_guard<std::mutex> lk(g_ev_mtx);
-    if (g_fences.empty() || n == 0) { return 0; }
     const char * lo = (const char *) p, * hi = lo + n;
-    int nw = 0;
+    int nw = 0, nc = 0;
+    int64_t nb = 0;
+    const int64_t t0 = be ? 0 : ggml_time_us();
     for (size_t i = 0; i < g_fences.size(); ) {
-        const pool_fence f = g_fences[i];
+        pool_fence & f = g_fences[i];
         if (f.hi <= lo || f.lo >= hi) { i++; continue; }
         nw++;
-        if (be) { ggml_backend_event_wait(be, f.ev); i++; continue; }   // the GPU waits: the copy may still run, the fence stays for evict_drain
-        ggml_backend_event_synchronize(f.ev);   // landed: retired here as evict_drain does, so a later take of the same bytes does not wait for it again
-        if (f.src && f.ram) { copyout_verify_fork(f.src, f.e, f.ram, (size_t) (f.hi - f.lo)); }
-        if (f.src) { ggml_rampool_put_end_fork(f.src, f.e, true); }
-        g_ev_free.push_back({ f.dev, f.ev });
+        if (!f.counted) { f.counted = true; nc++; nb += (int64_t) (f.hi - f.lo); }   // a copy counts once, however many writers wait for it
+        if (be) { ggml_backend_event_wait(be, f.ev); i++; continue; }   // the stream waits; the fence stays for evict_drain (or a host wait)
+        fence_retire_locked(f);
         g_fences.erase(g_fences.begin() + i);
     }
-    g_fence_n.store(g_fences.size(), std::memory_order_release);
+    if (nw > 0) {
+        door_stat & st = be ? g_door_gpu : g_door_host;
+        st.n += nc; st.bytes += nb;
+        if (!be) { st.us += ggml_time_us() - t0; g_fence_n.store(g_fences.size(), std::memory_order_release); }
+    }
     return nw;
 }
-// The door's VRAM side (bug-log class "uncoordinated access to pool memory", W1): bytes [lo, hi) of a card's pool change owner (a lend to the graph, the KV
-// zone, the room, the staging, the draft area) only after the copies card -> RAM still reading them end. An expert the take evicted there was queued on the
-// evict stream (g_fences), and the new owner writes at once: the graph's kernels and the CUDA scratch from the first node, a moved KV row, the draft's
-// weights. Before, only the next step's evict_drain retired those copies: a lend inside a call let the graph overwrite an expert its copy-out was still
-// reading, and the RAM pool kept a mix (bug-log 29b, 42). be: the new owner's stream waits on the GPU (the host goes on); nullptr: the host waits (a take
-// in a layout change, rare). Only the copies over these bytes are waited for, nothing else of the card.
-static std::atomic<int64_t> g_ho_gpu{0}, g_ho_host{0};
+// an owner change of bytes [lo, hi) of a card's pool (see above). who: for the measuring line
 static void pool_hand_over(const moe_cache::alias_pool & ap, size_t lo, size_t hi, ggml_backend_t be, const char * who) {
     if (hi <= lo || !ap.buf || !door_on()) { return; }
     const int n = pool_fence_wait(be, (const char *) ggml_backend_buffer_get_base(ap.buf) + lo, hi - lo);
-    if (n == 0) { return; }
-    (be ? g_ho_gpu : g_ho_host) += n;
     static std::atomic<int> said{0};
-    if (said++ < 16) {   // the measuring line: each wait is a copy-out the new owner would have overwritten
-        LLAMA_LOG_WARN("pool-door: %s on %s: [%.1f, %.1f) MiB waits for %d copies card -> RAM still reading it (%s; so far %lld on the GPU, %lld on the host)\n",
-                       who, ggml_backend_dev_name(ap.dev), lo / 1048576.0, hi / 1048576.0, n, be ? "the new owner's stream waits on the GPU" : "the host waits",
-                       (long long) g_ho_gpu.load(), (long long) g_ho_host.load());
+    if (n > 0 && said++ < 16) {   // the measuring line: each is a copy-out the new owner would have overwritten
+        LLAMA_LOG_WARN("pool-door: %s on %s: [%.1f, %.1f) MiB waits for %d copies card -> RAM still reading it (%s)\n", who, ggml_backend_dev_name(ap.dev),
+                       lo / 1048576.0, hi / 1048576.0, n, be ? "the new owner's stream waits on the GPU, the host goes on" : "the host waits");
     }
+}
+// the door's totals, at a request's end: what the waits cost (the host's time is the only time the engine itself stood still)
+static void pool_door_report(const char * when) {
+    if (g_door_gpu.n.load() + g_door_host.n.load() + g_door_join.n.load() == 0) { return; }
+    LLAMA_LOG_WARN("pool-door: %s: writers waited for copies card -> RAM over their bytes: %lld copies (%.1f MiB) on the GPU (a stream waits, the host goes on), "
+                   "%lld copies (%.1f MiB) on the host for %.1f ms; %lld moves joined another context's graph for %.1f ms (since start)\n", when,
+                   (long long) g_door_gpu.n.load(), g_door_gpu.bytes.load() / 1048576.0, (long long) g_door_host.n.load(), g_door_host.bytes.load() / 1048576.0,
+                   g_door_host.us.load() / 1e3, (long long) g_door_join.n.load(), g_door_join.us.load() / 1e3);
 }
 static void pool_set(ggml_backend_t be, ggml_tensor * t, const void * data, size_t off, size_t n) {
     pool_fence_wait(be, (const char *) t->data + off, n);
@@ -2926,12 +2949,7 @@ static void pool_memset(ggml_tensor * t, uint8_t v, size_t off, size_t n) {
 }
 static void evict_drain() {
     std::lock_guard<std::mutex> lk(g_ev_mtx);
-    for (const auto & f : g_fences) {
-        ggml_backend_event_synchronize(f.ev);
-        if (f.src && f.ram) { copyout_verify_fork(f.src, f.e, f.ram, (size_t) (f.hi - f.lo)); }
-        if (f.src) { ggml_rampool_put_end_fork(f.src, f.e, true); }
-        g_ev_free.push_back({ f.dev, f.ev });
-    }
+    for (const auto & f : g_fences) { fence_retire_locked(f); }
     g_fences.clear();
     g_fence_n.store(0, std::memory_order_release);
 }
@@ -3532,7 +3550,7 @@ static std::vector<const void *> g_hread;           // bases of the buffers mark
 static std::atomic<uint32_t>     g_hpend_gen{0};    // bumped on every change, before g_hpend_n
 static std::atomic<size_t>       g_hpend_n{0};
 }  // namespace (reopened below)
-static void other_join(int link);   // below, outside the namespace: the other contexts' (draft) last graphs done (pool_move_begin joins them)
+static bool other_join(int link);   // below, outside the namespace: the other contexts' (draft) last graphs done (pool_move_begin joins them); false: none to join
 LLAMA_API void llama_moe_host_pending_fork(const void * base, bool pending) {
     std::lock_guard<std::mutex> lk(g_hpend_mtx);
     auto & from = pending ? g_hread : g_hpend;
@@ -3756,7 +3774,11 @@ static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, gg
 static void pool_move_begin(const moe_cache::alias_pool & ap, size_t lo, size_t hi) {
     // the door (W2): a move shifts bytes another context's graph (a draft's) may still read or write; g_ranges counts this context's users only. A no-op
     // when no other context launched a graph since the last join (step_fork joins every step).
-    if (door_on()) { other_join(-1); pool_hand_over(ap, lo, hi, nullptr, "move"); }   // and the copies card -> RAM still reading the moved bytes (g_fences: not in g_ranges)
+    if (door_on()) {
+        const int64_t t0 = ggml_time_us();
+        if (other_join(-1)) { g_door_join.n++; g_door_join.us += ggml_time_us() - t0; }
+        pool_hand_over(ap, lo, hi, nullptr, "move");   // the copies card -> RAM still reading the moved bytes (g_fences: g_ranges does not hold them)
+    }
     if (!g_ranges.move_begin(&ap, lo, hi, 10, pool_fence_sync)) {
         // going on would copy under a DMA or a graph still reading the range: corrupt rows or a corrupt expert block, found many tokens later. Stop here with the numbers.
         GGML_ABORT("pool-map: a move of [%.1f, %.1f) MiB on %s waited 10 s for users of the range (a stuck upload or graph): not moving under them",
@@ -3965,20 +3987,17 @@ static void led_cuda_graph_hook(int device, const void * graph, const char * wha
 }
 
 // --moe ledger=1 logs, besides our own writers, what ggml and the graphs write (user 2026-11-16: "it only sees the engine's own writes? so fix that"): ggml-w lines for
-// The door for ggml's own host-side writes (tensor set, memset, copy, CUDA's init_tensor padding clear: every one reaches ggml_backend_fork_pool_access
-// before it is made). They run outside the graph's stream: CUDA's tensor_set goes on cudaStreamPerThread, so the lend's GPU-side wait (pool_hand_over on
-// the graph's stream) never ordered them, and a graph input written into lent bytes overwrote an expert a copy-out card -> RAM still read (the RAM pool
-// kept a mix: bug-log 29b, 42). The host waits for the copy-outs over exactly these bytes; no copy-out in flight: one atomic load.
-static std::atomic<int64_t> g_ho_write{0};
+// The door for ggml's own host-side writes (pool_fence_wait's third caller): tensor set, memset and copy, and CUDA's padding clear, reach
+// ggml_backend_fork_pool_access before they are made. They run at once on the calling thread's stream (CUDA: cudaStreamPerThread), in nobody's order: the
+// lend's wait on the graph's stream does not hold them, so a user input copied synchronously into lent bytes (the pipeline's path) overwrote an expert its
+// copy-out still read. The *_async calls are queued on a backend's own stream, which one of the door's other callers made wait: not held here.
 static void pool_door_access(const ggml_tensor * t, const void * ptr, size_t len, const char * op) {
-    if (door_on() && g_fence_n.load(std::memory_order_acquire) > 0) {
-        if (const int n = pool_fence_wait(nullptr, ptr, len)) {
-            const int64_t k = (g_ho_write += n);
-            static std::atomic<int> said{0};
-            if (said++ < 16) {
-                LLAMA_LOG_WARN("pool-door: %s of %s (%.2f MiB) waited for %d copies card -> RAM still reading its bytes (so far %lld)\n",
-                               op, t && t->name[0] ? t->name : "?", len / 1048576.0, n, (long long) k);
-            }
+    if (door_on() && strstr(op, "_async") == nullptr) {
+        const int n = pool_fence_wait(nullptr, ptr, len);
+        static std::atomic<int> said{0};
+        if (n > 0 && said++ < 16) {
+            LLAMA_LOG_WARN("pool-door: %s of %s (%.2f MiB) waits for %d copies card -> RAM still reading its bytes (the host waits)\n", op, t && t->name[0] ? t->name : "?",
+                           len / 1048576.0, n);
         }
     }
     if (guard_level() > 0 || led_on()) { pool_guard_access(t, ptr, len, op); }
@@ -9566,11 +9585,12 @@ void llama_moe_cache_other_graph_fork(ggml_backend_sched_t sched) {
     }
 }
 // the other contexts' graphs done (link -1: every card, and the flag clears; a worker waits for its own card's only)
-static void other_join(int link = -1) {
-    if (!g_other_wait.load(std::memory_order_acquire)) { return; }
+static bool other_join(int link = -1) {
+    if (!g_other_wait.load(std::memory_order_acquire)) { return false; }
     std::lock_guard<std::mutex> lk(g_other_mtx);
     for (int k = 0; k < MAX_LINKS; ++k) { if (g_other_ev[k] && (link < 0 || link == k)) { ggml_backend_event_synchronize(g_other_ev[k]); } }
     if (link < 0) { g_other_wait.store(false, std::memory_order_release); }
+    return true;
 }
 static ggml_backend_t sched_be_of(ggml_backend_sched_t sched, ggml_backend_dev_t dev) {   // the scheduler's backend on a card (nullptr: none)
     if (!sched || !dev) { return nullptr; }
@@ -9872,9 +9892,9 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             changed = true;
         }
         ap.blocked = ap.segs.empty() ? 0 : ap.segs[0].blocked;
-        // the door (W1): this graph's tensors and the CUDA scratch, [base_off, stage_off), are written by its kernels from the first node; a copy-out of an
-        // expert evicted there (by this lend or an earlier take this step) may still read them: the card's compute stream waits for those copies on the GPU
-        hand.push_back({ &ap, ap.base_off, stage_off });   // handed over below, after pool-v2's evictions of the lent bytes too
+        // the door: every lent byte (copies, graph, scratch, staging) is written on this card's compute stream from the graph's first node; a copy-out of an
+        // expert evicted there (by this lend or an earlier take this step) may still read it: handed over below, after pool-v2's evictions too
+        hand.push_back({ &ap, 0, need_b });
         if (led_on()) {   // the bytes this graph uses from the start of the pool, and what is in them
             const std::string who = tr_fmt("graph %d tokens: copies [0, %zu) graph [%zu, %zu) scratch [%zu, %zu) staging %d x %zu [%zu, %zu)", n_tokens, ap.base_off,
                     ap.base_off, peak_al, peak_al, stage_off, ap.n_stage, ap.slot_b, stage_off, need_b);
@@ -12028,6 +12048,7 @@ static void rp_log(const char * when) {
                        "let the block go; %llu events recorded, %llu reaped; %llu reads held now\n", when, (unsigned long long) as[0], (unsigned long long) as[1],
                        (unsigned long long) as[2], (unsigned long long) as[3], (unsigned long long) as[4]);
     }
+    pool_door_report(when);
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }
 
@@ -15849,9 +15870,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             static const int vg = [] { const char * e = moe_opt("vram-guard"); return e ? atoi(e) : 1; }();
             ggml_backend_vram_guard_fork(vg);
         }
-        if (guard_level() > 0 || led_on()) {   // the ledger logs ggml's own writes into the pool too (ggml-w lines); the door waits for copy-outs under them
-            ggml_backend_fork_set_pool_access(pool_door_access);
-        } else if (door_on()) {
+        if (door_on() || guard_level() > 0 || led_on()) {   // the door holds ggml's host-side writes behind the copy-outs; the guard checks them, the ledger logs them (ggml-w lines)
             ggml_backend_fork_set_pool_access(pool_door_access);
         }
         if (guard_level() > 0) {

@@ -50,23 +50,32 @@ static void t_free(void * c, void *) {
     }
     CHECK(!"a chunk given back that was never handed out");
 }
-static double t_heat(const void *, int64_t e, void *) { return (double) e; }   // element e is expected back at time e: the fill takes the lowest
-
 static const int64_t N   = 64;
+static const int64_t TN  = 4;                // elements a tensor. The pool keeps a class at 3 x its largest tensor at least (a layer's worth: gate, up, down), so
+                                             // one tensor of N elements made every pool hold all N (bug-log 43: 28 checks below failed since that rule)
 static const size_t  ESZ = 3 * 4096 + 100;   // no sector multiple: the reader's edge path too
-static int g_key = 0;                        // its address is the tensor's key
+static int g_keys[N / TN];                   // their addresses are the tensors' keys: element e is element e % TN of tensor e / TN
+static const void * K(int64_t e) { return &g_keys[e / TN]; }
+static int64_t      E(int64_t e) { return e % TN; }
+static const char * tab(int64_t e) { return ggml_rampool_table_fork(K(e))[E(e)]; }
+static double t_heat(const void * key, int64_t e, void *) {   // element e is expected back at time e: the fill takes the lowest
+    const int * k = (const int *) key;
+    return (double) (k >= g_keys && k < g_keys + N / TN ? (k - g_keys) * TN + e : e);
+}
 
 static bool holds_own_bytes(int64_t e) {
-    const char * p = ggml_rampool_table_fork(&g_key)[e];
+    const char * p = tab(e);
     if (p == nullptr) { return false; }
     for (size_t i = 0; i < ESZ; ++i) { if ((uint8_t) p[i] != (uint8_t) (e * 7 + 1)) { return false; } }
     return true;
 }
 static void need(int64_t a, int64_t b) {   // elements [a, b) for one graph
-    std::vector<int32_t> ids;
-    for (int64_t e = a; e < b; ++e) { ids.push_back((int32_t) e); }
-    const void * keys[1] = { &g_key };
-    ggml_rampool_need_fork(keys, 1, ids.data(), (int) ids.size());
+    for (int64_t k = a / TN; k * TN < b; ++k) {
+        std::vector<int32_t> ids;
+        for (int64_t e = std::max(a, k * TN); e < std::min(b, (k + 1) * TN); ++e) { ids.push_back((int32_t) E(e)); }
+        const void * keys[1] = { &g_keys[k] };
+        ggml_rampool_need_fork(keys, 1, ids.data(), (int) ids.size());
+    }
 }
 static void next_graphs() { ggml_rampool_graph_fork(); ggml_rampool_graph_fork(); }   // what the graphs before asked for may go now
 static ggml_rampool_stats stats() { ggml_rampool_stats s; ggml_rampool_stats_fork(&s, false); return s; }
@@ -370,7 +379,7 @@ int main() {
         if (write(fd, el.data(), ESZ) != (ssize_t) ESZ) { fprintf(stderr, "write failed\n"); return 1; }
     }
 
-    ggml_rampool_add_fork(&g_key, fd, 0, N, ESZ, 0, 0);
+    for (int64_t k = 0; k < N / TN; ++k) { ggml_rampool_add_fork(&g_keys[k], fd, (size_t) (k * TN) * ESZ, TN, ESZ, 0, 0); }
     CHECK(ggml_rampool_open_fork((size_t) N / 4 * ESZ, t_alloc, t_heat, nullptr, 2));
     ggml_rampool_evict_fork(true);
     ggml_rampool_fill_fork();
@@ -400,12 +409,12 @@ int main() {
 
     // a held element keeps its chunk: the last chunk is empty but for it
     next_graphs();
-    const char * held = ggml_rampool_take_fork(&g_key, 50);
+    const char * held = ggml_rampool_take_fork(K(50), E(50));
     CHECK(held != nullptr);
     next_graphs();
     CHECK(ggml_rampool_shrink_fork(1, t_free) == 0);
     CHECK(g_live.size() == 3);
-    ggml_rampool_drop_fork(&g_key, 50);
+    ggml_rampool_drop_fork(K(50), E(50));
 
     // shrink: the last chunk goes whole, its element out; the rest keep their bytes
     const size_t before = (size_t) stats().bytes;
@@ -413,17 +422,26 @@ int main() {
     CHECK(got == (size_t) 16 * ESZ);
     CHECK(stats().bytes == before - got);
     CHECK(g_live.size() == 2);
-    CHECK(ggml_rampool_table_fork(&g_key)[50] == nullptr);
+    CHECK(tab(50) == nullptr);
     for (int64_t e = 20; e < 36; ++e) { CHECK(holds_own_bytes(e)); }
     // and the chunk before it, holding 20..35: recently read elements keep it until two graphs passed
     need(20, 21);
     CHECK(ggml_rampool_shrink_fork(1, t_free) == 0);
     next_graphs();
+    std::vector<int64_t> was;   // in RAM before the shrink
+    for (int64_t e = 0; e < N; ++e) { if (tab(e)) { was.push_back(e); } }
     CHECK(ggml_rampool_shrink_fork(1, t_free) == (size_t) 16 * ESZ);
-    for (int64_t e = 20; e < 36; ++e) { CHECK(ggml_rampool_table_fork(&g_key)[e] == nullptr); }
+    {   // the chunk goes, not its residents as such: the 16 coldest of the pool leave (t_heat: the highest numbers), a hotter resident of the freed chunk moves
+        // into a colder element's block of a chunk that stays (the 5 blocks 40..44 took above), with its bytes
+        int64_t hottest_out = N, coldest_in = -1, n_out = 0;
+        for (int64_t e : was) { if (tab(e)) { coldest_in = std::max(coldest_in, e); } else { hottest_out = std::min(hottest_out, e); n_out++; } }
+        CHECK(n_out == 16);
+        CHECK(coldest_in < hottest_out);
+        if (!(coldest_in < hottest_out)) { fprintf(stderr, "  the shrink kept element %lld and dropped the hotter %lld\n", (long long) coldest_in, (long long) hottest_out); }
+    }
     // the fill's chunk is left: its elements still read right, a miss evicts again
     int64_t in = 0;
-    for (int64_t e = 0; e < N; ++e) { if (ggml_rampool_table_fork(&g_key)[e]) { in++; CHECK(holds_own_bytes(e)); } }
+    for (int64_t e = 0; e < N; ++e) { if (tab(e)) { in++; CHECK(holds_own_bytes(e)); } }
     CHECK(in > 0 && in <= n0);
 
     // a prompt pass's loan back at decode start (rp_give, then ggml_rampool_repay_fork): the give's shrink zeroed every class's file reads, so the grow's own rule
@@ -431,7 +449,7 @@ int main() {
     // back soonest (t_heat: the lowest numbers) into its empty blocks, read behind any demand
     CHECK(ggml_rampool_grow_fork((size_t) 32 * ESZ, t_alloc) == 0);
     std::vector<int64_t> out;
-    for (int64_t e = 0; e < N; ++e) { if (!ggml_rampool_table_fork(&g_key)[e]) { out.push_back(e); } }
+    for (int64_t e = 0; e < N; ++e) { if (!tab(e)) { out.push_back(e); } }
     CHECK(out.size() >= 32);
     const size_t pool0 = (size_t) stats().bytes;
     uint64_t queued = 0;
@@ -442,27 +460,27 @@ int main() {
     bool landed = false;
     for (int w = 0; w < 500 && !landed; ++w) {   // the readers' queue: at most 5 s
         landed = true;
-        for (size_t i = 0; i < 32; ++i) { landed = landed && ggml_rampool_table_fork(&g_key)[out[i]] != nullptr; }
+        for (size_t i = 0; i < 32; ++i) { landed = landed && tab(out[i]) != nullptr; }
         if (!landed) { usleep(10000); }
     }
     CHECK(landed);
     for (size_t i = 0; i < 32; ++i) { CHECK(holds_own_bytes(out[i])); }
-    for (size_t i = 32; i < out.size(); ++i) { CHECK(ggml_rampool_table_fork(&g_key)[out[i]] == nullptr); }   // nothing hotter was left out, nothing else came
+    for (size_t i = 32; i < out.size(); ++i) { CHECK(tab(out[i]) == nullptr); }   // nothing hotter was left out, nothing else came
 
     // one tier per expert (user 2026-12-04): an element a card took gives its block back once no graph can read it; the next miss takes that block, evicting nothing
     {
         const int64_t up = out[0];
         need(up, up + 1);   // this graph asked for it: the block stays while it may be read
-        ggml_rampool_free_fork(&g_key, up);
-        CHECK(ggml_rampool_table_fork(&g_key)[up] != nullptr);
+        ggml_rampool_free_fork(K(up), E(up));
+        CHECK(tab(up) != nullptr);
         next_graphs();
-        CHECK(ggml_rampool_table_fork(&g_key)[up] == nullptr);
+        CHECK(tab(up) == nullptr);
         const uint64_t ev = stats().evicted;
         const int64_t miss = out[32];
         need(miss, miss + 1);
         CHECK(holds_own_bytes(miss));
-        ggml_rampool_free_fork(&g_key, -1);  // out of range: ignored
-        ggml_rampool_free_fork(&g_key, N);
+        ggml_rampool_free_fork(K(0), -1);  // out of range: ignored
+        ggml_rampool_free_fork(K(0), TN);
     }
 
     // the door (bug-log class "uncoordinated access to pool memory", G2): an upload queued from a RAM block reads it after the call returns. The old rule
@@ -474,21 +492,21 @@ int main() {
         CHECK(cpu != nullptr);
         const int64_t a = out[1], o = out[2], h = out[3];
         CHECK(holds_own_bytes(a) && holds_own_bytes(o) && holds_own_bytes(h));
-        const char * pa = ggml_rampool_async_src_fork(&g_key, a, cpu, true);   // an upload of a queued from its block, not sealed yet
+        const char * pa = ggml_rampool_async_src_fork(K(a), E(a), cpu, true);   // an upload of a queued from its block, not sealed yet
         CHECK(pa != nullptr);
-        CHECK(ggml_rampool_use_fork(&g_key, o) != nullptr);                    // the old rule's source: stamped, not held
-        const char * ph = ggml_rampool_hold_fork(&g_key, h);                    // a blocking copy's source (a worker job until its sync)
+        CHECK(ggml_rampool_use_fork(K(o), E(o)) != nullptr);                    // the old rule's source: stamped, not held
+        const char * ph = ggml_rampool_hold_fork(K(h), E(h));                    // a blocking copy's source (a worker job until its sync)
         CHECK(ph != nullptr);
-        ggml_rampool_free_fork(&g_key, a);   // the card took all three: their blocks go back once nothing reads them
-        ggml_rampool_free_fork(&g_key, o);
-        ggml_rampool_free_fork(&g_key, h);
+        ggml_rampool_free_fork(K(a), E(a));   // the card took all three: their blocks go back once nothing reads them
+        ggml_rampool_free_fork(K(o), E(o));
+        ggml_rampool_free_fork(K(h), E(h));
         next_graphs(); next_graphs();        // graphs ran on, the copies still queued
-        CHECK(ggml_rampool_table_fork(&g_key)[o] == nullptr);                  // the old rule: o's block went under its queued copy (the bug the door closes)
-        CHECK(ggml_rampool_table_fork(&g_key)[a] == pa && holds_own_bytes(a)); // the door: a's block stays, with a's bytes
-        CHECK(ggml_rampool_table_fork(&g_key)[h] == ph && holds_own_bytes(h));
+        CHECK(tab(o) == nullptr);                  // the old rule: o's block went under its queued copy (the bug the door closes)
+        CHECK(tab(a) == pa && holds_own_bytes(a)); // the door: a's block stays, with a's bytes
+        CHECK(tab(h) == ph && holds_own_bytes(h));
         ggml_rampool_lend_fork((size_t) N * ESZ, t_free);                       // a lend of everything it can: not a held block's chunk
-        CHECK(ggml_rampool_table_fork(&g_key)[a] == pa && holds_own_bytes(a));
-        CHECK(ggml_rampool_table_fork(&g_key)[h] == ph && holds_own_bytes(h));
+        CHECK(tab(a) == pa && holds_own_bytes(a));
+        CHECK(tab(h) == ph && holds_own_bytes(h));
         uint64_t st[5] = {};
         ggml_rampool_async_stats_fork(st);
         CHECK(st[4] == 1);                   // one read held, not sealed
@@ -496,12 +514,12 @@ int main() {
         ggml_rampool_async_stats_fork(st);
         CHECK(st[4] == 0);
         next_graphs();
-        CHECK(ggml_rampool_table_fork(&g_key)[a] == nullptr);                  // given back once its copy was done
-        CHECK(ggml_rampool_table_fork(&g_key)[h] == ph);                       // the blocking hold stays until its drop
-        ggml_rampool_drop_fork(&g_key, h);
+        CHECK(tab(a) == nullptr);                  // given back once its copy was done
+        CHECK(tab(h) == ph);                       // the blocking hold stays until its drop
+        ggml_rampool_drop_fork(K(h), E(h));
         next_graphs();
-        CHECK(ggml_rampool_table_fork(&g_key)[h] == nullptr);
-        CHECK(ggml_rampool_async_src_fork(&g_key, a, cpu, true) == nullptr);   // not in RAM: no hold, nothing pending
+        CHECK(tab(h) == nullptr);
+        CHECK(ggml_rampool_async_src_fork(K(a), E(a), cpu, true) == nullptr);   // not in RAM: no hold, nothing pending
         ggml_rampool_async_stats_fork(st);
         CHECK(st[4] == 0);
         ggml_rampool_async_flush_fork();
