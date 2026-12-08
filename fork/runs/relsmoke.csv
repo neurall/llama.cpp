@@ -47,3 +47,4 @@ e2g-ps-nokh,ergo,1,pf12k1k,256,"--moe layer-major=0,keep-hot=0",--clean-state
 e2g-ps-norehot,ergo,1,pf12k1k,256,"--moe layer-major=0,rp-rehot=0",--clean-state
 e2g-ps-nodecrefill,ergo,1,pf12k1k,256,"--moe layer-major=0,dec-refill=0",--clean-state
 e2g-ps-noreheat,ergo,1,pf12k1k,256,"--moe layer-major=0,reheat=0",--clean-state
+e2g-ps-verify3,ergo,1,pf12k1k,24,"--moe layer-major=0,verify=3",--clean-state
