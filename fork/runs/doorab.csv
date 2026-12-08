@@ -1,5 +1,6 @@
 name,model,n,test,tokens,args,extra
 e2g-lm-canary,ergo,6,pf12k1k,1024,"--moe layer-major=1","--clean-state --canary 15k --canary-k 60 --nothink"
+e2g-lm-canary-door0,ergo,2,pf12k1k,1024,"--moe layer-major=1,door=0","--clean-state --canary 15k --canary-k 60 --nothink"
 e2g-ps-canary,ergo,4,pf12k1k,1024,"--moe layer-major=0","--clean-state --canary 15k --canary-k 60 --nothink"
 e2g-passes-split,ergo,8,pf12k1k,256,"--moe layer-major=0",--clean-state
 e2g-off-canary,ergo,2,pf12k1k,1024,"","--clean-state --canary 15k --canary-k 60 --nothink"
