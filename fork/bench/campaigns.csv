@@ -15819,3 +15819,8 @@ ergo-ds4-p2-pf2k1k,2026-12-08 18:37:47,bench /mw5/dl/ds4/DeepSeek-V4-Flash-UD-IQ
 ergo-ds4-2k-pf2k1k,2026-12-08 18:40:38,bench /mw5/dl/ds4/DeepSeek-V4-Flash-UD-IQ2_XXS-00001-of-00003.gguf builds ergo variants v test pf2k n=2,,
 stock-bprs-prog-ds4-2k-pf2k1k,2026-12-08 18:42:52,bench /mw5/dl/ds4/DeepSeek-V4-Flash-UD-IQ2_XXS-00001-of-00003.gguf builds stock-bprs-prog variants v test pf2k n=2,,
 ergo-ds4-2k-off-pf2k1k,2026-12-08 18:45:07,bench /mw5/dl/ds4/DeepSeek-V4-Flash-UD-IQ2_XXS-00001-of-00003.gguf builds ergo variants v test pf2k n=2,,
+ds4fix-rg-ppl-olmoe-ppl,2026-12-08 19:15:28,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds ds4fix variants v test ppl n=2,,
+ds4fix-rg-ppl-qwen36-ppl,2026-12-08 19:16:16,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds ds4fix variants v test ppl n=2,,
+ds4fix-rg-ppl-qwen38-iq3-ppl,2026-12-08 19:17:29,bench /m/q/1/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf builds ds4fix variants v test ppl n=2,,
+ds4fix-rg-ppl-glm-ppl,2026-12-08 19:19:37,bench /m/gl/3/GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf builds ds4fix variants v test ppl n=2,,
+ds4fix-rg-ppl-mimo-ppl,2026-12-08 19:23:18,bench /m/m/3/MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf builds ds4fix variants v test ppl n=2,,
