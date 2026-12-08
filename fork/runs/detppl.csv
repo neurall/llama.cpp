@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+det-ppl-qwen36,qwen36,3,ppl,2048,"--cpu-moe --moe-expert-cache 90 --moe gpu-shape=1",--clean-state --env CUDA_VISIBLE_DEVICES=1
+det-ppl-qni4,qn_iq4xs,3,ppl,2048,"--cpu-moe --moe gpu-shape=1",--clean-state
+det-ppl-mimo,mimo,3,ppl,2048,"--cpu-moe --moe gpu-shape=1",--clean-state
+det-ppl-glm,glm,3,ppl,2048,"--cpu-moe --moe gpu-shape=1",--clean-state
+det-ppl-olmoe,olmoe,3,ppl,2048,"--cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,gpu-shape=1",--clean-state --env CUDA_VISIBLE_DEVICES=1
