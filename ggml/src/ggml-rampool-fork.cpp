@@ -1429,7 +1429,8 @@ extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait) {
     }
     if (!left.empty()) {
         std::lock_guard<std::mutex> lk(g_rp_async_mu);
-        for (auto & r : left) { g_rp_async_fly.push_back(std::move(r)); }
+        // back in front of what was sealed meanwhile: a stream's records stay in seal order (the order the walk above relies on)
+        g_rp_async_fly.insert(g_rp_async_fly.begin(), std::make_move_iterator(left.begin()), std::make_move_iterator(left.end()));
     }
     rp_async_release(done);
 }
