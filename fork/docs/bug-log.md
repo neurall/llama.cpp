@@ -1501,7 +1501,7 @@ Cause: the pool keeps a class at 3 x its largest tensor at least (a layer's wort
 Fix: the test uses 16 tensors of 4 elements; the shrink check states the pool's rule. All checks pass.
 Class (a unit test in no gate): `run.py build` now builds and runs `test-pool-fork` and `test-rampool-fork` with every build; a red one fails the build.
 
-## 44. RAM-side door, door=1: async holds stop being reaped from request 2 on; decode -19% , OPEN (found 2026-12-08 13:00 on t23)
+## 44. RAM-side door: async holds never reaped without a wait (CUDA's event query unreachable); request 2 decode -19%, Qwen4 8 GB run 2 prompt -24% , FIXED in d5fed867f (t25), verify pending
 
 Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold that is never released is a block out of every eviction.
 
@@ -1512,4 +1512,8 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 | read, not it | the bell thread takes no holds (its callback makes no card call); the jit and prompt-chain hooks run on the scheduler thread, whose flush seals them; the CUDA query hook is non-blocking and correct. |
 | in t24 (4b7da742a) | (1) every request start reaps all landed holds; (2) the request-end line adds "async holds in flight": per backend the oldest sealed record, the query's answer now, reaps it stayed through, records and reads behind it; reaps asked; holds not sealed. The next door=1 request 2 names the record that blocks. Unit check: test-rampool-fork (the diagnostic names an unsealed hold; a short buffer stays terminated). |
 | separate | `9..251 slots/layer` in request 2 shows with door=0 too (t20: 18..43): not this bug; looked at after it. |
+| cause (t24 diagnostic, 13:30) | "CUDA0 ...: oldest no query hook, through 770 reaps, 21 records / 12296 reads" on `rg8g-qwen4-12k` (t24: run 1 3124.7 i/s, run 2 2387.9; t7 3131/3077). `ggml_backend_cuda_reg_get_proc_address` rewrites every `ggml_backend_fork_<x>` to `ggml_backend_cuda_<x>` first, and the query hook was registered under the neutral name further down: dead entry, the lookup returned nil (probe program: `CUDA0 q=(nil) room=0x...`). Every hold since t21 (49e40300d) went only at a reap with wait (lends, request starts that gave RAM back), so how long blocks stayed held followed when those ran, not the door switch; door=0 vs door=1 was timing. Vulkan registers neutral names directly: not affected. |
+| fix | the entry under `ggml_backend_cuda_event_query_fork`; rampool warns once per GPU device without a query hook. |
+| class test | test-pool-fork "backend hooks": a proc table that rewrites the neutral prefix holds no neutral-named entry; the RAM pool's event query is answered by CUDA and Vulkan. Fails on the old line ("a neutral-named entry after the prefix rewrite (never reached)"), passes on the fix. Other neutral names checked by hand: CUDA lacks only buft_limits, prepare, ready (Vulkan-only features). |
+| verify | t25: no "no query hook" warning; request-end "events recorded == reaped" within the last graph; decode-start re-hot ~2000 on Ergo request 2; Qwen4 8 GB run 2 prompt back near run 1. |
 
