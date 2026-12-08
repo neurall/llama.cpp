@@ -51,3 +51,9 @@ e2g-ps-verify3,ergo,1,pf12k1k,24,"--moe layer-major=0,verify=3",--clean-state
 e2g-ps-verify3-led,ergo,1,pf12k1k,12,"--moe layer-major=0,verify=3,ledger=1",--clean-state
 e2g-ps-canary,ergo,1,pf12k1k,1024,"--moe layer-major=0","--clean-state --canary 15k --canary-k 60 --nothink"
 e2g-lm-canary-led,ergo,4,pf12k1k,1024,"--moe layer-major=1,ledger=1","--clean-state --canary 15k --canary-k 60 --nothink"
+smoke-hy4-2k,hy4,2,pf2k1k,256,,
+smoke-mm31-2k,mm31,2,pf2k1k,256,,
+smoke-q3moe-2k,q3moe,2,pf2k1k,256,,
+smoke-q3next-2k,q3next,2,pf2k1k,256,,
+smoke-q27_mtp-2k,q27_mtp,2,pf2k1k,256,,
+smoke-ink2m-ud-2k,ink2m-ud,2,pf2k1k,256,,
