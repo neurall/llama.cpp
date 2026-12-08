@@ -30,3 +30,15 @@ static inline pin_plan_fork_split_t pin_plan_fork_split(const char * const * nam
     }
     return { used, budget - used };
 }
+
+// The loader's freeze guard (llama-model-loader.cpp): pinned memory above RAM - keep froze a 125 GiB machine. It cuts what the loader itself pins. With the
+// RAM pool on, the pool starts at min(the budget less what the loader pinned, RAM available less the floor) and every grow checks RAM available again
+// (rp_start_pick, rp_grow_cap): measured, so the guard's cut must not reach it. It did: the budget option was rewritten, and under --moe sim-ram the
+// guard's RAM is the machine's less the hold, a hold taken from PC1's RAM available at the start (page cache, other processes): Qwen4 8 GB pool start
+// 15.6 GiB on one run, 14.3 GiB on the next (bug-log 49), request 2 decode 85 against 70 o/s. Returns the cut for the loader's own pin (*opt_out: the
+// budget the option keeps; the asked one when the pool sizes itself).
+static inline size_t pin_plan_fork_guard(size_t budget, size_t total, size_t keep, bool pool_sizes, size_t * opt_out) {
+    const size_t cut = total > keep && budget > total - keep ? total - keep : budget;
+    if (opt_out) { *opt_out = pool_sizes ? budget : cut; }
+    return cut;
+}

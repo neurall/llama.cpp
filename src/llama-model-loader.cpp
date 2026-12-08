@@ -673,11 +673,15 @@ llama_model_loader::llama_model_loader(
         const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
         const char * held = llama_moe_get_opt("sim-ram-held");   // --moe sim-ram: the simulated machine's RAM, not PC1's
         const size_t phys = pages > 0 && page > 0 ? (size_t) pages * (size_t) page : 0, total = phys - std::min(phys, held ? (size_t) strtoull(held, nullptr, 10) : 0), keep = (size_t) 24 << 30;
-        if (total > keep && pin_budget > total - keep) {
-            LLAMA_LOG_WARN("%s: pin budget %.1f GiB is above RAM %.1f GiB - 24 GiB (more froze a 125 GiB machine): cut to %.1f GiB; --moe pin-force=1 allows it\n", __func__,
-                    pin_budget / 1073741824.0, total / 1073741824.0, (total - keep) / 1073741824.0);
-            pin_budget = total - keep;
-            llama_moe_set_opt("pin-budget", std::to_string(pin_budget).c_str());   // the cut for every reader of the option: pin-lazy's thread (llama-moecache-fork.cpp) pins up to it, not to the asked budget
+        const char * rpo = llama_moe_get_opt("rampool"), * plo = llama_moe_get_opt("pin-lazy");
+        const bool pool_sizes = rpo && atoi(rpo) != 0 && !(plo && atoi(plo) != 0);   // the RAM pool sizes itself from RAM available (pin_plan_fork_guard)
+        size_t opt = pin_budget;
+        const size_t cut = pin_plan_fork_guard(pin_budget, total, keep, pool_sizes, &opt);
+        if (cut < pin_budget) {
+            LLAMA_LOG_WARN("%s: pin budget %.1f GiB is above RAM %.1f GiB - 24 GiB (more froze a 125 GiB machine): the loader pins up to %.1f GiB%s; --moe pin-force=1 allows it\n", __func__,
+                    pin_budget / 1073741824.0, total / 1073741824.0, cut / 1073741824.0, opt > cut ? ", the RAM pool sizes itself from RAM available" : "");
+            if (opt != pin_budget) { llama_moe_set_opt("pin-budget", std::to_string(opt).c_str()); }   // the cut for every reader of the option: pin-lazy's thread (llama-moecache-fork.cpp) pins up to it, not to the asked budget
+            pin_budget = cut;
         }
     }
 #endif
