@@ -15696,3 +15696,5 @@ rel_ergo_t21_pooldoor-e2g-lm-canary-pf12k1k,2026-12-08 11:00:43,bench /mw5/ergo/
 rel_ergo_t22_racestress-rs-olmoe-door0-pf1k,2026-12-08 11:07:38,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t22_racestress variants v test pf1k n=2,,
 rel_ergo_t23_movewait-rs-olmoe-door0-pf1k,2026-12-08 11:16:17,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t23_movewait variants v test pf1k n=2,,
 rel_ergo_t23_door-rs-olmoe-door0-pf1k,2026-12-08 11:38:21,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t23_door variants v test pf1k n=2,,
+rel_ergo_t23_door-rs-olmoe-door0-pf1k,2026-12-08 11:50:56,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t23_door variants v test pf1k n=2,,
+rel_ergo_t23_door-rs-olmoe-door1-pf1k,2026-12-08 11:52:34,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t23_door variants v test pf1k n=2,,
