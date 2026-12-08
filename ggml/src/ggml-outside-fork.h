@@ -31,7 +31,7 @@ struct site {
     size_t by_why[W_N] = {};
 };
 // p == (void *) 1: a tombstone. [p, e): the span it was given (a mapping's, whose parts may be unmapped one by one); n: its bytes still mapped
-struct ptr { void * p = nullptr; uintptr_t e = 0; size_t n = 0; int s = -1; bool lent = false; };
+struct ptr { void * p = nullptr; uintptr_t e = 0; size_t n = 0; int s = -1; bool lent = false; int8_t w = 0; };   // w: why the pool heap did not serve it
 struct ledger {
     site sites[NSITE]; int n_sites = 0;
     ptr ptrs[NPTR];
@@ -72,7 +72,7 @@ inline int add(ledger & L, void * p, size_t n, void * const * st, int d, int w, 
         L.live_b -= o.n; L.live_n--;
         if (o.lent) { L.lent_live_b -= o.n; }
     } else if (tomb != SIZE_MAX) { i = tomb; }
-    L.ptrs[i] = ptr{ p, (uintptr_t) p + n, n, s, lent };
+    L.ptrs[i] = ptr{ p, (uintptr_t) p + n, n, s, lent, (int8_t) (w >= 0 && w < W_N ? w : 0) };
     site & x = L.sites[s];
     x.live_b += n; x.live_n++; x.all_n++; x.all_b += n; x.by_why[w >= 0 && w < W_N ? w : 0]++;
     if (lent) { x.lent_live_b += n; L.lent_live_b += n; }
@@ -170,6 +170,20 @@ inline size_t settle(ledger & L, int s) {
         o.lent = true; got += o.n;
     }
     L.sites[s].lent_live_b += got; L.lent_live_b += got;
+    return got;
+}
+// the live allocations not lent yet that the pool heap refused for reason w become lent (bug-log 40, t30: the pool's lock was busy while the fill pinned,
+// ggml_backend_sched_new's 4 MiB went to glibc and failed every request's check). Only that reason: an allocation refused for any other stays outside.
+// Returns the bytes settled
+inline size_t settle_why(ledger & L, int w) {
+    size_t got = 0;
+    for (size_t i = 0; i < NPTR; ++i) {
+        ptr & o = L.ptrs[i];
+        if (o.p == nullptr || o.p == (void *) 1 || o.lent || o.w != w) { continue; }
+        o.lent = true; got += o.n;
+        if (o.s >= 0) { L.sites[o.s].lent_live_b += o.n; }
+    }
+    L.lent_live_b += got;
     return got;
 }
 // a request's peaks start again (the report at its end)

@@ -474,7 +474,7 @@ MT_EXP void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool 
     }
     t_in = false;
 }
-// the request's end: the GPU driver's own memory outside the account (outside::driver_site: lazily loaded kernel modules, the BLAS library's tables) is
+// the request's end: the GPU driver's own memory (and what glibc served while the pool's lock was busy) outside the account (outside::driver_site: lazily loaded kernel modules, the BLAS library's tables) is
 // settled: the ledger counts it inside, and the caller has the pool give that many bytes (ggml_backend_host_pin_ask_fork). Memory with any frame of ours
 // stays outside and fails the request's check (INV pool-owner). out: one line per settled site. Returns the bytes settled now
 MT_EXP size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * line)) {
@@ -505,6 +505,16 @@ MT_EXP size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * lin
             if (o > 0 && o < (int) sizeof line - 1) { site_frames(S[i], line + o, (int) sizeof line - o); }
             out(line);
         }
+    }
+    // the allocations glibc served only because the pool's lock was busy (the fill's pin threads held it): pool-heap allocations that lost a race, settled
+    // the same way; every other reason stays outside (outside::settle_why, bug-log 40)
+    size_t busy;
+    { out_guard g; busy = outside::settle_why(g_out, outside::W_LOCK); }
+    total += busy;
+    if (out && busy) {
+        char line[256];
+        snprintf(line, sizeof line, "pool heap: settled %.1f MiB served by glibc while the pool's lock was busy: inside the pool's account now", busy / 1048576.0);
+        out(line);
     }
     t_in = false;
     return total;
