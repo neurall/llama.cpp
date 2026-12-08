@@ -4405,6 +4405,16 @@ static inline void ggml_cuda_take_fork(size_t & top, size_t n) {
     if (n > 0) { top = GGML_PAD(top, 256) + n; }
 }
 
+// MMVQ's quantized activations (mmvq.cu): in a q8 reuse slot when reuse is on and they fit one (ggml_cuda_q8_reuse_fork: every stream has a lane,
+// the slots sit in the graph's own take, counted once in ggml_backend_cuda_nodes_scratch_fork), else from the pool. The kernel's own test, so the
+// mirror never counts bytes a slot holds (bug-log 50: +2304..+13824 per matvec lent to nothing)
+static void ggml_cuda_mmvq_q8_take_fork(size_t & top, size_t q8_bytes) {
+    if (ggml_cuda_q8_reuse_on() && q8_bytes <= Q8R_SLOT_BYTES) {
+        return;
+    }
+    ggml_cuda_take_fork(top, q8_bytes);
+}
+
 // ggml_cuda_mul_mat_cublas_impl<compute_type>: the converted inputs, the output in the compute type, the batched pointer arrays
 static size_t ggml_cuda_cublas_impl_scratch_fork(int device, ggml_type compute_type, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, size_t top) {
     const size_t ts = compute_type == GGML_TYPE_F32 ? sizeof(float) : sizeof(half);   // cuda_t: float, half or nv_bfloat16
@@ -4514,7 +4524,7 @@ static size_t ggml_cuda_mm_scratch_fork(int device, const ggml_tensor * src0, co
     }
     const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, cc);   // in ggml_cuda_mul_mat's order: few-row MMQ before MMVQ
     if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
-        ggml_cuda_take_fork(top, ne13*ne12 * ne11*GGML_PAD(ne10, MATRIX_ROW_PADDING) * sizeof(block_q8_1)/QK8_1);
+        ggml_cuda_mmvq_q8_take_fork(top, ne13*ne12 * ne11*GGML_PAD(ne10, MATRIX_ROW_PADDING) * sizeof(block_q8_1)/QK8_1);
         return top;
     }
     if (use_mmq_few) {
@@ -4595,7 +4605,7 @@ static size_t ggml_cuda_mmid_scratch_fork(int device, const ggml_tensor * dst) {
     if (!use_mmq_few && dst->ne[2] <= MMVQ_MAX_BATCH_SIZE) {
         if (ggml_is_quantized(type)) {
             if (dst->ne[2] <= get_mmvq_mmid_max_batch(type, cc)) {   // MMVQ: the activations as q8_1 (mmvq.cu)
-                ggml_cuda_take_fork(top, ne13*ne12 * ne11*GGML_PAD(ne10, MATRIX_ROW_PADDING) * sizeof(block_q8_1)/QK8_1);
+                ggml_cuda_mmvq_q8_take_fork(top, ne13*ne12 * ne11*GGML_PAD(ne10, MATRIX_ROW_PADDING) * sizeof(block_q8_1)/QK8_1);
                 return top;
             }
         } else if (GGML_CUDA_CC_IS_AMD(cc)) {   // MMVF: nothing
@@ -4609,11 +4619,11 @@ static size_t ggml_cuda_mmid_scratch_fork(int device, const ggml_tensor * dst) {
         return ggml_cuda_mmq_scratch_fork(device, src0, src1, ids, dst, top);
     }
     if (ggml_cuda_should_use_mmf(type, cc, warp_size, src0->ne, src0->nb, src1->ne[2], /*mul_mat_id=*/true)) {
-        if (dst->ne[2] > 16) {   // mmf.cu: the compact id maps and the tile specs, one per seam plus one per block (ncols_dst = tokens); mmf reads ids directly, so src0's blocks even under a table
-            ggml_cuda_take_fork(top, rows * sizeof(int32_t));
-            ggml_cuda_take_fork(top, rows * sizeof(int32_t));
-            ggml_cuda_take_fork(top, ((rows + 15) / 16 + (size_t) src0->ne[2]) * sizeof(ggml_cuda_mm_id_tile_spec));
-        }
+        // mmf.cu: the compact id maps and the tile specs, one per seam plus one per block, at every token count (upstream dropped the > 16 tokens test:
+        // 1-16 tokens took 528 + 16 x blocks bytes the mirror missed, bug-log 50); mmf reads ids directly, so src0's blocks even under a table
+        ggml_cuda_take_fork(top, rows * sizeof(int32_t));
+        ggml_cuda_take_fork(top, rows * sizeof(int32_t));
+        ggml_cuda_take_fork(top, ((rows + 15) / 16 + (size_t) src0->ne[2]) * sizeof(ggml_cuda_mm_id_tile_spec));
         return top;
     }
     // the sorting path: the id maps, the activations sorted by expert, the outputs (f32); on top of them, one expert at a time, ggml_cuda_mul_mat
