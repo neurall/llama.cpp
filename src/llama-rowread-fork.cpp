@@ -28,13 +28,22 @@
 
 namespace {
 struct row_src { int fd = -1; uint64_t off = 0; };
+}  // namespace
+extern "C" bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: the RAM pool's door for host memory taken outside a buffer
+extern "C" void ggml_pheap_lent_fork(bool on);
+namespace {
+// a bounce buffer lives as long as its thread: asked of the RAM pool first, as every host allocation of a pool block or more (bug-log 40: 62 MiB outside the
+// pool's account at the request's end, made inside request 1 under its graphs)
 uint8_t * page_alloc(size_t n) {
+    const bool asked = ggml_backend_host_ask_fork(n);
 #ifdef _WIN32
-    return (uint8_t *) _aligned_malloc(n, direct_align());
+    uint8_t * r = (uint8_t *) _aligned_malloc(n, direct_align());
 #else
     void * p = nullptr;
-    return posix_memalign(&p, direct_align(), n) == 0 ? (uint8_t *) p : nullptr;
+    uint8_t * r = posix_memalign(&p, direct_align(), n) == 0 ? (uint8_t *) p : nullptr;
 #endif
+    if (asked) { ggml_pheap_lent_fork(false); }
+    return r;
 }
 void page_free(uint8_t * p) {
 #ifdef _WIN32
