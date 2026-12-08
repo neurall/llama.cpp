@@ -15698,3 +15698,5 @@ rel_ergo_t23_movewait-rs-olmoe-door0-pf1k,2026-12-08 11:16:17,bench /m/o/4/OLMoE
 rel_ergo_t23_door-rs-olmoe-door0-pf1k,2026-12-08 11:38:21,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t23_door variants v test pf1k n=2,,
 rel_ergo_t23_door-rs-olmoe-door0-pf1k,2026-12-08 11:50:56,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t23_door variants v test pf1k n=2,,
 rel_ergo_t23_door-rs-olmoe-door1-pf1k,2026-12-08 11:52:34,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t23_door variants v test pf1k n=2,,
+rel_ergo_t23_door-rs-olmoe-door0-pf1k,2026-12-08 11:53:03,bench /m/o/4/OLMoE-1B-7B-0924-Q4_K_M.gguf builds rel_ergo_t23_door variants v test pf1k n=2,,
+rel_ergo_t23_door-e2g-lm-canary-pf12k1k,2026-12-08 11:55:05,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t23_door variants v test pf12k n=2,,
