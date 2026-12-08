@@ -799,7 +799,7 @@ static void test_range_async() {
             }
         }
         const size_t mb = mc.find("static void pool_move_begin(");
-        if (mb == std::string::npos) { bad += " no pool_move_begin"; } else { fn_at(mc, mb + 13, body); if (body.find("other_join(") == std::string::npos) { bad += " pool_move_begin does not join"; } }
+        if (mb == std::string::npos) { bad += " no pool_move_begin"; } else { fn_at(mc, mb + 13, body); if (body.find("other_join(") == std::string::npos) { bad += " pool_move_begin does not join"; } if (body.find("pool_hand_over(") == std::string::npos) { bad += " pool_move_begin does not wait for copy-outs over the moved bytes"; } }
         report("the door, VRAM: every take for a non-expert owner hands over after the copy-outs; every move joins the other contexts",
                bad.empty() && n_take >= 2, bad.empty() ? fmt("%d take sites", n_take) : bad);
         bad.clear();
