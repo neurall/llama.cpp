@@ -1284,7 +1284,7 @@ extern "C" GGML_API const char * ggml_rampool_hold_fork(const void * key, int64_
 // passed events (no wait: the backend's event query, in stream order; wait: synchronized, for a request's end).
 namespace {
 typedef bool (*rp_ev_query_t)(ggml_backend_event_t);
-struct rp_async_rec { ggml_backend_event_t ev; ggml_backend_dev_t dev; ggml_backend_t be; rp_ev_query_t q; std::vector<std::pair<rp_tensor *, int64_t>> els; uint32_t saved = 0; };
+struct rp_async_rec { ggml_backend_event_t ev; ggml_backend_dev_t dev; ggml_backend_t be; rp_ev_query_t q; std::vector<std::pair<rp_tensor *, int64_t>> els; uint32_t saved = 0; uint32_t reaps = 0; };   // reaps: reaps it stayed through (the head-of-line diagnostic)
 std::mutex g_rp_async_mu;
 // per thread and backend: held, the copies being queued (per thread: a seal never takes another thread's holds whose copies are not queued yet, and an
 // event is recorded only by the thread that queued the copies on that backend)
@@ -1295,6 +1295,7 @@ std::vector<std::pair<ggml_backend_dev_t, ggml_backend_event_t>> g_rp_async_free
 // measuring: reads held; reads whose event had not passed while the old rule (graph + 1 < counter) would already have let the block go (each one a refill
 // under a DMA the door prevented); events recorded; events reaped
 std::atomic<uint64_t> g_rp_async_n{0}, g_rp_async_saved{0}, g_rp_async_ev{0}, g_rp_async_reaped{0};
+std::atomic<uint64_t> g_rp_async_reap_calls{0};   // reaps without wait that asked (the diagnostic: a stall with reaps running is a record that never passes)
 rp_ev_query_t rp_ev_query(ggml_backend_dev_t dev) {   // the backend's non-blocking event query (ggml_backend_fork_event_query_fork), nullptr: none (holds go at a wait)
     static std::mutex mu;
     static std::vector<std::pair<ggml_backend_dev_t, rp_ev_query_t>> m;
@@ -1409,6 +1410,7 @@ extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait) {
         if (g_rp_async_fly.empty()) { return; }
         fly.swap(g_rp_async_fly);
     }
+    if (!wait) { g_rp_async_reap_calls++; }
     std::vector<rp_async_rec> done, left;
     std::vector<ggml_backend_t> busy;   // a stream's events pass in order (sealed in order): after its first one not passed, its later ones are not asked
     for (auto & r : fly) {
@@ -1419,6 +1421,7 @@ extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait) {
             continue;
         }
         if (!later) { busy.push_back(r.be); }
+        r.reaps++;
         left.push_back(std::move(r));
     }
     if (!left.empty()) {   // measuring: reads still in flight whose block the old rule (graph + 1 < counter, no hold) would already have let go
@@ -1436,6 +1439,26 @@ extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait) {
         g_rp_async_fly.insert(g_rp_async_fly.begin(), std::make_move_iterator(left.begin()), std::make_move_iterator(left.end()));
     }
     rp_async_release(done);
+}
+
+// the head-of-line diagnostic (bug-log 44): per backend with sealed records in flight, its oldest one: device, query hook present, the query's answer now,
+// reaps it stayed through, records and reads behind it; plus the reaps that asked since start and the holds not sealed yet (all threads). One line, no wait.
+extern "C" GGML_API void ggml_rampool_async_head_fork(char * buf, size_t n) {
+    if (!buf || n == 0) { return; }
+    buf[0] = 0;
+    std::lock_guard<std::mutex> lk(g_rp_async_mu);
+    size_t o = (size_t) snprintf(buf, n, "%llu reaps asked, %llu holds not sealed;", (unsigned long long) g_rp_async_reap_calls.load(), (unsigned long long) g_rp_async_pend_n.load());
+    std::vector<ggml_backend_t> seen;
+    for (size_t i = 0; i < g_rp_async_fly.size() && o < n; ++i) {
+        const rp_async_rec & r = g_rp_async_fly[i];
+        if (std::find(seen.begin(), seen.end(), r.be) != seen.end()) { continue; }
+        seen.push_back(r.be);
+        size_t nrec = 0, nels = 0;
+        for (size_t j = i; j < g_rp_async_fly.size(); ++j) { if (g_rp_async_fly[j].be == r.be) { nrec++; nels += g_rp_async_fly[j].els.size(); } }
+        const char * q = !r.q ? "no query hook" : r.q(r.ev) ? "passed" : "not passed";
+        o += (size_t) snprintf(buf + o, n - o, " %s %s (%p): oldest %s, through %u reaps, %zu records / %zu reads on it;", r.dev ? ggml_backend_dev_name(r.dev) : "?",
+                               ggml_backend_name(r.be), (void *) r.be, q, r.reaps, nrec, nels);
+    }
 }
 
 // out: [0] reads held, [1] reads the old rule would have let go under a DMA, [2] events recorded, [3] events reaped, [4] reads still held (sealed or not)

@@ -30,6 +30,7 @@ extern "C" const char * ggml_rampool_async_src_fork(const void * key, int64_t e,
 extern "C" void         ggml_rampool_async_flush_fork(void);
 extern "C" void         ggml_rampool_async_reap_fork(bool wait);
 extern "C" void         ggml_rampool_async_stats_fork(uint64_t * out5);
+extern "C" void         ggml_rampool_async_head_fork(char * buf, size_t n);
 extern "C" const char * ggml_rampool_hold_fork(const void * key, int64_t e);
 
 static int g_fail = 0;
@@ -510,6 +511,14 @@ int main() {
         uint64_t st[5] = {};
         ggml_rampool_async_stats_fork(st);
         CHECK(st[4] == 1);                   // one read held, not sealed
+        {   // the head-of-line diagnostic names it (bug-log 44: the request-end line says why holds stay)
+            char hb[512];
+            ggml_rampool_async_head_fork(hb, sizeof(hb));
+            CHECK(strstr(hb, "1 holds not sealed") != nullptr);
+            char tiny[8];
+            ggml_rampool_async_head_fork(tiny, sizeof(tiny));   // a short buffer: cut, terminated, no write past it
+            CHECK(strlen(tiny) < sizeof(tiny));
+        }
         ggml_rampool_async_reap_fork(false); // a reap between seals asks only sealed events: the hold stays (no event recorded mid-graph)
         ggml_rampool_async_stats_fork(st);
         CHECK(st[4] == 1);
