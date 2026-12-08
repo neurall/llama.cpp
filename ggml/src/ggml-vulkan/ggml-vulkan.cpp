@@ -18713,6 +18713,15 @@ static void ggml_backend_vk_fork_buft_limits(ggml_backend_buffer_type_t buft, si
     *max_span  = device->shader_64b_indexing ? *max_alloc : std::min(*max_alloc, (size_t) device->properties.limits.maxStorageBufferRange);
 }
 
+// fork (hook ggml_backend_fork_event_query_fork; the RAM pool's async readers, ggml-rampool-fork.cpp ggml_rampool_async_reap_fork): whether the event's last
+// record has passed, without waiting (its timeline value reached; ggml_backend_vk_device_event_synchronize waits for the same value)
+static bool ggml_backend_vk_event_query_fork(ggml_backend_event_t event) {
+    vk_event * vkev = (vk_event *) event->context;
+    if (!vkev->has_event) { return true; }
+    auto device = ggml_vk_get_device(((ggml_backend_vk_device_context *) event->device->context)->device);
+    return device->device.getSemaphoreCounterValue(vkev->tl_semaphore.s) >= vkev->tl_semaphore.value;
+}
+
 // fork: the context calls this right after it made its backends (llama_context, "ggml_backend_fork_ready_fork"): the card's start-up shader compile ends here
 static void ggml_backend_vk_fork_ready(ggml_backend_dev_t dev) {
     ggml_vk_precompile_wait(((ggml_backend_vk_device_context *) dev->context)->device);
@@ -18738,6 +18747,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     }
     if (strcmp(name, "ggml_backend_fork_prepare_fork") == 0) {
         return (void *) ggml_backend_vk_fork_prepare;
+    }
+    if (strcmp(name, "ggml_backend_fork_event_query_fork") == 0) {
+        return (void *) ggml_backend_vk_event_query_fork;
     }
     UNUSED(reg);
     if (strcmp(name, "ggml_backend_fork_buft_limits_fork") == 0) {

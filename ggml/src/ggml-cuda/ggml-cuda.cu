@@ -8686,6 +8686,15 @@ static void ggml_backend_cuda_thread_sync_fork() {
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
 
+// fork (hook ggml_backend_fork_event_query_fork; the RAM pool's async readers, ggml-rampool-fork.cpp ggml_rampool_async_reap_fork): whether the event's work
+// has passed, without waiting
+static bool ggml_backend_cuda_event_query_fork(ggml_backend_event_t event) {
+    const cudaError_t q = cudaEventQuery((cudaEvent_t) event->context);
+    if (q == cudaErrorNotReady) { (void) cudaGetLastError(); return false; }
+    CUDA_CHECK(q);
+    return true;
+}
+
 // fork: the cuBLAS handles (each with its workspace) of every stream a graph's parallel branches run on, made before the MoE pool reads the free VRAM: streams 0..3
 // (ggml_backend_cuda_graph_optimize fans out to 3 branches). Made in the first prompt pass instead, they found the pool's ~95 MiB margin gone: "the resource allocation
 // failed ... cublasCreate_v2" (Qwen3.8 IQ3_S, 2 x 3090, 2026-11-12). shortcut: 3 is that function's max_fan_out, raise both together.
@@ -8754,6 +8763,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
 #endif
     if (strcmp(name, "ggml_backend_cuda_set_room_fork") == 0) {
         return (void *)ggml_backend_cuda_set_room_fork;
+    }
+    if (strcmp(name, "ggml_backend_fork_event_query_fork") == 0) {   // the generic name every backend registers (ggml-rampool-fork.cpp rp_ev_query)
+        return (void *)ggml_backend_cuda_event_query_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_nvtx_push_fork") == 0) {
         return (void *)ggml_backend_cuda_nvtx_push_fork;

@@ -19,6 +19,7 @@
 #include "../src/llama-poolguard-fork.h"
 
 #include <atomic>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -731,6 +732,81 @@ static void test_range_async() {
             }
         }
         report("the engine: every ring-stream copy into the pool is held by pool_dma_hold and armed (bug-log 29 class)", n_sites > 0 && bad.empty(), bad.empty() ? fmt("%d sites", n_sites) : "not held: " + bad);
+    }
+    {   // the one door (bug-log class "uncoordinated access to pool memory"): every owner change and every read of pool memory by another stream or thread
+        // goes through it. RAM: a copy's source block comes held (async_src, hold); bare get/use only for the CPU kernel's reader and a check. VRAM: every
+        // take for a non-expert owner (lend, zone, room, draft area) hands the bytes over after the copy-outs reading them; a move joins the other contexts.
+        auto slurp = [](const char * rel) {
+            std::string src, path = __FILE__;
+            path = path.substr(0, path.rfind('/') + 1) + rel;
+            if (FILE * fp = fopen(path.c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
+            return src;
+        };
+        // the top-level function around position at: its name and its body (definitions start at column 0 with a letter, end at "\n}\n")
+        auto fn_at = [](const std::string & src, size_t at, std::string & body) {
+            size_t f0 = at;
+            for (;;) {
+                f0 = src.rfind('\n', f0 == 0 ? 0 : f0 - 1);
+                if (f0 == std::string::npos) { f0 = 0; break; }
+                const char c = src[f0 + 1];
+                const size_t eol = src.find('\n', f0 + 1);
+                const std::string ln = src.substr(f0 + 1, eol - f0 - 1);
+                if (((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && ln.find('(') != std::string::npos && ln.find(';') == std::string::npos) { break; }
+                if (f0 == 0) { break; }
+            }
+            const size_t f1 = src.find("\n}\n", at);
+            body = src.substr(f0, (f1 == std::string::npos ? src.size() : f1) - f0);
+            const size_t p = body.find('(');
+            size_t q = p; while (q > 0 && (isalnum((unsigned char) body[q - 1]) || body[q - 1] == '_')) { --q; }
+            return body.substr(q, p - q);
+        };
+        const std::string mc = slurp("../src/llama-moecache-fork.cpp"), gb = slurp("../ggml/src/ggml-backend.cpp");
+        std::string bad, body;
+        int n_get = 0, n_use = 0, n_ptr = 0, n_ring = 0, n_take = 0;
+        for (size_t at = mc.find("ggml_rampool_get_fork("); at != std::string::npos; at = mc.find("ggml_rampool_get_fork(", at + 1)) {
+            const std::string f = fn_at(mc, at, body);
+            n_get++;
+            size_t d = 1, e = mc.find('(', at) + 1;   // the call's closing parenthesis: a check (!= nullptr) reads nothing
+            for (; e < mc.size() && d > 0; ++e) { d += mc[e] == '(' ? 1 : mc[e] == ')' ? -1 : 0; }
+            if (mc.compare(e, 11, " != nullptr") == 0) { continue; }
+            if (f != "src_expert_ptr" && f != "rp_cpu_ptr") { bad += " get_fork in " + f; }   // the CPU kernel's reader: stamped, inside its graph
+        }
+        for (size_t at = mc.find("ggml_rampool_use_fork("); at != std::string::npos; at = mc.find("ggml_rampool_use_fork(", at + 1)) {
+            n_use++;
+            if (mc.compare(at - 4, 4, "if (") != 0) { bad += " use_fork as a source in " + fn_at(mc, at, body); }   // a check only, never a copy's source
+        }
+        for (size_t at = mc.find("src_expert_ptr("); at != std::string::npos; at = mc.find("src_expert_ptr(", at + 1)) {
+            const std::string f = fn_at(mc, at, body);
+            if (f == "src_expert_ptr") { continue; }   // the definition and its forward declaration
+            n_ptr++;
+            if (f != "src_expert_hold" && f != "src_expert_async" && f != "rp_cpu_ptr") { bad += " src_expert_ptr in " + f; }
+        }
+        for (size_t at = mc.find("rp_async_src("); at != std::string::npos; at = mc.find("rp_async_src(", at + 1)) {
+            const size_t e = mc.find(')', at);
+            if (mc.substr(at, e - at).find(", rb") == std::string::npos) { continue; }   // a compute stream: the scheduler's flush after the graph
+            n_ring++;
+            const std::string f = fn_at(mc, at, body);
+            if (body.find("rp_async_seal(rb)") == std::string::npos) { bad += " ring source not sealed in " + f; }
+        }
+        report("the door, RAM: every pool block a copy reads is held (bare get/use only for the CPU kernel and a check; ring copies sealed)",
+               bad.empty() && n_get >= 2 && n_ptr >= 3 && n_ring >= 2, bad.empty() ? fmt("%d get, %d use, %d ptr, %d ring sites", n_get, n_use, n_ptr, n_ring) : bad);
+        bad.clear();
+        for (const char * pat : { "poolx_lend(ps", "poolx_zone_take(ps" }) {
+            for (size_t at = mc.find(pat); at != std::string::npos; at = mc.find(pat, at + 1)) {
+                n_take++;
+                const std::string f = fn_at(mc, at, body);
+                if (body.find("pool_hand_over(") == std::string::npos) { bad += std::string(" ") + pat + " in " + f; }
+            }
+        }
+        const size_t mb = mc.find("static void pool_move_begin(");
+        if (mb == std::string::npos) { bad += " no pool_move_begin"; } else { fn_at(mc, mb + 13, body); if (body.find("other_join(") == std::string::npos) { bad += " pool_move_begin does not join"; } }
+        report("the door, VRAM: every take for a non-expert owner hands over after the copy-outs; every move joins the other contexts",
+               bad.empty() && n_take >= 2, bad.empty() ? fmt("%d take sites", n_take) : bad);
+        bad.clear();
+        if (gb.find("ggml_rampool_use_fork(") != std::string::npos || gb.find("ggml_rampool_get_fork(") != std::string::npos) { bad += " a bare pool source in ggml-backend.cpp"; }
+        const size_t ca = gb.find("enum ggml_status ggml_backend_sched_graph_compute_async(");
+        if (ca == std::string::npos) { bad += " no compute_async"; } else { fn_at(gb, ca + 20, body); if (body.find("ggml_rampool_async_flush_fork()") == std::string::npos) { bad += " compute_async does not flush"; } }
+        report("the door, scheduler: weight uploads hold their pool blocks, every graph flushes the holds behind one event per card", bad.empty(), bad);
     }
 }
 

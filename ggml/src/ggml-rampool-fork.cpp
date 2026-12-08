@@ -19,6 +19,7 @@
 #include "ggml-rampool-fork.h"
 #include "ggml-hist-fork.h"
 #include "ggml-impl.h"
+#include "ggml-backend.h"
 #include "ggml-read-fork.h"
 #include "../../src/llama-readruns-fork.h"
 #include "ggml-rampool-tune-fork.h"
@@ -1256,6 +1257,190 @@ void ggml_rampool_drop_fork(const void * key, int64_t e) {
     if (t == nullptr || e < 0 || e >= t->n) { return; }
     std::lock_guard<std::mutex> lk(g_rp->mu);
     t->rec[e].holds--;
+}
+
+// a blocking reader's hold on an element already in RAM (no read started, unlike take_fork): nullptr when it is not in; ggml_rampool_drop_fork ends it.
+// Stamped like a use (the block was just wanted: as the demand a get_fork miss went through), not promoted, not counted.
+extern "C" GGML_API const char * ggml_rampool_hold_fork(const void * key, int64_t e) {
+    rp_pool * p = g_rp;
+    rp_tensor * t = p ? rp_find(key) : nullptr;
+    if (t == nullptr || e < 0 || e >= t->n) { return nullptr; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    rp_rec & r = t->rec[e];
+    if (r.state != RP_IN) { return nullptr; }
+    r.graph = std::max(r.graph, p->graph.load(std::memory_order_relaxed));
+    r.holds++;
+    return t->ptr[e].load(std::memory_order_relaxed);
+}
+
+// ---- async readers: the RAM side of the pool's one door (bug-log class "uncoordinated access to pool memory", G2; user 2026-12-08: "do it properly then we
+// will solve the bugs we didnt even found yet"). A copy queued on a backend's stream (a ring upload, a JIT or chain upload on the compute stream, the
+// scheduler's weight upload) reads its element's block after the call returns. The graph stamp did not cover it: the counter moves at launches and at the
+// double ticks between requests and lends, not when a copy lands, so a reader could refill the block (a shrink move it, a lend free it) under a DMA still
+// queued, and the card got another expert's bytes. Such a reader holds the block like take_fork (every eviction, shrink, lend and free checks holds) until
+// one event recorded behind its copies has passed: async_src holds and notes the element for its thread and backend; the event goes behind the copies at
+// async_seal (a stream no graph runs on: the ring, one event per job, off the compute thread) or at async_flush (the scheduler calls it after each graph:
+// one event per card covers every copy the graph's hooks queued, so a compute-stream upload costs no event of its own); async_reap drops the holds of the
+// passed events (no wait: the backend's event query, in stream order; wait: synchronized, for a request's end).
+namespace {
+typedef bool (*rp_ev_query_t)(ggml_backend_event_t);
+struct rp_async_rec { ggml_backend_event_t ev; ggml_backend_dev_t dev; ggml_backend_t be; rp_ev_query_t q; std::vector<std::pair<rp_tensor *, int64_t>> els; uint32_t saved = 0; };
+std::mutex g_rp_async_mu;
+// per thread and backend: held, the copies being queued (per thread: a seal never takes another thread's holds whose copies are not queued yet, and an
+// event is recorded only by the thread that queued the copies on that backend)
+thread_local std::vector<std::pair<ggml_backend_t, std::vector<std::pair<rp_tensor *, int64_t>>>> t_rp_async_pend;
+std::atomic<uint64_t> g_rp_async_pend_n{0};   // held, not sealed yet (all threads)
+std::vector<rp_async_rec> g_rp_async_fly;                                                             // sealed: an event behind the copies
+std::vector<std::pair<ggml_backend_dev_t, ggml_backend_event_t>> g_rp_async_free;                     // events to reuse, per device
+// measuring: reads held; reads whose event had not passed while the old rule (graph + 1 < counter) would already have let the block go (each one a refill
+// under a DMA the door prevented); events recorded; events reaped
+std::atomic<uint64_t> g_rp_async_n{0}, g_rp_async_saved{0}, g_rp_async_ev{0}, g_rp_async_reaped{0};
+rp_ev_query_t rp_ev_query(ggml_backend_dev_t dev) {   // the backend's non-blocking event query (ggml_backend_fork_event_query_fork), nullptr: none (holds go at a wait)
+    static std::mutex mu;
+    static std::vector<std::pair<ggml_backend_dev_t, rp_ev_query_t>> m;
+    std::lock_guard<std::mutex> lk(mu);
+    for (const auto & x : m) { if (x.first == dev) { return x.second; } }
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    const rp_ev_query_t q = reg ? (rp_ev_query_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_event_query_fork") : nullptr;
+    m.push_back({ dev, q });
+    return q;
+}
+void rp_drop_holds(const std::vector<std::pair<rp_tensor *, int64_t>> & els) {   // g_rp->mu held
+    for (const auto & x : els) { rp_rec & r = x.first->rec[x.second]; if (r.holds > 0) { r.holds--; } }
+}
+void rp_async_release(const std::vector<rp_async_rec> & done) {
+    if (done.empty()) { return; }
+    {
+        std::lock_guard<std::mutex> lk(g_rp->mu);
+        for (const auto & d : done) { rp_drop_holds(d.els); }
+    }
+    std::lock_guard<std::mutex> lk(g_rp_async_mu);
+    for (const auto & d : done) { g_rp_async_free.push_back({ d.dev, d.ev }); g_rp_async_reaped++; }
+}
+// one event behind the copies of els on backend (this thread queued them). No event on this backend: the copies are waited for here.
+void rp_async_seal_els(ggml_backend_t backend, std::vector<std::pair<rp_tensor *, int64_t>> && els) {
+    if (els.empty()) { return; }
+    g_rp_async_pend_n -= els.size();
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_event_t ev = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_rp_async_mu);
+        for (size_t i = 0; i < g_rp_async_free.size(); ++i) {
+            if (g_rp_async_free[i].first == dev) { ev = g_rp_async_free[i].second; g_rp_async_free.erase(g_rp_async_free.begin() + (std::ptrdiff_t) i); break; }
+        }
+    }
+    if (!ev && dev) { ev = ggml_backend_event_new(dev); }
+    if (!ev) {
+        ggml_backend_synchronize(backend);
+        std::lock_guard<std::mutex> lk(g_rp->mu);
+        rp_drop_holds(els);
+        return;
+    }
+    ggml_backend_event_record(ev, backend);
+    g_rp_async_ev++;
+    const rp_ev_query_t q = rp_ev_query(dev);
+    std::lock_guard<std::mutex> lk(g_rp_async_mu);
+    g_rp_async_fly.push_back({ ev, dev, backend, q, std::move(els) });
+}
+} // namespace
+
+// use: a use (promoted, stamped, counted as use_fork); else a hold of a block already asked for (as get_fork after a demand: stamped, not promoted, not counted)
+extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use) {
+    rp_pool * p = g_rp;
+    rp_tensor * t = p ? rp_find(key) : nullptr;
+    if (t == nullptr || e < 0 || e >= t->n || backend == nullptr) { return nullptr; }
+    const char * ptr = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(p->mu);
+        rp_rec & r = t->rec[e];
+        if (r.state != RP_IN) {
+            if (use) { p->st_pp_miss++; p->rd_ppmiss_b += t->esz; }
+            return nullptr;
+        }
+        const uint32_t g = p->graph.load(std::memory_order_relaxed);
+        if (use) {
+            rp_promote(r, r.graph, g);
+            p->st_pp_hit++;
+            rp_hit_bytes(p, *t, r);
+        }
+        r.graph = std::max(r.graph, g);
+        r.holds++;
+        ptr = t->ptr[e].load(std::memory_order_relaxed);
+    }
+    g_rp_async_n++;
+    g_rp_async_pend_n++;
+    for (auto & x : t_rp_async_pend) { if (x.first == backend) { x.second.push_back({ t, e }); return ptr; } }
+    t_rp_async_pend.push_back({ backend, { { t, e } } });
+    return ptr;
+}
+
+// after the caller queued the copies of its held elements on backend: one event behind them (a stream no graph runs on: the ring)
+extern "C" GGML_API void ggml_rampool_async_seal_fork(ggml_backend_t backend) {
+    for (auto & x : t_rp_async_pend) {
+        if (x.first != backend || x.second.empty()) { continue; }
+        std::vector<std::pair<rp_tensor *, int64_t>> els;
+        els.swap(x.second);
+        rp_async_seal_els(backend, std::move(els));
+        return;
+    }
+}
+
+// every backend this thread queued held copies on: one event each (the scheduler, after each graph: behind everything its hooks queued)
+extern "C" GGML_API void ggml_rampool_async_flush_fork(void) {
+    for (auto & x : t_rp_async_pend) {
+        if (x.second.empty()) { continue; }
+        std::vector<std::pair<rp_tensor *, int64_t>> els;
+        els.swap(x.second);
+        rp_async_seal_els(x.first, std::move(els));
+    }
+}
+
+// the holds of every passed event go (wait: every event synchronized first: a request's end, nothing queued any more). This thread's unsealed holds get
+// their event first. Called at each graph launch, layer boundary and step (no wait), and before the pool shrinks or lends (wait).
+extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait) {
+    if (!g_rp) { return; }
+    ggml_rampool_async_flush_fork();
+    std::vector<rp_async_rec> fly;
+    {
+        std::lock_guard<std::mutex> lk(g_rp_async_mu);
+        if (g_rp_async_fly.empty()) { return; }
+        fly.swap(g_rp_async_fly);
+    }
+    std::vector<rp_async_rec> done, left;
+    std::vector<ggml_backend_t> busy;   // a stream's events pass in order (sealed in order): after its first one not passed, its later ones are not asked
+    for (auto & r : fly) {
+        const bool later = !wait && std::find(busy.begin(), busy.end(), r.be) != busy.end();
+        if (wait || (!later && r.q && r.q(r.ev))) {
+            ggml_backend_event_synchronize(r.ev);   // passed: returns at once; a backend recycles its event's resources here (Vulkan)
+            done.push_back(std::move(r));
+            continue;
+        }
+        if (!later) { busy.push_back(r.be); }
+        left.push_back(std::move(r));
+    }
+    if (!left.empty()) {   // measuring: reads still in flight whose block the old rule (graph + 1 < counter, no hold) would already have let go
+        std::lock_guard<std::mutex> lk(g_rp->mu);
+        const uint32_t g = g_rp->graph.load(std::memory_order_relaxed);
+        for (auto & r : left) {
+            uint32_t n = 0;
+            for (const auto & x : r.els) { if (x.first->rec[x.second].graph + 1u < g) { n++; } }
+            if (n > r.saved) { g_rp_async_saved += n - r.saved; r.saved = n; }
+        }
+    }
+    if (!left.empty()) {
+        std::lock_guard<std::mutex> lk(g_rp_async_mu);
+        for (auto & r : left) { g_rp_async_fly.push_back(std::move(r)); }
+    }
+    rp_async_release(done);
+}
+
+// out: [0] reads held, [1] reads the old rule would have let go under a DMA, [2] events recorded, [3] events reaped, [4] reads still held (sealed or not)
+extern "C" GGML_API void ggml_rampool_async_stats_fork(uint64_t * out5) {
+    out5[0] = g_rp_async_n.load(); out5[1] = g_rp_async_saved.load(); out5[2] = g_rp_async_ev.load(); out5[3] = g_rp_async_reaped.load();
+    std::lock_guard<std::mutex> lk(g_rp_async_mu);
+    uint64_t live = g_rp_async_pend_n.load();
+    for (const auto & r : g_rp_async_fly) { live += r.els.size(); }
+    out5[4] = live;
 }
 
 // The pool's size follows the RAM the system leaves (llama-moecache-fork.cpp rp_resize, between requests; user 2026-11-02: grow while the floor holds, give back when pressure

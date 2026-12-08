@@ -3571,6 +3571,9 @@ static std::atomic<uint64_t> g_sched_wup_bytes{0};
 extern "C" GGML_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
 uint64_t ggml_backend_sched_weight_up_bytes_fork(void) { return g_sched_wup_bytes.load(std::memory_order_relaxed); }
 
+// the RAM pool's door for async readers (ggml-rampool-fork.cpp): a block an async copy reads is held until the event sealed behind the copies has passed
+extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
+extern "C" GGML_API void ggml_rampool_async_flush_fork(void);
 static void ggml_backend_sched_upload_weight_ranges(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
                                                     const size_t * offs, const size_t * lens, int n_ranges) {
     for (int i = 0; i < n_ranges; ++i) { g_sched_wup_bytes.fetch_add(lens[i], std::memory_order_relaxed); }
@@ -3600,7 +3603,7 @@ static void ggml_backend_sched_upload_weight_ranges(ggml_backend_sched_t sched, 
         }
         const int64_t e0 = (int64_t) (off / esz), ne = (int64_t) (n / esz);
         std::vector<const char *> ps((size_t) ne);
-        for (int64_t i = 0; i < ne; ++i) { ps[i] = ggml_rampool_use_fork(input, e0 + i); }
+        for (int64_t i = 0; i < ne; ++i) { ps[i] = ggml_rampool_async_src_fork(input, e0 + i, backend, true); }   // held until the async copies below land (the flush after the graph)
         static std::atomic<int> run_log{ [] { const char * e = getenv("GGML_SCHED_RUN_LOG"); return e ? atoi(e) : 0; }() };   // debug: what splits a stream's file reads
         if (run_log.load(std::memory_order_relaxed) > 0 && run_log.fetch_sub(1) > 0) {
             std::string sl;
@@ -6536,6 +6539,7 @@ enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sch
     ggml_backend_sched_fence_claim(sched);   // before the graph's first write into its placement: another scheduler's last graph there ends first
     const enum ggml_status st = ggml_backend_sched_compute_splits(sched);
     ggml_backend_sched_fence_record(sched);  // every return of the split loop: what it queued is behind this fence
+    ggml_rampool_async_flush_fork();         // the RAM pool blocks this graph's uploads read (its hooks, the weight uploads) are held until one event per card passes
     return st;
 }
 
