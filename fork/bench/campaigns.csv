@@ -15709,3 +15709,5 @@ rel_ergo_t23_door-rs-qwen36-door0-pf4k,2026-12-08 12:18:50,bench /m/q/36/Qwen3.6
 rel_ergo_t23_door-rs-qwen36-door1-pf4k,2026-12-08 12:27:09,bench /m/q/36/Qwen3.6-35B-A3B-GSQ-hybrid.gguf builds rel_ergo_t23_door variants v test pf4k n=2,,
 rel_ergo_t23_door-e2g-lm-canary-pf12k1k,2026-12-08 12:35:01,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t23_door variants v test pf12k n=2,,
 rel_ergo_t23_door-e2g-lm-canary-door0-pf12k1k,2026-12-08 12:42:01,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t23_door variants v test pf12k n=2,,
+rel_ergo_t23_door-e2g-ps-canary-pf12k1k,2026-12-08 12:49:21,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t23_door variants v test pf12k n=2,,
+rel_ergo_t23_door-e2g-passes-split-pf12k1k,2026-12-08 12:55:52,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t23_door variants v test pf12k n=2,,
