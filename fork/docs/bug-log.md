@@ -1616,3 +1616,4 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 - Class: **a debug check whose cost grows with the cache and the graph count, with no budget** (the list grew to 12k x 2 at 14:36; the per-cell estimate stayed 8:53).
 - Fix b972251d6: modes 3-4 skip the full read back while the time spent checking exceeds the run's own compute time since the first check (measured, no count); a skipped graph's damage is found at the next check (bytes stay bad until their block is written again). Copy-outs are still checked one by one (verify=4). The line names the graphs skipped.
 - Gate: only the door=1 cells (what ships) before release, user 2026-12-08.
+- 51 verified: b18082 `rs-ergo-door1` row 43886: 17152-token prompt in 198 s with verify=4 (projected 52 min before), canary 60/60, 0 bad slices, copy-out checks 0 wrong.
