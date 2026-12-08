@@ -367,7 +367,7 @@ int main(int argc, char ** argv) {
                 { "ADD (no scratch)",                                   ggml_add(ctx, x, x) },
             };
             std::vector<const ggml_tensor *> all;
-            size_t most = 0;
+            size_t most = 0, most_other = 0;   // most over every node; over the nodes that are no matmul
             for (const auto & nd : nodes) {
                 const int n = 2000;
                 const int64_t t0 = ggml_time_us();
@@ -376,7 +376,12 @@ int main(int argc, char ** argv) {
                 printf("  cost: %-52s %6.2f us per call (%zu bytes)\n", nd.name, (ggml_time_us() - t0) / (double) n, sink / n);
                 all.push_back(nd.t);
                 most = std::max(most, node_fn((int) d, nd.t));
+                if (nd.t->op != GGML_OP_MUL_MAT && nd.t->op != GGML_OP_MUL_MAT_ID) { most_other = std::max(most_other, node_fn((int) d, nd.t)); }
             }
+            // what a graph with a matmul keeps taken under every node (the q8 reuse slots, 0 when reuse is off), measured: an f32 x f32 one-column product
+            // runs MMVF, which takes no scratch of its own, so its whole value is that share (bug-log 50: the check expected the most of single calls)
+            const size_t under_all = node_fn((int) d, ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 64), ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 1)));
+            most = std::max(most, most_other + under_all);
             {   // the pool's way: a split's nodes at once, the device set once per call; the most of them must equal the most of the single calls
                 const int n = 2000;
                 const int64_t t0 = ggml_time_us();
