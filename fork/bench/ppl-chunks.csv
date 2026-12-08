@@ -8276,3 +8276,5 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-08 19:32:17,ds4fix -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1345
 2026-12-08 19:33:38,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
 2026-12-08 19:33:38,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-08 19:34:19,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-08 19:34:19,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
