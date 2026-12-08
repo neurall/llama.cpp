@@ -12005,15 +12005,14 @@ static void mt_line(const char * l) { LLAMA_LOG_WARN("%s\n", l); }
 extern "C" GGML_API void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b);   // ggml-malloc-track-fork.cpp
 extern "C" GGML_API void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request);
 extern "C" GGML_API size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp
-extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes);                            // ggml-backend.cpp
 static void rp_log(const char * when) {
     ggml_malloc_track_report_fork(mt_line);
     {   // memory outside the RAM pool's account (ggml-outside-fork.h, bug-log 30): the callers, and a failed engine check while some of it is still live at a request's end
         const bool req = strcmp(when, "request") == 0;
-        if (req) {   // the GPU driver's own memory (lazily loaded kernel modules, BLAS tables; bug-log 40): the pool gives its bytes now, so it is inside the account
-            const size_t drv = ggml_pheap_outside_settle_driver_fork(mt_line);
-            if (drv) { (void) ggml_backend_host_pin_ask_fork(drv); }
-        }
+        // the GPU driver's own memory (lazily loaded kernel modules, BLAS tables; bug-log 40) counts inside the account. No ask of the pool: those bytes were
+        // mapped long before, the available RAM the resize reads right after already holds them. The ask freed a whole chunk for 30 MiB here: the RAM it
+        // left free read as 0.89 GiB "held only for a while", and the next request's start gave back 0.64 GiB more (bug-log 47)
+        if (req) { (void) ggml_pheap_outside_settle_driver_fork(mt_line); }
         size_t ob = 0, on = 0, opk = 0, omin = 0;
         ggml_pheap_outside_fork(&ob, &on, &opk, &omin);
         if (omin > 0 && (ob > 0 || opk > 0)) { ggml_pheap_outside_report_fork(mt_line, req); }
@@ -25105,11 +25104,11 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
 // a bell's mapped memory, pinned by its backend: the RAM pool gives its bytes first and the mapping counts inside the pool's account, as every kept pinned host
 // allocation (bug-log 40: 14 bells of 2 MiB were the last 27 MiB the INV pool-owner found outside the account on Qwen4 8 GB, t28). Every bell is allocated here
 // (fork/tests/test_host_alloc_one_door_lint.py)
+extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: floor-aware ask, marks the thread when it returns true
 static void * bell_pin_alloc(void * (*alloc)(ggml_backend_dev_t, size_t), ggml_backend_dev_t dev, size_t bytes) {
-    (void) ggml_backend_host_pin_ask_fork(bytes);   // no shrink before the pool is ready or while it grows (the pin hook's own rule)
-    ggml_pheap_lent_fork(true);
+    const bool asked = ggml_backend_host_ask_fork(bytes);   // the pool gives only what the RAM over the floor does not cover (bug-log 47), and marks the thread
     void * m = alloc(dev, bytes);
-    ggml_pheap_lent_fork(false);
+    if (asked) { ggml_pheap_lent_fork(false); }
     return m;
 }
 static std::atomic<int> g_bell_room_state{0};      // 0: no bell short of memory, 1: room asked (given at the next call), 2: given (a bell still short stays on the host steps)
