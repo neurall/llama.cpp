@@ -1617,3 +1617,8 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 - Fix b972251d6: modes 3-4 skip the full read back while the time spent checking exceeds the run's own compute time since the first check (measured, no count); a skipped graph's damage is found at the next check (bytes stay bad until their block is written again). Copy-outs are still checked one by one (verify=4). The line names the graphs skipped.
 - Gate: only the door=1 cells (what ships) before release, user 2026-12-08.
 - 51 verified: b18082 `rs-ergo-door1` row 43886: 17152-token prompt in 198 s with verify=4 (projected 52 min before), canary 60/60, 0 bad slices, copy-out checks 0 wrong.
+
+## 52. DeepSeek V4 Flash (ds4, IQ2_XXS, two cards): garbage or drifting answers on b18082; `--fork off` segfaults (call through a null pointer) , OPEN (found 2026-12-08)
+- Seen: calib probe 43896/43897 and ds4chk 43898-43905, 2k prompt, 256 answer tokens. stock-bprs-prog 43902/43903: coherent review (uniq4 1.0). b18082 default: 2 of 4 answers `“** “** **...` right after `</think>` (uniq4 0.02-0.03), 2 start like stock and drift into repeats. `--fork off`: SIGSEGV at the first request after "DECISION layer_major: rule=no_cache", kernel: "segfault at 0 ip 0000000000000000" (null function pointer).
+- First run of this model on any fork build: never in a gate or regress list (class: **a model added to models.ini with no cell in any gate**, same family as 43/50: code no gate runs).
+- Next: gdb the off-mode crash (reference_silent_crash_gdb); bisect default mode by switches (layer-major=0, rampool=0, cache off) against stock; add a ds4 cell to regress.
