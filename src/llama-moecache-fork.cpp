@@ -9609,6 +9609,8 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     mc->graph_tokens_last = n_tokens;
     struct pfill { moe_cache::alias_pool * ap; size_t lo, hi; uint8_t v; };
     std::vector<pfill> pfills;   // --moe poison: applied after the scheduler sync below
+    struct hand_r { const moe_cache::alias_pool * ap; size_t lo, hi; };
+    std::vector<hand_r> hand;   // per card: the lent bytes the graph writes, handed over after all evictions
     bool changed = false;   // (the KV zones were laid out for this graph before it was built: llama_moe_cache_kv_tail_prepare_fork)
     kv_tail_pad_zero(mc);   // the KV rows this graph writes first: the lend below stops in front of them (ap.span); a decode graph ends the plan of the last prompt
     // CUDA's room grows here, before the scratch plan below loads this graph's kernels (llama-room-fork.h); the tail area lies behind the lend and the KV zone
@@ -9872,7 +9874,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         ap.blocked = ap.segs.empty() ? 0 : ap.segs[0].blocked;
         // the door (W1): this graph's tensors and the CUDA scratch, [base_off, stage_off), are written by its kernels from the first node; a copy-out of an
         // expert evicted there (by this lend or an earlier take this step) may still read them: the card's compute stream waits for those copies on the GPU
-        pool_hand_over(ap, ap.base_off, stage_off, sched_be_of(sched, ap.dev), "lend");
+        hand.push_back({ &ap, ap.base_off, stage_off });   // handed over below, after pool-v2's evictions of the lent bytes too
         if (led_on()) {   // the bytes this graph uses from the start of the pool, and what is in them
             const std::string who = tr_fmt("graph %d tokens: copies [0, %zu) graph [%zu, %zu) scratch [%zu, %zu) staging %d x %zu [%zu, %zu)", n_tokens, ap.base_off,
                     ap.base_off, peak_al, peak_al, stage_off, ap.n_stage, ap.slot_b, stage_off, need_b);
@@ -9894,6 +9896,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         g_ac.evict_n += n_ev;
         changed = changed || n_ev > 0;
     }
+    for (const auto & h : hand) { pool_hand_over(*h.ap, h.lo, h.hi, sched_be_of(sched, h.ap->dev), "lend"); }   // after every eviction this lend made (the segments' and pool-v2's)
     if (changed) {
         const int64_t s0 = ggml_time_us();
         // the previous graph may still read those blocks and the tables that point into them: it finishes first, then the tables change (flushed before
