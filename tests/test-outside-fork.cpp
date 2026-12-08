@@ -117,6 +117,22 @@ int main() {
         CHECK(outside::settle(R, -1) == 0 && outside::settle(R, 99) == 0);
         CHECK(outside::del(R, (void *) 0x10000000) && R.lent_live_b == 7 * MiB && outside::outside_live(R) == 3750 * MiB);
         CHECK(R.sites[so].lent_live_b == 0);
+        // bug-log 40, t30: an allocation the pool heap refused only because its lock was busy is settled at the request's end; one refused for any other
+        // reason stays outside, even from the same caller (a site holds allocations of mixed reasons)
+        {
+            static outside::ledger B;
+            void * st2[2] = { (void *) 0xb1, (void *) 0xb2 };
+            const int sb = outside::add(B, (void *) 0x40000000, 4 * MiB, st2, 2, outside::W_LOCK, false, nullptr);
+            outside::add(B, (void *) 0x50000000, 2 * MiB, st2, 2, outside::W_ROOM, false, nullptr);
+            outside::add(B, (void *) 0x60000000, 1 * MiB, st2, 2, 99, false, nullptr);   // an unknown reason
+            outside::add(B, (void *) 0x70000000, 8 * MiB, st2, 2, outside::W_LOCK, true, nullptr);   // lent already: not counted twice
+            CHECK(outside::settle_why(B, outside::W_LOCK) == 4 * MiB);
+            CHECK(outside::outside_live(B) == 3 * MiB && B.sites[sb].lent_live_b == 12 * MiB);
+            CHECK(outside::settle_why(B, outside::W_LOCK) == 0);   // settled once
+            CHECK(outside::del(B, (void *) 0x40000000) && outside::outside_live(B) == 3 * MiB && B.lent_live_b == 8 * MiB);
+            outside::add(B, (void *) 0x40000000, 4 * MiB, st2, 2, outside::W_ROOM, false, nullptr);   // the same address again, refused for room: outside
+            CHECK(outside::settle_why(B, outside::W_LOCK) == 0 && outside::outside_live(B) == 7 * MiB);
+        }
         // which sites are the driver's: every frame in a vendor runtime library, none a pinned allocation (that is our request, it asks the pool itself)
         const char * lm[3] = { "libcuda.so.1", "libcuda.so.1", "libcublasLt.so.13" }, * sm[3] = { nullptr, "cuLibraryLoadData", nullptr };
         CHECK(outside::driver_site(lm, sm, 3));
