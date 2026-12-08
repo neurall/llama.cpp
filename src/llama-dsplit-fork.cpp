@@ -114,6 +114,8 @@ std::map<const llama_model *, dsplit_set>  g_sets;
 // weights are copied to every card once at load (out of the expert pool) and the planner / measured choice picks one card or the split per prompt size.
 // dense-split=0 turns it off (no copies, no pool cost, the expert split alone).
 const char * dsplit_opt() {
+    // --fork off: no copies (bug-log 52). Its per-call hooks are skipped (fork_resident), so the copies laid out at load were never placed nor left out
+    if (const char * fo = llama_moe_get_opt("fork-off"); fo && atoi(fo) != 0) { return "0"; }
     const char * e = llama_moe_get_opt("dense-split");
     return e ? e : "auto";
 }
@@ -159,7 +161,7 @@ void llama_dsplit_mirror_build_fork(llama_model & model) {
             rates += format(" %s %.1f", ggml_backend_dev_name(d.dev), r ? r->compute : -1.0);
         }
         // two GPUs and one left out by its probe (under 1/4 of the fastest): said, a contended probe silently cost Ergo its split (ergo2g e2g-def p1u, 2026-12-05)
-        if (llama_moe_get_opt("dense-split") || n_gpu >= 2) {
+        if (strcmp(dsplit_opt(), "auto") != 0 || n_gpu >= 2) {   // set by the user, or two GPUs
             LLAMA_LOG_WARN("%s: dense split needs two GPUs, %zu of %zu qualify (probe compute:%s): off\n", __func__, gpus.size(), n_gpu, rates.c_str());
         }
         return;
@@ -2687,7 +2689,7 @@ std::vector<double> llama_dsplit_bal_shares_fork(int64_t n_tokens, const std::ve
 // start 1.5 GiB of expert cache per card for nothing: decode 29.4 -> 26.6 t/s on mimo-i (2026-10-24).
 // Cards with copies only; a model without a split gets n_ubatch.
 uint32_t llama_dsplit_max_pass_fork(const llama_model * model, uint32_t n_ubatch) {
-    const char * e = llama_moe_get_opt("dense-split");
+    const char * e = dsplit_opt();   // the one reader of the switch (--fork off: "0")
     const char * sp = llama_moe_get_opt("split-pass");   // 0 = the old one-card pass: no pass beyond the micro-batch, so the small ring (A/B of the pass size, ring included)
     if (!e || strcmp(e, "1") != 0 || !sp || strcmp(sp, "0") == 0) { return n_ubatch; }   // the loop is off unless --moe split-pass=1 (default off since 2026-10-25)
     // Max pass by default, except for models with sliding-window layers (MiMo): their ring doubles with the pass, which costs ~1.5 GiB of expert cache per card
