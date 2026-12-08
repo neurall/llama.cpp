@@ -693,10 +693,10 @@ void ggml_cuda_poolmap_apply_fork(cudaStream_t st, cudaEvent_t ev, const pm_mv *
 }
 cudaError_t ggml_cuda_host_alloc_mapped_fork(void ** p, size_t bytes, size_t * pool_gave);   // ggml-cuda.cu: mapped pinned memory, asked of the RAM pool first
 void ggml_cuda_poolmap_alloc_fork(cudaStream_t st, pm_entry * v, uint32_t * cnt, uint32_t cap, uint64_t lo, uint64_t hi, uint64_t n, uint64_t a,
-                                  int32_t id, int64_t hot, int pin, pm_result * res_dev, char * base, int32_t * const * tables, int32_t E) {
+                                  int32_t id, int64_t hot, int pin, int kind, pm_result * res_dev, char * base, int32_t * const * tables, int32_t E) {
     static pm_req * h = nullptr, * d = nullptr;   // one mapped request slot (the caller's thread owns the map: one alloc at a time)
     if (!h) { CUDA_CHECK(ggml_cuda_host_alloc_mapped_fork((void **) &h, sizeof(pm_req), nullptr)); CUDA_CHECK(cudaHostGetDevicePointer((void **) &d, h, 0)); }
     CUDA_CHECK(cudaStreamSynchronize(st));   // the slot may still be read by the last launch
-    *h = { n, a, hot, id, pin };
+    *h = { n, a, hot, id, pin, kind };   // kind: an expert, a KV page or a working buffer (bug-log 50: the test's KV and work allocs ran as experts)
     ggml_cuda_poolmap_alloc_batch_fork(st, v, cnt, cap, lo, hi, d, 1, res_dev, base, tables, E);
 }
