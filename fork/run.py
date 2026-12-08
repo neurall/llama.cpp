@@ -12614,8 +12614,12 @@ def stop_builds(dry=False, grace=10.0):
         for p, (pp, _) in procs.items():
             if pp == q and p not in kids: kids.add(p); todo.append(p)
     cont = [] if not roots else subprocess.run(["docker", "ps", "-q", "--filter", "label=fork-build"], capture_output=True, text=True).stdout.split()   # build containers carry fork-build=NAME
-    for p in sorted(kids): print(f"build {'would stop' if dry else 'stop'} {p} {' '.join(procs[p][1])[:120]}", flush=True)
-    for c in cont: print(f"build container {'would stop' if dry else 'stop'} {c}", flush=True)
+    for p in sorted(kids): print(f"pc1 (this machine): build {'would stop' if dry else 'stop'} {p} {' '.join(procs[p][1])[:120]}", flush=True)
+    for c in cont: print(f"pc1 (this machine): build container {'would stop' if dry else 'stop'} {c}", flush=True)
+    names = [av[av.index("build") + 1] for p, (_, av) in procs.items() if p in roots and av.index("build") + 1 < len(av) and not av[av.index("build") + 1].startswith("-")]
+    trees = [os.path.join("/p/bw/build-ram", n) for n in names if os.path.isdir(os.path.join("/p/bw/build-ram", n))]   # a stopped build's tree in tmpfs holds RAM
+    for t in trees: print(f"pc1 (this machine): build tree {'would remove' if dry else 'remove'} {t}", flush=True)
+    if any("pc3" in procs[p][1] for p in roots): print("W10 (pc3): its remote build is NOT stopped by this (only the PC1 side above)", flush=True)
     if dry or not (kids or cont):
         if not (kids or cont): print("stop --builds: no build running", flush=True)
         return
@@ -12627,7 +12631,8 @@ def stop_builds(dry=False, grace=10.0):
     for p in kids:
         try: os.kill(p, signal.SIGKILL)
         except OSError: pass
-    runlog(f"stop --builds: {len(kids)} processes, {len(cont)} containers")
+    for t in trees: shutil.rmtree(t, ignore_errors=True)
+    runlog(f"stop --builds (pc1): {len(kids)} processes, {len(cont)} containers, {len(trees)} trees")
 
 def cmd_stop(a):
     """Stops a running measurement chain for real: the harness (bench, regress, exp, run, quick, ctl, prompt with their flock wrappers), the servers and tools of our builds and an nsys around them, every descendant of it (the
