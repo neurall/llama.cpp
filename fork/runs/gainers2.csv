@@ -23,7 +23,6 @@ ergo-i,ergo,2,pfbest1k,1024,,
 qwen4-i,qwen4,2,pfbest1k,1024,,
 q3next-i,q3next,2,pfbest1k,1024,,
 q3moe-i,q3moe,2,pfbest1k,1024,,
-ds4-i,ds4,2,pfbest1k,1024,,
 qwen4-i-draft,qwen4,2,pfbest1k,1024,--spec-type draft-mtp,
 qwen4-lm-8g-32k,qwen4,2,pf32k1k,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
 glm35-lm-8g-32k,glm35,2,pf32k1k,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
