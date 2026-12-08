@@ -2690,6 +2690,12 @@ void llama_moe_observe_save() {
 
 static double early_link_gbs(ggml_backend_dev_t d);   // pinned host to device GB/s, measured once per process (defined below, outside the anonymous namespace resource_probe sits in)
 static void miss_dev_setup(moe_cache * mc);   // defined below, next to it (--moe miss-dev)
+// --moe door=0 (debug A/B): the VRAM door's waits off (hand-over at lend and takes, moves joining draft graphs): the old behaviour, for the race-stress cells
+static bool door_on() { static const bool on = [] { const char * v = moe_opt("door"); return !v || atoi(v) != 0; }(); return on; }
+static bool race_stress_on() { static const bool on = [] { const char * v = moe_opt("race-stress"); return v && atoi(v) > 0; }(); return on; }
+// --moe verify=4: a copy-out card -> RAM, once landed, against the file's bytes (below, next to moe_read_fn): the class "uncoordinated access to pool memory"
+// named at the write, not many tokens later as a NaN
+static void copyout_verify_fork(const ggml_tensor * src, int32_t e, const char * ram, size_t n);
 namespace {
 void set_table_entry(llama_moe_cache_layer_fork & pub, int32_t expert, int32_t slot_or_dummy);
 void page_hint(const moe_cache * mc, const layer_state & ls, int32_t expert, bool drop);
@@ -2845,7 +2851,7 @@ thread_local bool    t_swap_defer  = false;
 // A VRAM eviction copies the expert card -> RAM on the card's evict stream and leaves a fence on the bytes it reads. Every write into pool memory goes through
 // pool_set / pool_copy / pool_memset: an async writer's stream waits on the overlapping fences on the GPU (no CPU wait), a sync writer waits on the CPU.
 // Graph lends are written by kernels: evict_drain() at each step and call start retires every fence first. evict_drain also publishes the landed copies.
-struct pool_fence { const char * lo, * hi; ggml_backend_event_t ev; ggml_backend_dev_t dev; const ggml_tensor * src; int32_t e; };
+struct pool_fence { const char * lo, * hi; ggml_backend_event_t ev; ggml_backend_dev_t dev; const ggml_tensor * src; int32_t e; const char * ram; };
 static std::mutex g_ev_mtx;
 static std::vector<pool_fence> g_fences;
 static std::vector<std::pair<ggml_backend_dev_t, ggml_backend_t>> g_ev_be;   // the evict stream per card
@@ -2887,7 +2893,7 @@ static int pool_fence_wait(ggml_backend_t be, const void * p, size_t n) {   // t
 // in a layout change, rare). Only the copies over these bytes are waited for, nothing else of the card.
 static std::atomic<int64_t> g_ho_gpu{0}, g_ho_host{0};
 static void pool_hand_over(const moe_cache::alias_pool & ap, size_t lo, size_t hi, ggml_backend_t be, const char * who) {
-    if (hi <= lo || !ap.buf) { return; }
+    if (hi <= lo || !ap.buf || !door_on()) { return; }
     const int n = pool_fence_wait(be, (const char *) ggml_backend_buffer_get_base(ap.buf) + lo, hi - lo);
     if (n == 0) { return; }
     (be ? g_ho_gpu : g_ho_host) += n;
@@ -2914,6 +2920,7 @@ static void evict_drain() {
     std::lock_guard<std::mutex> lk(g_ev_mtx);
     for (const auto & f : g_fences) {
         ggml_backend_event_synchronize(f.ev);
+        if (f.src && f.ram) { copyout_verify_fork(f.src, f.e, f.ram, (size_t) (f.hi - f.lo)); }
         if (f.src) { ggml_rampool_put_end_fork(f.src, f.e, true); }
         g_ev_free.push_back({ f.dev, f.ev });
     }
@@ -2950,10 +2957,13 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
             if (wbe) { ggml_backend_synchronize(wbe); }
             ggml_backend_tensor_get(c, dst, off, n); ggml_rampool_put_end_fork(src, v, true); continue;
         }
-        ggml_backend_tensor_get_async(be, c, dst, off, n);
+        // --moe race-stress: the copy-out goes in pieces of 1/64 of the slice, so it stays in flight for many small copies' time and any owner that does
+        // not wait for it (the door's hand-over) overwrites bytes it still reads: the race shows on every model with evictions inside a call (debug)
+        const size_t piece = race_stress_on() ? std::max<size_t>(4096, (n / 64 + 4095) & ~(size_t) 4095) : n;
+        for (size_t o = 0; o < n; o += piece) { ggml_backend_tensor_get_async(be, c, dst + o, off + o, std::min(piece, n - o)); }
         ggml_backend_event_record(ev, be);
         const char * p = (const char *) c->data + off;
-        g_fences.push_back({ p, p + n, ev, dev, src, v });
+        g_fences.push_back({ p, p + n, ev, dev, src, v, dst });
     }
 }
 // the worker's half of a swap: the replaced expert's slices card -> RAM block, before the upload overwrites its slot
@@ -3736,7 +3746,7 @@ static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, gg
 static void pool_move_begin(const moe_cache::alias_pool & ap, size_t lo, size_t hi) {
     // the door (W2): a move shifts bytes another context's graph (a draft's) may still read or write; g_ranges counts this context's users only. A no-op
     // when no other context launched a graph since the last join (step_fork joins every step).
-    other_join(-1);
+    if (door_on()) { other_join(-1); }
     if (!g_ranges.move_begin(&ap, lo, hi, 10, pool_fence_sync)) {
         // going on would copy under a DMA or a graph still reading the range: corrupt rows or a corrupt expert block, found many tokens later. Stop here with the numbers.
         GGML_ABORT("pool-map: a move of [%.1f, %.1f) MiB on %s waited 10 s for users of the range (a stuck upload or graph): not moving under them",
@@ -6441,6 +6451,24 @@ static const void * moe_read_fn(const ggml_tensor * weight, size_t off, size_t n
         }
     }
     return got;
+}
+static std::atomic<int64_t> g_cov_n{0}, g_cov_bad{0};
+static void copyout_verify_fork(const ggml_tensor * src, int32_t e, const char * ram, size_t n) {
+    static const bool on = [] { const char * v = moe_opt("verify"); return v && atoi(v) >= 4; }();
+    if (!on || !g_cache || !src || e < 0) { return; }
+    thread_local std::vector<uint8_t> buf;
+    buf.resize(n + 3*direct_align());
+    const uint8_t * f = (const uint8_t *) moe_read_fn_raw(src, (size_t) e*src->nb[2], n, buf.data(), buf.size(), g_cache);
+    if (!f) { return; }   // no file location (a split view without one): not checked
+    const int64_t k = ++g_cov_n;
+    if (memcmp(f, ram, n) == 0) {
+        if ((k & (k - 1)) == 0) { LLAMA_LOG_WARN("copy-out check: %lld copies card -> RAM checked against the file, %lld wrong\n", (long long) k, (long long) g_cov_bad.load()); }
+        return;
+    }
+    size_t at = 0; while (at < n && f[at] == (uint8_t) ram[at]) { at++; }
+    size_t nb = 0; for (size_t i = at; i < n; ++i) { nb += f[i] != (uint8_t) ram[i]; }
+    LLAMA_LOG_WARN("copy-out check: WRONG %s expert %d: %zu of %zu bytes differ from the file, first at byte %zu (a writer overwrote the slot under its copy-out; %lld wrong of %lld)\n",
+                   src->name, (int) e, nb, n, at, (long long) ++g_cov_bad, (long long) k);
 }
 static const void * moe_read_fn_raw(const ggml_tensor * weight, size_t off, size_t n, void * dst, size_t cap, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
