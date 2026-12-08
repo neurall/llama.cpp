@@ -265,6 +265,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     # the CUDA scratch the expert pool lends a graph, against what the real op takes (needs a CUDA card, skipped without one)
     llama_build_and_test(test-scratch-fork.cpp)
     llama_build_and_test(test-hooks-fork.cpp)   # every scheduler hook call behind its NULL test (bug-log 52: mode=stock null call), source lint, no GPU
+    llama_build_and_test(test-scratch-lint-fork.cpp)   # every CUDA source taking pool memory has a scratch mirror the lend calls (bug-log 53), source lint, no GPU
     llama_build_and_test(test-cuda-device-fork.cpp)   # every CUDA backend entry point makes its card current before its stream (bug-log 54), source lint, no GPU
     # Vulkan's temporaries in a region of a lent buffer (needs a Vulkan card, skipped without one)
     llama_build_and_test(test-vk-scratch-fork.cpp)

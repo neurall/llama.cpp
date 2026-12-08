@@ -109,6 +109,21 @@ bool ggml_cuda_mix_fuse_on_fork() {
     return on;
 }
 
+// fork (bug-log 53): the scratch the fused mix takes (part, below) when `node` is a mix's last matmul, else 0. The pool's lend adds it
+// (ggml_backend_cuda_nodes_scratch_fork): without it each Inkling 2 decode graph took 100-850 bytes of it from the device pool.
+// Counted from the node alone (the lend sees nodes, not the graph's use counts): a matmul of this shape that does not fuse is lent the same few bytes.
+size_t ggml_cuda_mix_scratch_fork(const ggml_tensor * node) {
+    if (!ggml_cuda_mix_fuse_on_fork() || node->op != GGML_OP_MUL_MAT || !node->src[1] || node->src[1]->op != GGML_OP_SOFT_MAX) {
+        return 0;
+    }
+    const ggml_tensor * mm1 = node->src[1]->src[0];
+    if (!mm1 || mm1->op != GGML_OP_MUL_MAT || !mm1->src[0] || mm1->src[0]->op != GGML_OP_RMS_NORM) {
+        return 0;
+    }
+    const int64_t S = mm1->src[0]->ne[1], T = mm1->src[0]->ne[2];
+    return S <= GGML_MIX_MAX_S && T <= GGML_MIX_MAX_T ? (size_t) (T*S*(1 + MIX_MAX_Q)) * sizeof(float) : 0;
+}
+
 // returns the nodes to skip after i (0: no fusion)
 int ggml_cuda_try_fuse_mix_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
     static const bool on = ggml_cuda_mix_fuse_on_fork();
