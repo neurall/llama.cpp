@@ -18,9 +18,11 @@ if not m:
     bad.append("ggml_backend_buft_alloc_buffer not found")
 else:
     body = m.group(1)
-    h = re.search(r"\nextern \"C\" GGML_API bool ggml_backend_host_ask_fork\(size_t size\) \{(.*?)\n\}\n", src, re.S)
+    # the ask's one body (host_ask), behind both entries: ggml_backend_host_ask_fork (from a pool block up) and ggml_backend_host_ask_pinned_fork (any size)
+    h = re.search(r"\nstatic bool host_ask\(size_t size, bool any_size, size_t \* gave\) \{(.*?)\n\}\n", src, re.S)
     hb = h.group(1) if h else ""
-    if "g_host_pin_hook(" not in hb or "ggml_pheap_lent_fork(true)" not in hb or "ggml_pheap_lent_is_fork()" not in hb:
+    if not re.search(r"ggml_backend_host_ask_fork\(size_t size\) \{ return host_ask\(size, false, nullptr\); \}", src): hb = ""
+    if "g_host_pin_hook(" not in hb or "ggml_pheap_lent_fork(true)" not in hb or "ggml_pheap_lent_is_fork()" not in hb or "size > over" not in hb:
         bad.append("ggml_backend_host_ask_fork does not ask the pool, mark the bytes and pass a caller that asked already")
     ask = mark = body.find("ggml_backend_host_ask_fork(")
     first = body.find("buft_alloc_once(")
@@ -46,13 +48,11 @@ for root in ("src", "ggml/src", "common", "tools"):
 
 # (3) pinned memory outside any buffer: reviewed sites per file (count)
 REVIEWED = {
-    "ggml/src/ggml-cuda/ggml-cuda.cu": (11, "host_malloc (behind the door), the registered heap and its chunks (behind the door), the xstage blocks (ask "
-                                            "ggml_backend_host_ask_fork), a device-sized probe pair, the weight register in place (the model's own bytes), "
-                                            "the cross-card staging rings (fixed by the cards)"),
-    "ggml/src/ggml-cuda/moe-bell.cu": (1, "the bell's host chains, reached only through bell_pin_alloc, which asks the pool (check 6)"),
-    "ggml/src/ggml-cuda/poolmap-fork.cu": (1, "one pm_req record"),
+    "ggml/src/ggml-cuda/ggml-cuda.cu": (9, "host_malloc (behind the door), the registered heap and its chunks (behind the door), the xstage block's register (under "
+                                           "its ask), a device-sized probe pair (freed at once, at start), registers in place of memory that exists (the model's "
+                                           "own bytes, a pool chunk), and ggml_cuda_host_alloc_mapped_fork (check 3b)"),
     "ggml/src/ggml-cuda/batch-copy.cu": (1, "registers a buffer that came through the door"),
-    "ggml/src/ggml-cuda/allreduce.cu": (1, "the all-reduce exchange buffer, sized by the cards"),
+    "ggml/src/ggml-cuda/allreduce.cu": (1, "upstream's all-reduce exchange buffer (not on the fork's paths)"),
 }
 seen = {}
 for d, _, fs in os.walk(f"{TREE}/ggml/src"):
@@ -67,6 +67,27 @@ for rel, n in sorted(seen.items()):
     want = REVIEWED.get(rel, (0, ""))[0]
     if n > want:
         bad.append(f"{rel}: {n} pinned host allocations outside a buffer, {want} reviewed: review the new one (does it ask the RAM pool?) and add it here")
+# (3b) bug-log 40 (t29): mapped pinned memory outside a buffer (cudaHostAlloc: a bell, a ring, a request slot, a staging block) is allocated in one place, which
+# asks the pool whatever the size. Size was never a reason to pass the pool by: "small" (the bells, one pm_req record) and "fixed by the cards" (the staging
+# rings) were reviewed reasons here, and the driver maps 2 MiB for a record of 40 bytes; the INV counts every mapping of a pool block or more
+ha = []
+for d, _, fs in os.walk(f"{TREE}/ggml/src"):
+    for f in fs:
+        if not f.endswith((".cpp", ".cu", ".c", ".cuh", ".h")) or "/vendors" in d: continue
+        pth = os.path.join(d, f); rel = os.path.relpath(pth, TREE)
+        if rel == "ggml/src/ggml-cuda/allreduce.cu": continue   # upstream
+        for i, l in enumerate(open(pth, errors="replace")):
+            if re.search(r"\bcudaHostAlloc\s*\(", l.split("//", 1)[0]): ha.append((rel, i + 1))
+cu = open(f"{TREE}/ggml/src/ggml-cuda/ggml-cuda.cu", errors="replace").read()
+mh = re.search(r"cudaError_t ggml_cuda_host_alloc_mapped_fork\((.*?)\n\}", cu, re.S)
+hb = mh.group(1) if mh else ""
+if "ggml_backend_host_ask_pinned_fork(" not in hb or "ggml_pheap_lent_fork(false)" not in hb or "cudaHostAlloc(" not in hb:
+    bad.append("ggml/src/ggml-cuda/ggml-cuda.cu: ggml_cuda_host_alloc_mapped_fork does not ask the RAM pool around its cudaHostAlloc")
+if len(ha) != 1 or ha[0][0] != "ggml/src/ggml-cuda/ggml-cuda.cu":
+    bad.append(f"cudaHostAlloc called outside ggml_cuda_host_alloc_mapped_fork: {ha}")
+be = open(f"{TREE}/ggml/src/ggml-backend.cpp", errors="replace").read()
+if not re.search(r"ggml_backend_host_ask_pinned_fork\(size_t size, size_t \* gave\) \{ return host_ask\(size, true, gave\); \}", be):
+    bad.append("ggml/src/ggml-backend.cpp: the pinned ask must mark whatever the size (host_ask(size, true, gave))")
 
 # (4) bug-log 40: host memory kept past a request outside any buffer (a thread's bounce buffer, a slot's checkpoint, a saved prompt state) asks the door
 # before it allocates and clears the mark after. Each kept site, by the function that allocates it:
@@ -77,6 +98,7 @@ KEPT = {"src/llama-rowread-fork.cpp": r"uint8_t \* page_alloc\(size_t n\) \{(.*?
 # bug-log 40 (t25): tables sized by the graph and kept across requests ask the door too (the allocator's node and leaf tables and stored plans, CUDA's graph table)
 KEPT["ggml/src/ggml-rampool-fork.cpp"] = r"(const bool asked = ggml_backend_host_ask_fork\(cap \+ 3 \* RP_SECTOR\);.*?ggml_pheap_lent_fork\(false\))"   # the readers' run buffers, between reads
 KEPT["ggml/src/ggml-alloc.c"] = r"static void \* galloc_kept_alloc\((.*?)\n\}"
+KEPT["src/llama-moecache-fork.cpp#bellctx"] = r"(const bool asked = ggml_backend_host_ask_fork\(GGML_PAD\(ip\.mem_size, GGML_MEM_ALIGN\)\);\s*g_bell_gctx = ggml_init\(ip\);.*?ggml_pheap_lent_fork\(false\))"   # the bells' host-chain graph context: kept until the next graph build
 KEPT["ggml/src/ggml-cuda/ggml-cuda.cu"] = r"(const bool asked = ggml_backend_host_ask_fork\(sizeof\(ggml_cuda_graph::node_properties\).*?ggml_pheap_lent_fork\(false\))"
 alloc_c = open(f"{TREE}/ggml/src/ggml-alloc.c", errors="replace").read()
 for what in ("galloc->node_allocs = ", "galloc->leaf_allocs = ", "p->na   = ", "p->la   = ", "p->need = "):
@@ -104,8 +126,8 @@ for rel, rx in KEPT.items():
 # the INV's last outside bytes
 mc = open(f"{TREE}/src/llama-moecache-fork.cpp", errors="replace").read()
 m = re.search(r"static void \* bell_pin_alloc\((.*?)\n\}", mc, re.S)
-if not m or "ggml_backend_host_ask_fork(" not in m.group(1) or "ggml_pheap_lent_fork(false)" not in m.group(1):
-    bad.append("src/llama-moecache-fork.cpp: bell_pin_alloc does not ask the RAM pool (ggml_backend_host_ask_fork ... ggml_pheap_lent_fork(false))")
+if not m or "ggml_backend_host_ask_pinned_fork(" not in m.group(1) or "ggml_pheap_lent_fork(false)" not in m.group(1):
+    bad.append("src/llama-moecache-fork.cpp: bell_pin_alloc does not ask the RAM pool (ggml_backend_host_ask_pinned_fork ... ggml_pheap_lent_fork(false))")
 for d in ("src", "common", "tools"):
     for dp, _, fs in os.walk(f"{TREE}/{d}"):
         for f in fs:
