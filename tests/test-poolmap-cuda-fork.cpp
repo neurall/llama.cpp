@@ -13,14 +13,14 @@ typedef void (*pm_io_t)(ggml_backend_t, void *, void *, size_t, int);
 static int g_bad = 0;
 static void check(const char * n, bool ok) { if (!ok) { printf("FAIL: %s\n", n); g_bad++; } }
 
-static pv2_heap random_heap(std::mt19937 & rng, size_t slots) {
+static pv2_heap random_heap(std::mt19937 & rng, size_t slots, bool full = false) {   // full: every slot held, no free bytes (no window: a miss)
     pv2_heap h = pv2_make(0, slots * 10);
     for (size_t i = 0; i < slots; ) {
         const size_t k = 1 + rng() % 3, n = std::min(k, slots - i) * 10, x = i * 10;
         const int c = (int) (rng() % 100);
         pv2_res r; r.n = n; r.heat = (int64_t) (rng() % 1000); r.u = 10;
-        if (c < 15) { i += k; continue; }
-        if (c < 30) { r.id = PV2_HOLD; r.pin = true; r.kv = true; r.heat = 0; }
+        if (c < 15 && !full) { i += k; continue; }
+        if (c < 30 || full) { r.id = PV2_HOLD; r.pin = true; r.kv = true; r.heat = 0; }
         else if (c < 40) { r.id = PV2_HOLD; r.pin = true; r.heat = 0; }
         else { r.id = (int32_t) x; r.pin = (int) (rng() % 100) < 20; }
         pv2_add(h, x, r);
@@ -48,7 +48,7 @@ int main() {
     int same_rep = 0, runs = 0, moved = 0, freed = 0, none = 0;
     for (int it = 0; it < 1500; ++it) {
         const size_t slots = it % 10 == 0 ? 600 : 40;   // now and then a map bigger than one block's threads
-        pv2_heap h = random_heap(rng, slots);
+        pv2_heap h = random_heap(rng, slots, it % 50 == 7);   // the random maps always had a window: the miss path ran 0 times (bug-log 50)
         std::vector<pm_entry> v = pm_from_heap(h);
         uint32_t cnt = (uint32_t) v.size();
         io(be, v_dev, v.data(), v.size() * sizeof(pm_entry), 1);
