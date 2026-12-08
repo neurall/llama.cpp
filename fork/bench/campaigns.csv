@@ -15683,3 +15683,4 @@ rel_ergo_t20_copyout-e2g-passes-split-pf12k1k,2026-12-08 08:40:52,bench /mw5/erg
 rel_ergo_t20_copyout-e2g-lm-canary-pf12k1k,2026-12-08 09:00:27,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t20_copyout variants v test pf12k n=2,,
 rel_ergo_t20_copyout-e2g-lm-canary-pf12k1k,2026-12-08 09:06:13,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t20_copyout variants v test pf12k n=2,,
 rel_ergo_t20_copyout-e2g-lm-canary-pf12k1k,2026-12-08 09:13:06,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t20_copyout variants v test pf12k n=2,,
+rel_ergo_t19_hostdoor-e2g-passes-split-pf12k1k,2026-12-08 09:19:58,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
