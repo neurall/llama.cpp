@@ -122,6 +122,37 @@ inline size_t unmap(ledger & L, void * a, size_t n) {
 }
 // the live bytes outside the pool's account (not lent)
 inline size_t outside_live(const ledger & L) { return L.live_b - L.lent_live_b; }
+// a site the GPU driver made for itself: every kept frame lies in a vendor runtime library (lazily loaded kernel modules, the BLAS library's own tables),
+// and none is a pinned-memory call (cuMemHostAlloc and the like: an allocation our code asked the driver for, which asks the pool itself or is a bug).
+// lib: each frame's library file name (nullptr: unknown), sym: its symbol (nullptr: none). A site with an unknown frame or one of ours is not the driver's
+inline bool driver_site(const char * const * lib, const char * const * sym, int d) {
+    static const char * const vendor[] = { "libcuda.so", "libcudart.so", "libcublas", "libnvrtc", "libnvJitLink", "libnvidia-", "libamdhip64", "libhsa-runtime",
+                                           "librocblas", "libhipblas", "libamd_comgr", "libvulkan", nullptr };
+    static const char * const pin[] = { "cuMemHostAlloc", "cuMemAllocHost", "cuMemHostRegister", "cudaHostAlloc", "cudaMallocHost", "cudaHostRegister",
+                                        "hipHostMalloc", "hipHostRegister", "hipMallocHost", nullptr };
+    if (d <= 0) { return false; }
+    for (int f = 0; f < d; ++f) {
+        if (!lib[f]) { return false; }
+        bool v = false;
+        for (int k = 0; vendor[k] && !v; ++k) { v = strncmp(lib[f], vendor[k], strlen(vendor[k])) == 0; }
+        if (!v) { return false; }
+        for (int k = 0; sym[f] && pin[k]; ++k) { if (strncmp(sym[f], pin[k], strlen(pin[k])) == 0) { return false; } }
+    }
+    return true;
+}
+// a site's live allocations not lent yet become lent: the pool gave their bytes after the fact (the GPU driver's own memory, settled at a request's end by
+// ggml_pheap_outside_settle_driver_fork); later frees and unmaps take them from the lent bytes as for any lent one. Returns the bytes settled
+inline size_t settle(ledger & L, int s) {
+    if (s < 0 || s >= L.n_sites) { return 0; }
+    size_t got = 0;
+    for (size_t i = 0; i < NPTR; ++i) {
+        ptr & o = L.ptrs[i];
+        if (o.p == nullptr || o.p == (void *) 1 || o.s != s || o.lent) { continue; }
+        o.lent = true; got += o.n;
+    }
+    L.sites[s].lent_live_b += got; L.lent_live_b += got;
+    return got;
+}
 // a request's peaks start again (the report at its end)
 inline void new_request(ledger & L) { L.req_peak_b = L.live_b; for (int i = 0; i < L.n_sites; ++i) { L.sites[i].req_peak_b = L.sites[i].live_b; } }
 // the site with the most live bytes outside the account, then the highest peak this request; -1: none

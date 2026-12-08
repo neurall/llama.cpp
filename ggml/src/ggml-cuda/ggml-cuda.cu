@@ -2661,6 +2661,7 @@ static void * ggml_cuda_heap_pinned(size_t size) {
 // ggml-malloc-track-fork.cpp (no header edit): the ledger of memory outside the RAM pool (ggml-outside-fork.h) is told what no hook sees
 extern "C" GGML_API void ggml_pheap_outside_note_fork(void * p, size_t bytes);   // the driver's pinned pages; bytes 0: freed
 extern "C" GGML_API void ggml_pheap_lent_fork(bool on);                          // this thread's next allocations were asked of the RAM pool first
+extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);               // ggml-backend.cpp: the RAM pool gives a kept allocation's bytes first
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     {
         std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
@@ -5298,10 +5299,11 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         const size_t cap = small ? GGML_CUDA_XSTAGE_SMALL : GGML_PAD(n, (size_t) 2 << 20);
         ggml_cuda_set_device(ctx_src->device);
         const int64_t t_pin = ggml_time_us();   // the whole pin (THP register or the cudaHostAlloc fallback), counted in ggml_backend_xstage_pin_add_fork
-        // a big block is pinned RAM outside the pool: the pool gives its bytes first, so the free RAM does not drop by the pin (small blocks: 16 MiB a pair, not asked)
-        const size_t pool_gave = small ? 0 : ggml_backend_host_pin_ask_fork(cap);
+        // every block is pinned RAM outside the pool: the pool gives its bytes first, so the free RAM does not drop by the pin. Small blocks too (bug-log 40:
+        // 14-16 of them, 1 MiB each, plus the driver's own mapping around each, were 41-57 MiB outside the account at a Qwen4 8 GB request's end)
+        const size_t pool_gave = ggml_backend_host_pin_ask_fork(cap);
         (void) pool_gave;
-        if (!small) { ggml_pheap_lent_fork(true); }   // the pool was asked for it: inside its account (ggml-outside-fork.h)
+        ggml_pheap_lent_fork(true);   // the pool was asked for it: inside its account, the driver's mapping made inside cudaHostAlloc too (ggml-outside-fork.h)
 #ifdef __linux__
         // A large block is anonymous memory on transparent huge pages, registered with the driver: cudaHostAlloc pins about 1.3 GiB/s, so the 524 MB residual
         // stream of GLM-5.3-Flash cost 0.4 s of a 14 s prompt pass the first time it crossed the cards (nsys: one layer 430 ms longer); registered huge pages
@@ -5925,7 +5927,10 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
     if ((int)graph->node_props.size() != cgraph->n_nodes) {
         if (getenv("GGML_CUDA_GRAPH_WHY")) { GGML_LOG_WARN("%s: CUDA%d graph %p: node count %d -> %d\n", __func__, cuda_ctx->device, (const void *) graph, (int) graph->node_props.size(), cgraph->n_nodes); }   // dev
         res = true;
+        // kept across requests, sized by the graph: asked of the RAM pool's door first (bug-log 40, t25: 11 MiB of it outside the pool's account)
+        const bool asked = ggml_backend_host_ask_fork(sizeof(ggml_cuda_graph::node_properties) * (size_t) cgraph->n_nodes);
         graph->node_props.resize(cgraph->n_nodes);
+        if (asked) { ggml_pheap_lent_fork(false); }
     }
     if (scratch_moved) {
         if (getenv("GGML_CUDA_GRAPH_WHY")) { GGML_LOG_WARN("%s: CUDA%d graph %p (%d nodes): scratch region moved\n", __func__, cuda_ctx->device, (const void *) graph, cgraph->n_nodes); }   // dev

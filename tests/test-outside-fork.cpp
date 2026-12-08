@@ -105,6 +105,29 @@ int main() {
         CHECK(outside::unmap(M, (void *) (raw + 101 * 4096), 4096) == 0 && M.live_n == 1);
         CHECK(outside::del(M, (void *) (raw + 100 * 4096)) && M.live_n == 0 && M.live_b == 0);
     }
+    // bug-log 40 (t25 Qwen4 8 GB): at a request's end the GPU driver's own memory is settled (inside the account), every other site stays outside
+    {
+        static outside::ledger R;
+        void * drv[2] = { (void *) 0xd1, (void *) 0xd2 }, * ours[2] = { (void *) 0xa1, (void *) 0xa2 };
+        const int sd = outside::add(R, (void *) 0x10000000, 8 * MiB, drv, 2, outside::W_INUSE, false, nullptr);
+        outside::add(R, (void *) 0x20000000, 7 * MiB, drv, 2, outside::W_INUSE, false, nullptr);
+        const int so = outside::add(R, (void *) 0x30000000, 3750 * MiB, ours, 2, outside::W_INUSE, false, nullptr);   // bug 41's output_reserve: one of ours
+        CHECK(outside::settle(R, sd) == 15 * MiB && outside::outside_live(R) == 3750 * MiB && R.sites[sd].lent_live_b == 15 * MiB);
+        CHECK(outside::settle(R, sd) == 0);   // settled once
+        CHECK(outside::settle(R, -1) == 0 && outside::settle(R, 99) == 0);
+        CHECK(outside::del(R, (void *) 0x10000000) && R.lent_live_b == 7 * MiB && outside::outside_live(R) == 3750 * MiB);
+        CHECK(R.sites[so].lent_live_b == 0);
+        // which sites are the driver's: every frame in a vendor runtime library, none a pinned allocation (that is our request, it asks the pool itself)
+        const char * lm[3] = { "libcuda.so.1", "libcuda.so.1", "libcublasLt.so.13" }, * sm[3] = { nullptr, "cuLibraryLoadData", nullptr };
+        CHECK(outside::driver_site(lm, sm, 3));
+        const char * lp[2] = { "libcuda.so.1", "libcuda.so.1" }, * sp[2] = { nullptr, "cuMemHostAlloc" };
+        CHECK(!outside::driver_site(lp, sp, 2));                       // pinned memory: not settled
+        const char * lo[3] = { "libcuda.so.1", "libggml-cuda.so", "libllama.so.1" }, * so3[3] = { nullptr, nullptr, nullptr };
+        CHECK(!outside::driver_site(lo, so3, 3));                      // a frame of ours: stays outside, fails the check
+        const char * lu[2] = { "libcuda.so.1", nullptr }, * su[2] = { nullptr, nullptr };
+        CHECK(!outside::driver_site(lu, su, 2));                       // an unknown frame: not the driver's
+        CHECK(!outside::driver_site(lu, su, 0));
+    }
     if (g_fail == 0) { printf("test-outside-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
 }
