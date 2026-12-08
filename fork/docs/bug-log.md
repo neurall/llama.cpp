@@ -1600,3 +1600,10 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 - test-scratch-fork: 998 of 7419 cases fail on ergo, 1404 on rel17509. 578 compute LESS than the op takes (worst -1552 bytes: MUL_MAT_ID f16/bf16/f32, 16 experts in 64 blocks), 420 more (MUL_MAT q4_0 +2304). Pool scratch rounds to 4 MiB blocks, so no overflow seen in runs; still a wrong rule.
 - test-poolmap-cuda-fork: 2004 failures on ergo, 2003 on rel17509: "card map equals reference map", "mirror replays the card's report" (e.g. "report differs: it 1 n 40 kernel s 20 mv 1 fr 1, ref s 0 mv 1 fr 1").
 - Not a release blocker for ergo: same on the last release, no run row shows it. Fix after release: the estimate calls the kernel's own size function (no second rule); the poolmap reference follows the kernel's current report; then the gate runs every registered `*-fork` test (R8).
+
+### 50, fix (2026-12-08, k31ds 143312f4f, build `ergo` b18078+)
+- test-scratch-fork, two causes, both a mirror rule left behind by its kernel:
+  1. mmf.cu (upstream) takes the compact id maps and tile specs for every MUL_MAT_ID; the mirror kept `if (dst->ne[2] > 16)` and missed 2 x 256 + (n_blocks + 1) x 16 bytes at 1-16 tokens (f32/f16/bf16 experts): 784 B at 16 experts, 1552 at 64, 4624 at 256 blocks. Under-count = a lend that spills to the device pool.
+  2. MMVQ quantizes into a q8 reuse slot when the activations fit one (`ggml_cuda_q8_reuse_fork`, every stream has a lane); the mirror counted those bytes again (+2304 to +13824 per matvec, lent to nothing).
+- Fix: one helper `ggml_cuda_mmvq_q8_take_fork` with the kernel's own test, used by the MUL_MAT and MUL_MAT_ID mirrors; mmf's take at every token count.
+- test-poolmap-cuda-fork: the card's pool-map kernel only runs under `--moe pool-v2=1` (off by default: "v2 0" in every t31 log). Open, not a release item.
