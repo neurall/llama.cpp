@@ -1497,6 +1497,13 @@ void ggml_backend_set_moe_read_fn_fork(ggml_backend_moe_read_fn_t fn, void * use
     g_moe_read_fn = fn;
     g_moe_read_ud = user_data;
 }
+// the one caller of g_moe_read_fn: NULL when no reader is set (mode=stock, --fork off: nothing sets it). bug-log 52: the pageable fallback called the hook unguarded
+// when the read ring was missing, and the ring is missing exactly when there is no hook: a call through a null pointer at the first prompt
+static const void * ggml_moe_read(const struct ggml_tensor * w, size_t off, size_t n, void * dst, size_t cap) {
+    return g_moe_read_fn ? g_moe_read_fn(w, off, n, dst, cap, g_moe_read_ud) : NULL;
+}
+// this weight's bytes can be read from its file
+static bool ggml_moe_read_serves(const struct ggml_tensor * w) { return ggml_moe_read(w, 0, 0, NULL, 0) != NULL; }
 // fork: --moe batch-reads (SSD streaming only, the expert cache sets it): all file runs of one weight in ONE call, read as one queue (32 x 1 MiB in flight across the
 // runs, full from the first to the last). dst_of(i, bytes, cb_ud) right before run i's first read: a 4 KiB aligned place for it (may wait for a ring chunk), NULL: not
 // read there; done(i, got, cb_ud) once per run as it completes: got = its first byte, NULL = read it another way. Returns how many were read.
@@ -1750,7 +1757,7 @@ static int64_t * ggml_backend_sched_up_begin(ggml_backend_t b, size_t nbytes) {
     return &u.t1;
 }
 static void ggml_backend_sched_up_end(ggml_backend_t b, int64_t * t1) {
-    if (t1 != NULL) { g_stamp_fn(b, t1); }
+    if (t1 != NULL && g_stamp_fn != NULL) { g_stamp_fn(b, t1); }   // t1 comes from up_begin, which tests the hook; tested here too (test-hooks-fork)
 }
 static void ggml_backend_sched_up_host(int64_t us) {   // an upload that blocked the host (the card's stream was drained before it)
     if (g_cs_cur_set >= 0 && g_cs_cur_entry >= 0) { g_card_buf[g_cs_cur_set][g_cs_cur_entry].up_host_us += us; }
@@ -2644,7 +2651,7 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
                 int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
                 // fork: a dense weight streamed from its file (no host copy: its data is no-access) runs on the first GPU that can, whatever the batch
                 if (src_backend_id == sched->n_backends - 1 && tensor->op != GGML_OP_MUL_MAT_ID && tensor->op != GGML_OP_GET_ROWS && src->ne[2] <= 1 && g_moe_read_fn &&   // GET_ROWS: rows from the file on the CPU (a card would upload the whole table)
-                        g_moe_read_fn(src, 0, 0, NULL, 0, g_moe_read_ud) != NULL) {
+                        ggml_moe_read_serves(src)) {
                     for (int b = 0; b < src_backend_id; b++) {
                         if (ggml_backend_supports_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.strm"); return b; }
                     }
@@ -3478,7 +3485,7 @@ static bool ggml_backend_sched_is_host_weight(const struct ggml_tensor * t) {
 static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n);
 // the card's ring of pinned read chunks (made at the first read), NULL when this weight cannot be read from its file or the ring cannot be had
 static struct sched_rd_ring * ggml_backend_sched_rd_ring(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input) {
-    if (!g_moe_read_fn || g_moe_read_fn(input, 0, 0, NULL, 0, g_moe_read_ud) == NULL) { return NULL; }
+    if (!ggml_moe_read_serves(input)) { return NULL; }
     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
     struct sched_rd_ring * R = NULL;
     for (int r = 0; r < sched->rd_n_rings; r++) {
@@ -3692,7 +3699,7 @@ static void ggml_backend_sched_upload_weight_ranges(ggml_backend_sched_t sched, 
             for (;;) {
                 const size_t q = next.fetch_add(1);
                 if (q >= k1) { return; }
-                fr[q].got = g_moe_read_fn(input, fr[q].off, fr[q].n, base + (size_t) fr[q].slot*GGML_SCHED_RD_SLOT + fr[q].pos, ((fr[q].n + 4095) & ~(size_t) 4095) + slack, g_moe_read_ud);
+                fr[q].got = ggml_moe_read(input, fr[q].off, fr[q].n, base + (size_t) fr[q].slot*GGML_SCHED_RD_SLOT + fr[q].pos, ((fr[q].n + 4095) & ~(size_t) 4095) + slack);
             }
         };
         const int n_th = (int) std::min<size_t>((size_t) g_moe_read_threads.load(), k1 - k);
@@ -3731,7 +3738,7 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
         if (i < 0) { break; }
         const size_t len = std::min(GGML_SCHED_RD_CHUNK, n - done);
         const int64_t t0 = ggml_time_us();
-        const void * got = g_moe_read_fn(input, off + done, len, (char *) ggml_backend_buffer_get_base(R->buf) + (size_t) i*GGML_SCHED_RD_SLOT, GGML_SCHED_RD_SLOT, g_moe_read_ud);
+        const void * got = ggml_moe_read(input, off + done, len, (char *) ggml_backend_buffer_get_base(R->buf) + (size_t) i*GGML_SCHED_RD_SLOT, GGML_SCHED_RD_SLOT);
         g_up_stat[4] += (uint64_t) (ggml_time_us() - t0);
         if (!got) { break; }
         ggml_backend_tensor_set_async(backend, input_cpy, got, off + done, len);
@@ -3740,7 +3747,7 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
         g_up_stat[2] += len; g_up_stat[3] += 1;
         done += len;
     }
-    if (done < n && !R && g_moe_read_fn(input, 0, 0, NULL, 0, g_moe_read_ud) != NULL) {
+    if (done < n && !R && ggml_moe_read_serves(input)) {
         // no ring at all: a pageable chunk, one read and one copy at a time. Never input->data: a weight its file serves may have no bytes there (no-access space)
         static bool said = false;
         if (!said) { said = true; GGML_LOG_WARN("%s: no pinned read ring: %s and the file weights after it go through a pageable %d MiB chunk, one at a time\n", __func__, input->name, (int) (GGML_SCHED_RD_CHUNK >> 20)); }
@@ -3748,7 +3755,7 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
         ggml_backend_synchronize(backend);   // the splits before may still read input_cpy
         while (done < n) {
             const size_t len = std::min(GGML_SCHED_RD_CHUNK, n - done);
-            const void * got = g_moe_read_fn(input, off + done, len, tmp.data(), tmp.size(), g_moe_read_ud);
+            const void * got = ggml_moe_read(input, off + done, len, tmp.data(), tmp.size());
             if (!got) { break; }
             ggml_backend_tensor_set(input_cpy, got, off + done, len);   // synchronous: tmp is free again on return
             g_up_stat[2] += len; g_up_stat[3] += 1;
@@ -4012,8 +4019,8 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
     // no-access space at the load probe (2026-12-06)
     const struct ggml_tensor * wsrc = input;
     if (input->view_src && input->view_offs == 0 && ggml_nbytes(input) == ggml_nbytes(input->view_src) && ggml_is_contiguous(input->view_src) &&
-            g_moe_read_fn && g_moe_read_fn(input, 0, 0, NULL, 0, g_moe_read_ud) == NULL) { wsrc = input->view_src; }
-    if (ggml_backend_sched_is_host_weight(input) && g_moe_read_fn && g_moe_read_fn(wsrc, 0, 0, NULL, 0, g_moe_read_ud) != NULL && wsrc->ne[2] <= 1 &&
+            g_moe_read_fn && !ggml_moe_read_serves(input)) { wsrc = input->view_src; }
+    if (ggml_backend_sched_is_host_weight(input) && ggml_moe_read_serves(wsrc) && wsrc->ne[2] <= 1 &&
             ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU && ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy)) {
         int64_t * ue = ggml_backend_sched_up_begin(split_backend, ggml_nbytes(input));
         ggml_backend_sched_upload_weight_file(sched, split_backend, wsrc, input_cpy, 0, ggml_nbytes(input));
