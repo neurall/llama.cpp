@@ -149,6 +149,57 @@ Graphs (A, B) enter none of 2-3: a mover knows about a graph only if its caller 
 
 ## 7. Design
 
+### 7.0 What is built (2026-12-08, engine `pool_door`), and what of the plan below is not
+
+The plan below (7.1) puts every access into one object. What is built is the part that closes every hole found, with the
+structures that already existed; the rest of the plan is listed at the end with the reason it waits.
+
+**One rule.** A byte range of a pool gets a new owner, or a write from anyone but its owner's own stream, only after the
+accesses still in flight over exactly those bytes have ended. Nothing waits for a whole card.
+
+**Two records of accesses in flight, one per direction** (both exact ranges, both with an event behind the access):
+
+| record | holds | asked by |
+|---|---|---|
+| `g_ranges` (`poolx_ranges`) | async uploads into expert blocks (the ring), movers, the workers' entries | a copy-out before it reads a block (`copy_out_ready`), a move before it starts (`move_begin`), the lend (`cs_drain`, the busy loop) |
+| `g_fences` | copies card -> RAM of evicted experts | every writer, through one function: `pool_fence_wait(be, bytes)` |
+
+**`pool_fence_wait(be, bytes)`** waits for the copies over exactly these bytes. With a stream (`be`) the stream waits on the GPU
+and the host goes on; without one the host waits and the copy is retired at once. No lock is taken when no copy is in flight.
+Its three kinds of caller cover every writer of pool VRAM:
+
+| writer | stream it writes on | call |
+|---|---|---|
+| a new owner: the lend (graph, scratch, staging, copies), a take (KV zone, room, staging, draft area), a move | the graph's stream; the host | `pool_hand_over` |
+| an upload into an expert slot: `pool_set`, `pool_copy`, `pool_memset`, the worker's no-sync copy, the ring | its own stream, or the host | `pool_fence_wait` directly |
+| ggml's own host-side writes: `tensor_set`, `tensor_copy`, memset, CUDA's padding clear | the calling thread's stream, at once | the hook `pool_door_access` (ggml calls it before every such write) |
+
+Writes ggml queues on a backend's own stream (`*_async`) need no wait of their own: one of the three made that stream wait.
+Moves also join the other contexts' graphs (`other_join`), because `g_ranges` counts this context's users only.
+
+**RAM side.** A RAM pool block an upload still reads is held (`holds`) until the upload has landed: an event behind the copies,
+one per card per graph on the compute stream (the scheduler's flush), one per job on the ring; a blocking copy holds for its own
+time, a worker job until its sync. Every eviction, shrink, lend and free already checked `holds`, so the graph-stamp rule stays as
+it was for the CPU kernels.
+
+**Cost.** No copy in flight: one atomic load per write. A lend that evicted experts: the graph's stream starts after their copies
+(the bytes it would overwrite), the host goes on. The host itself waits only in layout changes and for synchronous writes, and
+that time is printed at each request's end (`pool-door: ...: ... on the host for Z ms`). `--moe door=0` turns the VRAM waits off
+for a pair on one binary.
+
+**Checks.** Lints in `tests/test-pool-fork.cpp` (every bare RAM pool read, every take, every move, the scheduler's flush);
+`tests/test-rampool-fork.cpp` (a held block survives free, ticks and a lend); `--moe verify=4` compares every landed copy-out with
+the file; `--moe race-stress=N` keeps copy-outs in flight; list `racestress`.
+
+**Not built from 7.1, and why:**
+- *Graphs as entries of the range map.* The graph's own stream order and the lend's wait on that stream give the same protection
+  without an entry per graph. It becomes worth building when the callers' whole-scheduler syncs before moves are to be replaced by
+  waits on the moved range only (performance rule 6): that is a gain, measured first, not a fix.
+- *One merged record.* `g_ranges` and `g_fences` answer opposite questions and each has its tests; merging them changes no wait.
+- *Per-block epochs for published blocks (rule 2).* No hole found needs it.
+
+### 7.1 The full plan (2026-12-08 morning; parts not built are named above)
+
 One object, the door, per process: `pool_door` (extends `poolx_ranges` in llama-poolalloc-fork.h; header-only, unit-testable).
 
 **Entries.** `{pool, lo, hi, kind, domain, job, fence}`; pool = a card's alias pool or the RAM pool; kind = R, W or M (M = R and W);
