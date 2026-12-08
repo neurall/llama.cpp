@@ -1579,3 +1579,12 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 ### 40, t30 follow-up (2026-12-08): the pool's lock was busy
 - t30 rg8g-qwen4-12k: `INV pool-owner: 0.00 GiB` both requests. The only unasked caller: 4 MiB in ggml_backend_sched_new < llama_context::sched_new, why "the pool's lock was busy" (rp_heap_take's try_lock while the fill's pin threads held the pool's lock; blocking there deadlocks: heap lock then pool lock against a pool-lock holder that allocates). t29 had 2 x 13.8 MiB of the same.
 - Fix ff9808a69: each live allocation in the outside ledger keeps its reason (outside::ptr::w); at a request's end `outside::settle_why(W_LOCK)` counts those inside, as the driver's own memory. Every other reason stays outside and still fails the check. test-outside-fork: settled once, a W_ROOM and an unknown reason from the same caller stay outside, an address reused for another reason stays outside.
+
+### 49 + 40 lock-busy verified (t31 `rel_ergo_t31_guard` ff9808a69, 2026-12-08, rows 43829-43836, same session, `rg8g-qwen4-12k`, t29,t31,t29,t31)
+| build | pool after decode GiB (r1/r2) | prompt i/s r1/r2 | decode o/s r1/r2 | engine check |
+|---|---|---|---|---|
+| t29 run A | 13.59 / 13.26 | 3220 / 2419 | 65.26 / 64.84 | FAIL (INV pool-owner) |
+| t31 run A | 15.25 / 14.65 | 3175 / 2820 | 74.69 / 85.73 | pass |
+| t29 run B | 13.92 / 14.38 | 3244 / 2549 | 71.99 / 75.79 | FAIL |
+| t31 run B | 15.00 / 14.56 | 3219 / 2846 | 73.56 / 79.12 | pass |
+- Measuring lines (t31 log): "pin budget 19.1 ... (start 15.2 GiB: RAM available less the floor)"; "pool heap: settled 13.8 MiB served by glibc while the pool's lock was busy: inside the pool's account now"; 0 INV lines. t29's pool start drifted again (13.6-13.9 GiB this session): the guard's drift, now gone.
