@@ -1502,7 +1502,7 @@ Cause: the pool keeps a class at 3 x its largest tensor at least (a layer's wort
 Fix: the test uses 16 tensors of 4 elements; the shrink check states the pool's rule. All checks pass.
 Class (a unit test in no gate): `run.py build` now builds and runs `test-pool-fork` and `test-rampool-fork` with every build; a red one fails the build.
 
-## 44. RAM-side door: async holds never reaped without a wait (CUDA's event query unreachable); request 2 decode -19%, Qwen4 8 GB run 2 prompt -24% , FIXED in d5fed867f (t25), verify pending
+## 44. RAM-side door: async holds never reaped without a wait (CUDA's event query unreachable); request 2 decode -19%, Qwen4 8 GB run 2 prompt -24% , FIXED in d5fed867f (t25), verified 14:04 (rg8g-qwen4-12k: 39/39 and 78/78 events reaped, 0 reads held at both request ends)
 
 Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold that is never released is a block out of every eviction.
 
@@ -1517,4 +1517,5 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 | fix | the entry under `ggml_backend_cuda_event_query_fork`; rampool warns once per GPU device without a query hook. |
 | class test | test-pool-fork "backend hooks": a proc table that rewrites the neutral prefix holds no neutral-named entry; the RAM pool's event query is answered by CUDA and Vulkan. Fails on the old line ("a neutral-named entry after the prefix rewrite (never reached)"), passes on the fix. Other neutral names checked by hand: CUDA lacks only buft_limits, prepare, ready (Vulkan-only features). |
 | verify | t25: no "no query hook" warning; request-end "events recorded == reaped" within the last graph; decode-start re-hot ~2000 on Ergo request 2; Qwen4 8 GB run 2 prompt back near run 1. |
+| verified (t25, 14:04, rows 43721/43722) | holds: "39 events recorded, 39 reaped; 0 reads held now", request 2 "78 recorded, 78 reaped; 0 held"; no "no event query hook" warning. Qwen4 8 GB: run 1 3205.9 i/s 66.96 o/s, run 2 2892.1 i/s 85.67 o/s (t24 2387.9; t7 3131.5 / 3077.0). Run 2 RAM side: 93.1% of misses from RAM, waited 289 ms (t7 91.5%, 540 ms). Left: run 2 prompt 0.90 x run 1 against t7's 0.98: VRAM hit 97.3% against 99.0% (51765 misses against 44967); one sample each, the Ergo list's Qwen4 canary pair is the next. |
 
