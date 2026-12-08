@@ -1789,12 +1789,22 @@ static size_t rp_shrink(size_t bytes, void (*free_chunk)(void * chunk, void * ud
             if (lend) { c.lent += (uint64_t) k * c.size; }
           }
         }
-        for (auto & c : p->cls) { c.cold = 0; }
+        // a class's file reads are the resize's measure since the last resize (rp_pressure): only the resize ends that window (rp_grow, rp_resize_give), and the
+        // prompt pass's loan (the repay counts what it lent instead). A door ask (the host pin hook: 30 MiB of driver mappings settled right before the resize),
+        // the floor guard or the bells' room zeroed it too: the resize then saw no pressure and added 0 of 0.79 GiB, the pool stayed 1.9 GiB short and decode
+        // read from the SSD (rel_ergo_t26 Qwen4 8 GB 12k: second request 57.7 o/s against 85.7, bug-log 46)
+        if (lend) { for (auto & c : p->cls) { c.cold = 0; } }
     }
     for (char * m : gone) { free_chunk(m, p->ud); }   // outside the lock: an unpin syncs the driver
     return freed;
 }
 GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, false); }   // declared where used
+// the resize's own give-back (RAM under the floor between requests): it ends the measuring window as a grow does
+GGML_API size_t ggml_rampool_resize_give_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) {   // declared where used, no header edit
+    const size_t freed = rp_shrink(bytes, free_chunk, false);
+    if (rp_pool * p = g_rp) { std::lock_guard<std::mutex> lk(p->mu); for (auto & c : p->cls) { c.cold = 0; } }
+    return freed;
+}
 // a shrink for a prompt pass's host buffer (llama-moecache-fork.cpp rp_give): each class keeps what it lent, the repay at decode start gives it back there
 GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud)) { return rp_shrink(bytes, free_chunk, true); }
 // between calls (no graph runs): the last two graphs' blocks may go too, only held ones stay (the RAM floor guard: a decode touches a block of every chunk)

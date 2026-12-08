@@ -394,6 +394,9 @@ int main() {
     CHECK(stats().evicted - s0.evicted == 5);
     for (int64_t e = 40; e < 45; ++e) { CHECK(holds_own_bytes(e)); }
 
+    // a shrink that is not the resize (a door ask: the host pin hook) keeps the class's pressure: the resize after it still grows (bug-log 46: the
+    // old rule zeroed every class's file reads on any shrink, even one that gave nothing, and the resize added 0 of 0.79 GiB)
+    CHECK(ggml_rampool_shrink_fork(1, t_free) == 0);   // 40..44 read this graph: their chunk stays
     // grow: empty blocks; the next misses take them, nothing is evicted
     const size_t add = ggml_rampool_grow_fork((size_t) 16 * ESZ, t_alloc);
     CHECK(add == (size_t) 16 * ESZ);
@@ -418,7 +421,7 @@ int main() {
 
     // shrink: the last chunk goes whole, its element out; the rest keep their bytes
     const size_t before = (size_t) stats().bytes;
-    const size_t got = ggml_rampool_shrink_fork(1, t_free);
+    const size_t got = ggml_rampool_lend_fork(1, t_free);   // a prompt pass's give (rp_give): the same shrink, counted as lent
     CHECK(got == (size_t) 16 * ESZ);
     CHECK(stats().bytes == before - got);
     CHECK(g_live.size() == 2);
@@ -430,7 +433,7 @@ int main() {
     next_graphs();
     std::vector<int64_t> was;   // in RAM before the shrink
     for (int64_t e = 0; e < N; ++e) { if (tab(e)) { was.push_back(e); } }
-    CHECK(ggml_rampool_shrink_fork(1, t_free) == (size_t) 16 * ESZ);
+    CHECK(ggml_rampool_lend_fork(1, t_free) == (size_t) 16 * ESZ);
     {   // the chunk goes, not its residents as such: the 16 coldest of the pool leave (t_heat: the highest numbers), a hotter resident of the freed chunk moves
         // into a colder element's block of a chunk that stays (the 5 blocks 40..44 took above), with its bytes
         int64_t hottest_out = N, coldest_in = -1, n_out = 0;
@@ -444,7 +447,7 @@ int main() {
     for (int64_t e = 0; e < N; ++e) { if (tab(e)) { in++; CHECK(holds_own_bytes(e)); } }
     CHECK(in > 0 && in <= n0);
 
-    // a prompt pass's loan back at decode start (rp_give, then ggml_rampool_repay_fork): the give's shrink zeroed every class's file reads, so the grow's own rule
+    // a prompt pass's loan back at decode start (the two gives above, then ggml_rampool_repay_fork): the give's shrink zeroed every class's file reads, so the grow's own rule
     // gives nothing back, and it adds one chunk per class a call; the repay takes the whole loan (two chunks of 16 blocks here) and queues the elements expected
     // back soonest (t_heat: the lowest numbers) into its empty blocks, read behind any demand
     CHECK(ggml_rampool_grow_fork((size_t) 32 * ESZ, t_alloc) == 0);

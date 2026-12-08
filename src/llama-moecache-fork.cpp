@@ -11575,6 +11575,7 @@ static void rp_raw_free(moe_cache * mc) {   // after ggml_rampool_close_fork: no
 extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud));   // ggml-rampool-fork.cpp, declared here: no header edit
 extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
 extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+extern "C" GGML_API size_t ggml_rampool_resize_give_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the resize's give-back: ends the pressure window
 extern "C" GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t));   // ggml-backend.cpp
 extern "C" GGML_API void ggml_backend_host_pin_hook_fork(size_t (*f)(size_t));
@@ -13032,7 +13033,7 @@ static void rp_resize(moe_cache * mc) {
         ggml_rampool_graph_fork();
         ggml_rampool_graph_fork();
         const size_t ask = std::max(low < floor ? floor - low : 0, swap_back);
-        const size_t freed = ggml_rampool_shrink_fork(ask, rp_chunk_free);
+        const size_t freed = ggml_rampool_resize_give_fork(ask, rp_chunk_free);
         grown -= std::min(grown, freed);
         const std::string line = tr_fmt("resize: %.2f GiB given back of %.2f GiB asked: RAM available fell to %.2f GiB since the last resize, floor %.2f GiB, %.2f GiB swapped out; pool %.1f GiB",
                 freed / G, ask / G, low / G, floor / G, swp_b / G, (st0.bytes - std::min<uint64_t>(st0.bytes, freed)) / G);
