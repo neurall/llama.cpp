@@ -25102,6 +25102,16 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
     g_bell_n_graphs++;
 }
 
+// a bell's mapped memory, pinned by its backend: the RAM pool gives its bytes first and the mapping counts inside the pool's account, as every kept pinned host
+// allocation (bug-log 40: 14 bells of 2 MiB were the last 27 MiB the INV pool-owner found outside the account on Qwen4 8 GB, t28). Every bell is allocated here
+// (fork/tests/test_host_alloc_one_door_lint.py)
+static void * bell_pin_alloc(void * (*alloc)(ggml_backend_dev_t, size_t), ggml_backend_dev_t dev, size_t bytes) {
+    (void) ggml_backend_host_pin_ask_fork(bytes);   // no shrink before the pool is ready or while it grows (the pin hook's own rule)
+    ggml_pheap_lent_fork(true);
+    void * m = alloc(dev, bytes);
+    ggml_pheap_lent_fork(false);
+    return m;
+}
 static std::atomic<int> g_bell_room_state{0};      // 0: no bell short of memory, 1: room asked (given at the next call), 2: given (a bell still short stays on the host steps)
 static std::atomic<size_t> g_bell_room_ask{0};
 // llama_context::decode, first thing: the room the bells asked for, given back by the RAM pool once the caller's graphs drained
@@ -25130,7 +25140,7 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     auto alloc = reg ? (void * (*)(ggml_backend_dev_t, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_alloc") : nullptr;
     bl.free_fn = reg ? (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_free") : nullptr;
     const size_t bell_b = ggml_bell_size_t((int32_t) n_used, (int32_t) n_embd, n_tok_max);
-    void * mem = alloc && bl.free_fn ? alloc(dev, bell_b) : nullptr;   // mapped for the layer's own card
+    void * mem = alloc && bl.free_fn ? bell_pin_alloc(alloc, dev, bell_b) : nullptr;   // mapped for the layer's own card
     // the pinned RAM pool took the mapped memory the later layers' bells need (W10 Qwen3.8: its learned start grew 18.3 -> 18.7 GiB, layers 23-46 lost their
     // bells and computed their misses on the CPU every token, 5.7 against 6.6 o/s, dr7_w10 vs dr5_w10 2026-12-03): the pool gives back room for every bell
     // still to come, once, and the bell tries again
@@ -25181,7 +25191,7 @@ void * llama_moe_cache_bell_pred_fork(const llama_moe_cache_layer_fork * next, i
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
     auto alloc = reg ? (void * (*)(ggml_backend_dev_t, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_alloc") : nullptr;
     p.free_fn = reg ? (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_free") : nullptr;
-    void * mem = alloc && p.free_fn ? alloc(dev, ggml_bell_size((int32_t) k, 4)) : nullptr;
+    void * mem = alloc && p.free_fn ? bell_pin_alloc(alloc, dev, ggml_bell_size((int32_t) k, 4)) : nullptr;
     if (!mem) { return nullptr; }
     ggml_bell_init(mem, (int32_t) k, 4);
     p.mem = mem;
