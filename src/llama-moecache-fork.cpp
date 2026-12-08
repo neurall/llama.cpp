@@ -913,6 +913,7 @@ static uint8_t * bell_arena_take(size_t n) {
     const size_t at = g_bell_arena.used.fetch_add(a);
     return at + a <= g_bell_arena.cap ? g_bell_arena.base + at : nullptr;
 }
+static const char * src_expert_file(const ggml_tensor * t, int32_t e);
 static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     t_src_transient = false;
     if (!src_no_host(t)) { return (const char *) t->data + (size_t) e*t->nb[2]; }
@@ -920,6 +921,9 @@ static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     const void * key = t;
     ggml_rampool_demand_fork(&key, 1, &e, 1);   // read from the file into a pool block now, the wait a page fault would have been
     if (const char * p = ggml_rampool_get_fork(t, e)) { return p; }
+    return src_expert_file(t, e);
+}
+static const char * src_expert_file(const ggml_tensor * t, int32_t e) {
     // the pool full (Inkling 16 GB sim 2026-11-30: blk.20 up e100 aborted here): one read from the file into this thread's ring, never the mapping.
     // shortcut: 8 slots per thread, a caller holding more than 8 such pointers at once would see a reused one; upgrade to caller-owned buffers if one does.
     bool pread_full(int fd, void * dst, size_t n, size_t off);
@@ -947,6 +951,57 @@ static const char * src_expert_ptr(const ggml_tensor * t, int32_t e) {
     }
     t_src_transient = true;
     return (const char *) b.data();
+}
+// The RAM pool's door for async readers (ggml-rampool-fork.cpp, bug-log class "uncoordinated access to pool memory", G2): a copy queued on backend be
+// reads a pool block after the call returns, so the block is held until the event sealed behind the copies has passed (every eviction, shrink, lend and
+// free checks holds). rp_async_src: the held block (nullptr: not in RAM). The event behind the copies: rp_async_seal(be) on a stream no graph runs on (the
+// ring, after its job's copies); on a compute stream the scheduler's flush after each graph (ggml_backend_sched_graph_compute_async) covers every hook's copies on be.
+extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
+extern "C" GGML_API void ggml_rampool_async_seal_fork(ggml_backend_t backend);
+extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait);
+extern "C" GGML_API void ggml_rampool_async_stats_fork(uint64_t * out5);
+extern "C" GGML_API const char * ggml_rampool_hold_fork(const void * key, int64_t e);   // held when in RAM (no read started), nullptr: not in RAM; ggml_rampool_drop_fork ends it
+static const char * rp_async_src(const ggml_tensor * t, int32_t e, ggml_backend_t be) { return ggml_rampool_async_src_fork(t, e, be, true); }
+static void rp_async_seal(ggml_backend_t be) { if (be) { ggml_rampool_async_seal_fork(be); } }
+// The door's blocking side: a pool block one blocking copy (or a worker job, until its sync) reads is held for that time. Another thread may otherwise
+// refill, lend or free it under the copy: the stamp rule ages blocks by graph launches, and the double ticks between requests and in a lend age them at once.
+static const char * src_expert_file(const ggml_tensor * t, int32_t e);
+static const char * src_expert_hold(const ggml_tensor * t, int32_t e, bool & held) {
+    held = false;
+    if (!src_no_host(t)) { return src_expert_ptr(t, e); }   // the model's own host bytes
+    t_src_transient = false;
+    const char * p = ggml_rampool_hold_fork(t, e);
+    if (!p) { const void * key = t; ggml_rampool_demand_fork(&key, 1, &e, 1); p = ggml_rampool_hold_fork(t, e); }   // read into a pool block now
+    if (p) { held = true; return p; }
+    return src_expert_file(t, e);   // the pool full: the file read into this thread's buffers
+}
+struct rp_sync_src {   // one blocking copy's source: held while this lives
+    const ggml_tensor * t; int32_t e; bool held = false;
+    rp_sync_src(const ggml_tensor * t, int32_t e) : t(t), e(e) {}
+    rp_sync_src(const rp_sync_src &) = delete;
+    rp_sync_src & operator=(const rp_sync_src &) = delete;
+    const char * get() { return src_expert_hold(t, e, held); }
+    ~rp_sync_src() { if (held) { ggml_rampool_drop_fork(t, e); } }
+};
+struct rp_job_holds {   // a worker job's sources: dropped when its last owner (the job, or its report waiting for a batched sync) goes, after the copies' sync
+    std::vector<std::pair<const ggml_tensor *, int32_t>> v;
+    ~rp_job_holds() { for (const auto & h : v) { ggml_rampool_drop_fork(h.first, h.second); } }
+};
+static const char * src_expert_job(const ggml_tensor * t, int32_t e, rp_job_holds & h) {
+    bool held = false;
+    const char * p = src_expert_hold(t, e, held);
+    if (held) { h.v.push_back({ t, e }); }
+    return p;
+}
+// src_expert_ptr for a copy queued on be: a pool block comes held through the door, never bare (src_expert_ptr's get_fork would return it unheld)
+static const char * src_expert_async(const ggml_tensor * t, int32_t e, ggml_backend_t be) {
+    if (!be || !src_no_host(t)) { return src_expert_ptr(t, e); }   // no stream (a blocking copy) or the model's own host bytes
+    t_src_transient = false;
+    if (const char * p = ggml_rampool_async_src_fork(t, e, be, false)) { return p; }   // the caller's use counted it already
+    const void * key = t;
+    ggml_rampool_demand_fork(&key, 1, &e, 1);   // read from the file into a pool block now (as src_expert_ptr)
+    if (const char * p = ggml_rampool_async_src_fork(t, e, be, false)) { return p; }
+    return src_expert_file(t, e);   // the pool full: the file read into this thread's buffers, never an unheld pool block
 }
 // after an async upload from src_expert_ptr: a pointer into its read buffer must be copied before that buffer is reused (CUDA stages a pageable source at once,
 // Vulkan copies it at submit): the backend finishes the copy now. Only the pool-full fallback pays it.
@@ -1186,7 +1241,8 @@ const char * pin_slice(moe_cache * mc, layer_state & ls, int k, int32_t e, size_
     if (!dst) {
         return nullptr;
     }
-    memcpy(dst, src_expert_ptr(src, (int32_t) e), sz + pb);   // with the bytes a matmul reads past the slice (the next expert's), like the preheat's copies
+    rp_sync_src h(src, (int32_t) e);
+    memcpy(dst, h.get(), sz + pb);   // with the bytes a matmul reads past the slice (the next expert's), like the preheat's copies
     ls.pin_ptr[k][e].store(dst, std::memory_order_release);
     return dst;
 }
@@ -2811,13 +2867,35 @@ static ggml_backend_event_t evict_event(ggml_backend_dev_t dev) {
     for (size_t i = 0; i < g_ev_free.size(); ++i) { if (g_ev_free[i].first == dev) { auto e = g_ev_free[i].second; g_ev_free.erase(g_ev_free.begin() + i); return e; } }
     return ggml_backend_event_new(dev);
 }
-static void pool_fence_wait(ggml_backend_t be, const void * p, size_t n) {
+static int pool_fence_wait(ggml_backend_t be, const void * p, size_t n) {   // the number of copies waited for
     std::lock_guard<std::mutex> lk(g_ev_mtx);
-    if (g_fences.empty() || n == 0) { return; }
+    if (g_fences.empty() || n == 0) { return 0; }
     const char * lo = (const char *) p, * hi = lo + n;
+    int nw = 0;
     for (const auto & f : g_fences) {
         if (f.hi <= lo || f.lo >= hi) { continue; }
         if (be) { ggml_backend_event_wait(be, f.ev); } else { ggml_backend_event_synchronize(f.ev); }
+        nw++;
+    }
+    return nw;
+}
+// The door's VRAM side (bug-log class "uncoordinated access to pool memory", W1): bytes [lo, hi) of a card's pool change owner (a lend to the graph, the KV
+// zone, the room, the staging, the draft area) only after the copies card -> RAM still reading them end. An expert the take evicted there was queued on the
+// evict stream (g_fences), and the new owner writes at once: the graph's kernels and the CUDA scratch from the first node, a moved KV row, the draft's
+// weights. Before, only the next step's evict_drain retired those copies: a lend inside a call let the graph overwrite an expert its copy-out was still
+// reading, and the RAM pool kept a mix (bug-log 29b, 42). be: the new owner's stream waits on the GPU (the host goes on); nullptr: the host waits (a take
+// in a layout change, rare). Only the copies over these bytes are waited for, nothing else of the card.
+static std::atomic<int64_t> g_ho_gpu{0}, g_ho_host{0};
+static void pool_hand_over(const moe_cache::alias_pool & ap, size_t lo, size_t hi, ggml_backend_t be, const char * who) {
+    if (hi <= lo || !ap.buf) { return; }
+    const int n = pool_fence_wait(be, (const char *) ggml_backend_buffer_get_base(ap.buf) + lo, hi - lo);
+    if (n == 0) { return; }
+    (be ? g_ho_gpu : g_ho_host) += n;
+    static std::atomic<int> said{0};
+    if (said++ < 16) {   // the measuring line: each wait is a copy-out the new owner would have overwritten
+        LLAMA_LOG_WARN("pool-door: %s on %s: [%.1f, %.1f) MiB waits for %d copies card -> RAM still reading it (%s; so far %lld on the GPU, %lld on the host)\n",
+                       who, ggml_backend_dev_name(ap.dev), lo / 1048576.0, hi / 1048576.0, n, be ? "the new owner's stream waits on the GPU" : "the host waits",
+                       (long long) g_ho_gpu.load(), (long long) g_ho_host.load());
     }
 }
 static void pool_set(ggml_backend_t be, ggml_tensor * t, const void * data, size_t off, size_t n) {
@@ -3434,6 +3512,7 @@ static std::vector<const void *> g_hread;           // bases of the buffers mark
 static std::atomic<uint32_t>     g_hpend_gen{0};    // bumped on every change, before g_hpend_n
 static std::atomic<size_t>       g_hpend_n{0};
 }  // namespace (reopened below)
+static void other_join(int link);   // below, outside the namespace: the other contexts' (draft) last graphs done (pool_move_begin joins them)
 LLAMA_API void llama_moe_host_pending_fork(const void * base, bool pending) {
     std::lock_guard<std::mutex> lk(g_hpend_mtx);
     auto & from = pending ? g_hread : g_hpend;
@@ -3655,6 +3734,9 @@ static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, gg
     return ok;
 }
 static void pool_move_begin(const moe_cache::alias_pool & ap, size_t lo, size_t hi) {
+    // the door (W2): a move shifts bytes another context's graph (a draft's) may still read or write; g_ranges counts this context's users only. A no-op
+    // when no other context launched a graph since the last join (step_fork joins every step).
+    other_join(-1);
     if (!g_ranges.move_begin(&ap, lo, hi, 10, pool_fence_sync)) {
         // going on would copy under a DMA or a graph still reading the range: corrupt rows or a corrupt expert block, found many tokens later. Stop here with the numbers.
         GGML_ABORT("pool-map: a move of [%.1f, %.1f) MiB on %s waited 10 s for users of the range (a stuck upload or graph): not moving under them",
@@ -5778,7 +5860,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
             // fork: the next expert's bytes from the pool's block (it carries them) or an O_DIRECT read, not the mapping (DS forced stream k x1: map-guard caught this read, 2026-11-10)
             const size_t sz = (size_t) weight->nb[2];
             const bool past_next = from == (const char *) weight->data + (size_t) (expert + 1)*sz;
-            const char * rp = past_next && mc->rp_on ? ggml_rampool_use_fork(weight, expert) : nullptr;
+            const char * rp = past_next && mc->rp_on ? ggml_rampool_hold_fork(weight, expert) : nullptr;   // held for the copy (a reader may refill an unheld block under it)
             const void * rd = nullptr;
             thread_local std::vector<uint8_t> rbuf;
             if (past_next && !rp) {
@@ -5786,6 +5868,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
                 rd = moe_read_fn(weight, (size_t) (expert + 1)*sz, pb, rbuf.data(), rbuf.size(), mc);
             }
             pool_set(nullptr, &z, rp ? rp + sz : rd ? (const char *) rd : from, 0, pb);
+            if (rp) { ggml_rampool_drop_fork(weight, expert); }   // the copy was blocking: done
         }
     }
     return true;
@@ -5824,7 +5907,8 @@ void upload_slice(ggml_tensor * dst_c, const ggml_tensor * src, int32_t expert, 
                 dst_c->name, src->name, expert, slot, off, sz, dst_c->nb[2], ggml_nbytes(dst_c), ggml_nbytes(src));
         return;
     }
-    pool_set(nullptr, dst_c, src_expert_ptr(src, (int32_t) expert), off, sz);
+    rp_sync_src h(src, (int32_t) expert);
+    pool_set(nullptr, dst_c, h.get(), off, sz);
 }
 
 // The CUDA backend's copy without the stream synchronisation (see ggml_backend_cuda_set_tensor_nosync_fork in ggml-cuda.cu for why: one sync per expert slice
@@ -7223,6 +7307,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         n_evict += n_ev;
     }
     if (mc->v2.shadow) { std::lock_guard<std::mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the zone (and the room)
+    if (do_take) { pool_hand_over(ap, lo, hi, nullptr, tag == POOLX_ROOM ? "room take" : tag == -2 ? "draft area take" : "zone take"); }   // the new owner writes next
 }
 
 
@@ -9431,6 +9516,14 @@ static void other_join(int link = -1) {
     for (int k = 0; k < MAX_LINKS; ++k) { if (g_other_ev[k] && (link < 0 || link == k)) { ggml_backend_event_synchronize(g_other_ev[k]); } }
     if (link < 0) { g_other_wait.store(false, std::memory_order_release); }
 }
+static ggml_backend_t sched_be_of(ggml_backend_sched_t sched, ggml_backend_dev_t dev) {   // the scheduler's backend on a card (nullptr: none)
+    if (!sched || !dev) { return nullptr; }
+    for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+        ggml_backend_t be = ggml_backend_sched_get_backend(sched, i);
+        if (ggml_backend_get_device(be) == dev) { return be; }
+    }
+    return nullptr;
+}
 bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     g_alias_err.clear();
     moe_cache * mc = g_cache;
@@ -9721,6 +9814,9 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             changed = true;
         }
         ap.blocked = ap.segs.empty() ? 0 : ap.segs[0].blocked;
+        // the door (W1): this graph's tensors and the CUDA scratch, [base_off, stage_off), are written by its kernels from the first node; a copy-out of an
+        // expert evicted there (by this lend or an earlier take this step) may still read them: the card's compute stream waits for those copies on the GPU
+        pool_hand_over(ap, ap.base_off, stage_off, sched_be_of(sched, ap.dev), "lend");
         if (led_on()) {   // the bytes this graph uses from the start of the pool, and what is in them
             const std::string who = tr_fmt("graph %d tokens: copies [0, %zu) graph [%zu, %zu) scratch [%zu, %zu) staging %d x %zu [%zu, %zu)", n_tokens, ap.base_off,
                     ap.base_off, peak_al, peak_al, stage_off, ap.n_stage, ap.slot_b, stage_off, need_b);
@@ -11866,6 +11962,13 @@ static void rp_log(const char * when) {
         const uint64_t fc = ggml_rampool_from_card_fork(true);
         LLAMA_LOG_WARN("rampool: %s: %llu blocks given back after their expert went to a card, %llu experts' slices moved card -> RAM on eviction\n", when, (unsigned long long) fr, (unsigned long long) fc);
     }
+    {   // the measuring line of the async-reader door (G2): "still in flight where the old rule let the block go" > 0 = refills under a DMA it prevented
+        uint64_t as[5] = {};
+        ggml_rampool_async_stats_fork(as);
+        LLAMA_LOG_WARN("rampool: %s: async reads held until their copies landed: %llu (since start), %llu of them still in flight where the old graph-stamp rule "
+                       "let the block go; %llu events recorded, %llu reaped; %llu reads held now\n", when, (unsigned long long) as[0], (unsigned long long) as[1],
+                       (unsigned long long) as[2], (unsigned long long) as[3], (unsigned long long) as[4]);
+    }
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }
 
@@ -12750,6 +12853,7 @@ static void rp_request_begin(moe_cache * mc) {
     const size_t grow = rp_begin_grow(g_rp_req_seen, g_rp_drop_max, g_rp_avail_filled.load(), avail);
     const size_t ask = rp_begin_ask(avail, floor, grow);
     if (ask > 0) {
+        ggml_rampool_async_reap_fork(true);   // an async upload still reading a block keeps it (holds): between requests every one has landed, wait for them
         ggml_rampool_graph_fork();   // no graph runs between requests: the last two graphs' blocks may go (as rp_resize)
         ggml_rampool_graph_fork();
         const size_t freed = ggml_rampool_shrink_now_fork(ask, rp_chunk_free);
@@ -12832,6 +12936,7 @@ static void rp_resize(moe_cache * mc) {
     if (low < floor || swap_back > 0) {
         // no graph runs between requests and every copy out of the pool outside one holds its block (take/drop): the last two graphs' elements may go too. Without this a
         // chunk never went: of its ~170 blocks one was nearly always read by the last two tokens (DS: ~2900 of ~17000 blocks)
+        ggml_rampool_async_reap_fork(true);   // async uploads hold their blocks until they land: between requests, wait for them
         ggml_rampool_graph_fork();
         ggml_rampool_graph_fork();
         const size_t ask = std::max(low < floor ? floor - low : 0, swap_back);
@@ -12983,9 +13088,10 @@ static void rp_floor_guard(moe_cache * mc);   // below: the pool keeps RAM at th
 // floor of 3.77 unchecked. The walk calls this at every layer boundary (llama-context.cpp); the guard limits itself to one check per 100 ms and never frees a
 // block a graph reads (rp_evictable), so it is safe between the walk's graphs.
 void llama_moe_cache_ram_floor_fork();
-void llama_moe_cache_ram_floor_fork() { if (g_cache) { rp_floor_guard(g_cache); } }
+void llama_moe_cache_ram_floor_fork() { if (g_cache) { ggml_rampool_async_reap_fork(false); rp_floor_guard(g_cache); } }
 void llama_moe_cache_vram_watch_fork(bool prompt) {
     evict_drain();   // first: an eviction's copy in flight keeps its RAM block "being read", and a chunk with one such block cannot go back
+    ggml_rampool_async_reap_fork(false);   // and the RAM blocks of async uploads that have landed
     if (g_cache) { rp_floor_guard(g_cache); }   // every call, prompt passes too (Ergo's guard kill came in a prompt)
     static std::atomic<uint32_t> n_calls{0};
     const uint32_t k = ++n_calls;
@@ -13320,6 +13426,7 @@ static void wsr_graph_end() {   // the order of this graph is the plan of the ne
     }
 }
 void llama_moe_cpu_pool_tick_fork() {   // a graph starts (llama_context::graph_compute): what the one before asked for may be evicted
+    ggml_rampool_async_reap_fork(false);   // the RAM blocks of async copies that have landed go back to the pool's rules (no wait)
     if (!g_cpool_on) { return; }
     g_cpool_tick.fetch_add(1, std::memory_order_relaxed);
     ggml_rampool_graph_fork();
@@ -13605,6 +13712,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     // the last two graphs' elements may go too (as rp_resize): only once no graph of the caller runs. A give inside a call (the layer-major carried rows, first
     // written after a pass's graph was queued) let blocks go that graph's uploads still read (bug-log 37); the caller's scheduler drains first, every caller
     if (sched) { ggml_backend_sched_synchronize(sched); }
+    ggml_rampool_async_reap_fork(true);   // inside a call: the ring's uploads may still read blocks; they land first (ms), so no chunk stays out of the lend for them
     ggml_rampool_graph_fork();
     ggml_rampool_graph_fork();
     const size_t freed = ggml_rampool_lend_fork(bytes, rp_chunk_free);
@@ -15155,6 +15263,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 if (j.victim_e >= 0) { swap_out_victim(mc, (size_t) j.victim_li, j.victim_e, j.slot); }   // the replaced expert card -> RAM, before this upload overwrites it
                 int64_t t_read = 0;
                 bool nosync_used = false;   // some tensor of this job was queued without a sync: wait for all of them once, after the loop
+                auto rholds = std::make_shared<rp_job_holds>();   // the RAM pool blocks this job's copies read: held until the job's sync (finish)
                 bool up_failed   = false;   // a tensor of this job could not be uploaded: the job is dropped (skipped), the slot must not be published as holding the expert
                 for (int k = 0; k < ls.pub.n_sl; ++k) {
                     const size_t sz = srcs[k]->nb[2];
@@ -15238,7 +15347,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         pool_set(nullptr, dsts[k], staging_ptr, slot_off(dsts[k], ls, j.slot), sz);
                     } else if (mc->bounce_bytes > 0 && staging_ptr && ggml_backend_buffer_is_host(srcs[k]->buffer)) {
                         // BOUNCE: the mmap'd slice goes through this worker's pinned staging buffer: the DMA then runs from pinned memory
-                        const char * bsrc = src_expert_ptr(srcs[k], (int32_t) j.expert);
+                        const char * bsrc = src_expert_job(srcs[k], (int32_t) j.expert, *rholds);
                         const size_t bdst = slot_off(dsts[k], ls, j.slot);
                         for (size_t off = 0; off < sz; off += mc->bounce_bytes) {
                             const size_t n = std::min(mc->bounce_bytes, sz - off);
@@ -15259,14 +15368,14 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             if (ns) {
                                 const size_t doff = slot_off(dsts[k], ls, j.slot);
                                 pool_fence_wait(nullptr, (const char *) dsts[k]->data + doff, sz);   // the slot's previous expert copied out first (bug-log 41; pool_set does the same)
-                                ns(dsts[k], pinned ? pinned : src_expert_ptr(srcs[k], (int32_t) j.expert), doff, sz);
+                                ns(dsts[k], pinned ? pinned : src_expert_job(srcs[k], (int32_t) j.expert, *rholds), doff, sz);
                                 nosync_used = true;
                             }
                             else if (pinned) { pool_set(nullptr, dsts[k], pinned, slot_off(dsts[k], ls, j.slot), sz); }
                             else        { upload_slice(dsts[k], srcs[k], j.expert, j.slot, slot_off(dsts[k], ls, j.slot)); }
                         } else {
                             // re-check the DDR budget per chunk: a CPU phase that started meanwhile makes the rest wait
-                            const char * src = pinned ? pinned : src_expert_ptr(srcs[k], (int32_t) j.expert);
+                            const char * src = pinned ? pinned : src_expert_job(srcs[k], (int32_t) j.expert, *rholds);
                             const size_t dst = slot_off(dsts[k], ls, j.slot);
                             for (size_t off = 0; off < sz; off += ch) {
                                 const int64_t tw = ggml_time_us();
@@ -15299,6 +15408,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // the job's completion (its report, the range it entered, the stats), run once its copies are done
                 auto finish = [=, &ls](int64_t d_sy, bool batched) mutable {
                     race_stress_sleep();   // --moe race-stress: the copy is done, its report comes late
+                    (void) rholds;   // captured: the job's RAM pool holds live until this report runs, after the copies' sync (batched: after flush_pend's)
                     if (up_failed) { j.skipped = true; }
                     if (uap) { pool_leave(*uap, ulo, uhi, true); }
                     led_upload(mc, "up-done", j.layer_idx, j.expert, j.slot, j.bg);
@@ -15944,15 +16054,15 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
             ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->jit_c, pub->jit_c + llama_moe_cache_layer_fork::MAX_SL, dsts);
             for (int k = 0; k < pub->n_sl; ++k) {
                 const size_t sz = srcs[k]->nb[2];
-                const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], id) : nullptr;   // the pool's pinned block, not the mapping (see the slot path below)
+                const char * rp = mc->rp_on ? rp_async_src(srcs[k], id, be) : nullptr;   // the pool's pinned block, held until the copy lands (rp_async_seal below)
                 std::unique_lock<std::mutex> jl(mc->jit_mu, std::defer_lock);
                 if (!rp) { jl.lock(); }
                 const char * dr = rp ? nullptr : jit_direct_src(mc, be, srcs[k], (size_t) id*sz, sz, (int) ids->ne[0]);   // else an O_DIRECT read into a pinned slot
-                pool_set(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), (size_t) ps*dsts[k]->nb[2], sz);
+                pool_set(be, dsts[k], rp ? rp : dr ? dr : src_expert_async(srcs[k], (int32_t) id, be), (size_t) ps*dsts[k]->nb[2], sz);
                 src_settle(be);
                 if (dr) { jit_direct_done(mc, be); }
                 if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
-            }
+            }   // the pool blocks read above stay held until these copies land (the scheduler's flush after this graph puts one event behind them)
             ls.pool_expert[ps] = id;
             ls.pool_slot[id]   = ps;
             ls.pool_dirty      = true;
@@ -16015,16 +16125,16 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
             const char * from = nullptr;
             const size_t pb = expert_past(mc, ls, k, id, srcs[k], from);
             const bool past_next = pb > 0 && from == (const char *) srcs[k]->data + (size_t) (id + 1) * sz;   // the bytes past the slice are the next expert's: in the file right after it, read along
-            const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], id) : nullptr;
+            const char * rp = mc->rp_on ? rp_async_src(srcs[k], id, be) : nullptr;   // held until the copies land (rp_async_seal below)
             std::unique_lock<std::mutex> jl(mc->jit_mu, std::defer_lock);
             if (!rp) { jl.lock(); }
             const char * dr = rp ? nullptr : jit_direct_src(mc, be, srcs[k], (size_t) id*sz, sz + (past_next ? pb : 0), (int) ids->ne[0]);   // else an O_DIRECT read into a pinned slot
-            pool_set(be, dsts[k], rp ? rp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
+            pool_set(be, dsts[k], rp ? rp : dr ? dr : src_expert_async(srcs[k], (int32_t) id, be), slot_off(dsts[k], ls, slot), sz);
             src_settle(be);
             if (pb) {
                 ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, slot) + sz, pb);
                 pool_set(be, &z, rp ? rp + sz : dr && past_next ? dr + sz : from, 0, pb);   // the pool's block carries the past bytes
-            }
+            }   // rp stays held until these copies land: the scheduler's flush after this graph
             if (dr) { jit_direct_done(mc, be); }
             if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
         }
@@ -17898,7 +18008,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
         while (!rp && host_arr && i + n < cps.size() && cps[i + n].e == cps[i].e + (int32_t) n && adjacent(cps[i].b, cps[i + n].b, n)) { ++n; }
         for (int k = 0; k < ls.pub.n_sl; ++k) {
             const size_t sz = srcs[k]->nb[2], B = ls.v2u ? ls.v2p : slot_off(dsts[k], ls, 1);   // a block (pool-v2: tbl_mul units of nb[2]; the heap: the run's pitch)
-            const char * rpp = rp ? ggml_rampool_use_fork(srcs[k], cps[i].e) : nullptr;   // shortcut: the pool block is not held until the copy lands (no pool eviction while it fits in RAM)
+            const char * rpp = rp ? rp_async_src(srcs[k], cps[i].e, rb) : nullptr;   // held until the ring's copies land (rp_async_seal after the job's copies)
             // a slice the pool refused whose run is read (or being read now): the slice's bytes from the run's pinned slot
             const char * sdr = nullptr;
             bat_slot *   ssl = nullptr;
@@ -17943,7 +18053,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
             // the run's blocks are written only after the copy-outs of their previous experts read them (bug-log 41, write after read: a stolen block's
             // evict copy waits for the ring's earlier upload, so this write must wait for that copy): a GPU-side wait, the host goes on
             pool_fence_wait(rb, (const char *) dsts[k]->data + off_of(cps[i].b, B), n * B);
-            ggml_backend_tensor_set_2d_async(rb, dsts[k], rpp ? rpp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) cps[i].e), off_of(cps[i].b, B), sz, n, B, sz);
+            ggml_backend_tensor_set_2d_async(rb, dsts[k], rpp ? rpp : dr ? dr : src_expert_async(srcs[k], (int32_t) cps[i].e, rb), off_of(cps[i].b, B), sz, n, B, sz);
             src_settle(rb);
             // a run from the tensor itself: each slice's past bytes are the next expert's first bytes, one strided copy for the run (one copy per expert was 12461 copies
             // before a Qwen3.8 12k split pass's first kernel: 650 ms of the scheduler thread). The tensor's last expert, when in the run, takes its zeros below.
@@ -18012,6 +18122,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
         g.assign(snap, snap + nt);
         for (auto & x : g) { x = x < 0 ? x : x / ls.tbl_mul; }
     }
+    rp_async_seal(rb);   // the RAM pool blocks this job's copies read stay held until they land
     ggml_backend_event_record(ls.ring_ev, rb);
     g_ranges.arm_job(job, ls.ring_ev);   // queued: a mover over these ranges now waits for this fence, not for this thread
 }
@@ -18610,7 +18721,8 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 got.resize(n);
                 ggml_backend_tensor_get(dsts[k], got.data(), off, sz);
                 if (pb) { ggml_tensor z = expert_past_view(dsts[k], off + sz, pb); ggml_backend_tensor_get(&z, got.data() + sz, 0, pb); }
-                const uint8_t * want = (const uint8_t *) src_expert_ptr(srcs[k], (int32_t) e);
+                rp_sync_src wh(srcs[k], (int32_t) e);   // held while compared (the guard reads the pool block on this thread)
+                const uint8_t * want = (const uint8_t *) wh.get();
                 const uint8_t * next = (const uint8_t *) from;
                 size_t diff = 0, first = n, last = 0;
                 for (size_t i = 0; i < n; ++i) {
@@ -18958,8 +19070,8 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                 led_upload(mc, "chain-up", jli, id, slot, false);
                 for (int k = 0; k < pub->n_sl; ++k) {
                     const size_t sz = srcs[k]->nb[2];
-                    const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], id) : nullptr;   // the pool's pinned block (asked above), not the mapping; the block carries the past bytes too
-                    pool_set(be, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) id), slot_off(dsts[k], ls, slot), sz);
+                    const char * rp = mc->rp_on ? rp_async_src(srcs[k], id, be) : nullptr;   // the pool's pinned block (asked above), held until the copies land; it carries the past bytes too
+                    pool_set(be, dsts[k], rp ? rp : src_expert_async(srcs[k], (int32_t) id, be), slot_off(dsts[k], ls, slot), sz);
                     src_settle(be);
                     const char * from = nullptr;
                     if (const size_t pb = expert_past(mc, ls, k, id, srcs[k], from)) {
@@ -18967,7 +19079,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                         pool_set(be, &z, rp ? rp + sz : from, 0, pb);
                     }
                     if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
-                }
+                }   // the pool blocks read above stay held until these copies land (the scheduler's flush after this graph)
                 ls.slot_expert[slot]   = id;
                 ls.expert_slot[id]     = slot;
                 ls.slot_last_use[slot] = ++mc->clock;
@@ -19064,8 +19176,8 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             if (a.l != l || !keep[ai]) { continue; }
             for (int k = 0; k < l->pub.n_sl; ++k) {
                 const size_t sz = srcs[k]->nb[2];
-                const char * rp = mc->rp_on ? ggml_rampool_use_fork(srcs[k], a.e) : nullptr;   // shortcut: the pool block is not held until the copy lands (no pool eviction while it fits in RAM)
-                pool_set(rb, dsts[k], rp ? rp : src_expert_ptr(srcs[k], (int32_t) a.e), slot_off(dsts[k], *l, a.slot), sz);
+                const char * rp = mc->rp_on ? rp_async_src(srcs[k], a.e, rb) : nullptr;   // held until the copies land (rp_async_seal after the batch)
+                pool_set(rb, dsts[k], rp ? rp : src_expert_async(srcs[k], (int32_t) a.e, rb), slot_off(dsts[k], *l, a.slot), sz);
                 src_settle(rb);
                 const char * from = nullptr;
                 if (const size_t pb = expert_past(mc, *l, k, a.e, srcs[k], from)) {
@@ -19075,6 +19187,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                 if (rp) { ggml_rampool_free_fork(srcs[k], a.e); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
             }
         }
+        rp_async_seal(rb);   // the pool blocks read above stay held until these copies land
         ggml_backend_event_record(l->ring_ev, rb);
         g_ranges.arm_job(job, l->ring_ev);   // queued: a mover over these blocks waits for this event
     }
@@ -20234,6 +20347,7 @@ void llama_moe_cache_step_fork() {
         return;
     }
     evict_drain();   // evictions' copies card -> RAM land before the step moves and the graph writes blocks (and before the guard: see above)
+    ggml_rampool_async_reap_fork(false);   // the RAM blocks of async uploads that have landed (no wait)
     rp_floor_guard(mc);
     other_join();   // the step evicts, moves and publishes: a draft graph that reads the pool is done first
     resdump_step(mc);

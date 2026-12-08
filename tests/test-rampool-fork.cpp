@@ -7,6 +7,8 @@
 // build: cmake --build <dir> --target test-rampool-fork;  run: ctest -R test-rampool-fork
 #include "../ggml/src/ggml-rampool-fork.h"
 #include "../ggml/src/ggml-rampool-tune-fork.h"
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -24,6 +26,12 @@ extern "C" size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void
 extern "C" size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);
 extern "C" size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 extern "C" void   ggml_rampool_add_stride_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t fst, size_t pad, int32_t kind);
+// the door's async side (ggml-rampool-fork.cpp): an async copy's source held until the event behind it passed
+extern "C" const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
+extern "C" void         ggml_rampool_async_flush_fork(void);
+extern "C" void         ggml_rampool_async_reap_fork(bool wait);
+extern "C" void         ggml_rampool_async_stats_fork(uint64_t * out5);
+extern "C" const char * ggml_rampool_hold_fork(const void * key, int64_t e);
 
 static int g_fail = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
@@ -455,6 +463,49 @@ int main() {
         CHECK(holds_own_bytes(miss));
         ggml_rampool_free_fork(&g_key, -1);  // out of range: ignored
         ggml_rampool_free_fork(&g_key, N);
+    }
+
+    // the door (bug-log class "uncoordinated access to pool memory", G2): an upload queued from a RAM block reads it after the call returns. The old rule
+    // (a use stamps, nothing holds) lets the block go two graphs later, a lend or a card's give-back with it, while the copy may still be queued: the card
+    // gets another element's bytes. Through the door (async_src) the block is held until the event behind the copy passed: graphs, a lend and the give-back
+    // leave it, and it goes once the flush sealed it (the CPU backend has no events: its copies are done at the seal) and the reap saw that.
+    {
+        ggml_backend_t cpu = ggml_backend_cpu_init();
+        CHECK(cpu != nullptr);
+        const int64_t a = out[1], o = out[2], h = out[3];
+        CHECK(holds_own_bytes(a) && holds_own_bytes(o) && holds_own_bytes(h));
+        const char * pa = ggml_rampool_async_src_fork(&g_key, a, cpu, true);   // an upload of a queued from its block, not sealed yet
+        CHECK(pa != nullptr);
+        CHECK(ggml_rampool_use_fork(&g_key, o) != nullptr);                    // the old rule's source: stamped, not held
+        const char * ph = ggml_rampool_hold_fork(&g_key, h);                    // a blocking copy's source (a worker job until its sync)
+        CHECK(ph != nullptr);
+        ggml_rampool_free_fork(&g_key, a);   // the card took all three: their blocks go back once nothing reads them
+        ggml_rampool_free_fork(&g_key, o);
+        ggml_rampool_free_fork(&g_key, h);
+        next_graphs(); next_graphs();        // graphs ran on, the copies still queued
+        CHECK(ggml_rampool_table_fork(&g_key)[o] == nullptr);                  // the old rule: o's block went under its queued copy (the bug the door closes)
+        CHECK(ggml_rampool_table_fork(&g_key)[a] == pa && holds_own_bytes(a)); // the door: a's block stays, with a's bytes
+        CHECK(ggml_rampool_table_fork(&g_key)[h] == ph && holds_own_bytes(h));
+        ggml_rampool_lend_fork((size_t) N * ESZ, t_free);                       // a lend of everything it can: not a held block's chunk
+        CHECK(ggml_rampool_table_fork(&g_key)[a] == pa && holds_own_bytes(a));
+        CHECK(ggml_rampool_table_fork(&g_key)[h] == ph && holds_own_bytes(h));
+        uint64_t st[5] = {};
+        ggml_rampool_async_stats_fork(st);
+        CHECK(st[4] == 1);                   // one read held, not sealed
+        ggml_rampool_async_reap_fork(false); // the reap seals this thread's holds first (no event on the CPU: done at the seal)
+        ggml_rampool_async_stats_fork(st);
+        CHECK(st[4] == 0);
+        next_graphs();
+        CHECK(ggml_rampool_table_fork(&g_key)[a] == nullptr);                  // given back once its copy was done
+        CHECK(ggml_rampool_table_fork(&g_key)[h] == ph);                       // the blocking hold stays until its drop
+        ggml_rampool_drop_fork(&g_key, h);
+        next_graphs();
+        CHECK(ggml_rampool_table_fork(&g_key)[h] == nullptr);
+        CHECK(ggml_rampool_async_src_fork(&g_key, a, cpu, true) == nullptr);   // not in RAM: no hold, nothing pending
+        ggml_rampool_async_stats_fork(st);
+        CHECK(st[4] == 0);
+        ggml_rampool_async_flush_fork();
+        ggml_backend_free(cpu);
     }
 
     ggml_rampool_close_fork();
