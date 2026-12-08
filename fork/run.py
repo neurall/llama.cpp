@@ -12595,6 +12595,40 @@ def cmd_dynfill(a):
     kept_kill()   # SIGTERM: the server stores the last request's map as it ends
 
 
+def stop_builds(dry=False, grace=10.0):
+    """run.py build processes on this machine (never this one), their descendants and the docker containers labelled fork-build.
+    shortcut: a W10 build (--machine pc3) is ended only on PC1's side, its remote cmake keeps going until it ends; add a remote kill when that matters."""
+    me = os.getpid()
+    procs = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit(): continue
+        try:
+            argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+            ppid = int(open(f"/proc/{d}/stat").read().rsplit(")", 1)[1].split()[1])
+        except OSError: continue
+        procs[int(d)] = (ppid, [x.decode(errors="replace") for x in argv if x])
+    roots = [p for p, (_, av) in procs.items() if p != me and any(x.endswith("run.py") for x in av) and "build" in av]
+    kids, todo = set(roots), list(roots)
+    while todo:
+        q = todo.pop()
+        for p, (pp, _) in procs.items():
+            if pp == q and p not in kids: kids.add(p); todo.append(p)
+    cont = [] if not roots else subprocess.run(["docker", "ps", "-q", "--filter", "label=fork-build"], capture_output=True, text=True).stdout.split()   # build containers carry fork-build=NAME
+    for p in sorted(kids): print(f"build {'would stop' if dry else 'stop'} {p} {' '.join(procs[p][1])[:120]}", flush=True)
+    for c in cont: print(f"build container {'would stop' if dry else 'stop'} {c}", flush=True)
+    if dry or not (kids or cont):
+        if not (kids or cont): print("stop --builds: no build running", flush=True)
+        return
+    for p in kids:
+        try: os.kill(p, signal.SIGTERM)
+        except OSError: pass
+    for c in cont: subprocess.run(["docker", "kill", c], capture_output=True)
+    time.sleep(grace if any(os.path.exists(f"/proc/{p}") for p in kids) else 0)
+    for p in kids:
+        try: os.kill(p, signal.SIGKILL)
+        except OSError: pass
+    runlog(f"stop --builds: {len(kids)} processes, {len(cont)} containers")
+
 def cmd_stop(a):
     """Stops a running measurement chain for real: the harness (bench, regress, exp, run, quick, ctl, prompt with their flock wrappers), the servers and tools of our builds and an nsys around them, every descendant of it (the
     servers and tools it started: a killed script does not take its children with it, and a lone kill of the harness lets the parent script start the next cell),
@@ -12603,6 +12637,8 @@ def cmd_stop(a):
     SIGTERM first, SIGKILL for what is still there after --grace seconds, then it waits until the GPUs have (almost) no memory in use, and puts the power limits
     to the schedule (power_schedule: day 220/280 W, night 200/200 W) unless --no-power. --dry lists what it would stop and changes nothing.
     A build (docker) is not a measurement and is not touched; stop it with docker."""
+    if getattr(a, "builds", False):   # stop --builds: the local `run.py build` processes, everything they started and their docker build containers
+        stop_builds(getattr(a, "dry", False), getattr(a, "grace", 10.0)); return
     if getattr(a, "orphans", False):   # stop --orphans: only the W10 stats.log watchers of cells that are over (w10cell.py --orphans), nothing that runs
         m = machine("pc3")
         subprocess.run(["scp", "-q", os.path.join(os.path.dirname(os.path.abspath(__file__)), "w10cell.py"), f'{m["ssh"]}:{m["root"].replace(chr(92), "/")}/w10cell.py'], check=True)
@@ -14665,6 +14701,7 @@ if __name__ == "__main__":
     st.add_argument("--grace", type=float, default=10.0, help="seconds between SIGTERM and SIGKILL")
     st.add_argument("--match", action="append", help="only the tasks with this text in a command line (list, build, model, cell name); repeatable")
     st.add_argument("--pid", type=int, action="append", help="only the task holding this PID; repeatable")
+    st.add_argument("--builds", action="store_true", help="only the local run.py builds, their children and docker build containers (a build is not a measurement: plain stop leaves it)")
     st.add_argument("--orphans", action="store_true", help="only the W10 stats.log watchers whose cell is over (they held 24 GB of commit, 2026-11-30); runs keep running")
     st.add_argument("--wait-gpu", type=float, default=60.0, help="seconds to wait until the GPUs have no memory in use")
     st.add_argument("--no-power", action="store_true", help="leave the power limits alone")
