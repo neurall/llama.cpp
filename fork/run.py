@@ -7192,6 +7192,17 @@ def build_progress(log, done, label):
 W10_REL_BUILD = "pkg_mtp_w10"   # the last published release built on W10 (b17509): w10reg runs against it
 
 
+def gate_uncovered():
+    """models.ini aliases whose model file is on this machine and that no regress / relgate* / relsmoke cell runs (bug-log 52 class)"""
+    import csv as _csv
+    here = os.path.dirname(os.path.abspath(__file__))
+    covered = set()
+    for f in [os.path.join(here, "runs", "regress.csv"), os.path.join(here, "runs", "relsmoke.csv")] + glob.glob(os.path.join(here, "runs", "relgate*.csv")):
+        if os.path.exists(f):
+            covered |= {r.get("model") for r in _csv.DictReader(open(f))}
+    return [k for k, v in (fcfg.models_ini() or {}).items() if v.get("path") and os.path.exists(v["path"]) and k not in covered and v.get("gate") != "no"]   # gate = no: a test file (cut, quant set)
+
+
 def cmd_build(a):
     r"""Builds, in containers (pc1) or on the W10 laptop (pc3), with ccache.
     default: dev build (the release container and flags, llama-server / llama-cli / llama-perplexity only) of a worktree as it is (--tree) or of a commit
@@ -7211,6 +7222,10 @@ def cmd_build(a):
         import crosstest
         fails = crosstest.run(["-b", a.cross] if a.cross else [])
         if fails: sys.exit(f"build --release: {fails} crossover cells FAIL (run.py test cross): fix the planner, or --no-cross to build anyway")
+    if a.release and not a.no_coverage:   # bug-log 52: DeepSeek 4 shipped broken in b18082, its file on disk but no cell in any gate list
+        miss = gate_uncovered()
+        if miss: sys.exit(f"build --release: {len(miss)} models on this machine have no cell in regress / relgate* / relsmoke: {', '.join(miss)}; "
+                          "add one (the release notes speak for them), or --no-coverage to build anyway")
     log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", f"build-{name}" + ("" if a.machine == "pc1" else f"-{a.machine}") + ".log")
     if a.machine == "pc1": devbuilds_prune(name)   # old dev builds go before a new one is made (user 2026-11-25; ~70 kept builds filled the disk)
     if a.machine == "pc3" and not a.release:
@@ -14705,6 +14720,7 @@ if __name__ == "__main__":
     bd.add_argument("--no-regress", action="store_true", help="skip the regress cell after the build")
     bd.add_argument("--cross", default="", help="--release: the dev build whose kept stats.logs the crossover audit (test cross) judges before the build; default: every model's newest")
     bd.add_argument("--no-cross", action="store_true", help="--release: skip the crossover audit")
+    bd.add_argument("--no-coverage", action="store_true", help="--release: build even when a model on this machine has no gate cell")
     bd.add_argument("--cuda-only", action="store_true", help="--machine pc3: no Vulkan + HIP zip (user 2026-11-27: CUDA only until it settles)")
     bd.add_argument("--targets", nargs="+", default=[], help="dev build: more cmake targets beside server, cli and perplexity (a test-* target turns the tests on), e.g. --targets test-scratch-fork")
     qk = sp.add_parser("quick", help="the short benchmark for any machine: --fork build against --stock, short chat answers and a 12k-token prompt, one markdown table (nothing is recorded unless --record)")
