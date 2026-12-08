@@ -12642,6 +12642,8 @@ def cmd_stop(a):
     SIGTERM first, SIGKILL for what is still there after --grace seconds, then it waits until the GPUs have (almost) no memory in use, and puts the power limits
     to the schedule (power_schedule: day 220/280 W, night 200/200 W) unless --no-power. --dry lists what it would stop and changes nothing.
     A build (docker) is not a measurement and is not touched; stop it with docker."""
+    if getattr(a, "builds", False) and a.stop_pc in ("w10", "pc3"):
+        print("stop --builds -hw w10: not supported, only PC1 builds stop here (the W10 cmake runs on until it ends)", flush=True); return
     if getattr(a, "builds", False):   # stop --builds: the local `run.py build` processes, everything they started and their docker build containers
         stop_builds(getattr(a, "dry", False), getattr(a, "grace", 10.0)); return
     if getattr(a, "orphans", False):   # stop --orphans: only the W10 stats.log watchers of cells that are over (w10cell.py --orphans), nothing that runs
@@ -14710,7 +14712,7 @@ if __name__ == "__main__":
     st.add_argument("--orphans", action="store_true", help="only the W10 stats.log watchers whose cell is over (they held 24 GB of commit, 2026-11-30); runs keep running")
     st.add_argument("--wait-gpu", type=float, default=60.0, help="seconds to wait until the GPUs have no memory in use")
     st.add_argument("--no-power", action="store_true", help="leave the power limits alone")
-    st.add_argument("-hw", "-pc", "--pc", dest="stop_pc", default="", help="stop only the runs on this machine: -hw pc1, -hw w10 (= pc3), or -hw all; by default the runs of PC1 only")
+    st.add_argument("-hw", "-pc", "--pc", dest="stop_pc", required=True, choices=["pc1", "w10", "pc3", "all"], help="REQUIRED (user 2026-12-08: two machines, always say which): -hw pc1, -hw w10 (= pc3), or -hw all")
     qq = sp.add_parser("queue", help="the bench queue (queued.service): add TASK_ID --cli '...' [--order N] [--note ..]  |  add-json (a JSON list on stdin)  |  backups  |  pause (no new task starts; the running one finishes) / resume / status; edits take the queue's own file lock and keep the last 3 versions of tasks.csv")
     qq.add_argument("action", choices=["add", "add-json", "del", "backups", "pause", "resume", "status"])
     qq.add_argument("task_id", nargs="?")
