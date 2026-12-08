@@ -3752,7 +3752,7 @@ static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, gg
 static void pool_move_begin(const moe_cache::alias_pool & ap, size_t lo, size_t hi) {
     // the door (W2): a move shifts bytes another context's graph (a draft's) may still read or write; g_ranges counts this context's users only. A no-op
     // when no other context launched a graph since the last join (step_fork joins every step).
-    if (door_on()) { other_join(-1); }
+    if (door_on()) { other_join(-1); pool_hand_over(ap, lo, hi, nullptr, "move"); }   // and the copies card -> RAM still reading the moved bytes (g_fences: not in g_ranges)
     if (!g_ranges.move_begin(&ap, lo, hi, 10, pool_fence_sync)) {
         // going on would copy under a DMA or a graph still reading the range: corrupt rows or a corrupt expert block, found many tokens later. Stop here with the numbers.
         GGML_ABORT("pool-map: a move of [%.1f, %.1f) MiB on %s waited 10 s for users of the range (a stuck upload or graph): not moving under them",
