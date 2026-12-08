@@ -123,7 +123,20 @@ int main() {
         const char * lp[2] = { "libcuda.so.1", "libcuda.so.1" }, * sp[2] = { nullptr, "cuMemHostAlloc" };
         CHECK(!outside::driver_site(lp, sp, 2));                       // pinned memory: not settled
         const char * lo[3] = { "libcuda.so.1", "libggml-cuda.so", "libllama.so.1" }, * so3[3] = { nullptr, nullptr, nullptr };
-        CHECK(!outside::driver_site(lo, so3, 3));                      // a frame of ours: stays outside, fails the check
+        CHECK(outside::driver_site(lo, so3, 3));                       // the driver's own memory while serving our call (a kernel module loaded lazily)
+        const char * lq[3] = { "libggml-base.so.1", "libcuda.so.1", "libllama.so.1" };
+        CHECK(!outside::driver_site(lq, so3, 3));                      // our allocation (first frame ours): stays outside, fails the check
+        const char * lr[3] = { "libcuda.so.1", "libcuda.so.1", "libggml-cuda.so" }, * sr[3] = { nullptr, "cuMemHostAlloc", "ggml_cuda_x" };
+        CHECK(!outside::driver_site(lr, sr, 3));                       // the driver's mapping inside our pinned allocation: ours
+        const char * ls[4] = { "libcuda.so.1", "libcuda.so.1", "libcuda.so.1", "libggml-cuda.so" }, * ss[4] = { nullptr, "cuMemHostAlloc", "cuMemcpyHtoDAsync_v2", "ggml_cuda_up" };
+        CHECK(outside::driver_site(ls, ss, 4));                        // the driver's staging for a pageable copy (entry: a copy), a pin name inside it
+        // a deep stack whose first 10 frames are the driver's: kept from its last frame before ours (t26: 14 mappings named only libcuda)
+        bool v[20] = {}; for (int f = 0; f < 13; ++f) { v[f] = true; }
+        CHECK(outside::keep_from(v, 20, outside::D) == 12);
+        bool w[20] = {}; w[0] = w[1] = true;
+        CHECK(outside::keep_from(w, 20, outside::D) == 0);          // ours within the first D: as captured
+        bool x[12]; for (bool & b2 : x) { b2 = true; }
+        CHECK(outside::keep_from(x, 12, outside::D) == 0);          // all the driver's: as captured
         const char * lu[2] = { "libcuda.so.1", nullptr }, * su[2] = { nullptr, nullptr };
         CHECK(!outside::driver_site(lu, su, 2));                       // an unknown frame: not the driver's
         CHECK(!outside::driver_site(lu, su, 0));
