@@ -15675,3 +15675,4 @@ rel_ergo_t19_hostdoor-e2g-ps-noreheat-pf12k1k,2026-12-08 04:51:22,bench /mw5/erg
 rel_ergo_t19_hostdoor-e2g-passes-split-pf12k1k,2026-12-08 05:04:13,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
 rel_ergo_t19_hostdoor-e2g-ps-nokh-pf12k1k,2026-12-08 05:17:23,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
 rel_ergo_t19_hostdoor-e2g-ps-verify3-pf12k1k,2026-12-08 05:30:53,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
+rel_ergo_t19_hostdoor-e2g-ps-verify3-led-pf12k1k,2026-12-08 06:19:47,bench /mw5/ergo/Ergo-IQ2_XXS-onecard-00001-of-00007.gguf builds rel_ergo_t19_hostdoor variants v test pf12k n=2,,
