@@ -1546,3 +1546,10 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 - Why the lint let it pass: check (3) listed `moe-bell.cu` as REVIEWED, "sized by the layers' expert count", i.e. a size exemption. The INV counts every allocation of a pool block (0.5 MiB) or more, so "small" was never a valid exemption (same class as t25's `small ? 0 : ask`).
 - Fix (481952c3a): both bell sites call `bell_pin_alloc`: pin ask, then the allocation under the lent mark. Lint check (6): a bell is allocated only through it (fails 3 checks on the old tree).
 - Verify: no INV pool-owner on `rg8g-qwen4-12k` and Ergo canary rows.
+
+## 47. A door ask for a few MiB freed a whole pool chunk (~1 GiB): Qwen4 8 GB request 2 decode still under t25 on t28 , fixed in the tree (2026-12-08)
+- **Seen:** t28 `rg8g-qwen4-12k` request 2 decode 73.4 / 68.9 / 54.0 / 65.5 o/s against t25 80.9 / 79.5 / 81.9 / 89.7 (rows 43768-43782). t28: pool 13.81 GiB after the repay, 12.76 before the resize; "0.89 GiB held only for a while" (t25: 0.00); next request start "0.64 GiB given back of 0.12 asked"; request 2 SSD 0.67 GiB against 0.11.
+- **Cause:** `ggml_backend_host_pin_ask_fork(bytes)` shrinks the pool by whole chunks whatever RAM is free. t26 called it for the 30 MiB of settled driver mappings (already mapped: nothing new to make room for) and for every staging block: one chunk of about 1 GiB went each time. The freed RAM then read as the request's transient need, so the next start gave back more.
+- **Class (same as 46: a door call with a side effect far over its purpose):** the full ask is legal only inside the floor-aware ask (`ggml_backend_host_ask_fork`: the pool gives the part the RAM over the floor does not cover).
+- **Fix:** the settle only marks (no ask); staging blocks and bells use the floor-aware ask. Lint check (7): no call of the full ask outside `ggml-backend.cpp` (old tree: 7 failures with checks 6 and 7).
+- **Verify:** `rg8g-qwen4-12k` t25 against the fixed build: "held only for a while" near t25's, no give-back at request 2's start beyond the ask, request 2 decode at t25's.

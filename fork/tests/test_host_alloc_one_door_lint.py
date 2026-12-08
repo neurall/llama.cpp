@@ -47,7 +47,7 @@ for root in ("src", "ggml/src", "common", "tools"):
 # (3) pinned memory outside any buffer: reviewed sites per file (count)
 REVIEWED = {
     "ggml/src/ggml-cuda/ggml-cuda.cu": (11, "host_malloc (behind the door), the registered heap and its chunks (behind the door), the xstage blocks (ask "
-                                            "ggml_backend_host_pin_ask_fork), a device-sized probe pair, the weight register in place (the model's own bytes), "
+                                            "ggml_backend_host_ask_fork), a device-sized probe pair, the weight register in place (the model's own bytes), "
                                             "the cross-card staging rings (fixed by the cards)"),
     "ggml/src/ggml-cuda/moe-bell.cu": (1, "the bell's host chains, reached only through bell_pin_alloc, which asks the pool (check 6)"),
     "ggml/src/ggml-cuda/poolmap-fork.cu": (1, "one pm_req record"),
@@ -104,8 +104,8 @@ for rel, rx in KEPT.items():
 # the INV's last outside bytes
 mc = open(f"{TREE}/src/llama-moecache-fork.cpp", errors="replace").read()
 m = re.search(r"static void \* bell_pin_alloc\((.*?)\n\}", mc, re.S)
-if not m or "ggml_backend_host_pin_ask_fork(" not in m.group(1) or "ggml_pheap_lent_fork(false)" not in m.group(1):
-    bad.append("src/llama-moecache-fork.cpp: bell_pin_alloc does not ask the RAM pool (ggml_backend_host_pin_ask_fork ... ggml_pheap_lent_fork(false))")
+if not m or "ggml_backend_host_ask_fork(" not in m.group(1) or "ggml_pheap_lent_fork(false)" not in m.group(1):
+    bad.append("src/llama-moecache-fork.cpp: bell_pin_alloc does not ask the RAM pool (ggml_backend_host_ask_fork ... ggml_pheap_lent_fork(false))")
 for d in ("src", "common", "tools"):
     for dp, _, fs in os.walk(f"{TREE}/{d}"):
         for f in fs:
@@ -118,6 +118,18 @@ for d in ("src", "common", "tools"):
                 code = l.split("//", 1)[0]
                 if re.search(r"\balloc\s*\(\s*dev\s*,", code):
                     bad.append(f"{rel}: a bell allocated past bell_pin_alloc: {l.strip()[:100]}")
+
+# (7) bug-log 47: the full ask (ggml_backend_host_pin_ask_fork: a shrink of the pool by the bytes, whatever RAM is free) is called only inside the floor-aware
+# ask in ggml-backend.cpp. A direct call freed a whole pool chunk (about 1 GiB) for 30 MiB of driver mappings and for 1 MiB staging blocks
+for d in ("src", "common", "tools", "ggml/src"):
+    for dp, _, fs in os.walk(f"{TREE}/{d}"):
+        for f in fs:
+            if not f.endswith((".cpp", ".cu", ".c", ".h", ".cuh")): continue
+            pth = os.path.join(dp, f); rel = os.path.relpath(pth, TREE)
+            if rel == "ggml/src/ggml-backend.cpp": continue
+            for i, l in enumerate(open(pth, errors="replace")):
+                if re.search(r"ggml_backend_host_pin_ask_fork\s*\(", l.split("//", 1)[0]):
+                    bad.append(f"{rel}:{i + 1}: the pool's full ask called past the floor-aware one (ggml_backend_host_ask_fork): {l.strip()[:100]}")
 
 for b in bad: print(f"FAIL: {b}")
 if bad: sys.exit(1)
