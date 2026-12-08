@@ -1524,3 +1524,8 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 | verify | t25: no "no query hook" warning; request-end "events recorded == reaped" within the last graph; decode-start re-hot ~2000 on Ergo request 2; Qwen4 8 GB run 2 prompt back near run 1. |
 | verified (t25, 14:04, rows 43721/43722) | holds: "39 events recorded, 39 reaped; 0 reads held now", request 2 "78 recorded, 78 reaped; 0 held"; no "no event query hook" warning. Qwen4 8 GB: run 1 3205.9 i/s 66.96 o/s, run 2 2892.1 i/s 85.67 o/s (t24 2387.9; t7 3131.5 / 3077.0). Run 2 RAM side: 93.1% of misses from RAM, waited 289 ms (t7 91.5%, 540 ms). Left: run 2 prompt 0.90 x run 1 against t7's 0.98: VRAM hit 97.3% against 99.0% (51765 misses against 44967); one sample each, the Ergo list's Qwen4 canary pair is the next. |
 
+
+## 45. Release gate blind to the pool races (29b, 41 class) , FIXED in the gate (2026-12-08)
+- **Seen:** the pool races damaged request 2 (NaN, wrong records), mostly at night and on squeezed VRAM, since at least 2026-12-05; the last release passed its gate.
+- **Class (test coverage):** the gate judged one prompt per model by speed and a loose answer read; no objective answer score, no request 2 under a warm cache, no squeezed card, no night power, no copy-out check. A fault that needs a lend over live experts never ran in it.
+- **Fix:** list `relgate_safe` (canary pairs: two requests on one server, 60 records each, on the gate models and on Ergo both modes and Qwen4 8 GB), the same list at night power, then `racestress` door1 rows (verify=4). Skill release-autopilot section 3 runs it on both builds before the speed gate. `detppl` (exact-mode PPL, bit-equal across runs) joins once shown deterministic.
