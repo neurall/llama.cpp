@@ -1432,3 +1432,9 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
 ## 41. Ergo layer-major=0 (`e2g-passes-split`): NaN logits in decode at generated token 5 and 9 , OPEN (found 2026-12-08 01:30, night sweep on t18)
 - **Seen:** rows 43571, 43572 (t18 = rel_ergo_t18_staleview, 100 W): prompt of three calls (10752, 5026, 4 tokens), then NaN a few tokens into decode, both requests. Last pass of this cell: t3 at day power (rows 43250/43251, 2026-12-07).
 - **Next:** t19 with the NaN scan (`e2g-passes-split-nan`: first bad tensor and its inputs), t3 and t9 at night on the same cell: a regression between t3 and t18, or night-only.
+- **Night sweep 2026-12-08 (t18), the big instances:** ds-i-sp 8.14 GiB, qwen4 MTP cells 3.1 GiB, K3.1 lmx 1.48 GiB live outside at request end. Callers:
+  - `llm_graph_result::reset` (the graph's meta buffer, 1.0-3.1 GiB, 1-3 live): `graph_max_nodes` budgets the decode chain for the whole pass (`n_layer * (16 + 12 * ceil(n_tokens / 4))`), while the planner's chain crossover is a few hundred tokens ("decode chain to 359 tokens"). Oversized budget, zero-filled, so resident. Root fix: size the chain part by the largest call the chain may take, not by the pass.
+  - `llama_context::output_reserve` 3.75 GiB (ds): the lazy layer-input buffer (`embd_layer_inp_lazy`, `new float[n_embd * n_batch * layers]`, DSpark). Lazily paged by design: its pages are touched only for the rows written, so the ledger counts its virtual size, not its RAM. The ledger must count it by what is resident, or it goes through the door.
+  - `ggml_backend_sched_new` 0.2-1.3 GiB (scheduler arrays sized by the graph budget: same root as the meta buffer).
+  - the RAM pool's reader run buffers (K3.1 0.97 GiB in 31), slot checkpoints (fixed in t19), row reader (fixed in t19).
+- **Order (advisor 03:05):** bug 41 (NaN) first, 29b second, then this. Next build t20 carries 41 + 40's graph-budget root fix together.

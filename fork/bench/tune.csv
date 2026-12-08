@@ -16998,3 +16998,28 @@ ts,commit,line
 2026-12-08 00:56:49,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-12-08 00:59:32,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-12-08 01:01:08,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:08:42,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:08:42,b75432ee5,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:260.74 3:270.50 -> 0 (clear, 3 slices each)"
+2026-12-08 01:13:45,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:13:45,b75432ee5,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:260.74 3:270.50 -> 0 (clear, 3 slices each)"
+2026-12-08 01:17:12,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:18:53,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:25:47,b75432ee5,moe-cache: self-tune: 1 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0; the others are tuned first
+2026-12-08 01:31:46,b75432ee5,moe-cache: self-tune: 1 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0; the others are tuned first
+2026-12-08 01:42:51,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:51:13,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:55:24,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:58:07,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 01:58:07,b75432ee5,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:861.55 3:767.35 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 02:00:37,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 02:01:46,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 02:04:16,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 02:04:16,b75432ee5,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:46.42 3:45.77 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 02:05:23,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 02:05:23,b75432ee5,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:46.42 3:45.77 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 02:05:23,b75432ee5,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:46.04 1:48.39 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 02:24:14,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 02:40:12,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 02:40:12,b75432ee5,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:807.78 3:806.06 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 02:42:41,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 02:43:34,b75432ee5,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
