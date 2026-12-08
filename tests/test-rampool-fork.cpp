@@ -238,6 +238,34 @@ static void test_repay_classes(int fd) {
     g_live.clear();
 }
 
+// bug-log 48: a repay asked for exactly the RAM room (rp_repay_bytes: the RAM over the floor) while the allocator refuses what passes the room. The chunk is its
+// blocks plus one pad block: the first ask was refused, and the refusal ended the whole repay (0.00 GiB added of 0.53 asked, rg8g-qwen4-12k request 2)
+static size_t g_room = 0;
+static void * t_alloc_room(size_t n, void * ud) {
+    if (n > g_room) { return nullptr; }
+    void * p = t_alloc(n, ud);
+    if (p) { g_room -= n; }
+    return p;
+}
+static void test_repay_room(int fd) {
+    static int ka = 0;
+    ggml_rampool_add_fork(&ka, fd, 0, N, ESZ, 0, 0);
+    CHECK(ggml_rampool_open_fork((size_t) N / 4 * ESZ, t_alloc, t_heat, nullptr, 2));
+    ggml_rampool_evict_fork(true);
+    ggml_rampool_fill_fork();
+    next_graphs();
+    const size_t lent = ggml_rampool_lend_fork(1, t_free);
+    CHECK(lent >= 2 * ESZ);
+    g_room = lent;   // the room holds the loan's blocks, not the pad block on top
+    uint64_t queued = 0;
+    const size_t added = ggml_rampool_repay_fork(lent, t_alloc_room, &queued);
+    CHECK(added > 0);                    // the old rule: 0
+    CHECK(added == lent - ESZ);         // all but the one block the pad takes
+    ggml_rampool_close_fork();
+    for (void * q : g_live) { free(q); }
+    g_live.clear();
+}
+
 static void test_rows() {
     // a pass's rows: none in RAM the first time, all the second time (free blocks take anyone), each with its own bytes
     {
@@ -547,6 +575,7 @@ int main() {
     for (void * p : g_live) { free(p); }
     g_live.clear();
     test_repay_classes(fd);
+    test_repay_room(fd);
     test_stride(fd, (size_t) N * ESZ + (size_t) N * (2 * 4096 + 300));
     close(fd);
 

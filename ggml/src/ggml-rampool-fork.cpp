@@ -1523,11 +1523,14 @@ static size_t rp_grow(size_t bytes, ggml_rampool_alloc_t alloc, bool repay) {
             c.per_chunk = (uint32_t) std::max<size_t>(1, (rp_chunk_bytes() - std::min(rp_chunk_bytes() - 1, (size_t) c.size)) / c.size);
             c.chunks.reserve((size_t) ((c.elems + c.per_chunk - 1) / c.per_chunk) + 2);
         }
-        const uint64_t k = std::min<uint64_t>({ (uint64_t) c.per_chunk, c.elems - c.n_slots, (uint64_t) ((bytes - added) / c.size),
-                                                repay && c.lent >= c.size ? c.lent / c.size : UINT64_MAX });
+        uint64_t k = std::min<uint64_t>({ (uint64_t) c.per_chunk, c.elems - c.n_slots, (uint64_t) ((bytes - added) / c.size),
+                                          repay && c.lent >= c.size ? c.lent / c.size : UINT64_MAX });
         if (k == 0 || c.chunks.size() >= c.chunks.capacity()) { done[best] = 1; continue; }
         char * m = (char *) alloc((size_t) k * c.size + c.size, p->ud);   // one block more, as at open: what is read past the last block stays inside the range
-        if (m == nullptr) { break; }
+        // bug-log 48: the ask is RAM room in bytes, the chunk is k blocks plus that pad block: an ask of exactly the room was refused by the allocator's
+        // floor guard, and the refusal ended the whole repay (0.00 of 0.53 GiB asked). One block less is the chunk the room holds
+        if (m == nullptr && k > 1) { k -= 1; m = (char *) alloc((size_t) k * c.size + c.size, p->ud); }
+        if (m == nullptr) { done[best] = 1; continue; }   // this class's chunk does not fit: the other classes (smaller blocks) may
         memset(m + (size_t) k * c.size, 0, c.size);
         {
             std::lock_guard<std::mutex> lk(p->mu);
