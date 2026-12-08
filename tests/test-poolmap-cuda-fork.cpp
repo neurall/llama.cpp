@@ -7,7 +7,7 @@
 #include <random>
 
 typedef void * (*alloc_t)(size_t, void **);
-typedef void (*pm_alloc_t)(ggml_backend_t, pm_entry *, uint32_t *, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, int32_t, int64_t, int, pm_result *, char *, int32_t * const *, int32_t);
+typedef void (*pm_alloc_t)(ggml_backend_t, pm_entry *, uint32_t *, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, int32_t, int64_t, int, int, pm_result *, char *, int32_t * const *, int32_t);
 typedef void (*pm_io_t)(ggml_backend_t, void *, void *, size_t, int);
 
 static int g_bad = 0;
@@ -57,7 +57,7 @@ int main() {
         const int32_t id = 1000000 + it;
         const int kind = it % 3;   // expert, KV page, working buffer
         memset(res, 0, sizeof(pm_result));
-        pa(be, v_dev, cnt_dev, cap, h.lo, h.hi, n, 10, id, 7, 1, (pm_result *) res_dev, nullptr, nullptr, 1);
+        pa(be, v_dev, cnt_dev, cap, h.lo, h.hi, n, 10, id, 7, 1, kind, (pm_result *) res_dev, nullptr, nullptr, 1);
         ggml_backend_synchronize(be);
         check("kernel reports done", res->done == 1);
         check("kernel no overflow", res->overflow == 0);

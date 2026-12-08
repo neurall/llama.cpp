@@ -8620,12 +8620,12 @@ static void * ggml_backend_cuda_mapped_alloc_fork(size_t bytes, void ** dev) {
 // fork: pool map alloc (poolmap-fork.cu): alloc + byte moves + table writes on the stream; the report lands in mapped memory (res_host->done set last)
 #include "../../../src/llama-poolmap-fork.h"
 void ggml_cuda_poolmap_alloc_fork(cudaStream_t st, pm_entry * v, uint32_t * cnt, uint32_t cap, uint64_t lo, uint64_t hi, uint64_t n, uint64_t a,
-                                  int32_t id, int64_t hot, int pin, pm_result * res_dev, char * base, int32_t * const * tables, int32_t E);
+                                  int32_t id, int64_t hot, int pin, int kind, pm_result * res_dev, char * base, int32_t * const * tables, int32_t E);
 static void ggml_backend_cuda_poolmap_alloc_fork(ggml_backend_t backend, pm_entry * v, uint32_t * cnt, uint32_t cap, uint64_t lo, uint64_t hi, uint64_t n, uint64_t a,
-                                                 int32_t id, int64_t hot, int pin, pm_result * res_dev, char * base, int32_t * const * tables, int32_t E) {
+                                                 int32_t id, int64_t hot, int pin, int kind, pm_result * res_dev, char * base, int32_t * const * tables, int32_t E) {
     ggml_backend_cuda_context * ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_cuda_set_device(ctx->device);
-    ggml_cuda_poolmap_alloc_fork(ctx->stream(), v, cnt, cap, lo, hi, n, a, id, hot, pin, res_dev, base, tables, E);
+    ggml_cuda_poolmap_alloc_fork(ctx->stream(), v, cnt, cap, lo, hi, n, a, id, hot, pin, kind, res_dev, base, tables, E);
 }
 void ggml_cuda_poolmap_alloc_batch_fork(cudaStream_t st, pm_entry * v, uint32_t * cnt, uint32_t cap, uint64_t lo, uint64_t hi, const pm_req * rq_dev, uint32_t n_rq,
                                         pm_result * res_dev, char * base, int32_t * const * tables, int32_t E, cudaStream_t st_apply, cudaEvent_t ev, void * scratch, pm_batch bt);
