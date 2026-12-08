@@ -2662,6 +2662,7 @@ static void * ggml_cuda_heap_pinned(size_t size) {
 extern "C" GGML_API void ggml_pheap_outside_note_fork(void * p, size_t bytes);   // the driver's pinned pages; bytes 0: freed
 extern "C" GGML_API void ggml_pheap_lent_fork(bool on);                          // this thread's next allocations were asked of the RAM pool first
 extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);               // ggml-backend.cpp: the RAM pool gives a kept allocation's bytes first
+extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     {
         std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
@@ -5256,7 +5257,6 @@ static bool ggml_cuda_xstage_on() {
 }
 
 extern "C" GGML_API void ggml_backend_xstage_pin_add_fork(uint64_t us);   // ggml-backend.cpp (no header edit): pin time, read by moe_mirror_fill
-extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes);   // ggml-backend.cpp: the RAM pool gives the bytes of a new pin first
 
 // one piece through one ring slot; false: no pinned memory for the block
 static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
@@ -5301,9 +5301,11 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         const int64_t t_pin = ggml_time_us();   // the whole pin (THP register or the cudaHostAlloc fallback), counted in ggml_backend_xstage_pin_add_fork
         // every block is pinned RAM outside the pool: the pool gives its bytes first, so the free RAM does not drop by the pin. Small blocks too (bug-log 40:
         // 14-16 of them, 1 MiB each, plus the driver's own mapping around each, were 41-57 MiB outside the account at a Qwen4 8 GB request's end)
-        const size_t pool_gave = ggml_backend_host_pin_ask_fork(cap);
-        (void) pool_gave;
-        ggml_pheap_lent_fork(true);   // the pool was asked for it: inside its account, the driver's mapping made inside cudaHostAlloc too (ggml-outside-fork.h)
+        // Floor-aware (bug-log 47): the pool gives only the part the RAM over the floor does not cover; a full ask freed a whole pool chunk (up to 1 GiB) for a
+        // 1 MiB block. Asked: the thread is marked, inside the account with the driver's mapping made inside cudaHostAlloc (ggml-outside-fork.h)
+        const size_t over_floor = ggml_backend_host_over_floor_fork();
+        const size_t pool_gave = cap > over_floor ? cap - over_floor : 0;
+        const bool asked = ggml_backend_host_ask_fork(cap);
 #ifdef __linux__
         // A large block is anonymous memory on transparent huge pages, registered with the driver: cudaHostAlloc pins about 1.3 GiB/s, so the 524 MB residual
         // stream of GLM-5.3-Flash cost 0.4 s of a 14 s prompt pass the first time it crossed the cards (nsys: one layer 430 ms longer); registered huge pages
@@ -5339,7 +5341,7 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         const bool pinned_now = e.host == nullptr && cudaHostAlloc(&e.host, cap, cudaHostAllocPortable | cudaHostAllocMapped) == cudaSuccess;
         const bool pin_ok = e.host != nullptr;
         if (pinned_now) { ggml_pheap_outside_note_fork(e.host, cap); }   // the driver's pages: no mmap hook sees them
-        ggml_pheap_lent_fork(false);
+        if (asked) { ggml_pheap_lent_fork(false); }
         // a pin is a one-time cost of the process (the block stays), not of the copy that needed it: counted apart so the fill cost learns the copy alone
         ggml_backend_xstage_pin_add_fork((uint64_t) (ggml_time_us() - t_pin));
         if (!pin_ok) {
@@ -5382,7 +5384,6 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
 // xstage-piece-fork.h). Each slot waits only for its own previous piece, so a piece's upload overlaps the next one's download.
 #include "xstage-piece-fork.h"
 extern "C" GGML_API size_t ggml_rampool_block_max_fork(void);   // ggml-rampool-fork.cpp: the RAM pool's largest block (0: no pool)
-extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
 extern "C" GGML_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok);   // ggml-backend.cpp: per-request counters
 extern "C" GGML_API int  ggml_xstage_trace_fork(void);                                                    // ggml-backend.cpp: -dbg trace (log letter h)
 // false: a piece found no pinned memory (the caller falls back to the peer copy of the whole tensor)
