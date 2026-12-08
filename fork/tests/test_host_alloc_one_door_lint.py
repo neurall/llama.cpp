@@ -49,7 +49,7 @@ REVIEWED = {
     "ggml/src/ggml-cuda/ggml-cuda.cu": (11, "host_malloc (behind the door), the registered heap and its chunks (behind the door), the xstage blocks (ask "
                                             "ggml_backend_host_pin_ask_fork), a device-sized probe pair, the weight register in place (the model's own bytes), "
                                             "the cross-card staging rings (fixed by the cards)"),
-    "ggml/src/ggml-cuda/moe-bell.cu": (1, "the bell's host chains: sized by the layers' expert count"),
+    "ggml/src/ggml-cuda/moe-bell.cu": (1, "the bell's host chains, reached only through bell_pin_alloc, which asks the pool (check 6)"),
     "ggml/src/ggml-cuda/poolmap-fork.cu": (1, "one pm_req record"),
     "ggml/src/ggml-cuda/batch-copy.cu": (1, "registers a buffer that came through the door"),
     "ggml/src/ggml-cuda/allreduce.cu": (1, "the all-reduce exchange buffer, sized by the cards"),
@@ -98,6 +98,26 @@ for rel, rx in KEPT.items():
     body = m.group(1) if m else ""
     if "ggml_backend_host_ask_fork(" not in body or "ggml_pheap_lent_fork(false)" not in body:
         bad.append(f"{rel}: host memory kept past a request is not asked of the RAM pool (ggml_backend_host_ask_fork ... ggml_pheap_lent_fork(false))")
+
+# (6) bug-log 40 (t28): a backend's pinned allocator reached by proc address (the bells' "ggml_backend_bell_alloc", host-mapped memory a card reads by pointer)
+# is called only through bell_pin_alloc, which asks the pool first: the REVIEWED count above saw the cudaHostAlloc in moe-bell.cu as "small", 14 x 2 MiB were
+# the INV's last outside bytes
+mc = open(f"{TREE}/src/llama-moecache-fork.cpp", errors="replace").read()
+m = re.search(r"static void \* bell_pin_alloc\((.*?)\n\}", mc, re.S)
+if not m or "ggml_backend_host_pin_ask_fork(" not in m.group(1) or "ggml_pheap_lent_fork(false)" not in m.group(1):
+    bad.append("src/llama-moecache-fork.cpp: bell_pin_alloc does not ask the RAM pool (ggml_backend_host_pin_ask_fork ... ggml_pheap_lent_fork(false))")
+for d in ("src", "common", "tools"):
+    for dp, _, fs in os.walk(f"{TREE}/{d}"):
+        for f in fs:
+            if not f.endswith((".cpp", ".c", ".h")): continue
+            pth = os.path.join(dp, f); rel = os.path.relpath(pth, TREE)
+            txt = open(pth, errors="replace").read()
+            if '"ggml_backend_bell_alloc"' not in txt: continue
+            body = m.group(1) if (m and rel == "src/llama-moecache-fork.cpp") else ""
+            for i, l in enumerate(txt.replace(body, "").split("\n")):
+                code = l.split("//", 1)[0]
+                if re.search(r"\balloc\s*\(\s*dev\s*,", code):
+                    bad.append(f"{rel}: a bell allocated past bell_pin_alloc: {l.strip()[:100]}")
 
 for b in bad: print(f"FAIL: {b}")
 if bad: sys.exit(1)
