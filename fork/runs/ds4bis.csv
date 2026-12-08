@@ -9,5 +9,7 @@ ds4bis-off,ds4,1,pf2k1k,256,--fork off,
 ds4bis-scrchk-ink2m-ub512,ink2m,1,ppl,2048,-ub 512 -b 512,--clean-state --env GGML_CUDA_SCRATCH_CHECK=1
 ds4bis-chatv,ds4,1,chatv,300,,
 ds4bis-bell0,ds4,1,pf2k1k,256,"--moe bell=0",
+ds4bis-bellclamp0,ds4,1,pf2k1k,256,"--moe bell-clamp=0",
+ds4bis-bellcmp,ds4,1,pf2k1k,256,"--moe bell-cmp=4",
 ds4bis-ppchain,ds4,1,pf2k1k,256,"--moe pp-path=chain",
 ds4bis-ppstream,ds4,1,pf2k1k,256,"--moe pp-path=stream",
