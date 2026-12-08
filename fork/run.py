@@ -7349,6 +7349,9 @@ def cmd_build(a):
     if not os.path.exists(os.path.join(binp, "libomp.so")):   # the clang build links the LLVM OpenMP runtime dynamically; the image has it
         subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{binp}:/o", "llama-rel-el8", "bash", "-c", "cp -L /usr/lib64/libomp.so /o/libomp.so"],
                        capture_output=True)
+    if a.release:   # a release build compiles every test: every registered fork test is its gate (bug-log 43, 50: two CUDA tests red for weeks in no gate)
+        gate_tests = list(dict.fromkeys(gate_tests + sorted(set(re.findall(r"\b(test-[\w-]*-fork)\b", _tcm)))))
+        lk = queue_lock(wait=True)   # the CUDA tests take the cards: not beside a timed run
     for t in gate_tests:   # after libomp.so is in place (the binaries need it)
         if not os.path.exists(os.path.join(binp, t)): continue
         # from the directory the test was compiled in: its lints find the sources through __FILE__, which ccache (CCACHE_BASEDIR) made relative to it
@@ -7361,6 +7364,8 @@ def cmd_build(a):
                 _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
             sys.exit(1)
         print(f"build {name}: unit test {t} passed", flush=True)
+    if a.release:
+        del lk
     srcs = ["src", "common", "include", "ggml", "tools/server"]
     patch = subprocess.run(["git", "-C", W, "diff", "HEAD", "--"] + srcs, capture_output=True).stdout
     if patch: open(os.path.join(binp, "SOURCE.diff"), "wb").write(patch)   # the uncommitted sources of this build, kept with it (runs.db table sources)
