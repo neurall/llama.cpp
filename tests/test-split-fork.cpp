@@ -402,6 +402,19 @@ static void test_f_fresh() {
     }
     report("source read", !src.empty());
     report("no per-pass share lookup outside dsplit_f_of", bad == 0, fmt("%d%s", bad, where.c_str()));
+    // bug-log 52 class (a fork feature that reads its switch past the --fork off gate): the dense split's switch has one reader, dsplit_opt, and it answers
+    // "0" under --fork off (the off mode skips the per-call hooks that place the copies: copies laid out at load stayed without memory)
+    {
+        int n_raw = 0; size_t at_raw = std::string::npos;
+        for (size_t at = src.find("llama_moe_get_opt(\"dense-split\")"); at != std::string::npos; at = src.find("llama_moe_get_opt(\"dense-split\")", at + 1)) { n_raw++; at_raw = at; }
+        const size_t f0 = src.find("const char * dsplit_opt() {");
+        const size_t f1 = f0 == std::string::npos ? f0 : src.find("\n}\n", f0);
+        const bool in_gate = n_raw == 1 && f0 != std::string::npos && at_raw > f0 && at_raw < f1;
+        const bool off_first = f0 != std::string::npos && src.substr(f0, f1 - f0).find("\"fork-off\"") != std::string::npos &&
+                               src.substr(f0, f1 - f0).find("\"fork-off\"") < src.substr(f0, f1 - f0).find("\"dense-split\"");
+        report("the dense-split switch is read in dsplit_opt only (one reader), and --fork off answers there first", in_gate && off_first,
+               fmt("%d raw reads, in the gate %d, fork-off first %d", n_raw, (int) in_gate, (int) off_first));
+    }
 }
 
 // --moe staging=0: the dense split takes a prompt call from its one-card path only when the call streams into the cache's blocks (its experts come from that stream).
