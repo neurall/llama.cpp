@@ -25105,8 +25105,10 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
 // allocation (bug-log 40: 14 bells of 2 MiB were the last 27 MiB the INV pool-owner found outside the account on Qwen4 8 GB, t28). Every bell is allocated here
 // (fork/tests/test_host_alloc_one_door_lint.py)
 extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: floor-aware ask, marks the thread when it returns true
+extern "C" GGML_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory a driver maps: marked whatever the size
 static void * bell_pin_alloc(void * (*alloc)(ggml_backend_dev_t, size_t), ggml_backend_dev_t dev, size_t bytes) {
-    const bool asked = ggml_backend_host_ask_fork(bytes);   // the pool gives only what the RAM over the floor does not cover (bug-log 47), and marks the thread
+    // the pool gives only what the RAM over the floor does not cover (bug-log 47); marked whatever the size: the driver maps at least 2 MiB for any bell
+    const bool asked = ggml_backend_host_ask_pinned_fork(bytes, nullptr);
     void * m = alloc(dev, bytes);
     if (asked) { ggml_pheap_lent_fork(false); }
     return m;
@@ -25230,7 +25232,11 @@ void llama_moe_cache_bell_expand_fork(ggml_cgraph * gf) {
     GGML_UNUSED(gf);
     if (g_bell_chains.empty()) { return; }
     ggml_init_params ip = { (g_bell_chains.size() + 1) * (ggml_graph_overhead_custom(256, false) + 256) + ggml_graph_overhead_custom(4096, false) + 4096, nullptr, false };
+    // kept until the next graph is built, so past a request's end: asked of the pool first as every kept host allocation (bug-log 40: 0.6 MiB, a pool block of
+    // Qwen4 is 0.53 MiB; the size ggml_init allocates)
+    const bool asked = ggml_backend_host_ask_fork(GGML_PAD(ip.mem_size, GGML_MEM_ALIGN));
     g_bell_gctx = ggml_init(ip);
+    if (asked) { ggml_pheap_lent_fork(false); }
     ggml_cgraph * all = ggml_new_graph_custom(g_bell_gctx, 4096, false);
     for (auto & c : g_bell_chains) {
         c.g = ggml_new_graph_custom(g_bell_gctx, 256, false);
