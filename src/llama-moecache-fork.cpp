@@ -2878,10 +2878,16 @@ static int pool_fence_wait(ggml_backend_t be, const void * p, size_t n) {   // t
     if (g_fences.empty() || n == 0) { return 0; }
     const char * lo = (const char *) p, * hi = lo + n;
     int nw = 0;
-    for (const auto & f : g_fences) {
-        if (f.hi <= lo || f.lo >= hi) { continue; }
-        if (be) { ggml_backend_event_wait(be, f.ev); } else { ggml_backend_event_synchronize(f.ev); }
+    for (size_t i = 0; i < g_fences.size(); ) {
+        const pool_fence f = g_fences[i];
+        if (f.hi <= lo || f.lo >= hi) { i++; continue; }
         nw++;
+        if (be) { ggml_backend_event_wait(be, f.ev); i++; continue; }   // the GPU waits: the copy may still run, the fence stays for evict_drain
+        ggml_backend_event_synchronize(f.ev);   // landed: retired here as evict_drain does, so a later take of the same bytes does not wait for it again
+        if (f.src && f.ram) { copyout_verify_fork(f.src, f.e, f.ram, (size_t) (f.hi - f.lo)); }
+        if (f.src) { ggml_rampool_put_end_fork(f.src, f.e, true); }
+        g_ev_free.push_back({ f.dev, f.ev });
+        g_fences.erase(g_fences.begin() + i);
     }
     return nw;
 }
