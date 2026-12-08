@@ -27,6 +27,8 @@
 #include <random>
 #include <memory>
 #include <deque>
+#include <mutex>
+#include <tuple>
 #include <set>
 #include <string>
 #include <thread>
@@ -593,6 +595,126 @@ static void test_range_async() {
         const std::pair<size_t, size_t> r[1] = { { 5, 9 } };
         for (int i = 0; i < 8; ++i) { q.enter_job(&key, r, 1, &jobs[i]); q.arm_job(&jobs[i], &F); }
         report("the same range armed 8 times under one fence is one entry", q.n_async() == 1);
+    }
+    {   // bug-log 41: a copy-out (card -> RAM) reads a block only after the DMAs writing it; a DMA still being queued means "not now"
+        poolx_ranges<const void *> q; int key, F1, F2, job1, job2;
+        const std::pair<size_t, size_t> r1[1] = { { 10, 20 } }, r2[1] = { { 30, 40 } };
+        q.enter_job(&key, r1, 1, &job1); q.arm_job(&job1, &F1);
+        q.enter_job(&key, r2, 1, &job2);   // queuing, no fence yet
+        std::vector<const void *> waited;
+        auto w = [&](const void * f) { waited.push_back(f); };
+        const bool a = q.read_after_writes(&key, 12, 18, w);
+        report("copy-out over an armed DMA: waits for its fence, then reads", a && waited.size() == 1 && waited[0] == &F1);
+        waited.clear();
+        const bool b = q.read_after_writes(&key, 35, 36, w);
+        report("copy-out over a DMA still being queued: refused, nothing waited", !b && waited.empty());
+        const bool c = q.read_after_writes(&key, 50, 60, w);
+        report("copy-out of bytes no DMA writes: reads at once", c && waited.empty());
+        q.enter(&key, 50, 60, true);   // this thread's own write (its own stream: ordered)
+        report("copy-out over the caller's own write: reads", q.read_after_writes(&key, 55, 56, w));
+        std::thread([&] { report("copy-out over another thread's write in progress: refused", !q.read_after_writes(&key, 55, 56, w)); }).join();
+        q.leave(&key, 50, 60, true);
+    }
+    {   // bug-log 41 as it ran: an upload stream lands block writes in order, behind them; a queuer gives blocks to new experts (owner table under the cache lock,
+        // then queues the write and arms its fence); a reader copies blocks out under the lock and checks it got the owner's bytes. Old rule (read at once):
+        // the copy finds the block's previous expert. New rule (read_after_writes): never.
+        auto sim = [&](bool gated, long & wrong, long & read, long & skipped) {
+            constexpr int NB = 16; constexpr long NW = 20000;
+            poolx_ranges<const void *> q; int key;
+            std::vector<long> fseq(NW + 1);
+            std::atomic<long> landed{0};
+            std::atomic<int> card[NB]; for (auto & c : card) { c = -1; }
+            int owner[NB]; for (auto & o : owner) { o = -1; }
+            std::mutex cache_mu, sq_mu; std::deque<std::tuple<int, int, long>> sq;
+            std::atomic<bool> done{false};
+            wrong = read = skipped = 0;
+            std::thread stream([&] {   // the ring stream: in order, a little behind
+                for (;;) {
+                    std::tuple<int, int, long> it;
+                    { std::lock_guard<std::mutex> lk(sq_mu); if (sq.empty()) { if (done) { return; } continue; } it = sq.front(); sq.pop_front(); }
+                    for (int s = 0; s < 50; ++s) { std::this_thread::yield(); }
+                    card[std::get<0>(it)] = std::get<1>(it);
+                    landed = std::get<2>(it);
+                    q.retire(&fseq[(size_t) std::get<2>(it)]);   // the fence passed: out of the map (the engine: poolx_ring_retire)
+                }
+            });
+            std::thread queuer([&] {
+                std::mt19937 rng(41);
+                for (long i = 1; i <= NW; ++i) {
+                    const int b = (int) (rng() % NB); const int val = (int) i;
+                    const std::pair<size_t, size_t> r[1] = { { (size_t) b, (size_t) b + 1 } };
+                    long job;
+                    q.enter_job(&key, r, 1, &job);                                    // held before the block changes hands (pool_dma_hold)
+                    { std::lock_guard<std::mutex> lk(cache_mu); owner[b] = val; }     // the plan: the block is the new expert's (cs-up)
+                    fseq[(size_t) i] = i;
+                    { std::lock_guard<std::mutex> lk(sq_mu); sq.push_back({ b, val, i }); }
+                    q.arm_job(&job, &fseq[(size_t) i]);                                // queued: the fence is the stream's progress
+                    if (i % 64 == 0) { while (landed < i - 32) { std::this_thread::yield(); } }   // the ring's depth
+                }
+            });
+            std::thread reader([&] {
+                std::mt19937 rng(7);
+                while (!done) {
+                    const int b = (int) (rng() % NB);
+                    {
+                        std::lock_guard<std::mutex> lk(cache_mu);                     // evict_to_ram runs under the cache lock
+                        const int want = owner[b];
+                        if (want >= 0) {
+                            if (gated && !q.read_after_writes(&key, (size_t) b, (size_t) b + 1, [&](const void * f) { while (landed < *(const long *) f) { std::this_thread::yield(); } })) {
+                                skipped++;
+                            } else {
+                                read++;
+                                if (card[b].load() != want) { wrong++; }
+                            }
+                        }
+                    }
+                    std::this_thread::yield();   // the queuer takes the lock between reads
+                }
+            });
+            queuer.join();
+            while (landed < NW) { std::this_thread::yield(); }
+            done = true;
+            stream.join(); reader.join();
+        };
+        long w0, r0, s0, w1, r1, s1;
+        sim(false, w0, r0, s0);
+        sim(true, w1, r1, s1);
+        report("the old rule (copy-out at once) reads another expert's bytes in the race sim (the sim sees the bug)", w0 > 0, fmt("%ld of %ld copies wrong", w0, r0));
+        report("copy-out after read_after_writes: no copy ever holds another expert's bytes", w1 == 0 && r1 > 0, fmt("%ld of %ld copies wrong, %ld skipped", w1, r1, s1));
+    }
+    {   // the engine: every copy-out of a card block into the RAM pool (ggml_rampool_put_begin_fork) goes through copy_out_ready first (bug-log 41 class)
+        std::string src, path = __FILE__;
+        path = path.substr(0, path.rfind('/') + 1) + "../src/llama-moecache-fork.cpp";
+        if (FILE * fp = fopen(path.c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
+        int n_sites = 0; std::string bad;
+        for (size_t at = src.find("ggml_rampool_put_begin_fork(src"); at != std::string::npos; at = src.find("ggml_rampool_put_begin_fork(src", at + 1)) {
+            n_sites++;
+            const size_t f0 = src.rfind("\nstatic ", at);
+            const size_t f1 = src.find("\n}\n", at);
+            if (f0 == std::string::npos || f1 == std::string::npos) { bad = "?"; continue; }
+            const std::string fn = src.substr(f0, f1 - f0);
+            const size_t ready = fn.find("copy_out_ready(");
+            if (ready == std::string::npos || ready > at - f0) { bad = src.substr(f0 + 1, src.find('(', f0) - f0 - 1); }
+        }
+        report("the engine: every card -> RAM copy-out waits for the uploads into its block (copy_out_ready before put_begin)", n_sites >= 2 && bad.empty(),
+               bad.empty() ? fmt("%d sites", n_sites) : "not gated: " + bad);
+    }
+    {   // the other half (write after read): an upload that bypasses pool_set / pool_copy (a ring 2d copy, a worker's no-sync copy) waits for the copy-outs
+        // of the bytes it overwrites first (pool_fence_wait), else the copy-out of the block's previous expert reads the new expert's bytes
+        std::string src, path = __FILE__;
+        path = path.substr(0, path.rfind('/') + 1) + "../src/llama-moecache-fork.cpp";
+        if (FILE * fp = fopen(path.c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
+        int n_sites = 0; std::string bad;
+        for (const char * pat : { "ggml_backend_tensor_set_2d_async(rb, dsts[k]", " ns(dsts[k]" }) {
+            for (size_t at = src.find(pat); at != std::string::npos; at = src.find(pat, at + 1)) {
+                n_sites++;
+                size_t ln = at;   // the start of the third line above the site
+                for (int i = 0; i < 3 && ln > 0; ++i) { ln = src.rfind('\n', ln - 1); if (ln == std::string::npos) { ln = 0; break; } }
+                if (src.substr(ln, at - ln).find("pool_fence_wait(") == std::string::npos) { bad = src.substr(at, 60); }
+            }
+        }
+        report("the engine: every upload outside pool_set/pool_copy waits for the copy-outs of the bytes it overwrites (bug-log 41 class, write side)", n_sites >= 3 && bad.empty(),
+               bad.empty() ? fmt("%d sites", n_sites) : "not fenced: " + bad);
     }
     {   // the engine: every async copy into the pool on an upload stream (rb: a ring stream) goes through the one door, pool_dma_hold, and arms its job
         std::string src, path = __FILE__;

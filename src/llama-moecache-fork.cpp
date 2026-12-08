@@ -2799,6 +2799,14 @@ static ggml_backend_t evict_be(ggml_backend_dev_t dev) {
     g_ev_be.push_back({ dev, ggml_backend_dev_init(dev, nullptr) });
     return g_ev_be.back().second;
 }
+static bool evict_events(ggml_backend_dev_t dev) {   // the card's backend has events (asked once per card: the props call asks the driver for free memory too). g_ev_mtx held
+    static std::vector<std::pair<ggml_backend_dev_t, bool>> known;
+    for (const auto & x : known) { if (x.first == dev) { return x.second; } }
+    ggml_backend_dev_props pr;
+    ggml_backend_dev_get_props(dev, &pr);
+    known.push_back({ dev, pr.caps.events });
+    return pr.caps.events;
+}
 static ggml_backend_event_t evict_event(ggml_backend_dev_t dev) {
     for (size_t i = 0; i < g_ev_free.size(); ++i) { if (g_ev_free[i].first == dev) { auto e = g_ev_free[i].second; g_ev_free.erase(g_ev_free.begin() + i); return e; } }
     return ggml_backend_event_new(dev);
@@ -2833,11 +2841,22 @@ static void evict_drain() {
     }
     g_fences.clear();
 }
+static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, ggml_backend_t be);   // below, by the range map
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     if (!mc->rp_on || !lo.pub.host_table) { return; }
     if (t_swap_defer) { t_swap_victim = v; return; }   // the upload into this slot copies it out first (swap_out_victim)
     const int32_t tv = ((const int32_t *) lo.pub.host_table->data)[v];
     if (tv < 0 || tv == lo.pub.n_slots || tv == lo.pub.n_slots + 1) { return; }   // on the CPU / in the JIT pool: no card copy
+    ggml_backend_t wbe = nullptr;   // the block's card's evict stream (events: its copies wait on the GPU for the uploads still landing in the block)
+    for (int k = 0; k < lo.pub.n_sl && !wbe; ++k) {
+        const ggml_tensor * c = lo.pub.c[k];
+        if (!c || !c->buffer) { continue; }
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer));
+        std::lock_guard<std::mutex> lk(g_ev_mtx);
+        if (evict_events(dev)) { wbe = evict_be(dev); }
+        break;
+    }
+    if (!copy_out_ready(mc, lo, b, wbe)) { return; }   // the bytes are not the expert's yet (bug-log 41)
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
         ggml_tensor * c = lo.pub.c[k];
@@ -2849,7 +2868,10 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
         std::lock_guard<std::mutex> lk(g_ev_mtx);
         ggml_backend_t be = evict_be(dev);
         ggml_backend_event_t ev = be ? evict_event(dev) : nullptr;
-        if (!ev) { ggml_backend_tensor_get(c, dst, off, n); ggml_rampool_put_end_fork(src, v, true); continue; }
+        if (!ev) {   // a blocking copy: the GPU-side waits above were queued on the evict stream, so it runs after them
+            if (wbe) { ggml_backend_synchronize(wbe); }
+            ggml_backend_tensor_get(c, dst, off, n); ggml_rampool_put_end_fork(src, v, true); continue;
+        }
         ggml_backend_tensor_get_async(be, c, dst, off, n);
         ggml_backend_event_record(ev, be);
         const char * p = (const char *) c->data + off;
@@ -2860,6 +2882,7 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
 static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) {
     if (li >= mc->layers.size() || e < 0) { return; }
     layer_state & lo = mc->layers[li];
+    if (!copy_out_ready(mc, lo, slot, nullptr)) { return; }   // blocking copies below: an upload still landing in the slot is synchronized first (bug-log 41)
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
         ggml_tensor * c = lo.pub.c[k];
@@ -3608,6 +3631,29 @@ static bool pool_try_enter(const moe_cache::alias_pool & ap, size_t lo, size_t h
 static void pool_leave(const moe_cache::alias_pool & ap, size_t lo, size_t hi, bool w) { g_ranges.leave(&ap, lo, hi, w); }
 // an async DMA's fence (the ring stream's event recorded behind its copies, cs_copy): a mover over its range waits here for those copies only
 static void pool_fence_sync(const void * f) { ggml_backend_event_synchronize((ggml_backend_event_t) const_cast<void *>(f)); }
+// a card -> RAM copy-out of block b of lo (evict_to_ram, swap_out_victim) after every DMA still writing the block (bug-log 41, poolx_ranges::read_after_writes):
+// be: the stream the copies run on, it waits for each ring upload's fence on the GPU (the host goes on); nullptr: blocking copies, each fence is synchronized here.
+// false: an upload into the block is still being queued or written by another thread: no copy (the RAM pool reads the expert from the file when it is wanted)
+static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, ggml_backend_t be) {
+    size_t blo = 0, bhi = 0;
+    const moe_cache::alias_pool * ap = slot_range(mc, lo, b, blo, bhi);
+    if (!ap) { return true; }
+    int nf = 0;
+    const bool ok = g_ranges.read_after_writes(ap, blo, bhi, [&](const void * f) {
+        nf++;
+        if (be) { ggml_backend_event_wait(be, (ggml_backend_event_t) const_cast<void *>(f)); } else { pool_fence_sync(f); }
+    });
+    if (nf > 0 || !ok) {   // the measuring line: how often a copy-out met an upload still in flight (each one was a RAM block with another expert's bytes before)
+        static std::atomic<int64_t> n_wait{0}, n_skip{0};
+        static std::atomic<int> said{0};
+        const int64_t w = n_wait += nf, s = n_skip += ok ? 0 : 1;
+        if (said++ < 16) {
+            LLAMA_LOG_WARN("moe-cache: copy-out to RAM: il %d block %d %s (so far: %lld waits for an upload into a copied block, %lld copies skipped)\n", lo.pub.il, b,
+                           ok ? "waits for the upload still landing in it" : "skipped, an upload into it is still being queued", (long long) w, (long long) s);
+        }
+    }
+    return ok;
+}
 static void pool_move_begin(const moe_cache::alias_pool & ap, size_t lo, size_t hi) {
     if (!g_ranges.move_begin(&ap, lo, hi, 10, pool_fence_sync)) {
         // going on would copy under a DMA or a graph still reading the range: corrupt rows or a corrupt expert block, found many tokens later. Stop here with the numbers.
@@ -15212,6 +15258,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             const cuda_set_nosync_t ns = cuda_set_nosync_for(dsts[k]->buffer);
                             if (ns) {
                                 const size_t doff = slot_off(dsts[k], ls, j.slot);
+                                pool_fence_wait(nullptr, (const char *) dsts[k]->data + doff, sz);   // the slot's previous expert copied out first (bug-log 41; pool_set does the same)
                                 ns(dsts[k], pinned ? pinned : src_expert_ptr(srcs[k], (int32_t) j.expert), doff, sz);
                                 nosync_used = true;
                             }
@@ -15230,7 +15277,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 // the chunk source stays put as well (pinned copy or the model's mapping): queue the chunk, the job syncs once at its end.
                                 // The budget wait above still paces the chunks, which is all the per-chunk sync was good for here.
                                 const cuda_set_nosync_t ns = cuda_set_nosync_for(dsts[k]->buffer);
-                                if (ns) { ns(dsts[k], src + off, dst + off, std::min(ch, sz - off)); nosync_used = true; }
+                                if (ns) { pool_fence_wait(nullptr, (const char *) dsts[k]->data + dst + off, std::min(ch, sz - off)); ns(dsts[k], src + off, dst + off, std::min(ch, sz - off)); nosync_used = true; }
                                 else    { pool_set(nullptr, dsts[k], src + off, dst + off, std::min(ch, sz - off)); }
                             }
                         }
@@ -17893,6 +17940,9 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
                 for (size_t m = 0; m < n && k == 0; ++m) { guard_ring_queued(mc, li, cps[i + m].e, cps[i + m].b); }
                 if (n == 1) { guard_ring_note(mc, (const char *) dsts[k]->data + off_of(cps[i].b, B), (size_t) mc->cs_pos[li], link); }
             }
+            // the run's blocks are written only after the copy-outs of their previous experts read them (bug-log 41, write after read: a stolen block's
+            // evict copy waits for the ring's earlier upload, so this write must wait for that copy): a GPU-side wait, the host goes on
+            pool_fence_wait(rb, (const char *) dsts[k]->data + off_of(cps[i].b, B), n * B);
             ggml_backend_tensor_set_2d_async(rb, dsts[k], rpp ? rpp : dr ? dr : src_expert_ptr(srcs[k], (int32_t) cps[i].e), off_of(cps[i].b, B), sz, n, B, sz);
             src_settle(rb);
             // a run from the tensor itself: each slice's past bytes are the next expert's first bytes, one strided copy for the run (one copy per expert was 12461 copies
