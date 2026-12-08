@@ -5519,6 +5519,12 @@ def set_overrides(a):
     for k in ("prompt", "tokens", "ctx", "pidx", "repeat", "clamp", "vary", "par", "lead", "chat", "nothink", "gen", "canary", "canary_k", "state_from"):
         if getattr(a, k, None) is not None:
             OVR[k] = getattr(a, k)
+    # reasoning off by default (user 2026-12-08: "force thinking off everywhere ... to stay deterministic, comparing answers"): greedy answers of two
+    # builds or two requests are compared from their first character; a thinking preamble parted at char 34-68 between equal no-draft runs (W10 rows
+    # 42898, 42950) and the MTP loop was inside it. A cell that measures thinking itself says --think. Best-prompt cells (PERF_PTOK: an exact stored
+    # prompt length) keep their request as stored: the template's switch adds tokens (MiMo +2, bug-log 2026-11-18)
+    if not getattr(a, "think", False) and not os.environ.get("PERF_PTOK"):
+        OVR.setdefault("nothink", True)
     if OVR.get("gen") is not None: a.test = "gen"   # --gen on any run: generated prompts in place of the test's own
     if getattr(a, "test", None) in ALIAS_TOKENS and "tokens" not in OVR:
         OVR["tokens"] = ALIAS_TOKENS[a.test]   # alias that fixes the output length (edit4c alone defaults to 128)
@@ -6691,7 +6697,8 @@ def add_overrides(sub):
                      help="pf tests: about N tokens of the source with 5 record codes hidden in it and a question at the end; the answer is checked exactly (a wrong code fails the row)")
     sub.add_argument("--canary-k", type=int, metavar="K", help="--canary: K records spread over the prompt (default 5): the wrong ones' token positions name the passes that computed them")
     sub.add_argument("--state-from", metavar="DIR", help="put a saved learned state back before the server starts (a state_snap path of runs.db: moe-state.ini and the model's globalhot.ini of a best run)")
-    sub.add_argument("--nothink", action="store_const", const=True, help="chat tests (tetrisc, edit4c ...): reasoning off (chat_template_kwargs enable_thinking=false), the answer is the text itself")
+    sub.add_argument("--nothink", action="store_const", const=True, help="reasoning off (the default now; kept for old list rows): chat_template_kwargs enable_thinking=false and reasoning_effort none")
+    sub.add_argument("--think", action="store_true", help="reasoning on (the template's default): only cells that measure the thinking itself")
     sub.add_argument("--lead", type=int, help="first a request with a prompt of about N tokens to the same server, then the measured one (the KV grows, then shrinks)")
     sub.add_argument("--repeat", type=int, help="send the request this many times to the same server and report the last one (warm: kernels loaded, pinned buffers touched, pages mapped); the first one's speed goes to the note as first_pp")
     sub.add_argument("--par", type=int, help="send N identical requests at once (start the server with -np N too, e.g. --variant 'v=-np 10'); the row is the aggregate: generated tokens of all requests over the wall time, prompt tokens of all over the longest prompt phase; a failed request fails the run")
@@ -11577,6 +11584,7 @@ def remote_extra_flags(extra):
     if (c := re.search(r"--canary\s+(\S+)", extra)): out += ["--canary", c.group(1)]
     if (k := re.search(r"--canary-k\s+(\d+)", extra)): out += ["--canary-k", k.group(1)]
     if re.search(r"--nothink\b", extra): out += ["--nothink"]
+    if re.search(r"--think\b", extra): out += ["--think"]   # reasoning on for this remote cell (off is the default there too)
     return out
 
 
@@ -11719,7 +11727,7 @@ def cmd_cell(a):
         args += " --moe " + hog
     out = os.path.join(Q5, f"{a.tag}-{a.test}.run.out")
     cmd = ["timeout", "5400", sys.executable, os.path.abspath(__file__), "bench", "--models", a.model, "--builds", a.builds, "--variant", "v=" + args, "--variants", "v",
-           "-t", a.test, "-n", str(a.n), "--no-probe", "--campaign", f"{a.tag}-{a.test}"] + (["--keep-loops"] if a.keep_loops else []) + (["--warm"] if a.warm else []) + (["--keep-server"] if a.keep_server else []) + (["--clean-state"] if a.clean_state else []) + (["--wrap", a.wrap] if a.wrap else []) + (["--ctx", str(a.ctx)] if a.ctx else []) + (["--tokens", str(a.tokens)] if a.tokens else []) + (["--lead", str(a.lead)] if a.lead else []) + (["--clamp", str(a.clamp)] if a.clamp else []) + (["--vary"] if getattr(a, "vary", None) else []) + (["--prompt", a.prompt] if getattr(a, "prompt", None) else []) + (["--chat", a.chat] if getattr(a, "chat", None) else []) + (["--nothink"] if getattr(a, "nothink", None) else []) + (["--canary", str(a.canary)] if getattr(a, "canary", None) else []) + (["--canary-k", str(a.canary_k)] if getattr(a, "canary_k", None) else []) + (["--gen", a.gen] if getattr(a, "gen", None) is not None else []) + (["--state-from", a.state_from] if getattr(a, "state_from", None) else [])
+           "-t", a.test, "-n", str(a.n), "--no-probe", "--campaign", f"{a.tag}-{a.test}"] + (["--keep-loops"] if a.keep_loops else []) + (["--warm"] if a.warm else []) + (["--keep-server"] if a.keep_server else []) + (["--clean-state"] if a.clean_state else []) + (["--wrap", a.wrap] if a.wrap else []) + (["--ctx", str(a.ctx)] if a.ctx else []) + (["--tokens", str(a.tokens)] if a.tokens else []) + (["--lead", str(a.lead)] if a.lead else []) + (["--clamp", str(a.clamp)] if a.clamp else []) + (["--vary"] if getattr(a, "vary", None) else []) + (["--prompt", a.prompt] if getattr(a, "prompt", None) else []) + (["--chat", a.chat] if getattr(a, "chat", None) else []) + (["--nothink"] if getattr(a, "nothink", None) else []) + (["--think"] if getattr(a, "think", False) else []) + (["--canary", str(a.canary)] if getattr(a, "canary", None) else []) + (["--canary-k", str(a.canary_k)] if getattr(a, "canary_k", None) else []) + (["--gen", a.gen] if getattr(a, "gen", None) is not None else []) + (["--state-from", a.state_from] if getattr(a, "state_from", None) else [])
     env = dict(os.environ, PERF_LD_EXTRA=U, NVIDIA_SMI=SMI, PERF_LOG=LOG_LETTERS)   # r unless the caller set PERF_LOG (PERF_LOG=rp run ...: the periodic cache stats reach the server's --moe log=)
     if os.path.ismount("/mnt/huge1g") and not nomount and not too_big: env["GGML_CUDA_HUGEFS"] = "/mnt/huge1g"   # no pool mounted: the binary pins from ordinary RAM
     if env.get("PERF_WATCH"): env.setdefault("PERF_ANSWER", os.path.join(Q5, f"{a.tag}-{a.test}.answer.txt"))   # debug cells: the text the server streamed, kept even when it crashed or the cell was stopped
@@ -14628,7 +14636,8 @@ if __name__ == "__main__":
     rc.add_argument("--clamp", type=int, default=0)
     rc.add_argument("--canary", type=lambda v: int(float(v[:-1]) * 1000) if v.lower().endswith("k") else int(v), default=0, help="the list row's --canary: the prompt built and scored here")
     rc.add_argument("--canary-k", type=int, default=0)
-    rc.add_argument("--nothink", action="store_true")
+    rc.add_argument("--nothink", action="store_true", default=True)   # reasoning off by default, as local cells
+    rc.add_argument("--think", dest="nothink", action="store_false")
     sp.add_parser("schedule", help="set the GPU power limits and the CPU clock cap to the day/night schedule now (night: 2 GHz CPU, until NIGHT_END_H)")
     rm = sp.add_parser("remote", help="a server test on a machine reached over ssh: remote ID push BUILD... | remote ID test BUILD --model PATH (server and request run there, files tailed here)")
     rm.add_argument("id", help="a machine from `run.py machine` (the ssh target may be an alias from ~/.ssh/config)")
@@ -14753,7 +14762,8 @@ if __name__ == "__main__":
     ce.add_argument("--hog-gpu", help="GiB left free on every GPU (faked by the server, nothing held: --moe sim-vram=MiB), simulates a smaller card")
     ce.add_argument("--hog-ram", help="GiB of RAM left free (--moe sim-ram=MiB)")
     ce.add_argument("--env", action="append", help="KEY=VALUE for the bench run (e.g. PERF_PPL_CHUNKS=12), repeatable")
-    ce.add_argument("--nothink", action="store_const", const=True, help="chat tests: reasoning off (enable_thinking=false)")
+    ce.add_argument("--nothink", action="store_const", const=True, help="reasoning off (the default now; kept for old list rows)")
+    ce.add_argument("--think", action="store_true", help="reasoning on: only cells that measure the thinking itself")
     ce.add_argument("--gen", help="bench --gen: generated prompts, repetition k = prompt k")
     ce.add_argument("--lead", type=int, help="a request of about N prompt tokens first, same server")
     ce.add_argument("--prompt", help="prompt text or @file instead of the test's own")
