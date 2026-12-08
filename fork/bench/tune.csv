@@ -17139,3 +17139,118 @@ ts,commit,line
 2026-12-08 14:04:35,d5fed867f,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.59 3:11.16 -> 3 (not sure: the value in use stays, 8 slices each)"
 2026-12-08 14:04:45,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-12-08 14:04:45,d5fed867f,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.59 3:11.16 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 14:09:28,d5fed867f,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0 WAIT_SWAPS=0; the others are tuned first
+2026-12-08 14:11:47,d5fed867f,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0 WAIT_SWAPS=0; the others are tuned first
+2026-12-08 14:15:55,d5fed867f,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0 WAIT_SWAPS=0; the others are tuned first
+2026-12-08 14:17:56,d5fed867f,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0 WAIT_SWAPS=0; the others are tuned first
+2026-12-08 14:46:34,3b3665287,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 14:46:47,3b3665287,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 14:51:22,3b3665287,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0 WAIT_SWAPS=0; the others are tuned first
+2026-12-08 14:53:40,3b3665287,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0 WAIT_SWAPS=0; the others are tuned first
+2026-12-08 15:03:42,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:03:53,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:04:59,37832c5a1,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:05:12,37832c5a1,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:06:18,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:06:28,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:12:19,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:12:32,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:13:38,b23da83b0,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:13:48,b23da83b0,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:14:54,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:15:05,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:16:16,b23da83b0,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:16:16,b23da83b0,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:16.33 3:15.02 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:16:16,b23da83b0,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:17.54 1:11.20 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:16:28,b23da83b0,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:16:28,b23da83b0,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:16.33 3:15.02 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:16:28,b23da83b0,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:17.54 1:11.20 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:18:12,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:18:23,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:19:29,b23da83b0,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:19:43,b23da83b0,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:20:48,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:20:59,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:22:05,b23da83b0,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:22:17,b23da83b0,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:23:23,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:23:23,d5fed867f,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.92 3:10.13 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:23:33,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:23:33,d5fed867f,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.92 3:10.13 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:23:33,d5fed867f,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:17.54 1:9.63 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:29:17,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:29:27,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:30:31,2832c2c7d,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:30:31,2832c2c7d,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.62 3:9.98 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:30:41,2832c2c7d,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:30:41,2832c2c7d,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.62 3:9.98 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:30:41,2832c2c7d,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:16.76 1:9.46 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:31:47,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:31:58,d5fed867f,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:33:03,2832c2c7d,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:33:03,2832c2c7d,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.55 3:9.92 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:33:13,2832c2c7d,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:33:13,2832c2c7d,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:10.55 3:9.92 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:33:13,2832c2c7d,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:23.76 1:9.86 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-08 15:37:54,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:38:08,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:38:57,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:39:13,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:39:57,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:40:25,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:41:38,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:42:34,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:44:34,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:46:17,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:48:04,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:49:34,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:50:53,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:51:56,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:53:17,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:54:23,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:55:21,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:56:04,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:57:02,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:57:44,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:58:51,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 15:59:02,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:01:35,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:02:54,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:03:58,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:04:19,f6f9d298c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:09:46,2832c2c7d,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:09:59,2832c2c7d,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:11:04,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:11:14,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:12:21,2832c2c7d,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:12:32,2832c2c7d,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:13:39,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:13:49,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:16:02,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:16:18,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:17:03,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:17:32,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:18:44,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:19:41,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:21:40,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:23:23,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:25:10,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:26:40,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:27:58,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:29:02,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:30:22,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:31:26,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:32:25,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:33:07,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:34:04,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:34:46,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:36:08,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:36:19,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:38:51,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:40:02,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:41:05,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 16:41:27,ff9808a69,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-08 17:11:16,5af26f1644,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=3 WAIT_SWAPS=1; the others are tuned first
+2026-12-08 17:11:23,5af26f1644,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=3 WAIT_SWAPS=1; the others are tuned first
+2026-12-08 17:12:14,ff9808a69,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=3 WAIT_SWAPS=1; the others are tuned first
+2026-12-08 17:12:21,ff9808a69,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=3 WAIT_SWAPS=1; the others are tuned first
