@@ -410,6 +410,7 @@ llama_build_and_test(test-chat-template.cpp  LABEL behavior)
 # debug tool for chat template differential analysis (not registered as a test, run it manually)
 llama_build(test-chat-analysis.cpp)
 llama_build_and_test(test-log.cpp  LABEL behavior)
+llama_build_and_test(test-log-drain-fork.cpp)   # an abort keeps the log lines queued before it (bug-log 52: CUDA error detail lost)
 llama_build_and_test(
     test-peg-parser.cpp
     peg-parser/simple-tokenize.cpp

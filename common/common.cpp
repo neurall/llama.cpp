@@ -1969,6 +1969,9 @@ static void moe_auto_log_cb(enum ggml_log_level level, const char * text, void *
     (void) ud;
 }
 static void moe_auto_abort_cb(const char * msg) {
+    // the log writes on a worker thread: lines still queued die with the process (bug-log 52, ds4 nodsplit: ggml_cuda_error's device, function and statement
+    // lines never reached the server log, only "CUDA error"). The flush drains the queue up to here (and the log goes on for the lines below)
+    common_log_flush(common_log_main());
     ggml_log_callback cur = nullptr; void * cur_ud = nullptr;
     ggml_log_get(&cur, &cur_ud);
     const bool err_known = g_moe_log_on && cur == moe_auto_log_cb && g_moe_last_err[0] != 0;   // a later log_set replaced the wrapper: cause unknown, the old rule
