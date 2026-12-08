@@ -1303,6 +1303,10 @@ rp_ev_query_t rp_ev_query(ggml_backend_dev_t dev) {   // the backend's non-block
     for (const auto & x : m) { if (x.first == dev) { return x.second; } }
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
     const rp_ev_query_t q = reg ? (rp_ev_query_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_event_query_fork") : nullptr;
+    if (!q && dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {   // bug-log 44: an absent hook was silent and no hold went without a wait
+        GGML_LOG_WARN("rampool: %s has no event query hook: RAM blocks held for its async copies are released only at waits (between requests, at lends)\n",
+                      ggml_backend_dev_name(dev));
+    }
     m.push_back({ dev, q });
     return q;
 }

@@ -8764,7 +8764,7 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (strcmp(name, "ggml_backend_cuda_set_room_fork") == 0) {
         return (void *)ggml_backend_cuda_set_room_fork;
     }
-    if (strcmp(name, "ggml_backend_fork_event_query_fork") == 0) {   // the generic name every backend registers (ggml-rampool-fork.cpp rp_ev_query)
+    if (strcmp(name, "ggml_backend_cuda_event_query_fork") == 0) {   // asked as ggml_backend_fork_event_query_fork (ggml-rampool-fork.cpp rp_ev_query): the prefix rewrite above maps it here; the neutral name itself never reaches this table (bug-log 44)
         return (void *)ggml_backend_cuda_event_query_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_nvtx_push_fork") == 0) {
