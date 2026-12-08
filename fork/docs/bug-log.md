@@ -1438,3 +1438,4 @@ Suspects the user named and their traps: growing and shrinking KV (zone and ring
   - `ggml_backend_sched_new` 0.2-1.3 GiB (scheduler arrays sized by the graph budget: same root as the meta buffer).
   - the RAM pool's reader run buffers (K3.1 0.97 GiB in 31), slot checkpoints (fixed in t19), row reader (fixed in t19).
 - **Order (advisor 03:05):** bug 41 (NaN) first, 29b second, then this. Next build t20 carries 41 + 40's graph-budget root fix together.
+- **03:30, t19 with the NaN scan (`GGML_SCHED_NAN_CHECK=1`, every split checked, so every split drained):** both requests pass (rows 43585, 43586). Same signature as 29b under guard: a race that a drain per split hides, not a bad layout. t3 had the same overlapping +76.3 MiB zone move and passed at day. Night controls t3, t9 on the plain cell follow (chain98).
