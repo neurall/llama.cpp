@@ -15830,3 +15830,5 @@ ds4fix-rg-ppl-qni4-ppl,2026-12-08 19:31:05,bench /m/q/4/Qwen3.8-Flash-Next-UD-IQ
 ds4fix-rg-ppl-ink2m-ub512-ppl,2026-12-08 19:33:32,bench /m/i/3/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf builds ds4fix variants v test ppl n=2,,
 ds4fix-smoke-hy4-2k-pf2k1k,2026-12-08 19:35:34,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds ds4fix variants v test pf2k n=2,,
 ds4fix-smoke-mm31-2k-pf2k1k,2026-12-08 19:36:50,bench /mk1/mm31/MiniMax-M3.1-Flash-UD-IQ3_XXS-00001-of-00005.gguf builds ds4fix variants v test pf2k n=2,,
+ds4fix-smoke-q3moe-2k-pf2k1k,2026-12-08 19:44:08,bench /mw5/dl/q3moe/Qwen3-30B-A3B-Q4_K_M.gguf builds ds4fix variants v test pf2k n=2,,
+ds4fix-smoke-q3next-2k-pf2k1k,2026-12-08 19:44:54,bench /mw5/dl/q3next/Qwen3-Next-80B-A3B-Instruct-IQ4_XS.gguf builds ds4fix variants v test pf2k n=2,,
