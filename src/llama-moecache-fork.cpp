@@ -2854,6 +2854,7 @@ thread_local bool    t_swap_defer  = false;
 struct pool_fence { const char * lo, * hi; ggml_backend_event_t ev; ggml_backend_dev_t dev; const ggml_tensor * src; int32_t e; const char * ram; };
 static std::mutex g_ev_mtx;
 static std::vector<pool_fence> g_fences;
+static std::atomic<size_t> g_fence_n{0};   // g_fences.size(), read without the lock: the door's host-write hook skips the lock when no copy-out is in flight
 static std::vector<std::pair<ggml_backend_dev_t, ggml_backend_t>> g_ev_be;   // the evict stream per card
 static std::vector<std::pair<ggml_backend_dev_t, ggml_backend_event_t>> g_ev_free;   // spare events per card
 static ggml_backend_t evict_be(ggml_backend_dev_t dev) {
@@ -2889,6 +2890,7 @@ static int pool_fence_wait(ggml_backend_t be, const void * p, size_t n) {   // t
         g_ev_free.push_back({ f.dev, f.ev });
         g_fences.erase(g_fences.begin() + i);
     }
+    g_fence_n.store(g_fences.size(), std::memory_order_release);
     return nw;
 }
 // The door's VRAM side (bug-log class "uncoordinated access to pool memory", W1): bytes [lo, hi) of a card's pool change owner (a lend to the graph, the KV
@@ -2931,6 +2933,7 @@ static void evict_drain() {
         g_ev_free.push_back({ f.dev, f.ev });
     }
     g_fences.clear();
+    g_fence_n.store(0, std::memory_order_release);
 }
 static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, ggml_backend_t be);   // below, by the range map
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
@@ -2970,6 +2973,7 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
         ggml_backend_event_record(ev, be);
         const char * p = (const char *) c->data + off;
         g_fences.push_back({ p, p + n, ev, dev, src, v, dst });
+        g_fence_n.store(g_fences.size(), std::memory_order_release);
     }
 }
 // the worker's half of a swap: the replaced expert's slices card -> RAM block, before the upload overwrites its slot
@@ -3961,6 +3965,24 @@ static void led_cuda_graph_hook(int device, const void * graph, const char * wha
 }
 
 // --moe ledger=1 logs, besides our own writers, what ggml and the graphs write (user 2026-11-16: "it only sees the engine's own writes? so fix that"): ggml-w lines for
+// The door for ggml's own host-side writes (tensor set, memset, copy, CUDA's init_tensor padding clear: every one reaches ggml_backend_fork_pool_access
+// before it is made). They run outside the graph's stream: CUDA's tensor_set goes on cudaStreamPerThread, so the lend's GPU-side wait (pool_hand_over on
+// the graph's stream) never ordered them, and a graph input written into lent bytes overwrote an expert a copy-out card -> RAM still read (the RAM pool
+// kept a mix: bug-log 29b, 42). The host waits for the copy-outs over exactly these bytes; no copy-out in flight: one atomic load.
+static std::atomic<int64_t> g_ho_write{0};
+static void pool_door_access(const ggml_tensor * t, const void * ptr, size_t len, const char * op) {
+    if (door_on() && g_fence_n.load(std::memory_order_acquire) > 0) {
+        if (const int n = pool_fence_wait(nullptr, ptr, len)) {
+            const int64_t k = (g_ho_write += n);
+            static std::atomic<int> said{0};
+            if (said++ < 16) {
+                LLAMA_LOG_WARN("pool-door: %s of %s (%.2f MiB) waited for %d copies card -> RAM still reading its bytes (so far %lld)\n",
+                               op, t && t->name[0] ? t->name : "?", len / 1048576.0, n, (long long) k);
+            }
+        }
+    }
+    if (guard_level() > 0 || led_on()) { pool_guard_access(t, ptr, len, op); }
+}
 // ggml's tensor set, memset and copy into the pool (pool_guard_access), and per split one node-w line per pool range a node writes (card, byte range, split, node, op,
 // tensor name; an indexed write, SET_ROWS, is logged as the range its rows may fall in). ledger=2 adds one node-r line per input a node reads there. A split seen before (same
 // uid, so the same addresses) gives one split-replay line. So `fork/pool_ledger.py LEDGER --addr CARD:MIB` answers who last wrote and who read a byte. Debug only: 5-10
@@ -15824,8 +15846,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             static const int vg = [] { const char * e = moe_opt("vram-guard"); return e ? atoi(e) : 1; }();
             ggml_backend_vram_guard_fork(vg);
         }
-        if (guard_level() > 0 || led_on()) {   // the ledger logs ggml's own writes into the pool too (ggml-w lines)
-            ggml_backend_fork_set_pool_access(pool_guard_access);
+        if (guard_level() > 0 || led_on()) {   // the ledger logs ggml's own writes into the pool too (ggml-w lines); the door waits for copy-outs under them
+            ggml_backend_fork_set_pool_access(pool_door_access);
+        } else if (door_on()) {
+            ggml_backend_fork_set_pool_access(pool_door_access);
         }
         if (guard_level() > 0) {
             LLAMA_LOG_WARN("%s: pool guard on (--moe guard=%d): ggml's own writes into the pool are checked against their owners, %s\n", __func__, guard_level(),
