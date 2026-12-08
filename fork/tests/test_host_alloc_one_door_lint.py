@@ -68,6 +68,19 @@ for rel, n in sorted(seen.items()):
     if n > want:
         bad.append(f"{rel}: {n} pinned host allocations outside a buffer, {want} reviewed: review the new one (does it ask the RAM pool?) and add it here")
 
+# (4) bug-log 40: host memory kept past a request outside any buffer (a thread's bounce buffer, a slot's checkpoint, a saved prompt state) asks the door
+# before it allocates and clears the mark after. Each kept site, by the function that allocates it:
+KEPT = {"src/llama-rowread-fork.cpp": r"uint8_t \* page_alloc\(size_t n\) \{(.*?)\n\}",
+        "common/common.cpp": r"void common_prompt_checkpoint::update_tgt\((.*?)\n\}",
+        "common/common.cpp#dft": r"void common_prompt_checkpoint::update_dft\((.*?)\n\}",
+        "tools/server/server-slot-sched.cpp": r"(const bool asked = ggml_backend_host_ask_fork\(state_size_tgt \+ state_size_dft\);.*?ggml_pheap_lent_fork\(false\))"}
+for rel, rx in KEPT.items():
+    f = rel.split("#")[0]
+    m = re.search(rx, open(f"{TREE}/{f}", errors="replace").read(), re.S)
+    body = m.group(1) if m else ""
+    if "ggml_backend_host_ask_fork(" not in body or "ggml_pheap_lent_fork(false)" not in body:
+        bad.append(f"{rel}: host memory kept past a request is not asked of the RAM pool (ggml_backend_host_ask_fork ... ggml_pheap_lent_fork(false))")
+
 for b in bad: print(f"FAIL: {b}")
 if bad: sys.exit(1)
 print(f"test_host_alloc_one_door_lint: host buffers ask the RAM pool in one place; {sum(seen.values())} reviewed pinned sites outside buffers")
