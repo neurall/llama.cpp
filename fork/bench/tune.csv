@@ -17254,3 +17254,4 @@ ts,commit,line
 2026-12-08 17:11:23,5af26f1644,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=3 WAIT_SWAPS=1; the others are tuned first
 2026-12-08 17:12:14,ff9808a69,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=3 WAIT_SWAPS=1; the others are tuned first
 2026-12-08 17:12:21,ff9808a69,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=3 WAIT_SWAPS=1; the others are tuned first
+2026-12-08 18:03:40,b972251d6,moe-cache: self-tune: 2 of 4 knobs start at their stored verdicts UPLOAD_WAIT=0 WAIT_SWAPS=0; the others are tuned first

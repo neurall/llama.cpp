@@ -7094,6 +7094,8 @@ def cmd_publish(a):
     import runcheck   # no release while a row of the day, any machine, is flagged and has no recorded cause
     pend = runcheck.pending(RUNS_DB, time.strftime("%F 00:00:00"))
     unread = runcheck.unread(RUNS_DB, time.strftime("%F 00:00:00"))
+    if unread and getattr(a, "skip_judge", None):   # user 2026-12-08: the unread rows are other builds' (the release binary has none yet): say why, go on
+        print(f"publish: {len(unread)} answers of today not read by the judge, skipped: {a.skip_judge}", flush=True); unread = []
     if unread: sys.exit(f"publish: {len(unread)} answers of today not read by the judge (run.py judge --local, run.py judge --sync): {unread[:20]}")
     if pend: sys.exit("publish: %d open rows today (run.py check): %s" % (len(pend), ", ".join(str(d["id"]) for d, _ in pend[:20])))
     rev = _git(tree, "rev-parse", "HEAD"); h = rev[:9]
@@ -14626,6 +14628,7 @@ if __name__ == "__main__":
     ck.set_defaults(fn=cmd_check)
     pu = sp.add_parser("publish", help="push the tree's branch to the fork (neurall) + runs.db; with --name the tag and the GitHub release from the REL_OUT archives")
     pu.add_argument("--tree", default="/p/bw/wt-rel"); pu.add_argument("--name"); pu.add_argument("--notes"); pu.add_argument("--replace", help="old release tag to delete first"); pu.add_argument("--no-vulkan", action="store_true", help="publish the -hip- archives without the Vulkan backend (user 2026-12-01: Vulkan broke on this build)")
+    pu.add_argument("--skip-judge", metavar="REASON", help="publish while today's answers are unread by the judge; the reason is printed (the rows are not this build's)")
     pu.add_argument("--local", action="store_true", help="only build the local branch runs-db (runs.db and fork/hotmaps), push nothing")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
