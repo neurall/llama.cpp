@@ -122,23 +122,42 @@ inline size_t unmap(ledger & L, void * a, size_t n) {
 }
 // the live bytes outside the pool's account (not lent)
 inline size_t outside_live(const ledger & L) { return L.live_b - L.lent_live_b; }
-// a site the GPU driver made for itself: every kept frame lies in a vendor runtime library (lazily loaded kernel modules, the BLAS library's own tables),
-// and none is a pinned-memory call (cuMemHostAlloc and the like: an allocation our code asked the driver for, which asks the pool itself or is a bug).
-// lib: each frame's library file name (nullptr: unknown), sym: its symbol (nullptr: none). A site with an unknown frame or one of ours is not the driver's
-inline bool driver_site(const char * const * lib, const char * const * sym, int d) {
+// a vendor runtime library (the GPU driver, its runtime and BLAS): by file name
+inline bool vendor_lib(const char * lib) {
     static const char * const vendor[] = { "libcuda.so", "libcudart.so", "libcublas", "libnvrtc", "libnvJitLink", "libnvidia-", "libamdhip64", "libhsa-runtime",
                                            "librocblas", "libhipblas", "libamd_comgr", "libvulkan", nullptr };
+    if (!lib) { return false; }
+    for (int k = 0; vendor[k]; ++k) { if (strncmp(lib, vendor[k], strlen(vendor[k])) == 0) { return true; } }
+    return false;
+}
+// a pinned-memory call: memory our code asked the driver for (it asks the pool itself, or it is a bug)
+inline bool pin_call(const char * sym) {
     static const char * const pin[] = { "cuMemHostAlloc", "cuMemAllocHost", "cuMemHostRegister", "cudaHostAlloc", "cudaMallocHost", "cudaHostRegister",
                                         "hipHostMalloc", "hipHostRegister", "hipMallocHost", nullptr };
-    if (d <= 0) { return false; }
-    for (int f = 0; f < d; ++f) {
-        if (!lib[f]) { return false; }
-        bool v = false;
-        for (int k = 0; vendor[k] && !v; ++k) { v = strncmp(lib[f], vendor[k], strlen(vendor[k])) == 0; }
-        if (!v) { return false; }
-        for (int k = 0; sym[f] && pin[k]; ++k) { if (strncmp(sym[f], pin[k], strlen(pin[k])) == 0) { return false; } }
-    }
-    return true;
+    if (!sym) { return false; }
+    for (int k = 0; pin[k]; ++k) { if (strncmp(sym, pin[k], strlen(pin[k])) == 0) { return true; } }
+    return false;
+}
+// a site the GPU driver made for itself while serving a call (lazily loaded kernel modules, the BLAS library's tables, its own pinned staging for a copy from
+// pageable memory): its first kept frame lies in a vendor library, and the call our code made into it (the last vendor frame before the first of ours) is
+// not a pinned-memory call; a pinned allocation is our request. Frames inside the driver may carry a pin symbol's name (dladdr names the nearest export:
+// "cuMemHostAlloc+0x20" inside a pageable copy's staging, t26): only the entry counts. All frames the driver's: any pin name makes it ours (no entry seen).
+// An unknown frame past the driver's is not taken for ours. lib: each frame's library file name (nullptr: unknown), sym: its symbol (nullptr: none)
+inline bool driver_site(const char * const * lib, const char * const * sym, int d) {
+    if (d <= 0 || !vendor_lib(lib[0])) { return false; }
+    int f = 0;
+    while (f < d && vendor_lib(lib[f])) { ++f; }
+    if (f == d) { for (int k = 0; k < d; ++k) { if (pin_call(sym[k])) { return false; } } return true; }
+    return lib[f] != nullptr && !pin_call(sym[f - 1]);
+}
+// the frames a site keeps out of a deep stack (d frames): from the start, unless the first D are all in vendor libraries (the driver's mapping inside
+// cuMemHostAlloc names only libcuda in 10 frames, t26): then from the last vendor frame before the first of ours, so the entry point and our caller show.
+// vendor[f]: frame f lies in a vendor library. Returns the first frame kept
+inline int keep_from(const bool * vendor, int d, int D) {
+    int f = 0;
+    while (f < d && vendor[f]) { ++f; }
+    if (f < D || f >= d) { return 0; }   // one of ours within the first D, or none at all: as captured
+    return f - 1;
 }
 // a site's live allocations not lent yet become lent: the pool gave their bytes after the fact (the GPU driver's own memory, settled at a request's end by
 // ggml_pheap_outside_settle_driver_fork); later frees and unmaps take them from the lent bytes as for any lent one. Returns the bytes settled

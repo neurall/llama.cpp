@@ -260,14 +260,21 @@ __attribute__((noinline)) void out_add(void * p, size_t n, int why) {   // not i
     if (!p || p == MAP_FAILED || mn == 0 || n < mn || t_in) { return; }
     t_in = true;
     const bool lent = t_lent;   // the pool gave these bytes before (ggml_pheap_lent_fork)
-    void * st[outside::D + 2];
-    const int d = backtrace(st, outside::D + 2);
+    void * st[64];
+    int d = backtrace(st, why == outside::W_MMAP ? 64 : outside::D + 2);
+    int k0 = 2;
+    if (why == outside::W_MMAP && d > outside::D + 2) {   // a mapping inside a driver call: past the driver's own frames to the caller (outside::keep_from)
+        bool v[64];
+        for (int f = 2; f < d; ++f) { Dl_info di; const char * fn = dladdr(st[f], &di) && di.dli_fname ? strrchr(di.dli_fname, '/') : nullptr; v[f - 2] = outside::vendor_lib(fn ? fn + 1 : nullptr); }
+        k0 = 2 + outside::keep_from(v, d - 2, outside::D);
+    }
+    if (d > k0 + outside::D) { d = k0 + outside::D; }
     bool fresh = false;
     int s;
     size_t live;
     {
         out_guard g;
-        s = outside::add(g_out, p, n, st + 2, d > 2 ? d - 2 : 0, why, lent, &fresh);
+        s = outside::add(g_out, p, n, st + k0, d > k0 ? d - k0 : 0, why, lent, &fresh);
         live = outside::outside_live(g_out);
         g_out_n.store(g_out.live_n, std::memory_order_relaxed);
     }
