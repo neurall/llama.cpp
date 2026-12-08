@@ -18734,6 +18734,16 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     moe_cache * mc = g_cache;
     if (mode <= 0 || !mc) { return; }
     if (mode < 3 && !(mode >= 2 && n_tokens >= 64) && !g_pp_mix_built && !g_pp_built) { return; }
+    // modes 3-4 check before every graph, but never spend more time checking than the run spent computing since the first check: a full read back of
+    // every cached expert took 16 s a graph on Ergo (12k prompt 52 min instead of 4). Bad bytes stay bad until their block is written again, so a skipped
+    // graph's damage is still found by the next check; the copy-outs (verify=4) are still checked one by one.
+    static int64_t t_spent = 0, t_run = 0, t_mark = 0, n_skip = 0;
+    if (mode >= 3) {
+        const int64_t now = ggml_time_us();
+        if (t_mark) { t_run += now - t_mark; }
+        t_mark = now;
+        if (t_spent > t_run) { n_skip++; return; }
+    }
     const int64_t t0 = ggml_time_us();
     ggml_backend_sched_synchronize(sched);
     for (int i = 0; i < mc->n_links; ++i) { if (mc->link_be[i]) { ggml_backend_synchronize(mc->link_be[i]); } }
@@ -18840,8 +18850,10 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             }
         }
     }
-    LLAMA_LOG_WARN("pool-verify: a %d-token graph: %zu cached experts read back and compared with the host's copy in %.0f ms: %zu slices bad, %zu only past the slice\n",
-            (int) n_tokens, n_read, (ggml_time_us() - t0) / 1e3, n_bad, n_bad_past);
+    const int64_t t1 = ggml_time_us();
+    LLAMA_LOG_WARN("pool-verify: a %d-token graph: %zu cached experts read back and compared with the host's copy in %.0f ms: %zu slices bad, %zu only past the slice"
+            " (%lld graphs skipped so far: checks kept within the run's own compute time)\n", (int) n_tokens, n_read, (t1 - t0) / 1e3, n_bad, n_bad_past, (long long) n_skip);
+    if (mode >= 3) { t_spent += t1 - t0; t_mark = t1; }
 }
 
 bool llama_moe_cache_pp_chain_pass_fork() { return g_pp_built || g_pp_k_built; }
