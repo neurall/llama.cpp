@@ -7342,9 +7342,11 @@ def cmd_build(a):
     if not os.path.exists(os.path.join(binp, "libomp.so")):   # the clang build links the LLVM OpenMP runtime dynamically; the image has it
         subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{binp}:/o", "llama-rel-el8", "bash", "-c", "cp -L /usr/lib64/libomp.so /o/libomp.so"],
                        capture_output=True)
-    for t in gate_tests:   # after libomp.so is in place (the binaries need it); from the tree's root: the lints read the sources
+    for t in gate_tests:   # after libomp.so is in place (the binaries need it)
         if not os.path.exists(os.path.join(binp, t)): continue
-        r = subprocess.run([os.path.join(binp, t)], cwd=W, capture_output=True, text=True, errors="replace")
+        # from the directory the test was compiled in: its lints find the sources through __FILE__, which ccache (CCACHE_BASEDIR) made relative to it
+        tcwd = os.path.join(B, "tests") if os.path.isdir(os.path.join(B, "tests")) else W
+        r = subprocess.run([os.path.join(binp, t)], cwd=tcwd, capture_output=True, text=True, errors="replace")
         if r.returncode != 0:
             bad = [l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l or "failed" in l][:12] or (r.stdout + r.stderr).splitlines()[-3:]   # no check failed: the loader's or the crash's own lines
             print(f"build {name}: FAILED, unit test {t} is red (exit {r.returncode}), no build is installed" + "".join("\n  " + l[:220] for l in bad), flush=True)
