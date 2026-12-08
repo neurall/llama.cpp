@@ -264,6 +264,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-fork-off.cpp)
     # the CUDA scratch the expert pool lends a graph, against what the real op takes (needs a CUDA card, skipped without one)
     llama_build_and_test(test-scratch-fork.cpp)
+    llama_build_and_test(test-hooks-fork.cpp)   # every scheduler hook call behind its NULL test (bug-log 52: mode=stock null call), source lint, no GPU
     # Vulkan's temporaries in a region of a lent buffer (needs a Vulkan card, skipped without one)
     llama_build_and_test(test-vk-scratch-fork.cpp)
     # Vulkan copies a gappy view (a layer's K or V in the token-major KV record) row by row into a compact tensor, as CUDA does (skipped without a card)
