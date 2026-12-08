@@ -42,3 +42,4 @@ ink2m-w10sim-12k-canary-kvdump,ink2m,1,pf12k1k,1024,"--moe sim-vram=7065,sim-ram
 e2g-lm-canary-noreuse-drain,ergo,2,pf12k1k,1024,"--moe layer-major=1","--clean-state --canary 15k --canary-k 60 --nothink --env LLAMA_GRAPH_REUSE_DISABLE=1 --env GGML_SCHED_DRAIN=1"
 e2g-lm-canary-hazcheck,ergo,1,pf12k1k,1024,"--moe layer-major=1","--clean-state --canary 15k --canary-k 60 --nothink --env GGML_HAZARD_CHECK=1"
 e2g-lm-canary-2p,ergo,2,pf12k1k,1024,"-ub 8576 --moe layer-major=1","--clean-state --canary 15k --canary-k 60 --nothink"
+e2g-passes-split-nan,ergo,1,pf12k1k,256,"--moe layer-major=0","--clean-state --env GGML_SCHED_NAN_CHECK=1 --env GGML_SCHED_NAN_CHECK_MIN_SPLITS=1"
