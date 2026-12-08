@@ -7315,10 +7315,10 @@ def cmd_build(a):
         sys.exit("build: not enough free disk, nothing started (a full / killed a timed list on 11-30): " + "; ".join(short))
     gtd = "--gcc-install-dir=/opt/rh/gcc-toolset-15/root/usr/lib/gcc/x86_64-redhat-linux/15"
     # the build's gate: the fork's unit tests of the pool code are built with every build and run right after it; a red one fails the build (bug-log 43:
-    # test-rampool-fork had 28 failing checks for days, in no gate). Only the ones this tree has.
+    # test-rampool-fork had 28 failing checks for days, in no gate). Only the ones this tree has. The bug-class lints of 52-54 too (they ran by hand only).
     _tcm = os.path.join(W, "tests", "CMakeLists.txt")
     _tcm = open(_tcm, errors="replace").read() if os.path.exists(_tcm) else ""
-    gate_tests = [t for t in ("test-pool-fork", "test-rampool-fork") if t in _tcm and os.path.exists(os.path.join(W, "tests", t + ".cpp"))]
+    gate_tests = [t for t in ("test-pool-fork", "test-rampool-fork", "test-hooks-fork", "test-cuda-device-fork", "test-scratch-lint-fork", "test-log-drain-fork") if t in _tcm and os.path.exists(os.path.join(W, "tests", t + ".cpp"))]
     inner = ("source /opt/rh/gcc-toolset-13/enable && git config --global --add safe.directory '*' && SLD='-static-libstdc++ -static-libgcc' && "
              f"cmake -S {W} -B {B} -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS={gtd} -DCMAKE_CXX_FLAGS={gtd} "
              "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache "   # without these the mounted ccache was never used: every new tree compiled all CUDA kernels (24 min)

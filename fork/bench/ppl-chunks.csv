@@ -8278,3 +8278,7 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-08 19:33:38,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
 2026-12-08 19:34:19,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
 2026-12-08 19:34:19,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-08 20:47:48,devfix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-08 20:47:48,devfix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-08 20:50:28,devfix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-08 20:50:28,devfix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
