@@ -74,6 +74,24 @@ KEPT = {"src/llama-rowread-fork.cpp": r"uint8_t \* page_alloc\(size_t n\) \{(.*?
         "common/common.cpp": r"void common_prompt_checkpoint::update_tgt\((.*?)\n\}",
         "common/common.cpp#dft": r"void common_prompt_checkpoint::update_dft\((.*?)\n\}",
         "tools/server/server-slot-sched.cpp": r"(const bool asked = ggml_backend_host_ask_fork\(state_size_tgt \+ state_size_dft\);.*?ggml_pheap_lent_fork\(false\))"}
+# bug-log 40 (t25): tables sized by the graph and kept across requests ask the door too (the allocator's node and leaf tables and stored plans, CUDA's graph table)
+KEPT["ggml/src/ggml-rampool-fork.cpp"] = r"(const bool asked = ggml_backend_host_ask_fork\(cap \+ 3 \* RP_SECTOR\);.*?ggml_pheap_lent_fork\(false\))"   # the readers' run buffers, between reads
+KEPT["ggml/src/ggml-alloc.c"] = r"static void \* galloc_kept_alloc\((.*?)\n\}"
+KEPT["ggml/src/ggml-cuda/ggml-cuda.cu"] = r"(const bool asked = ggml_backend_host_ask_fork\(sizeof\(ggml_cuda_graph::node_properties\).*?ggml_pheap_lent_fork\(false\))"
+alloc_c = open(f"{TREE}/ggml/src/ggml-alloc.c", errors="replace").read()
+for what in ("galloc->node_allocs = ", "galloc->leaf_allocs = ", "p->na   = ", "p->la   = ", "p->need = "):
+    m = re.search(re.escape(what) + r"[^;]*;", alloc_c)
+    if not m or "galloc_kept_alloc(" not in m.group(0):
+        bad.append(f"ggml/src/ggml-alloc.c: {what.strip()} is allocated past the door (galloc_kept_alloc)")
+# (5) no ask or mark under a size rule (t25: the small cross-card staging blocks skipped the ask, `small ? 0 : ask`, while the ledger counts them)
+for d, _, fs in os.walk(f"{TREE}/ggml/src"):
+    for f in fs:
+        if not f.endswith((".cpp", ".cu", ".c")): continue
+        p = os.path.join(d, f); rel = os.path.relpath(p, TREE)
+        for i, l in enumerate(open(p, errors="replace")):
+            code = l.split("//", 1)[0]
+            if re.search(r"\?\s*0\s*:\s*ggml_backend_host_(pin_)?ask_fork\(|if\s*\(\s*!?\s*small\s*\)\s*\{\s*ggml_pheap_lent_fork\(true\)", code):
+                bad.append(f"{rel}:{i + 1}: the pool's ask skipped by a size rule: {l.strip()[:100]}")
 for rel, rx in KEPT.items():
     f = rel.split("#")[0]
     m = re.search(rx, open(f"{TREE}/{f}", errors="replace").read(), re.S)
