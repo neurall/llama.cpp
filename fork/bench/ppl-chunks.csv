@@ -8262,3 +8262,17 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-08 19:23:24,ds4fix -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5755
 2026-12-08 19:24:50,ds4fix -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4519
 2026-12-08 19:24:50,ds4fix -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5744
+2026-12-08 19:26:33,stock-b13077-official -np 1 -c 5120,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-12-08 19:26:33,stock-b13077-official -np 1 -c 5120,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-12-08 19:27:34,stock-b13077-official -np 1 -c 5120,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-12-08 19:27:34,stock-b13077-official -np 1 -c 5120,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-12-08 19:28:48,ds4fix -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-12-08 19:28:48,ds4fix -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-12-08 19:29:51,ds4fix -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-12-08 19:29:51,ds4fix -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-12-08 19:31:11,ds4fix -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1395
+2026-12-08 19:31:11,ds4fix -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1267
+2026-12-08 19:32:17,ds4fix -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1392
+2026-12-08 19:32:17,ds4fix -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1345
+2026-12-08 19:33:38,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-08 19:33:38,ds4fix -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
