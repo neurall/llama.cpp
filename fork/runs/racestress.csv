@@ -1,15 +1,17 @@
 name,model,n,test,tokens,args,extra
-rs-olmoe-door0,olmoe,2,pf1k,16,"--moe sim-vram=1280,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state
-rs-olmoe-door1,olmoe,2,pf1k,16,"--moe sim-vram=1280,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state
-rs-qwen36-door0,qwen36,2,pf4k,16,"--moe sim-vram=3072,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state
-rs-qwen36-door1,qwen36,2,pf4k,16,"--moe sim-vram=3072,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state
-rs-ink2m-door0,ink2m,2,pf4k,16,"--moe sim-vram=6144,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state
-rs-ink2m-door1,ink2m,2,pf4k,16,"--moe sim-vram=6144,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state
-rs-qwen4-door0,qwen4,2,pf4k,16,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state
-rs-qwen4-door1,qwen4,2,pf4k,16,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state
-rs-mimo-door0,mimo,2,pf4k,16,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state
-rs-mimo-door1,mimo,2,pf4k,16,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state
-rs-glm35-door0,glm35,2,pf4k,16,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state
-rs-glm35-door1,glm35,2,pf4k,16,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state
-rs-ds-door0,ds,2,pf4k,16,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state
-rs-ds-door1,ds,2,pf4k,16,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state
+rs-ergo-door0,ergo,2,pf12k1k,1024,"--moe layer-major=1,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state --canary 15k --canary-k 60
+rs-ergo-door1,ergo,2,pf12k1k,1024,"--moe layer-major=1,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state --canary 15k --canary-k 60
+rs-olmoe-door0,olmoe,2,pf12k1k,1024,"--moe sim-vram=1280,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-olmoe-door1,olmoe,2,pf12k1k,1024,"--moe sim-vram=1280,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-qwen36-door0,qwen36,2,pf12k1k,1024,"--moe sim-vram=3072,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-qwen36-door1,qwen36,2,pf12k1k,1024,"--moe sim-vram=3072,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-ink2m-door0,ink2m,2,pf12k1k,1024,"--moe sim-vram=6144,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-ink2m-door1,ink2m,2,pf12k1k,1024,"--moe sim-vram=6144,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-qwen4-door0,qwen4,2,pf12k1k,1024,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-qwen4-door1,qwen4,2,pf12k1k,1024,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-mimo-door0,mimo,2,pf12k1k,1024,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-mimo-door1,mimo,2,pf12k1k,1024,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-glm35-door0,glm35,2,pf12k1k,1024,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-glm35-door1,glm35,2,pf12k1k,1024,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-ds-door0,ds,2,pf12k1k,1024,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=0,spec-auto=0",--clean-state --canary 12k --canary-k 60
+rs-ds-door1,ds,2,pf12k1k,1024,"--moe sim-vram=8192,rampool=1,verify=4,race-stress=2,rp-admit=0,door=1,spec-auto=0",--clean-state --canary 12k --canary-k 60
