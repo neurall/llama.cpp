@@ -15,6 +15,7 @@ static std::unordered_map<void *, bell_entry> g_bells;
 
 // The memory is mapped for the card that is current when it is allocated: a bell made with another card current gave that card's kernels an address out of
 // their range (Xid 13 on the second card, the first layer there never rang: OLMoE, build bell_token_one_graph, 2026-11-18). So the layer's own card is set first.
+cudaError_t ggml_cuda_host_alloc_mapped_fork(void ** p, size_t bytes, size_t * pool_gave);   // ggml-cuda.cu: mapped pinned memory, asked of the RAM pool first
 void * ggml_cuda_bell_alloc(int device, size_t size) {
 #if defined(GGML_USE_MUSA)
     GGML_UNUSED(device); GGML_UNUSED(size);
@@ -22,7 +23,7 @@ void * ggml_cuda_bell_alloc(int device, size_t size) {
 #else
     ggml_cuda_set_device(device);
     void * host = nullptr, * dev = nullptr;
-    if (cudaHostAlloc(&host, size, cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
+    if (ggml_cuda_host_alloc_mapped_fork(&host, size, nullptr) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
     if (cudaHostGetDevicePointer(&dev, host, 0) != cudaSuccess) { (void) cudaGetLastError(); cudaFreeHost(host); return nullptr; }
     uint32_t * dseq = nullptr;
     if (cudaMalloc((void **) &dseq, 64) != cudaSuccess || cudaMemset(dseq, 0, 64) != cudaSuccess) {

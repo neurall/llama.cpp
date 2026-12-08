@@ -2662,7 +2662,18 @@ static void * ggml_cuda_heap_pinned(size_t size) {
 extern "C" GGML_API void ggml_pheap_outside_note_fork(void * p, size_t bytes);   // the driver's pinned pages; bytes 0: freed
 extern "C" GGML_API void ggml_pheap_lent_fork(bool on);                          // this thread's next allocations were asked of the RAM pool first
 extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);               // ggml-backend.cpp: the RAM pool gives a kept allocation's bytes first
+extern "C" GGML_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory the driver maps (marked whatever the size)
 extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
+// fork: mapped pinned host memory outside any buffer (a bell, a ring, a request slot, a staging block): the one place cudaHostAlloc is called for it. The RAM
+// pool is asked for its bytes first (the part the RAM over the floor does not cover) and the driver's mapping counts inside the pool's account whatever its
+// size (bug-log 40: each such site had a reason of its own to pass the pool by, "small" or "fixed by the cards", and the driver maps 2 MiB for a record of
+// 40 bytes: 14 bells were 27 MiB outside the account). A caller that asked already (the mark is on) is not asked twice. *pool_gave: may be NULL
+cudaError_t ggml_cuda_host_alloc_mapped_fork(void ** p, size_t bytes, size_t * pool_gave) {
+    const bool asked = ggml_backend_host_ask_pinned_fork(bytes, pool_gave);
+    const cudaError_t err = cudaHostAlloc(p, bytes, cudaHostAllocMapped | cudaHostAllocPortable);
+    if (asked) { ggml_pheap_lent_fork(false); }
+    return err;
+}
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     {
         std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
@@ -5302,10 +5313,10 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         // every block is pinned RAM outside the pool: the pool gives its bytes first, so the free RAM does not drop by the pin. Small blocks too (bug-log 40:
         // 14-16 of them, 1 MiB each, plus the driver's own mapping around each, were 41-57 MiB outside the account at a Qwen4 8 GB request's end)
         // Floor-aware (bug-log 47): the pool gives only the part the RAM over the floor does not cover; a full ask freed a whole pool chunk (up to 1 GiB) for a
-        // 1 MiB block. Asked: the thread is marked, inside the account with the driver's mapping made inside cudaHostAlloc (ggml-outside-fork.h)
-        const size_t over_floor = ggml_backend_host_over_floor_fork();
-        const size_t pool_gave = cap > over_floor ? cap - over_floor : 0;
-        const bool asked = ggml_backend_host_ask_fork(cap);
+        // 1 MiB block. Asked: the thread is marked whatever the block's size (the driver maps more than the block), inside the account with the driver's
+        // mapping made inside cudaHostAlloc (ggml-outside-fork.h)
+        size_t pool_gave = 0;
+        const bool asked = ggml_backend_host_ask_pinned_fork(cap, &pool_gave);
 #ifdef __linux__
         // A large block is anonymous memory on transparent huge pages, registered with the driver: cudaHostAlloc pins about 1.3 GiB/s, so the 524 MB residual
         // stream of GLM-5.3-Flash cost 0.4 s of a 14 s prompt pass the first time it crossed the cards (nsys: one layer 430 ms longer); registered huge pages
@@ -5338,7 +5349,7 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         }
 #endif
         // portable: pinned for every CUDA context, the two cards read and write the same block
-        const bool pinned_now = e.host == nullptr && cudaHostAlloc(&e.host, cap, cudaHostAllocPortable | cudaHostAllocMapped) == cudaSuccess;
+        const bool pinned_now = e.host == nullptr && ggml_cuda_host_alloc_mapped_fork(&e.host, cap, nullptr) == cudaSuccess;   // asked above: not twice
         const bool pin_ok = e.host != nullptr;
         if (pinned_now) { ggml_pheap_outside_note_fork(e.host, cap); }   // the driver's pages: no mmap hook sees them
         if (asked) { ggml_pheap_lent_fork(false); }
@@ -8590,7 +8601,7 @@ static void ggml_backend_cuda_mapsync_apply_fork(ggml_backend_t backend, const v
 // mapped pinned host memory for the ring: *dev gets the address the kernel uses
 static void * ggml_backend_cuda_mapped_alloc_fork(size_t bytes, void ** dev) {
     void * p = nullptr;
-    if (cudaHostAlloc(&p, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
+    if (ggml_cuda_host_alloc_mapped_fork(&p, bytes, nullptr) != cudaSuccess) { (void) cudaGetLastError(); return nullptr; }
     memset(p, 0, bytes);
     if (cudaHostGetDevicePointer(dev, p, 0) != cudaSuccess) { (void) cudaGetLastError(); cudaFreeHost(p); return nullptr; }
     return p;
@@ -8663,7 +8674,7 @@ static void ggml_backend_cuda_poolmap_io_fork(ggml_backend_t backend, void * dev
     if (stg_n[d][t] < need) {
         if (stg[d][t]) { CUDA_CHECK(cudaFreeHost(stg[d][t])); }
         stg_n[d][t] = std::max<size_t>(need, 4u << 20);
-        CUDA_CHECK(cudaHostAlloc((void **) &stg[d][t], stg_n[d][t], cudaHostAllocMapped | cudaHostAllocPortable));
+        CUDA_CHECK(ggml_cuda_host_alloc_mapped_fork((void **) &stg[d][t], stg_n[d][t], nullptr));
         CUDA_CHECK(cudaHostGetDevicePointer((void **) &stg_dev[d][t], stg[d][t], 0));
     }
     memcpy(stg[d][t], host, bytes);

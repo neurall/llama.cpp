@@ -269,15 +269,24 @@ extern "C" GGML_API size_t ggml_rampool_block_min_fork(void);   // ggml-rampool-
 // fork: the RAM pool's ask for host memory of `size` bytes (the door below, and host memory taken outside a buffer: the server's saved prompt states): the pool
 // gives the part the RAM over the floor does not cover, and this thread's next allocations are marked as asked (inside the pool's account). true: marked, the
 // caller clears the mark (ggml_pheap_lent_fork(false)) after its allocation. false: nothing to ask (no pool yet, a small size, or the caller asked already)
-extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size) {
+// any_size: the caller's memory is mapped by a driver in units of its own (cudaHostAlloc: a mapping of 2 MiB for a record of 40 bytes), and the outside ledger
+// counts the mapping, not the bytes asked: marked whatever the size. *gave: the bytes the pool gave for it (0: the RAM over the floor covered it)
+static bool host_ask(size_t size, bool any_size, size_t * gave) {
+    if (gave) { *gave = 0; }
     if (g_host_pin_hook == nullptr || ggml_pheap_lent_is_fork()) { return false; }   // the mark first: the pool's own chunks are allocated under its lock
     const size_t m = ggml_rampool_block_min_fork();
-    if (m == 0 || size < m) { return false; }
+    if (m == 0 || (size < m && !any_size)) { return false; }
     const size_t over = ggml_backend_host_over_floor_fork();
-    if (size > over) { (void) g_host_pin_hook(size - over); }
+    const size_t got = size > over ? g_host_pin_hook(size - over) : 0;
+    if (gave) { *gave = got; }
     ggml_pheap_lent_fork(true);
     return true;
 }
+extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size) { return host_ask(size, false, nullptr); }
+// fork: the same door for pinned memory a backend's driver maps outside any buffer (a bell's mapped memory, a request slot, a cross-card staging block;
+// bug-log 40: 14 bells were 14 mappings of 2 MiB outside the account). The ask stays the caller's bytes: what the driver maps beyond them shows in the
+// available RAM the pool's resize reads at the request's end
+extern "C" GGML_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave) { return host_ask(size, true, gave); }
 
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     GGML_ASSERT(buft);
