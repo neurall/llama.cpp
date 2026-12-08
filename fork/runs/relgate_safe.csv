@@ -1,0 +1,9 @@
+name,model,n,test,tokens,args,extra
+q35-canary,qwen36,2,pf12k1k,1024,,--canary 12k --canary-k 60
+glm35-canary,glm35,2,pf12k1k,1024,,--canary 12k --canary-k 60
+ds-canary,ds,2,pf12k1k,1024,,--canary 12k --canary-k 60
+mimo-canary,mimo,2,pf12k1k,1024,,--canary 12k --canary-k 60
+qni4-canary,qn_iq4xs,2,pf12k1k,1024,,--canary 12k --canary-k 60
+e2g-lm-canary,ergo,2,pf12k1k,1024,"--moe layer-major=1",--clean-state --canary 15k --canary-k 60
+e2g-ps-canary,ergo,2,pf12k1k,1024,"--moe layer-major=0",--clean-state --canary 15k --canary-k 60
+qwen4-8g-canary,qwen4,2,pf14k1k,1024,"--moe sim-vram=8192,sim-ram=32768,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60
