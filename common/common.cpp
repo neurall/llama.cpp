@@ -4864,6 +4864,9 @@ void common_prompt_checkpoint::update_pos(
     this->pos_max  = pos_max;
 }
 
+extern "C" bool ggml_backend_host_ask_fork(size_t size);   // fork, ggml-backend.cpp: the RAM pool's door for host memory taken outside a buffer
+extern "C" void ggml_pheap_lent_fork(bool on);
+
 void common_prompt_checkpoint::update_tgt(
         llama_context * ctx,
         llama_seq_id seq_id,
@@ -4874,7 +4877,11 @@ void common_prompt_checkpoint::update_tgt(
 
     const size_t ckpt_size = llama_state_seq_get_size_ext(ctx, seq_id, flags);
 
-    data_tgt.resize(ckpt_size);
+    {   // fork: a checkpoint is host RAM for as long as the slot keeps it: asked of the RAM pool first, as the saved prompt states (bug-log 40)
+        const bool asked = ckpt_size > data_tgt.capacity() && ggml_backend_host_ask_fork(ckpt_size);
+        try { data_tgt.resize(ckpt_size); } catch (...) { if (asked) { ggml_pheap_lent_fork(false); } throw; }
+        if (asked) { ggml_pheap_lent_fork(false); }
+    }
 
     const size_t n = llama_state_seq_get_data_ext(ctx, data_tgt.data(), ckpt_size, seq_id, flags);
     if (n != ckpt_size) {
@@ -4892,7 +4899,11 @@ void common_prompt_checkpoint::update_dft(
 
     const size_t ckpt_size = llama_state_seq_get_size_ext(ctx, seq_id, flags);
 
-    data_dft.resize(ckpt_size);
+    {   // fork: as update_tgt (bug-log 40)
+        const bool asked = ckpt_size > data_dft.capacity() && ggml_backend_host_ask_fork(ckpt_size);
+        try { data_dft.resize(ckpt_size); } catch (...) { if (asked) { ggml_pheap_lent_fork(false); } throw; }
+        if (asked) { ggml_pheap_lent_fork(false); }
+    }
 
     const size_t n = llama_state_seq_get_data_ext(ctx, data_dft.data(), ckpt_size, seq_id, flags);
     if (n != ckpt_size) {
