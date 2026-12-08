@@ -1607,3 +1607,4 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
   2. MMVQ quantizes into a q8 reuse slot when the activations fit one (`ggml_cuda_q8_reuse_fork`, every stream has a lane); the mirror counted those bytes again (+2304 to +13824 per matvec, lent to nothing).
 - Fix: one helper `ggml_cuda_mmvq_q8_take_fork` with the kernel's own test, used by the MUL_MAT and MUL_MAT_ID mirrors; mmf's take at every token count.
 - test-poolmap-cuda-fork: the card's pool-map kernel only runs under `--moe pool-v2=1` (off by default: "v2 0" in every t31 log). Open, not a release item.
+- Verified: test-scratch-fork on `ergo` 143312f4f + test fix 0cfd53797 (the one-call check now adds what a graph with a matmul keeps under every node, measured from an f32 one-column product): 7419 cases, 0 failed (998 before). Release binaries: b18078 143312f4f (Linux tar, W10 vulkan-hip zip).
