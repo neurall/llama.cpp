@@ -1610,3 +1610,9 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 - Verified: test-scratch-fork on `ergo` 143312f4f + test fix 0cfd53797 (the one-call check now adds what a graph with a matmul keeps under every node, measured from an f32 one-column product): 7419 cases, 0 failed (998 before). Release binaries: b18078 143312f4f (Linux tar, W10 vulkan-hip zip).
 - test-poolmap-cuda-fork cause: the single-alloc entry `ggml_cuda_poolmap_alloc_fork` had no alloc kind; the test's KV-page and working-buffer allocs (it % 3 = 1, 2: exactly the 1000 of 1500 failing iterations) ran on the card as experts, while the reference took the leftmost window for them. Production uses the batch entry (`pm_req.kind`), so only the test path was wrong. Fix 619534db8: the kind goes through.
 - Class fix: the build gate of a release build now runs every registered `*-fork` test from `<build>/tests` (run.py e7cb73ad2), under the queue lock (the CUDA tests take the cards).
+- poolmap after the kind fix: every report and map equal to the reference (1500 maps); the coverage check "none > 10" failed because no random map was ever full: test e652abe1f makes every 50th map full.
+
+## 51. racestress stalled the release gate: verify=4 read back every cached expert before every graph (16 s a graph on Ergo, 12k prompt 52 min instead of 4) (2026-12-08)
+- Class: **a debug check whose cost grows with the cache and the graph count, with no budget** (the list grew to 12k x 2 at 14:36; the per-cell estimate stayed 8:53).
+- Fix b972251d6: modes 3-4 skip the full read back while the time spent checking exceeds the run's own compute time since the first check (measured, no count); a skipped graph's damage is found at the next check (bytes stay bad until their block is written again). Copy-outs are still checked one by one (verify=4). The line names the graphs skipped.
+- Gate: only the door=1 cells (what ships) before release, user 2026-12-08.
