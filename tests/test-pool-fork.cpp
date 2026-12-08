@@ -807,6 +807,22 @@ static void test_range_async() {
         const size_t ca = gb.find("enum ggml_status ggml_backend_sched_graph_compute_async(");
         if (ca == std::string::npos) { bad += " no compute_async"; } else { fn_at(gb, ca + 20, body); if (body.find("ggml_rampool_async_flush_fork()") == std::string::npos) { bad += " compute_async does not flush"; } }
         report("the door, scheduler: weight uploads hold their pool blocks, every graph flushes the holds behind one event per card", bad.empty(), bad);
+        // bug-log 44: CUDA's proc table rewrites every ggml_backend_fork_<x> to ggml_backend_cuda_<x> before its lookup, so an entry registered under the
+        // neutral name is dead code and the hook reads as absent (the RAM pool's event query: no hold was ever released without a wait). Class check:
+        //  - a table that rewrites the prefix has no neutral-named entry;
+        //  - every hook the core asks for is answered by CUDA (under its rewritten name) or by Vulkan (under the neutral name) - the RAM pool's event query by both.
+        bad.clear();
+        const std::string cu = slurp("../ggml/src/ggml-cuda/ggml-cuda.cu"), vk = slurp("../ggml/src/ggml-vulkan/ggml-vulkan.cpp");
+        const size_t pa = cu.find("static void * ggml_backend_cuda_reg_get_proc_address(");
+        std::string tab;
+        if (pa == std::string::npos) { bad += " no CUDA proc table"; } else { fn_at(cu, pa + 15, tab); }
+        if (tab.find("strncmp(name, \"ggml_backend_fork_\"") != std::string::npos && tab.find("strcmp(name, \"ggml_backend_fork_") != std::string::npos) {
+            bad += " CUDA: a neutral-named entry after the prefix rewrite (never reached)";
+        }
+        const std::string q = "event_query_fork";
+        if (tab.find("\"ggml_backend_cuda_" + q + "\"") == std::string::npos) { bad += " CUDA does not answer the RAM pool's event query"; }
+        if (vk.find("\"ggml_backend_fork_" + q + "\"") == std::string::npos) { bad += " Vulkan does not answer the RAM pool's event query"; }
+        report("backend hooks: every neutral hook name reaches its table (the RAM pool's event query on CUDA and Vulkan; bug-log 44)", bad.empty(), bad);
     }
 }
 
