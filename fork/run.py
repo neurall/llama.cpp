@@ -7290,14 +7290,19 @@ def cmd_build(a):
         if tmp: _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
         sys.exit("build: not enough free disk, nothing started (a full / killed a timed list on 11-30): " + "; ".join(short))
     gtd = "--gcc-install-dir=/opt/rh/gcc-toolset-15/root/usr/lib/gcc/x86_64-redhat-linux/15"
+    # the build's gate: the fork's unit tests of the pool code are built with every build and run right after it; a red one fails the build (bug-log 43:
+    # test-rampool-fork had 28 failing checks for days, in no gate). Only the ones this tree has.
+    _tcm = os.path.join(W, "tests", "CMakeLists.txt")
+    _tcm = open(_tcm, errors="replace").read() if os.path.exists(_tcm) else ""
+    gate_tests = [t for t in ("test-pool-fork", "test-rampool-fork") if t in _tcm and os.path.exists(os.path.join(W, "tests", t + ".cpp"))]
     inner = ("source /opt/rh/gcc-toolset-13/enable && git config --global --add safe.directory '*' && SLD='-static-libstdc++ -static-libgcc' && "
              f"cmake -S {W} -B {B} -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS={gtd} -DCMAKE_CXX_FLAGS={gtd} "
              "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache "   # without these the mounted ccache was never used: every new tree compiled all CUDA kernels (24 min)
              "-DCMAKE_CUDA_HOST_COMPILER=/opt/rh/gcc-toolset-13/root/usr/bin/gcc -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DBUILD_SHARED_LIBS=ON "
              "-DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=ON "
-             f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS={'ON' if a.release or any(t.startswith('test-') for t in a.targets) else 'OFF'} -DLLAMA_BUILD_UI=OFF "
+             f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS={'ON' if a.release or gate_tests or any(t.startswith('test-') for t in a.targets) else 'OFF'} -DLLAMA_BUILD_UI=OFF "
              "-DCMAKE_EXE_LINKER_FLAGS=\"$SLD -pthread\" -DCMAKE_SHARED_LINKER_FLAGS=\"$SLD\" -DCMAKE_MODULE_LINKER_FLAGS=\"$SLD\" && "
-             + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity " + " ".join(a.targets)))
+             + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity " + " ".join(dict.fromkeys(a.targets + gate_tests))))
     lk = queue_lock(wait=True)   # no build while a benchmark runs (a build takes the CPU the measurements use)
     iid = _image("llama-rel-el8", keep=a.release)
     idf = os.path.join(B, ".image-id")   # a build dir keeps the absolute toolkit paths of the image that configured it (CUDA 13.2 paths broke a 13.4 release build, 2026-10-22): another image, or a dir from before this check, is configured afresh; the objects come back from ccache
@@ -7334,6 +7339,16 @@ def cmd_build(a):
         if tmp:
             _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
         sys.exit(1)
+    for t in gate_tests:   # from the tree's root: the lints read the sources
+        if not os.path.exists(os.path.join(binp, t)): continue
+        r = subprocess.run([os.path.join(binp, t)], cwd=W, capture_output=True, text=True, errors="replace")
+        if r.returncode != 0:
+            bad = [l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l or "failed" in l][:12]
+            print(f"build {name}: FAILED, unit test {t} is red (exit {r.returncode}), no build is installed" + "".join("\n  " + l[:220] for l in bad), flush=True)
+            if tmp:
+                _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
+            sys.exit(1)
+        print(f"build {name}: unit test {t} passed", flush=True)
     if not os.path.exists(os.path.join(binp, "libomp.so")):   # the clang build links the LLVM OpenMP runtime dynamically; the image has it
         subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{binp}:/o", "llama-rel-el8", "bash", "-c", "cp -L /usr/lib64/libomp.so /o/libomp.so"],
                        capture_output=True)
