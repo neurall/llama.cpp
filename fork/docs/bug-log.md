@@ -1588,3 +1588,8 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 | t29 run B | 13.92 / 14.38 | 3244 / 2549 | 71.99 / 75.79 | FAIL |
 | t31 run B | 15.00 / 14.56 | 3219 / 2846 | 73.56 / 79.12 | pass |
 - Measuring lines (t31 log): "pin budget 19.1 ... (start 15.2 GiB: RAM available less the floor)"; "pool heap: settled 13.8 MiB served by glibc while the pool's lock was busy: inside the pool's account now"; 0 INV lines. t29's pool start drifted again (13.6-13.9 GiB this session): the guard's drift, now gone.
+
+### 42, verdict 2026-12-08 16:30: recall skip of the model, not damage; not a release blocker (rerun on the candidate in relsmoke stays)
+- "canary 59/60 omitted (named nowhere: a recall skip, no value given)" shows in every mode and model, races or not: the LAST RELEASE `pkg_mtp_w10` Inkling W10 (row 43507), Ergo `off-canary` (43449, 43633: no split pass), Qwen4 8 GB no-draft (43478, 43598), Ergo `lm-canary` (43698), Ergo `ps-canary` (43639, 43671). The same cells pass 60/60 on other runs (t25 ps-canary 43725/43726).
+- Damage has other signatures, all from fixed classes: "WRONG VALUE" (43670, door0), "LOST from prompt tokens N on" (43534-43549, t15), NaN (29b/41). None of them since t25.
+- Class: the judge already splits omitted (a recall skip, model) from wrong/lost (damage); omitted alone at 59/60 is the model's near-tie at greedy decoding, as the last release shows. Open as a quality item (does the skip rate differ from stock on the same prompt?), not a blocker.
