@@ -540,6 +540,9 @@ static inline bool ggml_cuda_fattn_tile_use_native_kv(const int cc, const ggml_t
     if ((K->ne[0] != V->ne[0] && !(K->ne[0] == 192 && V->ne[0] == 128)) || logit_softcap != 0.0f) {
         return false;
     }
+    if (ggml_flash_attn_ext_has_indexed_bias(dst)) {
+        return false;   // the native K / V kernel has no indexed bias: get_alloc_size must reserve the f16 copies the launcher converts into
+    }
     if (K->type == GGML_TYPE_F8_E4M3 || V->type == GGML_TYPE_F8_E4M3) {
         return false;   // no F8 tile instances (ggml/cmake/common.cmake)
     }
