@@ -10886,8 +10886,12 @@ def run_list(name, argv):
             for r in rows: r["tokens"] = "16"
     rows = [r for r in rows if not _nd(r)]   # a draft stock cannot load is no measurement: it would only fail and stop the list (user 2026-11-26)
     if o.machine == "pc1" and not getattr(o, "dry", False):   # preflight: what would only fail or stall a timed list hours in shows now (todo FORGOTTEN 8)
-        _miss = sorted({first_shard(r["model"]) + " (" + r["name"] + ")" for r in rows if not os.path.exists(re.split(r"[,\s]", str(r["model"]).strip())[0])})
-        if _miss: sys.exit("run: model files missing, nothing started:\n  " + "\n  ".join(_miss))
+        _gone = lambda r: not os.path.exists(re.split(r"[,\s]", str(r["model"]).strip())[0])
+        _miss = sorted({first_shard(r["model"]) + " (" + r["name"] + ")" for r in rows if _gone(r)})
+        if _miss:   # skip the cells whose model file is missing and run the rest (user 2026-12-09: /mk1 gone, "skips missing model and continue"); nothing left = nothing to run
+            print(col(33, "run: model files missing, these cells are skipped:\n  " + "\n  ".join(_miss)), flush=True)
+            rows = [r for r in rows if not _gone(r)]
+            if not rows: sys.exit("run: no cell left to run")
         _srv = subprocess.run(["pgrep", "-a", "-x", "llama-server"], capture_output=True, text=True).stdout.strip()
         if _srv: print(col(33, "run: a llama-server is already running (a stray test? the cells wait for it): " + "; ".join(l[:150] for l in _srv.splitlines())), flush=True)
     for r in rows:   # every stock cell is measured by the clock (PERF_BOX; user 2026-11-21: the default for any stock run, -s, -sc or the -nrt gap, was models bigger than 80% of RAM): the same request as ours, stopped when our prompt time and our answer time have passed
@@ -11602,8 +11606,7 @@ def _run_list_remote(o, rows, name, m, here, bad):
             if not found and not o.dry: live_clear(); found = push_model(m, r["model"])   # not on the machine yet: download it there (models.ini url) or rsync it
             if not found:
                 print(f"[{name}] {tag}: {base} not found on {o.machine}", flush=True); bad.append(tag); _res[tag] = (1, [], f"{base} not found on {o.machine}", tag)
-                if not o.keep_going and list_stop_now(name, o.argv, rows, _res, bad): break
-                continue
+                continue   # a missing model skips its cell and the list goes on, with or without --keep-going (user 2026-12-09)
             words, env = split_variant(r["_b"], r.get("args") or "") if not r["_b"].startswith("stock") else ("", {})
             args = f"{stock if r['_b'].startswith('stock') else ours} {nomount_args(words)[0]}".strip()
             ctx_train = gguf_ctx_train(r["model"]) if os.path.exists(r["model"]) else 0
