@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+ctx-mm31-auto,mm31,2,pf13k1k,256,,
+ctx-mm31-44k,mm31,2,pf13k1k,256,,--ctx 44544
+ctx-mm31-16k,mm31,2,pf13k1k,256,,--ctx 16384
+ctx-ds-auto,ds,2,pfbest1k,1024,,
+ctx-ds-64k,ds,2,pfbest1k,1024,,--ctx 65536
