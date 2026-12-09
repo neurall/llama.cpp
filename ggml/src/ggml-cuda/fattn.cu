@@ -435,7 +435,7 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
 // fork: q8_0 / q4_0 K and V of one type at decode size (the 8-column tiles): the MMA kernel reads the blocks and dequantizes them into its f16 tiles, where the
 // fallback below first converts every cell of K and V to f16 (template-instances/fattn-mma-f16-instance-q8_0-q8_0-*, q4_0-q4_0-*). --moe fattn-mma-quant=0: the fallback.
 int ggml_cuda_fattn_mma_quant_fork = 1;
-int ggml_cuda_fattn_kq_i8_fork = 0;   // --moe fattn-kq-i8=1: Q·K of that kernel on int8 tensor cores (Q rounded to int8 per 32 values; fattn-mma-f16.cuh, fattn_kq_i8); 0: f16 tiles
+int ggml_cuda_fattn_kq_i8_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I8"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I8=1: test-backend-ops on the int8 path;   // --moe fattn-kq-i8=1: Q·K of that kernel on int8 tensor cores (Q rounded to int8 per 32 values; fattn-mma-f16.cuh, fattn_kq_i8); 0: f16 tiles
 template <ggml_type type_KV>
 static bool ggml_cuda_flash_attn_ext_mma_quant_fork(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * Q = dst->src[0];
