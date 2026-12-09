@@ -1,0 +1,81 @@
+run 37968 | b17365_pkg | pf12k | ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf | decode 31.6 o/s | prompt 466.3 i/s | 1024 tokens | args: -np 1 | power 280+280 W | 2026-11-29 15:44:46
+
+### Code Review: `common/json-schema-to-grammar.cpp` and `common/arg.cpp`
+
+Overall, the code is well-structured and handles complex JSON schema-to-grammar conversion logic. Below are specific findings, including bugs, improvements, and minor issues.
+
+---
+
+#### 1. Bug in `build_repetition` Separator Logic
+**File:** `common/json-schema-to-grammar.cpp`
+**Lines:** 15–35
+**Issue:** When `min_items == 0` and a separator is provided, the recursive call passes `0` as `min_items`, but the outer logic wraps the result in `(...)?`. This works for `min_items == 0`, but for `min_items == 1`, the recursive call gets `0` (via `min_items - 1`), which is correct. However, the separator handling for `max_items == 1` with `min_items == 0` hits the early return `item_rule + "?"`, ignoring the separator. This is correct semantically (only one item, no separator needed), but the logic flow is subtle. Consider adding a comment.
+
+**Suggestion:** Add a comment explaining the early return for `max_items == 1` when separators are involved.
+
+---
+
+#### 2. Potential Integer Overflow in `build_min_max_int`
+**File:** `common/json-schema-to-grammar.cpp`
+**Lines:** 50–200
+**Issue:** The function uses `int64_t` for min/max values but performs arithmetic like `-max_value` without checking for overflow when `max_value == std::numeric_limits<int64_t>::min()`. However, the function is only called with `min_value`/`max_value` from JSON schema, and the code checks `has_min`/`has_max` using sentinel values (`int64_t::min()`/`max()`), so `max_value` can't be `int64_t::min()` when `has_max` is true. This is safe but fragile if invariants change.
+
+**Suggestion:** Add an assertion or comment that `max_value != int64_t::min()` when `has_max` is true.
+
+---
+
+#### 3. Unused `top_level` Parameter in Recursive Calls
+**File:** `common/json-schema-to-grammar.cpp`
+**Lines:** 88, 105, 130
+**Issue:** In recursive calls to `build_min_max_int`, `top_level` is explicitly set to `true` in some places (e.g., line 88) even when the context is nested. This may be intentional, but the parameter's name suggests it should reflect recursion depth. The current usage is correct but confusing.
+
+**Suggestion:** Rename `top_level` to something clearer (e.g., `is_toplevel_context`) or document its purpose.
+
+---
+
+#### 4. Missing Error Handling in `json_schema_to_grammar`
+**File:** `common/json-schema-to-grammar.cpp`
+**Lines:** 445–460
+**Issue:** The `json_schema_to_grammar` function catches `std::runtime_error` and rethrows as `std::invalid_argument`, but `common_chat_schema_from_json` might throw other exceptions (e.g., `std::bad_alloc`). Consider catching `std::exception` for robustness.
+
+**Suggestion:**
+```cpp
+} catch (const std::exception & e) {
+    throw std::invalid_argument(std::string("JSON schema conversion failed:\n") + e.what());
+}
+```
+
+---
+
+#### 5. Inefficient String Concatenation in `_not_strings`
+**File:** `common/json-schema-to-grammar.cpp`
+**Lines:** 310–340
+**Issue:** The `rejects` string is built with `+=` in a loop, which can cause repeated reallocations. Use `std::stringstream` or reserve capacity.
+
+**Suggestion:**
+```cpp
+std::string rejects;
+rejects.reserve(node.children.size() * 4); // rough estimate
+```
+
+---
+
+#### 6. `common/arg.cpp`: Potential Null Dereference in `get_value_from_env`
+**File:** `common/arg.cpp`
+**Lines:** 95–115
+**Issue:** `std::getenv` can return `nullptr`, but the code checks for it. However, `string_replace_all` is called on `neg_env` without checking if `env` is non-null (it is checked earlier, so safe). No issue, but the logic is spread out.
+
+**Suggestion:** Extract env var lookup into a helper for clarity.
+
+---
+
+#### 7. `common/arg.cpp`: `parse_tensor_buffer_overrides` Leaks Memory (Intentionally)
+**File:** `common/arg.cpp`
+**Lines:** 210–240
+**Issue:** The static `std::list<std::string> buft_overrides` intentionally leaks memory to keep strings alive. This is documented but may trigger static analysis warnings.
+
+**Suggestion:** Add a comment explaining the intentional leak for future maintainers.
+
+---
+
+#### 8. `common/arg.cpp`: `break_str_into_lines`

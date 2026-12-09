@@ -1,0 +1,74 @@
+run 37969 | b17365_pkg | pf12k | ERNIE-5.5-Flash-IQ3XXS-IQ4XS-00001-of-00003.gguf | decode 32.22 o/s | prompt 457.5 i/s | 1024 tokens | args: -np 1 | power 280+280 W | 2026-11-29 15:46:44
+
+### Code Review: `common/json-schema-to-grammar.cpp` and `common/arg.cpp`
+
+Overall, the code is well-structured and handles complex JSON schema-to-grammar conversion logic. Below are specific findings, including bugs, improvements, and minor suggestions.
+
+---
+
+#### 1. Potential Bug in `build_repetition` Separator Logic
+**File:** `common/json-schema-to-grammar.cpp`
+**Lines:** 17–27
+```cpp
+auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+if (min_items == 0) {
+    result = "(" + result + ")?";
+}
+```
+**Issue:** When `min_items == 0` and `max_items == 1`, the function returns `item_rule + "?"` at line 14, ignoring `separator_rule`. However, if `min_items == 0` and `max_items > 1`, the separator logic kicks in. The recursive call passes `0` for `min_items`, which causes the base case `min_items == 0 && max_items == 1` to trigger on the recursive step if `max_items` was `2`. This returns `(sep item)?`, which is then wrapped in `((sep item)?)?`. While functionally equivalent to `(sep item)*` in some contexts, the double optional `?` is redundant and may produce bloated grammars.
+**Suggestion:** Add explicit handling for `min_items == 0` to avoid redundant nesting.
+
+#### 2. Missing `<functional>` Include
+**File:** `common/json-schema-to-grammar.cpp`
+**Line:** 83
+```cpp
+std::function<void(const std::string_view &, const std::string_view &)> uniform_range = ...
+```
+**Issue:** `std::function` is used but `<functional>` is not explicitly included. This may compile due to transitive includes but is fragile.
+**Suggestion:** Add `#include <functional>`.
+
+#### 3. Unused Variable in `_not_strings`
+**File:** `common/json-schema-to-grammar.cpp`
+**Line:** 355
+```cpp
+std::string rejects;
+```
+**Issue:** `rejects` is populated but only used locally within the loop to build the `[^"...]` character class. It is not used outside the loop, so it could be scoped tighter, though it is not a bug.
+**Suggestion:** Minor style improvement; move `rejects` inside the loop or document its purpose.
+
+#### 4. `static` Initialization Order in `PRIMITIVE_RULES`
+**File:** `common/json-schema-to-grammar.cpp`
+**Line:** 199
+```cpp
+static std::unordered_map<std::string, BuiltinRule> PRIMITIVE_RULES = { ... };
+```
+**Issue:** `PRIMITIVE_RULES` and `STRING_FORMAT_RULES` are static globals. `is_reserved_name` uses a static lambda to iterate over them. If `is_reserved_name` is called during static initialization of another global in a different translation unit, it might access these maps before they are initialized.
+**Suggestion:** Ensure `is_reserved_name` is only called after `main` starts, or use a function-local static for `PRIMITIVE_RULES`.
+
+#### 5. `common/arg.cpp` - `get_value_from_env` Logic
+**File:** `common/arg.cpp`
+**Lines:** 88–106
+```cpp
+if (!args_neg.empty()) {
+    std::string neg_env = env;
+    string_replace_all(neg_env, "LLAMA_ARG_", "LLAMA_ARG_NO_");
+    char * neg_value = std::getenv(neg_env.c_str());
+    if (neg_value) {
+        output = "0";
+        return true;
+    }
+}
+```
+**Issue:** If both `LLAMA_ARG_FOO=1` and `LLAMA_ARG_NO_FOO=1` are set, the negative one takes precedence silently. This is likely intentional for "off" switches but could be surprising.
+**Suggestion:** Document this precedence behavior in the help text or comments.
+
+#### 6. `common/arg.cpp` - `parse_tensor_buffer_overrides` Memory Management
+**File:** `common/arg.cpp`
+**Line:** 156
+```cpp
+static std::list<std::string> buft_overrides;
+buft_overrides.push_back(tensor_name);
+overrides.push_back({buft_overrides.back().c_str(), buft_list.at(buffer_type)});
+```
+**Issue:** Using a static list to keep strings alive is a workaround for C-string lifetime. It leaks memory at exit (though minor) and is not thread-safe if called concurrently.
+**Suggestion:** Change `llama_model_tensor_buft_override` to use `std::string` if possible, or use a non-static container owned by
