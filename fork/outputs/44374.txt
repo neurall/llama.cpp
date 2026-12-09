@@ -1,0 +1,31 @@
+run 44374 | kvmma_tq64 | pf14k | DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf | decode 40.06 o/s | prompt 733.6 i/s | 1024 tokens | args: -np 1 --moe spec-auto=0 | power 280+280 W | 2026-12-09 18:20:52
+
+<think>We need answer code review. Need inspect source. User provided two files? They ask "Do a code review of following source file." It includes json-schema-to-grammar.cpp and arg.cpp partial. Need review. Need identify bugs, style, correctness, security, maintainability. Need be thorough but not too verbose. Need likely focus on code. Need analyze.
+
+We need review source. Let's parse.
+
+First file common/json-schema-to-grammar.cpp. Need identify issues.
+
+Let's understand code. It converts JSON schema to GBNF grammar. Potential bugs.
+
+Functions:
+
+build_repetition(item_rule, min_items, max_items, separator_rule). Cases:
+- max_items == 0 return ""
+- min=0 max=1 return item_rule + "?"
+- separator empty:
+  - min=1 !has_max -> item_rule + "+"
+  - min=0 !has_max -> item_rule + "*"
+  - return item_rule + "{" + min + "," + (has_max ? max : "") + "}"
+Potential issue: if min_items == max_items? It returns {n,n}? GBNF supports {n,n}? Maybe yes. If min=0 max=0 handled. If min=0 max=1 handled. If min=1 max=1 returns item_rule + "{1,1}"? Could be item_rule? Not bug. If max_items < min_items? Not checked. Could produce invalid repetition. Need validate schema min/max. In array, min_items maybe > max_items. Should error. Also negative min? arr.min_items maybe int? If negative? In array code: if arr.items ANY and min_items==0 max_items<0 primitive. Else build_repetition(item_rule, arr.min_items, max_items). If min_items negative? common schema likely min_items default 0? Need check. Could be negative? JSON schema minItems nonnegative. But parser may allow? Need validate.
+
+Separator branch:
+result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+if min_items == 0 result = "(" + result + ")?";
+return result.
+Let's test min=0 max=1 separator: result = item + " " + build_repetition("(sep item)", 0, 0) -> build_repetition max=0 returns ""; result = item + " "; then wrap "(item )?" -> "(item )?" includes trailing space. Grammar maybe okay? But if max_items=1 and min=0, should item? with no separator. It returns "(item )?" with trailing space inside optional. Could be okay but weird. If max_items=0? In separator branch max_items==0? build_repetition called with max_items-1 = -1 if has_max true. Wait top build_repetition checks max_items == 0 before separator. So max=0 returns "". Good.
+If min=0 max=1 separator: has_max true, max_items-1=0, build_repetition(...,0,0) returns ""; result item + " "; wrap optional. It allows empty or item plus trailing space. In array rule: "\"[\" space " + repetition + " space \"]\""; if repetition "(item )?" then grammar: "[" space (item )? space "]". For empty array: "[" space space "]"? Actually space rule includes optional whitespace? SPACE_RULE = "| \" \" | \"\\n\"{1,2} [ \\t]{0,20}"? Wait SPACE_RULE content starts with "|"? Let's parse: const std::string SPACE_RULE = "| \" \" | \"\\n\"{1,2} [ \\t]{0,20}"; This is weird: rule "space ::= | " " | "\n"{1,2} [ \t]{0,20}"? In GBNF, leading "|" means empty alternative? Actually grammar rule can be "space ::= | \" \" | ..." maybe empty alternative? Need know. It likely means space can be empty, single space, newline etc. So okay.
+
+But build_repetition separator branch for min_items=0 max_items=1 returns "(item )?" with trailing space. If array empty, repetition optional empty, then " space " after. There is space before and after. Since space can be empty, okay. But if item present, repetition includes item + space, then outer space. Could allow extra spaces. Fine.
+
+Potential bug: build_repetition with separator and min_items=0, max_items=1: result = item_rule + " " + build_re
