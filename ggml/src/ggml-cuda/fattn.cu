@@ -646,7 +646,7 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
     }
 }
 
-static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const ggml_tensor * dst) {
+static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_impl(const int device, const ggml_tensor * dst) {
 #ifndef FLASH_ATTN_AVAILABLE
     GGML_UNUSED(device); GGML_UNUSED(dst);
     return BEST_FATTN_KERNEL_NONE;
@@ -920,6 +920,21 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         }
     }
     return tile_kernel;
+}
+
+// fork: the MMA kernel at K 576 / V 512 reads V as the first 512 values of K's rows (V_is_K_view in fattn-mma-f16.cuh). A V of its own (not a view of K) goes to the
+// tile kernel, which reads V through its own pointer (K and V converted to f16 apart); before, MMA took it and returned softmax(QK)*K (q4_0 576/512 GQA 4 kv 256: ERR 2).
+static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const ggml_tensor * dst) {
+    const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel_impl(device, dst);
+    const ggml_tensor * Q = dst->src[0];
+    const ggml_tensor * K = dst->src[1];
+    const ggml_tensor * V = dst->src[2];
+    const bool V_is_K_view = V->view_src && (V->view_src == K || (V->view_src == K->view_src && V->view_offs == K->view_offs));
+    if (kernel != BEST_FATTN_KERNEL_MMA_F16 || Q->ne[0] != 576 || V_is_K_view) {
+        return kernel;
+    }
+    const bool tile_ok = K->type != GGML_TYPE_TBQ3_0 && V->type != GGML_TYPE_TBQ3_0 && !dst->src[5] && (Q->ne[2] / K->ne[2]) % 4 == 0;
+    return tile_ok ? BEST_FATTN_KERNEL_TILE : BEST_FATTN_KERNEL_NONE;
 }
 
 size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * dst) {
