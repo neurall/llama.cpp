@@ -8718,6 +8718,8 @@ extern bool ggml_cuda_fattn_rows_fork;   // fattn.cu
 static void ggml_backend_cuda_fattn_rows_set_fork(int on) { ggml_cuda_fattn_rows_fork = on != 0; }
 extern int ggml_cuda_fattn_mma_quant_fork;   // fattn.cu: --moe fattn-mma-quant=0, quantized K/V go through an f16 copy again
 static void ggml_backend_cuda_fattn_mma_quant_set_fork(int on) { ggml_cuda_fattn_mma_quant_fork = on != 0; }
+extern int ggml_cuda_fattn_kq_i8_fork;   // fattn.cu: --moe fattn-kq-i8=1, Q·K on int8 tensor cores (q8_0 / q4_0 K)
+static void ggml_backend_cuda_fattn_kq_i8_set_fork(int on) { ggml_cuda_fattn_kq_i8_fork = on != 0; }
 
 static void ggml_backend_cuda_set_tensor_nosync_fork(ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
     ggml_backend_buffer_t buf = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
@@ -8852,6 +8854,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_fattn_rows_fork") == 0) {
         return (void *) ggml_backend_cuda_fattn_rows_set_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_fattn_kq_i8_fork") == 0) {
+        return (void *) ggml_backend_cuda_fattn_kq_i8_set_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_fattn_mma_quant_fork") == 0) {
         return (void *) ggml_backend_cuda_fattn_mma_quant_set_fork;
