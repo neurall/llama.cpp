@@ -2022,7 +2022,7 @@ void llama_context::sched_new(const sched_params & params) {
     sched_params_cur = params;
 }
 
-// qkv-ram-fallback: the tier a request of n_tokens (prompt + answer) needs, and the rebuild when it differs from the cache's. Returns the tier (0 f16, 1 k8v8, 2 k4v4, 3 ram),
+// qkv-ram-fallback: the tier a request of n_tokens (prompt + answer) needs, and the rebuild when it differs from the cache's. Returns the tier (KVX_* of llama-kvtier-fork.h),
 // -1 when no enabled tier holds it (note says why), -2 when the pool does not exist yet (the first decode starts it: this request runs as the cache is). Bit 8 is set when the cache was
 // rebuilt (the caller drops what it knew of the old one).
 int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char * note, size_t note_size) {
@@ -2057,7 +2057,7 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     if (!unknown.empty() && !warned_list) {   // once: the words that are no tier (k8v8, k4v4, ram, or none) are left out
         warned_list = true;
         std::string w; for (auto & u : unknown) { w += (w.empty() ? "'" : ", '") + u + "'"; }
-        LLAMA_LOG_WARN("%s: --moe kv-fallback=%s: not a tier: %s (tiers are f16, k8v8, k4v4, ram; none = f16 only)\n", __func__, list.c_str(), w.c_str());
+        LLAMA_LOG_WARN("%s: --moe kv-fallback=%s: not a tier: %s (tiers are f16, k8v8, k8v4, k8tq, k4v4, tq, ram; none = f16 only)\n", __func__, list.c_str(), w.c_str());
     }   // the listed tiers, cheapest first: f16, q8_0, q4_0 in place in the pool, then whole layers' KV in host memory (llama-kvtier-fork.h)
     // the cheapest listed tier that holds the request with the experts at their floor (one layer per size class kept: f16, then q8_0 and q4_0 in place, RAM last;
     // user 2026-11-11). The zone grows with the cells, so there is no start size to fill first (the zone-first rule went with the growth steps).
@@ -2065,7 +2065,7 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     // q8_0 from the start (kvx_start_tier): a request's start never picks a tier below the start tier (decode-time calls go above the cache's own anyway)
     if (min_tier >= 0) {
         const int32_t st = llama_moe_cache_kv_start_tier_fork();
-        if (st > 0 && std::find(allowed.begin(), allowed.end(), st) != allowed.end()) { min_tier = std::max(min_tier, st); }
+        if (st > 0 && std::find(allowed.begin(), allowed.end(), st) != allowed.end()) { min_tier = kvx_rank(st) > kvx_rank(min_tier) ? st : min_tier; }   // by rank, not id (llama-kvtier-fork.h)
     }
     const uint32_t n_pass = llama_moe_cache_pp_even_pass_fork(n_tokens);
     const llama_kv_fit_caps cw = n_pass > 64 ? llama_moe_cache_kv_fit_caps_fork((int32_t) n_pass) : cp;
@@ -2139,41 +2139,44 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
         }
     }
     if (tier < 0) {
-        say("kv-fit: %u tokens fit no enabled tier: f16 %zu, q8_0 %zu, q4_0 %zu, RAM %zu tokens (list %s; --moe kv-fallback=f16,k8v8,k4v4)", n_tokens, cp.f16, cp.k8v8, cp.k4v4, cp.ram, list.c_str());
+        say("kv-fit: %u tokens fit no enabled tier: f16 %zu, q8_0 %zu, k8v4 %zu, k8tq %zu, q4_0 %zu, tq %zu, RAM %zu tokens (list %s; --moe kv-fallback=f16,k8v8,k8v4,k8tq,k4v4,tq)",
+            n_tokens, cp.f16, cp.k8v8, cp.k8v4, cp.k8tq, cp.k4v4, cp.tq, cp.ram, list.c_str());
         return -1;
     }
-    if (tier == 3) {   // q4_0 in the pool first (if the list has it), then whole layers to host memory until the request fits
+    if (tier == KVX_RAM) {   // q4_0 in the pool first (if the list has it and the cache is above q4_0's bytes), then whole layers to host memory until the request fits
         synchronize();
         char why[384] = { 0 };
         if (kvx_ram_needs_q4(allowed, kv_tier)) {
-            if (!llama_moe_cache_kv_retype_fork(sched.get(), 2, why, sizeof(why))) { say("%s", why); return -1; }
-            kv_tier = 2;
+            if (!llama_moe_cache_kv_retype_fork(sched.get(), KVX_K4V4, why, sizeof(why))) { say("%s", why); return -1; }
+            kv_tier = KVX_K4V4;
         }
         if (!llama_moe_cache_kv_ram_fork(sched.get(), n_tokens, why, sizeof(why))) { say("%s", why); return -1; }
-        kv_tier = 3;
+        kv_tier = KVX_RAM;
         say("kv-fit: %u tokens: %s", n_tokens, why);
         llama_moe_decision_fork("kv", "part in RAM", why);   // shown live by run.py (decided kv ...)
-        return 3 | 256;
+        return KVX_RAM | 256;
     }
     if (tier == kv_tier) { return tier; }
-    if (kv_tier == 3) { return kv_tier; }   // layers in host memory stay there for now (moving them back: not written yet)
+    if (kv_tier == KVX_RAM) { return kv_tier; }   // layers in host memory stay there for now (moving them back: not written yet)
     synchronize();
     char why[256] = { 0 };
     if (!llama_moe_cache_kv_retype_fork(sched.get(), tier, why, sizeof(why))) {
-        if (tier < kv_tier) {   // back down (a shorter request) while the cache still holds more than the lower tier fits: stay, nothing is lost
-            say("kv-fit: staying %s: %s", kv_tier == 1 ? "q8_0/q8_0" : "q4_0/q4_0", why);
+        if (kvx_rank(tier) < kvx_rank(kv_tier)) {   // back down (a shorter request) while the cache still holds more than the lower tier fits: stay, nothing is lost
+            say("kv-fit: staying %s: %s", KVX_NAME[kv_tier], why);
             return kv_tier;
         }
         say("%s", why[0] ? why : "kv-fit: the KV could not change tier");
         return -1;
     }
     kv_tier = tier;
-    static const char * names[] = { "f16", "q8_0/q8_0", "q4_0/q4_0" };
-    char pass[160] = { 0 };   // the planner explains its pick: what each tier holds beside the pass that costs no time
-    if (n_pass > 64) { snprintf(pass, sizeof pass, "; beside a prompt pass of %u tokens (its upload hidden behind its compute): f16 %zu, q8_0 %zu, q4_0 %zu", n_pass, cw.f16, cw.k8v8, cw.k4v4); }
-    say("kv-fit: %u tokens: KV now %s in place (f16 holds %zu, q8_0 %zu, q4_0 %zu%s)%s", n_tokens, names[tier], cp.f16, cp.k8v8, cp.k4v4, pass, tier ? ", small quality loss" : "");
-    { char why[320]; snprintf(why, sizeof why, "%u tokens: f16 holds %zu, q8_0 %zu, q4_0 %zu tokens%s%s", n_tokens, cp.f16, cp.k8v8, cp.k4v4, pass, tier ? " (small quality loss)" : "");
-      llama_moe_decision_fork("kv", names[tier], why); }
+    char pass[200] = { 0 };   // the planner explains its pick: what each tier holds beside the pass that costs no time
+    if (n_pass > 64) { snprintf(pass, sizeof pass, "; beside a prompt pass of %u tokens (its upload hidden behind its compute): f16 %zu, q8_0 %zu, k8v4 %zu, k8tq %zu, q4_0 %zu, tq %zu",
+                                n_pass, cw.f16, cw.k8v8, cw.k8v4, cw.k8tq, cw.k4v4, cw.tq); }
+    say("kv-fit: %u tokens: KV now %s in place (f16 holds %zu, q8_0 %zu, k8v4 %zu, k8tq %zu, q4_0 %zu, tq %zu%s)%s", n_tokens, KVX_NAME[tier], cp.f16, cp.k8v8, cp.k8v4, cp.k8tq, cp.k4v4, cp.tq,
+        pass, tier ? ", small quality loss" : "");
+    { char why[400]; snprintf(why, sizeof why, "%u tokens: f16 holds %zu, q8_0 %zu, k8v4 %zu, k8tq %zu, q4_0 %zu, tq %zu tokens%s%s", n_tokens, cp.f16, cp.k8v8, cp.k8v4, cp.k8tq, cp.k4v4, cp.tq,
+                      pass, tier ? " (small quality loss)" : "");
+      llama_moe_decision_fork("kv", KVX_NAME[tier], why); }
     return tier | 256;
 }
 
@@ -6681,7 +6684,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         // the KV of this tier holds the request: the pass is too big for the cells the pool has room for beside its graph, not the KV too big. A smaller pass, never
                         // another tier: a tier loses quality, and with most models at 1M context at most, a KV that really cannot fit hardly ever happens. Nothing of this call ran yet.
                         const llama_kv_fit_caps cp = llama_moe_cache_kv_fit_caps_fork();
-                        const size_t hold = kv_tier == 0 ? cp.f16 : kv_tier == 1 ? cp.k8v8 : kv_tier == 2 ? cp.k4v4 : cp.ram;
+                        const size_t hold = kvx_cap(cp, kv_tier);
                         if (cp.valid && need <= hold) {
                             if (n_ubatch_call > 64) {
                                 LLAMA_LOG_WARN("%s: the KV slot refused a pass of %u tokens: passes of %u instead%s\n", __func__, n_ubatch_call,

@@ -7906,8 +7906,17 @@ static bool kv_records_as(const kvt_runs & kvt, int tier, kvt_runs & out, size_t
     out = kvt;
     for (auto & r : out) {
         if (!r.convertible) { continue; }
-        const ggml_type tk = tier == 3 ? r.tk : tier == 1 ? GGML_TYPE_Q8_0 : tier == 2 ? GGML_TYPE_Q4_0 : r.tk0;   // 3: the types now (the RAM part moves layers, not types)
-        const ggml_type tv = tier == 3 ? r.tv : tier == 1 ? GGML_TYPE_Q8_0 : tier == 2 ? GGML_TYPE_Q4_0 : r.tv0;
+        // RAM: the types now (the RAM part moves layers, not types); f16: the types the record was created with; the others: their pair (llama-kvtier-fork.h)
+        ggml_type tk = r.tk0, tv = r.tv0;
+        switch (tier) {
+            case KVX_RAM:  tk = r.tk;            tv = r.tv;              break;
+            case KVX_K8V8: tk = GGML_TYPE_Q8_0;  tv = GGML_TYPE_Q8_0;    break;
+            case KVX_K4V4: tk = GGML_TYPE_Q4_0;  tv = GGML_TYPE_Q4_0;    break;
+            case KVX_K8V4: tk = GGML_TYPE_Q8_0;  tv = GGML_TYPE_Q4_0;    break;
+            case KVX_K8TQ: tk = GGML_TYPE_Q8_0;  tv = GGML_TYPE_TBQ3_0;  break;
+            case KVX_TQ:   tk = GGML_TYPE_TBQ3_0; tv = GGML_TYPE_TBQ3_0; break;
+            default: break;
+        }
         const size_t row = r.layout(tk, tv, &r.out_next, nullptr);
         if (row == 0) { return false; }
         r.tk = tk; r.tv = tv; r.row = row; r.unit = kv_rec_unit(tk, tv); r.bytes = row * r.cells_max;
@@ -8308,13 +8317,15 @@ llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass) {
     llama_kv_fit_caps out;
     moe_cache * mc = g_cache;
     if (!mc) { return out; }
-    size_t cap[3] = { (size_t) -1, (size_t) -1, (size_t) -1 }, row0 = 0;
+    size_t cap[KVX_N]; for (size_t & c : cap) { c = (size_t) -1; }
+    size_t row0 = 0;
     bool any = false;
     for (auto & ap : mc->alias) {
         if (ap.kvt.empty() || ap.kv_row == 0) { continue; }
         any = true;
         out.pool += ap.tail_end;   // the pool of this card: what the experts and the KV zone share
-        for (int t = 0; t < 3; ++t) {
+        for (int t = 0; t < KVX_N; ++t) {
+            if (!kvx_in_place(t)) { continue; }
             kvt_runs v; size_t F = 0, R = 0, pc = 0, pcd = 0;
             if (!kv_records_as(ap.kvt, t, v, F, R)) { cap[t] = 0; continue; }
             kv_lend_pc_of(v, pc, pcd);
@@ -8325,7 +8336,8 @@ llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass) {
         }
     }
     if (!any) { return out; }
-    out.valid = true; out.f16 = cap[0]; out.k8v8 = cap[1]; out.k4v4 = cap[2]; out.row_f16 = row0;
+    out.valid = true; out.f16 = cap[KVX_F16]; out.k8v8 = cap[KVX_K8V8]; out.k4v4 = cap[KVX_K4V4]; out.row_f16 = row0;
+    out.k8v4 = cap[KVX_K8V4]; out.k8tq = cap[KVX_K8TQ]; out.tq = cap[KVX_TQ];
     {   // RAM part: every growing layer's KV in q4_0 in host memory (the free RAM less 4 GiB, or the host buffers already made), the pool keeps the fixed part
         size_t row_all = 0, have = 0; bool made = false;
         for (auto & ap : mc->alias) {
@@ -8633,7 +8645,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
     g_kv_epoch++;   // graphs built before point at the old types and places
     flush_tables();
     if (n_give_all > 0) { mc->kv_gave_back = true; }
-    const char * tn = tier == 1 ? "q8_0/q8_0" : tier == 2 ? "q4_0/q4_0" : "the cache's own types";
+    const char * tn = tier > 0 && tier < KVX_N && tier != KVX_RAM ? KVX_NAME[tier] : "the cache's own types";
     LLAMA_LOG_WARN("kv-fit: KV converted in place to %s on %zu card(s): %.1f -> %.1f MiB of rows (%.1f MiB staged) in %.1f ms; %zu blocks back to the experts, %zu taken\n",
             tn, plans.size(), b_old / 1048576.0, b_new / 1048576.0, moved / 1048576.0, (ggml_time_us() - t0) / 1000.0, n_give_all, n_take_all);
     say("kv-fit: KV converted in place to %s (%.1f -> %.1f MiB)", tn, b_old / 1048576.0, b_new / 1048576.0);
