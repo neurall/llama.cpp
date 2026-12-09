@@ -21,3 +21,9 @@ kvmma-ppl-mm31-q8mma,mm31,1,ppl,2048,"-ctk q8_0 -ctv q8_0",
 kvmma-ppl-mm31-q8i8,mm31,1,ppl,2048,"-ctk q8_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
 kvmma-ppl-mm31-q4mma,mm31,1,ppl,2048,"-ctk q4_0 -ctv q4_0",
 kvmma-ppl-mm31-q4i8,mm31,1,ppl,2048,"-ctk q4_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-q38-f16,qn_iq4xs,2,pfbest1k,1024,"--moe kv-keep-experts=0",
+kvmma-q38-q8tile,qn_iq4xs,2,pfbest1k,1024,"--moe kv-fallback=k8v8,fattn-mma-quant=0,fattn-kernel=tile",
+kvmma-q38-q8mma,qn_iq4xs,2,pfbest1k,1024,"--moe kv-fallback=k8v8",
+kvmma-q38-q8i8,qn_iq4xs,2,pfbest1k,1024,"--moe kv-fallback=k8v8,fattn-kq-i8=1",
+kvmma-q38-q4mma,qn_iq4xs,2,pfbest1k,1024,"--moe kv-fallback=k4v4",
+kvmma-q38-q4i8,qn_iq4xs,2,pfbest1k,1024,"--moe kv-fallback=k4v4,fattn-kq-i8=1",
