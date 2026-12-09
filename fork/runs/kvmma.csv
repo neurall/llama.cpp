@@ -101,3 +101,5 @@ kvmma-kldb-ergo-q8,ergo,1,pplb,2048,"-ctk q8_0 -ctv q8_0 --moe mode=cache,sim-vr
 kvmma-kldbd-ergo-q8,ergo,1,ppl,512,"-ctk q8_0 -ctv q8_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
 kvmma-sp128-ergo-q8i8,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk q8_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
 kvmma-sp128-ergo-tbq3i8,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk tbq3_0 -ctv tbq3_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-olmoei-tq8,olmoei,1,pplb,4096,"-ctk tbq3_0 -ctv q8_0",
+kvmma-kldp-olmoei-tq8i8,olmoei,1,pplb,4096,"-ctk tbq3_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
