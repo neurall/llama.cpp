@@ -1684,3 +1684,8 @@ Measure: probe lines "kv-keep-experts: attention probe" q8_0 <= f16, cells q38kv
 56 measured (2026-12-09 06:30, build kvprobe_msa_ccap, night 100 W, same session, rows 44060-44062): default (MSA cache fixed at 129792 cells, graph 79.7 GB at 16384 tokens,
 micro-batch 1632) 77.8 / 73.1 i/s, 3.10 / 3.00 o/s; --moe kv-msa-tail=1 (KV grows in the pool, steps of 2048 cells; graph + scratch 6.5 GB; micro-batch 16384) 115.6 i/s, 3.08 o/s.
 Answers coherent, same review (diverge at char 469; the default's own two runs at char 128). Next: kv-msa-tail on by default, then the pair against b17509.
+
+60 (class: kernel memory safety, untested type x shape) 2026-12-09, found by test-backend-ops on W10 (RTX 4060, Ada), build ea2dab696: FLASH_ATTN_EXT with an indexed
+bias (test_flash_attn_ext_indexed_bias hs=128 nh=2 gqa=3 kv=2048 n_stream=2 n_bins=33 sinks, type_KV=bf16): nb=1 passes, then "CUDA error: an illegal memory
+access" (CUDA_LAUNCH_BLOCKING=1 reports it in launch_fattn of the nb=4 case). Biased attention never takes the MMA kernel and bf16 is no quantized type, so not the
+q8_0/q4_0 MMA work of that build. Open: rerun on PC1 (Ampere) and on the last release's test binary to place it; shortest repro: -o FLASH_ATTN_EXT -p "type_KV=bf16".
