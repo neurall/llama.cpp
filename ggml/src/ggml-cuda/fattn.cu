@@ -820,7 +820,10 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
                 }
                 // fork: the MMA kernel reads q8_0 / q4_0 blocks into its f16 tiles (no conversion pass): half or a quarter of f16's bytes on the tensor cores.
                 // The tile kernel took 420 us against MMA f16's 229 us per Qwen3.8 decode layer at 8k cells (RTX 3090, 24 / 2 heads, K 256), 2026-12-09.
-                if (Q->ne[1] <= 2 && ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
+                // Where f16 takes the vector kernel (Ada and newer, one token, few heads per KV head or a short context) the quantized vector kernel stays too.
+                const bool f16_takes_vec = cc >= GGML_CUDA_CC_ADA_LOVELACE && Q->ne[1] == 1 && Q->ne[3] == 1 &&
+                    !(gqa_ratio > 4 && (Q->ne[0] >= 256 || K->ne[1] >= 8192));
+                if (Q->ne[1] <= 2 && !f16_takes_vec && ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
                     return BEST_FATTN_KERNEL_MMA_F16;
                 }
                 // fork: quantized K/V with heads sharing a KV head: the tile kernel reads it as it is and scans K once per group of heads, the vector kernel once per head
