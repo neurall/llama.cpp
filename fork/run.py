@@ -7772,7 +7772,7 @@ def run_list_help():
           "  -dsc, -from-biggest  biggest model first, one model's rows together; the pool is rebuilt to ceil(model GiB) before each new model\n"
           "  -nodl   no look for a newer stock release and no download: the stock on disk (stock-latest) is used\n"
           "  -a ARGS  extra cell arguments for our cells only, e.g. -a \"moe:split-f16=1\"; leave -nrt off for an A/B\n"
-          "  -pl X4/X16  force the power limits in W for the whole run, e.g. -pl 220/280 (default: day 220/280, night 200/200 by the clock)\n"
+          "  -pl X4/X16  force the power limits in W for the whole run, e.g. -pl 280/280 (default by the clock: day 280/280, night 100/100)\n"
           "  -from-smallest  smallest model first, so the first results come quickly\n"
           "  -nm      no mount: leave the pool alone. In a row's args column -nm means -lm mmap and no pool for that cell; `-nm 0.5` also pins that fraction of the model (rest mapped)\n"
           "  -n       print the cells, run nothing\n")
