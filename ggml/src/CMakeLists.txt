@@ -229,6 +229,11 @@ if (GGML_SCHED_NO_REALLOC)
     target_compile_definitions(ggml-base PUBLIC GGML_SCHED_NO_REALLOC)
 endif()
 
+# fork: the tbq3_0 block size reaches every backend and test through ggml-base (ggml-common.h, ggml-tbq-fork.h)
+if (NOT GGML_TBQ3_QK STREQUAL "64")
+    target_compile_definitions(ggml-base PUBLIC QK_TBQ3_FORK=${GGML_TBQ3_QK})
+endif()
+
 if (GGML_OPENMP_FETCH)
     if (NOT GGML_OPENMP)
         message(FATAL_ERROR "GGML_OPENMP_FETCH requires GGML_OPENMP")

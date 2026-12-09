@@ -406,6 +406,8 @@ static void ggml_cuda_probe_child() {
 }
 
 static ggml_cuda_device_info ggml_cuda_init() {
+    // fork: ggml-base and this backend must agree on the tbq3_0 block (QK_TBQ3_FORK, cmake GGML_TBQ3_QK), else the blocks are read at the wrong size
+    GGML_ASSERT(ggml_blck_size(GGML_TYPE_TBQ3_0) == QK_TBQ3_0 && ggml_type_size(GGML_TYPE_TBQ3_0) == sizeof(block_tbq3_0));
     ggml_cuda_probe_child();
     ggml_cuda_device_info info = {};
 
