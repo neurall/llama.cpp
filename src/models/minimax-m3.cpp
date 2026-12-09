@@ -533,18 +533,26 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                             ggml_reshape_3d(ctx0, msa->pos_slot_f, 1, n_ps, ns), tokj);   // [1, blk*K*Hd, ns]
                     cs = ggml_reshape_4d(ctx0, cs, blk, K, Hd, ns);
 
-                    ggml_tensor * tr = ggml_add(ctx0,
-                            ggml_scale(ctx0, cs, (float) HKV),
-                            ggml_reshape_3d(ctx0, ggml_arange(ctx0, 0.0f, (float) HKV, 1.0f), 1, 1, Hd));
-
-                    ggml_tensor * tokr = ggml_cast(ctx0, ggml_reshape_2d(ctx0, tr, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
-
-                    ggml_tensor * k3 = ggml_view_3d(ctx0, k, D, HKV*n_kv, ns, k->nb[1], k->nb[3], 0);
-                    ggml_tensor * v3 = ggml_view_3d(ctx0, v, D, HKV*n_kv, ns, v->nb[1], v->nb[3], 0);
+                    // the K/V of a cell are one row (its heads side by side) and the stride between cells is the cache's own (nb[2]): a cache whose cells
+                    // are strided rows (the growing record of --moe kv-tail) has no one stride over (head, cell), so a view merging the two read the wrong
+                    // rows (MiniMax M3.1 2026-12-01: garbage with kv-token-major). The gather takes whole cells, then each group's own head of them.
+                    ggml_tensor * tokc = ggml_cast(ctx0, ggml_reshape_2d(ctx0, cs, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
+                    auto gather_group_heads = [&](ggml_tensor * c) {
+                        GGML_ASSERT(c->nb[1] == ggml_row_size(c->type, D) && "MSA: the heads of a cell sit side by side");
+                        ggml_tensor * rows  = ggml_view_3d(ctx0, c, D*HKV, n_kv, ns, c->nb[2], c->nb[3], 0);
+                        ggml_tensor * cells = ggml_get_rows(ctx0, rows, tokc);   // [D*HKV, blk*K*Hd, ns], the columns ordered (t, k, group)
+                        const int64_t per = (int64_t) blk*K;
+                        ggml_tensor * out = nullptr;
+                        for (int64_t g = 0; g < Hd; ++g) {
+                            ggml_tensor * pg = ggml_view_3d(ctx0, cells, D, per, ns, cells->nb[1], cells->nb[2], g*per*cells->nb[1] + g*(int64_t) ggml_row_size(cells->type, D));
+                            out = out ? ggml_concat(ctx0, out, pg, 1) : pg;
+                        }
+                        return ggml_cont(ctx0, out);   // [D, blk*K*Hd, ns]
+                    };
                     ggml_tensor * mp = ggml_reshape_3d(ctx0, msa->pos_mask, 1, n_ps, ns);
 
-                    ggml_tensor * kg = ggml_get_rows(ctx0, k3, tokr);
-                    ggml_tensor * vg = ggml_get_rows(ctx0, v3, tokr);
+                    ggml_tensor * kg = gather_group_heads(k);
+                    ggml_tensor * vg = gather_group_heads(v);
                     ggml_tensor * mg = ggml_get_rows(ctx0, mp, tokj);
 
                     // fold (group, stream) onto the FA channel dim
