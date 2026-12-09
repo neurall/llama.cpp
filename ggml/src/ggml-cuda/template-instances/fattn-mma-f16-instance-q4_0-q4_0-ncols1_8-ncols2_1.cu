@@ -1,4 +1,5 @@
-// fork: the MMA kernel on q4_0 K/V read as blocks (decode-sized tiles, flash_attn_load_tile_quant_mma)
+// fork: the MMA kernel on q4_0 K/V read as blocks and dequantized into its f16 tiles (flash_attn_load_tile_quant_mma); the head sizes of
+// the models that run quantized KV, every tile f16 has for them (generated from fattn-mma-f16-instance-f16-f16-ncols1_8-ncols2_1.cu)
 
 #include "../fattn-mma-f16.cuh"
 
