@@ -19,23 +19,23 @@ One row per model and machine: our best valid run against the official stock bin
 
 | model | machine | test | prompt i/s: stock → ours | decode o/s: stock → ours | ours | stock | answers |
 |---|---|---|---|---|---|---|---|
-| Kimi K3.1 Pro IQ1_S | TR | 13k/1k | 1.5 → 67.9 (**45x**) | 0.31 → 2.41 (**7.8x**) | b15843 | b12426 | [31918](fork/outputs/31918.txt), [29437s](fork/outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S | TR | 13k/1k | 1.5 → 67.9 (**45x**) | 0.31 → 5.19 (16.7x) | b15843, b17466 | b12426 | [31918](fork/outputs/31918.txt), [39433](fork/outputs/39433.txt), [29437s](fork/outputs/29437s.txt) |
 | MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | b14965 | b11829 | [24369](fork/outputs/24369.txt), [18221s](fork/outputs/18221s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | b14939 | b11887 | [24094](fork/outputs/24094.txt), [19818s](fork/outputs/19818s.txt) |
 | MiMo 2.6 Flash 3-bit | 5090 | 12k/1k | 141.3 → 3016.3 (**21.3x**) | 6.83 → 36.13 (5.3x) | b13348 | b11799 | [14701](fork/outputs/14701.txt), [14700s](fork/outputs/14700s.txt) |
 | GLM 5.3 Flash 3-bit | R7 | 16k/1k† | 41.7 → 869.6 (**20.9x**) | 12.53 → 19.56 (1.6x†) | b14939 | b11887 | [24065](fork/outputs/24065.txt), [19572s](fork/outputs/19572s.txt) |
 | GLM 5.3 Flash 3.5-bit | R7 | 12k/1k | 34.3 → 614.9 (**17.9x**) | 10.72 → 15.18 (1.4x) | b14954 | b11829 | [24296](fork/outputs/24296.txt), [18275s](fork/outputs/18275s.txt) |
 | Ergo IQ2_XXS (265 GiB) | TR | 12k/1k | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | b18088 | b13086 | [44325](fork/outputs/44325.txt), [44313s](fork/outputs/44313s.txt) |
-| MiMo 2.6 Flash 3-bit | TR | 12k/1k | 115.6 → 1699.9 (**14.7x**) | 30.01 → 33.58 (1.1x) | b15463 | b12317 | [28397](fork/outputs/28397.txt), [26475s](fork/outputs/26475s.txt) |
+| MiMo 2.6 Flash 3-bit | TR | 12k/1k | 115.6 → 1699.9 (**14.7x**) | 30.01 → 47.90 (1.6x) | b15463, b17365 | b12317 | [28397](fork/outputs/28397.txt), [38640](fork/outputs/38640.txt), [26475s](fork/outputs/26475s.txt) |
 | Qwen3.8 Flash Next IQ4_XS | R7 | 15k/1k | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | b13845, b14705 | b12131 | [23477](fork/outputs/23477.txt), [23510](fork/outputs/23510.txt), [23452s](fork/outputs/23452s.txt) |
+| Inkling 2 Mini IQ4_XS | 4060L | 12k/1k | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | b18096, b18077 | b12833 | [44066](fork/outputs/44066.txt), [43879](fork/outputs/43879.txt), [37377s](fork/outputs/37377s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | TR | 2k/1k | 81.0 → 371.5 (4.6x) | 5.02 → 38.97 (**7.8x**) | b15065 | b12317 | [26851](fork/outputs/26851.txt), [26797s](fork/outputs/26797s.txt) |
-| Inkling 2 Mini IQ4_XS | 4060L | 12k/1k | 196.7 → 447.9 (2.3x) | 3.78 → 24.71 (**6.5x**) | b17211 | b12833 | [37380](fork/outputs/37380.txt), [37377s](fork/outputs/37377s.txt) |
-| Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2714.9 (**6.1x**) | 50.42 → 55.71 (1.1x) | b15862 | b12499 | [30944](fork/outputs/30944.txt), [30903s](fork/outputs/30903s.txt) |
+| Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2769.1 (**6.2x**) | 50.42 → 80.67 (1.6x) | b17509 | b12499 | [40135](fork/outputs/40135.txt), [30903s](fork/outputs/30903s.txt) |
 | Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
-| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 453.7 (**3.9x**) | 18.05 → 20.18 (1.1x) | b16934 | stock + PR‡ | [36667](fork/outputs/36667.txt), [36687s](fork/outputs/36687s.txt) |
+| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | b17365 | stock + PR‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
 | Qwen3.8 Flash Next IQ3_S | TR | 14k/1k | 754.5 → 2631.2 (**3.5x**) | 58.22 → 57.05 (1.0x) | b15781 | b12499 | [30408](fork/outputs/30408.txt), [30905s](fork/outputs/30905s.txt) |
 | Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1055.9 (**3.2x**) | 28.2 → 39.37 (1.4x) | b16923 | b12804 | [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
-| Qwen3.6 35B-A3B 2-bit | 4060L | 12k/1k | 874.6 → 2112.0 (**2.4x**) | 42.84 → 59.46 (1.4x) | b17211 | b12833 | [37354](fork/outputs/37354.txt), [37351s](fork/outputs/37351s.txt) |
+| Qwen3.6 35B-A3B 2-bit | 4060L | 12k/1k | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | b17210 | b12833 | [37331](fork/outputs/37331.txt), [37351s](fork/outputs/37351s.txt) |
 
 **Tests:** 12k/1k = 12.4k-13.8k-token code-review prompt, 1024 tokens out (13k-16k: the same review, longer); 2k/1k and 3k/1k = a 2k-3k-token source file to review or edit; 4k edit = a 4k-token source file plus an edit instruction; short/1k = one-line prompt, 1024 tokens out (too short to time the prompt).
 **Machines:** **TR** = Threadripper PRO 3975WX (32 cores), 256 GB DDR4-3200 in 8 channels, 2x RTX 3090 (both PCIe 4.0 x16); **R7** = Ryzen 7 3700X, 128 GB DDR4-3200, 2x RTX 3090 (x16 + x4); **5090** = a rented server with one RTX 5090 (PCIe 5.0 x16); **4060L** = laptop, Ryzen 9 8945HS (8 cores), 32 GB RAM, RTX 4060 Laptop 8 GB, Windows 10.
