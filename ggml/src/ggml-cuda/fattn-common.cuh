@@ -1097,7 +1097,11 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
 // i4 = 1: int4 emulation (GGML_CUDA_FATTN_KQ_I4EMU, q4_0 / tbq3_0 K only): Q on [-7, 7], tbq3_0 K on its odd s4 levels (TBQ3_LEVELS_I4), still in int8 containers.
 // i4 = 2: real int4 (GGML_CUDA_FATTN_KQ_I4, q4_0 / tbq3_0 K only): the same values packed as s4, 16 bytes per 32 values, byte j = value j (low nibble) and
 // value j + 16 (high nibble) as in q4_0, Q packed the same way (a row J/2 + 16 bytes); Q·K on s4 m16n8k32 (mma_s4).
+// i4 = 3: e4m3 (GGML_CUDA_FATTN_KQ_F8, f8_e4m3 K only, sm_89+): K's raw e4m3 bytes in the int8 layout (no unpack, no scale: dK = 1, the scales are not written),
+// Q as e4m3 with one scale per 32 values (amax / 448); Q·K on e4m3 m16n8k32 with f32 sums (mma_e4m3).
 template <typename T_blk, int i4 = 0> struct fattn_kq_i8 { T_blk b; };
+template <typename T> struct fattn_is_kq_f8 : std::false_type {};
+template <typename T_blk> struct fattn_is_kq_f8<fattn_kq_i8<T_blk, 3>> : std::true_type {};
 template <typename T> struct fattn_is_kq_i8 : std::false_type {};
 template <typename T_blk, int i4> struct fattn_is_kq_i8<fattn_kq_i8<T_blk, i4>> : std::true_type {};
 template <typename T> struct fattn_is_kq_i4emu : std::false_type {};
@@ -1116,8 +1120,10 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
             const fattn_kq_i8<T_blk, i4> * const __restrict__ KV_w, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV,
             const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
         constexpr bool s4 = i4 == 2;
+        constexpr bool f8 = i4 == 3;
         using L = fattn_kq_i8_layout<I, J, s4>;
-        static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0> || std::is_same_v<T_blk, block_tbq3_0>, "bad block type");
+        static_assert(f8 ? std::is_same_v<T_blk, ggml_fp8_e4m3_t> :
+                      std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0> || std::is_same_v<T_blk, block_tbq3_0>, "bad block type");
         static_assert(!i4 || !std::is_same_v<T_blk, block_q8_0>, "int4 Q·K: q4_0 / tbq3_0 K only (q8_0 values do not fit 4 bits)");
         static_assert(J % 32 == 0, "bad J");
         static_assert(L::bytes <= I*stride_tile*int(sizeof(half2)), "the int8 K tile does not fit the f16 one");
@@ -1148,7 +1154,12 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
             }
             __align__(16) int q[8] = {0, 0, 0, 0, 0, 0, 0, 0};
             float d = 0.0f;
-            if (!zero) {
+            if constexpr (f8) {   // 32 raw e4m3 bytes (strides in bytes), no scale
+                if (!zero) {
+                    ggml_cuda_memcpy_1<16>(q,     (const char *) (KV + i_KV*stride_KV) + (blk0 + b)*32);
+                    ggml_cuda_memcpy_1<16>(q + 4, (const char *) (KV + i_KV*stride_KV) + (blk0 + b)*32 + 16);
+                }
+            } else if (!zero) {
                 // a tbq3_0 block holds QK_TBQ3_0 values: its scale goes to each of its 32-value units, the unit picks its part of the indices
                 constexpr int upb = std::is_same_v<T_blk, block_tbq3_0> ? QK_TBQ3_0/32 : 1;
                 const int     ub  = blk0 + b;
@@ -1194,7 +1205,9 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
                 ggml_cuda_memcpy_1<16>(tile + i*L::row + b*32,      q);
                 ggml_cuda_memcpy_1<16>(tile + i*L::row + b*32 + 16, q + 4);
             }
-            sd[i*L::nblk + b] = d;
+            if constexpr (!f8) {
+                sd[i*L::nblk + b] = d;
+            }
         }
     }
 };

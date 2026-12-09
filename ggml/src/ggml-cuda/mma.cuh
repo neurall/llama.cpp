@@ -1113,6 +1113,20 @@ namespace ggml_cuda_mma {
 #endif // TURING_MMA_AVAILABLE
     }
 
+    // fork: e4m3 m16n8k32 with f32 accumulators (Ada sm_89, Hopper, Blackwell). Registers as the s8 m16n8k32 below: A 16x32 bytes in 4 ints
+    // (rows g and g + 8, k words lane%4 and lane%4 + 4), B 32x8 in 2 ints (column g), C as tile<16, 8, float>. Own name: the operands are int tiles.
+    static __device__ __forceinline__ void mma_e4m3(
+            tile<16, 8, float> & D, const tile<16, 8, int> & A, const tile<8, 8, int> & B) {
+#if defined(TURING_MMA_AVAILABLE) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_ADA_LOVELACE
+        asm("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+            : "+f"(D.x[0]), "+f"(D.x[1]), "+f"(D.x[2]), "+f"(D.x[3])
+            : "r"(A.x[0]), "r"(A.x[1]), "r"(A.x[2]), "r"(A.x[3]), "r"(B.x[0]), "r"(B.x[1]));
+#else
+        GGML_UNUSED_VARS(D, A, B);
+        NO_DEVICE_CODE;
+#endif // defined(TURING_MMA_AVAILABLE) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_ADA_LOVELACE
+    }
+
     static __device__ __forceinline__ void mma(
             tile<16, 8, int> & D, const tile<16, 8, int> & A, const tile<8, 8, int> & B) {
 #ifdef TURING_MMA_AVAILABLE
