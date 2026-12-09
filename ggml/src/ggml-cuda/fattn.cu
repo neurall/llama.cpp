@@ -300,7 +300,7 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
     const ggml_tensor * V    = dst->src[2];
     const ggml_tensor * mask = dst->src[3];
     // fork: q8_0 / q4_0 are compiled for the head sizes of ggml_cuda_fattn_mma_quant_heads_fork only (ggml_cuda_flash_attn_ext_mma_quant_ok_fork keeps the rest away)
-    constexpr bool quant_fork = type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q4_0;
+    constexpr bool quant_fork = type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q4_0 || type_K == GGML_TYPE_TBQ3_0;
 
     switch (Q->ne[0]) {
         case 40:
@@ -446,7 +446,8 @@ static bool ggml_cuda_flash_attn_ext_mma_quant_fork(ggml_backend_cuda_context & 
 // the q8_0 / q4_0 K-V pairs compiled into the MMA kernel (GGML_CUDA_FA_QUANTS): same type, K8V4, K4V8
 static bool ggml_cuda_fattn_mma_quant_pair_fork(const ggml_type tk, const ggml_type tv) {
     return (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q8_0_Q8_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q4_0_Q4_0) ||
-           (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q8_0_Q4_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q4_0_Q8_0);
+           (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q8_0_Q4_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q4_0_Q8_0) ||
+           (tk == GGML_TYPE_TBQ3_0 && tv == GGML_TYPE_TBQ3_0 && GGML_CUDA_FA_TBQ3_0_TBQ3_0) || (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_TBQ3_0 && GGML_CUDA_FA_Q8_0_TBQ3_0);
 }
 // the head sizes the q8_0 / q4_0 MMA instances are compiled for (K, V): the models that run quantized KV. Others keep the conversion to f16.
 static bool ggml_cuda_fattn_mma_quant_heads_fork(const int64_t dk, const int64_t dv) {
@@ -489,6 +490,8 @@ static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, gg
         FATTN_MMA_QUANT_PAIR_FORK(Q4_0, Q4_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0)
         FATTN_MMA_QUANT_PAIR_FORK(Q8_0, Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0)
         FATTN_MMA_QUANT_PAIR_FORK(Q4_0, Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0)
+        FATTN_MMA_QUANT_PAIR_FORK(TBQ3_0, TBQ3_0, GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0)
+        FATTN_MMA_QUANT_PAIR_FORK(Q8_0, TBQ3_0, GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0)
 #undef FATTN_MMA_QUANT_PAIR_FORK
     }
 
@@ -631,6 +634,7 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
         case GGML_TYPE_F16:
         case GGML_TYPE_BF16:
         case GGML_TYPE_Q4_0:
+        case GGML_TYPE_TBQ3_0:   // fork: the MMA kernel only (ggml_cuda_get_best_fattn_kernel)
         case GGML_TYPE_Q4_1:
         case GGML_TYPE_Q5_0:
         case GGML_TYPE_Q5_1:
@@ -737,6 +741,10 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
 
     if (!ggml_cuda_fattn_kv_type_supported(K->type) || !ggml_cuda_fattn_kv_type_supported(V->type)) {
         return BEST_FATTN_KERNEL_NONE;
+    }
+    // fork: TBQ3_0 has no vector or tile kernel and no conversion path: the MMA kernel where it is built, else the CPU's
+    if (K->type == GGML_TYPE_TBQ3_0 || V->type == GGML_TYPE_TBQ3_0) {
+        return ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst) ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
     }
 
     // the tile and vec kernels implement the indexed bias, the mma kernel does not

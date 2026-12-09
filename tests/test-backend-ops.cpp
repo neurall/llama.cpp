@@ -13033,6 +13033,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I64, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I32, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_I32, { 256, 5, 1, 3 }, { 1, 1, }, 1, false));
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_TBQ3_0, GGML_TYPE_I64, { 256, 5, 1, 3 }, { 1, 1, }, 1, false));   // fork: TBQ3_0 KV rows
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_TBQ3_0, GGML_TYPE_I32, { 576, 7, 2, 1 }, { 1, 1, }, 3, false));
     for (ggml_type src_type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
         for (ggml_type type : all_types) {
             for (int b : {1, 7}) {
@@ -15590,7 +15592,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
     // fork: mixed K/V (K8V4, K4V8) on the same kernel, decode and prompt, plain and MLA heads
-    for (const auto & tkv : std::vector<std::pair<ggml_type, ggml_type>>{ { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 }, { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0 } }) {
+    for (const auto & tkv : std::vector<std::pair<ggml_type, ggml_type>>{ { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 }, { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0 },
+                                                                         { GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0 }, { GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0 } }) {
         for (const auto & sh : std::vector<std::array<int, 3>>{ { 128, 128, 4 }, { 256, 256, 12 }, { 576, 512, 16 } }) {
             for (int nb : { 1, 8, 75, }) {
                 test_cases.emplace_back(new test_flash_attn_ext(sh[0], sh[1], 1, {sh[2], 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, tkv.first, tkv.second));

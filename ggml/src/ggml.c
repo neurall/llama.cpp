@@ -907,6 +907,14 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .to_float                 = (ggml_to_float_t) dequantize_row_nvfp4,
         .from_float_ref           = (ggml_from_float_t)quantize_row_nvfp4_ref,
     },
+    [GGML_TYPE_TBQ3_0] = {   // fork: 3-bit KV blocks (ggml-tbq-fork.h)
+        .type_name                = "tbq3_0",
+        .blck_size                = QK_TBQ3_0,
+        .type_size                = sizeof(block_tbq3_0),
+        .is_quantized             = true,
+        .to_float                 = (ggml_to_float_t) dequantize_row_tbq3_0,
+        .from_float_ref           = (ggml_from_float_t) quantize_row_tbq3_0_ref,
+    },
     [GGML_TYPE_F8_E4M3] = {
         .type_name                = "f8_e4m3",
         .blck_size                = 1,

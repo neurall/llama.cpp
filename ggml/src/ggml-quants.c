@@ -2,6 +2,7 @@
 #include "ggml-common.h"
 
 #include "ggml-quants.h"
+#include "ggml-tbq-fork.h"
 #include "ggml-impl.h"
 #include "ggml-cpu/ggml-cpu-impl.h"
 #include "ggml-cpu.h"
@@ -107,6 +108,21 @@ void quantize_row_q2_0_ref(const float * GGML_RESTRICT x, block_q2_0 * GGML_REST
 }
 
 // reference implementation for deterministic creation of model files
+// fork: TBQ3_0, the block rule in ggml-tbq-fork.h
+void quantize_row_tbq3_0_ref(const float * GGML_RESTRICT x, block_tbq3_0 * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_TBQ3_0 == 0);
+    for (int64_t i = 0; i < k / QK_TBQ3_0; ++i) {
+        y[i].d = GGML_FP32_TO_FP16(tbq3_quantize_block(x + i*QK_TBQ3_0, y[i].qs, y[i].qh));
+    }
+}
+
+void dequantize_row_tbq3_0(const block_tbq3_0 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_TBQ3_0 == 0);
+    for (int64_t i = 0; i < k / QK_TBQ3_0; ++i) {
+        tbq3_dequantize_block(GGML_FP16_TO_FP32(x[i].d), x[i].qs, x[i].qh, y + i*QK_TBQ3_0);
+    }
+}
+
 void quantize_row_q4_0_ref(const float * GGML_RESTRICT x, block_q4_0 * GGML_RESTRICT y, int64_t k) {
     static const int qk = QK4_0;
 
@@ -5635,6 +5651,10 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
         case GGML_TYPE_Q4_0:
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_q4_0, data, nb);
+            } break;
+        case GGML_TYPE_TBQ3_0:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_tbq3_0, data, nb);
             } break;
         case GGML_TYPE_Q4_1:
             {
