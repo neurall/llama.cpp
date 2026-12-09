@@ -827,8 +827,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
                 // fork: the MMA kernel reads q8_0 / q4_0 blocks into its f16 tiles (no conversion pass): half or a quarter of f16's bytes on the tensor cores.
                 // The tile kernel took 420 us against MMA f16's 229 us per Qwen3.8 decode layer at 8k cells (RTX 3090, 24 / 2 heads, K 256), 2026-12-09.
                 // Where f16 takes the vector kernel (Ada and newer, one token, few heads per KV head or a short context) the quantized vector kernel stays too.
-                const bool f16_takes_vec = cc >= GGML_CUDA_CC_ADA_LOVELACE && Q->ne[1] == 1 && Q->ne[3] == 1 &&
-                    !(gqa_ratio > 4 && (Q->ne[0] >= 256 || K->ne[1] >= 8192));
+                // One token with one head per KV head takes the vector kernel on every arch, as f16 does (MMA wastes 7 of 8 columns): OLMoE RTX 3090 16/16 heads, K 128:
+                // f16 VEC 83.6, q8_0 MMA 63.0, q4_0 MMA 59.6 o/s decode.
+                const bool f16_takes_vec = (cc >= GGML_CUDA_CC_ADA_LOVELACE && Q->ne[1] == 1 && Q->ne[3] == 1 &&
+                    !(gqa_ratio > 4 && (Q->ne[0] >= 256 || K->ne[1] >= 8192))) ||
+                    (!gqa_opt_applies && Q->ne[1] == 1 && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr);
                 // Where the q8_0 / q4_0 MMA instances cover the shape, the same kernel as f16 (MMA or vector); the tile kernel only where they do not.
                 if (ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
                     return f16_takes_vec ? BEST_FATTN_KERNEL_VEC : BEST_FATTN_KERNEL_MMA_F16;
