@@ -2164,6 +2164,10 @@ static uint32_t common_auto_ctx(common_params & params) {
     }
     uint32_t ctx = (uint32_t) std::min<double>(c, (double) trained);
     ctx = std::max<uint32_t>(C1, ctx / 256 * 256);
+    if (params.ctx_cap > 0 && params.ctx_cap < ctx) {   // -ccap: the user's cap on what the memory would allow
+        LOG_INF("%s: -ccap %u cuts the automatic context %u\n", __func__, params.ctx_cap, ctx);
+        ctx = std::max<uint32_t>(C1, params.ctx_cap / 256 * 256);
+    }
     LOG_INF("%s: no -c: context %u tokens = min(model max %u, the size where the KV and the context-scaled graph buffers fill %.0f%% of the expert cache VRAM)\n", __func__, ctx, trained, 100 * AUTO_CTX_SHARE);
     return std::min(ctx, trained);
 }

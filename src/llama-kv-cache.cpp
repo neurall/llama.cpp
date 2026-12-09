@@ -222,7 +222,9 @@ llama_kv_cache::llama_kv_cache(
         for (uint32_t il = 0; il < hparams.n_layer_all && offload; ++il) {
             if (hparams.has_kv(il) && (!filter || filter(il)) && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
         }
-        const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv && hparams.indexer_block_size == 0;   // MSA: no token-major record (below)
+        const char * mt = llama_moe_get_opt("kv-msa-tail");   // --moe kv-msa-tail=1: MiniMax's block-sparse cache takes the growing record too (its gathers read cells by their own stride)
+        const bool msa_ok = hparams.indexer_block_size == 0 || (mt && atoi(mt) != 0);   // MSA: no token-major record unless asked (below)
+        const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv && msa_ok;
         if (kt && atoi(kt) != 0 && uc && !can) {
             const uint32_t user = (uint32_t) atoi(uc);
             if (user < kv_size) {
@@ -310,7 +312,8 @@ llama_kv_cache::llama_kv_cache(
     const bool   rev_req = tm_base && atoi(o_tm) == 2 && !tail_req;
     // MiniMax block-sparse attention (MSA, indexer_block_size > 0) reads K/V and its indexer keys through its own position<->cell maps: the token-major record's
     // strided rows gave garbage from the first token (MiniMax M3.1 Flash 2026-12-01, kv-token-major=0 and kv-tail=0 both answered right), so it keeps the old layout
-    const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0) && hparams.indexer_block_size == 0;
+    const char * o_mt    = llama_moe_get_opt("kv-msa-tail");
+    const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0) && (hparams.indexer_block_size == 0 || (o_mt && atoi(o_mt) != 0));
     kv_rev = tm_on && rev_req;
     if (o_tm && atoi(o_tm) != 0 && !tm_on) {
         LLAMA_LOG_WARN("%s: kv-token-major needs K and V of the same float type, one stream, flash attention, no shared cells, no reversed rows with a sparse-attention indexer, no block-sparse attention (MSA): old layout\n", __func__);
