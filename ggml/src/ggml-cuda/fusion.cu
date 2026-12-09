@@ -670,6 +670,12 @@ static bool ggml_cuda_should_fuse_rope_set_rows(const ggml_tensor * rope,
             rope->ne[0] % QK8_0 != 0 || rope->ne[0] > 4096) {
             return false;
         }
+    } else if (set_rows->type == GGML_TYPE_F8_E4M3) {
+        // fork: an f8_e4m3 cache: each value converted as set-rows.cu does (saturating e4m3), from an F32 rope only (an F16 / BF16 rope's output is
+        // rounded before the unfused set_rows converts it). No Hadamard chain: the KV cache turns the rotation on for block types only (ggml_is_quantized).
+        if (rope->type != GGML_TYPE_F32 || rope->src[0]->type != GGML_TYPE_F32) {
+            return false;
+        }
     } else if (set_rows->type != GGML_TYPE_F32 && set_rows->type != GGML_TYPE_F16 && set_rows->type != GGML_TYPE_BF16) {
         return false;
     }
