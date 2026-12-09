@@ -295,7 +295,7 @@ const std::vector<ggml_type> kv_cache_types = {
     GGML_TYPE_F8_E4M3,
     GGML_TYPE_Q8_0,
     GGML_TYPE_Q4_0,
-    GGML_TYPE_TBQ3_0,   // fork: 3-bit KV (TurboQuant-style; needs the rotation, i.e. a head size multiple of 64)
+    GGML_TYPE_TBQ3_0,   // fork: 3-bit KV (TurboQuant-style, 3.25 bits: blocks of 64 values; needs the rotation and a head size multiple of 64)
     GGML_TYPE_Q4_1,
     GGML_TYPE_IQ4_NL,
     GGML_TYPE_Q5_0,

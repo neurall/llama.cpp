@@ -1,7 +1,8 @@
 // fork: TBQ3_0, a 3-bit KV format after TurboQuant's idea: K and V rows are rotated (Hadamard, llama-kv-cache attn_rot) so their values are close
-// to Gaussian, and a Gaussian is best served by a Lloyd-Max codebook. Per block of 32 values: one f16 scale and eight levels at fixed positions.
-// 14 bytes per 32 values (3.5 bits). Measured on Gaussian / Student-t(6) data (2026-12-09): MSE 0.0258 / 0.0381 against a uniform 3-bit grid's
-// 0.0316 / 0.0462 at the same bits, and one scale per 576-value head 0.0339 / 0.0577 at 3.03 bits.
+// to Gaussian, and a Gaussian is best served by a Lloyd-Max codebook. Per block of 64 values: one f16 scale and eight levels at fixed positions.
+// 26 bytes per 64 values (3.25 bits; was 14 bytes per 32 = 3.5 bits: on rotated Gaussian rows the inner-product error is 0.1828 per 64 against
+// 0.1804 per 32 and 0.1846 per 128, so one scale per 64 keeps nearly all of it; every head size in use is a multiple of 64).
+// Measured with 32-value blocks on Gaussian / Student-t(6) data (2026-12-09): MSE 0.0258 / 0.0381 against a uniform 3-bit grid's 0.0316 / 0.0462 at the same bits, and one scale per 576-value head 0.0339 / 0.0577 at 3.03 bits.
 // Layout: index i of value j = low 2 bits from qs[j/4] (bits 2*(j%4)), high bit from qh (bit j). Pure functions, shared by the CPU reference,
 // set_rows and the CUDA loaders (TBQ_HD = __host__ __device__ under nvcc).
 #pragma once
@@ -15,7 +16,11 @@
 #define TBQ_HD static inline
 #endif
 
-#define QK_TBQ3 32
+// values per block (one f16 scale each): a multiple of 32, a test build may set -DQK_TBQ3_FORK=128 (3.125 bits; heads a multiple of 128 only)
+#ifndef QK_TBQ3_FORK
+#define QK_TBQ3_FORK 64
+#endif
+#define QK_TBQ3 QK_TBQ3_FORK
 
 // Lloyd-Max levels of N(0, 1) for 8 cells, ascending. The int8 copy for int8 Q·K: the unit with the least worst relative error over the levels
 // (searched over outer levels 60 .. 127: 114 gives 0.27 %; 127 would put the inner level 3 % off)
@@ -45,7 +50,7 @@ TBQ_HD int tbq3_index(const uint8_t * qs, const uint8_t * qh, const int j) {
     return ((qs[j >> 2] >> (2*(j & 3))) & 3) | (((qh[j >> 3] >> (j & 7)) & 1) << 2);
 }
 
-// one block: the scale that minimizes the squared error among rms * (0.70 .. 1.30, 13 steps), then the cells. Returns the scale; writes qs[8], qh[4].
+// one block: the scale that minimizes the squared error among rms * (0.70 .. 1.30, 13 steps), then the cells. Returns the scale; writes qs[QK_TBQ3/4], qh[QK_TBQ3/8].
 // The scan is a search over the block's own spread (the measured MSE gain over rms alone: 0.0325 -> 0.0258), not a cap.
 TBQ_HD float tbq3_quantize_block(const float * x, uint8_t * qs, uint8_t * qh) {
     float ss = 0.0f;

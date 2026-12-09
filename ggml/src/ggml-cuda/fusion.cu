@@ -728,10 +728,10 @@ static int ggml_cuda_fuse_rope_hdmd_n_rot(const ggml_tensor * rope, const ggml_t
     if (n_rot < 64 || n_rot > 512 || (n_rot & (n_rot - 1)) != 0 || rope->ne[0] % n_rot != 0 || !ggml_is_contiguous(rope)) {
         return 0;
     }
-    if (set_rows->type == GGML_TYPE_TBQ3_0) {   // ggml_cuda_should_fuse_rope_set_rows takes q8_0 / q4_0; tbq3_0 has the same 32-value blocks
+    if (set_rows->type == GGML_TYPE_TBQ3_0) {   // ggml_cuda_should_fuse_rope_set_rows takes q8_0 / q4_0; tbq3_0 blocks hold QK_TBQ3_0 values
         const int qmode = ((const int32_t *) rope->op_params)[2];
         if (rope->type != GGML_TYPE_F32 || rope->src[0]->type != GGML_TYPE_F32 || (qmode != GGML_ROPE_TYPE_NORMAL && qmode != GGML_ROPE_TYPE_NEOX) ||
-            rope->ne[0] % QK8_0 != 0 || rope->ne[0] > 4096 || rope->src[0]->ne[3] != 1 || set_rows->src[1]->type != GGML_TYPE_I64 ||
+            rope->ne[0] % QK_TBQ3_0 != 0 || rope->ne[0] > 4096 || rope->src[0]->ne[3] != 1 || set_rows->src[1]->type != GGML_TYPE_I64 ||
             !ggml_is_contiguous(view) || view->ne[0] != rope->ne[0] * rope->ne[1]) {
             return 0;
         }

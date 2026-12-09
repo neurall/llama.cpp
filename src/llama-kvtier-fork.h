@@ -19,7 +19,7 @@ static const char * const KVX_DEFAULT = "f16,k8v8,k4v4";
 
 // Tier ids (stable: ids 0-3 keep their old meaning) and the order they are tried in (rank: fewer bytes a cell = higher). 2026-12-09: mixed and 3-bit steps
 // (user: "q8 q4 step between q8 and q4 when kv mem runs out", "add tq as last", "and q8 tq"): K8V4 (q8_0 K, q4_0 V: K is the sensitive one), K8+TQ (q8_0 K, TBQ3_0 V),
-// TQ (TBQ3_0 both). Bits a value: f16 16, k8v8 8.5, k8v4 6.5, k8tq 6.0, k4v4 4.5, tq 3.5. Off until listed (kv-fallback) until perplexity says otherwise.
+// TQ (TBQ3_0 both). Bits a value: f16 16, k8v8 8.5, k8v4 6.5, k8tq 5.875, k4v4 4.5, tq 3.25 (tbq3_0: one scale per 64 values since 2026-12-09). Off until listed (kv-fallback) until perplexity says otherwise.
 enum { KVX_F16 = 0, KVX_K8V8 = 1, KVX_K4V4 = 2, KVX_RAM = 3, KVX_K8V4 = 4, KVX_K8TQ = 5, KVX_TQ = 6, KVX_N = 7 };
 static const char * const KVX_WORD[KVX_N] = { "f16", "k8v8", "k4v4", "ram", "k8v4", "k8tq", "tq" };
 static const char * const KVX_NAME[KVX_N] = { "f16", "q8_0/q8_0", "q4_0/q4_0", "RAM", "q8_0/q4_0", "q8_0/tbq3_0", "tbq3_0/tbq3_0" };

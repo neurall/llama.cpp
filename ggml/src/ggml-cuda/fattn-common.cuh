@@ -1009,7 +1009,7 @@ static __device__ __forceinline__ void flash_attn_load_tile_quant_mma(
                     } else if constexpr (std::is_same_v<T_blk, block_q4_0>) {
                         dequantize_V_q4_0<half, 4>(row, tmp,     e0);
                         dequantize_V_q4_0<half, 4>(row, tmp + 2, e0 + 4);
-                    } else {   // TBQ3_0: 8 values of one block (e0 a multiple of 8), level times scale as ggml's to_fp16
+                    } else {   // TBQ3_0: 8 values of one block (e0 a multiple of 8, QK_TBQ3_0 too), level times scale as ggml's to_fp16
                         const block_tbq3_0 & blk = row[e0 / QK_TBQ3_0];
                         const float d  = __half2float(blk.d);
                         const int   j0 = e0 % QK_TBQ3_0;
@@ -1069,7 +1069,7 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
 };
 
 // fork: Q·K on int8 tensor cores (--moe fattn-kq-i8=1). K's q8_0 / q4_0 values go into the tile as int8 (q4_0 unpacked, both exact) with one float scale per row
-// and block of 32: I rows of J int8 (a row J + 16 bytes: the 16 bytes put consecutive rows on other banks), then I x J/32 scales. A K pointer of this type selects it.
+// and unit of 32 values (a tbq3_0 block of QK_TBQ3_0 values writes its scale for each of its units): I rows of J int8 (a row J + 16 bytes: the 16 bytes put consecutive rows on other banks), then I x J/32 scales. A K pointer of this type selects it.
 // i4: int4 emulation (GGML_CUDA_FATTN_KQ_I4EMU, q4_0 / tbq3_0 K only): Q on [-7, 7], tbq3_0 K on its odd s4 levels (TBQ3_LEVELS_I4), still in int8 containers.
 template <typename T_blk, bool i4 = false> struct fattn_kq_i8 { T_blk b; };
 template <typename T> struct fattn_is_kq_i8 : std::false_type {};
@@ -1120,7 +1120,10 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
             __align__(16) int q[8] = {0, 0, 0, 0, 0, 0, 0, 0};
             float d = 0.0f;
             if (!zero) {
-                const T_blk & blk = KV[i_KV*stride_KV + blk0 + b];
+                // a tbq3_0 block holds QK_TBQ3_0 values: its scale goes to each of its 32-value units, the unit picks its part of the indices
+                constexpr int upb = std::is_same_v<T_blk, block_tbq3_0> ? QK_TBQ3_0/32 : 1;
+                const int     ub  = blk0 + b;
+                const T_blk & blk = KV[i_KV*stride_KV + ub/upb];
                 d = __half2float(blk.d);
                 if constexpr (std::is_same_v<T_blk, block_q8_0>) {
                     ggml_cuda_memcpy_1<16, 2>(q,     blk.qs);
@@ -1130,8 +1133,8 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
                     const int8_t l4[8] = TBQ3_LEVELS_I4;
                     int8_t * qb = (int8_t *) q;
 #pragma unroll
-                    for (int j = 0; j < QK_TBQ3_0; ++j) {
-                        qb[j] = (i4 ? l4 : l8)[tbq3_index(blk.qs, blk.qh, j)];
+                    for (int j = 0; j < 32; ++j) {
+                        qb[j] = (i4 ? l4 : l8)[tbq3_index(blk.qs, blk.qh, (ub % upb)*32 + j)];
                     }
                     d *= i4 ? TBQ3_I4_UNIT : TBQ3_I8_UNIT;
                 } else {   // q4_0: byte j holds value j (low nibble) and j + 16 (high), both minus 8

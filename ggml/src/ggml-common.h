@@ -192,8 +192,11 @@ typedef struct {
 } block_q2_0;
 static_assert(sizeof(block_q2_0) == sizeof(ggml_half) + QK2_0 / 4, "wrong q2_0 block size/padding");
 
-// fork: TBQ3_0 (ggml-tbq-fork.h): f16 scale, index low 2 bits 4 a byte, high bits 8 a byte; 14 bytes per 32 values
-#define QK_TBQ3_0 32
+// fork: TBQ3_0 (ggml-tbq-fork.h): f16 scale, index low 2 bits 4 a byte, high bits 8 a byte; 26 bytes per 64 values (3.25 bits)
+#ifndef QK_TBQ3_FORK
+#define QK_TBQ3_FORK 64   // the block size of ggml-tbq-fork.h (QK_TBQ3)
+#endif
+#define QK_TBQ3_0 QK_TBQ3_FORK
 typedef struct {
     ggml_half d;
     uint8_t qs[QK_TBQ3_0 / 4];

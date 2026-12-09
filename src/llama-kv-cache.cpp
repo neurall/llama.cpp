@@ -767,6 +767,20 @@ llama_kv_cache::llama_kv_cache(
     LLAMA_LOG_INFO("%s: n_rot_k = %u, n_embd_head_k_all = %d\n", __func__, n_rot_k, n_embd_head_k_all);
     LLAMA_LOG_INFO("%s: n_rot_v = %u, n_embd_head_k_all = %d\n", __func__, n_rot_v, n_embd_head_v_all);
 
+    // fork: a tbq3_0 block (64 values, ggml-tbq-fork.h) must not span two heads, and its codebook assumes rotated rows (attn_rot needs head % 64 too)
+    for (const auto & [tq, head, rot] : { std::tuple<ggml_type, uint32_t, uint32_t>{ type_k, hparams.n_embd_head_k(), n_rot_k },
+                                          std::tuple<ggml_type, uint32_t, uint32_t>{ type_v, hparams.n_embd_head_v(), n_rot_v } }) {
+        if (tq != GGML_TYPE_TBQ3_0) {
+            continue;
+        }
+        if (head % ggml_blck_size(GGML_TYPE_TBQ3_0) != 0) {
+            throw std::runtime_error(format("tbq3_0 KV cache: head size %u is not a multiple of %d (the tbq3_0 block)", head, (int) ggml_blck_size(GGML_TYPE_TBQ3_0)));
+        }
+        if (rot == 0) {
+            LLAMA_LOG_WARN("%s: tbq3_0 KV cache without the rotation: its codebook expects rotated (near Gaussian) rows, expect a larger error\n", __func__);
+        }
+    }
+
     // pre-compute the haramard matrices and keep them in host memory
     if (n_rot_k || n_rot_v || n_rot_k_tier || n_rot_v_tier) {
         for (int64_t n = 64; n <= std::max(n_embd_head_k_all, n_embd_head_v_all); n *= 2) {

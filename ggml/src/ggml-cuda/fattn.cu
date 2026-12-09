@@ -469,6 +469,10 @@ bool ggml_cuda_flash_attn_ext_mma_quant_ok_fork(const ggml_tensor * dst) {   // 
             !ggml_cuda_fattn_mma_quant_pair_fork(K->type, V->type)) {
         return false;
     }
+    // tbq3_0 rows are whole blocks of QK_TBQ3_0 values (64; 128 in a -DQK_TBQ3_FORK=128 build): other head sizes do not take the MMA quant path
+    if ((K->type == GGML_TYPE_TBQ3_0 && K->ne[0] % QK_TBQ3_0 != 0) || (V->type == GGML_TYPE_TBQ3_0 && V->ne[0] % QK_TBQ3_0 != 0)) {
+        return false;
+    }
     const int ncols2 = ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst);
     if (Q->ne[0] == 512) {
         return ncols2 >= 2;   // no ncols2 = 1 tile at 512, as for f16
