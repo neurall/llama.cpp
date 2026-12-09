@@ -225,8 +225,8 @@ llama_kv_cache::llama_kv_cache(
             any_kv = true;
             if (offload && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
         }
-        const char * mt = llama_moe_get_opt("kv-msa-tail");   // --moe kv-msa-tail=1: MiniMax's block-sparse cache takes the growing record too (its gathers read cells by their own stride)
-        const bool msa_ok = hparams.indexer_block_size == 0 || (mt && atoi(mt) != 0);   // MSA: no token-major record unless asked (below)
+        const char * mt = llama_moe_get_opt("kv-msa-tail");   // MiniMax's block-sparse cache takes the growing record too (its gathers read cells by their own stride); --moe kv-msa-tail=0: the old fixed layout
+        const bool msa_ok = hparams.indexer_block_size == 0 || !(mt && atoi(mt) == 0);   // on by default since 2026-12-09 (bug 56: prompt 77.8 -> 115.6 i/s, decode equal)
         const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv && msa_ok;
         if (kt && atoi(kt) != 0 && uc && !can) {
             const uint32_t user = (uint32_t) atoi(uc);
@@ -236,7 +236,7 @@ llama_kv_cache::llama_kv_cache(
                     const auto add = [&](bool bad, const char * w) { if (bad) { why += why.empty() ? w : std::string(", ") + w; } };
                     add(!(tm && atoi(tm) != 0), "no token-major layout"); add(other != nullptr, "shares another cache's cells"); add(n_stream != 1, "several streams");
                     add(v_trans, "transposed V"); add(type_k != type_v, "K and V types differ"); add(share != nullptr, "shared layers"); add(!offload || !gpu_kv, "no GPU layer");
-                    add(!msa_ok, "block-sparse (MSA) cache without --moe kv-msa-tail=1");
+                    add(!msa_ok, "block-sparse (MSA) cache with --moe kv-msa-tail=0");
                     LLAMA_LOG_WARN("%s: kv-tail is not possible for this cache (%s): the normal layout with %u cells\n", __func__, why.c_str(), user);
                 }
                 kv_size = user;
@@ -321,9 +321,10 @@ llama_kv_cache::llama_kv_cache(
     // (k-pool gathers and scatters, mask columns): with reversed rows those reads were wrong and GLM answered '!!!!' (2026-10-17), so reversed rows are refused there.
     const bool   rev_req = tm_base && atoi(o_tm) == 2 && !tail_req;
     // MiniMax block-sparse attention (MSA, indexer_block_size > 0) reads K/V and its indexer keys through its own position<->cell maps: the token-major record's
-    // strided rows gave garbage from the first token (MiniMax M3.1 Flash 2026-12-01, kv-token-major=0 and kv-tail=0 both answered right), so it keeps the old layout
+    // strided rows gave garbage from the first token (MiniMax M3.1 Flash 2026-12-01): the decode gather viewed several groups' heads of a cell as one row. The gather
+    // now takes whole cells and then each group's head (llama-msa-gather-fork.h, test-msa-gather-fork), so MSA takes the record too; --moe kv-msa-tail=0: the old layout
     const char * o_mt    = llama_moe_get_opt("kv-msa-tail");
-    const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0) && (hparams.indexer_block_size == 0 || (o_mt && atoi(o_mt) != 0));
+    const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0) && (hparams.indexer_block_size == 0 || !(o_mt && atoi(o_mt) == 0));
     kv_rev = tm_on && rev_req;
     if (o_tm && atoi(o_tm) != 0 && !tm_on) {
         LLAMA_LOG_WARN("%s: kv-token-major needs K and V of the same float type, one stream, flash attention, no shared cells, no reversed rows with a sparse-attention indexer, no block-sparse attention (MSA): old layout\n", __func__);
