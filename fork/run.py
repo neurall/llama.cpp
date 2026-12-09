@@ -1951,7 +1951,7 @@ CTX_OK_BUILDS = ()   # no build gets -c (user 2026-11-30: "remove -c then everyw
 # flags every engine decides itself (user 2026-11-30: "remove -c then everywhere", "--ngl and --fit as well"): context, GPU layers, fit
 AUTO_FLAGS = {"-c", "--ctx-size", "-ngl", "--n-gpu-layers", "--gpu-layers", "-fit", "--fit", "-fitt", "--fit-target", "-fitc", "--fit-ctx",
               "-t", "--threads", "-tb", "--threads-batch", "-b", "--batch-size", "-ub", "--ubatch-size", "-ncmoe", "--n-cpu-moe", "-ts", "--tensor-split"}   # "full auto everywhere"
-def strip_ctx_ours(build, args, quiet=False, keep_c=None):
+def strip_ctx_ours(build, args, quiet=False, keep_c=None, gone_out=None):
     """our builds size their context themselves: any -c / --ctx-size in their arguments is dropped (user, many times, last 2026-11-30: "our runs shall not
     have any -c", "and for other forks dont set it either"). args: a list or a string, returned in the same form; the dropped words are printed"""
     if CTX_OK_BUILDS and str(build).startswith(CTX_OK_BUILDS): return args
@@ -1963,6 +1963,7 @@ def strip_ctx_ours(build, args, quiet=False, keep_c=None):
         if w[i] in AUTO_FLAGS and i + 1 < len(w): gone += w[i:i + 2]; i += 2; continue
         if w[i].split("=", 1)[0] in AUTO_FLAGS and "=" in w[i]: gone.append(w[i]); i += 1; continue
         out.append(w[i]); i += 1
+    if gone_out is not None: gone_out += gone
     if gone and not quiet: print(f"{build}: {' '.join(gone)} dropped: full auto, every engine sets context, GPU layers, fit, threads, batch sizes and splits itself", flush=True)
     return " ".join(shlex.quote(x) for x in out) if isinstance(args, str) else out
 assert strip_ctx_ours("rel_x", "-np 1 -c 59392 --moe a=1", quiet=True) == "-np 1 --moe a=1"
@@ -1972,6 +1973,12 @@ assert strip_ctx_ours("adamant-x", "-c 4096 -np 1", quiet=True, keep_c=False) ==
 assert strip_ctx_ours("stock-b1", "-ngl 99 --fit off -fitt 512 --ctx-size=8192 -np 1", quiet=True, keep_c=False) == "-np 1"
 assert strip_ctx_ours("rel_x", "-t 8 -ub 4096 -b 8192 --n-cpu-moe 30 -np 1 --moe a=1", quiet=True) == "-np 1 --moe a=1"
 assert strip_ctx_ours("rel_x", ["-c", "9", "-np", "1"], quiet=True) == ["-np", "1"]
+def dropped_note(build, args, note=""):
+    """a row records the cell's args as written: its note says which of them never reached the server (bug 57: two -c sweeps measured the default)"""
+    gone = []; strip_ctx_ours(build, list(args), quiet=True, gone_out=gone)
+    return " | ".join(x for x in (note, "not passed to the server: " + " ".join(gone) if gone else "") if x)
+assert dropped_note("rel_x", ["-c", "9", "-np", "1"], "n") == "n | not passed to the server: -c 9"
+assert dropped_note("rel_x", ["-ccap", "9", "-cold", "9"]) == ""
 
 
 MMAP_LINE = re.compile(r"MMAP USED:|mapped \(mmap / page cache\)|weights NOT pinned: mmap|expert weights stayed mapped|pin-lazy: .* the rest stays mapped")
@@ -5395,6 +5402,7 @@ def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
                     break
                 except Exception as e2:
                     row = {"ok": 0, "note": f"also failed with -fitt {v}: " + str(e2)[:250]}
+    note = dropped_note(build, xargs, note)
     rec = {**extra, **({"bare": "1"} if bare else {}), **({"plain": "1"} if plain else {}), **({"args": args} if args else {}),
            **{k: str(v) for k, v in OVR.items() if k != "prompt"},
            **{k: os.environ[k] for k in DIAG_ENV if os.environ.get(k) not in (None, "", "0")},
