@@ -148,3 +148,5 @@ kvmma-sp64-mimo-tbq3i8,mimo,1,pf64k1k,1024,"-np 1 -ctk tbq3_0 -ctv tbq3_0",--env
 kvmma-sp128-ergo-q8,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk q8_0 -ctv q8_0",
 kvmma-sp128-ergo-q4i4,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk q4_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I4=1
 kvmma-sp128-ergo-tbq3i4,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk tbq3_0 -ctv tbq3_0",--env GGML_CUDA_FATTN_KQ_I4=1
+kvmma-gain-qwen4-60k,qwen4,1,pf60k1k,1024,,
+kvmma-gain-qwen4-128k,qwen4,1,pf128k1k,1024,,
