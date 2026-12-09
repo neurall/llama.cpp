@@ -432,9 +432,69 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
     }
 }
 
+// fork: q8_0 / q4_0 K and V of one type at decode size (the 8-column tiles): the MMA kernel reads the blocks and dequantizes them into its f16 tiles, where the
+// fallback below first converts every cell of K and V to f16 (template-instances/fattn-mma-f16-instance-q8_0-q8_0-*, q4_0-q4_0-*). --moe fattn-mma-quant=0: the fallback.
+int ggml_cuda_fattn_mma_quant_fork = 1;
+template <ggml_type type_KV>
+static bool ggml_cuda_flash_attn_ext_mma_quant_fork(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const ggml_tensor * Q = dst->src[0];
+    const ggml_tensor * V = dst->src[2];
+    const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+    if (!turing_mma_available(cc) || Q->ne[0] != V->ne[0]) {
+        return false;
+    }
+    const int ncols2 = ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst);
+    if (ncols2 > 8 || Q->ne[1] > 8/ncols2) {
+        return false;
+    }
+#define FATTN_MMA_QUANT_FORK(D)                                                                                                     \
+    if (Q->ne[0] == (D)) {                                                                                                          \
+        switch (ncols2) {                                                                                                           \
+            case 1: ggml_cuda_flash_attn_ext_mma_f16_case<D, D, 8, 1, type_KV, type_KV>(ctx, dst); return true;                     \
+            case 2: ggml_cuda_flash_attn_ext_mma_f16_case<D, D, 4, 2, type_KV, type_KV>(ctx, dst); return true;                     \
+            case 4: ggml_cuda_flash_attn_ext_mma_f16_case<D, D, 2, 4, type_KV, type_KV>(ctx, dst); return true;                     \
+            case 8: ggml_cuda_flash_attn_ext_mma_f16_case<D, D, 1, 8, type_KV, type_KV>(ctx, dst); return true;                     \
+            default: return false;                                                                                                  \
+        }                                                                                                                           \
+    }
+    FATTN_MMA_QUANT_FORK( 64)
+    FATTN_MMA_QUANT_FORK(128)
+    FATTN_MMA_QUANT_FORK(256)
+#undef FATTN_MMA_QUANT_FORK
+    return false;
+}
+bool ggml_cuda_flash_attn_ext_mma_quant_ok_fork(const ggml_tensor * dst) {   // the decode-size MMA kernel reads these K/V blocks itself (ggml_cuda_get_best_fattn_kernel)
+    const ggml_tensor * Q = dst->src[0];
+    const ggml_tensor * K = dst->src[1];
+    const ggml_tensor * V = dst->src[2];
+    const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+    if (!ggml_cuda_fattn_mma_quant_fork || K->type != V->type || !turing_mma_available(cc) || Q->ne[0] != V->ne[0] ||
+            (Q->ne[0] != 64 && Q->ne[0] != 128 && Q->ne[0] != 256)) {
+        return false;
+    }
+    if (!((K->type == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q8_0_Q8_0) || (K->type == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q4_0_Q4_0))) {
+        return false;
+    }
+    const int ncols2 = ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst);
+    return ncols2 <= 8 && Q->ne[1] <= 8/ncols2;
+}
+
 static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
+
+    if (ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
+        if constexpr (GGML_CUDA_FA_Q8_0_Q8_0) {
+            if (K->type == GGML_TYPE_Q8_0 && ggml_cuda_flash_attn_ext_mma_quant_fork<GGML_TYPE_Q8_0>(ctx, dst)) {
+                return;
+            }
+        }
+        if constexpr (GGML_CUDA_FA_Q4_0_Q4_0) {
+            if (K->type == GGML_TYPE_Q4_0 && ggml_cuda_flash_attn_ext_mma_quant_fork<GGML_TYPE_Q4_0>(ctx, dst)) {
+                return;
+            }
+        }
+    }
 
     if constexpr (GGML_CUDA_FA_F16_F16) {
         if (K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16) {
@@ -756,6 +816,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
                 if (ggml_cuda_fattn_rows_fork && gqa_opt_applies && gqa_ratio > 4 &&
                         ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(K->ne[0], V->ne[0], 1, 8) &&
                         ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, 8)) {
+                    return BEST_FATTN_KERNEL_MMA_F16;
+                }
+                // fork: the MMA kernel reads q8_0 / q4_0 blocks into its f16 tiles (no conversion pass): half or a quarter of f16's bytes on the tensor cores.
+                // The tile kernel took 420 us against MMA f16's 229 us per Qwen3.8 decode layer at 8k cells (RTX 3090, 24 / 2 heads, K 256), 2026-12-09.
+                if (Q->ne[1] <= 2 && ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
                     return BEST_FATTN_KERNEL_MMA_F16;
                 }
                 // fork: quantized K/V with heads sharing a KV head: the tile kernel reads it as it is and scans K once per group of heads, the vector kernel once per head

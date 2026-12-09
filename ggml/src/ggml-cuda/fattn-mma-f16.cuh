@@ -619,7 +619,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
             const int k0_diff = min(k0_stop, DKQ/2) - k0_start; // Only load the real head size from global memory.
             constexpr bool use_cp_async = nstages == 1;
             flash_attn_load_tile<warp_size, nwarps, nbatch_fa, 2*nbatch_K2, stride_tile_K, use_cp_async, oob_check, use_sparse, KV_indirection, swz, T_K, half2>
-                (K_h2 + k0_start, tile_K, k0_diff, stride_K, k_VKQ_0, k_VKQ_sup, indices);
+                (K_h2, tile_K, k0_diff, stride_K, k_VKQ_0, k_VKQ_sup, indices, k0_start);
             if (use_cp_async) {
                 cp_async_wait_all();
             }
@@ -972,7 +972,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
             if (!V_is_K_view || i0_stop > 2*nbatch_K2) {
                 constexpr bool use_cp_async = nstages == 1;
                 flash_attn_load_tile<warp_size, nwarps, nbatch_fa, 2*nbatch_V2, stride_tile_V, use_cp_async, oob_check, use_sparse, KV_indirection, swz, T_V, half2>
-                    (V_h2 + i0_start/2, tile_V, i0_diff/2, stride_V, k_VKQ_0, k_VKQ_sup, indices);
+                    (V_h2, tile_V, i0_diff/2, stride_V, k_VKQ_0, k_VKQ_sup, indices, i0_start/2);
                 if (use_cp_async) {
                     cp_async_wait_all();
                 }
@@ -2205,8 +2205,9 @@ void ggml_cuda_flash_attn_ext_mma_f16_case(ggml_backend_cuda_context & ctx, ggml
     }
 
     const bool async_kv_preload = nstages == 2 && !use_sparse;
+    // fork: a q8_0 / q4_0 instance reads the blocks itself (no f16 copy of K/V first)
     launch_fattn<DV, ncols1, ncols2, T_K, T_V>
-        (ctx, dst, fattn_kernel, nwarps, nbytes_shared_total, nbatch_fa, true, true, true, use_sparse, warp_size_host, async_kv_preload);
+        (ctx, dst, fattn_kernel, nwarps, nbytes_shared_total, nbatch_fa, std::is_same_v<T_K, half2>, std::is_same_v<T_V, half2>, true, use_sparse, warp_size_host, async_kv_preload);
 }
 
 
@@ -2220,6 +2221,19 @@ void ggml_cuda_flash_attn_ext_mma_f16_case(ggml_backend_cuda_context & ctx, ggml
     extern DECL_FATTN_MMA_F16_CASE(DKQ, DV, (ncols)/ 4,  4, type_K, type_V); \
     extern DECL_FATTN_MMA_F16_CASE(DKQ, DV, (ncols)/ 8,  8, type_K, type_V); \
     extern DECL_FATTN_MMA_F16_CASE(DKQ, DV, (ncols)/16, 16, type_K, type_V); \
+
+// fork: q8_0 / q4_0 K/V read as blocks, decode-sized tiles only (template-instances/fattn-mma-f16-instance-q8_0-q8_0-*, q4_0-q4_0-*)
+#define DECL_FATTN_MMA_QUANT_FORK(DKQ, type_KV)                                         \
+    extern DECL_FATTN_MMA_F16_CASE(DKQ, DKQ, 8, 1, type_KV, type_KV);                   \
+    extern DECL_FATTN_MMA_F16_CASE(DKQ, DKQ, 4, 2, type_KV, type_KV);                   \
+    extern DECL_FATTN_MMA_F16_CASE(DKQ, DKQ, 2, 4, type_KV, type_KV);                   \
+    extern DECL_FATTN_MMA_F16_CASE(DKQ, DKQ, 1, 8, type_KV, type_KV);
+DECL_FATTN_MMA_QUANT_FORK( 64, GGML_TYPE_Q8_0)
+DECL_FATTN_MMA_QUANT_FORK(128, GGML_TYPE_Q8_0)
+DECL_FATTN_MMA_QUANT_FORK(256, GGML_TYPE_Q8_0)
+DECL_FATTN_MMA_QUANT_FORK( 64, GGML_TYPE_Q4_0)
+DECL_FATTN_MMA_QUANT_FORK(128, GGML_TYPE_Q4_0)
+DECL_FATTN_MMA_QUANT_FORK(256, GGML_TYPE_Q4_0)
 
 DECL_FATTN_MMA_F16_CASE_ALL_NCOLS2( 40,  40,   8, GGML_TYPE_F16, GGML_TYPE_F16)
 DECL_FATTN_MMA_F16_CASE_ALL_NCOLS2( 64,  64,   8, GGML_TYPE_F16, GGML_TYPE_F16)
