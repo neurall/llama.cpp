@@ -206,7 +206,9 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
     llama_build_and_test(test-spec-window-fork.cpp)     # the lookup draft's verify window per round (common/spec-depth-fork.h, spec_window_fork), a simulated slot, no GPU
     llama_build_and_test(test-spec-suffix-fork.cpp)     # the suffix lookup draft (common/spec-suffix-fork.h) against a search of the whole history, no GPU
+    if (NOT GGML_BACKEND_DL)   # it computes a graph with the CPU backend directly (ggml_graph_compute_with_ctx): not linkable when the CPU backends load at run time
     llama_build_and_test(test-msa-gather-fork.cpp)       # the MSA decode gather reads cells by their own stride (src/llama-msa-gather-fork.h), CPU only
+    endif()
     llama_build_and_test(test-spec-auto-fork.cpp)       # the draft a start uses: draft files beside the target and the measured pick (common/spec-auto-fork.h), no GPU
     llama_build_and_test(test-park-fork.cpp)            # target park start rule: no call of a run without a draft starts it (src/llama-park-fork.h), no GPU
     llama_build_and_test(test-kvrot-fork.cpp)           # KV conversion round trip over every cache kind (src/llama-kvrot-fork.h), no GPU
