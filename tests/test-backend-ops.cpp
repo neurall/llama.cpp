@@ -15719,6 +15719,34 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             }
         }
     }
+    // fork: f8_e4m3 K/V (f8-f8, q8_0-f8, f8-q8_0) on the MMA kernel (e4m3 converted to f16 on load; GGML_CUDA_FATTN_KQ_F8=1 on cc >= 8.9: Q·K on e4m3 mma).
+    // f8-f8 is not a block type: one token takes the vector kernel where f16 does (Ada+, GQA <= 4 or a short context), so the decode shapes include
+    // GQA 8 / 12 at K 256 / 512, a 8192-cell context and 2 tokens, which run on MMA; then MiMo / MLA heads and prompt widths
+    for (const auto & tkv : std::vector<std::pair<ggml_type, ggml_type>>{ { GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E4M3 }, { GGML_TYPE_Q8_0, GGML_TYPE_F8_E4M3 },
+                                                                         { GGML_TYPE_F8_E4M3, GGML_TYPE_Q8_0 } }) {
+        for (int hs : { 64, 128, 256, 512, }) {
+            for (int nr2 : { 1, 4, 8, 12, }) {
+                if (hs == 512 && nr2 == 1) continue;   // 512: GQA tiles only, as for f16
+                for (int kv : { 1000, 8192, }) {
+                    for (int nb : { 1, 2, }) {
+                        test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 2, {nr2, 1}, kv, nb, true, kv == 1000 && nb == 1, 0, 0, GGML_PREC_F32, tkv.first, tkv.second));
+                    }
+                }
+            }
+        }
+        for (const auto & sh : std::vector<std::array<int, 3>>{ { 192, 128, 8 }, { 192, 128, 16 }, { 576, 512, 16 }, { 576, 512, 4 } }) {
+            for (int nb : { 1, 3, 8, 75, 512, }) {
+                test_cases.emplace_back(new test_flash_attn_ext(sh[0], sh[1], 1, {sh[2], 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, tkv.first, tkv.second));
+            }
+        }
+        for (int hs : { 64, 128, 256, }) {
+            for (int nr2 : { 1, 4, }) {
+                for (int nb : { 8, 32, 75, 512, }) {
+                    test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 2, {nr2, 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, tkv.first, tkv.second));
+                }
+            }
+        }
+    }
     // The int8 Q·K variant of these quant cases (fattn_kq_i8, 8 and 16 columns a warp) runs against the CPU reference with:
     //   GGML_CUDA_FATTN_KQ_I8=1 test-backend-ops -o FLASH_ATTN_EXT
     // the s4 one (q4_0 here, tbq3_0 in the cases above; q8_0 K stays on f16 / int8) with GGML_CUDA_FATTN_KQ_I4=1, its emulation with GGML_CUDA_FATTN_KQ_I8=1 GGML_CUDA_FATTN_KQ_I4EMU=1
@@ -16896,6 +16924,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         const std::array<ggml_type, 2> kv_pairs[] = {
             {GGML_TYPE_F16, GGML_TYPE_F16}, {GGML_TYPE_Q8_0, GGML_TYPE_Q8_0}, {GGML_TYPE_Q4_0, GGML_TYPE_Q4_0},
             {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}, {GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0}, {GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0}, {GGML_TYPE_TBQ3_0, GGML_TYPE_Q8_0},
+            {GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E4M3}, {GGML_TYPE_Q8_0, GGML_TYPE_F8_E4M3}, {GGML_TYPE_F8_E4M3, GGML_TYPE_Q8_0},   // fork: GGML_CUDA_FATTN_KQ_F8=0/1
         };
         for (int64_t hs : {128, 256}) {
             for (int64_t gqa : {1, 4, 8}) {
