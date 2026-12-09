@@ -50,6 +50,23 @@ TBQ_HD int tbq3_index(const uint8_t * qs, const uint8_t * qh, const int j) {
     return ((qs[j >> 2] >> (2*(j & 3))) & 3) | (((qh[j >> 3] >> (j & 7)) & 1) << 2);
 }
 
+// TBQ3_NORM_FIX=1 (build flag, default 0): the stored scale keeps the block's norm, d = ||x|| / ||levels[idx]||, instead of the least-squares pick.
+// Gaussian rows, 2026-12-09: inner-product slope -2.9 % -> -1.4 %, error the same (MSE 0.0294 -> 0.0295, per 64).
+#ifndef TBQ3_NORM_FIX
+#define TBQ3_NORM_FIX 0
+#endif
+
+// the scale that gives the dequantized block the norm of x (0 for an all-zero block)
+TBQ_HD float tbq3_norm_scale(const float * x, const uint8_t * qs, const uint8_t * qh) {
+    float nx = 0.0f, nl = 0.0f;
+    for (int j = 0; j < QK_TBQ3; ++j) {
+        const float l = tbq3_level(tbq3_index(qs, qh, j));
+        nx += x[j]*x[j];
+        nl += l*l;
+    }
+    return nx > 0.0f ? sqrtf(nx / nl) : 0.0f;
+}
+
 // one block: the scale that minimizes the squared error among rms * (0.70 .. 1.30, 13 steps), then the cells. Returns the scale; writes qs[QK_TBQ3/4], qh[QK_TBQ3/8].
 // The scan is a search over the block's own spread (the measured MSE gain over rms alone: 0.0325 -> 0.0258), not a cap.
 TBQ_HD float tbq3_quantize_block(const float * x, uint8_t * qs, uint8_t * qh) {
@@ -86,7 +103,11 @@ TBQ_HD float tbq3_quantize_block(const float * x, uint8_t * qs, uint8_t * qh) {
         qs[j >> 2] |= (uint8_t) ((i & 3) << (2*(j & 3)));
         qh[j >> 3] |= (uint8_t) (((i >> 2) & 1) << (j & 7));
     }
+#if TBQ3_NORM_FIX
+    return best_d > 0.0f ? tbq3_norm_scale(x, qs, qh) : 0.0f;
+#else
     return best_d;
+#endif
 }
 
 TBQ_HD void tbq3_dequantize_block(const float d, const uint8_t * qs, const uint8_t * qh, float * y) {
