@@ -438,6 +438,7 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
 // fallback below first converts every cell of K and V to f16 (template-instances/fattn-mma-f16-instance-q8_0-q8_0-*, q4_0-q4_0-*). --moe fattn-mma-quant=0: the fallback.
 int ggml_cuda_fattn_mma_quant_fork = 1;
 int ggml_cuda_fattn_kq_i8_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I8"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I8=1: test-backend-ops on the int8 path;   // --moe fattn-kq-i8=1: Q·K of that kernel on int8 tensor cores (Q rounded to int8 per 32 values; fattn-mma-f16.cuh, fattn_kq_i8); 0: f16 tiles
+int ggml_cuda_fattn_kq_i4emu_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I4EMU"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I4EMU=1: on the int8 path with q4_0 / tbq3_0 K, Q rounded to [-7, 7] and tbq3_0 K on odd s4 levels (precision of an int4 Q·K, no s4 kernel)
 template <ggml_type type_K, ggml_type type_V>
 static bool ggml_cuda_flash_attn_ext_mma_quant_fork(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_cuda_flash_attn_ext_mma_f16_switch_head_size<type_K, type_V>(ctx, dst);   // the tile f16 would take, its K/V read as blocks

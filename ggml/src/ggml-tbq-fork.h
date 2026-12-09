@@ -22,6 +22,10 @@
 #define TBQ3_LEVELS { -2.1520f, -1.3439f, -0.7560f, -0.2451f, 0.2451f, 0.7560f, 1.3439f, 2.1520f }
 #define TBQ3_LEVELS_I8 { -114, -71, -40, -13, 13, 40, 71, 114 }
 #define TBQ3_I8_UNIT (2.1520f / 114.0f)   // an int8 level times this is (nearly) the float level
+// int4 emulation of the int8 path (GGML_CUDA_FATTN_KQ_I4EMU): the levels as the odd integers of s4, one unit for all, fitted by least squares to the
+// Lloyd-Max levels 0.2451, 0.756, 1.3439, 2.152 with Gaussian bin weights: unit 0.2763, added MSE 0.0062 (the Lloyd-Max MSE is 0.0346)
+#define TBQ3_LEVELS_I4 { -7, -5, -3, -1, 1, 3, 5, 7 }
+#define TBQ3_I4_UNIT 0.2763f
 
 TBQ_HD float tbq3_level(const int i) {
     const float lv[8] = TBQ3_LEVELS;
