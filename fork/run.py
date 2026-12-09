@@ -6901,7 +6901,7 @@ def build_jobs():
     except Exception:
         avail = 24.0
     if is_night():
-        return 32   # 2026-12-09 "keep 32 but 3gz" (was "try 32 now"; 16 from "try 16 now"; 8 from "BOOST BUILDS to 8 threads"; 4 from 2026-11-26 20:50 "builds 4t max"; 8 from 2026-11-25 had been too loud)
+        return 64   # 2026-12-09 "try 64 t now" (32 was "keep 32 but 3gz"; was "try 32 now"; 16 from "try 16 now"; 8 from "BOOST BUILDS to 8 threads"; 4 from 2026-11-26 20:50 "builds 4t max"; 8 from 2026-11-25 had been too loud)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
 
 def _build_stock(a):
