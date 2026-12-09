@@ -381,9 +381,33 @@ template <typename B>
 static __device__ __forceinline__ void rope_quantize_block(const float * x, B * y) {
     if constexpr (std::is_same_v<B, block_q8_0>) {
         quantize_f32_q8_0_block(x, y);
-    } else {
-        static_assert(std::is_same_v<B, block_q4_0>, "q8_0 or q4_0");
+    } else if constexpr (std::is_same_v<B, block_q4_0>) {
         quantize_f32_q4_0_block(x, y);
+    } else {
+        static_assert(std::is_same_v<B, block_tbq3_0>, "q8_0, q4_0 or tbq3_0");
+        quantize_f32_tbq3_0_block(x, y);
+    }
+}
+
+// fork: the Hadamard rotation of a quantized cache (llama_mul_mat_hadamard, run by fwht.cu) on the staged row: each n_rot chunk scaled, then the butterflies
+// in fwht_cuda's order (stage h = 1, 2, ..., n_rot/2; lower = a + b, upper = a - b), so the fused row equals the unfused one bit for bit. n_rot 0: no rotation.
+static __device__ __forceinline__ void rope_hadamard_row(float * s, const int n, const int n_rot, const float scale, const int tid, const int nt) {
+    if (n_rot == 0) {
+        return;
+    }
+    for (int i = tid; i < n; i += nt) {
+        s[i] *= scale;
+    }
+    __syncthreads();
+    for (int h = 1; h < n_rot; h *= 2) {
+        for (int k = tid; k < n/2; k += nt) {   // pair k: lower index i (bit h clear) of its chunk
+            const int i = (k / h) * 2*h + k % h;
+            const float a = s[i];
+            const float b = s[i + h];
+            s[i]     = a + b;
+            s[i + h] = a - b;
+        }
+        __syncthreads();
     }
 }
 
@@ -407,7 +431,9 @@ static __global__ void rope_set_rows_quant(const float *        x,
                                            const float          theta_scale,
                                            const float *        freq_factors,
                                            const int64_t *      row_indices,
-                                           const int64_t        set_rows_stride) {
+                                           const int64_t        set_rows_stride,
+                                           const int            n_rot,
+                                           const float          rot_scale) {
     extern __shared__ float s_row[];
     const int i1 = blockIdx.x % ne01;
     const int i2 = blockIdx.x / ne01;
@@ -433,6 +459,7 @@ static __global__ void rope_set_rows_quant(const float *        x,
         s_row[b] = x0 * sin_theta + x1 * cos_theta;
     }
     __syncthreads();
+    rope_hadamard_row(s_row, ne00, n_rot, rot_scale, threadIdx.x, blockDim.x);
 
     B * d = dst + row_indices[i2]*set_rows_stride + (int64_t) i1*(ne00/QK8_0);
     for (int ib = threadIdx.x; ib < ne00/QK8_0; ib += blockDim.x) {
@@ -444,14 +471,15 @@ template <typename B>
 static void rope_set_rows_quant_cuda(const float * x, B * dst, const int ne00, const int ne01, const int s01, const int s02, const int n_dims,
                                      const int n_offs, const int nr, const int32_t * pos, const float freq_scale, const float freq_base,
                                      const float ext_factor, const float attn_factor, const rope_corr_dims corr_dims, const float * freq_factors,
-                                     const int64_t * row_indices, const int64_t set_rows_stride, const bool neox, cudaStream_t stream) {
-    GGML_ASSERT(ne00 % QK8_0 == 0);
+                                     const int64_t * row_indices, const int64_t set_rows_stride, const bool neox, const int n_rot, cudaStream_t stream) {
+    GGML_ASSERT(ne00 % QK8_0 == 0 && (n_rot == 0 || ne00 % n_rot == 0));
+    const float  rot_scale   = n_rot ? 1 / sqrtf(n_rot) : 1.0f;   // fwht.cu's scale
     const float  theta_scale = powf(freq_base, -2.0f / n_dims);
     const dim3   block_dims(std::min(ne00/2, CUDA_ROPE_BLOCK_SIZE), 1, 1);
     const size_t shmem = (size_t) ne00*sizeof(float);
     auto launch = [&](auto kernel) {
         kernel<<<nr, block_dims, shmem, stream>>>(x, dst, ne00, ne01, s01, s02, n_dims, n_offs, pos, freq_scale, ext_factor, attn_factor, corr_dims,
-                                                   theta_scale, freq_factors, row_indices, set_rows_stride);
+                                                   theta_scale, freq_factors, row_indices, set_rows_stride, n_rot, rot_scale);
     };
     if (neox) {
         if (freq_factors) { launch(rope_set_rows_quant<true,  true,  B>); } else { launch(rope_set_rows_quant<false, true,  B>); }
@@ -643,7 +671,8 @@ static void rope_vision_cuda(const T *            x,
 template <bool forward>
 void ggml_cuda_op_rope_impl(ggml_backend_cuda_context & ctx,
                             ggml_tensor *               dst,
-                            const ggml_tensor *         set_rows = nullptr) {
+                            const ggml_tensor *         set_rows = nullptr,
+                            const int                   n_rot    = 0) {   // fork: the Hadamard rotation between rope and set_rows (fused)
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * src2 = dst->src[2];
@@ -735,14 +764,17 @@ void ggml_cuda_op_rope_impl(ggml_backend_cuda_context & ctx,
     ggml_rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow, ggml_rope_get_truncate(dst), corr_dims.v);
 
     // compute
-    if (dst_type == GGML_TYPE_Q8_0 || dst_type == GGML_TYPE_Q4_0) {   // fork: fused into a quantized cache (ggml_cuda_should_fuse_rope_set_rows)
+    if (dst_type == GGML_TYPE_Q8_0 || dst_type == GGML_TYPE_Q4_0 || dst_type == GGML_TYPE_TBQ3_0) {   // fork: fused into a quantized cache (ggml_cuda_should_fuse_rope_set_rows)
         GGML_ASSERT(set_rows != nullptr && src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && !is_mrope && !is_vision);
         if (dst_type == GGML_TYPE_Q8_0) {
             rope_set_rows_quant_cuda((const float *) src0_d, (block_q8_0 *) dst_d, ne00, ne01, s01, s02, n_dims, n_offs, nr, pos, freq_scale, freq_base,
-                                     ext_factor, attn_factor, corr_dims, freq_factors, row_indices, set_rows_stride, is_neox, stream);
-        } else {
+                                     ext_factor, attn_factor, corr_dims, freq_factors, row_indices, set_rows_stride, is_neox, n_rot, stream);
+        } else if (dst_type == GGML_TYPE_Q4_0) {
             rope_set_rows_quant_cuda((const float *) src0_d, (block_q4_0 *) dst_d, ne00, ne01, s01, s02, n_dims, n_offs, nr, pos, freq_scale, freq_base,
-                                     ext_factor, attn_factor, corr_dims, freq_factors, row_indices, set_rows_stride, is_neox, stream);
+                                     ext_factor, attn_factor, corr_dims, freq_factors, row_indices, set_rows_stride, is_neox, n_rot, stream);
+        } else {
+            rope_set_rows_quant_cuda((const float *) src0_d, (block_tbq3_0 *) dst_d, ne00, ne01, s01, s02, n_dims, n_offs, nr, pos, freq_scale, freq_base,
+                                     ext_factor, attn_factor, corr_dims, freq_factors, row_indices, set_rows_stride, is_neox, n_rot, stream);
         }
     } else if (is_neox) {
         if (src0->type == GGML_TYPE_F32 && dst_type == GGML_TYPE_F32) {
@@ -858,8 +890,8 @@ void ggml_cuda_op_rope_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst) 
     ggml_cuda_op_rope_impl<false>(ctx, dst);
 }
 
-void ggml_cuda_op_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rope, ggml_tensor * set_rows) {
-    ggml_cuda_op_rope_impl<true>(ctx, rope, set_rows);
+void ggml_cuda_op_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rope, ggml_tensor * set_rows, int n_rot) {
+    ggml_cuda_op_rope_impl<true>(ctx, rope, set_rows, n_rot);
 }
 
 // fused RMS_NORM + MUL + ROPE (+ VIEW + SET_ROWS)
@@ -880,7 +912,8 @@ static __global__ void rms_norm_mul_rope_f32(
         const float * freq_factors,
         const mrope_sections sections,
         const int64_t * row_indices, const int set_rows_stride,
-        const bool is_neox, const bool is_mrope, const bool is_imrope) {
+        const bool is_neox, const bool is_mrope, const bool is_imrope,
+        const int n_rot, const float rot_scale) {   // fork: the Hadamard rotation before a quantized cache (rope_hadamard_row), n_rot 0: none
     ggml_cuda_pdl_lc();
     const int row = blockIdx.x;
     const int tid = threadIdx.x;
@@ -910,7 +943,7 @@ static __global__ void rms_norm_mul_rope_f32(
 
             const float scale = rsqrtf(tmp/ncols + eps);
 
-            if constexpr (std::is_same_v<D, block_q8_0> || std::is_same_v<D, block_q4_0>) {
+            if constexpr (std::is_same_v<D, block_q8_0> || std::is_same_v<D, block_q4_0> || std::is_same_v<D, block_tbq3_0>) {
                 // fork: into a q8_0 / q4_0 cache (set_rows only, no mrope, ncols % 32 == 0): the row staged behind s_sum, then one thread per 32 values
                 // quantizes it as set-rows.cu does (rope_set_rows_quant)
                 float * s_row = s_sum + 32;
@@ -933,6 +966,7 @@ static __global__ void rms_norm_mul_rope_f32(
                     s_row[ix1] = x0*sin_theta + x1*cos_theta;
                 }
                 __syncthreads();
+                rope_hadamard_row(s_row, ncols, n_rot, rot_scale, tid, block_size);
                 D * dq = dst + row_indices[channel]*set_rows_stride + row*s1/QK8_0;
                 for (int ib = tid; ib < ncols/QK8_0; ib += block_size) {
                     rope_quantize_block(s_row + ib*QK8_0, dq + ib);
@@ -1004,8 +1038,9 @@ static void rms_norm_mul_rope_cuda(
         const float * freq_factors,
         const mrope_sections sections,
         const int64_t * row_indices, const int set_rows_stride,
-        const bool is_neox, const bool is_mrope, const bool is_imrope, cudaStream_t stream) {
-    GGML_ASSERT(ncols % 2 == 0);
+        const bool is_neox, const bool is_mrope, const bool is_imrope, cudaStream_t stream, const int n_rot = 0) {
+    GGML_ASSERT(ncols % 2 == 0 && (n_rot == 0 || ncols % n_rot == 0));
+    const float rot_scale = n_rot ? 1 / sqrtf(n_rot) : 1.0f;   // fwht.cu's scale
 
     const dim3 blocks_num(nrows, MIN(nchannels, UINT16_MAX), MIN(nsamples, UINT16_MAX));
 
@@ -1020,7 +1055,7 @@ static void rms_norm_mul_rope_cuda(
         constexpr int block_size = decltype(bs_tag)::value;
         constexpr bool supports_mrope = decltype(mrope_tag)::value;
         const dim3 block_dims(block_size, 1, 1);
-        constexpr bool quant = std::is_same_v<D, block_q8_0> || std::is_same_v<D, block_q4_0>;
+        constexpr bool quant = std::is_same_v<D, block_q8_0> || std::is_same_v<D, block_q4_0> || std::is_same_v<D, block_tbq3_0>;
         const size_t shmem = quant ? (32 + (size_t) ncols) * sizeof(float) : block_size > WARP_SIZE ? 32 * sizeof(float) : 0;   // quant: the staged row behind s_sum
         const ggml_cuda_kernel_launch_params launch_params = {blocks_num, block_dims, shmem, stream};
         if (freq_factors == nullptr) {
@@ -1028,13 +1063,13 @@ static void rms_norm_mul_rope_cuda(
                 x, dst, ncols, nchannels, nsamples, s01, s02, s03, s1, s2, s3, eps, mul, mul_s01, mul_s02, mul_s03,
                 mul_ncols_packed, mul_nrows_packed, mul_nchannels_packed, mul_nsamples_packed,
                 n_dims, pos, freq_scale, ext_factor, attn_factor, corr_dims, theta_scale,
-                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope);
+                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, n_rot, rot_scale);
         } else {
             ggml_cuda_kernel_launch(rms_norm_mul_rope_f32<block_size, true, D, supports_mrope>, launch_params,
                 x, dst, ncols, nchannels, nsamples, s01, s02, s03, s1, s2, s3, eps, mul, mul_s01, mul_s02, mul_s03,
                 mul_ncols_packed, mul_nrows_packed, mul_nchannels_packed, mul_nsamples_packed,
                 n_dims, pos, freq_scale, ext_factor, attn_factor, corr_dims, theta_scale,
-                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope);
+                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, n_rot, rot_scale);
         }
     };
 
@@ -1059,7 +1094,7 @@ static void rms_norm_mul_rope_cuda(
 }
 
 void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
-        ggml_tensor * rms_norm, ggml_tensor * mul, ggml_tensor * rope, ggml_tensor * set_rows) {
+        ggml_tensor * rms_norm, ggml_tensor * mul, ggml_tensor * rope, ggml_tensor * set_rows, int n_rot) {
     const ggml_tensor * x = rms_norm->src[0];
     const ggml_tensor * mul_src = mul->src[0] == rms_norm ? mul->src[1] : mul->src[0];
 
@@ -1147,7 +1182,7 @@ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
             mul_src->ne[0], mul_src->ne[1], mul_src->ne[2], mul_src->ne[3],
             n_dims, pos, freq_scale, freq_base, ext_factor, attn_factor, corr_dims,
             freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream);
-    } else if (dst_type == GGML_TYPE_Q8_0 || dst_type == GGML_TYPE_Q4_0) {   // fork: into a quantized cache (ggml_cuda_should_fuse_rope_set_rows)
+    } else if (dst_type == GGML_TYPE_Q8_0 || dst_type == GGML_TYPE_Q4_0 || dst_type == GGML_TYPE_TBQ3_0) {   // fork: into a quantized cache (ggml_cuda_should_fuse_rope_set_rows)
         GGML_ASSERT(set_rows != nullptr && !is_mrope && x->ne[0] % QK8_0 == 0 && s1 == x->ne[0]);
         if (dst_type == GGML_TYPE_Q8_0) {
             rms_norm_mul_rope_cuda((const float *) x->data, (block_q8_0 *) dst_d,
@@ -1155,14 +1190,21 @@ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
                 (const float *) mul_src->data, mul_s01, mul_s02, mul_s03,
                 mul_src->ne[0], mul_src->ne[1], mul_src->ne[2], mul_src->ne[3],
                 n_dims, pos, freq_scale, freq_base, ext_factor, attn_factor, corr_dims,
-                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream);
-        } else {
+                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream, n_rot);
+        } else if (dst_type == GGML_TYPE_Q4_0) {
             rms_norm_mul_rope_cuda((const float *) x->data, (block_q4_0 *) dst_d,
                 x->ne[0], x->ne[1], x->ne[2], x->ne[3], s01, s02, s03, s1, s2, s3, eps,
                 (const float *) mul_src->data, mul_s01, mul_s02, mul_s03,
                 mul_src->ne[0], mul_src->ne[1], mul_src->ne[2], mul_src->ne[3],
                 n_dims, pos, freq_scale, freq_base, ext_factor, attn_factor, corr_dims,
-                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream);
+                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream, n_rot);
+        } else if (dst_type == GGML_TYPE_TBQ3_0) {
+            rms_norm_mul_rope_cuda((const float *) x->data, (block_tbq3_0 *) dst_d,
+                x->ne[0], x->ne[1], x->ne[2], x->ne[3], s01, s02, s03, s1, s2, s3, eps,
+                (const float *) mul_src->data, mul_s01, mul_s02, mul_s03,
+                mul_src->ne[0], mul_src->ne[1], mul_src->ne[2], mul_src->ne[3],
+                n_dims, pos, freq_scale, freq_base, ext_factor, attn_factor, corr_dims,
+                freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream, n_rot);
         }
     } else {
         GGML_ABORT("fatal error");
