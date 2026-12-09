@@ -2499,9 +2499,9 @@ def best_state_snap(model, test, name):
     """(snapshot dir, campaign, decode t/s, date) of the fastest stored run whose snapshot still exists: this cell's own runs first, then any of the model with the same prompt test"""
     try:
         c = sqlite3.connect(f"file:{RUNS_DB}?mode=ro", uri=True)
-        q = "SELECT state_snap, campaign, tps, substr(ts,1,16) FROM runs WHERE state_snap IS NOT NULL AND tps > 0 AND model LIKE ? AND build NOT LIKE 'stock%%' %s ORDER BY tps DESC"
+        q = "SELECT state_snap, campaign, tps, substr(ts,1,16) FROM runs WHERE state_snap IS NOT NULL AND tps > 0 AND ok = '1' AND CAST(n_gen AS INTEGER) >= 512 AND model LIKE ?" + OURS_SQL.replace("%", "%%") + " %s ORDER BY tps DESC"   # our passed rows only: a strata row's state or a failed run's is not a gainer start
         mb = "%" + os.path.basename(model)
-        for extra, args in ((" AND campaign LIKE ?", (mb, f"%-{name}-{test}")), (" AND campaign LIKE ?", (mb, f"%-{test}"))):
+        for extra, args in ((" AND campaign LIKE ?", (mb, f"%-{test}")),):   # the model's fastest with this prompt, any cell name (user 2026-12-09 "best learned hotmaps per model": mimo-i took its own 45.7 state over cell mimo's 47.9)
             for snap, camp, tps, ts in c.execute(q % extra, args):
                 if os.path.isdir(snap): return snap, camp, tps, ts
     except sqlite3.Error:
