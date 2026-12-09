@@ -29,7 +29,7 @@ One row per model and machine: our best valid run against the official stock bin
 | MiMo 2.6 Flash 3-bit | TR | 12k/1k | 115.6 → 1699.9 (**14.7x**) | 30.01 → 47.90 (1.6x) | b15463, b17365 | b12317 | [28397](fork/outputs/28397.txt), [38640](fork/outputs/38640.txt), [26475s](fork/outputs/26475s.txt) |
 | Qwen3.8 Flash Next IQ4_XS | R7 | 15k/1k | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | b13845, b14705 | b12131 | [23477](fork/outputs/23477.txt), [23510](fork/outputs/23510.txt), [23452s](fork/outputs/23452s.txt) |
 | Inkling 2 Mini IQ4_XS | 4060L | 12k/1k | 196.7 → 503.3 (2.6x) | 3.78 → 30.69 (**8.1x**) | b17461 | b12833 | [39228](fork/outputs/39228.txt), [37377s](fork/outputs/37377s.txt) |
-| DeepSeek 4.1 Flash IQ2_XXS | TR | 2k/1k | 81.0 → 371.5 (4.6x) | 5.02 → 38.97 (**7.8x**) | b15065 | b12317 | [26851](fork/outputs/26851.txt), [26797s](fork/outputs/26797s.txt) |
+| DeepSeek 4.1 Flash IQ2_XXS | TR | 14k/1k | - → 733.6 | 5.03¶ → 40.06 (**8.0x**) | b18123 | b12921 | [44374](fork/outputs/44374.txt) |
 | Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2714.9 (**6.1x**) | 50.42 → 79.86 (1.6x) | b15862, b17509 | b12499 | [30944](fork/outputs/30944.txt), [40134](fork/outputs/40134.txt), [30903s](fork/outputs/30903s.txt) |
 | Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
 | ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | b17365 | stock + PR‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
@@ -39,7 +39,7 @@ One row per model and machine: our best valid run against the official stock bin
 
 **Tests:** 12k/1k = 12.4k-13.8k-token code-review prompt, 1024 tokens out (13k-16k: the same review, longer); 2k/1k and 3k/1k = a 2k-3k-token source file to review or edit; 4k edit = a 4k-token source file plus an edit instruction; short/1k = one-line prompt, 1024 tokens out (too short to time the prompt).
 **Machines:** **TR** = Threadripper PRO 3975WX (32 cores), 256 GB DDR4-3200 in 8 channels, 2x RTX 3090 (both PCIe 4.0 x16); **R7** = Ryzen 7 3700X, 128 GB DDR4-3200, 2x RTX 3090 (x16 + x4); **5090** = a rented server with one RTX 5090 (PCIe 5.0 x16); **4060L** = laptop, Ryzen 9 8945HS (8 cores), 32 GB RAM, RTX 4060 Laptop 8 GB, Windows 10.
-† stock was asked for 64 tokens there, so that decode gain is for information. ‡ stock has no ERNIE 5.5 support yet: stock b12220 plus upstream PR #31925 and our model loader. Models that fit in VRAM, and dense models, run at stock speed and are left out. Older tables, the per-feature gains and perplexity: [fork/docs/perf-history.md](fork/docs/perf-history.md), [fork/docs/features.md](fork/docs/features.md). § stock stopped after 601 of 1024 tokens, so its decode rate is over 601 tokens.
+† stock was asked for 64 tokens there, so that decode gain is for information. ¶ stock was stopped by the clock after 138 of 1024 tokens (no prompt rate, no stored answer), so its decode rate is over 138 tokens. ‡ stock has no ERNIE 5.5 support yet: stock b12220 plus upstream PR #31925 and our model loader. Models that fit in VRAM, and dense models, run at stock speed and are left out. Older tables, the per-feature gains and perplexity: [fork/docs/perf-history.md](fork/docs/perf-history.md), [fork/docs/features.md](fork/docs/features.md). § stock stopped after 601 of 1024 tokens, so its decode rate is over 601 tokens.
 
 ## Where it wins
 
