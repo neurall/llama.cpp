@@ -659,7 +659,17 @@ static bool ggml_cuda_should_fuse_rope_set_rows(const ggml_tensor * rope,
         return false;
     }
 
-    if (set_rows->type != GGML_TYPE_F32 && set_rows->type != GGML_TYPE_F16 && set_rows->type != GGML_TYPE_BF16) {
+    if (set_rows->type == GGML_TYPE_Q8_0 || set_rows->type == GGML_TYPE_Q4_0) {
+        // fork: a q8_0 / q4_0 cache (rope.cu stages the roped head row and quantizes it as set-rows.cu does; tbq3_0 needs its rotation and stays unfused):
+        // an F32 rope only (an F16 / BF16 rope's output is rounded before the unfused set_rows quantizes it), normal or neox, whole blocks per head row,
+        // the row in shared memory
+        const int qmode = ((const int32_t *) rope->op_params)[2];
+        if (rope->type != GGML_TYPE_F32 || rope->src[0]->type != GGML_TYPE_F32 ||
+            (qmode != GGML_ROPE_TYPE_NORMAL && qmode != GGML_ROPE_TYPE_NEOX) ||
+            rope->ne[0] % QK8_0 != 0 || rope->ne[0] > 4096) {
+            return false;
+        }
+    } else if (set_rows->type != GGML_TYPE_F32 && set_rows->type != GGML_TYPE_F16 && set_rows->type != GGML_TYPE_BF16) {
         return false;
     }
 

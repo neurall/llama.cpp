@@ -3176,6 +3176,10 @@ struct test_rope_set_rows : public test_case {
     }
 
     double max_nmse_err() override {
+        if (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q4_0) {
+            // a quantized cache: a value a rounding step off (CPU and CUDA rope differ in the last bit) costs (d/amax)^2 / n; a wrong row costs ~1
+            return type == GGML_TYPE_Q4_0 ? 1e-4 : 1e-5;
+        }
         if (type_a != GGML_TYPE_BF16) {
             return 1e-7;
         }
@@ -3408,6 +3412,9 @@ struct test_rms_norm_mul_rope : public test_case {
         if (type == GGML_TYPE_BF16) {
             // the fused kernel rounds to BF16 once, the CPU rounds after each op
             return 1e-4;
+        }
+        if (set_rows && (set_rows_type == GGML_TYPE_Q8_0 || set_rows_type == GGML_TYPE_Q4_0)) {
+            return set_rows_type == GGML_TYPE_Q4_0 ? 1e-4 : 1e-5;   // as test_rope_set_rows: a rounding step off per value
         }
         if (ne[0] == 8192) {
             return 5e-6;
@@ -13110,6 +13117,20 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             }
         }
     }
+    // fused into a q8_0 / q4_0 cache (CUDA: rope.cu rope_set_rows_quant), and the shapes that stay unfused: a BF16 rope, a head of 80 (no whole blocks, the row
+    // of 2 heads is), mrope
+    for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX}) {
+        for (ggml_type type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
+            for (int ne2 : {1, 8, 512}) {
+                test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 128, 8, ne2, 1 }, mode));
+            }
+            test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 576, 1, 8, 1 }, mode, 64));    // partial rotation, an MLA-sized row
+            test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 256, 4, 8, 1 }, mode, 64, true, false));
+            test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 128, 8, 8, 1 }, mode, 128, false, true, GGML_TYPE_BF16));
+            test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 80, 2, 8, 1 }, mode, 80));
+        }
+    }
+    test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_Q8_0, GGML_TYPE_I64, { 128, 8, 8, 1 }, GGML_ROPE_TYPE_MROPE));
 
     for (ggml_type type_input : {GGML_TYPE_F32}) {
         for (ggml_op_pool pool_type : {GGML_OP_POOL_AVG, GGML_OP_POOL_MAX}) {
@@ -13938,7 +13959,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
-    for (ggml_type set_rows_type : { GGML_TYPE_F32, GGML_TYPE_F16 }) {
+    for (ggml_type set_rows_type : { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 }) {
         test_cases.emplace_back(new test_rms_norm_mul_rope({ 256, 1, 1, 1 }, 1e-6f, false, true, false, GGML_ROPE_TYPE_NORMAL, false, false, set_rows_type));
         test_cases.emplace_back(new test_rms_norm_mul_rope({ 128, 4, 3, 1 }, 1e-6f, false, true, false, GGML_ROPE_TYPE_NORMAL, false, false, set_rows_type));
         for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX}) {
