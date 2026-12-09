@@ -1654,6 +1654,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_CTX_CAP"));
     add_opt(common_arg(
+        {"-cold", "--ctx-old"}, "N",
+        "fork: the old -c: a fixed context of N tokens, set by hand (-c itself is ignored; the automatic context does better in most runs, this is for tests and replays)",
+        [](common_params & params, int value) {
+            params.ctx_old = value > 0 ? value : 0;
+        }
+    ));
+    add_opt(common_arg(
         { "--kv-unified-per-slot" }, "N",
         "context limit per parallel slot (default: unset, behavior unchanged).\n"
         "when set without -c/--ctx-size, the shared KV pool is sized to n_parallel*N",

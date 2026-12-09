@@ -897,6 +897,10 @@ int llama_server(int argc, char ** argv) {
         SRV_WRN("-c %d ignored: this build sizes the context itself (up to the model's maximum, as the memory allows)\n", params.n_ctx);
         params.n_ctx = 0;
     }
+    if (params.ctx_old > 0) {   // -cold N: the old -c, for tests and replays
+        SRV_WRN("-cold %d: a fixed context of %d tokens as the old -c did (the automatic one is not used)\n", params.ctx_old, params.ctx_old);
+        params.n_ctx = params.ctx_old;
+    }
 
     SRV_INF("%s", "initializing ...\n");
 
