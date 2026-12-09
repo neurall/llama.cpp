@@ -2213,7 +2213,7 @@ extern int ggml_cuda_fattn_kq_i8_fork;   // fattn.cu: --moe fattn-kq-i8=1, Q·K 
 // fork: the kernel with Q·K on int8 tensor cores where it is built (quantized K and V of one type, 8-column tiles), else the f16 one (dequantized on load)
 template <int DKQ, int DV, int ncols1, int ncols2, ggml_type type_K, ggml_type type_V>
 static constexpr bool ggml_cuda_fattn_kq_i8_built_fork() {
-    return type_K != GGML_TYPE_F16 && type_K == type_V && ncols1*ncols2 == 8 && DKQ == DV && DKQ % 32 == 0 && DKQ <= 256;
+    return type_K != GGML_TYPE_F16 && type_K == type_V && ncols1*ncols2 == 8 && DKQ == DV && DKQ % 32 == 0 && DKQ <= 512;
 }
 template <int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, ggml_type type_K, ggml_type type_V>
 static fattn_kernel_t ggml_cuda_fattn_mma_kernel_fork(const bool kq_i8) {
@@ -2357,6 +2357,13 @@ DECL_FATTN_MMA_QUANT_FORK(256, GGML_TYPE_Q8_0)
 DECL_FATTN_MMA_QUANT_FORK( 64, GGML_TYPE_Q4_0)
 DECL_FATTN_MMA_QUANT_FORK(128, GGML_TYPE_Q4_0)
 DECL_FATTN_MMA_QUANT_FORK(256, GGML_TYPE_Q4_0)
+// DeepSeek 4.1 (K 512 V 512): no ncols2 = 1 tile at 512, as for f16
+extern DECL_FATTN_MMA_F16_CASE(512, 512, 4, 2, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);
+extern DECL_FATTN_MMA_F16_CASE(512, 512, 2, 4, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);
+extern DECL_FATTN_MMA_F16_CASE(512, 512, 1, 8, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);
+extern DECL_FATTN_MMA_F16_CASE(512, 512, 4, 2, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0);
+extern DECL_FATTN_MMA_F16_CASE(512, 512, 2, 4, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0);
+extern DECL_FATTN_MMA_F16_CASE(512, 512, 1, 8, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0);
 
 DECL_FATTN_MMA_F16_CASE_ALL_NCOLS2( 40,  40,   8, GGML_TYPE_F16, GGML_TYPE_F16)
 DECL_FATTN_MMA_F16_CASE_ALL_NCOLS2( 64,  64,   8, GGML_TYPE_F16, GGML_TYPE_F16)

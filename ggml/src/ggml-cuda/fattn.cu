@@ -462,6 +462,14 @@ static bool ggml_cuda_flash_attn_ext_mma_quant_fork(ggml_backend_cuda_context & 
     FATTN_MMA_QUANT_FORK(128)
     FATTN_MMA_QUANT_FORK(256)
 #undef FATTN_MMA_QUANT_FORK
+    if (Q->ne[0] == 512) {   // DeepSeek 4.1 (K 512 V 512): the 8-column tiles f16 has for it, GQA 2 or more
+        switch (ncols2) {
+            case 2: ggml_cuda_flash_attn_ext_mma_f16_case<512, 512, 4, 2, type_KV, type_KV>(ctx, dst); return true;
+            case 4: ggml_cuda_flash_attn_ext_mma_f16_case<512, 512, 2, 4, type_KV, type_KV>(ctx, dst); return true;
+            case 8: ggml_cuda_flash_attn_ext_mma_f16_case<512, 512, 1, 8, type_KV, type_KV>(ctx, dst); return true;
+            default: return false;
+        }
+    }
     return false;
 }
 bool ggml_cuda_flash_attn_ext_mma_quant_ok_fork(const ggml_tensor * dst) {   // the decode-size MMA kernel reads these K/V blocks itself (ggml_cuda_get_best_fattn_kernel)
@@ -470,14 +478,14 @@ bool ggml_cuda_flash_attn_ext_mma_quant_ok_fork(const ggml_tensor * dst) {   // 
     const ggml_tensor * V = dst->src[2];
     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
     if (!ggml_cuda_fattn_mma_quant_fork || K->type != V->type || !turing_mma_available(cc) || Q->ne[0] != V->ne[0] ||
-            (Q->ne[0] != 64 && Q->ne[0] != 128 && Q->ne[0] != 256)) {
+            (Q->ne[0] != 64 && Q->ne[0] != 128 && Q->ne[0] != 256 && Q->ne[0] != 512)) {
         return false;
     }
     if (!((K->type == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q8_0_Q8_0) || (K->type == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q4_0_Q4_0))) {
         return false;
     }
     const int ncols2 = ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst);
-    return ncols2 <= 8 && Q->ne[1] <= 8/ncols2;
+    return ncols2 <= 8 && Q->ne[1] <= 8/ncols2 && (Q->ne[0] != 512 || ncols2 >= 2);   // 512: no ncols2 = 1 tile, as for f16
 }
 
 static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
