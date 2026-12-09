@@ -524,6 +524,9 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_mask(
     }
 }
 
+#ifndef FATTN_KQ_ROWSCALE_FORK
+#define FATTN_KQ_ROWSCALE_FORK 0   // fork: 1 = int8 Q·K with one scale per row (speed ceiling build, see the int8 Q·K tile)
+#endif
 // fork: Q in int8 for Q·K on int8 tensor cores (fattn_kq_i8): per block of 32 values one B tile and, per thread, the scales of its two columns
 // fork: int8 Q held in registers where f16 keeps Q there (Q_in_reg; nblk = DKQ/32, else 1 unused): the B operand for 8 columns, the A operand for 16.
 // Per thread the scales of its two columns: 8 columns (lane%4)*2 + {0, 1}, 16 columns lane/4 + {0, 8}.
@@ -648,9 +651,23 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
             const char  * sQ  = (const char *) tile_Q;
             const float * sdQ = (const float *) (sQ + ncols*rowQ);
             const int     jq0 = (threadIdx.y / np) * cols_per_warp;
+            // fork: one scale per K row and per Q column (FATTN_KQ_ROWSCALE_FORK): the int32 sums run over the whole slice, then one multiply.
+            // Speed ceiling only for now: the scales of the slice's first block stand for all of them (exact only if every block of a head has the same scale).
+            constexpr bool rs = FATTN_KQ_ROWSCALE_FORK;
 #pragma unroll
             for (int i_KQ_00 = 0; i_KQ_00 < nbatch_fa; i_KQ_00 += np*T_A_KQ::I) {
                 const int i_KQ_0 = i_KQ_00 + (threadIdx.y % np)*T_A_KQ::I;
+                tile<16, 8, int> Cr[2];
+                float dqr0 = 0.0f, dqr1 = 0.0f;
+                if constexpr (rs) {
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+#pragma unroll
+                        for (int l = 0; l < Cr[h].ne; ++l) {
+                            Cr[h].x[l] = 0;
+                        }
+                    }
+                }
 #pragma unroll
                 for (int b = 0; b < (k0_stop - k0_start)/16; ++b) {
                     const int bg = k0_start/16 + b;
@@ -669,7 +686,21 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                             dq1 = sdQ[(jq0 + threadIdx.x / 4 + 8)*nbQ + bg];
                         }
                     }
-                    if constexpr (cols_per_warp == 8) {
+                    if (rs && b == 0) {
+                        dqr0 = dq0; dqr1 = dq1;
+                    }
+                    if constexpr (rs && cols_per_warp == 8) {
+                        tile<16, 8, int> A;
+                        load_ldmatrix(A, (const int *) (tK + i_KQ_0*L::row + b*32), L::row/4);
+                        mma(Cr[0], A, Qb);
+                    } else if constexpr (rs) {
+#pragma unroll
+                        for (int h = 0; h < 2; ++h) {
+                            tile<8, 8, int> Bk;
+                            load_generic(Bk, (const int *) (tK + (i_KQ_0 + 8*h)*L::row + b*32), L::row/4);
+                            mma(Cr[h], Qb, Bk);
+                        }
+                    } else if constexpr (cols_per_warp == 8) {
                         tile<16, 8, int> A;
                         load_ldmatrix(A, (const int *) (tK + i_KQ_0*L::row + b*32), L::row/4);   // A operand: not load_generic (C order, mixes rows i and i+8)
                         tile<16, 8, int> C;
@@ -699,6 +730,22 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                                 const int i = i_KQ_0 + 8*h + C.get_j(l);
                                 KQ_C[i_KQ_00/(np*T_A_KQ::I)].x[4*h + l] += float(C.x[l]) * sdK[i*L::nblk + b] * (l / 2 ? dq1 : dq0);
                             }
+                        }
+                    }
+                }
+                if constexpr (rs && cols_per_warp == 8) {
+#pragma unroll
+                    for (int l = 0; l < Cr[0].ne; ++l) {
+                        const int i = i_KQ_0 + Cr[0].get_i(l);
+                        KQ_C[i_KQ_00/(np*T_A_KQ::I)].x[l] += float(Cr[0].x[l]) * sdK[i*L::nblk] * (l % 2 ? dqr1 : dqr0);
+                    }
+                } else if constexpr (rs) {
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+#pragma unroll
+                        for (int l = 0; l < Cr[h].ne; ++l) {
+                            const int i = i_KQ_0 + 8*h + Cr[h].get_j(l);
+                            KQ_C[i_KQ_00/(np*T_A_KQ::I)].x[4*h + l] += float(Cr[h].x[l]) * sdK[i*L::nblk] * (l / 2 ? dqr1 : dqr0);
                         }
                     }
                 }
