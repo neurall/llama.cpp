@@ -139,3 +139,9 @@ kvmma-kldp-q3moe-k4v8i4e,q3moe,1,pplb,4096,"-ctk q4_0 -ctv q8_0 --moe spec-auto=
 kvmma-kldd-q3moe-k4v8i4e,q3moe,1,ppl,1024,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
 kvmma-kldp-q3moe-tbq3i4e,q3moe,1,pplb,4096,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
 kvmma-kldd-q3moe-tbq3i4e,q3moe,1,ppl,1024,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
+kvmma-sp128-ergo-f16,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk f16 -ctv f16",
+kvmma-sp128-ergo-q4i8,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk q4_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-sp64-mimo-f16,mimo,1,pf64k1k,1024,"-np 1 -ctk f16 -ctv f16",
+kvmma-sp64-mimo-q8i8,mimo,1,pf64k1k,1024,"-np 1 -ctk q8_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-sp64-mimo-q4i8,mimo,1,pf64k1k,1024,"-np 1 -ctk q4_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-sp64-mimo-tbq3i8,mimo,1,pf64k1k,1024,"-np 1 -ctk tbq3_0 -ctv tbq3_0",--env GGML_CUDA_FATTN_KQ_I8=1
