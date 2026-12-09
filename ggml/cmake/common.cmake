@@ -59,7 +59,7 @@ endfunction()
 # Determines which FlashAttention kernel template instances to compile, returns them in OUT_SRCS.
 # Also appends the matching quantized-KV tile kernel instances (fattn-tile-instance-*.cu).
 function(ggml_cuda_fattn_instances DIR OUT_SRCS)
-    set(FA_TYPES q4_0 q4_1 q5_0 q5_1 q8_0 bf16 f16 f8_e4m3)
+    set(FA_TYPES q4_0 q4_1 q5_0 q5_1 q8_0 bf16 f16 f8_e4m3 tbq3_0)   # fork: tbq3_0 on the MMA kernel only
 
     string(TOLOWER "${GGML_CUDA_FA_QUANTS}" FA_QUANTS)
     string(STRIP   "${FA_QUANTS}" FA_QUANTS)
@@ -118,6 +118,11 @@ function(ggml_cuda_fattn_instances DIR OUT_SRCS)
 
     set(SRCS "")
     foreach (COMBINATION IN LISTS FA_COMBINATIONS)
+        if (COMBINATION MATCHES "tbq3_0")   # fork: no vector or tile kernel for it, the MMA instances only
+            file(GLOB MMA_SRCS "${DIR}/template-instances/fattn-mma-f16-instance-${COMBINATION}-*.cu")
+            list(APPEND SRCS ${MMA_SRCS})
+            continue()
+        endif()
         set(SRC "${DIR}/template-instances/fattn-vec-instance-${COMBINATION}.cu")
         if (NOT EXISTS "${SRC}")
             message(FATAL_ERROR "FlashAttention template instance \"${SRC}\" does not exist")

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../ggml-tbq-fork.h"
 #include "common.cuh"
 #include "convert.cuh"
 #include "cp-async.cuh"
@@ -950,7 +951,7 @@ static __device__ __forceinline__ void flash_attn_load_tile_quant_mma(
         const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
     constexpr int cpy_nb = 16;
     constexpr int cpy_ne = cpy_nb / 4;   // half2 per chunk: 8 values
-    static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0>, "bad block type");
+    static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0> || std::is_same_v<T_blk, block_tbq3_0>, "bad block type");
     static_assert(!use_sparse || KV_indirection, "use_sparse requires KV_indirection");
     static_assert(J % 8 == 0, "bad J");
     static_assert((J/2) % cpy_ne == 0, "bad J");
@@ -1005,9 +1006,18 @@ static __device__ __forceinline__ void flash_attn_load_tile_quant_mma(
                     const int e0 = 2*(col0 + k*cpy_ne);
                     if constexpr (std::is_same_v<T_blk, block_q8_0>) {
                         dequantize_V_q8_0<half, 8>(row, tmp, e0);
-                    } else {
+                    } else if constexpr (std::is_same_v<T_blk, block_q4_0>) {
                         dequantize_V_q4_0<half, 4>(row, tmp,     e0);
                         dequantize_V_q4_0<half, 4>(row, tmp + 2, e0 + 4);
+                    } else {   // TBQ3_0: 8 values of one block (e0 a multiple of 8), level times scale as ggml's to_fp16
+                        const block_tbq3_0 & blk = row[e0 / QK_TBQ3_0];
+                        const float d  = __half2float(blk.d);
+                        const int   j0 = e0 % QK_TBQ3_0;
+#pragma unroll
+                        for (int t = 0; t < 4; ++t) {
+                            tmp[t] = make_half2(__float2half(d * tbq3_level(tbq3_index(blk.qs, blk.qh, j0 + 2*t + 0))),
+                                                __float2half(d * tbq3_level(tbq3_index(blk.qs, blk.qh, j0 + 2*t + 1))));
+                        }
                     }
                 }
 
@@ -1048,6 +1058,16 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
     }
 };
 
+template <int warp_size, int nwarps, int I, int J, int stride_tile, bool use_cp_async, bool oob_check, bool use_sparse, bool KV_indirection, bool use_swizzle>
+struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_async, oob_check, use_sparse, KV_indirection, use_swizzle, block_tbq3_0, half2> {
+    static __device__ __forceinline__ void load(
+            const block_tbq3_0 * const __restrict__ KV, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV,
+            const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
+        flash_attn_load_tile_quant_mma<warp_size, nwarps, I, J, stride_tile, oob_check, use_sparse, KV_indirection, use_swizzle, block_tbq3_0>(
+            KV, tile_KV, D2, stride_KV, k_VKQ_0, i_sup, indices, col0);
+    }
+};
+
 // fork: Q·K on int8 tensor cores (--moe fattn-kq-i8=1). K's q8_0 / q4_0 values go into the tile as int8 (q4_0 unpacked, both exact) with one float scale per row
 // and block of 32: I rows of J int8 (a row J + 16 bytes: the 16 bytes put consecutive rows on other banks), then I x J/32 scales. A K pointer of this type selects it.
 template <typename T_blk> struct fattn_kq_i8 { T_blk b; };
@@ -1065,7 +1085,7 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
             const fattn_kq_i8<T_blk> * const __restrict__ KV_w, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV,
             const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
         using L = fattn_kq_i8_layout<I, J>;
-        static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0>, "bad block type");
+        static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0> || std::is_same_v<T_blk, block_tbq3_0>, "bad block type");
         static_assert(J % 32 == 0, "bad J");
         static_assert(L::bytes <= I*stride_tile*int(sizeof(half2)), "the int8 K tile does not fit the f16 one");
         static_assert(!use_sparse || KV_indirection, "use_sparse requires KV_indirection");
@@ -1101,6 +1121,14 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
                 if constexpr (std::is_same_v<T_blk, block_q8_0>) {
                     ggml_cuda_memcpy_1<16, 2>(q,     blk.qs);
                     ggml_cuda_memcpy_1<16, 2>(q + 4, blk.qs + 16);
+                } else if constexpr (std::is_same_v<T_blk, block_tbq3_0>) {   // the codebook's int8 levels, the scale times their unit
+                    const int8_t l8[8] = TBQ3_LEVELS_I8;
+                    int8_t * qb = (int8_t *) q;
+#pragma unroll
+                    for (int j = 0; j < QK_TBQ3_0; ++j) {
+                        qb[j] = l8[tbq3_index(blk.qs, blk.qh, j)];
+                    }
+                    d *= TBQ3_I8_UNIT;
                 } else {   // q4_0: byte j holds value j (low nibble) and j + 16 (high), both minus 8
                     int p[4];
                     ggml_cuda_memcpy_1<16, 2>(p, blk.qs);
@@ -1135,6 +1163,8 @@ static __host__ __device__ auto ggml_cuda_fattn_kv_dtype() {
         return block_q8_0{};
     } else if constexpr (type == GGML_TYPE_Q4_0) {
         return block_q4_0{};
+    } else if constexpr (type == GGML_TYPE_TBQ3_0) {   // fork
+        return block_tbq3_0{};
     } else {
         static_assert(type == -1, "bad type");
     }

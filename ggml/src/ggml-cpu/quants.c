@@ -6,6 +6,7 @@
 #include "vec.h"
 #include "ggml-quants.h"
 #include "quants.h"
+#include "ggml-tbq-fork.h"
 
 #include "arch-fallback.h"
 
@@ -30,6 +31,27 @@ void quantize_row_q1_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, in
 
 void quantize_row_q2_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
     quantize_row_q2_0_ref(x, y, k);
+}
+
+// fork: TBQ3_0 (ggml-tbq-fork.h)
+void quantize_row_tbq3_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
+    quantize_row_tbq3_0_ref(x, (block_tbq3_0 *) y, k);
+}
+
+void ggml_vec_dot_tbq3_0_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    assert(nrc == 1);
+    UNUSED(nrc); UNUSED(bs); UNUSED(bx); UNUSED(by);
+    const block_tbq3_0 * GGML_RESTRICT x = (const block_tbq3_0 *) vx;
+    const float        * GGML_RESTRICT y = (const float *) vy;
+    float sum = 0.0f;
+    for (int i = 0; i < n / QK_TBQ3_0; ++i) {
+        float b = 0.0f;
+        for (int j = 0; j < QK_TBQ3_0; ++j) {
+            b += tbq3_level(tbq3_index(x[i].qs, x[i].qh, j)) * y[i*QK_TBQ3_0 + j];
+        }
+        sum += GGML_CPU_FP16_TO_FP32(x[i].d) * b;
+    }
+    *s = sum;
 }
 
 void quantize_row_q4_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
