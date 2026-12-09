@@ -1,7 +1,7 @@
 name,model,n,test,tokens,args,extra
-mm31reg-def,mm31,2,pf13k1k,256,,
-mm31reg-lm0,mm31,2,pf13k1k,256,"--moe layer-major=0",
-mm31reg-ds0,mm31,2,pf13k1k,256,"--moe dense-split=0",
-mm31reg-lm0ds0,mm31,2,pf13k1k,256,"--moe layer-major=0,dense-split=0",
-mm31reg-c44k,mm31,2,pf13k1k,256,"-c 44544",
-mm31reg-c16k,mm31,2,pf13k1k,256,"-c 16384",
+mm31reg-def,mm31,2,pf13k1k,1024,,
+mm31reg-mt,mm31,2,pf13k1k,1024,"--moe kv-msa-tail=1",
+mm31reg-cap44k,mm31,2,pf13k1k,1024,"-ccap 44544",
+mm31reg-mt-cap44k,mm31,2,pf13k1k,1024,"-ccap 44544 --moe kv-msa-tail=1",
+ds41ctx-def,ds,2,pfbest1k,1024,,
+ds41ctx-cap32k,ds,2,pfbest1k,1024,"-ccap 32768",
