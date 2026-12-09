@@ -82,7 +82,40 @@ int main() {
     const double e32 = mse_scale_per(xg, 32), e64 = mse_scale_per(xg, 64), eq = mse_scale_per(xg, QK_TBQ3);
     printf("Gaussian: scale per 32 MSE %.5f, per 64 %.5f (%+.1f %%), block %d %.5f\n", e32, e64, 100.0*(e64/e32 - 1.0), QK_TBQ3, eg);
     CHECK(e64 < 1.16*e32, "scale per 64 MSE %.5f vs per 32 %.5f", e64, e32);
-    CHECK(std::fabs(eg - eq) < 1e-3, "block MSE %.5f vs reference per %d %.5f", eg, QK_TBQ3, eq);
+    CHECK(TBQ3_NORM_FIX || std::fabs(eg - eq) < 1e-3, "block MSE %.5f vs reference per %d %.5f", eg, QK_TBQ3, eq);
+
+    // the scale rules on Gaussian rows of 128 against random queries: inner-product slope (bias) and error, least squares vs norm kept (TBQ3_NORM_FIX)
+    {
+        const int D = 128, N = 4000;
+        double sxx = 0.0, sxy[2] = {}, sdd[2] = {}, se[2] = {};
+        std::vector<float> x(D), q(D), y(D);
+        for (int n = 0; n < N; ++n) {
+            for (float & v : x) { v = g(rng); }
+            for (float & v : q) { v = g(rng); }
+            double ix = 0.0;
+            for (int j = 0; j < D; ++j) { ix += q[j]*x[j]; }
+            sxx += ix*ix;
+            for (int r = 0; r < 2; ++r) {
+                for (int b = 0; b < D; b += QK_TBQ3) {
+                    uint8_t qs[QK_TBQ3/4], qh[QK_TBQ3/8];
+                    float d = tbq3_quantize_block(&x[b], qs, qh);
+                    d = r ? tbq3_norm_scale(&x[b], qs, qh) : d;   // the indices are the same for both rules
+                    tbq3_dequantize_block(d, qs, qh, &y[b]);
+                }
+                double iy = 0.0;
+                for (int j = 0; j < D; ++j) { iy += q[j]*y[j]; se[r] += (x[j] - y[j])*(x[j] - y[j]); }
+                sxy[r] += ix*iy; sdd[r] += (ix - iy)*(ix - iy);
+            }
+        }
+        const double sl0 = sxy[0]/sxx - 1.0, sl1 = sxy[1]/sxx - 1.0;
+        printf("scale rule (block scale%s): slope %+.4f / norm kept %+.4f, inner-product error %.4f / %.4f, MSE %.5f / %.5f\n", TBQ3_NORM_FIX ? " = norm kept" : " = least squares",
+               sl0, sl1, std::sqrt(sdd[0]/sxx), std::sqrt(sdd[1]/sxx), se[0]/((double) N*D), se[1]/((double) N*D));
+        CHECK(std::fabs(sl1) < 0.7*std::fabs(sl0) || TBQ3_NORM_FIX, "norm-kept slope %+.4f vs least squares %+.4f", sl1, sl0);
+        CHECK(std::fabs(sl1) < 0.025, "norm-kept slope %+.4f", sl1);
+        CHECK(se[1] < 1.02*se[0] || TBQ3_NORM_FIX, "norm-kept MSE %.5f vs least squares %.5f", se[1]/((double) N*D), se[0]/((double) N*D));
+        // with TBQ3_NORM_FIX the block already returns the norm-kept scale: both rows equal
+        CHECK(!TBQ3_NORM_FIX || std::fabs(sl0 - sl1) < 1e-6, "TBQ3_NORM_FIX: block scale is not the norm-kept one");
+    }
 
     // zero and constant blocks
     {
