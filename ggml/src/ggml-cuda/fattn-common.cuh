@@ -1048,6 +1048,76 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
     }
 };
 
+// fork: Q·K on int8 tensor cores (--moe fattn-kq-i8=1). K's q8_0 / q4_0 values go into the tile as int8 (q4_0 unpacked, both exact) with one float scale per row
+// and block of 32: I rows of J int8 (a row J + 16 bytes: the 16 bytes put consecutive rows on other banks), then I x J/32 scales. A K pointer of this type selects it.
+template <typename T_blk> struct fattn_kq_i8 { T_blk b; };
+template <typename T> struct fattn_is_kq_i8 : std::false_type {};
+template <typename T_blk> struct fattn_is_kq_i8<fattn_kq_i8<T_blk>> : std::true_type {};
+template <int I, int J> struct fattn_kq_i8_layout {
+    static constexpr int row   = J + 16;
+    static constexpr int nblk  = J / 32;
+    static constexpr int bytes = I*row + I*nblk*int(sizeof(float));
+};
+
+template <int warp_size, int nwarps, int I, int J, int stride_tile, bool use_cp_async, bool oob_check, bool use_sparse, bool KV_indirection, bool use_swizzle, typename T_blk>
+struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_async, oob_check, use_sparse, KV_indirection, use_swizzle, fattn_kq_i8<T_blk>, half2> {
+    static __device__ __forceinline__ void load(
+            const fattn_kq_i8<T_blk> * const __restrict__ KV_w, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV,
+            const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
+        using L = fattn_kq_i8_layout<I, J>;
+        static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0>, "bad block type");
+        static_assert(J % 32 == 0, "bad J");
+        static_assert(L::bytes <= I*stride_tile*int(sizeof(half2)), "the int8 K tile does not fit the f16 one");
+        static_assert(!use_sparse || KV_indirection, "use_sparse requires KV_indirection");
+        const T_blk * const KV   = (const T_blk *) KV_w;
+        char        * const tile = (char *) tile_KV;
+        float       * const sd   = (float *) (tile + I*L::row);
+        const int nblk = (2*D2) / 32;          // blocks of this slice
+        const int blk0 = (2*col0) / 32;        // its first block in the row (col0 in half2, a multiple of 16)
+        const int tid  = threadIdx.y*warp_size + threadIdx.x;
+        for (int u = tid; u < I*nblk; u += nwarps*warp_size) {
+            const int i = u / nblk;
+            const int b = u % nblk;
+            int64_t i_KV = 0;
+            bool    zero = false;
+            if constexpr (use_sparse) {
+                const int32_t index = i < i_sup ? indices[k_VKQ_0 + i] : -1;
+                zero = index < 0;
+                i_KV = zero ? 0 : index;
+            } else if (!oob_check || i < i_sup) {
+                if constexpr (KV_indirection) {
+                    i_KV = indices ? max(indices[k_VKQ_0 + i], 0) : k_VKQ_0 + i;
+                } else {
+                    i_KV = k_VKQ_0 + i;
+                }
+            } else {
+                zero = true;
+            }
+            __align__(16) int q[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            float d = 0.0f;
+            if (!zero) {
+                const T_blk & blk = KV[i_KV*stride_KV + blk0 + b];
+                d = __half2float(blk.d);
+                if constexpr (std::is_same_v<T_blk, block_q8_0>) {
+                    ggml_cuda_memcpy_1<16, 2>(q,     blk.qs);
+                    ggml_cuda_memcpy_1<16, 2>(q + 4, blk.qs + 16);
+                } else {   // q4_0: byte j holds value j (low nibble) and j + 16 (high), both minus 8
+                    int p[4];
+                    ggml_cuda_memcpy_1<16, 2>(p, blk.qs);
+#pragma unroll
+                    for (int t = 0; t < 4; ++t) {
+                        q[t]     = __vsub4( p[t]       & 0x0F0F0F0F, 0x08080808);
+                        q[t + 4] = __vsub4((p[t] >> 4) & 0x0F0F0F0F, 0x08080808);
+                    }
+                }
+            }
+            ggml_cuda_memcpy_1<16>(tile + i*L::row + b*32,      q);
+            ggml_cuda_memcpy_1<16>(tile + i*L::row + b*32 + 16, q + 4);
+            sd[i*L::nblk + b] = d;
+        }
+    }
+};
+
 template <int warp_size, int nwarps, int I, int J, int stride_tile, bool use_cp_async, bool oob_check, bool use_sparse, bool KV_indirection, bool use_swizzle, typename T_src, typename T_dst>
 static __device__ __forceinline__ void flash_attn_load_tile(
         const T_src * const __restrict__ KV, T_dst * const __restrict__ tile_KV, const int D2, const int stride_KV,

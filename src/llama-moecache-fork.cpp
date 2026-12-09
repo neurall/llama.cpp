@@ -7262,6 +7262,7 @@ void llama_moe_cache_kv_pool_expected_fork(bool on) {
     // --moe fattn-kernel=vec|tile|mma: the kernel of decode-sized attention nodes, where it can run them (fork/docs/fork-knobs.md); values of BEST_FATTN_KERNEL_*
     static const int k = [] { const char * e = moe_opt("fattn-kernel"); return !e ? 0 : !strcmp(e, "vec") ? 100 : !strcmp(e, "tile") ? 200 : !strcmp(e, "mma") ? 400 : 0; }();
     if (k) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_force_fork")) { fn(k); } }
+    if (const char * e = moe_opt("fattn-kq-i8"); e && atoi(e) != 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_kq_i8_fork")) { fn(1); } }   // Q·K on int8 tensor cores (q8_0 / q4_0 K; 0: f16 tiles)
     if (const char * e = moe_opt("fattn-mma-quant"); e && atoi(e) == 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_mma_quant_fork")) { fn(0); } }   // quantized K/V through an f16 copy (the A/B arm)
     if (const char * e = moe_opt("fattn-rows"); e && atoi(e) == 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_rows_fork")) { fn(0); } }   // a gather converts all of quantized K/V
 }
