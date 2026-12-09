@@ -15619,7 +15619,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
     // fork: mixed K/V (K8V4, K4V8) on the same kernel, decode and prompt, plain and MLA heads
     for (const auto & tkv : std::vector<std::pair<ggml_type, ggml_type>>{ { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 }, { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0 },
-                                                                         { GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0 }, { GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0 } }) {
+                                                                         { GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0 }, { GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0 }, { GGML_TYPE_TBQ3_0, GGML_TYPE_Q8_0 } }) {
         for (const auto & sh : std::vector<std::array<int, 3>>{ { 128, 128, 4 }, { 256, 256, 12 }, { 576, 512, 16 } }) {
             for (int nb : { 1, 8, 75, 512, }) {
                 test_cases.emplace_back(new test_flash_attn_ext(sh[0], sh[1], 1, {sh[2], 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, tkv.first, tkv.second));
@@ -16796,7 +16796,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     {
         const std::array<ggml_type, 2> kv_pairs[] = {
             {GGML_TYPE_F16, GGML_TYPE_F16}, {GGML_TYPE_Q8_0, GGML_TYPE_Q8_0}, {GGML_TYPE_Q4_0, GGML_TYPE_Q4_0},
-            {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}, {GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0}, {GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0},
+            {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}, {GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0}, {GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0}, {GGML_TYPE_TBQ3_0, GGML_TYPE_Q8_0},
         };
         for (int64_t hs : {128, 256}) {
             for (int64_t gqa : {1, 4, 8}) {
