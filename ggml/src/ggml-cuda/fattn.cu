@@ -438,10 +438,15 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
 // fallback below first converts every cell of K and V to f16 (template-instances/fattn-mma-f16-instance-q8_0-q8_0-*, q4_0-q4_0-*). --moe fattn-mma-quant=0: the fallback.
 int ggml_cuda_fattn_mma_quant_fork = 1;
 int ggml_cuda_fattn_kq_i8_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I8"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I8=1: test-backend-ops on the int8 path;   // --moe fattn-kq-i8=1: Q·K of that kernel on int8 tensor cores (Q rounded to int8 per 32 values; fattn-mma-f16.cuh, fattn_kq_i8); 0: f16 tiles
-template <ggml_type type_KV>
+template <ggml_type type_K, ggml_type type_V>
 static bool ggml_cuda_flash_attn_ext_mma_quant_fork(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-    ggml_cuda_flash_attn_ext_mma_f16_switch_head_size<type_KV, type_KV>(ctx, dst);   // the tile f16 would take, its K/V read as blocks
+    ggml_cuda_flash_attn_ext_mma_f16_switch_head_size<type_K, type_V>(ctx, dst);   // the tile f16 would take, its K/V read as blocks
     return true;
+}
+// the q8_0 / q4_0 K-V pairs compiled into the MMA kernel (GGML_CUDA_FA_QUANTS): same type, K8V4, K4V8
+static bool ggml_cuda_fattn_mma_quant_pair_fork(const ggml_type tk, const ggml_type tv) {
+    return (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q8_0_Q8_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q4_0_Q4_0) ||
+           (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q8_0_Q4_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q4_0_Q8_0);
 }
 // the head sizes the q8_0 / q4_0 MMA instances are compiled for (K, V): the models that run quantized KV. Others keep the conversion to f16.
 static bool ggml_cuda_fattn_mma_quant_heads_fork(const int64_t dk, const int64_t dv) {
@@ -454,10 +459,8 @@ bool ggml_cuda_flash_attn_ext_mma_quant_ok_fork(const ggml_tensor * dst) {   // 
     const ggml_tensor * V    = dst->src[2];
     const ggml_tensor * mask = dst->src[3];
     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
-    if (!ggml_cuda_fattn_mma_quant_fork || K->type != V->type || !turing_mma_available(cc) || !ggml_cuda_fattn_mma_quant_heads_fork(K->ne[0], V->ne[0])) {
-        return false;
-    }
-    if (!((K->type == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q8_0_Q8_0) || (K->type == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q4_0_Q4_0))) {
+    if (!ggml_cuda_fattn_mma_quant_fork || !turing_mma_available(cc) || !ggml_cuda_fattn_mma_quant_heads_fork(K->ne[0], V->ne[0]) ||
+            !ggml_cuda_fattn_mma_quant_pair_fork(K->type, V->type)) {
         return false;
     }
     const int ncols2 = ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst);
@@ -478,16 +481,15 @@ static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, gg
     const ggml_tensor * V = dst->src[2];
 
     if (ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
-        if constexpr (GGML_CUDA_FA_Q8_0_Q8_0) {
-            if (K->type == GGML_TYPE_Q8_0 && ggml_cuda_flash_attn_ext_mma_quant_fork<GGML_TYPE_Q8_0>(ctx, dst)) {
-                return;
-            }
+#define FATTN_MMA_QUANT_PAIR_FORK(TK, TV, tk, tv)                                                                         \
+        if constexpr (GGML_CUDA_FA_##TK##_##TV) {                                                                          \
+            if (K->type == tk && V->type == tv && ggml_cuda_flash_attn_ext_mma_quant_fork<tk, tv>(ctx, dst)) { return; }   \
         }
-        if constexpr (GGML_CUDA_FA_Q4_0_Q4_0) {
-            if (K->type == GGML_TYPE_Q4_0 && ggml_cuda_flash_attn_ext_mma_quant_fork<GGML_TYPE_Q4_0>(ctx, dst)) {
-                return;
-            }
-        }
+        FATTN_MMA_QUANT_PAIR_FORK(Q8_0, Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0)
+        FATTN_MMA_QUANT_PAIR_FORK(Q4_0, Q4_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0)
+        FATTN_MMA_QUANT_PAIR_FORK(Q8_0, Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0)
+        FATTN_MMA_QUANT_PAIR_FORK(Q4_0, Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0)
+#undef FATTN_MMA_QUANT_PAIR_FORK
     }
 
     if constexpr (GGML_CUDA_FA_F16_F16) {
