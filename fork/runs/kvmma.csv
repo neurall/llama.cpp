@@ -103,39 +103,39 @@ kvmma-sp128-ergo-q8i8,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=
 kvmma-sp128-ergo-tbq3i8,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk tbq3_0 -ctv tbq3_0",--env GGML_CUDA_FATTN_KQ_I8=1
 kvmma-kldp-olmoei-tq8,olmoei,1,pplb,4096,"-ctk tbq3_0 -ctv q8_0",
 kvmma-kldp-olmoei-tq8i8,olmoei,1,pplb,4096,"-ctk tbq3_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldb-qwen4-f16,qwen4,1,pplb,4096,"-ctk f16 -ctv f16 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldbd-qwen4-f16,qwen4,1,ppl,1024,"-ctk f16 -ctv f16 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-qwen4-q8,qwen4,1,pplb,4096,"-ctk q8_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-qwen4-q8i8,qwen4,1,pplb,4096,"-ctk q8_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-qwen4-q8,qwen4,1,ppl,1024,"-ctk q8_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-qwen4-q8i8,qwen4,1,ppl,1024,"-ctk q8_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldp-qwen4-q4,qwen4,1,pplb,4096,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-qwen4-q4i8,qwen4,1,pplb,4096,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-qwen4-q4,qwen4,1,ppl,1024,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-qwen4-q4i8,qwen4,1,ppl,1024,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldp-qwen4-k8v4,qwen4,1,pplb,4096,"-ctk q8_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-qwen4-k8v4i8,qwen4,1,pplb,4096,"-ctk q8_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-qwen4-k8v4,qwen4,1,ppl,1024,"-ctk q8_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-qwen4-k8v4i8,qwen4,1,ppl,1024,"-ctk q8_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldp-qwen4-k4v8,qwen4,1,pplb,4096,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-qwen4-k4v8i8,qwen4,1,pplb,4096,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-qwen4-k4v8,qwen4,1,ppl,1024,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-qwen4-k4v8i8,qwen4,1,ppl,1024,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldp-qwen4-tbq3,qwen4,1,pplb,4096,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-qwen4-tbq3i8,qwen4,1,pplb,4096,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-qwen4-tbq3,qwen4,1,ppl,1024,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-qwen4-tbq3i8,qwen4,1,ppl,1024,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldp-qwen4-k8tbq3,qwen4,1,pplb,4096,"-ctk q8_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-qwen4-k8tbq3i8,qwen4,1,pplb,4096,"-ctk q8_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-qwen4-k8tbq3,qwen4,1,ppl,1024,"-ctk q8_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-qwen4-k8tbq3i8,qwen4,1,ppl,1024,"-ctk q8_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldp-qwen4-tq8,qwen4,1,pplb,4096,"-ctk tbq3_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-qwen4-tq8i8,qwen4,1,pplb,4096,"-ctk tbq3_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-qwen4-tq8,qwen4,1,ppl,1024,"-ctk tbq3_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-qwen4-tq8i8,qwen4,1,ppl,1024,"-ctk tbq3_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldp-qwen4-q4i4e,qwen4,1,pplb,4096,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
-kvmma-kldd-qwen4-q4i4e,qwen4,1,ppl,1024,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
-kvmma-kldp-qwen4-k4v8i4e,qwen4,1,pplb,4096,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
-kvmma-kldd-qwen4-k4v8i4e,qwen4,1,ppl,1024,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
-kvmma-kldp-qwen4-tbq3i4e,qwen4,1,pplb,4096,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
-kvmma-kldd-qwen4-tbq3i4e,qwen4,1,ppl,1024,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
+kvmma-kldb-q3moe-f16,q3moe,1,pplb,4096,"-ctk f16 -ctv f16 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldbd-q3moe-f16,q3moe,1,ppl,1024,"-ctk f16 -ctv f16 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-q3moe-q8,q3moe,1,pplb,4096,"-ctk q8_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-q3moe-q8i8,q3moe,1,pplb,4096,"-ctk q8_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-q3moe-q8,q3moe,1,ppl,1024,"-ctk q8_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-q3moe-q8i8,q3moe,1,ppl,1024,"-ctk q8_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-q3moe-q4,q3moe,1,pplb,4096,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-q3moe-q4i8,q3moe,1,pplb,4096,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-q3moe-q4,q3moe,1,ppl,1024,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-q3moe-q4i8,q3moe,1,ppl,1024,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-q3moe-k8v4,q3moe,1,pplb,4096,"-ctk q8_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-q3moe-k8v4i8,q3moe,1,pplb,4096,"-ctk q8_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-q3moe-k8v4,q3moe,1,ppl,1024,"-ctk q8_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-q3moe-k8v4i8,q3moe,1,ppl,1024,"-ctk q8_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-q3moe-k4v8,q3moe,1,pplb,4096,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-q3moe-k4v8i8,q3moe,1,pplb,4096,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-q3moe-k4v8,q3moe,1,ppl,1024,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-q3moe-k4v8i8,q3moe,1,ppl,1024,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-q3moe-tbq3,q3moe,1,pplb,4096,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-q3moe-tbq3i8,q3moe,1,pplb,4096,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-q3moe-tbq3,q3moe,1,ppl,1024,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-q3moe-tbq3i8,q3moe,1,ppl,1024,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-q3moe-k8tbq3,q3moe,1,pplb,4096,"-ctk q8_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-q3moe-k8tbq3i8,q3moe,1,pplb,4096,"-ctk q8_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-q3moe-k8tbq3,q3moe,1,ppl,1024,"-ctk q8_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-q3moe-k8tbq3i8,q3moe,1,ppl,1024,"-ctk q8_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-q3moe-tq8,q3moe,1,pplb,4096,"-ctk tbq3_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-q3moe-tq8i8,q3moe,1,pplb,4096,"-ctk tbq3_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-q3moe-tq8,q3moe,1,ppl,1024,"-ctk tbq3_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-q3moe-tq8i8,q3moe,1,ppl,1024,"-ctk tbq3_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-q3moe-q4i4e,q3moe,1,pplb,4096,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
+kvmma-kldd-q3moe-q4i4e,q3moe,1,ppl,1024,"-ctk q4_0 -ctv q4_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
+kvmma-kldp-q3moe-k4v8i4e,q3moe,1,pplb,4096,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
+kvmma-kldd-q3moe-k4v8i4e,q3moe,1,ppl,1024,"-ctk q4_0 -ctv q8_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
+kvmma-kldp-q3moe-tbq3i4e,q3moe,1,pplb,4096,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
+kvmma-kldd-q3moe-tbq3i4e,q3moe,1,ppl,1024,"-ctk tbq3_0 -ctv tbq3_0 --moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
