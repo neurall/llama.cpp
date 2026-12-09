@@ -6,6 +6,9 @@
 #include "fattn.cuh"
 #include "ggml-op-slots-fork.h"
 
+#include <mutex>
+#include <unordered_set>
+
 thread_local size_t * ggml_cuda_fattn_plan_fork = nullptr;   // fork: launch_fattn plans instead of running (fattn-common.cuh)
 bool ggml_cuda_fattn_f16_scratch_fork[GGML_CUDA_MAX_DEVICES] = {};   // fork: see fattn-common.cuh
 int  ggml_cuda_fattn_force_fork = 0;   // fork: --moe fattn-kernel, a BEST_FATTN_KERNEL_* value (0: the rules of ggml_cuda_get_best_fattn_kernel)
@@ -985,9 +988,82 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
     return f16_extra.end - (uintptr_t) dst->data;
 }
 
+// fork: one line per distinct case (types, head sizes, GQA, token class, kernel, Q·K mode) naming the kernel that runs; a WARN where quantized K/V takes a slow path
+static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor * dst, const best_fattn_kernel kernel) {
+    const ggml_tensor * Q = dst->src[0];
+    const ggml_tensor * K = dst->src[1];
+    const ggml_tensor * V = dst->src[2];
+    const bool quant_kv = ggml_is_quantized(K->type) || ggml_is_quantized(V->type);
+    const int cc = ggml_cuda_info().devices[device].cc;
+
+    int kq_mode = 0;   // 0: f16 Q·K, 1: int8, 2: int4 emulated on int8 (ggml_cuda_flash_attn_ext_mma_f16_case)
+    int path    = 0;   // 0: native (K/V read as they are), 1: K/V converted to f16 first, 2: CPU
+    const char * family = "cpu";
+    switch (kernel) {
+        case BEST_FATTN_KERNEL_NONE:
+            path = 2;
+            break;
+        case BEST_FATTN_KERNEL_MMA_F16:
+            family = "mma";
+            if (ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
+                kq_mode = ggml_cuda_fattn_kq_i8_fork && Q->ne[0] % 32 == 0 ? (ggml_cuda_fattn_kq_i4emu_fork && K->type != GGML_TYPE_Q8_0 ? 2 : 1) : 0;
+            } else if (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) {
+                path = 1;
+            }
+            break;
+        case BEST_FATTN_KERNEL_VEC:
+            family = "vec";
+            path = ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) ? 0 : 1;
+            break;
+        case BEST_FATTN_KERNEL_TILE:
+            family = "tile";
+            path = quant_kv && !ggml_cuda_fattn_tile_use_native_kv(cc, dst) ? 1 : 0;
+            break;
+    }
+    const int64_t gqa    = Q->ne[2] / std::max<int64_t>(K->ne[2], 1);
+    const int64_t n_tok  = Q->ne[1];
+    const int     tokcls = n_tok == 1 ? 0 : n_tok <= 2 ? 1 : n_tok <= 8 ? 2 : n_tok <= 16 ? 3 : n_tok <= 32 ? 4 : 5;
+    static const char * tokname[] = {"1", "2", "<=8", "<=16", "<=32", ">32"};
+
+    const uint64_t key = (uint64_t) K->type | (uint64_t) V->type << 8 | (uint64_t) (K->ne[0] & 0xfff) << 16 | (uint64_t) (V->ne[0] & 0xfff) << 28 |
+        (uint64_t) (gqa & 0xff) << 40 | (uint64_t) tokcls << 48 | (uint64_t) kernel / 100 << 52 | (uint64_t) kq_mode << 56 | (uint64_t) path << 58 |
+        (uint64_t) (device & 0xf) << 60;
+    static std::mutex mtx;
+    static std::unordered_set<uint64_t> seen;
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!seen.insert(key).second) {
+            return;
+        }
+    }
+
+    const char * how;
+    if (path == 2) {
+        how = "no CUDA kernel, the op runs on the CPU";
+    } else if (path == 1) {
+        how = "K/V converted to f16 first";
+    } else if (!quant_kv) {
+        how = "f16 K/V";
+    } else if (kernel != BEST_FATTN_KERNEL_MMA_F16) {
+        how = "quantized blocks read in the kernel";
+    } else {
+        how = kq_mode == 2 ? "quantized blocks read in the kernel, int8 QK on, int4 emulated" :
+              kq_mode == 1 ? "quantized blocks read in the kernel, int8 QK on" : "quantized blocks read in the kernel, int8 QK off";
+    }
+    if (quant_kv && path != 0) {
+        GGML_LOG_WARN("fattn kernel: K=%s V=%s hs=%lld/%lld gqa=%lld tokens=%s -> %s (%s) - SLOW path for quantized K/V\n", ggml_type_name(K->type), ggml_type_name(V->type),
+            (long long) K->ne[0], (long long) V->ne[0], (long long) gqa, tokname[tokcls], family, how);
+    } else {
+        GGML_LOG_INFO("fattn kernel: K=%s V=%s hs=%lld/%lld gqa=%lld tokens=%s -> %s (%s)\n", ggml_type_name(K->type), ggml_type_name(V->type),
+            (long long) K->ne[0], (long long) V->ne[0], (long long) gqa, tokname[tokcls], family, how);
+    }
+}
+
 void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_cuda_set_device(ctx.device);
-    switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+    const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst);
+    ggml_cuda_fattn_log_kernel_fork(ctx.device, dst, kernel);
+    switch (kernel) {
         case BEST_FATTN_KERNEL_NONE:
             GGML_ABORT("fatal error");
         case BEST_FATTN_KERNEL_TILE:
@@ -1003,5 +1079,9 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
 }
 
 bool ggml_cuda_flash_attn_ext_supported(int device, const ggml_tensor * dst) {
-    return ggml_cuda_get_best_fattn_kernel(device, dst) != BEST_FATTN_KERNEL_NONE;
+    const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(device, dst);
+    if (kernel == BEST_FATTN_KERNEL_NONE && dst->src[0] && dst->src[1] && dst->src[2]) {
+        ggml_cuda_fattn_log_kernel_fork(device, dst, kernel);   // the scheduler puts the op on the CPU
+    }
+    return kernel != BEST_FATTN_KERNEL_NONE;
 }
