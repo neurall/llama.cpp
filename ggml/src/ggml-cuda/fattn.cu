@@ -303,7 +303,7 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
     const ggml_tensor * V    = dst->src[2];
     const ggml_tensor * mask = dst->src[3];
     // fork: q8_0 / q4_0 are compiled for the head sizes of ggml_cuda_fattn_mma_quant_heads_fork only (ggml_cuda_flash_attn_ext_mma_quant_ok_fork keeps the rest away)
-    constexpr bool quant_fork = type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q4_0 || type_K == GGML_TYPE_TBQ3_0;
+    constexpr bool quant_fork = type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q4_0 || type_K == GGML_TYPE_TBQ3_0 || type_K == GGML_TYPE_F8_E4M3;
 
     switch (Q->ne[0]) {
         case 40:
@@ -453,7 +453,9 @@ static bool ggml_cuda_fattn_mma_quant_pair_fork(const ggml_type tk, const ggml_t
     return (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q8_0_Q8_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q4_0_Q4_0) ||
            (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q8_0_Q4_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q4_0_Q8_0) ||
            (tk == GGML_TYPE_TBQ3_0 && tv == GGML_TYPE_TBQ3_0 && GGML_CUDA_FA_TBQ3_0_TBQ3_0) || (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_TBQ3_0 && GGML_CUDA_FA_Q8_0_TBQ3_0) ||
-           (tk == GGML_TYPE_TBQ3_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_TBQ3_0_Q8_0);   // fork: TQ K + q8 V (better than K8+TQ on some models)
+           (tk == GGML_TYPE_TBQ3_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_TBQ3_0_Q8_0) ||   // fork: TQ K + q8 V (better than K8+TQ on some models)
+           (tk == GGML_TYPE_F8_E4M3 && tv == GGML_TYPE_F8_E4M3 && GGML_CUDA_FA_F8_E4M3_F8_E4M3) ||   // fork: f8_e4m3 converted to f16 on load (e4m3 Q·K: GGML_CUDA_FATTN_KQ_F8)
+           (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_F8_E4M3 && GGML_CUDA_FA_Q8_0_F8_E4M3) || (tk == GGML_TYPE_F8_E4M3 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_F8_E4M3_Q8_0);
 }
 // the head sizes the q8_0 / q4_0 MMA instances are compiled for (K, V): the models that run quantized KV. Others keep the conversion to f16.
 static bool ggml_cuda_fattn_mma_quant_heads_fork(const int64_t dk, const int64_t dv) {
@@ -503,6 +505,9 @@ static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, gg
         FATTN_MMA_QUANT_PAIR_FORK(TBQ3_0, TBQ3_0, GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0)
         FATTN_MMA_QUANT_PAIR_FORK(Q8_0, TBQ3_0, GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0)
         FATTN_MMA_QUANT_PAIR_FORK(TBQ3_0, Q8_0, GGML_TYPE_TBQ3_0, GGML_TYPE_Q8_0)
+        FATTN_MMA_QUANT_PAIR_FORK(F8_E4M3, F8_E4M3, GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E4M3)
+        FATTN_MMA_QUANT_PAIR_FORK(Q8_0, F8_E4M3, GGML_TYPE_Q8_0, GGML_TYPE_F8_E4M3)
+        FATTN_MMA_QUANT_PAIR_FORK(F8_E4M3, Q8_0, GGML_TYPE_F8_E4M3, GGML_TYPE_Q8_0)
 #undef FATTN_MMA_QUANT_PAIR_FORK
     }
 
@@ -998,10 +1003,10 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
     const ggml_tensor * Q = dst->src[0];
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
-    const bool quant_kv = ggml_is_quantized(K->type) || ggml_is_quantized(V->type);
+    const bool quant_kv = ggml_is_quantized(K->type) || ggml_is_quantized(V->type) || K->type == GGML_TYPE_F8_E4M3 || V->type == GGML_TYPE_F8_E4M3;   // f8: stored narrow too
     const int cc = ggml_cuda_info().devices[device].cc;
 
-    int kq_mode = 0;   // 0: f16 Q·K, 1: int8, 2: int4 emulated on int8, 3: s4 (ggml_cuda_flash_attn_ext_mma_f16_case)
+    int kq_mode = 0;  // 0: f16 Q·K, 1: int8, 2: int4 emulated on int8, 3: s4 (ggml_cuda_flash_attn_ext_mma_f16_case)
     int path    = 0;   // 0: native (K/V read as they are), 1: K/V converted to f16 first, 2: CPU
     const char * family = "cpu";
     switch (kernel) {

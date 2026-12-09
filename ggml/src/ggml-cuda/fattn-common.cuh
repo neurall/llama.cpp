@@ -951,7 +951,8 @@ static __device__ __forceinline__ void flash_attn_load_tile_quant_mma(
         const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
     constexpr int cpy_nb = 16;
     constexpr int cpy_ne = cpy_nb / 4;   // half2 per chunk: 8 values
-    static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0> || std::is_same_v<T_blk, block_tbq3_0>, "bad block type");
+    static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0> || std::is_same_v<T_blk, block_tbq3_0> ||
+                  std::is_same_v<T_blk, ggml_fp8_e4m3_t>, "bad block type");
     static_assert(!use_sparse || KV_indirection, "use_sparse requires KV_indirection");
     static_assert(J % 8 == 0, "bad J");
     static_assert((J/2) % cpy_ne == 0, "bad J");
@@ -1004,7 +1005,18 @@ static __device__ __forceinline__ void flash_attn_load_tile_quant_mma(
                 __align__(16) half2 tmp[cpy_ne] = {{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
                 if (!zero) {
                     const int e0 = 2*(col0 + k*cpy_ne);
-                    if constexpr (std::is_same_v<T_blk, block_q8_0>) {
+                    if constexpr (std::is_same_v<T_blk, ggml_fp8_e4m3_t>) {   // f8_e4m3: 8 bytes; e4m3 -> f16 is exact (cvt.rn.f16x2.e4m3x2 on sm_89+, cuda_fp8's software path below)
+                        uint16_t p[4];
+                        ggml_cuda_memcpy_1<8>(p, (const uint8_t *) row + e0);
+#pragma unroll
+                        for (int t = 0; t < 4; ++t) {
+#if defined(FP8_AVAILABLE) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+                            tmp[t] = __half2(__nv_cvt_fp8x2_to_halfraw2(p[t], __NV_E4M3));
+#else
+                            tmp[t] = make_half2(__float2half(ggml_cuda_f8_e4m3_to_fp32(p[t] & 0xFF)), __float2half(ggml_cuda_f8_e4m3_to_fp32(p[t] >> 8)));
+#endif // defined(FP8_AVAILABLE) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+                        }
+                    } else if constexpr (std::is_same_v<T_blk, block_q8_0>) {
                         dequantize_V_q8_0<half, 8>(row, tmp, e0);
                     } else if constexpr (std::is_same_v<T_blk, block_q4_0>) {
                         dequantize_V_q4_0<half, 4>(row, tmp,     e0);
@@ -1064,6 +1076,18 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
             const block_tbq3_0 * const __restrict__ KV, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV,
             const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
         flash_attn_load_tile_quant_mma<warp_size, nwarps, I, J, stride_tile, oob_check, use_sparse, KV_indirection, use_swizzle, block_tbq3_0>(
+            KV, tile_KV, D2, stride_KV, k_VKQ_0, i_sup, indices, col0);
+    }
+};
+
+// fork: f8_e4m3 K/V (plain e4m3 bytes, one per value, no block scale) converted to f16 into the tile. Synchronous like the blocks: cp.async copies the
+// bytes unchanged and the conversion would need a second pass over the tile. e4m3 Q·K (GGML_CUDA_FATTN_KQ_F8) keeps K's raw bytes in the tile instead.
+template <int warp_size, int nwarps, int I, int J, int stride_tile, bool use_cp_async, bool oob_check, bool use_sparse, bool KV_indirection, bool use_swizzle>
+struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_async, oob_check, use_sparse, KV_indirection, use_swizzle, ggml_fp8_e4m3_t, half2> {
+    static __device__ __forceinline__ void load(
+            const ggml_fp8_e4m3_t * const __restrict__ KV, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV,
+            const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
+        flash_attn_load_tile_quant_mma<warp_size, nwarps, I, J, stride_tile, oob_check, use_sparse, KV_indirection, use_swizzle, ggml_fp8_e4m3_t>(
             KV, tile_KV, D2, stride_KV, k_VKQ_0, i_sup, indices, col0);
     }
 };
@@ -1194,6 +1218,8 @@ static __host__ __device__ auto ggml_cuda_fattn_kv_dtype() {
         return block_q4_0{};
     } else if constexpr (type == GGML_TYPE_TBQ3_0) {   // fork
         return block_tbq3_0{};
+    } else if constexpr (type == GGML_TYPE_F8_E4M3) {   // fork: strides in bytes; the loader converts to f16 (or keeps the bytes for e4m3 Q·K)
+        return ggml_fp8_e4m3_t{};
     } else {
         static_assert(type == -1, "bad type");
     }
