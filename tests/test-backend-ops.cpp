@@ -15576,6 +15576,28 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             }
         }
     }
+    // fork: the same kernel at every tile f16 has: wide GQA (16, 64, 96 heads on one KV head), MiMo's K 192 / V 128, MLA's K 576 / V 512, prompt widths
+    struct { int hsk, hsv; std::vector<int> nr2s; } qshapes[] = {
+        { 128, 128, { 16, } }, { 256, 256, { 16, } }, { 512, 512, { 16, 64, } }, { 192, 128, { 8, 16, } }, { 576, 512, { 4, 16, 64, 96, } },
+    };
+    for (const auto & sh : qshapes) {
+        for (int nr2 : sh.nr2s) {
+            for (int nb : { 1, 3, 8, 75, 512, }) {
+                for (ggml_type type_KV : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, }) {
+                    test_cases.emplace_back(new test_flash_attn_ext(sh.hsk, sh.hsv, 1, {nr2, 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, type_KV, type_KV));
+                }
+            }
+        }
+    }
+    for (int hs : { 64, 128, 256, }) {   // prompt widths at the plain head sizes
+        for (int nr2 : { 1, 4, }) {
+            for (int nb : { 8, 75, 512, }) {
+                for (ggml_type type_KV : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, }) {
+                    test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 2, {nr2, 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, type_KV, type_KV));
+                }
+            }
+        }
+    }
 
     // KV-head counts that do not divide the device count
     for (int hs : { 128, 256, 512, }) {
