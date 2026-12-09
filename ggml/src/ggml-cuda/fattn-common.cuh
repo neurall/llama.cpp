@@ -1070,26 +1070,31 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
 
 // fork: Q·K on int8 tensor cores (--moe fattn-kq-i8=1). K's q8_0 / q4_0 values go into the tile as int8 (q4_0 unpacked, both exact) with one float scale per row
 // and unit of 32 values (a tbq3_0 block of QK_TBQ3_0 values writes its scale for each of its units): I rows of J int8 (a row J + 16 bytes: the 16 bytes put consecutive rows on other banks), then I x J/32 scales. A K pointer of this type selects it.
-// i4: int4 emulation (GGML_CUDA_FATTN_KQ_I4EMU, q4_0 / tbq3_0 K only): Q on [-7, 7], tbq3_0 K on its odd s4 levels (TBQ3_LEVELS_I4), still in int8 containers.
-template <typename T_blk, bool i4 = false> struct fattn_kq_i8 { T_blk b; };
+// i4 = 1: int4 emulation (GGML_CUDA_FATTN_KQ_I4EMU, q4_0 / tbq3_0 K only): Q on [-7, 7], tbq3_0 K on its odd s4 levels (TBQ3_LEVELS_I4), still in int8 containers.
+// i4 = 2: real int4 (GGML_CUDA_FATTN_KQ_I4, q4_0 / tbq3_0 K only): the same values packed as s4, 16 bytes per 32 values, byte j = value j (low nibble) and
+// value j + 16 (high nibble) as in q4_0, Q packed the same way (a row J/2 + 16 bytes); Q·K on s4 m16n8k32 (mma_s4).
+template <typename T_blk, int i4 = 0> struct fattn_kq_i8 { T_blk b; };
 template <typename T> struct fattn_is_kq_i8 : std::false_type {};
-template <typename T_blk, bool i4> struct fattn_is_kq_i8<fattn_kq_i8<T_blk, i4>> : std::true_type {};
+template <typename T_blk, int i4> struct fattn_is_kq_i8<fattn_kq_i8<T_blk, i4>> : std::true_type {};
 template <typename T> struct fattn_is_kq_i4emu : std::false_type {};
-template <typename T_blk> struct fattn_is_kq_i4emu<fattn_kq_i8<T_blk, true>> : std::true_type {};
-template <int I, int J> struct fattn_kq_i8_layout {
-    static constexpr int row   = J + 16;
+template <typename T_blk> struct fattn_is_kq_i4emu<fattn_kq_i8<T_blk, 1>> : std::true_type {};
+template <typename T> struct fattn_is_kq_s4 : std::false_type {};
+template <typename T_blk> struct fattn_is_kq_s4<fattn_kq_i8<T_blk, 2>> : std::true_type {};
+template <int I, int J, bool s4 = false> struct fattn_kq_i8_layout {
+    static constexpr int row   = (s4 ? J/2 : J) + 16;
     static constexpr int nblk  = J / 32;
     static constexpr int bytes = I*row + I*nblk*int(sizeof(float));
 };
 
-template <int warp_size, int nwarps, int I, int J, int stride_tile, bool use_cp_async, bool oob_check, bool use_sparse, bool KV_indirection, bool use_swizzle, typename T_blk, bool i4>
+template <int warp_size, int nwarps, int I, int J, int stride_tile, bool use_cp_async, bool oob_check, bool use_sparse, bool KV_indirection, bool use_swizzle, typename T_blk, int i4>
 struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_async, oob_check, use_sparse, KV_indirection, use_swizzle, fattn_kq_i8<T_blk, i4>, half2> {
     static __device__ __forceinline__ void load(
             const fattn_kq_i8<T_blk, i4> * const __restrict__ KV_w, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV,
             const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices, const int col0) {
-        using L = fattn_kq_i8_layout<I, J>;
+        constexpr bool s4 = i4 == 2;
+        using L = fattn_kq_i8_layout<I, J, s4>;
         static_assert(std::is_same_v<T_blk, block_q8_0> || std::is_same_v<T_blk, block_q4_0> || std::is_same_v<T_blk, block_tbq3_0>, "bad block type");
-        static_assert(!i4 || !std::is_same_v<T_blk, block_q8_0>, "int4 emulation: q4_0 / tbq3_0 K only");
+        static_assert(!i4 || !std::is_same_v<T_blk, block_q8_0>, "int4 Q·K: q4_0 / tbq3_0 K only (q8_0 values do not fit 4 bits)");
         static_assert(J % 32 == 0, "bad J");
         static_assert(L::bytes <= I*stride_tile*int(sizeof(half2)), "the int8 K tile does not fit the f16 one");
         static_assert(!use_sparse || KV_indirection, "use_sparse requires KV_indirection");
@@ -1137,6 +1142,18 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
                         qb[j] = (i4 ? l4 : l8)[tbq3_index(blk.qs, blk.qh, (ub % upb)*32 + j)];
                     }
                     d *= i4 ? TBQ3_I4_UNIT : TBQ3_I8_UNIT;
+                    if constexpr (s4) {   // pack as q4_0 does: byte j = level j (low nibble), level j + 16 (high)
+#pragma unroll
+                        for (int j = 0; j < 16; ++j) {
+                            qb[j] = (qb[j] & 0x0F) | ((qb[j + 16] & 0x0F) << 4);
+                        }
+                    }
+                } else if constexpr (s4) {   // q4_0 as s4: u ^ 8 == u - 8 in 4-bit two's complement, the q4_0 nibble order kept
+                    ggml_cuda_memcpy_1<16, 2>(q, blk.qs);
+#pragma unroll
+                    for (int t = 0; t < 4; ++t) {
+                        q[t] ^= 0x88888888;
+                    }
                 } else {   // q4_0: byte j holds value j (low nibble) and j + 16 (high), both minus 8
                     int p[4];
                     ggml_cuda_memcpy_1<16, 2>(p, blk.qs);
@@ -1147,8 +1164,12 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, use_cp_as
                     }
                 }
             }
-            ggml_cuda_memcpy_1<16>(tile + i*L::row + b*32,      q);
-            ggml_cuda_memcpy_1<16>(tile + i*L::row + b*32 + 16, q + 4);
+            if constexpr (s4) {
+                ggml_cuda_memcpy_1<16>(tile + i*L::row + b*16, q);
+            } else {
+                ggml_cuda_memcpy_1<16>(tile + i*L::row + b*32,      q);
+                ggml_cuda_memcpy_1<16>(tile + i*L::row + b*32 + 16, q + 4);
+            }
             sd[i*L::nblk + b] = d;
         }
     }

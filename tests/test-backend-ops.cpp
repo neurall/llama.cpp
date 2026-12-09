@@ -15703,6 +15703,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
     // The int8 Q·K variant of these quant cases (fattn_kq_i8, 8 and 16 columns a warp) runs against the CPU reference with:
     //   GGML_CUDA_FATTN_KQ_I8=1 test-backend-ops -o FLASH_ATTN_EXT
+    // the s4 one (q4_0 here, tbq3_0 in the cases above; q8_0 K stays on f16 / int8) with GGML_CUDA_FATTN_KQ_I4=1, its emulation with GGML_CUDA_FATTN_KQ_I8=1 GGML_CUDA_FATTN_KQ_I4EMU=1
     for (int hs : { 64, 128, 256, }) {   // prompt widths at the plain head sizes
         for (int nr2 : { 1, 4, }) {
             for (int nb : { 8, 32, 64, 75, 512, }) {
