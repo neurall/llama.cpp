@@ -33,3 +33,10 @@ kvmma-ds41-q8mma,ds,2,pfbest1k,1024,"--moe kv-fallback=k8v8",
 kvmma-ds41-q8i8,ds,2,pfbest1k,1024,"--moe kv-fallback=k8v8,fattn-kq-i8=1",
 kvmma-ds41-q4mma,ds,2,pfbest1k,1024,"--moe kv-fallback=k4v4",
 kvmma-ds41-q4i8,ds,2,pfbest1k,1024,"--moe kv-fallback=k4v4,fattn-kq-i8=1",
+kvmma-olmoei-k8v4,olmoei,2,pfbest1k,512,"-ctk q8_0 -ctv q4_0",
+kvmma-olmoei-k8v4i8,olmoei,2,pfbest1k,512,"-ctk q8_0 -ctv q4_0 --moe fattn-kq-i8=1",
+kvmma-olmoei-k4v8,olmoei,2,pfbest1k,512,"-ctk q4_0 -ctv q8_0",
+kvmma-ppl-olmoei-k8v4,olmoei,1,ppl,2048,"-ctk q8_0 -ctv q4_0",
+kvmma-ppl-olmoei-k8v4i8,olmoei,1,ppl,2048,"-ctk q8_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-ppl-olmoei-k4v8,olmoei,1,ppl,2048,"-ctk q4_0 -ctv q8_0",
+kvmma-ppl-olmoei-k4v8i8,olmoei,1,ppl,2048,"-ctk q4_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
