@@ -1776,7 +1776,7 @@ def power_targets(widths, spec=None, maxes=None, loud=None):
     return [min(w, X4_MAX_W) if wd < max(widths) else w for w, wd in zip(t, widths)]
 
 
-NIGHT_CPU_KHZ = 2000000   # 2026-12-09 "too loud" at 3 GHz + 32 jobs: back to 2 GHz (3000000 was "cap to 3gz"; "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
+NIGHT_CPU_KHZ = 3000000   # 2026-12-09 "cap to 3gz", kept with 32 jobs (user: "keep 32 but 3gz"); "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
 
 
 def apply_cpu_schedule():
@@ -6901,7 +6901,7 @@ def build_jobs():
     except Exception:
         avail = 24.0
     if is_night():
-        return 8   # 2026-12-09 "too loud" at 32 jobs: back to 8 (32 was "try 32 now"; 16 from "try 16 now"; 8 from "BOOST BUILDS to 8 threads"; 4 from 2026-11-26 20:50 "builds 4t max"; 8 from 2026-11-25 had been too loud)
+        return 32   # 2026-12-09 "keep 32 but 3gz" (was "try 32 now"; 16 from "try 16 now"; 8 from "BOOST BUILDS to 8 threads"; 4 from 2026-11-26 20:50 "builds 4t max"; 8 from 2026-11-25 had been too loud)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
 
 def _build_stock(a):
