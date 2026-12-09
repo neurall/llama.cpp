@@ -268,6 +268,11 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             stream
         );
     } else if (dst->type == GGML_TYPE_F8_E4M3) {
+        // fork: an f8_e4m3 KV cache stores K and V unscaled (no block scale): 3 mantissa bits (a relative step of 2^-3, round to nearest even),
+        // normal range 2^-6 .. 448, subnormals down to 2^-9, smaller values flush to 0. Every value goes through ggml_cuda_fp32_to_f8_e4m3
+        // (__NV_SATFINITE): e4m3fn has no infinity, so anything at or above 448 in magnitude, inf included, saturates to +-448 (0x7E / 0xFE),
+        // as the CPU's ggml_fp32_to_f8_e4m3 does; only a NaN input stays NaN (0x7F). K rows above 448 (no QK-norm, outlier channels) lose their
+        // magnitude there: such models want q8_0 K. The fused rope + set_rows (rope.cu) converts with the same function, bit for bit.
         set_rows_cuda(
             src0_d, src1_d, (ggml_fp8_e4m3_t *) dst->data,
             ne00, ne01, ne02, ne03,
