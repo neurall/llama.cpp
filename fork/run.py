@@ -7211,6 +7211,14 @@ def gate_uncovered():
     return [k for k, v in (fcfg.models_ini() or {}).items() if v.get("path") and os.path.exists(v["path"]) and k not in covered and v.get("gate") != "no"]   # gate = no: a test file (cut, quant set)
 
 
+def dev_cuda_archs_flag():
+    """a dev build runs on this machine only: its kernels for the compute capabilities of the cards here (nvidia-smi), not the release's eight
+    (2026-12-09: 152 new FA instances made a dev build 50 min at eight arches). Empty when no card answers: the CMake default list."""
+    r = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], capture_output=True, text=True)
+    caps = sorted({c.strip().replace(".", "") for c in r.stdout.split() if re.fullmatch(r"\d+\.\d+", c.strip())}) if r.returncode == 0 else []
+    return f"-DCMAKE_CUDA_ARCHITECTURES={';'.join(c + '-real' for c in caps)} " if caps else ""
+
+
 def cmd_build(a):
     r"""Builds, in containers (pc1) or on the W10 laptop (pc3), with ccache.
     default: dev build (the release container and flags, llama-server / llama-cli / llama-perplexity only) of a worktree as it is (--tree) or of a commit
@@ -7339,6 +7347,7 @@ def cmd_build(a):
              "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache "   # without these the mounted ccache was never used: every new tree compiled all CUDA kernels (24 min)
              "-DCMAKE_CUDA_HOST_COMPILER=/opt/rh/gcc-toolset-13/root/usr/bin/gcc -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DBUILD_SHARED_LIBS=ON "
              "-DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=ON "
+             + ("" if a.release else dev_cuda_archs_flag()) +
              f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS={'ON' if a.release or gate_tests or any(t.startswith('test-') for t in a.targets) else 'OFF'} -DLLAMA_BUILD_UI=OFF "
              "-DCMAKE_EXE_LINKER_FLAGS=\"$SLD -pthread\" -DCMAKE_SHARED_LINKER_FLAGS=\"$SLD\" -DCMAKE_MODULE_LINKER_FLAGS=\"$SLD\" && "
              + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity " + " ".join(dict.fromkeys(a.targets + gate_tests))))
