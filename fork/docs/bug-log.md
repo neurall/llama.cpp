@@ -1681,3 +1681,6 @@ Class: a smaller data type runs on a slower kernel than the larger one. f16 deco
 rule then kept f16 (Qwen3.8) or paid the slow kernel (8 GB cards start at q8_0). Fix: the MMA kernel dequantizes q8_0 / q4_0 blocks into its f16 tiles
 (flash_attn_load_tile_quant_mma), decode-size instances for head sizes 64/128/256. Test: test-backend-ops FLASH_ATTN_EXT decode cases (GQA 1-12, q8_0/q4_0).
 Measure: probe lines "kv-keep-experts: attention probe" q8_0 <= f16, cells q38kv-*.
+56 measured (2026-12-09 06:30, build kvprobe_msa_ccap, night 100 W, same session, rows 44060-44062): default (MSA cache fixed at 129792 cells, graph 79.7 GB at 16384 tokens,
+micro-batch 1632) 77.8 / 73.1 i/s, 3.10 / 3.00 o/s; --moe kv-msa-tail=1 (KV grows in the pool, steps of 2048 cells; graph + scratch 6.5 GB; micro-batch 16384) 115.6 i/s, 3.08 o/s.
+Answers coherent, same review (diverge at char 469; the default's own two runs at char 128). Next: kv-msa-tail on by default, then the pair against b17509.
