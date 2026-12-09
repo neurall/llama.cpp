@@ -1,4 +1,5 @@
 #include "models.h"
+#include "../llama-msa-gather-fork.h"
 #include "lm-half-fork.h"   // fork: layer-major FFN half
 bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
@@ -537,18 +538,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                     // are strided rows (the growing record of --moe kv-tail) has no one stride over (head, cell), so a view merging the two read the wrong
                     // rows (MiniMax M3.1 2026-12-01: garbage with kv-token-major). The gather takes whole cells, then each group's own head of them.
                     ggml_tensor * tokc = ggml_cast(ctx0, ggml_reshape_2d(ctx0, cs, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
-                    auto gather_group_heads = [&](ggml_tensor * c) {
-                        GGML_ASSERT(c->nb[1] == ggml_row_size(c->type, D) && "MSA: the heads of a cell sit side by side");
-                        ggml_tensor * rows  = ggml_view_3d(ctx0, c, D*HKV, n_kv, ns, c->nb[2], c->nb[3], 0);
-                        ggml_tensor * cells = ggml_get_rows(ctx0, rows, tokc);   // [D*HKV, blk*K*Hd, ns], the columns ordered (t, k, group)
-                        const int64_t per = (int64_t) blk*K;
-                        ggml_tensor * out = nullptr;
-                        for (int64_t g = 0; g < Hd; ++g) {
-                            ggml_tensor * pg = ggml_view_3d(ctx0, cells, D, per, ns, cells->nb[1], cells->nb[2], g*per*cells->nb[1] + g*(int64_t) ggml_row_size(cells->type, D));
-                            out = out ? ggml_concat(ctx0, out, pg, 1) : pg;
-                        }
-                        return ggml_cont(ctx0, out);   // [D, blk*K*Hd, ns]
-                    };
+                    auto gather_group_heads = [&](ggml_tensor * c) { return llama_msa_gather_group_heads_fork(ctx0, c, D, HKV, n_kv, ns, tokc, (int64_t) blk*K, Hd); };
                     ggml_tensor * mp = ggml_reshape_3d(ctx0, msa->pos_mask, 1, n_ps, ns);
 
                     ggml_tensor * kg = gather_group_heads(k);
