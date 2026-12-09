@@ -34,7 +34,7 @@ One row per model and machine: our best valid run against the official stock bin
 | Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
 | ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | b17365 | stock + PR‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
 | Qwen3.8 Flash Next IQ3_S | TR | 14k/1k | 754.5 → 2631.2 (**3.5x**) | 58.22 → 57.05 (1.0x) | b15781 | b12499 | [30408](fork/outputs/30408.txt), [30905s](fork/outputs/30905s.txt) |
-| Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1055.9 (**3.2x**) | 28.2 → 39.37 (1.4x) | b16923 | b12804 | [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
+| Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1104.6 (**3.4x**) | 28.2 → 39.37 (1.4x) | b16907, b16923 | b12804 | [36108](fork/outputs/36108.txt), [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
 | Qwen3.6 35B-A3B 2-bit | 4060L | 12k/1k | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | b17210 | b12833 | [37331](fork/outputs/37331.txt), [37351s](fork/outputs/37351s.txt) |
 
 **Tests:** 12k/1k = 12.4k-13.8k-token code-review prompt, 1024 tokens out (13k-16k: the same review, longer); 2k/1k and 3k/1k = a 2k-3k-token source file to review or edit; 4k edit = a 4k-token source file plus an edit instruction; short/1k = one-line prompt, 1024 tokens out (too short to time the prompt).
