@@ -13,5 +13,9 @@ def test_late_drift_and_same_pass():
     assert repeat_parts_early(A, A[:600] + "another ending") == -1
     assert repeat_parts_early("", A) == -1 and repeat_parts_early(A, "") == -1
 
+def test_first_sentence_tie_passes():   # DeepSeek parts at 54 of ~3500 every run: a near tie, not a damaged prompt
+    assert repeat_parts_early(A, A[:54] + "y" * (len(A) - 54)) == -1
+    assert repeat_parts_early(A * 2, A[:23] + "y" * (2 * len(A) - 23)) == 23
+
 def test_vary_never_fails():
     assert repeat_parts_early(A, "x" + A[1:], vary=True) == -1
