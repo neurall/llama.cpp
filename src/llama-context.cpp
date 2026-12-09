@@ -2065,7 +2065,13 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     // q8_0 from the start (kvx_start_tier): a request's start never picks a tier below the start tier (decode-time calls go above the cache's own anyway)
     if (min_tier >= 0) {
         const int32_t st = llama_moe_cache_kv_start_tier_fork();
-        if (st > 0 && std::find(allowed.begin(), allowed.end(), st) != allowed.end()) { min_tier = kvx_rank(st) > kvx_rank(min_tier) ? st : min_tier; }   // by rank, not id (llama-kvtier-fork.h)
+        const int32_t sa = st > 0 ? kvx_start_allowed(st, allowed) : st;     // a start tier off the kv-fallback list: the nearest listed one by rank
+        static bool warned_start = false;
+        if (sa != st && !warned_start) {
+            warned_start = true;
+            LLAMA_LOG_WARN("%s: KV start tier %s is not in --moe kv-fallback=%s: starting at %s, the nearest listed tier\n", __func__, KVX_WORD[st], list.c_str(), sa >= 0 ? KVX_WORD[sa] : "(none)");
+        }
+        if (sa > 0) { min_tier = kvx_rank(sa) > kvx_rank(min_tier) ? sa : min_tier; }   // by rank, not id (llama-kvtier-fork.h)
     }
     const uint32_t n_pass = llama_moe_cache_pp_even_pass_fork(n_tokens);
     const llama_kv_fit_caps cw = n_pass > 64 ? llama_moe_cache_kv_fit_caps_fork((int32_t) n_pass) : cp;
