@@ -3212,8 +3212,9 @@ struct test_rope_set_rows : public test_case {
             return (type == GGML_TYPE_Q4_0 ? 1e-4 : 1e-5) * (hdmd >= 256 ? 4 : 1);
         }
         if (type == GGML_TYPE_F8_E4M3) {
-            // an e4m3 cache: a value whose last-bit rope difference crosses a rounding midpoint is one e4m3 step off (2^-3 relative), (1/8)^2 / n of NMSE each
-            return 1e-5;
+            // an e4m3 cache: the CPU / CUDA rope difference flips a rounding where it crosses a midpoint, at a step 2^8 times the f16 cache's (2^-3 vs 2^-11 relative),
+            // so the NMSE scales by about 2^8 over f16's 1e-7 (yarn rows at positions 4096+ the worst)
+            return 5e-5;
         }
         if (type_a != GGML_TYPE_BF16) {
             return 1e-7;
@@ -3465,7 +3466,7 @@ struct test_rms_norm_mul_rope : public test_case {
             return set_rows_type == GGML_TYPE_Q4_0 ? 1e-4 : 1e-5;   // as test_rope_set_rows: a rounding step off per value
         }
         if (set_rows && set_rows_type == GGML_TYPE_F8_E4M3) {
-            return 1e-5;   // as test_rope_set_rows: one e4m3 step (2^-3 relative) off per value that crosses a midpoint
+            return 5e-5;   // as test_rope_set_rows: e4m3 step 2^8 times f16's
         }
         if (ne[0] == 8192) {
             return 5e-6;
