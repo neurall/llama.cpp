@@ -659,18 +659,19 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                     if constexpr (Q_in_reg) {
                         Qb = Qi8.q[bg]; dq0 = Qi8.d[bg][0]; dq1 = Qi8.d[bg][1];
                     } else {
-                        load_generic(Qb, (const int *) (sQ + jq0*rowQ + bg*32), rowQ/4);
                         if constexpr (cols_per_warp == 8) {
+                            load_generic(Qb, (const int *) (sQ + jq0*rowQ + bg*32), rowQ/4);
                             dq0 = sdQ[(jq0 + (threadIdx.x % 4)*2 + 0)*nbQ + bg];
                             dq1 = sdQ[(jq0 + (threadIdx.x % 4)*2 + 1)*nbQ + bg];
                         } else {
+                            load_ldmatrix(Qb, (const int *) (sQ + jq0*rowQ + bg*32), rowQ/4);   // A operand, see the Q_in_reg load
                             dq0 = sdQ[(jq0 + threadIdx.x / 4 + 0)*nbQ + bg];
                             dq1 = sdQ[(jq0 + threadIdx.x / 4 + 8)*nbQ + bg];
                         }
                     }
                     if constexpr (cols_per_warp == 8) {
                         tile<16, 8, int> A;
-                        load_generic(A, (const int *) (tK + i_KQ_0*L::row + b*32), L::row/4);
+                        load_ldmatrix(A, (const int *) (tK + i_KQ_0*L::row + b*32), L::row/4);   // A operand: not load_generic (C order, mixes rows i and i+8)
                         tile<16, 8, int> C;
 #pragma unroll
                         for (int l = 0; l < C.ne; ++l) {
@@ -1466,11 +1467,12 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
             const int j0 = (threadIdx.y / np) * cols_per_warp;
 #pragma unroll
             for (int b = 0; b < nbQ; ++b) {
-                load_generic(Qi8.q[b], (const int *) (sQ + j0*rowQ + b*32), rowQ/4);
                 if constexpr (cols_per_warp == 8) {
+                    load_generic(Qi8.q[b], (const int *) (sQ + j0*rowQ + b*32), rowQ/4);
                     Qi8.d[b][0] = sdQ[(j0 + (threadIdx.x % 4)*2 + 0)*nbQ + b];
                     Qi8.d[b][1] = sdQ[(j0 + (threadIdx.x % 4)*2 + 1)*nbQ + b];
-                } else {
+                } else {   // A operand: ldmatrix gives the mma A register order (rows g, g+8); load_generic gives the C order and mixes rows
+                    load_ldmatrix(Qi8.q[b], (const int *) (sQ + j0*rowQ + b*32), rowQ/4);
                     Qi8.d[b][0] = sdQ[(j0 + threadIdx.x / 4 + 0)*nbQ + b];
                     Qi8.d[b][1] = sdQ[(j0 + threadIdx.x / 4 + 8)*nbQ + b];
                 }

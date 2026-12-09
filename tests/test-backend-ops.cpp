@@ -15595,14 +15595,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (const auto & tkv : std::vector<std::pair<ggml_type, ggml_type>>{ { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 }, { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0 },
                                                                          { GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0 }, { GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0 } }) {
         for (const auto & sh : std::vector<std::array<int, 3>>{ { 128, 128, 4 }, { 256, 256, 12 }, { 576, 512, 16 } }) {
-            for (int nb : { 1, 8, 75, }) {
+            for (int nb : { 1, 8, 75, 512, }) {
                 test_cases.emplace_back(new test_flash_attn_ext(sh[0], sh[1], 1, {sh[2], 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, tkv.first, tkv.second));
             }
         }
     }
+    // The int8 Q·K variant of these quant cases (fattn_kq_i8, 8 and 16 columns a warp) runs against the CPU reference with:
+    //   GGML_CUDA_FATTN_KQ_I8=1 test-backend-ops -o FLASH_ATTN_EXT
     for (int hs : { 64, 128, 256, }) {   // prompt widths at the plain head sizes
         for (int nr2 : { 1, 4, }) {
-            for (int nb : { 8, 75, 512, }) {
+            for (int nb : { 8, 32, 64, 75, 512, }) {
                 for (ggml_type type_KV : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, }) {
                     test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 2, {nr2, 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, type_KV, type_KV));
                 }
