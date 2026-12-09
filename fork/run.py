@@ -7221,6 +7221,11 @@ def dev_cuda_archs_flag():
     return f"-DCMAKE_CUDA_ARCHITECTURES={';'.join(c + '-real' for c in caps)} " if caps else ""
 
 
+def gate_tests_to_run(gate_tests, no_gate, release):
+    """The unit tests that gate the install: none with --no-gate-tests (a bisect builds old commits whose tests are red), all on a release build."""
+    return list(gate_tests) if release or not no_gate else []
+
+
 def cmd_build(a):
     r"""Builds, in containers (pc1) or on the W10 laptop (pc3), with ccache.
     default: dev build (the release container and flags, llama-server / llama-cli / llama-perplexity only) of a worktree as it is (--tree) or of a commit
@@ -7409,6 +7414,9 @@ def cmd_build(a):
     if a.release:   # a release build compiles every test: every registered fork test is its gate (bug-log 43, 50: two CUDA tests red for weeks in no gate)
         gate_tests = list(dict.fromkeys(gate_tests + sorted(set(re.findall(r"\b(test-[\w-]*-fork)\b", _tcm)))))
         lk = queue_lock(wait=True)   # the CUDA tests take the cards: not beside a timed run
+    if a.no_gate_tests:
+        print(f"build {name}: " + ("--no-gate-tests ignored, a release build keeps its unit-test gate" if a.release else "unit tests skipped (--no-gate-tests)"), flush=True)
+    gate_tests = gate_tests_to_run(gate_tests, a.no_gate_tests, a.release)
     for t in gate_tests:   # after libomp.so is in place (the binaries need it)
         if not os.path.exists(os.path.join(binp, t)): continue
         # from the directory the test was compiled in: its lints find the sources through __FILE__, which ccache (CCACHE_BASEDIR) made relative to it
@@ -14770,6 +14778,7 @@ if __name__ == "__main__":
     bd.add_argument("--machine", default="pc1", choices=["pc1", "pc3"])
     bd.add_argument("--w10-base", default=None, help="a commit the W10 repository has: the bundle carries only what is newer (default: the laptop's HEAD when this repository has it, else 6846d4803)")
     bd.add_argument("--no-regress", action="store_true", help="skip the regress cell after the build")
+    bd.add_argument("--no-gate-tests", action="store_true", help="install even when a unit test is red (a bisect of old commits); --release ignores it")
     bd.add_argument("--cross", default="", help="--release: the dev build whose kept stats.logs the crossover audit (test cross) judges before the build; default: every model's newest")
     bd.add_argument("--no-cross", action="store_true", help="--release: skip the crossover audit")
     bd.add_argument("--no-coverage", action="store_true", help="--release: build even when a model on this machine has no gate cell")
