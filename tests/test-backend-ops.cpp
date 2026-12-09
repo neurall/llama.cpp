@@ -16766,6 +16766,25 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 8, {8, 1}, 7680,   1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0));
     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 8, {8, 1}, 7680, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0));
 
+    // fork: quantized KV per kernel (f16 tiles vs q8_0 / q4_0 / tbq3_0 read as blocks, GGML_CUDA_FATTN_KQ_I8=0/1), 32 heads, one token and a prompt ubatch
+    {
+        const std::array<ggml_type, 2> kv_pairs[] = {
+            {GGML_TYPE_F16, GGML_TYPE_F16}, {GGML_TYPE_Q8_0, GGML_TYPE_Q8_0}, {GGML_TYPE_Q4_0, GGML_TYPE_Q4_0},
+            {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}, {GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0}, {GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0},
+        };
+        for (int64_t hs : {128, 256}) {
+            for (int64_t gqa : {1, 4, 8}) {
+                for (int64_t kv : {4096, 16384}) {
+                    for (int64_t nb : {1, 512}) {
+                        for (const auto & p : kv_pairs) {
+                            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 32/gqa, {gqa, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, p[0], p[1]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // sparse decode at long context
     test_cases.emplace_back(new test_flash_attn_ext(512, 512, 1, { 8, 1}, 49152, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false,    0));
     test_cases.emplace_back(new test_flash_attn_ext(512, 512, 1, { 8, 1}, 49152, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 2048));
