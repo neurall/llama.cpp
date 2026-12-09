@@ -7219,7 +7219,7 @@ def cmd_build(a):
       SMOKE_IMAGES, DEVBUILDS/NAME = the archives unpacked. Image llama-rel-el8 from fork/docker/Dockerfile.
     --stock: upstream at --ref from --src with upstream's release recipe (was hcf/lrel/stock-build.sh) into <gh_rel>/stock-b<build>-<hash> (no NAME).
     After a pc1 build the regress cell runs (restricted OLMoE, pinned knobs, against the best binary) unless --no-regress.
-    --machine pc3: the same commit built on the W10 laptop (git bundle over ssh, its release-out\winbuild.bat) into N:\NAME (no regress there);
+    --machine pc3: the same commit built on the W10 laptop (git bundle over ssh, its release-out\winbuild.bat) into N:\NAME, then the w10reg list on W10 unless --no-regress;
       with --release also the zip (binaries, VC runtime DLLs, LICENSE) in N:\dev\fork\llama.cpp\release-out and a copy in REL_OUT."""
     if a.stock:
         return _build_stock(a)
