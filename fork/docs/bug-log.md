@@ -1668,3 +1668,16 @@ Class: uncoordinated access to pool memory (the door's own bookkeeping): a hold 
 Class: record of a run differs from what ran. Two sweeps (`mm31reg-c44k`, `-c16k`, and `ctxab` with `--ctx`) measured the default context and were first read as capped.
 Fix: the row note says "not passed to the server: ..." (`dropped_note`, asserts beside it). Context sweeps use the engine's `-ccap N` / `-cold N` (not stripped).
 
+
+## 58. DeepSeek 4.1: KV switched to q8_0 at 14k tokens by the byte rule, f16 held 4M tokens (found 2026-12-09 04:30, FIXED in tree b67de31e6, unmeasured)
+Class: a decision falls back to a fixed rule when its measurement is missing. The kv-keep-experts attention probe looked only for a full-attention layer;
+DeepSeek 4.1 has none (40 sliding-window layers + compressed records), so no probe, and the byte rule took q8_0 for 96 MiB of 42 GiB of experts.
+Fix: the probe times the first attention layer when every layer is sliding-window; a skipped probe logs why. Check: cells ds41ctx-def vs ds41ctx-f16 (mm31reg list).
+Also: the "kv-tail is not possible" warning fired for a cache with no layers (DeepSeek 4.1's empty full-attention half); it now names the failed condition and skips empty caches.
+
+## 59. q8_0 / q4_0 KV decode slower than f16 on CUDA (found 2026-12-09 05:00, FIX WRITTEN 61e674ae4, unbuilt)
+Class: a smaller data type runs on a slower kernel than the larger one. f16 decode with GQA runs the MMA kernel; q8_0 / q4_0 went to the tile kernel
+(1.8x the time: 420 vs 229 us per Qwen3.8 layer at 8k cells, 3788 vs 2128 at 128k, RTX 3090), or to MMA after an f16 copy of every cell. The KV tier
+rule then kept f16 (Qwen3.8) or paid the slow kernel (8 GB cards start at q8_0). Fix: the MMA kernel dequantizes q8_0 / q4_0 blocks into its f16 tiles
+(flash_attn_load_tile_quant_mma), decode-size instances for head sizes 64/128/256. Test: test-backend-ops FLASH_ATTN_EXT decode cases (GQA 1-12, q8_0/q4_0).
+Measure: probe lines "kv-keep-experts: attention probe" q8_0 <= f16, cells q38kv-*.
