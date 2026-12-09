@@ -3211,6 +3211,10 @@ struct test_rope_set_rows : public test_case {
             // a rotation of 256 or more sums that many rope values: the last-bit rope difference (yarn, no truncate) reaches the quantizer's rounding step in a few values
             return (type == GGML_TYPE_Q4_0 ? 1e-4 : 1e-5) * (hdmd >= 256 ? 4 : 1);
         }
+        if (type == GGML_TYPE_F8_E4M3) {
+            // an e4m3 cache: a value whose last-bit rope difference crosses a rounding midpoint is one e4m3 step off (2^-3 relative), (1/8)^2 / n of NMSE each
+            return 1e-5;
+        }
         if (type_a != GGML_TYPE_BF16) {
             return 1e-7;
         }
@@ -3459,6 +3463,9 @@ struct test_rms_norm_mul_rope : public test_case {
         }
         if (set_rows && (set_rows_type == GGML_TYPE_Q8_0 || set_rows_type == GGML_TYPE_Q4_0)) {
             return set_rows_type == GGML_TYPE_Q4_0 ? 1e-4 : 1e-5;   // as test_rope_set_rows: a rounding step off per value
+        }
+        if (set_rows && set_rows_type == GGML_TYPE_F8_E4M3) {
+            return 1e-5;   // as test_rope_set_rows: one e4m3 step (2^-3 relative) off per value that crosses a midpoint
         }
         if (ne[0] == 8192) {
             return 5e-6;
@@ -13183,6 +13190,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
     test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_Q8_0, GGML_TYPE_I64, { 128, 8, 8, 1 }, GGML_ROPE_TYPE_MROPE));
+    // fork: fused into an f8_e4m3 cache (rope.cu: each value converted as set-rows.cu does), with the RMS_NORM + MUL chain (QK-norm models); no Hadamard
+    // chain for it (the KV cache rotates block types only)
+    for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX, GGML_ROPE_TYPE_MROPE, GGML_ROPE_TYPE_IMROPE}) {
+        for (int ne2 : {1, 8, 512}) {
+            test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_F8_E4M3, GGML_TYPE_I64, { 128, 8, ne2, 1 }, mode));
+            test_cases.emplace_back(new test_rms_norm_mul_rope({ 128, 8, ne2, 1 }, 1e-6f, false, true, true, mode, true, true, GGML_TYPE_F8_E4M3));
+        }
+        test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_F8_E4M3, GGML_TYPE_I64, { 576, 1, 8, 1 }, mode, 64));   // partial rotation, an MLA-sized row
+        test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_F8_E4M3, GGML_TYPE_I64, { 256, 4, 8, 1 }, mode, 64, true, false));
+        test_cases.emplace_back(new test_rms_norm_mul_rope({ 256, 4, 8, 1 }, 1e-6f, false, true, true, mode, true, true, GGML_TYPE_F8_E4M3, true, false));
+    }
     // fork: with the Hadamard rotation of a quantized cache between rope and set_rows (rope.cu rope_hadamard_row): rotation sizes 64..512 as
     // llama-kv-cache.cpp picks them (the largest power of 2 dividing the head), decode and prompt; plus the RMS_NORM + MUL chain (QK-norm models)
     for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX}) {
