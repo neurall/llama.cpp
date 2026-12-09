@@ -12720,6 +12720,11 @@ static const ggml_type other_types[] = {
 #endif
 
 // Test cases for evaluation: should try to cover edge cases while using small input sizes to keep the runtime low
+// fork: a tbq3_0 row (K/V head) holds whole blocks of QK_TBQ3_0 values (64; 128 in a -DQK_TBQ3_FORK=128 build): other shapes are left out for it
+static bool tbq3_rows_ok_fork(ggml_type t, int64_t ne0) {
+    return t != GGML_TYPE_TBQ3_0 || ne0 % ggml_blck_size(GGML_TYPE_TBQ3_0) == 0;
+}
+
 static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     std::vector<std::unique_ptr<test_case>> test_cases;
     std::default_random_engine rng(0);
@@ -13085,7 +13090,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I32, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_I32, { 256, 5, 1, 3 }, { 1, 1, }, 1, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_TBQ3_0, GGML_TYPE_I64, { 256, 5, 1, 3 }, { 1, 1, }, 1, false));   // fork: TBQ3_0 KV rows
-    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_TBQ3_0, GGML_TYPE_I32, { 576, 7, 2, 1 }, { 1, 1, }, 3, false));
+    if (tbq3_rows_ok_fork(GGML_TYPE_TBQ3_0, 576)) {
+        test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_TBQ3_0, GGML_TYPE_I32, { 576, 7, 2, 1 }, { 1, 1, }, 3, false));
+    }
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_TBQ3_0, GGML_TYPE_I64, { 128, 9, 2, 1 }, { 1, 1, }, 2, false));   // 2 blocks of 64 a row
     for (ggml_type src_type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
         for (ggml_type type : all_types) {
             for (int b : {1, 7}) {
@@ -13181,8 +13189,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         for (ggml_type type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_TBQ3_0}) {
             for (int ne2 : {1, 512}) {
                 test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 128, 8, ne2, 1 }, mode, 128, false, true, GGML_TYPE_F32, 128));
-                test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 64, 4, ne2, 1 }, mode, 64, false, true, GGML_TYPE_F32, 64));
-                test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 192, 4, ne2, 1 }, mode, 64, false, true, GGML_TYPE_F32, 64));
+                for (int hs : {64, 192}) {
+                    if (tbq3_rows_ok_fork(type, hs)) {
+                        test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { hs, 4, ne2, 1 }, mode, 64, false, true, GGML_TYPE_F32, 64));
+                    }
+                }
                 test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 256, 2, ne2, 1 }, mode, 256, true, false, GGML_TYPE_F32, 256));
                 test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 512, 1, ne2, 1 }, mode, 64, false, true, GGML_TYPE_F32, 512));
                 test_cases.emplace_back(new test_rms_norm_mul_rope({ 128, 8, ne2, 1 }, 1e-6f, false, true, true, mode, true, true, type,
@@ -15681,7 +15692,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     // fork: mixed K/V (K8V4, K4V8) on the same kernel, decode and prompt, plain and MLA heads
     for (const auto & tkv : std::vector<std::pair<ggml_type, ggml_type>>{ { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 }, { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0 },
                                                                          { GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0 }, { GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0 }, { GGML_TYPE_TBQ3_0, GGML_TYPE_Q8_0 } }) {
-        for (const auto & sh : std::vector<std::array<int, 3>>{ { 128, 128, 4 }, { 256, 256, 12 }, { 576, 512, 16 } }) {
+        for (const auto & sh : std::vector<std::array<int, 3>>{ { 64, 64, 4 }, { 128, 128, 4 }, { 256, 256, 12 }, { 576, 512, 16 } }) {
+            if (!tbq3_rows_ok_fork(tkv.first, sh[0]) || !tbq3_rows_ok_fork(tkv.second, sh[1])) {
+                continue;
+            }
             for (int nb : { 1, 8, 75, 512, }) {
                 test_cases.emplace_back(new test_flash_attn_ext(sh[0], sh[1], 1, {sh[2], 1}, 1000, nb, true, false, 0, 0, GGML_PREC_F32, tkv.first, tkv.second));
             }

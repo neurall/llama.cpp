@@ -13,10 +13,29 @@ static int fails = 0;
 static double mse_tbq3(const std::vector<float> & x) {
     double e = 0.0;
     for (size_t b = 0; b < x.size(); b += QK_TBQ3) {
-        uint8_t qs[8], qh[4]; float y[QK_TBQ3];
+        uint8_t qs[QK_TBQ3/4], qh[QK_TBQ3/8]; float y[QK_TBQ3];
         const float d = tbq3_quantize_block(&x[b], qs, qh);
         tbq3_dequantize_block(d, qs, qh, y);
         for (int j = 0; j < QK_TBQ3; ++j) { e += (x[b+j] - y[j])*(x[b+j] - y[j]); }
+    }
+    return e / x.size();
+}
+
+// the same scan and cells with one scale per n values (n = 32: the old block): the MSE the 64-value block gives up against it
+static double mse_scale_per(const std::vector<float> & x, const int n) {
+    double e = 0.0;
+    for (size_t b = 0; b < x.size(); b += n) {
+        float ss = 0.0f;
+        for (int j = 0; j < n; ++j) { ss += x[b+j]*x[b+j]; }
+        const float rms = std::sqrt(ss / n);
+        double best = INFINITY;
+        for (int s = 0; s < 13; ++s) {
+            const float d = rms * (0.70f + 0.05f*s);
+            double es = 0.0;
+            for (int j = 0; j < n; ++j) { const float r = x[b+j] - d*tbq3_level(tbq3_cell(x[b+j]/d)); es += r*r; }
+            best = std::min(best, es);
+        }
+        e += best;
     }
     return e / x.size();
 }
@@ -40,7 +59,7 @@ int main() {
     std::mt19937 rng(1);
     std::normal_distribution<float> g(0.0f, 1.0f);
     std::student_t_distribution<float> t(6.0f);
-    const size_t n = 32*20000;
+    const size_t n = 128*10000;
     std::vector<float> xg(n), xt(n);
     for (size_t i = 0; i < n; ++i) { xg[i] = g(rng); xt[i] = t(rng) / std::sqrt(6.0f/4.0f); }
 
@@ -55,12 +74,19 @@ int main() {
 
     const double eg = mse_tbq3(xg), ug = mse_uniform3(xg), et = mse_tbq3(xt), ut = mse_uniform3(xt);
     printf("Gaussian: TBQ3 MSE %.4f, uniform 3-bit %.4f; Student-t(6): TBQ3 %.4f, uniform %.4f\n", eg, ug, et, ut);
-    CHECK(eg < 0.028 && eg < ug, "Gaussian MSE %.4f (uniform %.4f)", eg, ug);   // the probe measured 0.0258
-    CHECK(et < 0.041 && et < ut, "Student-t MSE %.4f (uniform %.4f)", et, ut);   // 0.0381
+    CHECK(eg >= 0.0255 && eg < 0.032 && eg < ug, "Gaussian MSE %.4f (uniform %.4f)", eg, ug);   // per 32: 0.0258, per 64: 0.0294, per 128: 0.031
+    CHECK(et < 0.055 && et < ut, "Student-t MSE %.4f (uniform %.4f)", et, ut);   // per 32: 0.0381, per 64: 0.0468, per 128: 0.0523
+
+    // the block rule equals the reference scan with one scale per QK_TBQ3 values (f32 scale here, no f16 rounding); per 64 against the old per 32:
+    // MSE +14 % (0.0258 -> 0.0294, measured 2026-12-09), the price of 3.25 bits instead of 3.5
+    const double e32 = mse_scale_per(xg, 32), e64 = mse_scale_per(xg, 64), eq = mse_scale_per(xg, QK_TBQ3);
+    printf("Gaussian: scale per 32 MSE %.5f, per 64 %.5f (%+.1f %%), block %d %.5f\n", e32, e64, 100.0*(e64/e32 - 1.0), QK_TBQ3, eg);
+    CHECK(e64 < 1.16*e32, "scale per 64 MSE %.5f vs per 32 %.5f", e64, e32);
+    CHECK(std::fabs(eg - eq) < 1e-3, "block MSE %.5f vs reference per %d %.5f", eg, QK_TBQ3, eq);
 
     // zero and constant blocks
     {
-        float z[QK_TBQ3] = {}, y[QK_TBQ3]; uint8_t qs[8], qh[4];
+        float z[QK_TBQ3] = {}, y[QK_TBQ3]; uint8_t qs[QK_TBQ3/4], qh[QK_TBQ3/8];
         const float d = tbq3_quantize_block(z, qs, qh); tbq3_dequantize_block(d, qs, qh, y);
         for (int j = 0; j < QK_TBQ3; ++j) { CHECK(y[j] == 0.0f, "zero block -> %f", y[j]); }
         float c[QK_TBQ3]; for (float & v : c) { v = 0.5f; }

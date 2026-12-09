@@ -109,6 +109,7 @@ void quantize_row_q2_0_ref(const float * GGML_RESTRICT x, block_q2_0 * GGML_REST
 
 // reference implementation for deterministic creation of model files
 // fork: TBQ3_0, the block rule in ggml-tbq-fork.h
+static_assert(QK_TBQ3 == QK_TBQ3_0, "ggml-tbq-fork.h and ggml-common.h disagree on the tbq3_0 block");
 void quantize_row_tbq3_0_ref(const float * GGML_RESTRICT x, block_tbq3_0 * GGML_RESTRICT y, int64_t k) {
     assert(k % QK_TBQ3_0 == 0);
     for (int64_t i = 0; i < k / QK_TBQ3_0; ++i) {

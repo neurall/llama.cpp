@@ -376,7 +376,11 @@ static __global__ void rope_vision(const T *            x,
     dst[idst + n_dims] = ggml_cuda_cast<T>(x0*sin_theta + x1*cos_theta);
 }
 
-// fork: the q8_0 / q4_0 block of 32 values set-rows.cu writes (cpy-utils.cuh), the same function so a fused write is the unfused one bit for bit
+// fork: values per block of the fused quantized cache: 32 for q8_0 / q4_0, QK_TBQ3_0 for tbq3_0
+template <typename B>
+static constexpr int rope_quant_qk = std::is_same_v<B, block_tbq3_0> ? QK_TBQ3_0 : QK8_0;
+
+// fork: the q8_0 / q4_0 / tbq3_0 block set-rows.cu writes (cpy-utils.cuh), the same function so a fused write is the unfused one bit for bit
 template <typename B>
 static __device__ __forceinline__ void rope_quantize_block(const float * x, B * y) {
     if constexpr (std::is_same_v<B, block_q8_0>) {
@@ -412,8 +416,8 @@ static __device__ __forceinline__ void rope_hadamard_row(float * s, const int n,
 }
 
 // fork: fused ROPE + VIEW + SET_ROWS into a q8_0 / q4_0 cache. One CUDA block per rope row (a head of a token): the roped row is staged in shared memory with
-// rope_norm's / rope_neox's math (neox pairs i and i + n_dims/2, so a row's blocks need the whole row), then thread b quantizes values [32 b, 32 b + 32).
-// F32 rope only (an F16 rope's unfused output is rounded to F16 before set_rows quantizes it); ne00 % 32 == 0 (ggml_cuda_should_fuse_rope_set_rows).
+// rope_norm's / rope_neox's math (neox pairs i and i + n_dims/2, so a row's blocks need the whole row), then thread b quantizes block b (32 values; QK_TBQ3_0 for tbq3_0).
+// F32 rope only (an F16 rope's unfused output is rounded to F16 before set_rows quantizes it); ne00 a multiple of the block (ggml_cuda_should_fuse_rope_set_rows, ggml_cuda_fuse_rope_hdmd_n_rot).
 template <bool has_ff, bool neox, typename B>
 static __global__ void rope_set_rows_quant(const float *        x,
                                            B *                  dst,
@@ -461,9 +465,10 @@ static __global__ void rope_set_rows_quant(const float *        x,
     __syncthreads();
     rope_hadamard_row(s_row, ne00, n_rot, rot_scale, threadIdx.x, blockDim.x);
 
-    B * d = dst + row_indices[i2]*set_rows_stride + (int64_t) i1*(ne00/QK8_0);
-    for (int ib = threadIdx.x; ib < ne00/QK8_0; ib += blockDim.x) {
-        rope_quantize_block(s_row + ib*QK8_0, d + ib);
+    constexpr int qk = rope_quant_qk<B>;
+    B * d = dst + row_indices[i2]*set_rows_stride + (int64_t) i1*(ne00/qk);
+    for (int ib = threadIdx.x; ib < ne00/qk; ib += blockDim.x) {
+        rope_quantize_block(s_row + ib*qk, d + ib);
     }
 }
 
@@ -472,7 +477,7 @@ static void rope_set_rows_quant_cuda(const float * x, B * dst, const int ne00, c
                                      const int n_offs, const int nr, const int32_t * pos, const float freq_scale, const float freq_base,
                                      const float ext_factor, const float attn_factor, const rope_corr_dims corr_dims, const float * freq_factors,
                                      const int64_t * row_indices, const int64_t set_rows_stride, const bool neox, const int n_rot, cudaStream_t stream) {
-    GGML_ASSERT(ne00 % QK8_0 == 0 && (n_rot == 0 || ne00 % n_rot == 0));
+    GGML_ASSERT(ne00 % rope_quant_qk<B> == 0 && (n_rot == 0 || ne00 % n_rot == 0));
     const float  rot_scale   = n_rot ? 1 / sqrtf(n_rot) : 1.0f;   // fwht.cu's scale
     const float  theta_scale = powf(freq_base, -2.0f / n_dims);
     const dim3   block_dims(std::min(ne00/2, CUDA_ROPE_BLOCK_SIZE), 1, 1);
@@ -944,7 +949,7 @@ static __global__ void rms_norm_mul_rope_f32(
             const float scale = rsqrtf(tmp/ncols + eps);
 
             if constexpr (std::is_same_v<D, block_q8_0> || std::is_same_v<D, block_q4_0> || std::is_same_v<D, block_tbq3_0>) {
-                // fork: into a q8_0 / q4_0 cache (set_rows only, no mrope, ncols % 32 == 0): the row staged behind s_sum, then one thread per 32 values
+                // fork: into a q8_0 / q4_0 cache (set_rows only, no mrope, ncols % 32 == 0): the row staged behind s_sum, then one thread per block (32 values, QK_TBQ3_0 for tbq3_0)
                 // quantizes it as set-rows.cu does (rope_set_rows_quant)
                 float * s_row = s_sum + 32;
                 for (int i0 = 2*tid; i0 < ncols; i0 += 2*block_size) {
@@ -967,9 +972,10 @@ static __global__ void rms_norm_mul_rope_f32(
                 }
                 __syncthreads();
                 rope_hadamard_row(s_row, ncols, n_rot, rot_scale, tid, block_size);
-                D * dq = dst + row_indices[channel]*set_rows_stride + row*s1/QK8_0;
-                for (int ib = tid; ib < ncols/QK8_0; ib += block_size) {
-                    rope_quantize_block(s_row + ib*QK8_0, dq + ib);
+                constexpr int qk = rope_quant_qk<D>;
+                D * dq = dst + row_indices[channel]*set_rows_stride + row*s1/qk;
+                for (int ib = tid; ib < ncols/qk; ib += block_size) {
+                    rope_quantize_block(s_row + ib*qk, dq + ib);
                 }
                 __syncthreads();   // s_row and s_sum are written again for the next channel
             } else {
@@ -1183,7 +1189,7 @@ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
             n_dims, pos, freq_scale, freq_base, ext_factor, attn_factor, corr_dims,
             freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream);
     } else if (dst_type == GGML_TYPE_Q8_0 || dst_type == GGML_TYPE_Q4_0 || dst_type == GGML_TYPE_TBQ3_0) {   // fork: into a quantized cache (ggml_cuda_should_fuse_rope_set_rows)
-        GGML_ASSERT(set_rows != nullptr && !is_mrope && x->ne[0] % QK8_0 == 0 && s1 == x->ne[0]);
+        GGML_ASSERT(set_rows != nullptr && !is_mrope && x->ne[0] % (dst_type == GGML_TYPE_TBQ3_0 ? QK_TBQ3_0 : QK8_0) == 0 && s1 == x->ne[0]);
         if (dst_type == GGML_TYPE_Q8_0) {
             rms_norm_mul_rope_cuda((const float *) x->data, (block_q8_0 *) dst_d,
                 x->ne[0], x->ne[1], x->ne[2], x->ne[3], s01, s02, s03, s1, s2, s3, eps,

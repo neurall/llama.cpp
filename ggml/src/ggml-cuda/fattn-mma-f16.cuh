@@ -2317,7 +2317,8 @@ extern int ggml_cuda_fattn_kq_i4emu_fork;   // fattn.cu: GGML_CUDA_FATTN_KQ_I4EM
 template <int DKQ, int DV, int ncols1, int ncols2, ggml_type type_K, ggml_type type_V>
 static constexpr bool ggml_cuda_fattn_kq_i8_built_fork() {
     return (type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q4_0 || type_K == GGML_TYPE_TBQ3_0) &&
-           (type_V == GGML_TYPE_Q8_0 || type_V == GGML_TYPE_Q4_0 || type_V == GGML_TYPE_TBQ3_0) && DKQ % 32 == 0;   // the K side decides; V is dequantized on load   // every tile (8 or 16 columns a warp), K 576 / V 512 and 192 / 128 included
+           (type_V == GGML_TYPE_Q8_0 || type_V == GGML_TYPE_Q4_0 || type_V == GGML_TYPE_TBQ3_0) && DKQ % 32 == 0 &&
+           (type_K != GGML_TYPE_TBQ3_0 || DKQ % QK_TBQ3_0 == 0);   // whole tbq3_0 blocks per K row (ggml_cuda_flash_attn_ext_mma_quant_ok_fork)   // the K side decides; V is dequantized on load   // every tile (8 or 16 columns a warp), K 576 / V 512 and 192 / 128 included
 }
 template <int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, ggml_type type_K, ggml_type type_V>
 static fattn_kernel_t ggml_cuda_fattn_mma_kernel_fork(const int kq_mode) {   // 0: f16, 1: int8 Q·K, 2: int4 emulated on it
