@@ -40,6 +40,35 @@ static double mse_scale_per(const std::vector<float> & x, const int n) {
     return e / x.size();
 }
 
+// inner-product error of one scale per n values (the same scan and cells) on Gaussian rows of 128 against random queries: sqrt(E (q.x - q.y)^2 / E (q.x)^2)
+static double ip_err_scale_per(const int n, const int nrows) {
+    std::mt19937 rng(2);
+    std::normal_distribution<float> g(0.0f, 1.0f);
+    const int D = 128;
+    double sxx = 0.0, sdd = 0.0;
+    std::vector<float> x(D), q(D);
+    for (int r = 0; r < nrows; ++r) {
+        for (float & v : x) { v = g(rng); }
+        for (float & v : q) { v = g(rng); }
+        double ix = 0.0, iy = 0.0;
+        for (int b = 0; b < D; b += n) {
+            float ss = 0.0f;
+            for (int j = 0; j < n; ++j) { ss += x[b+j]*x[b+j]; }
+            const float rms = std::sqrt(ss / n);
+            float best_d = 0.0f; double best = INFINITY;
+            for (int s = 0; s < 13; ++s) {
+                const float d = rms * (0.70f + 0.05f*s);
+                double es = 0.0;
+                for (int j = 0; j < n; ++j) { const float e = x[b+j] - d*tbq3_level(tbq3_cell(x[b+j]/d)); es += e*e; }
+                if (es < best) { best = es; best_d = d; }
+            }
+            for (int j = 0; j < n; ++j) { ix += q[b+j]*x[b+j]; iy += q[b+j]*best_d*tbq3_level(tbq3_cell(x[b+j]/best_d)); }
+        }
+        sxx += ix*ix; sdd += (ix - iy)*(ix - iy);
+    }
+    return std::sqrt(sdd / sxx);
+}
+
 static double mse_uniform3(const std::vector<float> & x) {   // 8 levels at (i + 0.5) * amax / 4, i = -4 .. 3: the plain grid at the same 3 bits + scale
     double e = 0.0;
     for (size_t b = 0; b < x.size(); b += QK_TBQ3) {
@@ -82,6 +111,10 @@ int main() {
     const double e32 = mse_scale_per(xg, 32), e64 = mse_scale_per(xg, 64), eq = mse_scale_per(xg, QK_TBQ3);
     printf("Gaussian: scale per 32 MSE %.5f, per 64 %.5f (%+.1f %%), block %d %.5f\n", e32, e64, 100.0*(e64/e32 - 1.0), QK_TBQ3, eg);
     CHECK(e64 < 1.16*e32, "scale per 64 MSE %.5f vs per 32 %.5f", e64, e32);
+    // what attention sees: the inner-product error grows by about half the MSE's ratio (sqrt), within 7 %
+    const double ip32 = ip_err_scale_per(32, 20000), ip64 = ip_err_scale_per(64, 20000);
+    printf("Gaussian: inner-product error scale per 32 %.4f, per 64 %.4f (%+.1f %%)\n", ip32, ip64, 100.0*(ip64/ip32 - 1.0));
+    CHECK(ip64 < 1.07*ip32, "scale per 64 inner-product error %.4f vs per 32 %.4f", ip64, ip32);
     CHECK(TBQ3_NORM_FIX || std::fabs(eg - eq) < 1e-3, "block MSE %.5f vs reference per %d %.5f", eg, QK_TBQ3, eq);
 
     // the scale rules on Gaussian rows of 128 against random queries: inner-product slope (bias) and error, least squares vs norm kept (TBQ3_NORM_FIX)
