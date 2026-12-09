@@ -8420,3 +8420,15 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-09 10:59:07,kvmma_perfgrid2 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf,pplb,10,2.4707
 2026-12-09 10:59:07,kvmma_perfgrid2 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf,pplb,11,2.4205
 2026-12-09 10:59:07,kvmma_perfgrid2 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,OLMoE-1B-7B-0125-Instruct-Q4_K_M.gguf,pplb,12,2.4483
+2026-12-09 17:04:08,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,1,2.0748
+2026-12-09 17:04:08,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,2,2.0809
+2026-12-09 17:04:08,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,3,2.2
+2026-12-09 17:04:08,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,4,2.1853
+2026-12-09 17:04:08,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,5,2.1257
+2026-12-09 17:04:08,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,6,2.1241
+2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,1,2.0748
+2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,2,2.0809
+2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,3,2.2
+2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,4,2.1853
+2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,5,2.1257
+2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,6,2.1241
