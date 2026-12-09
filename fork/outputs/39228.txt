@@ -1,0 +1,57 @@
+run 39228 | draft_pool_order_w10 | pf12k | Inkling-2-Mini-UD-IQ4_XS.gguf | decode 30.69 o/s | prompt 503.3 i/s | 1024 tokens | args: -np 1 | power ? W | 2026-12-01 02:25:23
+
+The user asks for a code review of the following source file. The file appears to be a concatenation of two files: `common/json-schema-to-grammar.cpp` and `common/arg.cpp` (partially shown, truncated at the end). The second file is cut off mid-function (`spec_types_is_default`). I should review what's visible, note the truncation, and provide a thorough code review.
+
+Let me analyze the code carefully.
+
+**File 1: common/json-schema-to-grammar.cpp**
+
+Key components:
+1. `build_repetition` - builds repetition rules like `{min,max}`.
+2. `build_min_max_int` - builds integer range rules.
+3. `SPACE_RULE`
+4. `PRIMITIVE_RULES`, `STRING_FORMAT_RULES`
+5. `is_reserved_name`
+6. `replacePattern`, `format_literal`, `gbnf_escape_length`
+7. `common_chat_schema_converter` class with `_visit_pattern`, `_not_strings`, `_resolve_ref`, `_build_object_rule`, `_add_primitive`, `visit`, etc.
+8. `json_schema_to_grammar` functions.
+
+Let me look for bugs:
+
+**build_repetition:**
+```cpp
+static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+    auto has_max = max_items != std::numeric_limits<int>::max();
+
+    if (max_items == 0) {
+        return "";
+    }
+    if (min_items == 0 && max_items == 1) {
+        return item_rule + "?";
+    }
+
+    if (separator_rule.empty()) {
+        if (min_items == 1 && !has_max) {
+            return item_rule + "+";
+        }
+        if (min_items == 0 && !has_max) {
+            return item_rule + "*";
+        }
+        return item_rule + "{" + std::to_string(min_items) + "," + (has_max ? std::to_string(max_items) : "") + "}";
+    }
+
+    auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+    if (min_items == 0) {
+        result = "(" + result + ")?";
+    }
+    return result;
+}
+```
+
+Issues:
+- When `max_items == 0`, returns "" — but if min_items > 0 and max_items == 0, that's an invalid schema (min > max). Should probably throw. Also when max_items == 0 and min_items == 0, returning "" means the array rule becomes `"[" space  space "]"` — fine.
+- When `min_items == 0 && max_items == 1`, returns `item_rule + "?"` — but with a separator, this ignores the separator! E.g., array with min 0 max 1 and separator ", " — the result should be `(item)?` which is fine since there's at most one item, no separator needed. OK.
+- When `min_items == 0 && max_items == 1` with separator: `item_rule + "?"` — correct.
+- When `min_items == 0` and has_max and separator: `result = item_rule + " " + build_repetition("(sep item)", 0, max-1)` then wrapped in `(...)?`. Hmm, for min=0, max=2: result = `item (sep item){0,1}` wrapped in `()?` → `(item (sep item){0,1})?`. That's correct-ish.
+- When `min_items == 0
+---
