@@ -3888,8 +3888,10 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 break
             print(f"perplexity failed (exit {r.returncode}){'' if v is None else f' with -fitt {v}'}: raising -fitt", flush=True)
         s = re.search(r"([\d.]+) seconds per pass", log)
-        ppl = re.findall(r"PPL = ([\d.]+)", log)
+        ppl = re.findall(r"PPL = ([\d.]+)", log) or re.findall(r"Mean PPL\(Q\)\s*:\s*([\d.]+)", log)   # --kl-divergence mode prints Mean PPL(Q), not PPL =
         row = {"s_per_pass": float(s.group(1)) if s else None, "ppl": float(ppl[-1]) if ppl else None, "tps": ppl_rate(log)}
+        _kld = re.search(r"Mean    KLD:\s*([\d.]+)\s*±\s*([\d.]+)", log); _top = re.search(r"Same top p:\s*([\d.]+)\s*±\s*([\d.]+)", log)
+        _kldn = f"KLD {_kld.group(1)}±{_kld.group(2)} top {_top.group(1)}±{_top.group(2)}%" if _kld and _top else ""   # against the --kl-divergence-base run
         _ld = re.findall(r"load time =\s*([\d.]+) ms", log)
         _modes = re.findall(r"prefill decision: .*?\bmode=(\S+)", log)   # which path every pass took: the planner may turn the split off after its first measurement
         if _modes:
@@ -3900,7 +3902,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             row["note"] = "stopped by run.py stop" if STOPPED[0] else "ppl failed, exit %s: %s" % (r.returncode, " | ".join(l.strip() for l in log.strip().splitlines()[-3:])[:300])
         else:
             _ubk = f" ub={nub}" if os.environ.get("PERF_PPL_UB") else ""
-            if _ubk: row["note"] = _ubk.strip()
+            if _ubk or _kldn: row["note"] = " ".join(x for x in (_ubk.strip(), _kldn) if x)
             ppl_chunks_store(_start, build + _ubk + (" " + " ".join(extra_args) if extra_args else ""), MODEL, test, log)   # the variant's arguments are part of the key: default and forced-split runs of one build stay apart
     else:
         if BARE:
