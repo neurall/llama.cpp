@@ -9535,7 +9535,10 @@ def run_watched(cmd, env, expect, label, every=3, total=None, log=None, results=
     except OSError: pass
     _hw = os.environ.get("PERF_HW") or {"1": "pc1", "2": "pc2", "nb": "pc3"}.get(os.uname().nodename, os.uname().nodename)
     _cv = (env or os.environ).get("CUDA_VISIBLE_DEVICES")
-    CELL_WHERE[0] = f"{_hw} gpu {_cv if _cv not in (None, '') else ('all' if _cv is None else 'none')}" + (f" {CELL_BUILD[0]}" if CELL_BUILD[0] else "")
+    if _ARGV_PC in ("pc2", "pc3", "w10"):   # a remote list (-pc pc3): the cell ran on that machine, the local node name and CUDA_VISIBLE_DEVICES say nothing (user 2026-12-09: "why is w10 prefix missing")
+        CELL_WHERE[0] = f"{'w10' if _ARGV_PC in ('pc3', 'w10') else _ARGV_PC}" + (f" {CELL_BUILD[0]}" if CELL_BUILD[0] else "")
+    else:
+        CELL_WHERE[0] = f"{_hw} gpu {_cv if _cv not in (None, '') else ('all' if _cv is None else 'none')}" + (f" {CELL_BUILD[0]}" if CELL_BUILD[0] else "")
     p = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT if out else None); t0 = time.time()
     STRIP["vis"] = next((str(x).split("=", 1)[1] for x in cmd if str(x).startswith("CUDA_VISIBLE_DEVICES=")), None)   # the cell's cards (cuda_idx)
     tty = live_tty(); pexp = gen_expect(*peek) if peek else None
