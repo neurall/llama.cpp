@@ -1,0 +1,31 @@
+run 44313 | stock-latest | pf12k | Ergo-IQ2_XXS-onecard-00001-of-00007.gguf | decode 0.84 o/s | prompt 25.5 i/s | 601 tokens | args: -np 1 -c 16384 -fitt 2048 | power 280+280 W | 2026-12-09 15:58:00
+
+<ctrl1><ctrl2>The provided code is a large excerpt from `json-schema-to-grammar.cpp` and `arg.cpp`. Below is a structured review focusing on correctness, robustness, and maintainability.
+
+---
+
+## 1. `json-schema-to-grammar.cpp`
+
+### 1.1 `build_repetition`
+
+```cpp
+static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+```
+
+**Observations:**
+- The function handles `max_items == 0` by returning an empty string, but it does not validate `min_items <= max_items`. If a caller passes `min_items > max_items`, the generated grammar may be invalid or nonsensical.
+- When `separator_rule` is non-empty, the recursive call passes `max_items - 1` when `has_max` is true. If `max_items` is `std::numeric_limits<int>::max()`, `has_max` is false, so `max_items` is passed unchanged. This is correct, but the logic is subtle and could benefit from a comment.
+- The `min_items == 0` wrapping with `(...)?` is correct for optional lists, but the generated rule may be ambiguous in some grammars.
+
+**Recommendation:** Add a guard or assertion for `min_items <= max_items`, and document the separator recursion logic.
+
+---
+
+### 1.2 `build_min_max_int`
+
+This is a complex recursive function generating numeric range grammars.
+
+**Potential issues:**
+- **Integer overflow / edge cases:** The function uses `-max_value` and `-min_value` when both bounds are negative. If `max_value` is `INT64_MIN`, negating it is undefined behavior. Similarly, `-min_value` when `min_value` is `INT64_MIN` is UB. The code checks `has_min`/`has_max` using sentinel values, but the negation can still overflow for extreme inputs.
+- **`std::stoll(min_s.substr(1))`:** In the `has_min` branch for `min_value > 9`, the code converts the substring to `long long`. If the substring is empty or invalid, this throws. While `min_s` is generated from `std::to_string`, the substring could be empty only if `min_value` is a single digit, but that case is handled earlier (`min_value <= 9`). Still, a `try/catch` or safer parsing would be more robust.
+- **Char arithmetic:** `char c = '0' + min_value;` where `min_value` is `int64_t

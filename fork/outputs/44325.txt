@@ -1,0 +1,48 @@
+run 44325 | rel_ergo_t32_scratchlend | pf12k | Ergo-IQ2_XXS-onecard-00001-of-00007.gguf | decode 10.54 o/s | prompt 377.7 i/s | 1024 tokens | args: -np 1 --moe spec-auto=0 | power 280+280 W | 2026-12-09 16:50:01
+
+<ctrl1><ctrl2>I'll review the provided source files. The code is quite large, so I'll focus on identifying bugs, correctness issues, and potential improvements.
+
+## Code Review
+
+### `common/json-schema-to-grammar.cpp`
+
+#### Bugs / Correctness Issues
+
+**1. `build_repetition` — off-by-one / infinite recursion risk with separator**
+
+```cpp
+auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+```
+
+When `max_items == 0`, the function returns `""` early, so `max_items - 1` is only evaluated when `max_items >= 1`. That part is safe. However, when `min_items == 0` and `max_items == std::numeric_limits<int>::max()`, the recursive call passes `max_items` unchanged (since `has_max` is false), which is fine. But when `min_items > 0` and `max_items == min_items` (e.g., `{3,3}`), the recursion produces `min_items - 1 = 2` and `max_items - 1 = 2`, which correctly yields `item (sep item){2}` — total 3 items. OK.
+
+A subtle issue: when `min_items == 0` and `max_items == 1` with a separator, the early return `item_rule + "?"` ignores the separator — which is correct since there's only one optional item. Fine.
+
+**2. `build_min_max_int` — potential overflow in negation**
+
+```cpp
+if (min_value < 0 && max_value < 0) {
+    build_min_max_int(-max_value, -min_value, ...);
+}
+```
+
+If `max_value` is `std::numeric_limits<int64_t>::min()`, `-max_value` is UB (signed overflow). However, `has_min`/`has_max` guard against the sentinel values, so this only triggers when both bounds are real values. If a user supplies `minimum = INT64_MIN + 1` and `maximum = INT64_MIN + 1`... Actually, `-max_value` where `max_value = INT64_MIN` would be UB, but `INT64_MIN` is used as the "unset" sentinel, so it can't reach here as a real value. Still, values like `INT64_MIN + 1` negate to `INT64_MAX`, which is fine. The sentinel design makes this safe in practice, but it's fragile — worth a comment or an assert.
+
+Similarly, `build_min_max_int(0, -min_value, ...)` when `min_value < 0`: if `min_value` is a real negative value (not the sentinel), `-min_value` is safe unless `min_value == INT64_MIN`, which is excluded by `has_min`. OK, but again fragile.
+
+**3. `build_min_max_int` — `std::stoll(min_s.substr(1))` may throw**
+
+```cpp
+build_min_max_int(std::stoll(min_s.substr(1)), ...);
+```
+
+`min_s` is `std::to_string(min_value)` where `min_value > 9`, so `substr(1)` is a valid numeric string. Safe. But `std::stoll` can throw `std::out_of_range` if the substring exceeds int64 range — it can't here since it's derived from an int64. Fine.
+
+**4. `uniform_range` — `digit_range(from[i], to[i] - 1)` when `to[i]` is `'0'`**
+
+In the branch:
+```cpp
+if (from_sub == sub_zeros) {
+    digit_range(from[i], to[i] - 1);
+```
+If `to[i] == '0'`, then `to[i] - 1` is `'/'`, producing an invalid range `["-/` or similar. Can this happen? `from_sub == sub_zeros` means the suffix of `from` is all zeros. Since `from <= to` and they share the same prefix up to `i`, if `to[i] == '0'` then
