@@ -235,4 +235,9 @@ def repeat_parts_early(first, out, vary=False):
     if vary or not first or not out or first == out:
         return -1
     k = next((i for i, (x, y) in enumerate(zip(first, out)) if x != y), min(len(first), len(out)))
-    return k if k * 50 < len(first) else -1
+    # first 24 characters (about 5 tokens) only (user 2026-12-09 "less paranoid"): a damaged prompt parts at 8-12 (Ergo, bug-log 29); a near tie in the
+    # first sentence parts at the same place every run, 34-80 of ~3500 (DeepSeek 54, Qwen4 34-68, K31 80), with a coherent answer: not a failure
+    return k if k < REPEAT_EARLY_CHARS and k * 50 < len(first) else -1
+
+
+REPEAT_EARLY_CHARS = 24
