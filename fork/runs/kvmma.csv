@@ -1,0 +1,18 @@
+name,model,n,test,tokens,args,extra
+kvmma-olmoei-f16,olmoei,2,pfbest1k,512,"--moe kv-fallback=none",
+kvmma-olmoei-q8tile,olmoei,2,pfbest1k,512,"--moe kv-fallback=k8v8,fattn-mma-quant=0,fattn-kernel=tile",
+kvmma-olmoei-q8mma,olmoei,2,pfbest1k,512,"--moe kv-fallback=k8v8",
+kvmma-olmoei-q8i8,olmoei,2,pfbest1k,512,"--moe kv-fallback=k8v8,fattn-kq-i8=1",
+kvmma-olmoei-q4mma,olmoei,2,pfbest1k,512,"--moe kv-fallback=k4v4",
+kvmma-olmoei-q4i8,olmoei,2,pfbest1k,512,"--moe kv-fallback=k4v4,fattn-kq-i8=1",
+kvmma-qwen36-f16,qwen36,2,pfbest1k,512,"--moe kv-fallback=none",
+kvmma-qwen36-q8tile,qwen36,2,pfbest1k,512,"--moe kv-fallback=k8v8,fattn-mma-quant=0,fattn-kernel=tile",
+kvmma-qwen36-q8mma,qwen36,2,pfbest1k,512,"--moe kv-fallback=k8v8",
+kvmma-qwen36-q8i8,qwen36,2,pfbest1k,512,"--moe kv-fallback=k8v8,fattn-kq-i8=1",
+kvmma-qwen36-q4mma,qwen36,2,pfbest1k,512,"--moe kv-fallback=k4v4",
+kvmma-qwen36-q4i8,qwen36,2,pfbest1k,512,"--moe kv-fallback=k4v4,fattn-kq-i8=1",
+kvmma-ppl-olmoei-f16,olmoei,1,ppl,2048,"-ctk f16 -ctv f16",
+kvmma-ppl-olmoei-q8mma,olmoei,1,ppl,2048,"-ctk q8_0 -ctv q8_0",
+kvmma-ppl-olmoei-q8i8,olmoei,1,ppl,2048,"-ctk q8_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-ppl-olmoei-q4mma,olmoei,1,ppl,2048,"-ctk q4_0 -ctv q4_0",
+kvmma-ppl-olmoei-q4i8,olmoei,1,ppl,2048,"-ctk q4_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I8=1
