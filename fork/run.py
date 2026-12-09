@@ -7356,13 +7356,27 @@ def cmd_build(a):
     lk = queue_lock(wait=True)   # no build while a benchmark runs (a build takes the CPU the measurements use)
     iid = _image("llama-rel-el8", keep=a.release)
     idf = os.path.join(B, ".image-id")   # a build dir keeps the absolute toolkit paths of the image that configured it (CUDA 13.2 paths broke a 13.4 release build, 2026-10-22): another image, or a dir from before this check, is configured afresh; the objects come back from ccache
-    if (open(idf).read().strip() if os.path.exists(idf) else None) != str(iid):
+    # a CACHE option keeps the value of the first configure: a default changed in the tree's CMake files since then (GGML_CUDA_FA_QUANTS grew the
+    # K8V4 / K4V8 / TBQ3 pairs, a --tree build kept the old list and compiled none of them, 2026-12-09) needs a fresh configure too
+    _cc = os.path.join(B, "CMakeCache.txt")
+    def _cmake_files(root):
+        for d, ds, fs in os.walk(root):
+            ds[:] = [x for x in ds if not x.startswith(("build", ".git", "node_modules"))]   # build dirs hold generated CMake files
+            yield from (os.path.join(d, f) for f in fs if f == "CMakeLists.txt" or f.endswith(".cmake"))
+    import hashlib
+    _h = hashlib.sha1()
+    for f in sorted(_cmake_files(W)):
+        _h.update(os.path.relpath(f, W).encode()); _h.update(open(f, "rb").read())
+    hf = os.path.join(B, ".cmake-hash")   # configure rewrites CMakeCache.txt each time, so its mtime says nothing: the CMake files' hash at the last fresh configure
+    _cm_new = os.path.exists(_cc) and (open(hf).read().strip() if os.path.exists(hf) else None) != _h.hexdigest()
+    if _cm_new or (open(idf).read().strip() if os.path.exists(idf) else None) != str(iid):
+        if _cm_new: print(f"build: the CMake files of {W} changed since {B} was configured: configuring afresh (cached option defaults)", flush=True)
         for stale in ("CMakeCache.txt", "CMakeFiles"):
             sp = os.path.join(B, stale)
             if os.path.isdir(sp): shutil.rmtree(sp)
             elif os.path.exists(sp): os.remove(sp)
         print(f"build: {B} was configured with another image, configuring afresh (ccache serves the objects)", flush=True)
-    open(idf, "w").write(str(iid))
+    open(idf, "w").write(str(iid)); open(hf, "w").write(_h.hexdigest())
     # a build of the same name still running in its container (its run.py stopped: stop leaves docker alone) writes into the same tree: it goes first
     # (a df0470d7ae release build ran on beside the cb3788c9cb one in /p/bw/build-ram/fused_cache_port, 2026-11-29)
     old = subprocess.run(["docker", "ps", "-q", "--filter", f"label=fork-build={name}"], capture_output=True, text=True).stdout.split()
