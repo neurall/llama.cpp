@@ -40,3 +40,10 @@ kvmma-ppl-olmoei-k8v4,olmoei,1,ppl,2048,"-ctk q8_0 -ctv q4_0",
 kvmma-ppl-olmoei-k8v4i8,olmoei,1,ppl,2048,"-ctk q8_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I8=1
 kvmma-ppl-olmoei-k4v8,olmoei,1,ppl,2048,"-ctk q4_0 -ctv q8_0",
 kvmma-ppl-olmoei-k4v8i8,olmoei,1,ppl,2048,"-ctk q4_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-olmoei-tbq3,olmoei,2,pfbest1k,512,"-ctk tbq3_0 -ctv tbq3_0",
+kvmma-olmoei-tbq3i8,olmoei,2,pfbest1k,512,"-ctk tbq3_0 -ctv tbq3_0 --moe fattn-kq-i8=1",
+kvmma-olmoei-k8tbq3,olmoei,2,pfbest1k,512,"-ctk q8_0 -ctv tbq3_0",
+kvmma-ppl-olmoei-tbq3,olmoei,1,ppl,2048,"-ctk tbq3_0 -ctv tbq3_0",
+kvmma-ppl-olmoei-tbq3i8,olmoei,1,ppl,2048,"-ctk tbq3_0 -ctv tbq3_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-ppl-olmoei-k8tbq3,olmoei,1,ppl,2048,"-ctk q8_0 -ctv tbq3_0",
+kvmma-ppl-olmoei-k8tbq3i8,olmoei,1,ppl,2048,"-ctk q8_0 -ctv tbq3_0",--env GGML_CUDA_FATTN_KQ_I8=1
