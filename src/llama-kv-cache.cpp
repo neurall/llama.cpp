@@ -219,8 +219,11 @@ llama_kv_cache::llama_kv_cache(
         const char * uc = llama_moe_get_opt("kv-user-ctx");
         const char * tm = llama_moe_get_opt("kv-token-major");
         bool gpu_kv = false;   // the tail record lives on a GPU: a model whose KV layers all sit on the CPU (-ngl 0) keeps a normal buffer, of the full size asked for
-        for (uint32_t il = 0; il < hparams.n_layer_all && offload; ++il) {
-            if (hparams.has_kv(il) && (!filter || filter(il)) && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
+        bool any_kv = false;   // no layer at all (DeepSeek 4.1's full-attention half of the sliding-window pair): nothing to lay out, nothing to report
+        for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
+            if (!hparams.has_kv(il) || (filter && !filter(il))) { continue; }
+            any_kv = true;
+            if (offload && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
         }
         const char * mt = llama_moe_get_opt("kv-msa-tail");   // --moe kv-msa-tail=1: MiniMax's block-sparse cache takes the growing record too (its gathers read cells by their own stride)
         const bool msa_ok = hparams.indexer_block_size == 0 || (mt && atoi(mt) != 0);   // MSA: no token-major record unless asked (below)
@@ -228,7 +231,14 @@ llama_kv_cache::llama_kv_cache(
         if (kt && atoi(kt) != 0 && uc && !can) {
             const uint32_t user = (uint32_t) atoi(uc);
             if (user < kv_size) {
-                LLAMA_LOG_WARN("%s: kv-tail is not possible for this cache (needs flash attention, one stream, equal K and V types, no shared layers, GPU offload): the normal layout with %u cells\n", __func__, user);
+                if (any_kv) {   // the conditions that failed, by name: a cache that silently keeps a fixed size was bug 56's class
+                    std::string why;
+                    const auto add = [&](bool bad, const char * w) { if (bad) { why += why.empty() ? w : std::string(", ") + w; } };
+                    add(!(tm && atoi(tm) != 0), "no token-major layout"); add(other != nullptr, "shares another cache's cells"); add(n_stream != 1, "several streams");
+                    add(v_trans, "transposed V"); add(type_k != type_v, "K and V types differ"); add(share != nullptr, "shared layers"); add(!offload || !gpu_kv, "no GPU layer");
+                    add(!msa_ok, "block-sparse (MSA) cache without --moe kv-msa-tail=1");
+                    LLAMA_LOG_WARN("%s: kv-tail is not possible for this cache (%s): the normal layout with %u cells\n", __func__, why.c_str(), user);
+                }
                 kv_size = user;
             }
         }
