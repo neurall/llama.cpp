@@ -530,7 +530,16 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_mask(
 // fork: Q in int8 for Q·K on int8 tensor cores (fattn_kq_i8): per block of 32 values one B tile and, per thread, the scales of its two columns
 // fork: int8 Q held in registers where f16 keeps Q there (Q_in_reg; nblk = DKQ/32, else 1 unused): the B operand for 8 columns, the A operand for 16.
 // Per thread the scales of its two columns: 8 columns (lane%4)*2 + {0, 1}, 16 columns lane/4 + {0, 8}.
-template <int nblk, int cols_per_warp> struct fattn_q_i8 { tile<cols_per_warp == 8 ? 8 : 16, 8, int> q[nblk]; float d[nblk][2]; };
+// s4 (fattn_is_kq_s4): a block of 32 values is 16 bytes, the operand tiles are 4 ints wide (tile<16, 4, int> A, tile<8, 4, int> B, see mma_s4).
+template <int nblk, int cols_per_warp, bool s4 = false> struct fattn_q_i8 { tile<cols_per_warp == 8 ? 8 : 16, s4 ? 4 : 8, int> q[nblk]; float d[nblk][2]; };
+template <bool s4, typename T_A, typename T_B>
+static __device__ __forceinline__ void fattn_mma_kq(tile<16, 8, int> & C, const T_A & A, const T_B & B) {
+    if constexpr (s4) {
+        mma_s4(C, A, B);
+    } else {
+        mma(C, A, B);
+    }
+}
 
 template<int DKQ, int DV, int ncols1, int ncols2, int nwarps,
     bool use_logit_softcap, bool V_is_K_view, bool use_sparse, bool needs_fixup, bool is_fixup, bool last_iter, bool oob_check,
@@ -643,9 +652,12 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
             // Q from registers where f16 keeps it there, else from its int8 copy at tile_Q's start (kept: tile_K does not overlap tile_Q then).
             static_assert(cols_per_warp == 8 || cols_per_warp == 16, "int8 Q·K: 8 or 16 columns a warp");
             static_assert(nbatch_K2 % 16 == 0, "int8 Q·K: slices of whole blocks");
-            using L = fattn_kq_i8_layout<nbatch_fa, 2*nbatch_K2>;
+            constexpr bool s4 = fattn_is_kq_s4<T_K>::value;   // packed s4: 16 bytes a block of 32, operand tiles 4 ints wide, mma_s4
+            constexpr int  bb = s4 ? 16 : 32;
+            constexpr int  kw = s4 ? 4 : 8;
+            using L = fattn_kq_i8_layout<nbatch_fa, 2*nbatch_K2, s4>;
             constexpr int nbQ  = DKQ/32;
-            constexpr int rowQ = DKQ + 16;
+            constexpr int rowQ = (s4 ? DKQ/2 : DKQ) + 16;
             const char  * tK  = (const char *) tile_K;
             const float * sdK = (const float *) (tK + nbatch_fa*L::row);
             const char  * sQ  = (const char *) tile_Q;
@@ -671,17 +683,17 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 #pragma unroll
                 for (int b = 0; b < (k0_stop - k0_start)/16; ++b) {
                     const int bg = k0_start/16 + b;
-                    tile<cols_per_warp == 8 ? 8 : 16, 8, int> Qb;
+                    tile<cols_per_warp == 8 ? 8 : 16, kw, int> Qb;
                     float dq0, dq1;
                     if constexpr (Q_in_reg) {
                         Qb = Qi8.q[bg]; dq0 = Qi8.d[bg][0]; dq1 = Qi8.d[bg][1];
                     } else {
                         if constexpr (cols_per_warp == 8) {
-                            load_generic(Qb, (const int *) (sQ + jq0*rowQ + bg*32), rowQ/4);
+                            load_generic(Qb, (const int *) (sQ + jq0*rowQ + bg*bb), rowQ/4);
                             dq0 = sdQ[(jq0 + (threadIdx.x % 4)*2 + 0)*nbQ + bg];
                             dq1 = sdQ[(jq0 + (threadIdx.x % 4)*2 + 1)*nbQ + bg];
                         } else {
-                            load_ldmatrix(Qb, (const int *) (sQ + jq0*rowQ + bg*32), rowQ/4);   // A operand, see the Q_in_reg load
+                            load_ldmatrix(Qb, (const int *) (sQ + jq0*rowQ + bg*bb), rowQ/4);   // A operand, see the Q_in_reg load
                             dq0 = sdQ[(jq0 + threadIdx.x / 4 + 0)*nbQ + bg];
                             dq1 = sdQ[(jq0 + threadIdx.x / 4 + 8)*nbQ + bg];
                         }
@@ -690,25 +702,25 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                         dqr0 = dq0; dqr1 = dq1;
                     }
                     if constexpr (rs && cols_per_warp == 8) {
-                        tile<16, 8, int> A;
-                        load_ldmatrix(A, (const int *) (tK + i_KQ_0*L::row + b*32), L::row/4);
-                        mma(Cr[0], A, Qb);
+                        tile<16, kw, int> A;
+                        load_ldmatrix(A, (const int *) (tK + i_KQ_0*L::row + b*bb), L::row/4);
+                        fattn_mma_kq<s4>(Cr[0], A, Qb);
                     } else if constexpr (rs) {
 #pragma unroll
                         for (int h = 0; h < 2; ++h) {
-                            tile<8, 8, int> Bk;
-                            load_generic(Bk, (const int *) (tK + (i_KQ_0 + 8*h)*L::row + b*32), L::row/4);
-                            mma(Cr[h], Qb, Bk);
+                            tile<8, kw, int> Bk;
+                            load_generic(Bk, (const int *) (tK + (i_KQ_0 + 8*h)*L::row + b*bb), L::row/4);
+                            fattn_mma_kq<s4>(Cr[h], Qb, Bk);
                         }
                     } else if constexpr (cols_per_warp == 8) {
-                        tile<16, 8, int> A;
-                        load_ldmatrix(A, (const int *) (tK + i_KQ_0*L::row + b*32), L::row/4);   // A operand: not load_generic (C order, mixes rows i and i+8)
+                        tile<16, kw, int> A;
+                        load_ldmatrix(A, (const int *) (tK + i_KQ_0*L::row + b*bb), L::row/4);   // A operand: not load_generic (C order, mixes rows i and i+8)
                         tile<16, 8, int> C;
 #pragma unroll
                         for (int l = 0; l < C.ne; ++l) {
                             C.x[l] = 0;
                         }
-                        mma(C, A, Qb);
+                        fattn_mma_kq<s4>(C, A, Qb);
 #pragma unroll
                         for (int l = 0; l < C.ne; ++l) {
                             const int i = i_KQ_0 + C.get_i(l);
@@ -717,14 +729,14 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                     } else {
 #pragma unroll
                         for (int h = 0; h < 2; ++h) {
-                            tile<8, 8, int> Bk;
-                            load_generic(Bk, (const int *) (tK + (i_KQ_0 + 8*h)*L::row + b*32), L::row/4);
+                            tile<8, kw, int> Bk;
+                            load_generic(Bk, (const int *) (tK + (i_KQ_0 + 8*h)*L::row + b*bb), L::row/4);
                             tile<16, 8, int> C;
 #pragma unroll
                             for (int l = 0; l < C.ne; ++l) {
                                 C.x[l] = 0;
                             }
-                            mma(C, Qb, Bk);
+                            fattn_mma_kq<s4>(C, Qb, Bk);
 #pragma unroll
                             for (int l = 0; l < C.ne; ++l) {
                                 const int i = i_KQ_0 + 8*h + C.get_j(l);
@@ -1455,15 +1467,18 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
     __syncthreads();
 
     constexpr bool KQ_i8 = fattn_is_kq_i8<T_K>::value;
-    fattn_q_i8<(KQ_i8 && Q_in_reg) ? DKQ/32 : 1, cols_per_warp> Qi8;
+    fattn_q_i8<(KQ_i8 && Q_in_reg) ? DKQ/32 : 1, cols_per_warp, fattn_is_kq_s4<T_K>::value> Qi8;
     if constexpr (KQ_i8) {
 #ifdef TURING_MMA_AVAILABLE
         // fork: Q to int8, one scale per column and block of 32 (amax / 127, round to nearest); staged at tile_Q's start once every f16 value was read.
         // int4 emulation: amax / 7, values on [-7, 7] in the same int8 containers. Both Q copies (registers, shared memory) read this staged one.
-        constexpr float qmax = fattn_is_kq_i4emu<T_K>::value ? 7.0f : 127.0f;
+        // real int4 (fattn_is_kq_s4): the same [-7, 7] values, packed as K is (byte j = value j low nibble, value j + 16 high), 16 bytes a block.
+        constexpr bool  s4   = fattn_is_kq_s4<T_K>::value;
+        constexpr float qmax = fattn_is_kq_i4emu<T_K>::value || s4 ? 7.0f : 127.0f;
+        constexpr int   bb   = s4 ? 16 : 32;
         static_assert(DKQp == DKQ && DKQ % 32 == 0, "int8 Q·K: whole blocks");
         constexpr int nbQ  = DKQ/32;
-        constexpr int rowQ = DKQ + 16;
+        constexpr int rowQ = (s4 ? DKQ/2 : DKQ) + 16;
         constexpr int nthr = nwarps*warp_size;
         constexpr int nper = (ncols*nbQ + nthr - 1) / nthr;
         static_assert(ncols*rowQ + ncols*nbQ*int(sizeof(float)) <= ncols*stride_tile_Q*int(sizeof(half2)), "int8 Q does not fit tile_Q");
@@ -1506,8 +1521,16 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
             if (u < ncols*nbQ) {
                 const int jc = u / nbQ;
                 const int b  = u % nbQ;
-                ggml_cuda_memcpy_1<16>(sQ + jc*rowQ + b*32,      qv[p]);
-                ggml_cuda_memcpy_1<16>(sQ + jc*rowQ + b*32 + 16, qv[p] + 4);
+                if constexpr (s4) {   // int t holds values 4t..4t+3, int t + 4 values 16 + 4t..: byte k = value 4t + k | value 16 + 4t + k << 4
+#pragma unroll
+                    for (int t = 0; t < 4; ++t) {
+                        qv[p][t] = (qv[p][t] & 0x0F0F0F0F) | ((qv[p][t + 4] & 0x0F0F0F0F) << 4);
+                    }
+                    ggml_cuda_memcpy_1<16>(sQ + jc*rowQ + b*bb, qv[p]);
+                } else {
+                    ggml_cuda_memcpy_1<16>(sQ + jc*rowQ + b*32,      qv[p]);
+                    ggml_cuda_memcpy_1<16>(sQ + jc*rowQ + b*32 + 16, qv[p] + 4);
+                }
                 sdQ[jc*nbQ + b] = dv[p];
             }
         }
@@ -1517,11 +1540,11 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
 #pragma unroll
             for (int b = 0; b < nbQ; ++b) {
                 if constexpr (cols_per_warp == 8) {
-                    load_generic(Qi8.q[b], (const int *) (sQ + j0*rowQ + b*32), rowQ/4);
+                    load_generic(Qi8.q[b], (const int *) (sQ + j0*rowQ + b*bb), rowQ/4);
                     Qi8.d[b][0] = sdQ[(j0 + (threadIdx.x % 4)*2 + 0)*nbQ + b];
                     Qi8.d[b][1] = sdQ[(j0 + (threadIdx.x % 4)*2 + 1)*nbQ + b];
                 } else {   // A operand: ldmatrix gives the mma A register order (rows g, g+8); load_generic gives the C order and mixes rows
-                    load_ldmatrix(Qi8.q[b], (const int *) (sQ + j0*rowQ + b*32), rowQ/4);
+                    load_ldmatrix(Qi8.q[b], (const int *) (sQ + j0*rowQ + b*bb), rowQ/4);
                     Qi8.d[b][0] = sdQ[(j0 + threadIdx.x / 4 + 0)*nbQ + b];
                     Qi8.d[b][1] = sdQ[(j0 + threadIdx.x / 4 + 8)*nbQ + b];
                 }
@@ -2069,7 +2092,7 @@ static constexpr __host__ __device__ bool ggml_cuda_flash_attn_ext_mma_f16_may_u
            (DKQ == 256 && DV == 256 && ncols1 == 8 && ncols2 == 8);
 }
 
-template<int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, ggml_type type_K, ggml_type type_V, bool KQ_i8 = false, bool KQ_i4emu = false>
+template<int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, ggml_type type_K, ggml_type type_V, bool KQ_i8 = false, int KQ_i4 = 0>
 __launch_bounds__(ggml_cuda_fattn_mma_get_nthreads(DKQ, DV, ncols1*ncols2), ggml_cuda_fattn_mma_get_occupancy(DKQ, DV, ncols1*ncols2))
 static __global__ void flash_attn_ext_f16(
         const float2 * Q_ptr,
@@ -2099,7 +2122,7 @@ static __global__ void flash_attn_ext_f16(
     ggml_cuda_pdl_sync(); // TODO optimize placement
 #if defined(FLASH_ATTN_AVAILABLE) && (defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE))
     using T_K_blk = decltype(ggml_cuda_fattn_kv_dtype<type_K>());
-    using T_K = std::conditional_t<KQ_i8, fattn_kq_i8<T_K_blk, KQ_i4emu>, T_K_blk>;   // fork: int8 Q·K (fattn_kq_i8), int4 emulated on it (KQ_i4emu)
+    using T_K = std::conditional_t<KQ_i8, fattn_kq_i8<T_K_blk, KQ_i4>, T_K_blk>;   // fork: int8 Q·K (fattn_kq_i8), int4 emulated on it (KQ_i4 = 1), packed s4 Q·K (KQ_i4 = 2)
     using T_V = decltype(ggml_cuda_fattn_kv_dtype<type_V>());
     // fork: MLA (V = the first DV values of K's rows) reads V from K's f16 tile; with int8 Q·K that tile holds int8, so V is loaded on its own
     // (the same bytes, still in L2). V's pointer and stride stay K's (V_is_K_view).
@@ -2312,6 +2335,19 @@ bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_
 
 extern int ggml_cuda_fattn_kq_i8_fork;   // fattn.cu: --moe fattn-kq-i8=1, Q·K on int8 tensor cores for q8_0 / q4_0 K at decode size
 extern int ggml_cuda_fattn_kq_i4emu_fork;   // fattn.cu: GGML_CUDA_FATTN_KQ_I4EMU=1, int4 emulated on the int8 path (q4_0 / tbq3_0 K)
+extern int ggml_cuda_fattn_kq_i4_fork;   // fattn.cu: --moe fattn-kq-i4=1, Q·K on s4 tensor cores (q4_0 / tbq3_0 K)
+
+// fork: Q·K mode for a K type where the int8 kernel is built and runs: 0 f16, 1 int8, 2 int4 emulated on int8, 3 s4 (takes precedence for q4_0 / tbq3_0 K)
+static inline int ggml_cuda_fattn_kq_mode_fork(const ggml_type type_K) {
+    const bool i4ok = type_K != GGML_TYPE_Q8_0;
+    if (ggml_cuda_fattn_kq_i4_fork && i4ok) {
+        return 3;
+    }
+    if (!ggml_cuda_fattn_kq_i8_fork) {
+        return 0;
+    }
+    return ggml_cuda_fattn_kq_i4emu_fork && i4ok ? 2 : 1;
+}
 
 // fork: the kernel with Q·K on int8 tensor cores where it is built (quantized K and V of one type), else the f16 one (dequantized on load)
 template <int DKQ, int DV, int ncols1, int ncols2, ggml_type type_K, ggml_type type_V>
@@ -2321,11 +2357,14 @@ static constexpr bool ggml_cuda_fattn_kq_i8_built_fork() {
            (type_K != GGML_TYPE_TBQ3_0 || DKQ % QK_TBQ3_0 == 0);   // whole tbq3_0 blocks per K row (ggml_cuda_flash_attn_ext_mma_quant_ok_fork)   // the K side decides; V is dequantized on load   // every tile (8 or 16 columns a warp), K 576 / V 512 and 192 / 128 included
 }
 template <int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, ggml_type type_K, ggml_type type_V>
-static fattn_kernel_t ggml_cuda_fattn_mma_kernel_fork(const int kq_mode) {   // 0: f16, 1: int8 Q·K, 2: int4 emulated on it
+static fattn_kernel_t ggml_cuda_fattn_mma_kernel_fork(const int kq_mode) {   // 0: f16, 1: int8 Q·K, 2: int4 emulated on it, 3: s4 Q·K
     if constexpr (ggml_cuda_fattn_kq_i8_built_fork<DKQ, DV, ncols1, ncols2, type_K, type_V>()) {
         if constexpr (type_K != GGML_TYPE_Q8_0) {
             if (kq_mode == 2) {
-                return flash_attn_ext_f16<DKQ, DV, ncols1, ncols2, use_logit_softcap, V_is_K_view, use_sparse, type_K, type_V, true, true>;
+                return flash_attn_ext_f16<DKQ, DV, ncols1, ncols2, use_logit_softcap, V_is_K_view, use_sparse, type_K, type_V, true, 1>;
+            }
+            if (kq_mode == 3) {
+                return flash_attn_ext_f16<DKQ, DV, ncols1, ncols2, use_logit_softcap, V_is_K_view, use_sparse, type_K, type_V, true, 2>;
             }
         }
         if (kq_mode) {
@@ -2361,8 +2400,8 @@ void ggml_cuda_flash_attn_ext_mma_f16_case(ggml_backend_cuda_context & ctx, ggml
     constexpr bool V_is_K_view = DKQ == 576; // Guaranteed by the kernel selection logic in fattn.cu (ggml_cuda_get_best_fattn_kernel sends a V of its own to the tile kernel)
     constexpr int  DKQp        = GGML_PAD(DKQ, 16);
     // fork: int8 Q·K only where its kernel is built; its K tile fits the f16 tile's bytes. MLA's V then gets its own tile (V_reuse_K_tile in the kernel).
-    const bool kq_i8 = ggml_cuda_fattn_kq_i8_fork && ggml_cuda_fattn_kq_i8_built_fork<DKQ, DV, ncols1, ncols2, type_K, type_V>() && turing_mma_available(cc);
-    const int  kq_mode = kq_i8 ? (ggml_cuda_fattn_kq_i4emu_fork && type_K != GGML_TYPE_Q8_0 ? 2 : 1) : 0;
+    const int  kq_mode = ggml_cuda_fattn_kq_i8_built_fork<DKQ, DV, ncols1, ncols2, type_K, type_V>() && turing_mma_available(cc) ? ggml_cuda_fattn_kq_mode_fork(type_K) : 0;
+    const bool kq_i8   = kq_mode != 0;   // int8 or s4 Q·K: K's tile holds integers
 
     // KV tile strides must match flash_attn_ext_f16_iter / _process_tile.
     const bool swz = ggml_cuda_fattn_mma_get_swizzled(DKQ, DV, ncols, cc);
@@ -2400,7 +2439,7 @@ void ggml_cuda_flash_attn_ext_mma_f16_case(ggml_backend_cuda_context & ctx, ggml
                 fattn_kernel = ggml_cuda_fattn_mma_kernel_fork<DKQ, DV, ncols1, ncols2, use_logit_softcap, V_is_K_view, use_sparse_kernel, type_K, type_V>(kq_mode);
                 use_sparse = true;
 
-                static bool shared_memory_limit_raised[3][GGML_CUDA_MAX_DEVICES] = {};   // fork: per kernel (f16 / int8 Q·K / int4 emulated)
+                static bool shared_memory_limit_raised[4][GGML_CUDA_MAX_DEVICES] = {};   // fork: per kernel (f16 / int8 Q·K / int4 emulated / s4 Q·K)
                 if (!shared_memory_limit_raised[kq_mode][id]) {
                     CUDA_CHECK(cudaFuncSetAttribute(reinterpret_cast<fattn_kernel_ptr_t>(fattn_kernel), cudaFuncAttributeMaxDynamicSharedMemorySize, nbytes_shared_total));
                     shared_memory_limit_raised[kq_mode][id] = true;
@@ -2409,7 +2448,7 @@ void ggml_cuda_flash_attn_ext_mma_f16_case(ggml_backend_cuda_context & ctx, ggml
                 constexpr bool use_sparse_kernel = false;
                 fattn_kernel = ggml_cuda_fattn_mma_kernel_fork<DKQ, DV, ncols1, ncols2, use_logit_softcap, V_is_K_view, use_sparse_kernel, type_K, type_V>(kq_mode);
 
-                static bool shared_memory_limit_raised[3][GGML_CUDA_MAX_DEVICES] = {};   // fork: per kernel (f16 / int8 Q·K / int4 emulated)
+                static bool shared_memory_limit_raised[4][GGML_CUDA_MAX_DEVICES] = {};   // fork: per kernel (f16 / int8 Q·K / int4 emulated / s4 Q·K)
                 if (!shared_memory_limit_raised[kq_mode][id]) {
                     CUDA_CHECK(cudaFuncSetAttribute(reinterpret_cast<fattn_kernel_ptr_t>(fattn_kernel), cudaFuncAttributeMaxDynamicSharedMemorySize, nbytes_shared_total));
                     shared_memory_limit_raised[kq_mode][id] = true;
@@ -2421,7 +2460,7 @@ void ggml_cuda_flash_attn_ext_mma_f16_case(ggml_backend_cuda_context & ctx, ggml
             constexpr bool use_sparse_kernel = false;
             fattn_kernel = ggml_cuda_fattn_mma_kernel_fork<DKQ, DV, ncols1, ncols2, use_logit_softcap, V_is_K_view, use_sparse_kernel, type_K, type_V>(kq_mode);
 
-            static bool shared_memory_limit_raised[3][GGML_CUDA_MAX_DEVICES] = {};   // fork: per kernel (f16 / int8 Q·K / int4 emulated)
+            static bool shared_memory_limit_raised[4][GGML_CUDA_MAX_DEVICES] = {};   // fork: per kernel (f16 / int8 Q·K / int4 emulated / s4 Q·K)
             if (!shared_memory_limit_raised[kq_mode][id]) {
                 CUDA_CHECK(cudaFuncSetAttribute(reinterpret_cast<fattn_kernel_ptr_t>(fattn_kernel), cudaFuncAttributeMaxDynamicSharedMemorySize, nbytes_shared_total));
                 shared_memory_limit_raised[kq_mode][id] = true;
@@ -2432,7 +2471,7 @@ void ggml_cuda_flash_attn_ext_mma_f16_case(ggml_backend_cuda_context & ctx, ggml
         constexpr bool use_sparse_kernel = false;
         fattn_kernel = ggml_cuda_fattn_mma_kernel_fork<DKQ, DV, ncols1, ncols2, use_logit_softcap, V_is_K_view, use_sparse_kernel, type_K, type_V>(kq_mode);
 
-        static bool shared_memory_limit_raised[3][GGML_CUDA_MAX_DEVICES] = {};   // fork: per kernel (f16 / int8 Q·K / int4 emulated)
+        static bool shared_memory_limit_raised[4][GGML_CUDA_MAX_DEVICES] = {};   // fork: per kernel (f16 / int8 Q·K / int4 emulated / s4 Q·K)
         if (!shared_memory_limit_raised[kq_mode][id]) {
             CUDA_CHECK(cudaFuncSetAttribute(reinterpret_cast<fattn_kernel_ptr_t>(fattn_kernel), cudaFuncAttributeMaxDynamicSharedMemorySize, nbytes_shared_total));
             shared_memory_limit_raised[kq_mode][id] = true;
