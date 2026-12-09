@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -114,6 +115,33 @@ template <class C, class F> static int kvx_select_pass_fewest(const C & cw, cons
 // then q8 from start, as no ppl lost and many gb saved"): 1 (q8_0 K and V from the first request on) when the KV of a quarter of the context, as the records
 // were created, takes more than a quarter of the card's memory; else 0 (the request's size picks the tier, kvx_select). kv: bytes of that quarter; total: the card's.
 static inline int kvx_start_tier(size_t kv, size_t total) { return total > 0 && kv > total / 4 ? 1 : 0; }
+
+// The forced start tier: --moe kv-start=<word> (an in-place tier: f16, k8v8, k4v4, k8v4, k8tq, tq; case and blanks ignored), else the old --moe kv-q8-start=0|1
+// (0 f16, 1 k8v8). -1: neither given (kvx_start_tier decides), or a word that is no in-place tier (then *bad is set to it and the caller warns; kv-start wins).
+static inline int kvx_start_opt(const char * word, const char * q8, std::string * bad = nullptr) {
+    if (word) {
+        std::string e = word;
+        e.erase(std::remove_if(e.begin(), e.end(), [](unsigned char c) { return c == ' ' || c == '\t'; }), e.end());
+        for (char & c : e) { c = (char) tolower((unsigned char) c); }
+        for (int t = 0; t < KVX_N; ++t) { if (kvx_in_place(t) && e == KVX_WORD[t]) { return t; } }
+        if (bad) { *bad = word; }
+        return -1;
+    }
+    if (q8) { const int v = atoi(q8); return v == 0 ? KVX_F16 : v == 1 ? KVX_K8V8 : -1; }
+    return -1;
+}
+
+// The start tier the kv-fallback list allows: st itself when listed, else the in-place listed tier nearest by rank (a tie takes the lower rank, the better
+// quality: allowed is ascending); -1 when the list has no in-place tier.
+static inline int kvx_start_allowed(int st, const std::vector<int> & allowed) {
+    int best = -1, bd = 0;
+    for (int t : allowed) {
+        if (!kvx_in_place(t)) { continue; }
+        const int d = std::abs(kvx_rank(t) - kvx_rank(st));
+        if (best < 0 || d < bd) { best = t; bd = d; }
+    }
+    return best;
+}
 
 // --moe kv-keep-experts (default on, =0 off): f16 only while its rows take no more expert blocks than q8_0's would; else q8_0 when q8_0 holds the request. f16 on
 // request 2 took 290 blocks from the experts on an 8 GB card (W10 RTX 4060, Inkling 2 Mini 12k: KV 0.95 -> 1.9 GB, decode 5616 -> 6642 ms a 128 steps, 2026-11-30).

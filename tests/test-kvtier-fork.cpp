@@ -51,6 +51,30 @@ static void test_list() {
     report("a wrong word between right ones is skipped", eq(kvx_allowed("k8v8,xx,ram"), { 1, 3 }));
 }
 
+static void test_start_opt() {
+    printf("Testing --moe kv-start / kv-q8-start:\n");
+    report("each in-place word gives its tier", kvx_start_opt("f16", nullptr) == KVX_F16 && kvx_start_opt("k8v8", nullptr) == KVX_K8V8 && kvx_start_opt("k4v4", nullptr) == KVX_K4V4
+           && kvx_start_opt("k8v4", nullptr) == KVX_K8V4 && kvx_start_opt("k8tq", nullptr) == KVX_K8TQ && kvx_start_opt("tq", nullptr) == KVX_TQ);
+    report("case and blanks ignored: ' K8V4' -> k8v4", kvx_start_opt(" K8V4", nullptr) == KVX_K8V4);
+    {
+        std::string bad;
+        const int t = kvx_start_opt("q8", nullptr, &bad);
+        report("unknown word -> -1, reported", t == -1 && bad == "q8");
+        std::string bad2;
+        report("ram is no start tier -> -1, reported", kvx_start_opt("ram", nullptr, &bad2) == -1 && bad2 == "ram");
+        std::string none;
+        report("nothing given -> -1, nothing reported", kvx_start_opt(nullptr, nullptr, &none) == -1 && none.empty());
+    }
+    report("alias kv-q8-start=0 -> f16, =1 -> k8v8, =2 -> -1", kvx_start_opt(nullptr, "0") == KVX_F16 && kvx_start_opt(nullptr, "1") == KVX_K8V8 && kvx_start_opt(nullptr, "2") == -1);
+    report("kv-start wins over kv-q8-start", kvx_start_opt("tq", "1") == KVX_TQ);
+    report("listed start tier is kept", kvx_start_allowed(KVX_K4V4, kvx_allowed(KVX_DEFAULT)) == KVX_K4V4);
+    report("k8v4 (rank 2) off f16,k8v8,k4v4: nearest k8v8 (rank 1)", kvx_start_allowed(KVX_K8V4, kvx_allowed(KVX_DEFAULT)) == KVX_K8V8);
+    report("tq (rank 5) off the default list: k4v4 (rank 4)", kvx_start_allowed(KVX_TQ, kvx_allowed(KVX_DEFAULT)) == KVX_K4V4);
+    report("k8tq (rank 3) between k8v4 (2) and k4v4 (4): the tie takes k8v4", kvx_start_allowed(KVX_K8TQ, kvx_allowed("k8v4,k4v4")) == KVX_K8V4);
+    report("none (f16 only): k8v8 start falls to f16", kvx_start_allowed(KVX_K8V8, kvx_allowed("none")) == KVX_F16);
+    report("ram alone: no in-place tier -> -1", kvx_start_allowed(KVX_K8V8, kvx_allowed("ram")) == -1);
+}
+
 static void test_select_properties() {
     printf("Testing the tier choice (only allowed tiers, the lowest that holds the request):\n");
     std::mt19937_64 rng(g_seed);
@@ -408,6 +432,7 @@ int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
     test_list();
+    test_start_opt();
     test_select_properties();
     test_select_pass();
     test_fewest_passes();

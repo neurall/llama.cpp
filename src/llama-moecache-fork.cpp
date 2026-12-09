@@ -8282,12 +8282,17 @@ static size_t kv_prompt_room(const moe_cache::alias_pool & ap) {
 // n_pass > 64: beside a prompt pass of that many tokens (the layers ahead kept: kv_fit_select tries every quant tier with it before the passes shrink)
 // The KV's start tier from the pool's records (kvx_start_tier): the zone of a quarter of the context (the growing records' cells), as created, against each card's
 // memory (a --moe sim-vram card: its simulated size). 1 when any card's quarter is more than a quarter of it, 0 when none, -1 with no KV in the pool.
-// --moe kv-q8-start=0: 0 always (f16 until a request needs less), =1: 1 always. Said once per card.
+// --moe kv-start=<tier> (f16, k8v8, k4v4, k8v4, k8tq, tq; kvx_start_opt) always that tier; the old --moe kv-q8-start=0|1 is f16 | k8v8. Said once per card.
 int32_t llama_moe_cache_kv_start_tier_fork(void) {
     moe_cache * mc = g_cache;
     if (!mc) { return -1; }
-    static const int opt = [] { const char * e = llama_moe_get_opt("kv-q8-start"); return e ? atoi(e) : -1; }();
-    if (opt == 0 || opt == 1) { return opt; }
+    static const int opt = [] {
+        std::string bad;
+        const int t = kvx_start_opt(llama_moe_get_opt("kv-start"), llama_moe_get_opt("kv-q8-start"), &bad);
+        if (!bad.empty()) { LLAMA_LOG_WARN("kv-fit: --moe kv-start=%s: not a tier (f16, k8v8, k8v4, k8tq, k4v4, tq): the start tier is estimated\n", bad.c_str()); }
+        return t;
+    }();
+    if (opt >= 0) { return opt; }
     static std::set<std::string> said;
     int32_t tier = -1;
     for (auto & ap : mc->alias) {
@@ -8307,7 +8312,7 @@ int32_t llama_moe_cache_kv_start_tier_fork(void) {
         if (said.insert(dn).second) {
             LLAMA_LOG_WARN("kv-fit: KV start on %s: a quarter of the context (%zu tokens) takes %.2f GiB as created = %.0f%% of the card's %.1f GiB: %s\n",
                            dn.c_str(), q, kv / 1073741824.0, total ? 100.0 * kv / total : 0.0, total / 1073741824.0,
-                           t ? "q8_0 from the first request (more than 25%; --moe kv-q8-start=0 keeps f16)" : "f16 (25% or less; each request's size picks the tier)");
+                           t ? "q8_0 from the first request (more than 25%; --moe kv-start=f16 keeps f16)" : "f16 (25% or less; each request's size picks the tier)");
         }
     }
     return tier;
