@@ -1488,7 +1488,14 @@ static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d,
         if (il < 0 && !hp.is_swa(i)) { il = (int) i; }
         if (model.dev_layer(i) == d) { n_l++; }
     }
-    if (il < 0 || hp.is_mla() || hp.n_lora_kv > 0) { return; }   // MLA reads K unquantized (ERNIE 5.5: f16 only): no q8_0 to time
+    if (il < 0) {   // every layer sliding-window (DeepSeek 4.1: window rings plus compressed records read by the sparse gather): its first attention layer's shape stands for them;
+        // without a probe kv_fit_select fell back to the byte rule and took q8_0 for 96 MiB of 42 GiB of experts (2026-12-09)
+        for (uint32_t i = 0; i < hp.n_layer() && il < 0; ++i) { if (!hp.is_recr(i) && hp.has_kv(i)) { il = (int) i; } }
+    }
+    if (il < 0 || hp.is_mla() || hp.n_lora_kv > 0) {   // MLA reads K unquantized (ERNIE 5.5: f16 only): no q8_0 to time
+        BENCH_LOG("kv-keep-experts: no attention probe on %s (%s): the KV tier falls back to the byte rule\n", ggml_backend_dev_name(d), il < 0 ? "no attention layer" : "MLA layout");
+        return;
+    }
     const int64_t hsk = hp.n_embd_head_k(il), hsv = hp.n_embd_head_v(il), nh = hp.n_head(il), nkv = std::max<int64_t>(1, hp.n_head_kv(il));
     if (hsk <= 0 || hsv <= 0 || nh <= 0 || (hsk * nkv) % 32 != 0 || (hsv * nkv) % 32 != 0) { return; }
     n_l = std::max(1, n_l);
