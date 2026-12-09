@@ -7243,7 +7243,14 @@ def cmd_build(a):
         short = rev[:9]; ref = f"run-build-{name}"; bundle = f"/tmp/{ref}.bundle"
         repo = a.tree or a.repo
         _git(repo, "branch", "-f", ref, rev)
-        r = subprocess.run(["git", "-C", repo, "bundle", "create", bundle, ref, "--not", a.w10_base], capture_output=True, text=True)
+        base = a.w10_base or "6846d4803"   # the laptop's own checkout as the base when this repository has it: the bundle then carries only the commits since (a few KB, not the hundreds since the fixed default)
+        _h = fcfg.get("hosts", "w10_ssh")
+        if _h and not a.w10_base:
+            _r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", _h, "cd /d N:\\dev\\fork\\llama.cpp && git rev-parse HEAD"], capture_output=True, text=True)
+            _wh = (_r.stdout.strip().splitlines() or [""])[-1].strip()
+            if re.fullmatch(r"[0-9a-f]{40}", _wh) and subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", _wh, rev]).returncode == 0:
+                base = _wh
+        r = subprocess.run(["git", "-C", repo, "bundle", "create", bundle, ref, "--not", base], capture_output=True, text=True)
         _git(repo, "branch", "-D", ref)
         if r.returncode != 0:
             sys.exit(f"bundle: {r.stderr.strip()}")
@@ -14725,7 +14732,7 @@ if __name__ == "__main__":
     bd.add_argument("--commit", help="commit to build in a temporary worktree of --repo")
     bd.add_argument("--repo", default=BUILD_REPO)
     bd.add_argument("--machine", default="pc1", choices=["pc1", "pc3"])
-    bd.add_argument("--w10-base", default="6846d4803", help="a commit the W10 repository has: the bundle carries only what is newer")
+    bd.add_argument("--w10-base", default=None, help="a commit the W10 repository has: the bundle carries only what is newer (default: the laptop's HEAD when this repository has it, else 6846d4803)")
     bd.add_argument("--no-regress", action="store_true", help="skip the regress cell after the build")
     bd.add_argument("--cross", default="", help="--release: the dev build whose kept stats.logs the crossover audit (test cross) judges before the build; default: every model's newest")
     bd.add_argument("--no-cross", action="store_true", help="--release: skip the crossover audit")
