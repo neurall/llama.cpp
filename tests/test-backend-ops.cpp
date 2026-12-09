@@ -15561,8 +15561,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     // fork: decode-sized q8_0 / q4_0 K/V on the MMA kernel that reads the blocks itself (fattn.cu, flash_attn_load_tile_quant_mma): every head size it is built
     // for, every column split (GQA 1, 2, 4, 8 and 12 = Qwen3.8's 24 / 2 heads), 1 and 2 tokens, a KV length off the tile size, sinks
-    for (int hs : { 64, 128, 256, }) {
+    for (int hs : { 64, 128, 256, 512, }) {
         for (int nr2 : { 1, 2, 4, 8, 12, }) {
+            if (hs == 512 && nr2 == 1) continue;   // 512: GQA tiles only, as for f16
             for (int kv : { 512, 1000, 4096, }) {
                 for (int nb : { 1, 2, }) {
                     for (bool sinks : { false, true, }) {
