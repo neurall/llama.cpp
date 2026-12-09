@@ -442,6 +442,7 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
 int ggml_cuda_fattn_mma_quant_fork = 1;
 int ggml_cuda_fattn_kq_i8_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I8"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I8=1: test-backend-ops on the int8 path;   // --moe fattn-kq-i8=1: Q·K of that kernel on int8 tensor cores (Q rounded to int8 per 32 values; fattn-mma-f16.cuh, fattn_kq_i8); 0: f16 tiles
 int ggml_cuda_fattn_kq_i4emu_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I4EMU"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I4EMU=1: on the int8 path with q4_0 / tbq3_0 K, Q rounded to [-7, 7] and tbq3_0 K on odd s4 levels (precision of an int4 Q·K, no s4 kernel)
+int ggml_cuda_fattn_kq_f8_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_F8"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_F8=1 or --moe fattn-kq-f8=1: with f8_e4m3 K on cc >= 8.9 (a compiled arch >= 8.9), Q·K of the MMA kernel on e4m3 tensor cores (K's raw bytes, Q e4m3 per 32 values)
 int ggml_cuda_fattn_kq_i4_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I4"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I4=1 or --moe fattn-kq-i4=1: with q4_0 / tbq3_0 K, Q·K of the MMA kernel on s4 tensor cores (K and Q packed s4 per 32 values, Q on [-7, 7]); takes precedence over int8 for those K types
 template <ggml_type type_K, ggml_type type_V>
 static bool ggml_cuda_flash_attn_ext_mma_quant_fork(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
@@ -1006,7 +1007,7 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
     const bool quant_kv = ggml_is_quantized(K->type) || ggml_is_quantized(V->type) || K->type == GGML_TYPE_F8_E4M3 || V->type == GGML_TYPE_F8_E4M3;   // f8: stored narrow too
     const int cc = ggml_cuda_info().devices[device].cc;
 
-    int kq_mode = 0;  // 0: f16 Q·K, 1: int8, 2: int4 emulated on int8, 3: s4 (ggml_cuda_flash_attn_ext_mma_f16_case)
+    int kq_mode = 0;  // 0: f16 Q·K, 1: int8, 2: int4 emulated on int8, 3: s4, 4: e4m3 (ggml_cuda_flash_attn_ext_mma_f16_case)
     int path    = 0;   // 0: native (K/V read as they are), 1: K/V converted to f16 first, 2: CPU
     const char * family = "cpu";
     switch (kernel) {
@@ -1016,7 +1017,7 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
         case BEST_FATTN_KERNEL_MMA_F16:
             family = "mma";
             if (ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
-                kq_mode = Q->ne[0] % 32 == 0 ? ggml_cuda_fattn_kq_mode_fork(K->type) : 0;
+                kq_mode = Q->ne[0] % 32 == 0 ? ggml_cuda_fattn_kq_mode_fork(K->type, cc) : 0;
             } else if (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) {
                 path = 1;
             }
@@ -1036,7 +1037,7 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
     static const char * tokname[] = {"1", "2", "<=8", "<=16", "<=32", ">32"};
 
     const uint64_t key = (uint64_t) K->type | (uint64_t) V->type << 8 | (uint64_t) (K->ne[0] & 0xfff) << 16 | (uint64_t) (V->ne[0] & 0xfff) << 28 |
-        (uint64_t) (gqa & 0xff) << 40 | (uint64_t) tokcls << 48 | (uint64_t) kernel / 100 << 52 | (uint64_t) kq_mode << 56 | (uint64_t) path << 58 |
+        (uint64_t) (gqa & 0xff) << 40 | (uint64_t) tokcls << 48 | (uint64_t) kernel / 100 << 52 | (uint64_t) kq_mode << 55 | (uint64_t) path << 58 |
         (uint64_t) (device & 0xf) << 60;
     static std::mutex mtx;
     static std::unordered_set<uint64_t> seen;
@@ -1057,7 +1058,8 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
     } else if (kernel != BEST_FATTN_KERNEL_MMA_F16) {
         how = "quantized blocks read in the kernel";
     } else {
-        how = kq_mode == 3 ? "quantized blocks read in the kernel, int4 QK (s4 mma)" :
+        how = kq_mode == 4 ? "f8_e4m3 read in the kernel, fp8 QK (e4m3 mma)" :
+              kq_mode == 3 ? "quantized blocks read in the kernel, int4 QK (s4 mma)" :
               kq_mode == 2 ? "quantized blocks read in the kernel, int8 QK on, int4 emulated" :
               kq_mode == 1 ? "quantized blocks read in the kernel, int8 QK on" : "quantized blocks read in the kernel, int8 QK off";
     }
