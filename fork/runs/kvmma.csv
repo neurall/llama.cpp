@@ -89,15 +89,15 @@ kvmma-kldd-olmoei-k8tbq3i8,olmoei,1,ppl,4096,"-ctk q8_0 -ctv tbq3_0",--env GGML_
 kvmma-kldp-olmoei-q4i4,olmoei,1,pplb,4096,"-ctk q4_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
 kvmma-kldp-olmoei-tbq3i4,olmoei,1,pplb,4096,"-ctk tbq3_0 -ctv tbq3_0",--env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
 kvmma-kldp-olmoei-k4v8i4,olmoei,1,pplb,4096,"-ctk q4_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1 --env GGML_CUDA_FATTN_KQ_I4EMU=1
-kvmma-kldp-ergo-q8,ergo,1,pplb,2048,"-ctk q8_0 -ctv q8_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-ergo-q8,ergo,1,ppl,512,"-ctk q8_0 -ctv q8_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-ergo-q8i8,ergo,1,pplb,2048,"-ctk q8_0 -ctv q8_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-ergo-q8i8,ergo,1,ppl,512,"-ctk q8_0 -ctv q8_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldp-ergo-tbq3,ergo,1,pplb,2048,"-ctk tbq3_0 -ctv tbq3_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldd-ergo-tbq3,ergo,1,ppl,512,"-ctk tbq3_0 -ctv tbq3_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldp-ergo-tbq3i8,ergo,1,pplb,2048,"-ctk tbq3_0 -ctv tbq3_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldd-ergo-tbq3i8,ergo,1,ppl,512,"-ctk tbq3_0 -ctv tbq3_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
-kvmma-kldb-ergo-q8,ergo,1,pplb,2048,"-ctk q8_0 -ctv q8_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
-kvmma-kldbd-ergo-q8,ergo,1,ppl,512,"-ctk q8_0 -ctv q8_0 --moe sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-ergo-q8,ergo,1,pplb,2048,"-ctk q8_0 -ctv q8_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-ergo-q8,ergo,1,ppl,512,"-ctk q8_0 -ctv q8_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-ergo-q8i8,ergo,1,pplb,2048,"-ctk q8_0 -ctv q8_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-ergo-q8i8,ergo,1,ppl,512,"-ctk q8_0 -ctv q8_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldp-ergo-tbq3,ergo,1,pplb,2048,"-ctk tbq3_0 -ctv tbq3_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldd-ergo-tbq3,ergo,1,ppl,512,"-ctk tbq3_0 -ctv tbq3_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldp-ergo-tbq3i8,ergo,1,pplb,2048,"-ctk tbq3_0 -ctv tbq3_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldd-ergo-tbq3i8,ergo,1,ppl,512,"-ctk tbq3_0 -ctv tbq3_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-kldb-ergo-q8,ergo,1,pplb,2048,"-ctk q8_0 -ctv q8_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+kvmma-kldbd-ergo-q8,ergo,1,ppl,512,"-ctk q8_0 -ctv q8_0 --moe mode=cache,sim-vram=6963,sim-ram=81920,dense-split=1,spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
 kvmma-sp128-ergo-q8i8,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk q8_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
 kvmma-sp128-ergo-tbq3i8,ergo,1,pf128k1k,1024,"-np 1 --moe layer-major=1,spec-auto=0 -ctk tbq3_0 -ctv tbq3_0",--env GGML_CUDA_FATTN_KQ_I8=1
