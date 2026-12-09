@@ -16,3 +16,7 @@ kvmma-ppl-olmoei-q8mma,olmoei,1,ppl,2048,"-ctk q8_0 -ctv q8_0",
 kvmma-ppl-olmoei-q8i8,olmoei,1,ppl,2048,"-ctk q8_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
 kvmma-ppl-olmoei-q4mma,olmoei,1,ppl,2048,"-ctk q4_0 -ctv q4_0",
 kvmma-ppl-olmoei-q4i8,olmoei,1,ppl,2048,"-ctk q4_0 -ctv q4_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-ppl-mm31-f16,mm31,1,ppl,2048,"-ctk f16 -ctv f16",
+kvmma-ppl-mm31-q8mma,mm31,1,ppl,2048,"-ctk q8_0 -ctv q8_0",
+kvmma-ppl-mm31-q8i8,mm31,1,ppl,2048,"-ctk q8_0 -ctv q8_0",--env GGML_CUDA_FATTN_KQ_I8=1
+kvmma-ppl-mm31-q4mma,mm31,1,ppl,2048,"-ctk q4_0 -ctv q4_0",
