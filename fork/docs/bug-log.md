@@ -1689,3 +1689,7 @@ Answers coherent, same review (diverge at char 469; the default's own two runs a
 bias (test_flash_attn_ext_indexed_bias hs=128 nh=2 gqa=3 kv=2048 n_stream=2 n_bins=33 sinks, type_KV=bf16): nb=1 passes, then "CUDA error: an illegal memory
 access" (CUDA_LAUNCH_BLOCKING=1 reports it in launch_fattn of the nb=4 case). Biased attention never takes the MMA kernel and bf16 is no quantized type, so not the
 q8_0/q4_0 MMA work of that build. Open: rerun on PC1 (Ampere) and on the last release's test binary to place it; shortest repro: -o FLASH_ATTN_EXT -p "type_KV=bf16".
+Cause (PC1 RTX 3090 repro, compute-sanitizer memcheck): convert_unary_cont_vec4<bf16,half> wrote 328,065 bytes past the 4,385,152-byte FA scratch, from
+launch_fattn<128,4,1> on the tile kernel. The tile launcher drops native K/V when there is an indexed bias (fattn-tile.cuh, !indexed_bias), but
+ggml_cuda_fattn_tile_use_native_kv, which get_alloc_size uses, did not: the alloc reserved no f16 copies, the launcher wrote them. Fork bug from merge 4b8f33a4b.
+FIXED d3b715df2 (ggml_cuda_fattn_tile_use_native_kv returns false with an indexed bias). Proof, build kvmma_fix3: compute-sanitizer on the repro case 0 errors, OK.
