@@ -1,5 +1,5 @@
 name,model,n,test,tokens,args,extra
-ig-ink2m-canary,ink2m,2,pf12k1k,1024,-np 1,"--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
-ig-ink2m-canary-kvf16,ink2m,2,pf12k1k,1024,-np 1 --moe kv-start=f16,"--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
-ig-ink2m-canary-pad256,ink2m,2,pf12k1k,1024,-np 1,"--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_KV_DECODE_PAD=0 --canary 12k --canary-k 60 --nothink"
-ig-ink2m-canary-forkoff,ink2m,2,pf12k1k,1024,-np 1 --fork off,"--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
+inkling-canary-12k,ink2m,2,pf12k1k,1024,-np 1,"--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
+inkling-canary-12k-kv-f16,ink2m,2,pf12k1k,1024,-np 1 --moe kv-start=f16,"--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
+inkling-canary-12k-pad-off,ink2m,2,pf12k1k,1024,-np 1,"--env CUDA_VISIBLE_DEVICES=0 --env LLAMA_KV_DECODE_PAD=0 --canary 12k --canary-k 60 --nothink"
+inkling-canary-12k-fork-off,ink2m,2,pf12k1k,1024,-np 1 --fork off,"--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
