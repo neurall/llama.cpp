@@ -3421,6 +3421,15 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     common_refresh_ssd(params);
     common_moe_cache_auto(params);
     common_spec_auto(params);
+    // fork: the server sized the target's outputs from the draft cap of its own common_spec_auto call, before the placement picked the cards. This call's
+    // state key names the picked cards and can find a stored depth with a deeper cap (Inkling 2 Mini + DSpark, one 3090: max 5 there, 6 here): the draft
+    // then offered 6 tokens, the verify call asked 7 outputs of a target built for 6 and failed (NaN logits at token 0, HTTP 500). Raised, never lowered
+    // (0 is the call's own size; TTS and pooled embeddings set theirs from the batch)
+    if (params.n_outputs_max_per_seq > 0 || params.n_outputs_max > 0) {
+        const auto lim = common_speculative_get_output_limits(params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
+        if (params.n_outputs_max_per_seq > 0) { params.n_outputs_max_per_seq = std::max(params.n_outputs_max_per_seq, lim.per_seq); }
+        if (params.n_outputs_max > 0)         { params.n_outputs_max         = std::max(params.n_outputs_max, lim.total); }
+    }
     // the decode pool holds every CPU this process may run on, and the thread search (llama_context::thread_tune_feed) only lowers the count inside it. It
     // starts at the computed count (below: the true cores with GPUs, every thread CPU only) or at the count an earlier server stored. Only for a count that
     // came from the default; the batch count is not changed here.
