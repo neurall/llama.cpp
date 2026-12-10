@@ -12708,9 +12708,26 @@ def cmd_dynfill(a):
     kept_kill()   # SIGTERM: the server stores the last request's map as it ends
 
 
+def stop_w10_builds(dry=False):
+    """the build on W10: every process tree whose root runs one of the build scripts in N:\\dev\\fork\\llama.cpp\\release-out (winbuild-*.bat, wpkg*.bat:
+    cmake, ninja, clang, nvcc under them), or a cmake --build of a build-rel* tree; taskkill /T per root. Servers and run cells are never matched."""
+    m = machine("pc3")
+    q = ("powershell -NoProfile -c \"Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'release-out\\\\(winbuild|wpkg)[^ ]*\\.bat') "
+         "-or ($_.Name -eq 'cmake.exe' -and $_.CommandLine -match '--build build-rel') } | ForEach-Object { '' + $_.ProcessId + ' ' + $_.ParentProcessId + ' ' + $_.CommandLine }\"")
+    rows = [l.split(None, 2) for l in remote_sh(m, q, 60).splitlines() if l.strip() and l.split()[0].isdigit()]
+    pids = {int(r[0]) for r in rows}
+    roots = [r for r in rows if int(r[1]) not in pids]   # the outermost match of each tree
+    for r in roots: print(f"W10 (pc3): build {'would stop' if dry else 'stop'} {r[0]} {(r[2] if len(r) > 2 else '')[:120]}", flush=True)
+    if not roots: print("W10 (pc3): no build running", flush=True)
+    if dry: return len(roots)
+    for r in roots: print("W10 (pc3): " + remote_sh(m, f"taskkill /F /T /PID {r[0]}", 60).strip().replace("\n", "; ")[:300], flush=True)
+    if roots: runlog(f"stop --builds (w10): {len(roots)} build trees")
+    return len(roots)
+
+
 def stop_builds(dry=False, grace=10.0):
-    """run.py build processes on this machine (never this one), their descendants and the docker containers labelled fork-build.
-    shortcut: a W10 build (--machine pc3) is ended only on PC1's side, its remote cmake keeps going until it ends; add a remote kill when that matters."""
+    """run.py build processes on this machine (never this one), their descendants and the docker containers labelled fork-build;
+    a W10 build (--machine pc3) is stopped on W10 too (stop_w10_builds)."""
     me = os.getpid()
     procs = {}
     for d in os.listdir("/proc"):
@@ -12732,7 +12749,7 @@ def stop_builds(dry=False, grace=10.0):
     names = [av[av.index("build") + 1] for p, (_, av) in procs.items() if p in roots and av.index("build") + 1 < len(av) and not av[av.index("build") + 1].startswith("-")]
     trees = [os.path.join("/p/bw/build-ram", n) for n in names if os.path.isdir(os.path.join("/p/bw/build-ram", n))]   # a stopped build's tree in tmpfs holds RAM
     for t in trees: print(f"pc1 (this machine): build tree {'would remove' if dry else 'remove'} {t}", flush=True)
-    if any("pc3" in procs[p][1] for p in roots): print("W10 (pc3): its remote build is NOT stopped by this (only the PC1 side above)", flush=True)
+    w10 = any("pc3" in procs[p][1] for p in roots)
     if dry or not (kids or cont):
         if not (kids or cont): print("stop --builds: no build running", flush=True)
         return
@@ -12746,6 +12763,7 @@ def stop_builds(dry=False, grace=10.0):
         except OSError: pass
     for t in trees: shutil.rmtree(t, ignore_errors=True)
     runlog(f"stop --builds (pc1): {len(kids)} processes, {len(cont)} containers, {len(trees)} trees")
+    if w10: stop_w10_builds()   # after PC1's side: its ssh no longer starts the next W10 step
 
 def cmd_stop(a):
     """Stops a running measurement chain for real: the harness (bench, regress, exp, run, quick, ctl, prompt with their flock wrappers), the servers and tools of our builds and an nsys around them, every descendant of it (the
@@ -12755,8 +12773,10 @@ def cmd_stop(a):
     SIGTERM first, SIGKILL for what is still there after --grace seconds, then it waits until the GPUs have (almost) no memory in use, and puts the power limits
     to the schedule (power_schedule: day 220/280 W, night 200/200 W) unless --no-power. --dry lists what it would stop and changes nothing.
     A build (docker) is not a measurement and is not touched; stop it with docker."""
-    if getattr(a, "builds", False) and a.stop_pc in ("w10", "pc3"):
-        print("stop --builds -hw w10: not supported, only PC1 builds stop here (the W10 cmake runs on until it ends)", flush=True); return
+    if getattr(a, "builds", False) and a.stop_pc in ("w10", "pc3"):   # only W10's build
+        stop_w10_builds(getattr(a, "dry", False)); return
+    if getattr(a, "builds", False) and a.stop_pc == "all":   # both machines, also a W10 build PC1 no longer watches
+        stop_builds(getattr(a, "dry", False), getattr(a, "grace", 10.0)); stop_w10_builds(getattr(a, "dry", False)); return
     if getattr(a, "builds", False):   # stop --builds: the local `run.py build` processes, everything they started and their docker build containers
         stop_builds(getattr(a, "dry", False), getattr(a, "grace", 10.0)); return
     if getattr(a, "orphans", False):   # stop --orphans: only the W10 stats.log watchers of cells that are over (w10cell.py --orphans), nothing that runs
