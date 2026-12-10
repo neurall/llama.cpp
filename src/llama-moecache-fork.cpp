@@ -11789,6 +11789,11 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
         // The pool's chunks are pinned after the fill (rp_alloc, rp_pin_raw), so after the sizing: one piece is pinned here, and what it took of each card's VRAM
         // (PC1: 2 MiB per GiB, a GPU page table entry per 4 KiB page) is left free at the sizing for every other GiB of the budget. shortcut: reserved for the
         // whole budget, a pool that turns out smaller leaves the difference unused (2 MiB per GiB per card), a reserve from the fill's own plan if that shows.
+        // the kernels' two probe processes (started at the placement decision) hold VRAM of their own while they run: a piece measured beside them read their
+        // growth as its own cost (Qwen4 8 GB, 2026-12-10: "took 148.0 MiB", 4292 MiB left free, pool 1731 instead of 5963 MiB, prompt 1200 against 3600 i/s; a
+        // faster start had moved the piece under the probe). The sizing waits for the probe anyway: the wait comes here instead
+        typedef size_t (*kbytes_t)(int);
+        if (auto kb = (kbytes_t) ggml_backend_reg_get_proc_address(greg, "ggml_backend_fork_kernels_bytes_fork")) { (void) kb(0); }
         std::vector<std::pair<ggml_backend_dev_t, size_t>> f0;
         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
