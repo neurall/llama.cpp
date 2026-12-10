@@ -3874,7 +3874,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
             d.data  = (char *) dst->data  + c*dst->nb[1];
             ggml_cuda_mul_mat_vec_f(ctx, src0, &s1, nullptr, &d);
         }
-        return;
+        return false;   // no scale folded: the scale pass runs after (ggml_cuda_compute_forward)
     }
     ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
     return false;
