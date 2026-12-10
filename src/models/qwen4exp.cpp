@@ -46,7 +46,17 @@ LLAMA_API bool llama_mtp_fold_on_fork(const llama_model * model) {
 // the PLE depthwise causal conv as im2col + batched mul_mat (upstream #33380): padded is [hist + n, hc_dim, n_seqs] (tokens on ne[0]), w is
 // [kern, 1, hc_dim]; returns [hc_dim, n, n_seqs]. The earlier sum of kern shifted copies lost record 19 of the Qwen4 recall check (58-59/60) on
 // stock and ours alike whenever the prompt ran in more than one pass; this form holds 60/60 (stock 11-27 + this change)
-static ggml_tensor * ple_dwconv_fork(ggml_context * ctx0, ggml_tensor * padded, ggml_tensor * w, int64_t kern, int64_t dil, int64_t hc_dim, int64_t n, int64_t n_seqs) {
+// direct: the direct depthwise conv (upstream #34164), where the fused-op probe found the backend has it (CUDA: F16 / F32 kernels): each channel is an
+// image of one row, one op does the whole convolution (no im2col copy of kern times the input)
+static ggml_tensor * ple_dwconv_fork(ggml_context * ctx0, ggml_tensor * padded, ggml_tensor * w, int64_t kern, int64_t dil, int64_t hc_dim, int64_t n, int64_t n_seqs,
+                                     bool direct, llm_graph_result * res, int il) {
+    if (direct) {
+        ggml_tensor * img = ggml_reshape_4d(ctx0, padded, padded->ne[0], 1, hc_dim, n_seqs);
+        ggml_tensor * knl = ggml_reshape_4d(ctx0, w, kern, 1, 1, hc_dim);
+        ggml_tensor * y   = ggml_conv_2d_dw_direct(ctx0, knl, img, 1, 1, 0, 0, (int) dil, 1);
+        res->add_fused_node({LLM_FUSED_OP_CONV_2D_DW, y, il});
+        return ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_3d(ctx0, y, n, hc_dim, n_seqs)));   // [n, hc_dim, n_seqs] -> [hc_dim, n, n_seqs]
+    }
     ggml_tensor * p2 = ggml_reshape_3d(ctx0, padded, padded->ne[0], 1, hc_dim * n_seqs);
     ggml_tensor * kshape = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, kern, 1);   // im2col reads only its shape
     ggml_tensor * im = ggml_im2col(ctx0, kshape, p2, 1, 0, 0, 0, (int) dil, 0, false, GGML_TYPE_F32);
@@ -843,7 +853,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     for (size_t r = 0; r < NR; ++r) {
                         const int64_t nr = n_of(r);
                         ds_skip();
-                        ggml_tensor * conv_out = ple_dwconv_fork(ctx0, padded[r], L[r].ple_conv1d, kern, dil, hc_dim, nr, 1);
+                        ggml_tensor * conv_out = ple_dwconv_fork(ctx0, padded[r], L[r].ple_conv1d, kern, dil, hc_dim, nr, 1, cparams.fused_conv_2d_dw, res, il);
                         conv_out = ggml_reshape_3d(ctx0, ggml_silu(ctx0, conv_out), n_embd, hc, nr);
                         x[r] = ggml_add(ctx0, x[r], ggml_add(ctx0, gated[r], conv_out));
                         ds_pin(ds_r[r].b);
@@ -2330,8 +2340,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_ple(
             model.layers[il].ple_norm_conv);
     normalized = ggml_reshape_2d(ctx0, normalized, hc_dim, n_tokens);
 
-    // depthwise causal conv, dilated by the n-gram size, as a sum of shifted copies
-    // ggml_conv_1d_dw is documented as unreliable:
+    // depthwise causal conv, dilated by the n-gram size:
     //   out[c, t] = sum_k w[k, c] * x[c, t - (K-1-k)*dilation]
     // The history of the earlier ubatches is prepended, so a chunked prefill matches a single-shot one.
     const int64_t kern = hparams.ple_conv_kernel;
@@ -2347,7 +2356,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_ple(
             ggml_reshape_3d(ctx0, normalized, hc_dim, n_seq_tokens, n_seqs),
             hist, hc_dim, il);
 
-    ggml_tensor * conv_out = ple_dwconv_fork(ctx0, padded, model.layers[il].ple_conv1d, kern, dil, hc_dim, n_seq_tokens, n_seqs);
+    ggml_tensor * conv_out = ple_dwconv_fork(ctx0, padded, model.layers[il].ple_conv1d, kern, dil, hc_dim, n_seq_tokens, n_seqs, cparams.fused_conv_2d_dw, res, il);
 
     conv_out = ggml_silu(ctx0, conv_out);
     conv_out = ggml_reshape_3d(ctx0, conv_out, n_embd, hc, n_tokens);
