@@ -2076,7 +2076,7 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
         // --moe kv-keep-experts (default on, =0 off): f16 while the misses of the experts its KV takes beyond q8_0's cost less time than q8_0's slower attention
         // (llama-kvtier-fork.h, kvx_keep_by_time). W10 8 GB Inkling 12k: q8_0 28.35/28.68 o/s against f16 26.10/26.59; PC1 Qwen3.8 12k: f16 2491/2788 i/s against
         // q8_0 2123/2299 for 65 MiB of the coldest experts (the byte rule took q8_0 there). Without the probe or the cache's blocks: the byte rule (kvx_keep_experts).
-        static const bool keep = [] { const char * e = llama_moe_get_opt("kv-keep-experts"); return !e || atoi(e) != 0; }();
+        static const bool keep = [] { const char * e = llama_moe_get_opt("kv-keep-experts"); return e && atoi(e) != 0; }();   // opt-in again (user 2026-12-10 "fold kv to q8 only when kv full, as it was before"): f16 until f16 does not hold the request
         if (keep) {
             size_t llama_moe_cache_kv_evict_bytes_fork(int32_t tier, size_t n_cells);   // llama-moecache-fork.cpp (no header edit)
             double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior);
@@ -5239,7 +5239,7 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
                 const int ty = kv_type_k == GGML_TYPE_Q8_0 ? 1 : 0;
                 const double per_layer = (att.dec[ty][att.n - 1] - att.dec[ty][0]) / (att.C[att.n - 1] - att.C[0]);
                 int n_full = 0;
-                for (uint32_t il = 0; il < model.hparams.n_layer; ++il) { n_full += model.hparams.is_swa(il) ? 0 : 1; }
+                for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { n_full += model.hparams.is_swa(il) ? 0 : 1; }
                 cell_us = std::max(0.0, per_layer) * n_full;
             }
             const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us);
