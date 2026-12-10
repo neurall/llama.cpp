@@ -1,5 +1,8 @@
 #include "../../ggml/src/ggml-evlog-fork.h"
 #include "llama-fork.h"   // fork API
+// ggml-backend.cpp: host memory asks the RAM pool first (bug-log 30); declared here, no header edit
+extern "C" bool ggml_backend_host_ask_fork(size_t size);
+extern "C" void ggml_pheap_lent_fork(bool on);
 #include "server-context.h"
 #include <atomic>
 #include <thread>
@@ -253,7 +256,11 @@ struct server_batch {
         this->n_tokens_alloc = n_tokens_alloc;
         this->n_embd = n_embd;
         view = common_batch(ctx);
+        // fork: the batch's rows (2 MiB at -b 16k) live as long as the server: asked of the RAM pool first, as the saved states are (glibc served
+        // them outside the pool's account when the pool heap's growth stopped at a block a graph reads: INV pool-owner on rg8g-qwen4-12k)
+        const bool asked = ggml_backend_host_ask_fork(sizeof(decltype(tokens)::value_type) * (size_t) n_tokens_alloc);
         tokens.reserve(n_tokens_alloc);
+        if (asked) { ggml_pheap_lent_fork(false); }
     }
 
     bool add(int32_t id_slot, llama_token token, llama_pos pos, bool output, bool is_prompt) {
