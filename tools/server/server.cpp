@@ -129,10 +129,12 @@ static bool server_prepare_params(common_params & params, server_role_type role_
             params.n_batch = params.n_ubatch;
         }
 
+        // fork: auto is one slot (user 2026-12-10: "we need just one slot by default"): the pool, the KV and the outputs are sized for one request, as every
+        // measured cell runs (-np 1); -np N gives more slots
         if (params.n_parallel < 0) {
-            SRV_TRC("%s", "n_parallel is set to auto, using n_parallel = 4 and kv_unified = true\n");
+            SRV_TRC("%s", "n_parallel is set to auto, using n_parallel = 1 and kv_unified = true\n");
 
-            params.n_parallel = 4;
+            params.n_parallel = 1;
             params.kv_unified = true;
         }
     }
