@@ -353,7 +353,7 @@ void ggml_cuda_mul_mat_q(
         const int sis1 = nb12 / nb11;
 
         static const bool id_clear_always = [] { const char * e = getenv("GGML_MMQ_ID_CLEAR"); return !(e && atoi(e) == 0); }();   // =0: only with op_params[1], as before (measurement only: unsafe)
-        if (id_clear_always || dst->op_params[1] != 0) {
+        if (id_clear_always || ggml_fork_mmid_neg_ids(dst) != 0) {
             // ids may be -1 (skipped experts): the helper writes no entries for them; row 0 is a safe target (it lies
             // in the unused compact range below expert 0, which holds the skipped slots)
             // Always, not only when the outputs are zeroed (op_params[1]): the prompt chain counts on its misses being uploaded behind the router, but an
@@ -410,7 +410,7 @@ void ggml_cuda_mul_mat_q(
 
     // fork: the zeroed output of ggml_cuda_mul_mat_id_begin for a fused GLU, not before this point: gate and up are read by the quantize above and dst can sit on their bytes
     // (MiMo: on all 46 expert layers of a 121-token pass), zeroed first every GPU expert of the pass came out as zero and only the CPU's picks reached the answer (2026-11-02).
-    if (fuse_glu && dst->op_params[1] != 0) {
+    if (fuse_glu && ggml_fork_mmid_neg_ids(dst) != 0) {
         CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), stream));
     }
 
