@@ -1785,7 +1785,7 @@ class JoinArgs(argparse.Action):
         setattr(ns, self.dest, ((getattr(ns, self.dest, "") or "") + " " + values).strip())
 
 
-DAY_CPU_KHZ = 3000000   # user 2026-12-10 08:20 "drop to 3g again as too loud" (after 4.37 GHz): day also capped at 3 GHz
+DAY_CPU_KHZ = 10**9   # day: the hardware maximum (user 2026-12-10 09:55 "switch to day power so unrestrict cpu clock"; 08:20 "too loud" was a one-off 3 GHz)
 
 
 def apply_cpu_schedule():
