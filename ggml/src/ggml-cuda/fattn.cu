@@ -545,6 +545,14 @@ bool ggml_cuda_flash_attn_ext_mma_quant_ok_fork(const ggml_tensor * dst) {   // 
         return false;
     }
     const int ncols2 = ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst);
+    // the blocks are dequantized by every column tile that reads them: one tile (decode, small batches) reads K/V once, a prompt of 4096 tokens 64 times over.
+    // Past that the fallback converts each cell to f16 once and runs the f16 tiles (Inkling 2, 8k cells, 4096 tokens a layer: 9017 us read as q8_0 blocks
+    // against 7161 for f16, 2026-12-10). GGML_CUDA_FATTN_MMA_QUANT_TILES=N: up to N column tiles of 64 read the blocks (0: no limit, the old rule).
+    static const int max_tiles = [] { const char * e = getenv("GGML_CUDA_FATTN_MMA_QUANT_TILES"); return e ? atoi(e) : 1; }();
+    const bool convertible = K->type != GGML_TYPE_TBQ3_0 && V->type != GGML_TYPE_TBQ3_0;   // tbq3_0 has no conversion path: the MMA kernel or the CPU
+    if (convertible && max_tiles > 0 && Q->ne[1] * ncols2 > 64 * (int64_t) max_tiles) {
+        return false;
+    }
     if (Q->ne[0] == 512) {
         return ncols2 >= 2;   // no ncols2 = 1 tile at 512, as for f16
     }
