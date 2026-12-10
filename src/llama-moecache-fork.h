@@ -26,6 +26,7 @@
 // Enabled via llama_context_params.n_moe_cache_slots (CLI: --moe-expert-cache).
 
 #include <cstdint>
+#include "llama-fork.h"   // fork API
 #include <functional>
 #include <string>
 #include <vector>

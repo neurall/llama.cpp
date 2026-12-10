@@ -1,4 +1,5 @@
 #include "arg.h"
+#include "llama-fork.h"   // fork API
 
 #include "build-info.h"
 #include "chat.h"

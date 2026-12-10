@@ -14,6 +14,8 @@
 #endif
 
 #include "ggml-evlog-fork.h"
+#include "ggml-alloc-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
 #include "ggml-sim-fork.h"
 #include "ggml-backend.h"
 #include "ggml-backend-impl.h"

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "../ggml-tbq-fork.h"
 #include "common.cuh"
 #include "convert.cuh"
 #include "cp-async.cuh"

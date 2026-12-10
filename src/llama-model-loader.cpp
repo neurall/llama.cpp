@@ -1,4 +1,5 @@
 #include "../ggml/src/ggml-read-fork.h"
+#include "llama-fork.h"   // fork API
 #include "llama-model-loader.h"
 #include "llama-pinplan-fork.h"
 #include "llama-hcq8-fork.h"

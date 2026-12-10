@@ -1,8 +1,28 @@
 // fork: the elementwise ops of the ew-chain fuser (ew-chain-fork.cu) as one device function, shared by its own kernel and by the matvec epilogue
-// (ggml_cuda_ew_epi in common.cuh: a chain run on each matvec result as mmvq writes it, instead of a second kernel).
+// (ggml_cuda_ew_epi below: a chain run on each matvec result as mmvq writes it, instead of a second kernel).
 #pragma once
 #include "common.cuh"
 #include "unary.cuh"
+
+// fork: an elementwise chain run on each matvec result as it is written (ew-chain-fork.cu builds it, ew-epi-fork.cuh runs it); one matvec column,
+// operand k read at (row % ne0)*nb0, an operand with p == nullptr is the matvec value itself
+struct ggml_cuda_ew_epi {
+    static constexpr int MAX_ST = 8, MAX_OPD = 4;
+    struct opd  { const char * p; int ne0; int nb0; };
+    struct step { uint8_t op; int8_t a, b; float p0, p1; };   // a, b: >= 0 the value of step a, < 0 operand -1 - a
+    opd    o[MAX_OPD];
+    step   st[MAX_ST];
+    int    n_st = 0;
+    int    dst_nb0 = 0;
+    char * dst = nullptr;
+};
+
+// fork: the args with the matvec epilogue; only the epilogue's mmvq instance takes them as its kernel parameter (a bigger parameter struct in
+// every matmul kernel changed their code: Inkling 2 gate-fused matvec 31.0 -> 33 us)
+struct ggml_cuda_mm_fusion_args_epi : ggml_cuda_mm_fusion_args_device {
+    ggml_cuda_ew_epi epi;   // n_st 0 = none
+};
+
 
 enum ewc_op : uint8_t {
     EWC_ADD, EWC_SUB, EWC_MUL, EWC_DIV, EWC_SCALE, EWC_SQR, EWC_SQRT, EWC_LOG, EWC_SIN, EWC_COS, EWC_CLAMP, EWC_FILL,

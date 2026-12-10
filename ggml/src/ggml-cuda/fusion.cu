@@ -1,5 +1,6 @@
 #include "fusion.cuh"
 #include "fusion-fork.cuh"
+#include "ew-epi-fork.cuh"   // ggml_cuda_ew_epi (the matvec epilogue chain)
 #include "graph.cuh"
 #include "binbcast.cuh"
 #include "dsv4-hc.cuh"

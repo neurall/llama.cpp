@@ -4,6 +4,7 @@
 //
 // build: cmake --build <dir> --target test-fork-off;  run: ctest -R test-fork-off
 #include "arg.h"
+#include "llama-fork.h"   // fork API
 #include "common.h"
 #include "llama.h"
 

@@ -2,6 +2,8 @@
 #define _USE_MATH_DEFINES // For M_PI on MSVC
 
 #include "ggml-backend-impl.h"
+#include "ggml-cpu-fork.h"   // fork API
+#include "ggml-fork.h"   // fork API
 #include "ggml-backend.h"
 #include "traits.h"
 #include "ggml-cpu-impl.h"

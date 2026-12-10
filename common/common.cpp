@@ -1,4 +1,6 @@
 #include "../ggml/src/ggml-sim-fork.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
 #include <csignal>
 #include "ggml.h"
 #include "ggml-cpp.h"

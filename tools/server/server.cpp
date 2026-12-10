@@ -1,4 +1,5 @@
 #include "server-connect.h"
+#include "llama-fork.h"   // fork API
 #include "server-context.h"
 #include "server-http.h"
 #include "server-models.h"

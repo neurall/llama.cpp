@@ -1,4 +1,6 @@
 #include "llama-kv-cache.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
 #include "llama-moecache-fork.h"
 #include "llama-kvrot-fork.h"   // fork: who rotates a KV row and who turns it back (tests/test-kvrot-fork.cpp)
 #include <algorithm>

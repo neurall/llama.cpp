@@ -1,6 +1,7 @@
 // --moe KEY=VAL,... split into items (src/llama-moeopts-fork.h), the one rule of both parsers (common/arg.cpp, llama_moe_set_options). Pure.
 //   clang++ -std=c++17 -I src tests/test-moeopts-fork.cpp -o test-moeopts-fork && ./test-moeopts-fork
 #include "llama-moeopts-fork.h"
+#include "llama-fork.h"   // fork API
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>

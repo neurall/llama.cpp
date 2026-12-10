@@ -4,6 +4,7 @@
 // bias); fork/op-slot-check finds that in the source, this test in the built library. CPU only, no model.
 
 #include "ggml.h"
+#include "ggml-fork.h"   // fork API
 #include "ggml-cpu.h"
 #include "../ggml/src/ggml-op-slots-fork.h"
 

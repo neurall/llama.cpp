@@ -4,6 +4,7 @@
 // (ggml-fence-ledger-fork.h) B's copy lands while A still reads x and A's sum is wrong; with it B waits for A's fence first. Needs a GPU, any power limit.
 // Run: test-sched-fence-fork [backend dir]   (exit 0: A's result is right). GGML_SCHED_FENCE=0 turns the ledger off: the old behaviour.
 #include "ggml.h"
+#include "ggml-backend-fork.h"   // fork API
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 

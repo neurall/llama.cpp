@@ -1,4 +1,6 @@
 #include "llama.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
 
 #include "llama-impl.h"
 #include "llama-version.h"

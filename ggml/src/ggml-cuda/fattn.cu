@@ -1,4 +1,5 @@
 #include "common.cuh"
+#include "ggml-fork.h"   // fork API
 #include "fattn-common.cuh"
 #include "fattn-mma-f16.cuh"
 #include "fattn-mma-f16-cases-fork.cuh"

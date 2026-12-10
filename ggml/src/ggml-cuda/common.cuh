@@ -1531,18 +1531,7 @@ struct ggml_backend_cuda_context {
     }
 };
 
-// fork: an elementwise chain run on each matvec result as it is written (ew-chain-fork.cu builds it, ew-epi-fork.cuh runs it); one matvec column,
-// operand k read at (row % ne0)*nb0, an operand with p == nullptr is the matvec value itself
-struct ggml_cuda_ew_epi {
-    static constexpr int MAX_ST = 8, MAX_OPD = 4;
-    struct opd  { const char * p; int ne0; int nb0; };
-    struct step { uint8_t op; int8_t a, b; float p0, p1; };   // a, b: >= 0 the value of step a, < 0 operand -1 - a
-    opd    o[MAX_OPD];
-    step   st[MAX_ST];
-    int    n_st = 0;
-    int    dst_nb0 = 0;
-    char * dst = nullptr;
-};
+struct ggml_cuda_ew_epi;   // fork: ew-epi-fork.cuh (only its users need the layout)
 
 struct ggml_cuda_mm_fusion_args_host {
     const ggml_tensor * x_bias = nullptr;
@@ -1571,12 +1560,6 @@ struct ggml_cuda_mm_fusion_args_device {
     float * shared_dst = nullptr;
     uint32_t shared_stride_col_dst = 0;
 };
-// fork: the args with the matvec epilogue; only the epilogue's mmvq instance takes them as its kernel parameter (a bigger parameter struct in
-// every matmul kernel changed their code: Inkling 2 gate-fused matvec 31.0 -> 33 us)
-struct ggml_cuda_mm_fusion_args_epi : ggml_cuda_mm_fusion_args_device {
-    ggml_cuda_ew_epi epi;   // n_st 0 = none
-};
-
 struct ggml_cuda_kernel_launch_params {
     dim3 block_nums;
     dim3 block_dims;

@@ -332,8 +332,12 @@ include(CMakePackageConfigHelpers)
 set(GGML_PUBLIC_HEADERS
     include/ggml.h
     include/ggml-cpu.h
+    include/ggml-cpu-fork.h
     include/ggml-alloc.h
+    include/ggml-alloc-fork.h
     include/ggml-backend.h
+    include/ggml-backend-fork.h
+    include/ggml-fork.h
     include/ggml-blas.h
     include/ggml-cann.h
     include/ggml-cpp.h
