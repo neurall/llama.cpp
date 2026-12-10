@@ -242,6 +242,15 @@ static void test_bell(ggml_context * ctx) {
         memcpy(&p, &t->op_params[GGML_FORK_SLOT_BELL_PTR], sizeof(p));   // as ggml-cpu.c, moe-bell.cu read it
         CHECK(p == bell);
     }
+    // MOE_BELL count only (llama-graph.cpp sets it, ggml-cpu.c and moe-bell.cu read it): 0 on a new bell, set it does not touch the pointer's two slots
+    g_covered.insert("bell_count_only");
+    ggml_tensor * cb = ggml_moe_bell(ctx, ids, table, x, bell);
+    CHECK(cb->op_params[GGML_FORK_SLOT_BELL_COUNT_ONLY] == 0);
+    cb->op_params[GGML_FORK_SLOT_BELL_COUNT_ONLY] = 1;
+    void * p;
+    memcpy(&p, &cb->op_params[GGML_FORK_SLOT_BELL_PTR], sizeof(p));
+    CHECK(p == bell && cb->op_params[GGML_FORK_SLOT_BELL_COUNT_ONLY] == 1);
+    static_assert(GGML_FORK_SLOT_BELL_COUNT_ONLY >= GGML_FORK_SLOT_BELL_PTR + 2, "count only overlaps the bell pointer");
 }
 
 int main() {
