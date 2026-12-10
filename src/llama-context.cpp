@@ -664,43 +664,13 @@ llama_context::llama_context(
         cparams.yarn_ext_factor = cparams.rope_scaling_type == LLAMA_ROPE_SCALING_TYPE_YARN ? 1.0f : 0.0f;
     }
 
+    cparams.yarn_attn_factor = model.get_yarn_attn_factor(cparams);
     if (cparams.yarn_ext_factor != 0) {
-        static auto get_mscale = [](float scale, float mscale) {
-            return scale <= 1.0f ? 1.0f : (0.1f * mscale * logf(scale) + 1.0f);
-        };
-
         const float factor = 1.0f / cparams.rope_freq_scale;
-
-        // ref: https://github.com/huggingface/transformers/blob/6d00f6b0a5679c36510f203e4226e36f517c3032/src/transformers/modeling_rope_utils.py#L336-L348
-        if (hparams.rope_yarn_log_mul != 0.0f) {
-            // note: here we assume `mscale == 1.0f`
-            // TODO: start reading the actual value of mscale and handle the case where it is not 1.0f
-                  float mscale          = 1.0f;
-            const float mscale_all_dims = hparams.rope_yarn_log_mul;
-
-            // [TAG_DEEPSEEK2_YARN_LOG_MUL_FIX]
-            // special-case DEEPSEEK v2:
-            // https://huggingface.co/deepseek-ai/DeepSeek-V2-Lite-Chat/blob/main/config.json#L42-L43
-            if (model.arch == LLM_ARCH_DEEPSEEK2 && mscale_all_dims != 1.0f) {
-                mscale = mscale_all_dims;
-            }
-
-            cparams.yarn_attn_factor = get_mscale(factor, mscale) / get_mscale(factor, mscale_all_dims);
-
-            LLAMA_LOG_WARN("%s: setting new yarn_attn_factor = %.4f (mscale == %.1f, mscale_all_dim = %.1f)\n",
-                    __func__, cparams.yarn_attn_factor, mscale, mscale_all_dims);
-        } else {
-            cparams.yarn_attn_factor = get_mscale(factor, 1.0f);
-        }
-
-        // when YARN is applied with yarn_ext_factor != 0.0f, we need to cancel this factor:
-        // https://github.com/ggml-org/llama.cpp/blob/a81a569577cc38b32558958b048228150be63eae/ggml/src/ggml-cpu/ops.cpp#L5541-L5544
-        //
+        // ggml re-applies mscale * (1 + 0.1f * logf(1.0f / freq_scale)) when ext_factor != 0, so cancel it here
         // ref: https://github.com/ggml-org/llama.cpp/discussions/7416
-        //      https://github.com/ggml-org/llama.cpp/pull/17945
         cparams.yarn_attn_factor *= 1.0f / (1.0f + 0.1f * logf(factor));
     }
-
     cparams.yarn_attn_factor *= hparams.rope_attn_factor;
 
     if (cparams.pooling_type == LLAMA_POOLING_TYPE_UNSPECIFIED) {
@@ -785,6 +755,7 @@ llama_context::llama_context(
         }
     }
     cparams.kv_unified = params.kv_unified;
+    cparams.kv_quantized = ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v);
 
     // the Hy4 flash pools gather their members from a single KV stream
     if (model.arch == LLM_ARCH_HY_V4_FLASH && !cparams.kv_unified && cparams.n_seq_max > 1) {
@@ -805,7 +776,9 @@ llama_context::llama_context(
         const char * LLAMA_KV_ROWS_DISABLE = getenv("LLAMA_KV_ROWS_DISABLE");
         const char * kv_rows_opt = llama_moe_get_opt("kv-rows");
         if (!LLAMA_KV_ROWS_DISABLE && kv_rows_opt && atoi(kv_rows_opt) != 0) {
-            cparams.auto_fkvr = cparams.kv_unified;
+            // a unified cache attends to the cells of each sequence only
+            // the k-pool (QSA) selection attends through row lists whenever the cache has a single stream
+            cparams.auto_fkvr = cparams.kv_unified || (hparams.indexer_kpool > 0 && cparams.n_seq_max == 1);
         } else {
             if (LLAMA_KV_ROWS_DISABLE) {
                 LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
@@ -1429,6 +1402,9 @@ llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
     draft_park_drop(this, true); tgt_park_drop(this, true);   // the schedulers parked for the draft's call shapes go before the backends
+
+    // the MoE cache reads its counters from the devices
+    moe_cache.reset();
 
     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
     if (!model.no_alloc() && !opt_ctx) {
@@ -3258,6 +3234,29 @@ LLAMA_API llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama
     if (it == g_mtp_fold_rows.end()) { return -1; }
     for (const auto & r : it->second) { if (r.pos == pos) { return r.pick == tok ? r.draft : -1; } }
     return -1;
+
+float * llama_context::get_embeddings_span(int32_t span) {
+    auto it = embd_span.find(span);
+    if (it == embd_span.end()) {
+        return nullptr;
+    }
+
+    return it->second.data();
+}
+
+void llama_context::output_embd_spans(const llama_ubatch & ubatch, ggml_tensor * t_embd_span) {
+    ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd_span);
+    GGML_ASSERT(backend_embd != nullptr);
+
+    const auto spans = llama_ubatch_get_spans(ubatch);
+    GGML_ASSERT((int64_t) spans.size() <= t_embd_span->ne[1]);
+
+    const size_t n_row = t_embd_span->ne[0];
+    for (size_t s = 0; s < spans.size(); ++s) {
+        auto & out = embd_span[spans[s].id];
+        out.resize(n_row);
+        ggml_backend_tensor_get_async(backend_embd, t_embd_span, out.data(), s*n_row*sizeof(float), n_row*sizeof(float));
+    }
 }
 
 float * llama_context::get_embeddings_nextn() {
@@ -5302,6 +5301,11 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
         return -1;
     }
 
+    if (llm_graph_pools_spans(cparams) && balloc->get_n_spans() > LLAMA_MAX_POOL_SPANS) {
+        LLAMA_LOG_ERROR("%s: too many spans to pool, n_spans = %u > %d\n", __func__, balloc->get_n_spans(), LLAMA_MAX_POOL_SPANS);
+        return -1;
+    }
+
     const uint32_t n_tokens = balloc->get_n_tokens();
 
     // [TAG_NO_CACHE_PAD]
@@ -5317,10 +5321,11 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
 
     // TODO: this clear of the buffer can easily be forgotten - need something better
     // sync first so any in-flight async copies into embd_seq complete before it is freed
-    if (!embd_seq.empty()) {
+    if (!embd_seq.empty() || !embd_span.empty()) {
         synchronize();
     }
     embd_seq.clear();
+    embd_span.clear();
 
     if (t_compute_start_us == 0) {
         t_compute_start_us = ggml_time_us();
@@ -5371,6 +5376,8 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     auto * t_embd    = res->get_embd_pooled() ? res->get_embd_pooled() : res->get_embd();
     auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn() : nullptr;
 
+    auto * t_embd_span = ubatch.span ? res->get_embd_span() : nullptr;
+
     // extract logits
     if (logits.data && t_logits) {
         ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
@@ -5381,7 +5388,9 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     }
 
     // extract embeddings
-    if (embd.data && t_embd) {
+    if (embd.data && t_embd_span) {
+        output_embd_spans(ubatch, t_embd_span);
+    } else if (embd.data && t_embd) {
         ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd);
         GGML_ASSERT(backend_embd != nullptr);
 
@@ -6136,6 +6145,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
     if (cparams.moe_cache_started && !cparams.ctx_other) { llama_moe_cache_call_outputs_fork(n_outputs_all); }   // fork: the pool's passes carry the call's logits (ppx_need_for_outputs)
 
+    if (llm_graph_pools_spans(cparams) && balloc->get_n_spans() > LLAMA_MAX_POOL_SPANS) {
+        LLAMA_LOG_ERROR("%s: too many spans to pool, n_spans = %u > %d\n", __func__, balloc->get_n_spans(), LLAMA_MAX_POOL_SPANS);
+        return -1;
+    }
+
+    // a span cannot be split over two ubatches
+    if (output_all && balloc->has_spans() && n_tokens_all > cparams.n_ubatch) {
+        LLAMA_LOG_ERROR("%s: a batch with spans is read in one pass, n_tokens = %u > n_ubatch = %u, increase n_ubatch (-ub)\n",
+                __func__, n_tokens_all, cparams.n_ubatch);
+        return -1;
+    }
+
     if (!cparams.causal_attn && n_tokens_all > cparams.n_ubatch) {
         LLAMA_LOG_ERROR("%s: non-causal attention requires n_ubatch >= n_tokens (n_ubatch = %u, n_tokens = %u)\n",
                 __func__, cparams.n_ubatch, n_tokens_all);
@@ -6163,10 +6184,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     // TODO: this clear of the buffer can easily be forgotten - need something better
     // sync first so any in-flight async copies into embd_seq complete before it is freed
-    if (!embd_seq.empty()) {
+    if (!embd_seq.empty() || !embd_span.empty()) {
         synchronize();
     }
     embd_seq.clear();
+    embd_span.clear();
 
     // fork: before this call's tokens are counted (as encode does): the reserve synchronizes, and a synchronize after the count reported this call as a
     // prompt call done in ~12 us (the pass planner and the dense split learned 341 million tokens a second) and the real call afterwards not at all
@@ -7417,6 +7439,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             t_embd = res->get_embd_pooled();
         }
 
+        auto * t_embd_span = cparams.embeddings && ubatch.span ? res->get_embd_span() : nullptr;
+
         // extract logits
         if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
             ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
@@ -7433,7 +7457,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
 
         // extract embeddings
-        if (embd.data && t_embd && n_outputs > 0) {
+        if (embd.data && t_embd_span) {
+            output_embd_spans(ubatch, t_embd_span);
+        } else if (embd.data && t_embd && n_outputs > 0) {
             ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd);
             GGML_ASSERT(backend_embd != nullptr);
 
@@ -8077,6 +8103,13 @@ uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
         res += 32u*model.hparams.n_layer_all;
     }
 
+    // a quantized KV cache may rotate Q and K (K cache) and V and the attention output (V cache) of each layer,
+    // 3 nodes per rotation plus the rotation matrices, which the per-tensor estimate above does not cover for
+    // models with few tensors per layer (e.g. fused QKV)
+    if (cparams.kv_quantized) {
+        res += 16u*model.hparams.n_layer_all;
+    }
+
     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
     for (const auto & [seq_id, sampler] : sampling.samplers) {
         res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
@@ -8210,6 +8243,16 @@ ggml_cgraph * llama_context::graph_reserve(
     this->n_input_tensors = llama_graph_n_input_tensors(gf);
     this->n_outputs = save_n_outputs;
 
+    // let devices preprocess the graph (e.g. remote devices prefetch supports_op results)
+    for (auto & backend : backends) {
+        ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        auto * graph_preprocess_fn = reg ? (ggml_backend_dev_graph_preprocess_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_graph_preprocess") : nullptr;
+        if (graph_preprocess_fn) {
+            graph_preprocess_fn(dev, gf);
+        }
+    }
+
     // initialize scheduler with the specified graph
     if (split_only) {
         if (sizes) {
@@ -8247,6 +8290,7 @@ llm_graph_params llama_context::graph_params(
         /*.layer_inp_src =*/ supports_embd_row() ? cparams.ctx_other->get_layer_inp_dev() : nullptr,
         /*.h_nextn_dev   =*/ cparams.embeddings_nextn_dev ? h_nextn_dev : nullptr,
         /*.h_nextn_src   =*/ supports_state_row() ? cparams.ctx_state_src->get_h_nextn_dev() : nullptr,
+        /*.w_scales    =*/ &model.w_scales,
         /*.samplers    =*/ sampling.samplers,
         /*.n_outputs   =*/ n_outputs,
         /*.cb          =*/ graph_get_cb(),
@@ -8384,9 +8428,8 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
         return false;
     }
 
-    // Later loop passes can select different experts from the same device copy.
-    // TODO: copy only the experts needed by each pass (see #32807 and #32809).
-    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP) {
+    // with n_copies > 1, the scheduler shares one device copy across splits, so later passes would miss experts
+    if (ggml_backend_sched_get_n_copies(lctx->sched.get()) > 1) {
         return false;
     }
 
@@ -8560,6 +8603,10 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
         }
     }
     flush_slices();
+
+    if (lctx->moe_cache) {
+        lctx->moe_cache->flush_uploads(backend);
+    }
 
     return true;
 }
@@ -10193,6 +10240,12 @@ float * llama_get_embeddings_seq(llama_context * ctx, llama_seq_id seq_id) {
     ctx->synchronize();
 
     return ctx->get_embeddings_seq(seq_id);
+}
+
+float * llama_get_embeddings_pool_span(llama_context * ctx, int32_t span) {
+    ctx->synchronize();
+
+    return ctx->get_embeddings_span(span);
 }
 
 void llama_set_embeddings_nextn(llama_context * ctx, bool value, bool masked) {

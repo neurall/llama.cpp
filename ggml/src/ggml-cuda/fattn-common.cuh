@@ -20,20 +20,20 @@
 // The macro on the following line shifts it by a factor of 2**3=8, as was needed to fix https://github.com/ggml-org/llama.cpp/issues/18606 .
 #define FATTN_KQ_MAX_OFFSET (3.0f*0.6931f)
 
-struct fattn_indexed_bias {
-    const float   * table;
-    const int32_t * indices;
+struct fattn_bias_indexed {
+    const float   * bias;
+    const int32_t * bias_idxs;
     int64_t n_bins;
     int64_t n_keys;
     int64_t query_stride;
 
-    __device__ fattn_indexed_bias for_head(int64_t first_query, int head) const {
-        return {table + first_query*query_stride + head*n_bins, indices + first_query*n_keys, n_bins, n_keys, query_stride};
+    __device__ fattn_bias_indexed for_head(int64_t first_query, int head) const {
+        return {bias + first_query*query_stride + head*n_bins, bias_idxs + first_query*n_keys, n_bins, n_keys, query_stride};
     }
 
     __device__ float add(float mask, int query, int key) const {
-        const int bin = indices[query*n_keys + key];
-        return bin >= 0 && bin < n_bins ? mask + table[query*query_stride + bin] : mask;
+        const int bin = bias_idxs[query*n_keys + key];
+        return bin >= 0 && bin < n_bins ? mask + bias[query*query_stride + bin] : mask;
     }
 };
 
@@ -65,7 +65,7 @@ using fattn_kernel_t = void (*)(
                             const int32_t s21,  const int32_t s22,  const int64_t s23,
                             const int32_t ne31, const int32_t ne32, const int32_t ne33,
                             const int32_t s31,  const int64_t s32,  const int64_t s33,
-        const fattn_indexed_bias bias);
+        const fattn_bias_indexed bias);
 
 typedef float (*vec_dot_KQ_t)(
     const char * GGML_CUDA_RESTRICT K_c, const void * GGML_CUDA_RESTRICT Q_v, const int * GGML_CUDA_RESTRICT Q_q8 , const void * GGML_CUDA_RESTRICT Q_ds);
@@ -1367,9 +1367,9 @@ void launch_fattn(
     const ggml_tensor * sinks   = dst->src[4];
     const ggml_tensor * kv_rows = dst->src[5];
 
-    const bool has_bias = ggml_flash_attn_ext_has_indexed_bias(dst);
-    const ggml_tensor * bias_table   = has_bias ? dst->src[6] : nullptr;
-    const ggml_tensor * bias_indices = has_bias ? dst->src[7] : nullptr;
+    const bool bias_indexed = ggml_flash_attn_ext_bias_is_indexed(dst);
+    const ggml_tensor * bias      = bias_indexed ? dst->src[6] : nullptr;
+    const ggml_tensor * bias_idxs = bias_indexed ? dst->src[7] : nullptr;
 
     // with kv_rows the kernel iterates over the mask columns and reads K/V rows through kv_rows
     const int64_t n_kv_cols = kv_rows ? kv_rows->ne[0] : K->ne[1];
@@ -1457,6 +1457,11 @@ void launch_fattn(
             ggml_cuda_to_fp16_rows(T->type, T->data, y, KV_max.ptr, n_rows_fork, T->ne[0], T->ne[1], T->ne[2], T->ne[3], T->nb[1] / ts, T->nb[2] / ts, T->nb[3] / ts, main_stream);
     };
 
+    // the QSA row lists (kv_rows): the kernel reads only the listed K/V rows, and row 0 for the padding, so only those become f16 (a sparse
+    // gather converts its rows with rows_to_f16 above)
+    const int32_t * rows   = kv_rows ? (const int32_t *) kv_rows->data : nullptr;
+    const int64_t   n_rows = kv_rows ? ggml_nelements(kv_rows) : 0;
+
     if (!plan && need_f16_K && K->type != GGML_TYPE_F16) {
         const size_t bs = ggml_blck_size(K->type);
         const size_t ts = ggml_type_size(K->type);
@@ -1467,8 +1472,15 @@ void launch_fattn(
             nb12 = K->ne[1] * nb11;
             nb13 = K->ne[2] * nb12;
         } else if (ggml_is_contiguously_allocated(K)) {
-            to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(K->type);
-            to_fp16(K_data, K_f16, ggml_nelements(K), main_stream);
+            // the row lists index one K/V stream: with several streams (separate slots) convert all of it
+            const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || K->ne[3] == 1) && nb12*bs == K->ne[0]*ts && nb11 == K->ne[2]*nb12 ?
+                ggml_get_to_fp16_rows_cuda(K->type) : nullptr;
+            if (to_fp16_rows) {
+                to_fp16_rows(K_data, K_f16, K->ne[0]*K->ne[2], K->ne[1], rows, n_rows, main_stream);
+            } else {
+                to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(K->type);
+                to_fp16(K_data, K_f16, ggml_nelements(K), main_stream);
+            }
 
             nb11 = nb11*bs*sizeof(half)/ts;
             nb12 = nb12*bs*sizeof(half)/ts;
@@ -1504,8 +1516,14 @@ void launch_fattn(
                 nb22 = V->ne[1] * nb21;
                 nb23 = V->ne[2] * nb22;
             } else if (ggml_is_contiguously_allocated(V)) {
-                to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(V->type);
-                to_fp16(V_data, V_f16, ggml_nelements(V), main_stream);
+                const to_fp16_rows_cuda_t to_fp16_rows = rows && (kv_rows || V->ne[3] == 1) && nb22*bs == V->ne[0]*ts && nb21 == V->ne[2]*nb22 ?
+                    ggml_get_to_fp16_rows_cuda(V->type) : nullptr;
+                if (to_fp16_rows) {
+                    to_fp16_rows(V_data, V_f16, V->ne[0]*V->ne[2], V->ne[1], rows, n_rows, main_stream);
+                } else {
+                    to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(V->type);
+                    to_fp16(V_data, V_f16, ggml_nelements(V), main_stream);
+                }
                 V_data = (char *) V_f16;
 
                 nb21 = nb21*bs*sizeof(half)/ts;
@@ -1542,7 +1560,7 @@ void launch_fattn(
     // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
     //     multiple sequences of possibly different lengths, or kv_rows lists that end with padding.
     // fork: the scan reads at most the mask's rows (n_rows): a mask not padded to whole tiles keeps the scan (upstream turned it off there: MiMo 12k FA +88%)
-    const bool scan_mask = !has_bias && !use_sparse && ncols1_eff == ncols1 && mask && mask->ne[2] == 1 &&
+    const bool scan_mask = !bias_indexed && !use_sparse && ncols1_eff == ncols1 && mask && mask->ne[2] == 1 &&
         n_kv_cols % FATTN_KQ_STRIDE == 0 && (Q->ne[1] >= 1024 || Q->ne[3] > 1 || kv_rows);
     if (scan_mask && plan) {
         plan_take(size_t(ntiles_x) * Q->ne[3] * sizeof(int));   // KV_max below
@@ -1716,11 +1734,11 @@ void launch_fattn(
         mask ? int32_t(mask->nb[1] / sizeof(half)) : 0,
         mask ? int64_t(mask->nb[2] / sizeof(half)) : 0,
         mask ? int64_t(mask->nb[3] / sizeof(half)) : 0,
-        fattn_indexed_bias{has_bias ? (const float   *) bias_table->data : nullptr,
-                           has_bias ? (const int32_t *) bias_indices->data : nullptr,
-                           has_bias ? bias_table->ne[0] : 0,
-                           has_bias ? bias_indices->ne[0] : 0,
-                           has_bias ? bias_table->ne[0]*bias_table->ne[1] : 0}
+        fattn_bias_indexed{bias_indexed ? (const float   *) bias->data : nullptr,
+                           bias_indexed ? (const int32_t *) bias_idxs->data : nullptr,
+                           bias_indexed ? bias->ne[0] : 0,
+                           bias_indexed ? bias_idxs->ne[0] : 0,
+                           bias_indexed ? bias->ne[0]*bias->ne[1] : 0}
     );
     CUDA_CHECK(cudaGetLastError());
 
