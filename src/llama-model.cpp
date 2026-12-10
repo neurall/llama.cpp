@@ -3096,14 +3096,10 @@ size_t llama_model::size() const {
     return pimpl->n_bytes;
 }
 
-ggml_tensor * llama_model::get_w_scale(const ggml_tensor * w) const {
-    return w_scales.get(w);
-}
-
 // fork: a view of a weight takes the weight's scale (the expert cache's gate and up halves of a fused gate_up tensor share its per-expert scale,
 // llama_moe_cache_init_fork); the cache starts before the graphs that read the map are built
 void llama_model_w_scale_alias_fork(const llama_model & model, const ggml_tensor * view, const ggml_tensor * parent) {
-    if (ggml_tensor * s = model.get_w_scale(parent)) {
+    if (ggml_tensor * s = model.w_scales.get(parent)) {
         const_cast<llama_model &>(model).w_scales.scale[view] = s;   // its own entry: the map's view lookup takes per-tensor scales only
     }
 }

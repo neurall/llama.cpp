@@ -76,15 +76,5 @@ struct llama_model_ernie5_5 : public llama_model_deepseek4 {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
-struct llama_model_ergo : public llama_model_base {
-    llama_model_ergo(const struct llama_model_params & params) : llama_model_base(params) {}
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
-
-    struct graph : public llm_graph_context {
-        graph(const llm_graph_params & params);
-    };
-
-    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
-};
+// llama_model_ergo: declared upstream (models.h, #33485); the fork keeps its own ergo.cpp
 

@@ -2580,13 +2580,13 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
     // after the NVFP4 default, so that the policy can request a higher precision
     prec_policy.apply(res, w);
 
-    if (w_s) {
-        const int64_t n_expert = w_s->ne[0];
-        const int64_t n_tokens = cur->ne[2];
-        ggml_tensor * s = ggml_reshape_3d(ctx0, w_s, 1, n_expert, 1);
-        s = ggml_repeat_4d(ctx0, s, 1, n_expert, n_tokens, 1);
-        s = ggml_get_rows(ctx0, s, mm_id_backend || g_mm_id_neg_fork ? moe_ids_for_gather(ctx0, ids, n_expert, sched, mm_id_backend) : ids);   // -1 ids: see moe_ids_for_gather
-        res = ggml_mul(ctx0, res, s);
+    // fork: the weight scale multiplies the product here, gathered by expert id (the cache's slots are no expert ids, so no in-op scale as ggml_mul_mat_id_ext).
+    // The input scale x_s only sets the range a kernel quantizes x to (x / x_s, the product times x_s); these kernels quantize x per block: not read.
+    GGML_UNUSED(x_s);
+    if (w_s) {   // [1], [n_expert] or [n_out, n_expert]: moe_expert_scale_fork; -1 ids: see moe_ids_for_gather
+        const int64_t n_expert = w_s->ne[1] > 1 ? w_s->ne[1] : w_s->ne[0];
+        res = moe_expert_scale_fork(ctx0, res, w_s, mm_id_backend || g_mm_id_neg_fork ? moe_ids_for_gather(ctx0, ids, n_expert, sched, mm_id_backend) : ids,
+                                    [](ggml_tensor * t) { return t; });
     }
     for (const auto & lora : *loras) {
         llama_adapter_lora_weight * lw = lora.first->get_weight(w);
@@ -3049,10 +3049,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_tensor * g = nullptr, * u = nullptr;
         if (llama_gate_up_split_fork(gate_up_exps, &g, &u)) { gate_exps = g; up_exps = u; gate_up_exps = nullptr; }
     }
-    // per-expert scales come from the model (llama_model::get_w_scale, applied by build_lora_mm_id); the fork's path checks below read them
-    ggml_tensor * up_exps_s   = model.get_w_scale(up_exps ? up_exps : gate_up_exps);
-    ggml_tensor * gate_exps_s = gate_exps ? model.get_w_scale(gate_exps) : nullptr;
-    ggml_tensor * down_exps_s = model.get_w_scale(down_exps);
+    // per-expert scales come from the model (llama_weight_scales via get_weight_scale, applied by build_lora_mm_id); the fork's path checks below read them
+    ggml_tensor * up_exps_s   = get_weight_scale(up_exps ? up_exps : gate_up_exps);
+    ggml_tensor * gate_exps_s = gate_exps ? get_weight_scale(gate_exps) : nullptr;
+    ggml_tensor * down_exps_s = get_weight_scale(down_exps);
     const llm_arch arch = model.arch;
     const int64_t n_embd   = cur->ne[0];
     const int64_t n_tokens = cur->ne[1];
@@ -5573,7 +5573,7 @@ static ggml_tensor * attn_parts_fork(const llm_graph_context & g, const llama_kv
         ggml_build_forward_expand(g.gf, mctx->cpy_v(ctx0, v_p, v_idxs, il, part));
         g.ds_skip();
         g_attn_part_other_card = part > 0;
-        out[part] = g.build_attn_mha(q_p, mctx->get_k(ctx0, il, part), mctx->get_v(ctx0, il, part), nullptr, kq_mask, nullptr, s_p, nullptr, 0, kq_scale, il);   // parts: dense mask, no kv_rows
+        out[part] = g.build_attn_mha(q_p, mctx->get_k(ctx0, il, part), mctx->get_v(ctx0, il, part), kq_mask, nullptr, nullptr, nullptr, s_p, nullptr, 0, kq_scale, il);   // parts: dense mask, no kv_rows, no K/V scale (asserted by the caller)
         g_attn_part_other_card = false;
         g.ds_pin(g.ds_backend(mctx->get_part_dev(il, part)));
         ggml_build_forward_expand(g.gf, out[part]);
@@ -6770,9 +6770,9 @@ ggml_tensor * llm_graph_context::build_attn(
     GGML_ASSERT(attn_mask.rows == nullptr);
     ggml_tensor * bias_idxs = is_swa ? inp->self_rel_pos_swa : inp->self_rel_pos;
 
-    if (llm_rel_fa_bias_fork(cparams) && indices && attn_mask.raw->ne[3] == 1) {   // table [bins, n_head, n_tokens] as the kernel reads it (upstream)
+    if (llm_rel_fa_bias_fork(cparams) && bias_idxs && attn_mask.raw->ne[3] == 1) {   // table [bins, n_head, n_tokens] as the kernel reads it (upstream)
         return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, q_cur, k_cur, v_cur, attn_mask.raw, nullptr, sinks, nullptr, kq_scale, il,
-                table, indices);
+                table, bias_idxs);
     }
     table = ggml_cont(ctx0, ggml_permute(ctx0, table, 1, 0, 2, 3));   // fork: [n_head, bins, n_tokens], one head's bins a row for the gather below
 
@@ -7475,7 +7475,8 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
         ggml_tensor * vc = mctx_cur->get_v(ctx0, il);
         (void) nr;
         ggml_tensor * m  = ds_rows(kq_mask, r);   // its rows of the mask, cut once for all layers
-        out[r] = build_attn_mha(q_r[r], kc, vc, nullptr, m, nullptr, sinks.empty() ? nullptr : sinks[r], nullptr, 0, kq_scale, il);
+        out[r] = build_attn_mha(q_r[r], kc, vc, m, nullptr, nullptr, nullptr, sinks.empty() ? nullptr : sinks[r], nullptr, 0, kq_scale, il,
+                                mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
         if (v_rot) { out[r] = llama_mul_mat_hadamard(ctx0, out[r], v_rot); }
         ds_pin(ds_r[r].b);
     }

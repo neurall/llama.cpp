@@ -3345,6 +3345,7 @@ struct test_rms_norm_mul_rope : public test_case {
         }
         if (reused_op != GGML_OP_NONE) {
             s += ",reuse=" + std::string(ggml_op_name(reused_op));
+        }
         if (hdmd > 0) {
             s += "," + VAR_TO_STR(hdmd);
         }
@@ -6094,6 +6095,8 @@ struct test_hc_mix_fork : public test_case {
         ggml_tensor * lo   = ggml_silu(ctx, ggml_scale_bias(ctx, dn, 0.5f, 0.1f));
         ggml_tensor * gate = ggml_mul_mat(ctx, w_up, lo);
         return ggml_dsv4_hc_pre_gated(ctx, xs, ggml_reshape_3d(ctx, gate, n_embd, n_hc, n_tokens), 1.0f / (float) n_hc);
+    }
+};
 
 // MUL -> ADD -> SIGMOID -> SCALE of the pre/post weights, used by HC_PRE and HC_POST
 struct test_dsv4_hc_weights : public test_case {
@@ -13953,6 +13956,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                             test_swiglu_mul_mat_id::WRITE_OTHER_IDS }) {
             test_cases.emplace_back(new test_swiglu_mul_mat_id(type, 640, 128, 8, 4, 65, 1, order));
         }
+    }
     for (ggml_type type : {GGML_TYPE_I32, GGML_TYPE_F16, GGML_TYPE_F32}) {
         test_cases.emplace_back(new test_top_k_rows(type));
         test_cases.emplace_back(new test_top_k_rows(type, 1001, 4, 70, 16, 3, true, 7, 1, 0));

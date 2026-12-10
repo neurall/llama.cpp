@@ -187,7 +187,7 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
             const auto att = ds_attn_kv(inp_attn, q, k, v, {}, kq_scale, il);
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                ggml_tensor * o = build_lora_mm(L[r].wo, att[r], L[r].wo_s);
+                ggml_tensor * o = build_lora_mm(L[r].wo, att[r]);
                 if (L[r].wo_b) { o = ggml_add(ctx0, o, L[r].wo_b); }
                 fin[r] = ggml_add(ctx0, o, x[r]);
                 ds_pin(ds_r[r].b);

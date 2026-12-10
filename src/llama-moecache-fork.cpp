@@ -14186,7 +14186,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     ggml_tensor * cw[llama_moe_cache_layer_fork::MAX_SL] = {};
                     const int ncw = layer_expert_tensors(*cands[i].l, cw);
                     for (const ggml_tensor * w : std::vector<const ggml_tensor *>(cw, cw + ncw)) {
-                        ggml_tensor * hs = w ? model.get_w_scale(w) : nullptr;
+                        ggml_tensor * hs = w ? model.w_scales.get(w) : nullptr;
                         if (!hs || hs->type != GGML_TYPE_F32 || std::any_of(scl.begin(), scl.end(), [&](const auto & q) { return q.first == hs; })) { continue; }
                         ggml_tensor * ds = ggml_new_tensor_1d(tctx, GGML_TYPE_F32, ggml_nelements(hs));
                         ggml_format_name(ds, "moe_cache_scale.%d.%zu", cands[i].il, scl.size());

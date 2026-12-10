@@ -239,8 +239,8 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                     ds_skip();
                     ggml_tensor * f = mo[r];
                     if (L[r].ffn_up_shexp != nullptr) {
-                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
-                                L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL,
+                                L[r].ffn_down_shexp, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                         sh = ggml_mul(ctx0, sh, ggml_sigmoid(ctx0, build_lora_mm(L[r].ffn_gate_inp_shexp, pn[r])));
                         f = ggml_add(ctx0, f, sh);
                     }
@@ -250,7 +250,7 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
             } else {
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, L[r].ffn_gate, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     x[r] = build_cvec(ggml_add(ctx0, f, resid[r]), il);
                     ds_pin(ds_r[r].b);
                 }
@@ -320,10 +320,10 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                     const bool last = r + 1 == NR;
                     const llama_layer & Lr = L[r];
                     ds_skip();
-                    ggml_tensor * qkv_mixed = ggml_reshape_3d(ctx0, build_lora_mm(Lr.wqkv, cr[r], Lr.wqkv_s), channels, nr, 1);
-                    ggml_tensor * z         = build_lora_mm(Lr.wqkv_gate, cr[r], Lr.wqkv_gate_s);
-                    ggml_tensor * beta  = ggml_reshape_4d(ctx0, ggml_sigmoid(ctx0, build_lora_mm(Lr.ssm_beta, cr[r], Lr.ssm_beta_s)), 1, num_v_heads, nr, 1);
-                    ggml_tensor * alpha = ggml_reshape_3d(ctx0, build_lora_mm(Lr.ssm_alpha, cr[r], Lr.ssm_alpha_s), num_v_heads, nr, 1);
+                    ggml_tensor * qkv_mixed = ggml_reshape_3d(ctx0, build_lora_mm(Lr.wqkv, cr[r]), channels, nr, 1);
+                    ggml_tensor * z         = build_lora_mm(Lr.wqkv_gate, cr[r]);
+                    ggml_tensor * beta  = ggml_reshape_4d(ctx0, ggml_sigmoid(ctx0, build_lora_mm(Lr.ssm_beta, cr[r])), 1, num_v_heads, nr, 1);
+                    ggml_tensor * alpha = ggml_reshape_3d(ctx0, build_lora_mm(Lr.ssm_alpha, cr[r]), num_v_heads, nr, 1);
                     ggml_tensor * gate  = ggml_reshape_4d(ctx0, ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, alpha, Lr.ssm_dt)), Lr.ssm_a), 1, num_v_heads, nr, 1);
                     // conv over [the previous k-1 inputs | this range]: the memory for the first range, the previous range's tail for the others
                     ggml_tensor * conv_in = ggml_concat(ctx0, tail ? tail : conv_mem, ggml_transpose(ctx0, qkv_mixed), 0);   // [k-1 + nr, channels, 1]
@@ -357,7 +357,7 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                         state = new_state;   // the next range continues from here
                     }
                     ggml_tensor * o = build_norm_gated(ggml_cont(ctx0, os.first), Lr.ssm_norm, ggml_reshape_4d(ctx0, z, head_v_dim, num_v_heads, nr, 1), il);
-                    cr[r] = ggml_reshape_2d(ctx0, build_lora_mm(Lr.ssm_out, ggml_reshape_3d(ctx0, o, head_v_dim * num_v_heads, nr, 1), Lr.ssm_out_s), n_embd, nr);
+                    cr[r] = ggml_reshape_2d(ctx0, build_lora_mm(Lr.ssm_out, ggml_reshape_3d(ctx0, o, head_v_dim * num_v_heads, nr, 1)), n_embd, nr);
                     ds_pin(ds_r[r].b);
                 }
             } else {
@@ -383,7 +383,7 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                     const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
                     ds_skip();
                     ggml_tensor * gt = ggml_sigmoid(ctx0, ggml_cont_2d(ctx0, g[r], n_embd_head * n_head, nr));
-                    cr[r] = build_lora_mm(L[r].wo, ggml_mul(ctx0, att[r], gt), L[r].wo_s);
+                    cr[r] = build_lora_mm(L[r].wo, ggml_mul(ctx0, att[r], gt));
                     ds_pin(ds_r[r].b);
                 }
             }
@@ -416,8 +416,8 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                     ds_skip();
                     ggml_tensor * f = mo[r];
                     if (L[r].ffn_up_shexp != nullptr) {
-                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
-                                L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL,
+                                L[r].ffn_down_shexp, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                         sh = ggml_mul(ctx0, sh, ggml_sigmoid(ctx0, build_lora_mm(L[r].ffn_gate_inp_shexp, pn[r])));
                         f = ggml_add(ctx0, f, sh);
                     }
@@ -428,7 +428,7 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
             } else {
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, L[r].ffn_gate, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     x[r] = build_cvec(ggml_add(ctx0, f, resid[r]), il);
                     ds_pin(ds_r[r].b);
                     ggml_build_forward_expand(gf, x[r]);

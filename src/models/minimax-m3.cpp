@@ -249,14 +249,13 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
         ggml_tensor * c = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
         cb(c, "ffn_norm", il);
         if ((uint32_t) il < hparams.n_layer_dense_lead) {
-            c = build_ffn(c, model.layers[il].ffn_up, NULL, model.layers[il].ffn_up_s, model.layers[il].ffn_gate, NULL, model.layers[il].ffn_gate_s,
-                    model.layers[il].ffn_down, NULL, model.layers[il].ffn_down_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+            c = build_ffn(c, model.layers[il].ffn_up, NULL, model.layers[il].ffn_gate, NULL,
+                    model.layers[il].ffn_down, NULL, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
         } else {
             ggml_tensor * moe_out = build_moe_ffn(c, model.layers[il].ffn_gate_inp, model.layers[il].ffn_up_exps, model.layers[il].ffn_gate_exps,
                     model.layers[il].ffn_down_exps, model.layers[il].ffn_exp_probs_b, n_expert, n_expert_used, LLM_FFN_SWIGLU_OAI_MOE,
                     hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il);
-            ggml_tensor * sh = build_ffn(c, model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_up_shexp_s, model.layers[il].ffn_gate_shexp, NULL,
-                    model.layers[il].ffn_gate_shexp_s, model.layers[il].ffn_down_shexp, NULL, model.layers[il].ffn_down_shexp_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+            ggml_tensor * sh = build_ffn(c, model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_gate_shexp, NULL, model.layers[il].ffn_down_shexp, NULL, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
             c = ggml_add(ctx0, moe_out, sh);
         }
         c = build_cvec(ggml_add(ctx0, c, ffn_inp), il);
@@ -276,7 +275,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
             ds_skip();
             pn[r] = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
             if (dense) {
-                f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_up_s, L[r].ffn_gate, NULL, L[r].ffn_gate_s, L[r].ffn_down, NULL, L[r].ffn_down_s,
+                f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL,
                         NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
             } else {
                 lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]);
@@ -299,8 +298,8 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
             moe_ranges.clear();
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
-                        L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+                ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL,
+                        L[r].ffn_down_shexp, NULL, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
                 f[r] = ggml_add(ctx0, mo[r], sh);
                 ds_pin(ds_r[r].b);
             }

@@ -5929,7 +5929,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                 // them (user 2026-10-28: "pool just raw pretemplate prompts"); the key pools tokens without their positions, so the parts are tokenized apart
                 std::string own;
                 for (const auto & part : chat_session.prompt().parts) {
-                    if (part.is_input) { own += part.text; own += '\n'; }
+                    if (part.is_input()) { own += part.text; own += '\n'; }
                 }
                 if (own.empty() && prompt.is_string()) { own = fork_own_text(prompt.get<std::string>()); }   // /completion: a client's own template
                 if (!own.empty()) { task.params.fork_own_tokens = common_tokenize(ctx_server.vocab, own, false, false); }

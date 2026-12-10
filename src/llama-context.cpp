@@ -3234,6 +3234,7 @@ LLAMA_API llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama
     if (it == g_mtp_fold_rows.end()) { return -1; }
     for (const auto & r : it->second) { if (r.pos == pos) { return r.pick == tok ? r.draft : -1; } }
     return -1;
+}
 
 float * llama_context::get_embeddings_span(int32_t span) {
     auto it = embd_span.find(span);
