@@ -33,7 +33,7 @@ static int node_index(ggml_cgraph * g, const ggml_tensor * t) {
 
 int main() {
     const int64_t E = 64, S0 = 3, Q = 1;   // one decode token: a stack of 3 states, the layer's state, one query
-    ggml_init_params ip = { 384 * ggml_tensor_overhead() + 3 * ggml_graph_overhead(), nullptr, true };
+    ggml_init_params ip = { 4096 * ggml_tensor_overhead() + 3 * ggml_graph_overhead(), nullptr, true };
     ggml_context * ctx = ggml_init(ip);
     ggml_tensor * in    = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, E, 1, 1);
     ggml_tensor * stack = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, E, S0, 1);
