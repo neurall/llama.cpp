@@ -6180,6 +6180,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // not this buffer, so the pass size is capped here: mask budget / (2 x cells at the end of this call). --moe mask-mb=N overrides the calculated budget (0 = no cap).
     { static bool said = false; if (!said && n_tokens_all >= 64) { said = true; LLAMA_LOG_WARN("%s: pass cap inputs: moe_cache %d, memory %d, n_tokens_all %u, n_ubatch %u\n", __func__, (int) cparams.moe_cache, (int) (memory != nullptr), n_tokens_all, cparams.n_ubatch); } }
     uint32_t n_ubatch_lim = cparams.n_ubatch;
+    {   // fork: --moe pass-max=N (debug): no prompt pass above N tokens, to run one prompt in several passes where memory would allow one (#495: Qwen4 recall)
+        static const uint32_t pass_max = [] { const char * e = llama_moe_get_opt("pass-max"); return e ? (uint32_t) std::max(32, atoi(e)) / 32 * 32 : 0u; }();
+        if (pass_max > 0) { n_ubatch_lim = std::min(n_ubatch_lim, pass_max); }
+    }
     // fork: a call that runs prompt passes, or a decode call of a few tokens (call_is_pass): the verify call of a draft window and a draft context's catch-up
     // take none of the prompt's pass sizing, progress lines, reports and planner samples (each was taken by every call above one token)
     size_t n_out_call = 0;
@@ -7538,6 +7542,69 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
+        {   // fork: --moe kv-sum=1 (debug, #495): hashes of the KV rows written so far, per cache tensor and 32 cells, after every prompt pass and the first
+            // decode steps; a hash that changed since the last look names the cells something else wrote (a cell's rows are written once)
+            static const bool kv_sum = [] { const char * e = llama_moe_get_opt("kv-sum"); return e && atoi(e) != 0; }();
+            static int n_dec = 0;
+            if (kv_sum && memory && (pass_call || n_dec++ < 1)) {
+                synchronize();
+                struct seen { ggml_type type; std::vector<uint64_t> h; };
+                static std::map<std::string, seen> prev;
+                const int64_t n_cells = (int64_t) std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1;
+                int n_t = 0; int64_t n_bad = 0; std::string bad;
+                std::vector<uint8_t> buf;
+                memory->visit_tensors_fork([&](ggml_tensor * t) {
+                    // the recurrent memory (linear layers' conv window and state, the PLE history): whole tensors, to --moe kv-dump only
+                    if (t && t->buffer && (strncmp(t->name, "cache_r_l", 9) == 0 || strncmp(t->name, "cache_s_l", 9) == 0 || strncmp(t->name, "cache_ple", 9) == 0 || strncmp(t->name, "cache_sp", 8) == 0)) {
+                        static const char * rdump = llama_moe_get_opt("kv-dump");
+                        static std::map<std::string, int> r_look;
+                        const size_t nb = std::min<size_t>(ggml_nbytes(t), (size_t) 64 << 20);
+                        if (rdump && nb > 0) {
+                            std::vector<uint8_t> rb(nb);
+                            ggml_backend_tensor_get(t, rb.data(), 0, nb);
+                            if (FILE * f = fopen(format("%s.%s.%d", rdump, t->name, r_look[t->name]++).c_str(), "wb")) {
+                                const int64_t hdr[6] = { (int64_t) t->type, (int64_t) nb, t->ne[0], t->ne[1], t->ne[2], t->ne[3] };
+                                fwrite(hdr, sizeof hdr, 1, f); fwrite(rb.data(), 1, nb, f); fclose(f);
+                            }
+                        }
+                        return;
+                    }
+                    // token-major: the per-layer tensors are strided views of a record that holds every layer's rows of a cell side by side: read cell by cell
+                    // (the record tensor itself carries no bound address)
+                    if (!t || strncmp(t->name, "cache_", 6) != 0 || strstr(t->name, "kv_record") || strstr(t->name, "(view)") || !t->buffer || t->ne[1] < n_cells) { return; }
+                    const size_t row = ggml_row_size(t->type, t->ne[0]);
+                    const int64_t n_ch = n_cells / 32;
+                    if (n_ch == 0) { return; }
+                    buf.resize((size_t) n_ch * 32 * row);
+                    if (t->nb[1] == row) { ggml_backend_tensor_get(t, buf.data(), 0, buf.size()); }
+                    else { for (int64_t c = 0; c < n_ch * 32; ++c) { ggml_backend_tensor_get(t, buf.data() + (size_t) c * row, (size_t) c * t->nb[1], row); } }
+                    seen & sp = prev[t->name];
+                    if (sp.type != t->type) { sp.h.clear(); sp.type = t->type; }
+                    std::vector<uint64_t> h((size_t) n_ch);
+                    for (int64_t c = 0; c < n_ch; ++c) {
+                        uint64_t x = 1469598103934665603ull;
+                        const uint8_t * q = buf.data() + (size_t) c * 32 * row;
+                        for (size_t i = 0; i < 32 * row; ++i) { x = (x ^ q[i]) * 1099511628211ull; }
+                        h[(size_t) c] = x;
+                        if ((size_t) c < sp.h.size() && sp.h[(size_t) c] != x) { if (n_bad++ < 12) { bad += format(" %s@%lld", t->name, (long long) c * 32); } }
+                    }
+                    sp.h.swap(h);
+                    n_t++;
+                    // --moe kv-dump=<file prefix>: the records' raw bytes, one file per record and look (two runs compared offline)
+                    static const char * dump = llama_moe_get_opt("kv-dump");
+                    static std::map<std::string, int> n_look;
+                    if (dump) {
+                        if (FILE * f = fopen(format("%s.%s.%d", dump, t->name, n_look[t->name]++).c_str(), "wb")) {
+                            const int64_t hdr[3] = { (int64_t) t->type, (int64_t) row, n_ch * 32 };
+                            fwrite(hdr, sizeof hdr, 1, f); fwrite(buf.data(), 1, buf.size(), f);
+                            fclose(f);
+                        }
+                    }
+                });
+                LLAMA_LOG_WARN("kv-sum: %lld cells, %d tensors after a call of %u tokens (%u done): %lld chunks of 32 cells CHANGED%s\n", (long long) n_cells, n_t,
+                        (unsigned) n_tokens_all, (unsigned) n_tokens_prev, (long long) n_bad, bad.c_str());
+            }
+        }
         if (pass_call && !lm_on) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }   // layer-major: no per-pass learning from group graphs
         if (pass_call && !lm_on) { llama_cut_mark_fork((int64_t) n_tokens_prev, (int64_t) n_tokens_all, 0.0); }
         if (pass_call && cut_stop()) { return 2; }
