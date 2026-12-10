@@ -1,5 +1,5 @@
 name,model,n,test,tokens,args,extra
-og-olmoe-tetris,olmoei,3,tetrisc,1024,-np 1,
-og-olmoe-tetris-forkoff,olmoei,3,tetrisc,1024,-np 1 --fork off,
-og-olmoe-tetris-1c,olmoei,3,tetrisc,1024,-np 1,--env CUDA_VISIBLE_DEVICES=0
-og-olmoe-tetris-pad256,olmoei,3,tetrisc,1024,-np 1,--env LLAMA_KV_DECODE_PAD=0
+olmoe-tetris-1k,olmoei,3,tetrisc,1024,-np 1,
+olmoe-tetris-1k-fork-off,olmoei,3,tetrisc,1024,-np 1 --fork off,
+olmoe-tetris-1k-one-card,olmoei,3,tetrisc,1024,-np 1,--env CUDA_VISIBLE_DEVICES=0
+olmoe-tetris-1k-pad-off,olmoei,3,tetrisc,1024,-np 1,--env LLAMA_KV_DECODE_PAD=0
