@@ -3909,7 +3909,9 @@ bool llama_kv_cache_context::apply() {
     });
     n_kv      = view.first;
     n_kv_rows = view.second;
-    if (kv->swa_fork()) {   // the first apply stores the layout; a replay puts it back (the mask is built from the cells)
+    // the first apply stores the layout; a replay puts it back (the mask is built from the cells). A call of one ubatch replays only the state it is in:
+    // no copy (the copy of every cell, both sets included, was 30M+ allocations a 1k-token answer on Inkling, one a decoded token)
+    if (kv->swa_fork() && ubatches.size() > 1) {
         if (const auto * c = cells_fork.at(i_cur)) { kv->cells_set_fork(*c); } else { cells_fork.put(i_cur, kv->cells_get_fork()); }
     }
 
