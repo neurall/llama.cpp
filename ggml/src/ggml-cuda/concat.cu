@@ -254,11 +254,6 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE)
                     i0, i1, i2, i3);
             }
         }
-
-        T * y = (T *)(dst + i3*nb3 + i2*nb2 + i1*nb1 + i0*nb0);
-
-        *y = *x;
-    }
     }
 }
 
