@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+e25-def,ergo,1,pf5k,256,,--clean-state
+e25-lm,ergo,1,pf5k,256,"--moe layer-major=1",--clean-state
+e25-lms,ergo,1,pf5k,256,"--moe layer-major=1,lm-split=1",--clean-state

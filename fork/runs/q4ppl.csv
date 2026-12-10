@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+q4ppl-auto,qwen4,1,ppl,8192,"--moe spec-auto=0",--env CUDA_VISIBLE_DEVICES=0
+q4ppl-pm2144,qwen4,1,ppl,8192,"--moe spec-auto=0,pass-max=2144",--env CUDA_VISIBLE_DEVICES=0
+q4ppl-pm1152,qwen4,1,ppl,8192,"--moe spec-auto=0,pass-max=1152",--env CUDA_VISIBLE_DEVICES=0
+q4ppl-pm4096,qwen4,1,ppl,8192,"--moe spec-auto=0,pass-max=4096",--env CUDA_VISIBLE_DEVICES=0

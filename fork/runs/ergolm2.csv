@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+el-lm,ergo,2,pf12k1k,32,"--moe layer-major=1,dense-split=0",--clean-state
+el-lm-swafull,ergo,2,pf12k1k,32,"--swa-full --moe layer-major=1,dense-split=0",--clean-state

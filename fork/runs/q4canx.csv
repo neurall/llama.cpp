@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+qwen4-12g-x-q8r-p1,qwen4,1,pf14k1k,64,"--moe sim-vram=12288,sim-ram=32768,spec-auto=0,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/q8r1","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_Q8_REUSE=0 --canary 14k --canary-k 60 --nothink"
+qwen4-12g-x-q8r-p2,qwen4,1,pf14k1k,64,"--moe sim-vram=12288,sim-ram=32768,spec-auto=0,pass-max=7456,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/q8r2","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_Q8_REUSE=0 --canary 14k --canary-k 60 --nothink"
+qwen4-12g-x-epi-p1,qwen4,1,pf14k1k,64,"--moe sim-vram=12288,sim-ram=32768,spec-auto=0,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/epi1","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_MM_EPI=0 --canary 14k --canary-k 60 --nothink"
+qwen4-12g-x-epi-p2,qwen4,1,pf14k1k,64,"--moe sim-vram=12288,sim-ram=32768,spec-auto=0,pass-max=7456,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/epi2","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_MM_EPI=0 --canary 14k --canary-k 60 --nothink"
+qwen4-12g-x-nofuse-p1,qwen4,1,pf14k1k,64,"--moe sim-vram=12288,sim-ram=32768,spec-auto=0,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/nofuse1","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_DISABLE_FUSION=1 --canary 14k --canary-k 60 --nothink"
+qwen4-12g-x-nofuse-p2,qwen4,1,pf14k1k,64,"--moe sim-vram=12288,sim-ram=32768,spec-auto=0,pass-max=7456,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/nofuse2","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_DISABLE_FUSION=1 --canary 14k --canary-k 60 --nothink"

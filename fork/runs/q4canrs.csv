@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen4-24g-rs-p1,qwen4,1,pf14k1k,64,"--moe spec-auto=0,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/r1","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-rs-p2,qwen4,1,pf14k1k,64,"--moe spec-auto=0,pass-max=7456,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/r2","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-rs-p4,qwen4,1,pf14k1k,64,"--moe spec-auto=0,pass-max=3744,kv-sum=1,kv-dump=/home/o/.claude/jobs/44ecfe4e/tmp/kvd/r4","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"

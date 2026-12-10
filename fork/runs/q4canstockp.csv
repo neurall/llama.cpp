@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+qwen4-canary-stock-f32,qwen4,2,pf14k1k,1024,-np 1,--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_CUBLAS_COMPUTE_TYPE=f32 --canary 14k --canary-k 60 --nothink
+qwen4-canary-stock-ub1024,qwen4,2,pf14k1k,1024,-np 1 -ub 1024,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink
+qwen4-canary-stock-ub4096,qwen4,2,pf14k1k,1024,-np 1 -b 4096 -ub 4096,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink
+qwen4-canary-stock-ctkq8,qwen4,2,pf14k1k,1024,-np 1 -ctk q8_0 -ctv q8_0,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink

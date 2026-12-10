@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+us-olmoe-tetris,olmoei,3,tetrisc,1024,-np 1,
+us-ink2m-canary,ink2m,2,pf12k1k,1024,-np 1,"--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink"
+us-ink2m-canary-nofuse,ink2m,2,pf12k1k,1024,-np 1,"--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_DISABLE_FUSION=1 --canary 12k --canary-k 60 --nothink"

@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+um-olmoe-paris,olmoei,1,paris,256,,
+um-olmoe-paris-sq,olmoei,1,paris,256,"--moe sim-vram=1536",
+um-olmoe-tetris-sq,olmoei,1,tetrisc,1024,"--moe sim-vram=1536",
+um-olmoe-tetris,olmoei,3,tetrisc,1024,,

@@ -1,0 +1,47 @@
+name,model,n,test,tokens,args,extra
+ew-cpu,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-256,256,"-np 1 --device none",
+ew-gpu,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-256,256,-np 1,
+ew-gpu-c6k,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-256,256,-np 1,--ctx 6144
+ew-pp-def,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,-np 1,
+ew-pp-noiq1,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,-np 1,--env GGML_CUDA_MMQ_IQ1M=0
+ew-pp-lm0,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,-np 1 --moe layer-major=0,
+ew-pp-par,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,-np 1 --moe batch-reads=1,side-reads=1,
+ew-bt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,-np 1,--env LLAMA_BELL_TIME=1
+ew-bt-p0,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,-np 1 --moe bell-par=0,--env LLAMA_BELL_TIME=1
+ew-bt-sw0,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,-np 1,--env LLAMA_BELL_TIME=1 --env GGML_SCHED_SMALLW=0
+ew-bt-wr0,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,-np 1 --moe walk-reserve=0,--env LLAMA_BELL_TIME=1
+ew-bt-p32,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 --moe bell-par=32,walk-reserve=0",--env LLAMA_BELL_TIME=1
+ex-prof,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 --moe walk-reserve=0",--env LLAMA_BELL_TIME=1 --env GGML_SCHED_PROF=1 --env GGML_PF_STATS=1
+cuda-bellwait-direct,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 --moe walk-reserve=0",--env LLAMA_BELL_TIME=1 --env GGML_SCHED_BELL_DEFER=0
+cuda-bellwait-deferred,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 --moe walk-reserve=0",--env LLAMA_BELL_TIME=1
+ex-cpu-pp,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -lm mmap",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+ex-cpu-dec,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -lm mmap",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+cuda-nographs,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1",--env LLAMA_BELL_TIME=1 --env GGML_CUDA_DISABLE_GRAPHS=1
+780m-vulkan-pool-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -dev Vulkan0 --moe mode=cache",--env CUDA_VISIBLE_DEVICES=-1
+780m-vulkan-pool-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -dev Vulkan0 --moe mode=cache",--env CUDA_VISIBLE_DEVICES=-1
+780m-hip-pool-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -dev ROCm0 --moe mode=cache",--env CUDA_VISIBLE_DEVICES=-1
+780m-hip-pool-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -dev ROCm0 --moe mode=cache",--env CUDA_VISIBLE_DEVICES=-1
+cpu-pool-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+cpu-pool-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+cuda-dense8layers-vram,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -ot blk\.[0-7]\.(attn_.*|.*shexp.*)=CUDA0",--env LLAMA_BELL_TIME=1
+cuda-dense16layers-vram,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -ot blk\.([0-9]|1[0-5])\.(attn_.*|.*shexp.*)=CUDA0",--env LLAMA_BELL_TIME=1
+cpu-stockprs-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1",--env CUDA_VISIBLE_DEVICES=-1
+cpu-stockprs-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1",--env CUDA_VISIBLE_DEVICES=-1
+cuda-mmap-passes-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -lm mmap --moe rampool=0",
+cuda-mmap-passes-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -lm mmap --moe rampool=0",
+cuda-forkoff-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 --fork off",
+cuda-forkoff-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 --fork off",
+cpu-forkoff-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 --fork off",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+cpu-forkoff-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 --fork off",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+cpu-pool-layer-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 --moe layer-major=1",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+cpu-mmap-layer-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -lm mmap --moe layer-major=1",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+780m-pool-layer-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -dev Vulkan0 --moe mode=cache,layer-major=1",--env CUDA_VISIBLE_DEVICES=-1
+780m-mmap-layer-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -dev Vulkan0 -lm mmap --moe mode=cache,rampool=0,layer-major=1",--env CUDA_VISIBLE_DEVICES=-1
+cuda-pool-layer-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -dev CUDA0 --moe layer-major=1",
+cuda-mmap-layer-prompt,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,5k-8,8,"-np 1 -dev CUDA0 -lm mmap --moe rampool=0,layer-major=1",
+cpu-pool-layer-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 --moe layer-major=1",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+cpu-mmap-layer-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -lm mmap --moe layer-major=1",--env CUDA_VISIBLE_DEVICES=-1 --env GGML_VK_VISIBLE_DEVICES=-1 --env HIP_VISIBLE_DEVICES=-1
+780m-pool-layer-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -dev Vulkan0 --moe mode=cache,layer-major=1",--env CUDA_VISIBLE_DEVICES=-1
+780m-mmap-layer-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -dev Vulkan0 -lm mmap --moe mode=cache,rampool=0,layer-major=1",--env CUDA_VISIBLE_DEVICES=-1
+cuda-pool-layer-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -dev CUDA0 --moe layer-major=1",
+cuda-mmap-layer-decode,N:\m\ergo\Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,1,tetris-32,32,"-np 1 -dev CUDA0 -lm mmap --moe rampool=0,layer-major=1",
