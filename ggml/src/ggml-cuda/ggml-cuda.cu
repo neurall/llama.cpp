@@ -4748,10 +4748,10 @@ static size_t ggml_cuda_mmid_scratch_fork(int device, const ggml_tensor * dst) {
         return top;
     }
     // the sorting path: the id maps, the activations sorted by expert, the outputs (f32); on top of them, one expert at a time, ggml_cuda_mul_mat
-    const ggml_type type_src1_sorted = (type == GGML_TYPE_F16 && !fast_fp16_hardware_available(cc)) || ggml_is_quantized(type) ? GGML_TYPE_F32 : type;
+    const ggml_type type_src1_sorted = (type == GGML_TYPE_F16 && !fast_fp16_hardware_available(cc)) || ggml_is_quantized(type) || ggml_needs_scale(type) ? GGML_TYPE_F32 : type;
     ggml_cuda_take_fork(top, 2*rows * sizeof(int32_t));
     ggml_cuda_take_fork(top, rows * (size_t) ne10 * ggml_type_size(type_src1_sorted));
-    ggml_cuda_take_fork(top, (size_t) (dst->ne[2] * n_used * dst->ne[0]) * sizeof(float));
+    ggml_cuda_take_fork(top, (size_t) ((dst->ne[2] * n_used + 1) * dst->ne[0]) * sizeof(float));   // + the zero row of the id -1 slots (upstream 14e9bd7cc)
     const size_t inner = ggml_cuda_mmid_sorted_inner_fork(device, dst, type_src1_sorted, ne12);
     return inner > 0 ? GGML_PAD(top, 256) + inner : top;
 }
