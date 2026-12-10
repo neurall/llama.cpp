@@ -11276,6 +11276,15 @@ static void preheat_run(moe_cache * mc) {
 // window's own time. A line has the decode steps of the window and the time per token they took, RAM traffic (CPU compute, uploads, prompt streaming) against the RAM ceiling, every link's
 // traffic against its probed maximum, and how full the cache in VRAM is. Windows where nothing moved are not written. A 3 s prompt call so shows its own rates, not a 10 s average.
 // a link's probed maximum (the early probe's; gbs_link turns into the per-expert upload average once decode uploads: 19 against 26.7 GB/s on PC1 x16). Lookup only.
+// the pinned host buffer type of the cache's cards: any link's GPU (all of a backend's cards share it). Not link 0 alone: squeezed so that the prompt
+// card holds no cache layer (OLMoE, sim-vram=1536 on two cards: every layer's slots on CUDA1), link 0 has no device and the table snapshots asserted
+static ggml_backend_buffer_type_t mc_host_buft(const moe_cache * mc) {
+    for (int k = 0; k < mc->n_links; ++k) {
+        if (mc->link_dev[k]) { return ggml_backend_dev_host_buffer_type(mc->link_dev[k]); }
+    }
+    return nullptr;
+}
+
 static double link_max_gbs(const moe_cache * mc, int k) {
     for (const auto & e : g_early_gbs) { if (e.first == mc->link_dev[k] && e.second > 0) { return e.second; } }
     return mc->gbs_link[k];
@@ -16900,7 +16909,7 @@ static void cs_pio_hook(moe_cache * mc, ggml_backend_t be, struct ggml_cgraph * 
     if (nb_max > io.slot) {   // more room: what is on its way lands first; the records so far are dropped (their layers fall back to the whole range)
         for (auto & v : io.rec) { for (auto & r : v) { if (r.ev && r.h) { ggml_backend_event_synchronize(r.ev); } r.h = nullptr; r.pass = 0; } }
         if (io.buf) { ggml_backend_buffer_free(io.buf); io.buf = nullptr; }
-        ggml_backend_buffer_type_t hb = mc->link_dev[0] ? ggml_backend_dev_host_buffer_type(mc->link_dev[0]) : nullptr;
+        ggml_backend_buffer_type_t hb = mc_host_buft(mc);
         io.slot = GGML_PAD(nb_max, 4096);
         io.buf  = hb ? ggml_backend_buft_alloc_buffer(hb, 2 * CS_PIO * io.slot) : nullptr;
         if (!io.buf) { io.slot = 0; io.pend.clear(); }
@@ -18417,7 +18426,7 @@ static void cs_begin(moe_cache * mc) {
     if (!mc->cs_snap_buf || n_snap > mc->cs_snap_n) {   // the first pass, or new shadows: room for every table
         for (int k = 0; k < mc->n_links; ++k) { if (mc->ring_be[k]) { ggml_backend_synchronize(mc->ring_be[k]); } }   // the old snapshots' copies are done
         if (mc->cs_snap_buf) { ggml_backend_buffer_free(mc->cs_snap_buf); }
-        ggml_backend_buffer_type_t hb = mc->link_dev[0] ? ggml_backend_dev_host_buffer_type(mc->link_dev[0]) : nullptr;
+        ggml_backend_buffer_type_t hb = mc_host_buft(mc);
         mc->cs_snap_buf = hb ? ggml_backend_buft_alloc_buffer(hb, std::max<size_t>(n_snap, 1)*sizeof(int32_t)) : nullptr;
         if (!mc->cs_snap_buf && hb && mc->rp_on) {
             // no commit left (the RAM pool grew into it): the pool gives back what the snapshots need and a little more, then the snapshots are pinned again.
@@ -23450,7 +23459,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         // after a chain pass of Qwen3.8 IQ3_S 2442 tokens, 2026-11-14: the stream's upload priced 2863 ms against 1054 and the router won)
         const double r0 = link_max_gbs(mc, 0) * 1e3;   // bytes / us
         const double rc = cpu_gbs_now(mc) * 1e3;   // as llama_moe_cache_jit_fork
-        ggml_backend_buffer_type_t pinned_buft = mc->link_dev[0] ? ggml_backend_dev_host_buffer_type(mc->link_dev[0]) : nullptr;
+        ggml_backend_buffer_type_t pinned_buft = mc_host_buft(mc);
         cpu_known = rc > 0.0;
         for (const auto & l : mc->layers) {
             if (l.pub.n_sl == 0) {
