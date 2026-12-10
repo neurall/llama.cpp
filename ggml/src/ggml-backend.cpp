@@ -6124,6 +6124,14 @@ static int64_t      g_fl_waits = 0, g_fl_host = 0, g_fl_host_us = 0;   // guarde
 // commit is the RAM: W10 Qwen4 (12-06) lost 3.7 GiB of commit, working set +0.03 GiB, at its first prompt reserve, and the RAM pool stopped at 6.5 of
 // the 11.7 GiB its experts need (25-29 o/s against 35-38 with a page file). Here the range is only reserved; a vectored exception handler commits the
 // touched pages (zero-filled, as calloc) when the first access faults. Elsewhere: calloc. Pairs with ggml_lazy_free_fork.
+#if defined(__linux__)
+#include <sys/mman.h>
+// fork: Linux's lazy buffers (graph meta, the scheduler's node arrays): a mapping of their own, asked of the RAM pool first (bug-log 30 class pool-owner:
+// the graph meta buffer of a 12k pass, 928 MiB, was a calloc the pool heap could not grow to past a block a graph reads, and glibc served it outside the
+// pool's account). The pages commit when touched, as on Windows; the ask keeps the RAM over the floor for them
+struct lazy_map { std::atomic<uintptr_t> a{0}; std::atomic<size_t> n{0}; };
+static lazy_map g_lazy_lx[256];
+#endif
 #ifdef _WIN32
 namespace {
 struct lazy_range { std::atomic<uintptr_t> a{0}; std::atomic<uintptr_t> b{0}; };
@@ -6160,10 +6168,29 @@ extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n) {
         if (q) { return q; }
     }
 #endif
+#if defined(__linux__)
+    if (n >= ((size_t) 16 << 20)) {   // small buffers: the heap
+        const bool asked = host_ask(n, false, nullptr);   // the pool gives what the RAM over the floor does not cover; the mapping counts as lent
+        void * p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (asked) { ggml_pheap_lent_fork(false); }
+        if (p != MAP_FAILED) {
+            for (auto & r : g_lazy_lx) {
+                uintptr_t z = 0;
+                if (r.a.compare_exchange_strong(z, (uintptr_t) p)) { r.n.store(n, std::memory_order_release); return p; }
+            }
+            munmap(p, n);   // no free slot: the heap, as before
+        }
+    }
+#endif
     return calloc(1, n ? n : 1);
 }
 extern "C" GGML_API void ggml_lazy_free_fork(void * p) {
     if (p == nullptr) { return; }
+#if defined(__linux__)
+    for (auto & r : g_lazy_lx) {
+        if (r.a.load(std::memory_order_acquire) == (uintptr_t) p) { const size_t n = r.n.exchange(0); r.a.store(0, std::memory_order_release); munmap(p, n); return; }
+    }
+#endif
 #ifdef _WIN32
     MEMORY_BASIC_INFORMATION mi = {};
     // a range of its own (VirtualAlloc above): its base is an allocation base; a heap block never is (the heap's header lies in front of it)
