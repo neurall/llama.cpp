@@ -207,7 +207,7 @@ void ph_free(void * p) {
     ph::release(g_ph, p);
     pthread_mutex_unlock(&g_ph_mu);
 }
-// ---- small objects (ggml-slab-fork.h): up to 1 KiB from per-thread pages in segments the heap serves; no lock on the owner's malloc / free ----
+// ---- small objects (ggml-slab-fork.h): up to 32 KiB (slab::MAXS) from per-thread pages in segments the heap serves; no lock on the owner's malloc / free ----
 // LLAMA_SLAB=0: every size from the heap as before.
 slab::env g_sl;
 std::atomic<bool> g_sl_on{false};
@@ -267,7 +267,6 @@ void st_print() {
 void sl_stats_print() {
     uint64_t tot = 0, cls[slab::NC];
     for (int c = 0; c < slab::NC; ++c) { cls[c] = g_sl.n_class[c].load(); tot += cls[c]; }
-    for (slab::tstate * t = g_sl.tfree; t; t = t->nfree) { (void) t; }
     if (slab::tstate * t = t_sl; t && t != SL_DEAD) { for (int c = 0; c < slab::NC; ++c) { cls[c] += t->n_alloc[c]; tot += t->n_alloc[c]; } }
     fprintf(stderr, "slab stats: %llu slab allocations (threads still running not counted, but this one)\n", (unsigned long long) tot);
     for (int c = 0; c < slab::NC; ++c) { if (cls[c] * 1000 >= tot && cls[c]) { fprintf(stderr, "slab stats:   class %5u B: %llu\n", slab::size_of_class(c), (unsigned long long) cls[c]); } }
