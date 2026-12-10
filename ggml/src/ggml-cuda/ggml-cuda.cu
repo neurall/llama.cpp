@@ -5243,6 +5243,7 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_REL_BIAS_MASK:
             ggml_cuda_op_rel_bias_mask(ctx, dst);
+            break;
         case GGML_OP_CUSTOM:
             if (!ggml_cuda_op_internal(ctx, dst)) {
                 return false;
