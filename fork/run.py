@@ -2675,6 +2675,7 @@ WATCH_LOG = None   # server log of the running server: post() takes its growth a
 
 
 OURS_SQL = " and build not like 'stock%' and build not like 'strata%'"   # our rows: not stock, not another engine (strata-*, the 3-way gainers2 runs of 2026-11-18)
+SAME_PL = " and pl = (select pl from runs where rowid=?)"   # a gain over stock only between rows of one power limit: a 280 W run of ours over a 100 W stock row showed x4.87 (2026-12-10)
 ONE_REQ = " and coalesce(args,'') not glob '*-np [2-9]*' and coalesce(args,'') not glob '*-np [1-9][0-9]*'"   # one request at a time only: a --par row is the aggregate of N answers (2026-10-16 probe: Qwen IQ3_S 101-131 t/s), no cell's best or reference
 HWF = [""]   # " and hw='pc2'" while a list runs: stock, earlier-build and reference rows of the machine that measured (pc2 numbers must not be divided by pc1 stock)
 # a host whose hardware changed keeps its name: rows before the change are another machine (2026-11-12 PC1: Ryzen 7 3700X with 2-channel RAM and x16 + x4 became a
@@ -9370,7 +9371,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         if x.get("stfmt") and not x["t"] and not x.get("old") and r_.get("model") and r_.get("test"):
             try:
                 import sqlite3
-                b_ = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select tps, pp, bno, start_ts, rowid from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + " order by tps desc limit 1", (os.path.basename(r_["model"]), ALIASES.get(r_["test"], r_["test"]))).fetchone()
+                b_ = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select tps, pp, bno, start_ts, rowid from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + (SAME_PL if x.get("sid") else "") + " order by tps desc limit 1", (os.path.basename(r_["model"]), ALIASES.get(r_["test"], r_["test"])) + ((x["sid"],) if x.get("sid") else ())).fetchone()
             except sqlite3.Error: b_ = None
             if b_: x.update(t=f(b_[0], 2), p=f(b_[1], 1) if b_[1] else "", bt=f"b{int(b_[2]) if b_[2] else '?'} {str(b_[3])[5:10]}", bts=f"b{int(b_[2]) if b_[2] else '?'}", id=str(b_[4]), g=gpus_used(b_[4]), keeptail=True)
             if b_ and not x.get("ppl"):   # a perplexity row with no stock pair: its own PPL (user 2026-12-06: "ppl is missing")
@@ -10162,7 +10163,7 @@ def cmd_calib(a):
         base = r["name"].rsplit("-", 1)[0]; name = f"{base}-p{n}"
         with open(os.path.join(here, "runs", "calib.csv"), "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(r.keys())); w.writeheader(); w.writerow(dict(r, name=name, test=f"pf{n}k1k", n="1"))
-        cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-day", "-nodl"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
+        cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-nodl"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
         print(col(90, " ".join(cmd)), flush=True)
         if a.dry: return None
         st = os.path.join(QDIR, "calib-state.json")   # what `run status` shows for a calib: the model, its build, when it began and the probe now running
@@ -10180,7 +10181,7 @@ def cmd_calib(a):
         base = r["name"].rsplit("-", 1)[0]; name = f"{base}-a{n}"; ctx = int(n * 1100 + 2048)
         with open(os.path.join(here, "runs", "calib.csv"), "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(r.keys())); w.writeheader(); w.writerow(dict(r, name=name, test="pf2k1k", n="1", tokens="1", extra=f"--ctx {ctx}"))
-        cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-day", "-nodl"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
+        cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-nodl"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
         print(col(90, f"dry allocation of {ctx} tokens of context: " + " ".join(cmd)), flush=True)
         if a.dry: return False
         subprocess.call(cmd)
