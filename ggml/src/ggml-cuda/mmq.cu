@@ -352,11 +352,11 @@ void ggml_cuda_mul_mat_q(
         const int si1  = ids->nb[1] / ggml_element_size(ids);
         const int sis1 = nb12 / nb11;
 
-        static const bool id_clear_always = [] { const char * e = getenv("GGML_MMQ_ID_CLEAR"); return !(e && atoi(e) == 0); }();   // =0: only with op_params[1], as before (measurement only: unsafe)
+        static const bool id_clear_always = [] { const char * e = getenv("GGML_MMQ_ID_CLEAR"); return !(e && atoi(e) == 0); }();   // =0: only with the zero-first flag (ggml_fork_mmid_neg_ids), as before (measurement only: unsafe)
         if (id_clear_always || ggml_fork_mmid_neg_ids(dst) != 0) {
             // ids may be -1 (skipped experts): the helper writes no entries for them; row 0 is a safe target (it lies
             // in the unused compact range below expert 0, which holds the skipped slots)
-            // Always, not only when the outputs are zeroed (op_params[1]): the prompt chain counts on its misses being uploaded behind the router, but an
+            // Always, not only when the outputs are zeroed (the zero-first flag): the prompt chain counts on its misses being uploaded behind the router, but an
             // upload skipped inside a move range leaves a -1 there too, and then stale scratch bytes picked the rows written (audit 2026-11-10). A few KiB per call.
             CUDA_CHECK(cudaMemsetAsync(ids_src1.get(), 0, ne_get_rows*sizeof(int32_t), stream));
             CUDA_CHECK(cudaMemsetAsync(ids_dst.get(),  0, ne_get_rows*sizeof(int32_t), stream));
