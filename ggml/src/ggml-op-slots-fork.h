@@ -9,19 +9,24 @@
 //   the same op, or when fork code writes a slot of an op that is not listed here;
 // - tests/test-op-slots-fork.cpp sets every slot listed here through the setter below and checks that upstream's accessors of the op still
 //   read their defaults and that the fork's reader gets the value back.
-// A MUL_MAT_ID's op_params reach the MUL_MAT slices a backend cuts from it (ggml_cuda_mul_mat_id copies the tensor): its slots count for
-// MUL_MAT too. A new fork slot: a constant, an entry in ggml_fork_op_slots, a setter and a reader here, a case in the test.
+// - the fork's slots of upstream's ops count down from the top (15, the last of GGML_MAX_OP_PARAMS / 4): upstream fills an op's slots from 0
+//   (its one top slot so far: ROPE's offset, 15), and the fork folds what it can into one slot (MUL_MAT_ID: the zero-first flag and the range).
+// A MUL_MAT_ID's op_params reach the MUL_MAT slices a backend cuts from it (ggml_cuda_mul_mat_id copies the tensor): ggml_fork_mm_slice_params clears
+// the fork's slots there. A new fork slot: a constant, an entry in ggml_fork_op_slots, a setter and a reader here, a case in the test.
 
 #include "ggml.h"
 #include "ggml-fork.h"   // fork API
 
-#define GGML_FORK_SLOT_FA_SPARSE_MIN     6  // FLASH_ATTN_EXT: the K/V length from which a sparse attention gathers (0: the backend's own rule)
-#define GGML_FORK_SLOT_MMID_NEG_IDS      1  // MUL_MAT_ID: ids may be -1 (an expert this card does not compute): the output is zeroed first
-#define GGML_FORK_SLOT_MMID_RANGE_LO     8  // MUL_MAT_ID: the card's expert range [lo, hi) of the multi-GPU prompt split (hi <= lo: all)
-#define GGML_FORK_SLOT_MMID_RANGE_HI     9
-#define GGML_FORK_SLOT_MMID_CACHE_ABSENT 10 // MUL_MAT_ID with a host table (GGML_FORK_MMID_SRC_TABLE): the table's value of an expert not on the card
+#define GGML_FORK_SLOT_FA_SPARSE_MIN     15 // FLASH_ATTN_EXT: the K/V length from which a sparse attention gathers (0: the backend's own rule)
+#define GGML_FORK_SLOT_MMID_FLAGS        15 // MUL_MAT_ID: bits 0-14 and 15-29 the card's expert range [lo, hi) of the multi-GPU prompt split (hi <= lo: all),
+                                            // bit 30: ids may be -1 (an expert this card does not compute), the output is zeroed first
+#define GGML_FORK_SLOT_MMID_CACHE_ABSENT 14 // MUL_MAT_ID with a host table (GGML_FORK_MMID_SRC_TABLE): the table's value of an expert not on the card (any
+                                            // int32: INT32_MIN or the cache's slot count)
 #define GGML_FORK_SLOT_MASK_N_KV         15 // the KQ mask input (GGML_OP_NONE): the cells its graph's K/V views cover (can_reuse_kq_mask); not 0, which
                                             // upstream's own NONE nodes use (hexagon fences)
+#if GGML_MAX_OP_PARAMS / 4 != 16
+#error "the fork's op_params slots count down from 15: GGML_MAX_OP_PARAMS changed, move them to its top"
+#endif
 #define GGML_FORK_SLOT_BELL_PTR          0  // MOE_BELL, MOE_ROWS (fork ops): the struct ggml_bell pointer, two slots
 #define GGML_FORK_SLOT_BELL_COUNT_ONLY   2  // MOE_BELL: count only (every expert of the layer in its slots): slots and picks, no sequence
 
@@ -42,8 +47,8 @@ static inline void ggml_fork_mmid_set_src(struct ggml_tensor * t, int slot, stru
     t->src[slot] = v;
 }
 
-// Reviewed overlaps, printed by fork/op-slot-check instead of failed (fork op, slot, upstream op whose accesses are reviewed, why):
-// op-slot-reviewed: MUL_MAT_ID 1 MUL_MAT the hint of a MUL_MAT reaches our flag only through a slice of the MUL_MAT_ID, which ggml_fork_mm_slice_params clears, and the fused gate/up check, which reads it on a MUL_MAT only (574af86934)
+// Reviewed overlaps, printed by fork/op-slot-check instead of failed (fork op, slot, upstream op whose accesses are reviewed, why), one line each:
+// "op-slot-reviewed: OP SLOT UPSTREAM_OP why". None since the slots moved to the top (MUL_MAT_ID 1, MUL_MAT's hint: gone with the zero-first flag).
 
 struct ggml_fork_op_slot {
     enum ggml_op op;
@@ -56,9 +61,7 @@ struct ggml_fork_op_slot {
 static inline const struct ggml_fork_op_slot * ggml_fork_op_slots(int * n) {
     static const struct ggml_fork_op_slot slots[] = {
         { GGML_OP_FLASH_ATTN_EXT, GGML_FORK_SLOT_FA_SPARSE_MIN,     1, "fa_sparse_min"     },
-        { GGML_OP_MUL_MAT_ID,     GGML_FORK_SLOT_MMID_NEG_IDS,      1, "mmid_neg_ids"      },
-        { GGML_OP_MUL_MAT_ID,     GGML_FORK_SLOT_MMID_RANGE_LO,     1, "mmid_range_lo"     },
-        { GGML_OP_MUL_MAT_ID,     GGML_FORK_SLOT_MMID_RANGE_HI,     1, "mmid_range_hi"     },
+        { GGML_OP_MUL_MAT_ID,     GGML_FORK_SLOT_MMID_FLAGS,        1, "mmid_flags"        },
         { GGML_OP_MUL_MAT_ID,     GGML_FORK_SLOT_MMID_CACHE_ABSENT, 1, "mmid_cache_absent" },
         { GGML_OP_NONE,           GGML_FORK_SLOT_MASK_N_KV,         1, "mask_n_kv"         },
         { GGML_OP_MOE_BELL,       GGML_FORK_SLOT_BELL_PTR,          2, "bell_ptr"          },
@@ -72,21 +75,25 @@ static inline const struct ggml_fork_op_slot * ggml_fork_op_slots(int * n) {
 // FLASH_ATTN_EXT (the setter is ggml_flash_attn_ext_set_sparse_min)
 static inline int32_t ggml_fork_fa_sparse_min(const struct ggml_tensor * t) { return t->op_params[GGML_FORK_SLOT_FA_SPARSE_MIN]; }
 
-// MUL_MAT_ID
-static inline void    ggml_fork_mmid_set_neg_ids(struct ggml_tensor * t)       { t->op_params[GGML_FORK_SLOT_MMID_NEG_IDS] = 1; }
-static inline int32_t ggml_fork_mmid_neg_ids(const struct ggml_tensor * t)     { return t->op_params[GGML_FORK_SLOT_MMID_NEG_IDS]; }
+// MUL_MAT_ID (the flags slot: range in bits 0-29, 15 bits an end, the zero-first flag in bit 30; 0 = all experts, no -1 ids)
+#define GGML_FORK_MMID_RANGE_MAX 0x7fff   // the largest expert index a range end holds
+#define GGML_FORK_MMID_NEG_BIT   (1 << 30)
+static inline void    ggml_fork_mmid_set_neg_ids(struct ggml_tensor * t)       { t->op_params[GGML_FORK_SLOT_MMID_FLAGS] |= GGML_FORK_MMID_NEG_BIT; }
+static inline int32_t ggml_fork_mmid_neg_ids(const struct ggml_tensor * t)     { return (t->op_params[GGML_FORK_SLOT_MMID_FLAGS] & GGML_FORK_MMID_NEG_BIT) != 0; }
 static inline void    ggml_fork_mmid_set_range(struct ggml_tensor * t, int32_t lo, int32_t hi) {
-    t->op_params[GGML_FORK_SLOT_MMID_RANGE_LO] = lo;
-    t->op_params[GGML_FORK_SLOT_MMID_RANGE_HI] = hi;
+    GGML_ASSERT(lo >= 0 && hi >= 0 && lo <= GGML_FORK_MMID_RANGE_MAX && hi <= GGML_FORK_MMID_RANGE_MAX);
+    t->op_params[GGML_FORK_SLOT_MMID_FLAGS] = (t->op_params[GGML_FORK_SLOT_MMID_FLAGS] & GGML_FORK_MMID_NEG_BIT) | lo | (hi << 15);
 }
-static inline int32_t ggml_fork_mmid_range_lo(const struct ggml_tensor * t)    { return t->op_params[GGML_FORK_SLOT_MMID_RANGE_LO]; }
-static inline int32_t ggml_fork_mmid_range_hi(const struct ggml_tensor * t)    { return t->op_params[GGML_FORK_SLOT_MMID_RANGE_HI]; }
+static inline int32_t ggml_fork_mmid_range_lo(const struct ggml_tensor * t)    { return t->op_params[GGML_FORK_SLOT_MMID_FLAGS] & GGML_FORK_MMID_RANGE_MAX; }
+static inline int32_t ggml_fork_mmid_range_hi(const struct ggml_tensor * t)    { return (t->op_params[GGML_FORK_SLOT_MMID_FLAGS] >> 15) & GGML_FORK_MMID_RANGE_MAX; }
 static inline void    ggml_fork_mmid_set_cache_absent(struct ggml_tensor * t, int32_t v) { t->op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT] = v; }
 static inline int32_t ggml_fork_mmid_cache_absent(const struct ggml_tensor * t) { return t->op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT]; }
 
-// a MUL_MAT slice of a MUL_MAT_ID (its op_params copied, op set to MUL_MAT): slot 1 is upstream's hint on a MUL_MAT, our flag must not reach it
+// a MUL_MAT slice of a MUL_MAT_ID (its op_params copied, op set to MUL_MAT): the fork's MUL_MAT_ID slots mean nothing on a MUL_MAT, a slot upstream gives
+// a MUL_MAT must not read them (when the zero-first flag sat in slot 1, a MUL_MAT read it as GGML_HINT_SRC0_IS_HADAMARD: the FWHT with no src[0], 2026-11-24)
 static inline void ggml_fork_mm_slice_params(struct ggml_tensor * slice) {
-    slice->op_params[1] = GGML_HINT_NONE; // op-slot: upstream (clears upstream's MUL_MAT hint slot)
+    slice->op_params[GGML_FORK_SLOT_MMID_FLAGS]        = 0; // op-slot: MUL_MAT_ID (the slice still carries them)
+    slice->op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT] = 0; // op-slot: MUL_MAT_ID
 }
 
 // the KQ mask input

@@ -107,7 +107,7 @@ static void test_fa_sparse_min(ggml_context * ctx) {
 
 // MUL_MAT_ID: the zero-first flag, the expert range, the MoE cache's absent value; and the MUL_MAT slice a backend cuts from it
 static void test_mmid(ggml_context * ctx) {
-    g_covered.insert("mmid_neg_ids"); g_covered.insert("mmid_range_lo"); g_covered.insert("mmid_range_hi"); g_covered.insert("mmid_cache_absent");
+    g_covered.insert("mmid_flags"); g_covered.insert("mmid_cache_absent");
     const int K = 32, N = 16, N_AS = 4, N_USED = 2, T = 3;
     ggml_tensor * as  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, K, N, N_AS);
     ggml_tensor * b   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, K, N_USED, T);
@@ -117,14 +117,32 @@ static void test_mmid(ggml_context * ctx) {
 
     struct setter { const char * name; int slot, width; void (*set)(ggml_tensor *); bool (*read_back)(const ggml_tensor *); };
     const setter setters[] = {
-        { "mmid_neg_ids",      GGML_FORK_SLOT_MMID_NEG_IDS,      1, [](ggml_tensor * t) { ggml_fork_mmid_set_neg_ids(t); },
+        { "mmid_neg_ids",      GGML_FORK_SLOT_MMID_FLAGS,        1, [](ggml_tensor * t) { ggml_fork_mmid_set_neg_ids(t); },
                                                                     [](const ggml_tensor * t) { return ggml_fork_mmid_neg_ids(t) == 1; } },
-        { "mmid_range",        GGML_FORK_SLOT_MMID_RANGE_LO,     2, [](ggml_tensor * t) { ggml_fork_mmid_set_range(t, 1, 3); },
+        { "mmid_range",        GGML_FORK_SLOT_MMID_FLAGS,        1, [](ggml_tensor * t) { ggml_fork_mmid_set_range(t, 1, 3); },
                                                                     [](const ggml_tensor * t) { return ggml_fork_mmid_range_lo(t) == 1 && ggml_fork_mmid_range_hi(t) == 3; } },
         { "mmid_cache_absent", GGML_FORK_SLOT_MMID_CACHE_ABSENT, 1, [](ggml_tensor * t) { ggml_fork_mmid_set_cache_absent(t, 37); },
                                                                     [](const ggml_tensor * t) { return ggml_fork_mmid_cache_absent(t) == 37; } },
     };
-    static_assert(GGML_FORK_SLOT_MMID_RANGE_HI == GGML_FORK_SLOT_MMID_RANGE_LO + 1, "the range is two adjacent slots");
+
+    // the flags slot holds the range and the zero-first flag: each setter keeps the other's bits, in either order, at the largest ends too
+    {
+        ggml_tensor * a = ggml_mul_mat_id(ctx, as, b, ids);
+        CHECK(ggml_fork_mmid_neg_ids(a) == 0 && ggml_fork_mmid_range_lo(a) == 0 && ggml_fork_mmid_range_hi(a) == 0);   // zero: all experts, no -1 ids
+        ggml_fork_mmid_set_neg_ids(a);
+        ggml_fork_mmid_set_range(a, 5, GGML_FORK_MMID_RANGE_MAX);
+        CHECK(ggml_fork_mmid_neg_ids(a) == 1 && ggml_fork_mmid_range_lo(a) == 5 && ggml_fork_mmid_range_hi(a) == GGML_FORK_MMID_RANGE_MAX);
+        ggml_fork_mmid_set_range(a, GGML_FORK_MMID_RANGE_MAX, 7);   // a second range replaces the first, the flag stays
+        CHECK(ggml_fork_mmid_neg_ids(a) == 1 && ggml_fork_mmid_range_lo(a) == GGML_FORK_MMID_RANGE_MAX && ggml_fork_mmid_range_hi(a) == 7);
+        ggml_tensor * c = ggml_mul_mat_id(ctx, as, b, ids);
+        ggml_fork_mmid_set_range(c, 0, 384);   // Kimi's 384 experts: the end of the last card's range
+        ggml_fork_mmid_set_neg_ids(c);
+        CHECK(ggml_fork_mmid_neg_ids(c) == 1 && ggml_fork_mmid_range_lo(c) == 0 && ggml_fork_mmid_range_hi(c) == 384);
+        CHECK(c->op_params[GGML_FORK_SLOT_MMID_FLAGS] >= 0);   // bit 31 unused: no sign games for a reader that compares the slot
+    }
+    // the fork's slots of upstream's ops sit at the top, where upstream does not count to (it fills from 0; ROPE's offset at 15 is another op)
+    static_assert(GGML_FORK_SLOT_MMID_FLAGS >= 12 && GGML_FORK_SLOT_MMID_CACHE_ABSENT >= 12 && GGML_FORK_SLOT_FA_SPARSE_MIN >= 12 &&
+                  GGML_FORK_SLOT_MASK_N_KV >= 12, "the fork's slots of upstream's ops count down from 15");
 
     for (const setter & s : setters) {
         ggml_tensor * t = ggml_mul_mat_id(ctx, as, b, ids);
@@ -146,7 +164,8 @@ static void test_mmid(ggml_context * ctx) {
     }
 
     // every flag at once on one matmul, then the MUL_MAT slice of it (ggml_cuda_mul_mat_id: the tensor copied, op MUL_MAT): on a MUL_MAT slot 1
-    // is upstream's hint (GGML_HINT_SRC0_IS_HADAMARD == 1 ran the FWHT with no src[0]: segfault, 2026-11-24); the precision must carry over
+    // is upstream's hint (GGML_HINT_SRC0_IS_HADAMARD == 1 ran the FWHT with no src[0]: segfault, 2026-11-24, when the flag sat there); the slice keeps
+    // the precision and none of the fork's slots
     ggml_tensor * t = ggml_mul_mat_id(ctx, as, b, ids);
     for (const setter & s : setters) { s.set(t); }
     ggml_prec_set_acc(t, GGML_PREC_F32);
@@ -154,6 +173,7 @@ static void test_mmid(ggml_context * ctx) {
     slice.op = GGML_OP_MUL_MAT;
     ggml_fork_mm_slice_params(&slice);
     CHECK(slice.op_params[1] == GGML_HINT_NONE);   // read so by ggml_compute_forward_mul_mat, ggml_cuda_op_mul_mat_use_fwht, ggml_vk_can_use_fwht
+    CHECK(slice.op_params[GGML_FORK_SLOT_MMID_FLAGS] == 0 && slice.op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT] == 0);   // none of the fork's slots
     CHECK(ggml_prec_get_acc(&slice) == GGML_PREC_F32);
     for (const setter & s : setters) { CHECK(s.read_back(t)); }
 
