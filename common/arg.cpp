@@ -2661,7 +2661,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         // this is to make sure this option appears in the server-specific section of the help message
         add_opt(common_arg(
             {"-np", "--parallel"}, "N",
-            string_format("number of server slots (default: %d, -1 = auto)", params.n_parallel),
+            string_format("number of server slots (default: %d = auto: one slot)", params.n_parallel),
             [](common_params & params, int value) {
                 if (value == 0) {
                     throw std::invalid_argument("error: invalid value for n_parallel\n");
