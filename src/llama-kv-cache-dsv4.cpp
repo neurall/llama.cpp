@@ -2106,7 +2106,7 @@ bool llama_kv_cache_dsv4_raw_context::apply() {
             kv_swa->apply_ubatch(sinfos_write[i_next], ubatches_write[i_next]);
             return kv_swa->get_n_kv(sinfos_read[i_next]);
         });
-        if (kv_swa->swa_fork()) {
+        if (kv_swa->swa_fork() && ubatches_write.size() > 1) {   // one ubatch: a replay finds the state it is in, no copy of every cell (as llama_kv_cache_context::apply)
             if (const auto * cl = cells_fork.at(i_next)) { kv_swa->cells_set_fork(*cl); } else { cells_fork.put(i_next, kv_swa->cells_get_fork()); }
         }
     }
