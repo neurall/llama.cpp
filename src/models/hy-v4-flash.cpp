@@ -562,7 +562,7 @@ llama_model_hy_v4_flash::graph::build_hc_pre(
 
     ggml_tensor * flat = ggml_reshape_2d(ctx0, x, hc * n_embd, nt);
     ggml_tensor * flat_norm = ggml_rms_norm(ctx0, flat, hparams.f_norm_rms_eps);
-    ggml_tensor * mixes = ggml_mul_mat(ctx0, hc_fn, flat_norm);
+    ggml_tensor * mixes = build_lora_mm(hc_fn, flat_norm);
     cb(mixes, "hc_mixes", il);
 
     ggml_tensor * scale_pre  = hy_v4_flash_view_1d(ctx0, hc_scale, 1, 0);
@@ -627,7 +627,7 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_hc_head(
 
     ggml_tensor * flat = ggml_reshape_2d(ctx0, x, hc * n_embd, nt);
     ggml_tensor * flat_norm = ggml_rms_norm(ctx0, flat, hparams.f_norm_rms_eps);
-    ggml_tensor * mixes = ggml_mul_mat(ctx0, hc_fn, flat_norm);
+    ggml_tensor * mixes = build_lora_mm(hc_fn, flat_norm);
     cb(mixes, "hc_head_mixes", -1);
 
     ggml_tensor * pre = ggml_mul(ctx0, mixes, hc_scale);
@@ -871,7 +871,7 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_attention(
     cb(kv_cmpr, "kv_cmpr", il);
 
     q_nope = ggml_permute(ctx0, q_nope, 0, 2, 1, 3);
-    ggml_tensor * q_nope_absorbed = ggml_mul_mat(ctx0, layer.wk_b, q_nope);
+    ggml_tensor * q_nope_absorbed = build_lora_mm(layer.wk_b, q_nope);
     q_nope_absorbed = ggml_permute(ctx0, q_nope_absorbed, 0, 2, 1, 3);
 
     // rope goes last so build_rope_shift() can shift the cache in place
@@ -885,7 +885,7 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_attention(
 
     if (hparams.is_swa(il)) {
         attn = build_attn(inp_attn->get_swa(),
-                nullptr, nullptr, nullptr,
+                nullptr, nullptr,
                 Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, layer.wv_b, kq_scale, il);
     } else {
         // as build_attn of the DSA input, with the cells of the picked pools instead of a top-k of cells
@@ -905,7 +905,7 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_attention(
         ggml_tensor * k = mctx_mla->get_k(ctx0, il);
         ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
 
-        attn = build_attn_mha(Qcur, k, v, nullptr, sel, nullptr, layer.attn_sinks, layer.wv_b, n_sel, kq_scale, il);
+        attn = build_attn_mha(Qcur, k, v, sel, nullptr, nullptr, nullptr, layer.attn_sinks, layer.wv_b, n_sel, kq_scale, il);
     }
     cb(attn, "attn_kqv", il);
 
@@ -955,9 +955,9 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_latent_moe(
     }
 
     ggml_tensor * shexp = build_ffn(cur,
-            layer.ffn_up_shexp,   NULL, NULL,
-            layer.ffn_gate_shexp, NULL, NULL,
-            layer.ffn_down_shexp, NULL, NULL,
+            layer.ffn_up_shexp,   NULL,
+            layer.ffn_gate_shexp, NULL,
+            layer.ffn_down_shexp, NULL,
             NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
     cb(shexp, "ffn_shexp", il);
 
@@ -984,7 +984,7 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_layer_ffn_hc(const llama_mod
     cur = build_norm(cur, layer.ffn_post_norm, nullptr, LLM_NORM_RMS, il);
     cb(cur, "ffn_out", il);
 
-    ggml_tensor * out = build_hc_post(cur, rh, ffn_hc.post, il);
+    ggml_tensor * out = build_cvec(build_hc_post(cur, rh, ffn_hc.post, il), il);
     cb(out, "l_out", il);
     return out;
 }
@@ -1057,7 +1057,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
                 ggml_tensor * c = build_norm(f[r], L[r].ffn_post_norm, nullptr, LLM_NORM_RMS, il);
-                ggml_tensor * o = build_hc_post(c, rh[r], post[r], il);
+                ggml_tensor * o = build_cvec(build_hc_post(c, rh[r], post[r], il), il);
                 y[r] = ggml_reshape_2d(ctx0, o, hc_w, o->ne[2]);
                 ds_pin(ds_r[r].b);
             }
@@ -1218,7 +1218,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
                     ggml_tensor * c = build_norm(f[r], L[r].ffn_post_norm, nullptr, LLM_NORM_RMS, il);
-                    x[r] = build_hc_post(c, residual[r], post[r], il);
+                    x[r] = build_cvec(build_hc_post(c, residual[r], post[r], il), il);
                     ds_pin(ds_r[r].b);
                     ggml_build_forward_expand(gf, x[r]);
                 }
