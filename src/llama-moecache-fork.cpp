@@ -24541,7 +24541,14 @@ static bellpool * bell_pool() {
         }
         return c;
     }();
-    static bellpool * p = bell_pool_n() > 0 ? new bellpool(bell_pool_n(), pin) : nullptr;   // shortcut: never freed, its threads end with the process
+    static bellpool * p = [] {
+        bellpool * q = bell_pool_n() > 0 ? new bellpool(bell_pool_n(), pin) : nullptr;   // shortcut: never freed, its threads end with the process
+        if (const char * e = moe_opt("bell-spin-us"); q && e) {   // --moe bell-spin-us=N: an idle worker spins N us, then sleeps (0: sleeps at once)
+            q->spin_us.store(std::max<int64_t>(0, atoll(e)), std::memory_order_relaxed);
+            LLAMA_LOG_WARN("moe-cache: bell pool: idle workers spin %lld us before they sleep\n", (long long) q->spin_us.load());
+        }
+        return q;
+    }();
     return p;
 }
 static const ggml_type_traits_cpu * bell_traits(ggml_type t) {
