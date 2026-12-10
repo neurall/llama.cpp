@@ -6,6 +6,18 @@
 // pin: the placement of each new op (the stream's parts pin every op to their card). test: tests/test-moe-scale-fork.cpp
 #include "ggml.h"
 
+// The expert matmul whose weight scale the caller multiplies in after it (moe_expert_scale_fork). Upstream scales in the op (ggml_mul_mat_id_ext, gathered by
+// src[2]), but the cache's products hold card blocks in src[2], not expert ids; and its ggml_mul_mat_id aborts on a weight type that needs a scale (NVFP4,
+// F8_E4M3: every such MoE at its first graph). So the op is made by the _ext constructor with a placeholder scale, then dropped: never a source, never read.
+static inline ggml_tensor * moe_mul_mat_id_fork(ggml_context * ctx, ggml_tensor * as, ggml_tensor * b, ggml_tensor * ids) {
+    if (!ggml_needs_scale(as->type)) {
+        return ggml_mul_mat_id(ctx, as, b, ids);
+    }
+    ggml_tensor * t = ggml_mul_mat_id_ext(ctx, as, b, ids, ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1), nullptr);
+    t->src[3] = nullptr;   // op-slot: upstream (its weight scale, ggml_get_src_scale): empty, no scale pass
+    return t;
+}
+
 // The scale's shapes (upstream's loader, llama_weight_scales, takes any of them): [1] one for the tensor, [n_expert] one per expert, [n_out, n_expert] one per
 // output channel and expert (gathered over the flat picks: a repeat over the tokens would copy n_out * n_expert floats a token).
 template <typename Pin>

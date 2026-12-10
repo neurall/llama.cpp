@@ -83,6 +83,7 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include "llama-layermajor-fork.h"   // lm_in: the layer-major planner's inputs
 #include "llama-kvtier-fork.h"
 #include "../ggml/src/ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
+#include "llama-moe-scale-fork.h"         // moe_mul_mat_id_fork
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -19499,7 +19500,7 @@ static double miss_chain_us(ggml_backend_dev_t dev, ggml_tensor * const * sl, in
     ggml_cgraph * gf = ggml_new_graph(ctx);
     for (int k = 0; k < n_sl; ++k) {
         xs[k]   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, sl[k]->ne[0], 1, 1);
-        outs[k] = ggml_mul_mat_id(ctx, sl[k], xs[k], ids);
+        outs[k] = moe_mul_mat_id_fork(ctx, sl[k], xs[k], ids);
         ggml_build_forward_expand(gf, outs[k]);
     }
     double res = -1.0;
