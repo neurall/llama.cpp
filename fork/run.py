@@ -1776,7 +1776,7 @@ def power_targets(widths, spec=None, maxes=None, loud=None):
     return [min(w, X4_MAX_W) if wd < max(widths) else w for w, wd in zip(t, widths)]
 
 
-NIGHT_CPU_KHZ = 2000000   # user 2026-12-10 21:00 "3gh was temp morning experiments": back to 2 GHz. Earlier: 2026-12-09 "cap to 3gz", kept with 32 jobs (user: "keep 32 but 3gz"); "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
+NIGHT_CPU_KHZ = 2000000   # user 2026-12-10 23:50 "3ghz was a one off": night rule 2 GHz again. History: user 2026-12-10 21:00 "3gh was temp morning experiments": back to 2 GHz. Earlier: 2026-12-09 "cap to 3gz", kept with 32 jobs (user: "keep 32 but 3gz"); "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
 
 
 class JoinArgs(argparse.Action):
@@ -1785,7 +1785,7 @@ class JoinArgs(argparse.Action):
         setattr(ns, self.dest, ((getattr(ns, self.dest, "") or "") + " " + values).strip())
 
 
-DAY_CPU_KHZ = 10**9   # day: the hardware maximum (user 2026-12-10 09:55 "switch to day power so unrestrict cpu clock"; 08:20 "too loud" was a one-off 3 GHz)
+DAY_CPU_KHZ = 10**9   # hardware maximum (user 2026-12-10 23:50 "remove all 3ghz caps"). History: day: the hardware maximum (user 2026-12-10 09:55 "switch to day power so unrestrict cpu clock"; 08:20 "too loud" was a one-off 3 GHz)
 
 
 def apply_cpu_schedule():
@@ -1799,9 +1799,12 @@ def apply_cpu_schedule():
         print(f"cpu: top clock {cur // 1000} -> {want // 1000} MHz", flush=True)
 
 
-def apply_power_schedule():
-    """sets the live limits to the schedule's, where they differ (every run start and `run.py stop` call it, so a chain crossing 23:50 or 07:00 changes at its next cell)."""
-    apply_cpu_schedule()
+def apply_power_schedule(by_hand=False):
+    """sets the live limits to the schedule's, where they differ (`run.py schedule`; runs call it too but change nothing without their own -pl)."""
+    # runs never set limits (user 2026-12-11 "dont bake cpu and gpu limits to runs. control them outside via one off commands"): only `run.py schedule`
+    # (by_hand), or a run's own -pl (GPU power only)
+    if not by_hand and not os.environ.get("PERF_POWER"): return
+    if by_hand: apply_cpu_schedule()
     try:
         q = [[x.strip() for x in l.split(",")] for l in subprocess.run([NVSMI, "--query-gpu=power.limit,pcie.link.width.current,power.max_limit,pci.sub_device_id", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout.splitlines() if l.count(",") == 3]
         cur = [int(float(a)) for a, _, _, _ in q]
@@ -14994,7 +14997,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "run" and os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", sys.argv[2] + ".csv")):
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
-    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
+    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
      "show": cmd_show, "lmcurve": cmd_lmcurve, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "pickcheck": cmd_pickcheck, "ssd": cmd_ssd, "calib": cmd_calib,
      "exp": lambda a: runexp.run_exp(a.spec, sys.modules[__name__], a.dry, a.only.split(",") if a.only else None, a.rounds)}[a.cmd](a)
     # the command's result is the process's exit code: dropped, a failed cell exited 0 and every list said "failed: none" under FAIL rows (bug log, 4 times)
