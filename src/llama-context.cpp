@@ -9874,7 +9874,6 @@ llama_context * llama_init_from_model(
             model->arch == LLM_ARCH_MISTRAL_LARGE4 ||
             model->arch == LLM_ARCH_HY_V4 ||
             model->arch == LLM_ARCH_MINIMAX_M3 ||
-            model->arch == LLM_ARCH_QWEN4EXP ||
             model->arch == LLM_ARCH_DFLASH)) {
         LLAMA_LOG_ERROR("%s: FP8 cache is not supported for architecture '%s'\n", __func__, llm_arch_name(model->arch));
         return nullptr;
@@ -9884,6 +9883,11 @@ llama_context * llama_init_from_model(
         for (uint32_t il = 0; il < model->hparams.n_layer_all; ++il) {
             if (!model->hparams.has_kv(il)) {
                 continue;
+            }
+            // fork: Qwen4exp's QSA attention reads the cache directly (no shared scale helpers): unscaled e4m3 only
+            if (model->arch == LLM_ARCH_QWEN4EXP && (model->layers[il].k_cache_s || model->layers[il].v_cache_s)) {
+                LLAMA_LOG_ERROR("%s: FP8 cache with stored cache scales is not supported for architecture '%s'\n", __func__, llm_arch_name(model->arch));
+                return nullptr;
             }
 
             for (ggml_tensor * scale : { model->layers[il].k_cache_s, model->layers[il].v_cache_s }) {

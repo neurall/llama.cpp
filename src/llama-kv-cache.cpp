@@ -317,7 +317,7 @@ llama_kv_cache::llama_kv_cache(
     const char * o_kt_rev = llama_moe_get_opt("kv-tail");
     const bool   tail_req = o_kt_rev && atoi(o_kt_rev) != 0;
     const bool   tm_base = o_tm && atoi(o_tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v &&
-                           (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_BF16 || type_k == GGML_TYPE_F32 || ggml_is_quantized(type_k)) && !share;
+                           (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_BF16 || type_k == GGML_TYPE_F32 || type_k == GGML_TYPE_F8_E4M3 || ggml_is_quantized(type_k)) && !share;   // f8_e4m3: whole 1-byte elements (W10 Inkling -ctk/-ctv f8_e4m3 fell back to a KV buffer of its own, 16 GiB cudaMalloc on an 8 GB card)
     // kv-token-major=2 without the tail: cell c in row kv_size-1-c (reversed). The tail keeps forward rows (cell c is row c): its record sits in front of the
     // experts and grows toward them (fork/docs/kv-grow.md). A sparse-attention indexer (GLM5-Next, DeepSeek 3.2, Qwen4Exp) addresses its K rows by CELL number
     // (k-pool gathers and scatters, mask columns): with reversed rows those reads were wrong and GLM answered '!!!!' (2026-10-17), so reversed rows are refused there.
