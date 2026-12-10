@@ -3892,6 +3892,13 @@ bool llama_kv_cache_context::next() {
     return true;
 }
 
+// fork: this thread's decode call runs layer-major (several layer groups): its memory replays ubatches, so their first apply keeps the window cache's cells
+void llama_kv_replay_call_set_fork(bool on);
+bool llama_kv_replay_call_fork();
+static thread_local bool t_kv_replay_call_fork = false;
+void llama_kv_replay_call_set_fork(bool on) { t_kv_replay_call_fork = on; }
+bool llama_kv_replay_call_fork() { return t_kv_replay_call_fork; }
+
 bool llama_kv_cache_context::apply() {
     assert(!llama_memory_status_is_fail(status));
 
@@ -3909,9 +3916,9 @@ bool llama_kv_cache_context::apply() {
     });
     n_kv      = view.first;
     n_kv_rows = view.second;
-    // the first apply stores the layout; a replay puts it back (the mask is built from the cells). A call of one ubatch replays only the state it is in:
-    // no copy (the copy of every cell, both sets included, was 30M+ allocations a 1k-token answer on Inkling, one a decoded token)
-    if (kv->swa_fork() && ubatches.size() > 1) {
+    // the first apply stores the layout; a replay puts it back (the mask is built from the cells). Only a layer-major call of several ubatches replays: any other
+    // call keeps no copy (the copy of every cell, both sets included, was 30M+ allocations a 1k-token answer on Inkling, one a decoded token; one a ubatch of a prompt)
+    if (kv->swa_fork() && ubatches.size() > 1 && llama_kv_replay_call_fork()) {
         if (const auto * c = cells_fork.at(i_cur)) { kv->cells_set_fork(*c); } else { cells_fork.put(i_cur, kv->cells_get_fork()); }
     }
 
@@ -3919,7 +3926,7 @@ bool llama_kv_cache_context::apply() {
 }
 
 bool llama_kv_cache_context::replay_fork(uint32_t i) {
-    if (status != LLAMA_MEMORY_STATUS_SUCCESS || views_fork.at(i) == nullptr) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || views_fork.at(i) == nullptr || (kv->swa_fork() && ubatches.size() > 1 && cells_fork.at(i) == nullptr)) {   // no layout stored: the call was not marked (llama_kv_replay_call_set_fork)
         return false;
     }
     i_cur = i;

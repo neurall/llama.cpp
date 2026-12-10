@@ -6,6 +6,8 @@
 #include "llama-io.h"
 #include "llama-model.h"
 
+bool llama_kv_replay_call_fork();   // fork (llama-kv-cache.cpp): this thread's call runs layer-major, its ubatches replay
+
 #include <algorithm>
 #include <cassert>
 #include <climits>
@@ -2106,7 +2108,7 @@ bool llama_kv_cache_dsv4_raw_context::apply() {
             kv_swa->apply_ubatch(sinfos_write[i_next], ubatches_write[i_next]);
             return kv_swa->get_n_kv(sinfos_read[i_next]);
         });
-        if (kv_swa->swa_fork() && ubatches_write.size() > 1) {   // one ubatch: a replay finds the state it is in, no copy of every cell (as llama_kv_cache_context::apply)
+        if (kv_swa->swa_fork() && ubatches_write.size() > 1 && llama_kv_replay_call_fork()) {   // only a layer-major call replays: no other keeps a copy of every cell (as llama_kv_cache_context::apply)
             if (const auto * cl = cells_fork.at(i_next)) { kv_swa->cells_set_fork(*cl); } else { cells_fork.put(i_next, kv_swa->cells_get_fork()); }
         }
     }
@@ -2118,6 +2120,7 @@ bool llama_kv_cache_dsv4_raw_context::replay_fork(uint32_t i) {
     if (status != LLAMA_MEMORY_STATUS_SUCCESS || i >= ubatches.size() || (!ubatches_write.empty() && views_fork.at(i) == nullptr)) {
         return false;
     }
+    if (!ubatches_write.empty() && kv_swa->swa_fork() && ubatches_write.size() > 1 && cells_fork.at(i) == nullptr) { return false; }   // no layout stored: the call was not marked
     if (ctx_base_mem && !ctx_base_mem->replay_fork(i)) { return false; }
     if (ctx_swa_mem  && !ctx_swa_mem->replay_fork(i))  { return false; }
     i_next = i;
