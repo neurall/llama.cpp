@@ -4764,6 +4764,7 @@ size_t ggml_cuda_mean_scratch_fork(const ggml_tensor * dst, size_t top);      //
 size_t ggml_cuda_cumsum_scratch_fork(const ggml_tensor * dst, size_t top);    // cumsum.cu
 size_t ggml_cuda_solve_tri_scratch_fork(const ggml_tensor * dst, size_t top); // solve_tri.cu
 size_t ggml_cuda_ssm_scan_scratch_fork(const ggml_tensor * dst, size_t top);  // ssm-scan.cu
+size_t ggml_cuda_top_k_rows_scratch_fork(const ggml_tensor * dst);            // top-k-mask.cu: upstream's grouped top-k rows (QSA selection, bug-log 53)
 size_t ggml_cuda_mix_scratch_fork(const ggml_tensor * node);                  // mix-fork.cu: Inkling 2's fused depth mix (bug-log 53)
 size_t ggml_cuda_ctrl_scratch_fork(const ggml_tensor * node);                 // ctrl-fork.cu: Inkling 2's fused loop controller (bug-log 53)
 size_t ggml_cuda_hc_mix_scratch_fork(const ggml_tensor * node);               // hcmix-fork.cu: DeepSeek 4's fused hc mix (bug-log 53)
@@ -4805,7 +4806,7 @@ static size_t ggml_backend_cuda_nodes_scratch_fork(int device, const ggml_tensor
         const ggml_tensor * node = nodes[i];
         switch (node->op) {
             case GGML_OP_MUL_MAT_ID: case GGML_OP_MUL_MAT: case GGML_OP_FLASH_ATTN_EXT: case GGML_OP_TOP_K: case GGML_OP_ARGSORT:
-            case GGML_OP_SOFT_MAX: case GGML_OP_SUM: case GGML_OP_MEAN: case GGML_OP_CUMSUM: case GGML_OP_SOLVE_TRI: case GGML_OP_SSM_SCAN: break;
+            case GGML_OP_SOFT_MAX: case GGML_OP_SUM: case GGML_OP_MEAN: case GGML_OP_CUMSUM: case GGML_OP_SOLVE_TRI: case GGML_OP_SSM_SCAN: case GGML_OP_CUSTOM: break;
             default: continue;
         }
         if (prev < 0) {
@@ -4839,6 +4840,11 @@ static size_t ggml_backend_cuda_nodes_scratch_fork(int device, const ggml_tensor
             case GGML_OP_CUMSUM:         need = std::max(need, ggml_cuda_cumsum_scratch_fork(node, 0));                               break;
             case GGML_OP_SOLVE_TRI:      need = std::max(need, ggml_cuda_solve_tri_scratch_fork(node, 0));                            break;
             case GGML_OP_SSM_SCAN:       need = std::max(need, ggml_cuda_ssm_scan_scratch_fork(node, 0));                             break;
+            case GGML_OP_CUSTOM: {       // upstream's internal ops (ggml_custom_4d with an id): the grouped top-k rows takes pool memory
+                const char * id = ggml_internal_op_id(node);
+                if (id && strcmp(id, "ggml_internal_top_k_rows") == 0) { need = std::max(need, ggml_cuda_top_k_rows_scratch_fork(node)); }
+                break;
+            }
             default:                                                                                                                   break;
         }
     }

@@ -350,6 +350,21 @@ static void top_k_rows_grouped_cuda(ggml_backend_cuda_context & ctx, ggml_tensor
             extra  ? extra->nb[0]/si  : 0, extra ? extra->nb[1]/si : 0, extra ? extra->nb[2]/si : 0, extra ? extra->nb[3]/si : 0);
 }
 
+// fork (bug-log 53): what top_k_rows_grouped_cuda takes from the pool (rows_of), for the lend (ggml_backend_cuda_nodes_scratch_fork); the ungrouped path takes none
+size_t ggml_cuda_top_k_rows_scratch_fork(const ggml_tensor * dst) {
+    if (ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 1) <= 1) {
+        return 0;
+    }
+    const ggml_tensor * top_k  = dst->src[0];
+    const ggml_tensor * score  = dst->src[1];
+    const ggml_tensor * blocks = dst->src[2];
+    const int32_t n_kv    = ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 0);
+    const int     n_group = ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 1);
+    const int64_t n_pick  = blocks ? blocks->ne[1] : score ? score->ne[0] : n_kv;
+    const int64_t n_grp1  = (top_k->ne[1] + n_group - 1)/n_group;
+    return (size_t) (n_grp1*top_k->ne[2]*top_k->ne[3]*n_pick) * sizeof(uint32_t);
+}
+
 template <typename T>
 static void top_k_rows_cuda(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * top_k  = dst->src[0];
