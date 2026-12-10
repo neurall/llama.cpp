@@ -8298,6 +8298,14 @@ int32_t llama_moe_cache_kv_start_tier_fork(void) {
         return t;
     }();
     if (opt >= 0) { return opt; }
+    // each request's size picks the tier (user 2026-12-10 "size start ctx from request not model max"): a quarter of the model's maximum put Inkling 2 (1M) on q8_0
+    // from a 20k request that f16 holds 27 times over, 79 against stock's 87 o/s; the in-place conversion when a request needs it costs ~10 ms. --moe kv-start=k8v8: the old start.
+    static const bool quarter = [] { const char * e = getenv("LLAMA_KV_START_QUARTER"); return e && atoi(e) != 0; }();   // =1: the context-quarter start (A/B only)
+    if (!quarter) {
+        bool any = false;
+        for (auto & ap : mc->alias) { any = any || (!ap.kvt.empty() && ap.kv_row != 0); }
+        return any ? 0 : -1;
+    }
     static std::set<std::string> said;
     int32_t tier = -1;
     for (auto & ap : mc->alias) {
