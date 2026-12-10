@@ -159,7 +159,9 @@ int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_c
         return 0;
     }
     const ggml_tensor * down = cgraph->nodes[i];
-    if (down->op != GGML_OP_MUL_MAT || down->src[0]->type != GGML_TYPE_Q8_0 || down->src[1]->type != GGML_TYPE_F32 || down->ne[1] != 1 || ggml_nrows(down->src[1]) != 1) {
+    // a matmul with a weight scale (ggml_mul_mat_ext, upstream a38695013): the fused kernel runs it itself, without the scale pass of ggml_cuda_compute_forward
+    if (down->op != GGML_OP_MUL_MAT || down->src[0]->type != GGML_TYPE_Q8_0 || down->src[1]->type != GGML_TYPE_F32 || down->ne[1] != 1 || ggml_nrows(down->src[1]) != 1 ||
+        ggml_get_src_scale(down, 0)) {
         return 0;
     }
     int idx[4];
@@ -174,7 +176,7 @@ int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_c
     const ggml_tensor * up    = cgraph->nodes[idx[2]];
     const ggml_tensor * pre   = cgraph->nodes[idx[3]];
     if (scale->op != GGML_OP_SCALE || scale->src[0] != down || silu->op != GGML_OP_UNARY || ggml_get_unary_op(silu) != GGML_UNARY_OP_SILU || silu->src[0] != scale ||
-        up->op != GGML_OP_MUL_MAT || up->src[1] != silu || up->src[0]->type != GGML_TYPE_Q8_0 || pre->op != GGML_OP_DSV4_HC_PRE ||
+        up->op != GGML_OP_MUL_MAT || up->src[1] != silu || up->src[0]->type != GGML_TYPE_Q8_0 || ggml_get_src_scale(up, 0) || pre->op != GGML_OP_DSV4_HC_PRE ||
         !hcf_reaches(pre->src[1], up) || pre->src[0]->data != down->src[1]->data) {
         return 0;
     }
