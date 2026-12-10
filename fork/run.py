@@ -1779,11 +1779,20 @@ def power_targets(widths, spec=None, maxes=None, loud=None):
 NIGHT_CPU_KHZ = 3000000   # 2026-12-09 "cap to 3gz", kept with 32 jobs (user: "keep 32 but 3gz"); "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
 
 
+class JoinArgs(argparse.Action):
+    """-a given twice adds both (the last one alone replaced the first: -a env:LD_PRELOAD=... -a env:X=1 lost LD_PRELOAD, 2026-12-10)"""
+    def __call__(self, parser, ns, values, option_string=None):
+        setattr(ns, self.dest, ((getattr(ns, self.dest, "") or "") + " " + values).strip())
+
+
+DAY_CPU_KHZ = 3000000   # user 2026-12-10 08:20 "drop to 3g again as too loud" (after 4.37 GHz): day also capped at 3 GHz
+
+
 def apply_cpu_schedule():
     """night (22:00-09:00 or the night-now flag): cap every core's top clock at NIGHT_CPU_KHZ; day: back to the hardware maximum (sudo cpupower)"""
     try: hw = int(open("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").read())
     except OSError: return
-    want = min(hw, NIGHT_CPU_KHZ) if power_schedule() == POWER_NIGHT else hw
+    want = min(hw, NIGHT_CPU_KHZ if power_schedule() == POWER_NIGHT else DAY_CPU_KHZ)
     try: cur = int(open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq").read())
     except OSError: cur = 0
     if cur != want and subprocess.run(["sudo", "-n", "cpupower", "frequency-set", "-u", f"{want}kHz"], capture_output=True).returncode == 0:
@@ -10683,7 +10692,7 @@ def run_list(name, argv):
     ap.add_argument("-dsc", "-d", "--desc", "-from-biggest", "--from-biggest", dest="desc", action="store_true", help="biggest model files first (same-size rows keep the list order): the pool fragments with each unmount, so the big models go while it is still whole")
     ap.add_argument("-nodl", "--skip-download", dest="nodl", action="store_true", help="no check for a newer official stock release and no download: the stock already on disk (stock-latest) is used")
     ap.add_argument("-draft", "--draft", dest="draft", type=lambda v: v if v == "auto" else int(v), metavar="N|auto", help="speculative draft on OUR cells of every model that has a `draft =` file in models.ini (ds: the DSpark draft): depth N (--spec-draft-n-max N and --moe spec-depth=N, the tuner out of the loop); auto: the draft loaded, the engine's depth tuner measures 0..max and stores the settled depth in the state ini ([spec <model> + <draft>]); the row name gets -draftN / -draftauto; stock cells and models without a draft file run as before")
-    ap.add_argument("-a", "--cell-args", default="", metavar="ARGS", help="extra cell arguments for OUR cells (not stock), e.g. -a \"moe:split-f16=1\" (one moe: word per --moe key); stored in the args column of the runs, so the rows stay apart from the defaults. -nrt matches by cell, not by arguments: leave it off for an A/B")
+    ap.add_argument("-a", "--cell-args", default="", action=JoinArgs, metavar="ARGS", help="extra cell arguments for OUR cells (not stock), e.g. -a \"moe:split-f16=1\" (one moe: word per --moe key); stored in the args column of the runs, so the rows stay apart from the defaults. -nrt matches by cell, not by arguments: leave it off for an A/B")
     ap.add_argument("-pt", "--prompt-type", dest="pt", metavar="LIST", help="only the cells of these prompt types (comma list): i = input-heavy (mimo-i), io = input+output-heavy (mimo-io), o = output-heavy (mimo-o); the last word of the row name")
     ap.add_argument("-ps", "--prompt-size", dest="ps", action="append", metavar="TEST", help="run THESE sizes instead of the list's own, for the models the other filters leave (repeatable): 100k4k = the source cut at 100k tokens behind an instruction, 4000 answer tokens; 4k512 = 4k tokens, 512 answer tokens; 4096t512 = exactly 4096 prompt tokens of the model's tokenizer, 512 answer tokens; 1p10 = a prompt that fills one pass of the model's measured pass maximum, 10 answer tokens; 100k = prompt only (the list's answer length); tetrisc4k = that test with 4000 answer tokens; any other name is a test as it is")
     ap.add_argument("-ub", "--ubatch", dest="ub", metavar="LIST", help="micro-batch clamps, a comma list (4k,8k,16k; k = 1024): every selected cell once per size with the server argument -ub N, which clamps the largest micro-batch per card (the automatic one is never raised); rows are named <name>-ub<size>")
@@ -14904,7 +14913,7 @@ if __name__ == "__main__":
     cb.add_argument("-b", "--build", default="latest"); cb.add_argument("-ng", "--gpus", dest="n_gpus", type=int); cb.add_argument("-m", "--models", help="comma list of model keys of runs/onepass.csv (default all)")
     cb.add_argument("--dry", action="store_true"); cb.add_argument("--nowrite", action="store_true"); cb.add_argument("--ceil", action="store_true", help="only read the engine's one-pass ceiling (one 2k probe) and store it as maxpp")
     cb.add_argument("-nm", dest="no_pool", nargs="?", const="0", default=None, metavar="GB", help="the probes pin at most GB of the model (as run -nm): the ceiling depends on the RAM beside the pinned weights")
-    cb.add_argument("-a", dest="cell_args", default="", metavar="ARGS", help="extra cell arguments for the probes (as run -a)")
+    cb.add_argument("-a", dest="cell_args", default="", action=JoinArgs, metavar="ARGS", help="extra cell arguments for the probes (as run -a)")
     mw = sp.add_parser("memwatch", help="a server's memory to q5h/watch-DATE.log and the guard that stops it before the machine freezes (every server start runs this)")
     mw.add_argument("pid", type=int)
     mw.add_argument("log", help="the server's log file")
