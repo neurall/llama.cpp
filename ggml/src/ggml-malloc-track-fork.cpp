@@ -18,6 +18,7 @@
 #include <sys/statfs.h>
 #include <unistd.h>
 #include "ggml-pheap-fork.h"
+#include "ggml-slab-fork.h"
 #include "ggml-outside-fork.h"
 #include <cxxabi.h>
 #include <cstdarg>
@@ -165,6 +166,7 @@ void ph_on_free(char * lo, char * hi) {
     char * a = (char *) (((uintptr_t) lo + 4096 + 4095) & ~(uintptr_t) 4095), * e = (char *) (((uintptr_t) hi - 4096) & ~(uintptr_t) 4095);
     if (e > a) { (void) madvise(a, (size_t) (e - a), MADV_DONTNEED); }
 }
+void sl_setup();   // the slabs (below), set up with the heap
 bool ph_on() {
     if (g_ph_state == 0) {
         const char * v = getenv("LLAMA_PHEAP");
@@ -172,14 +174,25 @@ bool ph_on() {
         if (!va_setup()) { g_ph_state = 2; }
         g_ph.grow = ph_grow;
         g_ph.on_free = ph_on_free;
+        if (g_ph_state == 1) { sl_setup(); }
     }
     return g_ph_state == 1;
 }
 inline bool ph_owns(const void * p) { return g_va && (const char *) p >= g_ph.base && (const char *) p < __atomic_load_n(&g_ph.lim, __ATOMIC_ACQUIRE); }
+// LLAMA_SLAB_STATS=1: the heap's allocations by power of two and how often its lock was busy, the slabs' a class; printed at exit (sl_stats_print)
+bool g_st = false;
+std::atomic<uint64_t> g_st_heap[64] = {}, g_st_busy{0}, g_st_heap_free{0};
+inline void ph_lock() {
+    if (g_st && pthread_mutex_trylock(&g_ph_mu) == 0) { return; }
+    if (g_st) { g_st_busy.fetch_add(1, std::memory_order_relaxed); }
+    pthread_mutex_lock(&g_ph_mu);
+}
 void * ph_alloc(size_t n, size_t al, int * why = nullptr) {
     if (t_ph) { if (why) { *why = outside::W_NESTED; } return nullptr; }
+    if (__atomic_load_n(&g_ph_state, __ATOMIC_ACQUIRE) == 2) { if (why) { *why = outside::W_OFF; } return nullptr; }   // off (LLAMA_PHEAP=0): glibc, no lock
+    if (g_st) { g_st_heap[n ? 63 - __builtin_clzll(n) : 0].fetch_add(1, std::memory_order_relaxed); }
     t_ph = true;
-    pthread_mutex_lock(&g_ph_mu);
+    ph_lock();
     g_ph_why = 0;
     void * p = ph_on() ? ph::alloc(g_ph, n, al) : nullptr;
     if (!p && g_ph_state == 1) { g_ph_fallback++; g_ph_fallback_b += n; if (n >= g_out_min.load(std::memory_order_relaxed) && g_out_min.load(std::memory_order_relaxed) > 0) { g_req_fb += n; } }
@@ -189,10 +202,108 @@ void * ph_alloc(size_t n, size_t al, int * why = nullptr) {
     return p;
 }
 void ph_free(void * p) {
-    pthread_mutex_lock(&g_ph_mu);
+    if (g_st) { g_st_heap_free.fetch_add(1, std::memory_order_relaxed); }
+    ph_lock();
     ph::release(g_ph, p);
     pthread_mutex_unlock(&g_ph_mu);
 }
+// ---- small objects (ggml-slab-fork.h): up to 1 KiB from per-thread pages in segments the heap serves; no lock on the owner's malloc / free ----
+// LLAMA_SLAB=0: every size from the heap as before.
+slab::env g_sl;
+std::atomic<bool> g_sl_on{false};
+pthread_key_t g_sl_key;
+slab::tstate * const SL_DEAD = (slab::tstate *) 1;
+__attribute__((tls_model("initial-exec"))) thread_local slab::tstate * t_sl = nullptr;   // nullptr: not started, SL_DEAD: the thread ended (its late frees go remote)
+void * sl_raw_alloc(size_t n) { return ph_alloc(n, 16); }
+void   sl_raw_free(void * p) { ph_free(p); }
+void   sl_thread_end(void * v) { if (v && v != (void *) SL_DEAD) { slab::thread_done(g_sl, (slab::tstate *) v); } t_sl = SL_DEAD; }
+// call sites (LLAMA_SLAB_STATS=1): every 1024th malloc / calloc of a thread records its stack; at exit the sites by count with their sizes
+int frame_name(void * a, char * b, int cap);
+constexpr int ST_D = 12;   // frames kept a site, after repeats (recursion) are dropped
+struct st_site { void * st[ST_D]; int d; uint64_t n, bytes; size_t nmin, nmax; };
+constexpr int ST_SITES = 1024;
+st_site g_sites[ST_SITES];
+std::atomic_flag g_sites_lk = ATOMIC_FLAG_INIT;
+__attribute__((tls_model("initial-exec"))) thread_local unsigned t_st_cnt = 0;
+__attribute__((tls_model("initial-exec"))) thread_local bool t_st_in = false;
+__attribute__((noinline)) void st_sample_slow(size_t n) {
+    t_st_in = true;
+    void * raw[64];
+    const int dr = backtrace(raw, 64);
+    void * st[2 + ST_D]; int d = 0;   // st[2..]: the callers, a frame seen in the last 4 kept ones dropped (a recursive std::set copy filled every frame)
+    for (int f = 2; f < dr && d < ST_D; ++f) {
+        bool rep = false;
+        for (int k = d - 1; k >= 0 && k >= d - 4; --k) { if (st[2 + k] == raw[f]) { rep = true; } }
+        if (!rep) { st[2 + d++] = raw[f]; }
+    }
+    if (d > 0) {
+        uint64_t h = 1469598103934665603ull;
+        for (int f = 0; f < d; ++f) { h = (h ^ (uintptr_t) st[2 + f]) * 1099511628211ull; }
+        while (g_sites_lk.test_and_set(std::memory_order_acquire)) {}
+        for (int i = (int) (h % ST_SITES), k = 0; k < ST_SITES; ++k, i = (i + 1) % ST_SITES) {
+            st_site & z = g_sites[i];
+            const int dd = d;
+            if (z.n && (z.d != dd || memcmp(z.st, st + 2, sizeof(void *) * (size_t) dd) != 0)) { continue; }
+            if (!z.n) { z.d = dd; memcpy(z.st, st + 2, sizeof(void *) * (size_t) dd); z.nmin = n; z.nmax = n; }
+            z.n += 1024; z.bytes += (uint64_t) n * 1024; if (n < z.nmin) { z.nmin = n; } if (n > z.nmax) { z.nmax = n; }
+            break;
+        }
+        g_sites_lk.clear(std::memory_order_release);
+    }
+    t_st_in = false;
+}
+inline void st_sample(size_t n) { if (__builtin_expect(g_st, 0) && (++t_st_cnt & 1023) == 0 && !t_st_in) { st_sample_slow(n); } }
+void st_print() {
+    int idx[ST_SITES], m = 0;
+    for (int i = 0; i < ST_SITES; ++i) { if (g_sites[i].n) { idx[m++] = i; } }
+    std::sort(idx, idx + m, [](int a, int b) { return g_sites[a].n > g_sites[b].n; });
+    fprintf(stderr, "slab stats: call sites (sampled 1 in 1024 a thread), by allocations:\n");
+    for (int k = 0; k < m && k < 30; ++k) {
+        const st_site & z = g_sites[idx[k]];
+        fprintf(stderr, "slab stats: site %2d: ~%llu allocations, %zu..%zu B (mean %llu)\n", k, (unsigned long long) z.n, z.nmin, z.nmax, (unsigned long long) (z.bytes / z.n));
+        for (int f = 0; f < z.d; ++f) { char b[400]; frame_name(z.st[f], b, sizeof(b)); fprintf(stderr, "slab stats:     %s\n", b); }
+    }
+}
+void sl_stats_print() {
+    uint64_t tot = 0, cls[slab::NC];
+    for (int c = 0; c < slab::NC; ++c) { cls[c] = g_sl.n_class[c].load(); tot += cls[c]; }
+    for (slab::tstate * t = g_sl.tfree; t; t = t->nfree) { (void) t; }
+    if (slab::tstate * t = t_sl; t && t != SL_DEAD) { for (int c = 0; c < slab::NC; ++c) { cls[c] += t->n_alloc[c]; tot += t->n_alloc[c]; } }
+    fprintf(stderr, "slab stats: %llu slab allocations (threads still running not counted, but this one)\n", (unsigned long long) tot);
+    for (int c = 0; c < slab::NC; ++c) { if (cls[c] * 1000 >= tot && cls[c]) { fprintf(stderr, "slab stats:   class %5u B: %llu\n", slab::size_of_class(c), (unsigned long long) cls[c]); } }
+    uint64_t ht = 0; for (int i = 0; i < 64; ++i) { ht += g_st_heap[i].load(); }
+    fprintf(stderr, "slab stats: %llu heap allocations, %llu heap frees, lock busy %llu times\n", (unsigned long long) ht, (unsigned long long) g_st_heap_free.load(), (unsigned long long) g_st_busy.load());
+    for (int i = 0; i < 64; ++i) { if (uint64_t k = g_st_heap[i].load()) { fprintf(stderr, "slab stats:   heap %llu..%llu B: %llu\n", 1ull << i, (2ull << i) - 1, (unsigned long long) k); } }
+    st_print();
+}
+void sl_setup() {   // under g_ph_mu, once the heap is on
+    if (const char * st = getenv("LLAMA_SLAB_STATS"); st && atoi(st) != 0) { g_st = true; g_sl.stats = true; atexit(sl_stats_print); }
+    const char * v = getenv("LLAMA_SLAB");
+    if (v && v[0] == '0') { return; }
+    const size_t ngr = g_va_size / slab::G;
+    void * m = sys_mmap(nullptr, ngr, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);   // a byte a 4 KiB granule, touched where slabs are
+    if (m == MAP_FAILED || pthread_key_create(&g_sl_key, sl_thread_end) != 0) { return; }
+    g_sl.base = g_va; g_sl.map = (uint8_t *) m; g_sl.ngr = ngr; g_sl.raw_alloc = sl_raw_alloc; g_sl.raw_free = sl_raw_free;
+    g_sl_on.store(true, std::memory_order_release);
+}
+inline slab::tstate * sl_thread() {   // this thread's state; nullptr: no slabs here (off, nested in the heap, the thread ended)
+    slab::tstate * t = t_sl;
+    if (__builtin_expect(t != nullptr && t != SL_DEAD, 1)) { return t; }
+    if (t == SL_DEAD || t_ph || !g_sl_on.load(std::memory_order_acquire)) { return nullptr; }
+    t_sl = SL_DEAD;                       // while starting: a nested malloc (pthread_setspecific's own) goes to the heap
+    t = slab::thread_start(g_sl);
+    if (!t) { t_sl = nullptr; return nullptr; }
+    t_sl = t;
+    pthread_setspecific(g_sl_key, t);     // its end gives the pages back (sl_thread_end)
+    return t;
+}
+inline void * sl_alloc(size_t n) {   // nullptr: not a slab size or no slabs here
+    if (n > slab::MAXS) { return nullptr; }
+    if (slab::tstate * t = sl_thread()) { return slab::alloc(g_sl, *t, n); }
+    return nullptr;
+}
+inline slab::page * sl_page(const void * p) { return g_sl_on.load(std::memory_order_relaxed) ? slab::page_of(g_sl, p) : nullptr; }   // one map byte (p outside the range: nullptr)
+inline void sl_free(void * p, slab::page * pg) { slab::tstate * t = t_sl; slab::release(g_sl, t == SL_DEAD ? nullptr : t, p, pg); }
 size_t libc_usable(void * p) { const size_t h = ((size_t *) p)[-1]; return (h & ~(size_t) 7) - ((h & 2) ? 16 : 8); }   // glibc's chunk head: size | flags, bit 1 = mmapped
 
 // ---- outside the RAM pool (ggml-outside-fork.h; bug-log 30, user 2026-12-07: "spot allocs outside so we can catch and prevent or redir") ----
@@ -307,10 +418,11 @@ bool out_ram_map(int prot, int fl, int fd) {
 
 #define MT_EXP __attribute__((visibility("default")))   // ggml builds with hidden visibility: a hidden malloc interposes nothing
 extern "C" {
-MT_EXP void * malloc(size_t n) { int w = 0; void * p = ph_alloc(n, 16, &w); if (!p) { p = __libc_malloc(n); out_add(p, n, w); } mt_add(p, n); return p; }
+MT_EXP void * malloc(size_t n) { st_sample(n); if (void * q = sl_alloc(n)) { mt_add(q, n); return q; } int w = 0; void * p = ph_alloc(n, 16, &w); if (!p) { p = __libc_malloc(n); out_add(p, n, w); } mt_add(p, n); return p; }
 MT_EXP void   free(void * p) {
     if (!p) { return; }
     mt_del(p);
+    if (slab::page * pg = sl_page(p)) { sl_free(p, pg); return; }   // the common case first: one map byte, no lock
     if (ph_owns(p)) { ph_free(p); return; }
     if (g_out_n.load(std::memory_order_relaxed) && libc_usable(p) >= g_out_min.load(std::memory_order_relaxed)) { out_del(p); }   // only a chunk the ledger could hold
     __libc_free(p);
@@ -318,23 +430,25 @@ MT_EXP void   free(void * p) {
 MT_EXP void * calloc(size_t a, size_t b) {   // phcalloc
     size_t n;
     if (__builtin_mul_overflow(a, b, &n)) { return nullptr; }
+    st_sample(n);
+    if (void * q = sl_alloc(n)) { memset(q, 0, n); mt_add(q, n); return q; }
     int w = 0;
     void * p = ph_alloc(n, 16, &w);
     if (p) { memset(p, 0, n); } else { p = __libc_calloc(a, b); out_add(p, n, w); }
     mt_add(p, n);
     return p;
 }
-MT_EXP void * memalign(size_t al, size_t n) { int w = 0; void * p = ph_alloc(n, al, &w); if (!p) { p = __libc_memalign(al, n); out_add(p, n, w); } mt_add(p, n); return p; }
+MT_EXP void * memalign(size_t al, size_t n) { if (al <= 16) { if (void * q = sl_alloc(n)) { mt_add(q, n); return q; } } int w = 0; void * p = ph_alloc(n, al, &w); if (!p) { p = __libc_memalign(al, n); out_add(p, n, w); } mt_add(p, n); return p; }
 MT_EXP void * aligned_alloc(size_t al, size_t n) { return memalign(al, n); }
 MT_EXP int    posix_memalign(void ** out, size_t al, size_t n) { void * p = memalign(al, n); if (!p) { return 12; } *out = p; return 0; }
 MT_EXP void * valloc(size_t n) { return memalign(4096, n); }
 MT_EXP void * pvalloc(size_t n) { return memalign(4096, (n + 4095) & ~(size_t) 4095); }
-MT_EXP size_t malloc_usable_size(void * p) { return !p ? 0 : ph_owns(p) ? ph::usable(p) : libc_usable(p); }
+MT_EXP size_t malloc_usable_size(void * p) { return !p ? 0 : ph_owns(p) ? (sl_page(p) ? slab::usable(g_sl, p) : ph::usable(p)) : libc_usable(p); }
 MT_EXP void * realloc(void * q, size_t n) {
     if (!q) { return malloc(n); }
     if (n == 0) { free(q); return nullptr; }
     if (!ph_owns(q)) { mt_del(q); out_del(q); void * p = __libc_realloc(q, n); out_add(p, n, outside::W_OLD); mt_add(p, n); return p; }   // an old glibc block stays there
-    const size_t have = ph::usable(q);
+    const size_t have = sl_page(q) ? slab::usable(g_sl, q) : ph::usable(q);
     if (n <= have) { return q; }
     void * p = malloc(n);
     if (!p) { return nullptr; }
