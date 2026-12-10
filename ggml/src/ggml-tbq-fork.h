@@ -10,7 +10,7 @@
 #include <stdint.h>
 #include <math.h>
 
-#ifdef __CUDACC__
+#if defined(__CUDACC__) || defined(__HIPCC__)   // HIP clang defines __HIPCC__, not __CUDACC__ (the W10 HIP module failed: host function called from device)
 #define TBQ_HD __host__ __device__ __forceinline__
 #else
 #define TBQ_HD static inline
