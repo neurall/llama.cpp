@@ -2170,8 +2170,9 @@ static uint32_t common_auto_ctx(common_params & params) {
         LOG_INF("%s: -ccap %u cuts the automatic context %u\n", __func__, params.ctx_cap, ctx);
         ctx = std::max<uint32_t>(C1, params.ctx_cap / 256 * 256);
     }
+    ctx = std::min(ctx, trained);   // the floor C1 above can pass a small model maximum (OLMoE 4096: the log said 8192)
     LOG_INF("%s: no -c: context %u tokens = min(model max %u, the size where the KV and the context-scaled graph buffers fill %.0f%% of the expert cache VRAM)\n", __func__, ctx, trained, 100 * AUTO_CTX_SHARE);
-    return std::min(ctx, trained);
+    return ctx;
 }
 
 // -ub from the request and the card, no VRAM tiers: the compute buffer of a ubatch is probed (no_alloc, per candidate) and what it
