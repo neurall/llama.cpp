@@ -4227,7 +4227,7 @@ void ggml_cuda_mul_mat_id_begin(ggml_backend_cuda_context & ctx, ggml_tensor * d
     if (g_obs_on.load(std::memory_order_relaxed) || g_obs_prompt_on.load(std::memory_order_relaxed)) {
         ggml_cuda_obs_count(ctx, dst, dst->src[2]);
     }
-    if (zero && dst->op_params[1] != 0) {
+    if (zero && ggml_fork_mmid_neg_ids(dst) != 0) {
         // ids may be -1 (skipped experts, 2-GPU prefill): the kernels leave those rows unwritten
         CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), ctx.stream()));
     }

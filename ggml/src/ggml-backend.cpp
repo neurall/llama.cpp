@@ -3085,7 +3085,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                 // helper's own norm and QKV matmul (12 ms, independent) held back until the expert card's 24 ms split had produced the conv tail that only the LAST
                 // node of the helper's split reads.
                 static const bool xdense = !(getenv("GGML_SCHED_XSPLIT_DENSE") && atoi(getenv("GGML_SCHED_XSPLIT_DENSE")) == 0);   // on; --moe xsplit-dense=0 turns off
-                if (xdense || (first->op == GGML_OP_MUL_MAT_ID && first->op_params[9] > first->op_params[8])) {
+                if (xdense || (first->op == GGML_OP_MUL_MAT_ID && ggml_fork_mmid_range_hi(first) > ggml_fork_mmid_range_lo(first))) {
                     for (int j = 0; j < GGML_MAX_SRC; j++) {
                         struct ggml_tensor * src = node->src[j];
                         if (src == NULL || (src->buffer != NULL && src->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS)) {
@@ -3937,9 +3937,9 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
             ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
         static const bool range_async = !(getenv("GGML_SCHED_RANGE_ASYNC") && atoi(getenv("GGML_SCHED_RANGE_ASYNC")) == 0);
         const struct ggml_tensor * n0 = split->graph.nodes[0];
-        if (range_async && n0->op == GGML_OP_MUL_MAT_ID && n0->op_params[9] > n0->op_params[8] && n0->src[0] == input_cpy && input->ne[2] > 0 &&
+        if (range_async && n0->op == GGML_OP_MUL_MAT_ID && ggml_fork_mmid_range_hi(n0) > ggml_fork_mmid_range_lo(n0) && n0->src[0] == input_cpy && input->ne[2] > 0 &&
                 ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy)) {
-            const int64_t lo = n0->op_params[8], hi = std::min<int64_t>(n0->op_params[9], input->ne[2]);
+            const int64_t lo = ggml_fork_mmid_range_lo(n0), hi = std::min<int64_t>(ggml_fork_mmid_range_hi(n0), input->ne[2]);
             if (hi > lo) {
                 const size_t esz = input->nb[2];
                 const size_t off = (size_t) lo*esz;
@@ -4135,7 +4135,7 @@ static bool ggml_backend_sched_prefetch_target(ggml_backend_sched_t sched, struc
     // Measured (nsys, GLM 8k, 25% on the x4 card): without the staging the x16's upload of the layer (1 GB, 38 ms) ran in front of its compute, 229 gaps over 5 ms
     // with no kernel on either card, 8.4 s in all, the pass 20.75 s against 17.4 s with it.
     static const bool pf_split = !(getenv("GGML_PF_SPLIT") && atoi(getenv("GGML_PF_SPLIT")) == 0);
-    if (!pf_split && node->op_params[9] > node->op_params[8]) {
+    if (!pf_split && ggml_fork_mmid_range_hi(node) > ggml_fork_mmid_range_lo(node)) {
         *why = 6;
         return false;
     }
@@ -4210,8 +4210,8 @@ static size_t ggml_backend_sched_prefetch_bytes(ggml_backend_sched_t sched, cons
     static const bool compact = !(getenv("GGML_PF_COMPACT") && atoi(getenv("GGML_PF_COMPACT")) == 0);
     const size_t full = ggml_backend_buft_get_alloc_size(ggml_backend_get_default_buffer_type(sched->backends[s->backend_id]), in);
     const struct ggml_tensor * node = s->graph.nodes[0];
-    if (compact && node->op_params[9] > node->op_params[8] && in->ne[2] > 0) {
-        const int64_t lo = node->op_params[8], hi = std::min<int64_t>(node->op_params[9], in->ne[2]);
+    if (compact && ggml_fork_mmid_range_hi(node) > ggml_fork_mmid_range_lo(node) && in->ne[2] > 0) {
+        const int64_t lo = ggml_fork_mmid_range_lo(node), hi = std::min<int64_t>(ggml_fork_mmid_range_hi(node), in->ne[2]);
         const size_t tail = full > ggml_nbytes(in) ? full - ggml_nbytes(in) : 0;
         if (hi > lo) { return std::min(full, (size_t) (hi - lo)*in->nb[2] + std::max<size_t>(512, tail) + 512); }
     }
@@ -4420,7 +4420,7 @@ static void ggml_backend_sched_nan_check(ggml_backend_sched_t sched, int split_i
                 (long long) first, (long long) (t->ne[0] > 0 ? (first / t->ne[0]) % std::max<int64_t>(1, t->ne[1]) : 0),
                 (long long) (t->ne[0] * t->ne[1] > 0 ? first / (t->ne[0] * t->ne[1]) : 0));
         GGML_LOG_WARN("nan-check: op_params %d %d .. range [%d,%d); first node of the split: %s %s\n", (int) t->op_params[0], (int) t->op_params[1],
-                (int) t->op_params[8], (int) t->op_params[9], ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name);
+                (int) ggml_fork_mmid_range_lo(t), (int) ggml_fork_mmid_range_hi(t), ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name);
         for (int k = 0; k < GGML_MAX_SRC; k++) {
             const struct ggml_tensor * src = t->src[k];
             if (src == NULL) { continue; }
@@ -4569,7 +4569,7 @@ static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int sp
             (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3], ggml_type_name(t->type), (long long) bad, (long long) ggml_nelements(t),
             (long long) first, (long long) (per2 > 0 ? first / per2 : 0), (long long) (t->ne[0] > 0 ? (first / t->ne[0]) % (t->ne[1] > 0 ? t->ne[1] : 1) : 0));
     GGML_LOG_WARN("nan-node:   op_params %d %d, expert range [%d,%d); first node of the split: %s %s\n", (int) t->op_params[0], (int) t->op_params[1],
-            (int) t->op_params[8], (int) t->op_params[9], ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name);
+            (int) ggml_fork_mmid_range_lo(t), (int) ggml_fork_mmid_range_hi(t), ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name);
     if (t->op == GGML_OP_MUL_MAT_ID && t->type == GGML_TYPE_F32) {
         // which experts gave the bad values: an output row is (token, the token's n-th expert); with an expert cache's chain GGML_FORK_MMID_SRC_TABLE holds the ids, GGML_FORK_MMID_SRC_AUX the table id -> block
         const int64_t nc = t->ne[0], ns = t->ne[1];
@@ -5107,7 +5107,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         if (pf_trace && sched->n_splits > 300) {
             const ggml_tensor * mmn = s->graph.nodes[0];
             GGML_LOG_WARN("pf-trace: staged split %d card %s experts [%d,%d) issued at %lld us while launching split %d\n", target_id, ggml_backend_name(s_backend),
-                    (int) mmn->op_params[8], (int) mmn->op_params[9], (long long) (ggml_time_us() - pft_t0), pft_cur);
+                    (int) ggml_fork_mmid_range_lo(mmn), (int) ggml_fork_mmid_range_hi(mmn), (long long) (ggml_time_us() - pft_t0), pft_cur);
         }
         const int slot = R->cur;
         R->cur = (R->cur + 1) % R->n_slots;
@@ -5140,7 +5140,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         // not the whole tensor. The padding after the range is the MMQ rule of sched_copy_experts: the next expert's first bytes must not hold NaNs.
         const ggml_tensor * mm_node = s->graph.nodes[0];
         p.lo = 0; p.hi = input->ne[2];
-        if (mm_node->op_params[9] > mm_node->op_params[8]) { p.lo = mm_node->op_params[8]; p.hi = std::min<int64_t>(mm_node->op_params[9], input->ne[2]); }
+        if (ggml_fork_mmid_range_hi(mm_node) > ggml_fork_mmid_range_lo(mm_node)) { p.lo = ggml_fork_mmid_range_lo(mm_node); p.hi = std::min<int64_t>(ggml_fork_mmid_range_hi(mm_node), input->ne[2]); }
         // A slot that holds only the range (see ggml_backend_sched_prefetch_bytes) starts with expert `lo`: the tensor's data pointer is moved back by lo experts,
         // so expert id still sits at data + id x expert size. The matmul reads only ids in [lo, hi) (the others are -1), so it never leaves the slot.
         if (p.lo > 0 && need < ggml_backend_buft_get_alloc_size(ggml_backend_get_default_buffer_type(s_backend), input)) {
@@ -5312,17 +5312,17 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             const struct ggml_backend_sched_split * sj = &splits[j];
             if (sj->graph.n_nodes == 0) { continue; }
             const struct ggml_tensor * n0 = sj->graph.nodes[0];
-            if (n0->op != GGML_OP_MUL_MAT_ID || !(n0->op_params[9] > n0->op_params[8])) { continue; }
+            if (n0->op != GGML_OP_MUL_MAT_ID || !(ggml_fork_mmid_range_hi(n0) > ggml_fork_mmid_range_lo(n0))) { continue; }
             const char * dash = strrchr(n0->name, '-');
             if (dash == NULL || dash[1] < '0' || dash[1] > '9') { continue; }
             const int layer = atoi(dash + 1);
             int idx = -1;
             for (size_t i = 0; i < found.size(); i++) {
-                if (found[i].layer == layer && found[i].backend == sched->backends[sj->backend_id] && found[i].lo == n0->op_params[8]) { idx = (int) i; }
+                if (found[i].layer == layer && found[i].backend == sched->backends[sj->backend_id] && found[i].lo == ggml_fork_mmid_range_lo(n0)) { idx = (int) i; }
             }
             if (idx < 0) {
                 struct ggml_sched_chain_stat e = {};
-                e.layer = layer; e.backend = sched->backends[sj->backend_id]; e.lo = n0->op_params[8]; e.hi = n0->op_params[9];
+                e.layer = layer; e.backend = sched->backends[sj->backend_id]; e.lo = ggml_fork_mmid_range_lo(n0); e.hi = ggml_fork_mmid_range_hi(n0);
                 e.n_tokens = n0->src[2] ? n0->src[2]->ne[1] : 0;
                 idx = (int) found.size();
                 found.push_back(e); found_last.push_back(j);
@@ -5367,7 +5367,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 c.backend_id = sj->backend_id;
                 // (a stream pass: the layer's chain on a card that is not the router's starts a split of its own at its first MUL_MAT_ID, behind the copy of the
                 // hidden state: counted as dense, GLM 3.0's helper read 1247 us per token of dense where it computes 690, and its token share fell to a third)
-                c.moe = ggml_sched_split_moe(n0->op == GGML_OP_MUL_MAT_ID, cs_pass, n0->op_params[9] > n0->op_params[8], n0->name) ? 1 : 0;
+                c.moe = ggml_sched_split_moe(n0->op == GGML_OP_MUL_MAT_ID, cs_pass, ggml_fork_mmid_range_hi(n0) > ggml_fork_mmid_range_lo(n0), n0->name) ? 1 : 0;
                 c.xin = 0; c.upin = 0;
                 c.nn = sj->graph.n_nodes;
                 snprintf(c.nf, sizeof c.nf, "%s", ggml_op_name(n0->op)); snprintf(c.nl, sizeof c.nl, "%s", ggml_op_name(sj->graph.nodes[sj->graph.n_nodes - 1]->op)); c.ni[0] = 0;

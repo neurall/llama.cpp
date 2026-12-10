@@ -163,7 +163,7 @@ int main(int argc, char ** argv) {
                                     sel  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, sh.n_used, nt);
                                     tbl  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, sh.n_expert);
                                     ggml_tensor * m = ggml_mul_mat_id(ctx, w, x, *ids);
-                                    m->op_params[1] = 1;   // ids hold -1: the graph zeroes such an output first
+                                    ggml_fork_mmid_set_neg_ids(m);   // ids hold -1: the graph zeroes such an output first
                                     m->src[GGML_FORK_MMID_SRC_TABLE] = sel;
                                     m->src[GGML_FORK_MMID_SRC_AUX]   = tbl;
                                     return m;

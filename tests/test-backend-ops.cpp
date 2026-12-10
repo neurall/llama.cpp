@@ -8369,7 +8369,7 @@ struct test_mul_mat_id_unit : public test_case {
 
         ggml_tensor * out = ggml_mul_mat_id(ctx, w, x, ids);
         if (n_tokens > 1) {
-            out->op_params[1] = 1; // zero the outputs first, as the graph does for a pass of several tokens
+            ggml_fork_mmid_set_neg_ids(out); // zero the outputs first, as the graph does for a pass of several tokens
         }
         if (with_table) {
             // the CPU takes the table slot for its host table (ggml-cpu.c: a pick runs there when its entry equals the absent value, op_params slot 10, 0 here): the expert ids sit in
