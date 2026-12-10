@@ -1986,7 +1986,7 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
         return 0;
     }
     for (int k = 0; k < n; ++k) {
-        if (cgraph->nodes[ic + k]->op != ops[k]) {
+        if (cgraph->nodes[ic + k]->op != ops[k] || ggml_get_src_scale(cgraph->nodes[ic + k], 0)) {   // fork, a matmul with a scale: the fused kernel runs the matmul itself, so the scale pass of ggml_cuda_compute_forward (ggml_cuda_op_mul_mat_scale: the weight scale of ggml_mul_mat_ext, upstream a38695013) would not run
             return 0;
         }
     }
@@ -3101,6 +3101,9 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             }
             if (dst->src[1] != glu || ggml_is_empty(dst)) {
                 continue;
+            }
+            if (ggml_get_src_scale(dst, 0)) {   // fork: the fused kernel runs the matmul itself, so the scale pass of ggml_cuda_compute_forward (ggml_cuda_op_mul_mat_scale: the weight scale of ggml_mul_mat_ext, upstream a38695013) would not run
+                break;
             }
             int idxs[2] = { i, j };
             const ggml_op ops[2] = { GGML_OP_GLU, dst->op };

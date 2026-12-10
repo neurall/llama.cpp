@@ -76,6 +76,29 @@ int main() {
         const ggml_tensor * ck[2];
         CHECK(ggml_ctrl_keep_fork(cm, ck) == 2 && ck[0] == cur && ck[1] == stack);
     }
+    // the controller matches; with a weight scale on a matmul (ggml_mul_mat_ext, upstream a38695013) it does not: the fused kernel runs the matmuls
+    // itself, and the scale pass after a matmul (ggml_cuda_compute_forward) would not run
+    for (const int scaled : { 0, 1, 2 }) {   // none, W_forget, W_down
+        const int E = 64, T = 2, R = 32;
+        ggml_tensor * c  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, E, T);
+        ggml_tensor * mg = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, E, T);
+        ggml_tensor * wd = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2*E, R);
+        ggml_tensor * wg = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, R, E);
+        ggml_tensor * wf = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, R, E);
+        ggml_tensor * s  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
+        ggml_tensor * rc = ggml_rms_norm(ctx, c, 1e-6f);
+        ggml_tensor * g  = ggml_concat(ctx, rc, ggml_rms_norm(ctx, mg, 1e-6f), 0);
+        ggml_tensor * h  = scaled == 2 ? ggml_mul_mat_ext(ctx, wd, g, s, nullptr) : ggml_mul_mat(ctx, wd, g);
+        ggml_tensor * fg = ggml_tanh(ctx, scaled == 1 ? ggml_mul_mat_ext(ctx, wf, h, s, nullptr) : ggml_mul_mat(ctx, wf, h));
+        ggml_tensor * gn = ggml_tanh(ctx, ggml_mul_mat(ctx, wg, h));
+        ggml_tensor * out = ggml_add(ctx, ggml_sub(ctx, c, ggml_mul(ctx, fg, c)), ggml_mul(ctx, gn, mg));
+        ggml_cgraph * gc = ggml_new_graph(ctx);
+        ggml_build_forward_expand(gc, out);
+        ggml_ctrl_match_fork cm;
+        const bool hit = ggml_ctrl_match_fork_at(gc, node_index(gc, rc), cm);
+        printf("loop controller, scale on %s: %s\n", scaled == 0 ? "no matmul" : scaled == 1 ? "W_forget" : "W_down", hit ? "fused" : "apart");
+        CHECK(hit == (scaled == 0));
+    }
 
     // the allocator with the deps as the scheduler adds them (a view node after mm2 whose sources are the kept tensors): mm2 shares no byte with them
     ggml_backend_load_all();
