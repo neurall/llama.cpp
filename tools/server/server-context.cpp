@@ -5353,8 +5353,13 @@ private:
             // fork: NaN logits sample token 0 for ever: a '!!!!' answer at a fine speed, and nobody is told. At every token (a scan of the
             // vocabulary, far under 1% of a token) they fail the request with the reason instead.
             if (true) {   // every token (bug-log 29b: name the first bad token; a scan of the vocabulary is about 30 us against a token of tens of ms)
-                const float * lg = llama_get_logits_ith(slot.ctx_tgt, tok_idx);
-                const int     nv = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(slot.ctx_tgt)));
+                // a row the backend sampler wrote holds only its candidates (llama_get_sampled_logits_count_ith); the rest of the row is memory nobody
+                // wrote, and reading it as logits failed sound answers (Inkling 2 Mini + DSpark: "NaN at generated token 0", no NaN in any graph node
+                // under GGML_SCHED_NAN_CHECK=1, and only as the reused memory happened to hold one)
+                const float * sl = llama_get_sampled_logits_ith(slot.ctx_tgt, tok_idx);
+                const float * lg = sl ? sl : llama_get_logits_ith(slot.ctx_tgt, tok_idx);
+                const int     nv = sl ? (int) llama_get_sampled_logits_count_ith(slot.ctx_tgt, tok_idx)
+                                      : llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(slot.ctx_tgt)));
                 bool bad = false;
                 for (int i = 0; lg && i < nv; ++i) { bad = bad || std::isnan(lg[i]); }
                 if (bad) {
