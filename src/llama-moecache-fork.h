@@ -15,7 +15,7 @@
 //  - an I32 table[512] maps expert id -> slot, or n_slots when uncached.
 //    One copy on device (read by get_rows to remap ids for the cache-side
 //    mul_mat_id chain) and one on host (read by the CPU mul_mat_id via
-//    src[3] to SKIP cached ids, zeroing their dst rows).
+//    GGML_FORK_MMID_SRC_TABLE to SKIP cached ids, zeroing their dst rows).
 //  - the two down-projection outputs are summed; uncached ids contribute 0
 //    through the cache chain (zero slot) and cached ids contribute 0 through
 //    the CPU chain (skip), so the result is exact.
@@ -73,7 +73,7 @@ struct llama_moe_cache_layer_fork {
     ggml_tensor * host_table = nullptr;
 
     // router prediction (LLAMA_MOE_CACHE_PRED): the next layer's router weights; the graph applies
-    // them to this layer's MoE input and hands the logits to the CPU expert op (src[4])
+    // them to this layer's MoE input and hands the logits to the CPU expert op (GGML_FORK_MMID_SRC_AUX)
     ggml_tensor * pred_w = nullptr;
     // learned predictors: pred_all (fp16 [n_embd, n_expert * pred_ahead]; block k initialized from the router of layer
     // il+1+k) predicts that layer's router logits from this layer's MoE input and is trained in the
@@ -245,7 +245,7 @@ struct llama_kv_tail_stat_fork {
 std::vector<llama_kv_tail_stat_fork> llama_moe_cache_kv_tail_stats_fork(bool reset);
 void llama_moe_cache_kv_tail_report_fork(const char * when);   // the same as one log line per card (info level)
 bool    llama_moe_cache_active_fork();
-bool    llama_moe_cache_wants_probs_fork();   // --moe policy=r: the gate op of every cached layer also gets the router probabilities (src[6]) for the relevance score
+bool    llama_moe_cache_wants_probs_fork();   // --moe policy=r: the gate op of every cached layer also gets the router probabilities (GGML_FORK_MMID_SRC_PROBS) for the relevance score
 // startup probe: how many reader threads reach 95% of the CPU's RAM read rate (0: not measured)
 int32_t llama_moe_cache_cpu_sat_threads_fork();
 // live cache state for llama_get_tuning_info(): false when the cache is off

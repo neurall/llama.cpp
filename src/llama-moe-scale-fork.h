@@ -27,7 +27,7 @@ static inline ggml_tensor * moe_expert_scale_fork(ggml_context * ctx, ggml_tenso
 }
 
 // the expert product under such a scale (this file's multiply, or build_lora_mm_id's: mul(mm, get_rows(...))), else t: the node the expert cache's host
-// fields belong on (the skip table src[3] with its cache-absent slot, the predictor src[4], the router probabilities src[6], the CPU placement). Set on the scale's
+// fields belong on (the skip table with its cache-absent slot, the predictor, the router probabilities: GGML_FORK_MMID_SRC_*, the CPU placement). Set on the scale's
 // multiply, the host product of Inkling 2's NVFP4 layers had no table: the CPU computed every pick, the card's picks too, and the merge with the card's
 // chain counted those twice (the decode chain: small prompt calls such as a 12k prompt's last 4 tokens, decode with --moe bell=0; 2026-11-26).
 // test: tests/test-moe-scale-fork.cpp

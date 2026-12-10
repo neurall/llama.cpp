@@ -4284,8 +4284,8 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         }
 
         if (ggml_cuda_should_use_mmq(src0->type, cc, ne12, /*n_experts=*/ne02)) {
-            // fork: src[3] the expert ids, src[4] the table id -> block of an expert cache (graph: the cache chain); ids (src[2]) are the blocks, for the kernels that read them directly
-            ggml_cuda_mul_mat_q(ctx, src0, src1, dst->src[4] ? dst->src[3] : ids, dst, scale_fold ? &fusion : nullptr, dst->src[4]);
+            // fork: GGML_FORK_MMID_SRC_TABLE the expert ids, GGML_FORK_MMID_SRC_AUX the table id -> block of an expert cache (graph: the cache chain); ids (src[2]) are the blocks, for the kernels that read them directly
+            ggml_cuda_mul_mat_q(ctx, src0, src1, dst->src[GGML_FORK_MMID_SRC_AUX] ? dst->src[GGML_FORK_MMID_SRC_TABLE] : ids, dst, scale_fold ? &fusion : nullptr, dst->src[GGML_FORK_MMID_SRC_AUX]);
             return scale_fold;
         }
 
@@ -4318,12 +4318,12 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     ggml_cuda_pool_alloc<int32_t> ids_buf_dev(ctx.pool(), 2*ne_get_rows);
 
     // fork: an expert cache's table (see above): the expert ids and their blocks; a host loop over the blocks of a pool costs blocks x tokens per matmul
-    const ggml_tensor * ids_sort = dst->src[4] ? dst->src[3] : ids;
-    const int64_t n_sort = dst->src[4] ? dst->src[4]->ne[1] : ne02;
+    const ggml_tensor * ids_sort = dst->src[GGML_FORK_MMID_SRC_AUX] ? dst->src[GGML_FORK_MMID_SRC_TABLE] : ids;
+    const int64_t n_sort = dst->src[GGML_FORK_MMID_SRC_AUX] ? dst->src[GGML_FORK_MMID_SRC_AUX]->ne[1] : ne02;
     std::vector<int32_t> expert_block;
-    if (dst->src[4]) {
+    if (dst->src[GGML_FORK_MMID_SRC_AUX]) {
         expert_block.resize(n_sort);
-        CUDA_CHECK(cudaMemcpyAsync(expert_block.data(), dst->src[4]->data, n_sort*sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaMemcpyAsync(expert_block.data(), dst->src[GGML_FORK_MMID_SRC_AUX]->data, n_sort*sizeof(int32_t), cudaMemcpyDeviceToHost, stream));
     }
 
     std::vector<int32_t> tokens_per_expert(n_sort);
@@ -8951,7 +8951,7 @@ static void ggml_backend_cuda_mmvq_tune_fork(const ggml_tensor * w) {
 }
 
 // fork: the expert kernels read a view whose nb[2] is a unit smaller than an expert, with unit offsets as ids: MMVQ steps by nb[2] / block bytes, and for
-// several tokens MMQ and the sorted path take the logical ids and the table (src[3], src[4]) and size their grid by the table's experts, not by ne[2]
+// several tokens MMQ and the sorted path take the logical ids and the table (GGML_FORK_MMID_SRC_TABLE, GGML_FORK_MMID_SRC_AUX) and size their grid by the table's experts, not by ne[2]
 // (test-backend-ops MUL_MAT_ID unit cases). The expert pool may then use unit views (--moe pool-v2, fork/docs/pool-v2.md); float experts keep block views (mmf)
 static bool ggml_backend_cuda_unit_views_fork(void) {
     return true;

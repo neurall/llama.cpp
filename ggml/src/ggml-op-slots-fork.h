@@ -19,11 +19,22 @@
 #define GGML_FORK_SLOT_MMID_NEG_IDS      1  // MUL_MAT_ID: ids may be -1 (an expert this card does not compute): the output is zeroed first
 #define GGML_FORK_SLOT_MMID_RANGE_LO     8  // MUL_MAT_ID: the card's expert range [lo, hi) of the multi-GPU prompt split (hi <= lo: all)
 #define GGML_FORK_SLOT_MMID_RANGE_HI     9
-#define GGML_FORK_SLOT_MMID_CACHE_ABSENT 10 // MUL_MAT_ID with src[3] (the MoE cache's host table): the table's value of an expert not on the card
+#define GGML_FORK_SLOT_MMID_CACHE_ABSENT 10 // MUL_MAT_ID with a host table (GGML_FORK_MMID_SRC_TABLE): the table's value of an expert not on the card
 #define GGML_FORK_SLOT_MASK_N_KV         15 // the KQ mask input (GGML_OP_NONE): the cells its graph's K/V views cover (can_reuse_kq_mask); not 0, which
                                             // upstream's own NONE nodes use (hexagon fences)
 #define GGML_FORK_SLOT_BELL_PTR          0  // MOE_BELL, MOE_ROWS (fork ops): the struct ggml_bell pointer, two slots
 #define GGML_FORK_SLOT_BELL_COUNT_ONLY   2  // MOE_BELL: count only (every expert of the layer in its slots): slots and picks, no sequence
+
+// fork: the src slots the expert cache gives a MUL_MAT_ID, counted down from the top: upstream fills srcs from the bottom (its MUL_MAT_ID takes src[3] and
+// src[4] for the quant scales since a38695013, ggml_mul_mat_id_ext / ggml_get_src_scale, where the fork's table and predictor were). fork/op-slot-check fails
+// when upstream code reads or writes one of these slots of a MUL_MAT_ID.
+#define GGML_FORK_MMID_SRC_TABLE (GGML_MAX_SRC - 1)  // the host chain's skip table (expert -> card block, or the absent value); a cache chain's picks by expert (sel)
+#define GGML_FORK_MMID_SRC_AUX   (GGML_MAX_SRC - 2)  // a cache chain's table expert -> block (dev_table); the host chain's predictor hand-off
+#define GGML_FORK_MMID_SRC_PICKS (GGML_MAX_SRC - 3)  // every pick of the layer (ids_all), for the observer
+#define GGML_FORK_MMID_SRC_PROBS (GGML_MAX_SRC - 4)  // the router's probabilities (policy r)
+#if GGML_MAX_SRC - 4 <= 4
+#error "the fork's MUL_MAT_ID src slots meet upstream's (src[0..4]: as, b, ids, scale_as, scale_b)"
+#endif
 
 // Reviewed overlaps, printed by fork/op-slot-check instead of failed (fork op, slot, upstream op whose accesses are reviewed, why):
 // op-slot-reviewed: MUL_MAT_ID 1 MUL_MAT the hint of a MUL_MAT reaches our flag only through a slice of the MUL_MAT_ID, which ggml_fork_mm_slice_params clears, and the fused gate/up check, which reads it on a MUL_MAT only (574af86934)

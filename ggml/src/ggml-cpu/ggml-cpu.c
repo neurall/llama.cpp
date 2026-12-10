@@ -1670,7 +1670,7 @@ static void * incr_ptr_aligned(void ** p, size_t size, size_t align) {
 // bytes one host-expert MUL_MAT_ID reads from RAM: one src0 matrix per distinct uncached expert
 static size_t ggml_moe_host_bytes(const struct ggml_tensor * dst) {
     const struct ggml_tensor * ids = dst->src[2];
-    const int32_t * tbl   = (const int32_t *) dst->src[3]->data;
+    const int32_t * tbl   = (const int32_t *) dst->src[GGML_FORK_MMID_SRC_TABLE]->data;
     const int32_t   dummy = ggml_fork_mmid_cache_absent(dst);
     const int64_t   n_as  = dst->src[0]->ne[2];
     // an expert counts once however many tokens use it: a seen flag per expert (O(tokens x used), was a rescan of every earlier slot)
@@ -1838,14 +1838,14 @@ static void ggml_compute_forward_mul_mat_id_impl(
         // initialize matrix_row_counts
         memset(matrix_row_counts, 0, n_as*sizeof(int64_t));
 
-        // llama MoE expert cache: when src[3] is set it is an I32 table mapping
+        // llama MoE expert cache: when GGML_FORK_MMID_SRC_TABLE is set it is an I32 table mapping
         // expert id -> device cache slot, with op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT] holding the "not
         // cached" dummy value. Cached ids are served by the device-side cache
         // chain, so this op skips them and zeroes their dst rows instead.
         const int32_t * moe_tbl   = NULL;
         int32_t         moe_dummy = 0;
-        if (dst->src[3]) {
-            moe_tbl   = (const int32_t *) dst->src[3]->data;
+        if (dst->src[GGML_FORK_MMID_SRC_TABLE]) {
+            moe_tbl   = (const int32_t *) dst->src[GGML_FORK_MMID_SRC_TABLE]->data;
             moe_dummy = ggml_fork_mmid_cache_absent(dst);
         }
 
@@ -1871,9 +1871,9 @@ static void ggml_compute_forward_mul_mat_id_impl(
         {
             void * moe_obs_ud = NULL;
             ggml_moe_obs_cb_t moe_obs_cb = ggml_get_moe_obs_callback(&moe_obs_ud);
-            // LLAMA_MOE_DEFER: the immediate op carries the layer's full ids in src[5]; deferred ops don't observe
+            // LLAMA_MOE_DEFER: the immediate op carries the layer's full ids in GGML_FORK_MMID_SRC_PICKS; deferred ops don't observe
             if (moe_obs_cb && ggml_fork_obs_node(dst) && strncmp(dst->name, "ffn_moe_defer", 13) != 0) {
-                moe_obs_cb(src0->name, dst->src[5] ? dst->src[5] : ids, dst, moe_obs_ud);
+                moe_obs_cb(src0->name, dst->src[GGML_FORK_MMID_SRC_PICKS] ? dst->src[GGML_FORK_MMID_SRC_PICKS] : ids, dst, moe_obs_ud);
             }
         }
 
@@ -1972,7 +1972,7 @@ static void ggml_compute_forward_mul_mat_id_impl(
             const char * e = getenv("GGML_MOE_CCX_SPLIT");
             ccx_split = e ? atoi(e) : 0;
         }
-        if (ccx_split > 0 && dst->src[3] && nth >= ccx_split) {
+        if (ccx_split > 0 && dst->src[GGML_FORK_MMID_SRC_TABLE] && nth >= ccx_split) {
             // GGML_MOE_CCX_SPLIT=D: D L3 domains; threads [d*nth/D, (d+1)*nth/D) compute rows [d*nr0/D, (d+1)*nr0/D)
             const int     D    = ccx_split;
             const int     side = ith * D / nth;
@@ -2018,16 +2018,16 @@ static void ggml_compute_forward_mul_mat_id_impl(
     ggml_compute_forward_mul_mat_id_scale(params, dst);
 }
 
-// llama MoE expert cache: the host matmuls of uncached experts (src[3] = slot table) are the phases
+// llama MoE expert cache: the host matmuls of uncached experts (GGML_FORK_MMID_SRC_TABLE = slot table) are the phases
 // where decode reads DDR4 for expert weights; the first thread in reports busy, the last one out idle,
 // so uploads can be timed around them
 static atomic_int g_moe_cpu_active;
 
-// A MoE cache product (src[3]: the host table, op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT]: the table's value for an expert that is not on a card) has host work when one of its picks is such
+// A MoE cache product (GGML_FORK_MMID_SRC_TABLE: the host table, op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT]: the table's value for an expert that is not on a card) has host work when one of its picks is such
 // an expert. Every pick cached, skipped or negative (fully cached layers, empty deferred runs): nothing to compute, the op only zeroes its output.
 static bool ggml_moe_host_work(const struct ggml_tensor * dst) {
     const struct ggml_tensor * ids = dst->src[2];
-    const int32_t * tbl   = (const int32_t *) dst->src[3]->data;
+    const int32_t * tbl   = (const int32_t *) dst->src[GGML_FORK_MMID_SRC_TABLE]->data;
     const int32_t   dummy = ggml_fork_mmid_cache_absent(dst);
     for (int64_t t = 0; t < ids->ne[1]; ++t) {
         for (int64_t i = 0; i < ids->ne[0]; ++i) {
@@ -2041,7 +2041,7 @@ static bool ggml_moe_host_work(const struct ggml_tensor * dst) {
 static void ggml_compute_forward_mul_mat_id(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
-    if (!dst->src[3]) {
+    if (!dst->src[GGML_FORK_MMID_SRC_TABLE]) {
         ggml_compute_forward_mul_mat_id_impl(params, dst);
         return;
     }
@@ -2061,7 +2061,7 @@ static void ggml_compute_forward_mul_mat_id(
             void * moe_obs_ud = NULL;
             ggml_moe_obs_cb_t moe_obs_cb = ggml_get_moe_obs_callback(&moe_obs_ud);
             if (moe_obs_cb && ggml_fork_obs_node(dst) && strncmp(dst->name, "ffn_moe_defer", 13) != 0) {
-                moe_obs_cb(dst->src[0]->name, dst->src[5] ? dst->src[5] : dst->src[2], dst, moe_obs_ud);
+                moe_obs_cb(dst->src[0]->name, dst->src[GGML_FORK_MMID_SRC_PICKS] ? dst->src[GGML_FORK_MMID_SRC_PICKS] : dst->src[2], dst, moe_obs_ud);
             }
         }
     } else {
@@ -3397,7 +3397,7 @@ struct ggml_cplan ggml_graph_plan(
         max_tasks = MAX(max_tasks, n_tasks);
 
         // fork: the host chain of a MoE cache layer (see below the loop)
-        if (node->op == GGML_OP_MUL_MAT_ID && node->src[3]) {
+        if (node->op == GGML_OP_MUL_MAT_ID && node->src[GGML_FORK_MMID_SRC_TABLE]) {
             const struct ggml_tensor * ids = node->src[2]->view_src ? node->src[2]->view_src : node->src[2];
             bool known = true;   // the picks are an input of this graph, so they are final now
             for (int j = 0; j < cgraph->n_nodes && known; j++) { known = cgraph->nodes[j] != ids && cgraph->nodes[j] != node->src[2]; }

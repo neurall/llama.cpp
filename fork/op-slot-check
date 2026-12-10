@@ -398,6 +398,105 @@ def space(op):
     return SPACE.get(op, op)
 
 
+# ---- src slots: the srcs the fork gives an op of upstream (ggml-op-slots-fork.h: #define GGML_FORK_<OP>_SRC_<NAME> (GGML_MAX_SRC - N)) ----
+# Upstream gave MUL_MAT_ID src[3] and src[4] to the quant scales (a38695013, ggml_mul_mat_id_ext), where the fork's expert cache kept its table and
+# predictor: no op_params check could see it. The fork's src slots count down from the top; an upstream access of one of them for the same op fails,
+# and so does a fork line that writes a src of such an op by a number of its own (not through a registry constant).
+SRC_RX = re.compile(r'(' + EXPR + r')\s*(?:->|\.)\s*src\s*\[\s*([^\[\]]+?)\s*\]')
+
+
+def max_src(ref):
+    m = re.search(r'#define\s+GGML_MAX_SRC\s+(\d+)', show(ref, 'ggml/include/ggml.h') or '')
+    return int(m.group(1)) if m else 10
+
+
+def src_registry(ref, msrc):
+    """(op, slot) -> constant name, and constant name -> slot"""
+    owned, consts = {}, {}
+    for m in re.finditer(r'#define\s+(GGML_FORK_(\w+?)_SRC_\w+)\s+\(?\s*GGML_MAX_SRC\s*-\s*(\d+)\s*\)?', show(ref, REGISTRY) or ''):
+        op = NAME_WORDS.get(m.group(2).lower(), m.group(2))
+        owned[(op, msrc - int(m.group(3)))] = m.group(1)
+        consts[m.group(1)] = msrc - int(m.group(3))
+    return owned, consts
+
+
+def src_slots(expr, consts, msrc):
+    """the src slot(s) an index expression names; None for a loop index (generic code over every src)"""
+    e = re.sub(r'\s+', '', expr)
+    if e.isdigit():
+        return {int(e)}
+    m = re.fullmatch(r'\(?GGML_MAX_SRC-(\d+)\)?', e)
+    if m:
+        return {msrc - int(m.group(1))}
+    if e in consts:
+        return {consts[e]}
+    m = re.fullmatch(r'(\d+)\+[A-Za-z_]\w*', e) or re.fullmatch(r'[A-Za-z_]\w*\+(\d+)', e)
+    if m:   # ggml_get_src_scale: src[3 + i], i 0 or 1
+        return {int(m.group(1)), int(m.group(1)) + 1}
+    return None
+
+
+def scan_src(ctx, consts, msrc, want=None, lineset=None):
+    """src accesses (op, slot, kind, line_no, text, by_constant) of the slots in want (all when None)"""
+    out = []
+    for i, line in enumerate(ctx.lines):
+        if 'src' not in line or (lineset is not None and i + 1 not in lineset):
+            continue
+        for m in SRC_RX.finditer(line):
+            slots = src_slots(m.group(2), consts, msrc)
+            if not slots or (want is not None and not slots & want):
+                continue
+            w = bool(re.match(r'\s*=(?!=)', line[m.end():]))
+            by_const = re.sub(r'\s+', '', m.group(2)) in consts
+            for op in sorted(ctx.ops_of(m.group(1), i)):
+                for sl in sorted(slots if want is None else slots & want):
+                    out.append((op, sl, 'w' if w else 'r', i + 1, ctx.raw[i].strip(), by_const))
+    return out
+
+
+def check_src(fref, upref, base, fn2op_f, fn2op_u, consts_op, show_list):
+    """the src-slot check; returns the number of failures"""
+    msrc = max_src(fref)
+    owned, consts = src_registry(fref, msrc)
+    ops = {op for op, _ in owned}
+    want = {sl for _, sl in owned}
+    up_hits = []
+    if owned:
+        listing = git('grep', '-l', '-E', r'src\s*\[', upref, '--', *EXTS, ':!vendor')
+        for p in [l.split(':', 1)[1] for l in listing.splitlines() if ':' in l]:
+            text = show(upref, p)
+            if text is None or not re.search(r'src\s*\[\s*(?:\d+\s*\+|[A-Za-z_]\w*\s*\+\s*\d|GGML_MAX_SRC|' + '|'.join(str(x) for x in sorted(want)) + r')', text):
+                continue
+            for op, sl, kind, ln, txt, _ in scan_src(Ctx(p, text, fn2op_u, consts_op), {}, msrc, want):
+                if op in ops and (op, sl) in owned:
+                    up_hits.append((op, sl, kind, p, ln, txt))
+    # fork lines: a write of a src of an op with registered slots (or of an unknown op) by a number of its own
+    unreg = []
+    listing = git('grep', '-l', '-E', r'src\s*\[', *([fref] if fref else []), '--', *EXTS, ':!vendor')
+    paths = [l.split(':', 1)[1] if fref else l for l in listing.splitlines() if (':' in l or not fref)]
+    added = added_lines(base, fref, paths)
+    for p in paths:
+        if not added.get(p):
+            continue
+        text = show(fref, p)
+        if text is None:
+            continue
+        for op, sl, kind, ln, txt, by_const in scan_src(Ctx(p, text, fn2op_f, consts_op), consts, msrc, None, added[p]):
+            if kind == 'w' and not by_const and sl >= 3 and (op in ops or op == '?') and not re.search(r'op-slot:\s*upstream', txt):
+                unreg.append((op, sl, p, ln, txt))
+    if show_list:
+        print('\nfork src slots (registry):')
+        for (op, sl), name in sorted(owned.items()):
+            print(f'  {op:16s} src[{sl}]  {name}')
+    for op, sl, kind, p, ln, txt in up_hits:
+        print(f'\nSRC OVERLAP {op} src[{sl}] ({owned[(op, sl)]}): upstream {"writes" if kind == "w" else "reads"} it at {p}:{ln}  {txt[:110]}')
+    for op, sl, p, ln, txt in unreg:
+        print(f'\nSRC UNREGISTERED fork write of {op} src[{sl}] by number at {p}:{ln}: use a GGML_FORK_*_SRC_ constant (op-slot: upstream if upstream\'s meaning)  {txt[:100]}')
+    print(f'src slots: {len(owned)} fork slots ({", ".join(f"{o} src[{sl}]" for (o, sl) in sorted(owned))}), {len(up_hits)} upstream access(es) of them, '
+          f'{len(unreg)} unregistered fork write(s)')
+    return len(up_hits) + len(unreg)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--fork', default='HEAD')
@@ -522,6 +621,7 @@ def main():
         print(f'\nUNRESOLVED fork write ({op}, slot {slot}) {p}:{ln}: name the op or the slot (op-slot: OP / a GGML_FORK_SLOT_ constant)  {txt[:100]}')
 
     bad = len(overlaps) + len(unregistered) + (len(unknown) if not a.overlap_only else 0)
+    bad += check_src(fref, a.upstream, base, fn2op_f, fn2op_u, consts, a.list)
     n_owned = len([k for k, v in owned.items() if k[1] not in ('all', '?')])
     print(f'\n{"FAIL" if bad else "OK"}: {n_owned} fork slots, {len(fork_acc)} fork accesses, {len(up_acc)} upstream accesses of the same ops; '
           f'{len(overlaps)} overlap(s), {len(reviewed_hits)} reviewed, {len(changed_hits)} changed in the fork, {len(unregistered)} unregistered, {len(unknown)} unresolved')

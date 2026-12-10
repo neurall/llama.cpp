@@ -17,6 +17,7 @@
 
 #include "ggml.h"
 #include "ggml-fork.h"   // fork API
+#include "../ggml/src/ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
@@ -8315,7 +8316,7 @@ struct test_mul_mat_id_shared : public test_case {
 
 // MUL_MAT_ID over a classless expert pool: the experts sit at unit offsets of one buffer, read through a view whose expert stride nb[2] is one unit
 // (smaller than an expert), so the ids are unit offsets. with_table adds what the expert-cache chain gives a pass of several tokens (llama-graph mc_mm):
-// the expert ids and the table expert -> unit (src[3], src[4]), which CUDA's MMQ and sorted path read instead of the ids.
+// the expert ids and the table expert -> unit (GGML_FORK_MMID_SRC_TABLE, GGML_FORK_MMID_SRC_AUX), which CUDA's MMQ and sorted path read instead of the ids.
 struct test_mul_mat_id_unit : public test_case {
     const ggml_type type_a;
     const int n_expert;
@@ -8371,14 +8372,14 @@ struct test_mul_mat_id_unit : public test_case {
             out->op_params[1] = 1; // zero the outputs first, as the graph does for a pass of several tokens
         }
         if (with_table) {
-            // the CPU takes src[3] for its host table (ggml-cpu.c: a pick runs there when its entry equals the absent value, op_params slot 10, 0 here): the expert ids sit in
+            // the CPU takes the table slot for its host table (ggml-cpu.c: a pick runs there when its entry equals the absent value, op_params slot 10, 0 here): the expert ids sit in
             // rows n_units long and zero past the picks, so every unit offset (n_used and up) reads a 0 and the reference computes every pick
             sel = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_units(), n_tokens);
             ggml_set_name(sel, "sel");
             table = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, n_expert);
             ggml_set_name(table, "table");
-            out->src[3] = ggml_view_2d(ctx, sel, n_used, n_tokens, sel->nb[1], 0);
-            out->src[4] = table;
+            out->src[GGML_FORK_MMID_SRC_TABLE] = ggml_view_2d(ctx, sel, n_used, n_tokens, sel->nb[1], 0);
+            out->src[GGML_FORK_MMID_SRC_AUX]   = table;
         }
         ggml_set_name(out, "out");
 

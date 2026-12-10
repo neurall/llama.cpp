@@ -64,7 +64,7 @@ int main() {
         ggml_tensor * r  = moe_expert_scale_fork(ctx, mm, ts, tid, [](ggml_tensor * t) { return t; });
         ggml_tensor * p  = on_product ? moe_scaled_product_fork(r) : r;
         n_pin += p != (on_product ? mm : r);   // the helper must find the product under the scale
-        p->src[3] = ttb;
+        p->src[GGML_FORK_MMID_SRC_TABLE] = ttb;
         ggml_fork_mmid_set_cache_absent(p, dummy);
         return r;
     };
