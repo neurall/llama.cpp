@@ -5360,10 +5360,13 @@ private:
                 const float * lg = sl ? sl : llama_get_logits_ith(slot.ctx_tgt, tok_idx);
                 const int     nv = sl ? (int) llama_get_sampled_logits_count_ith(slot.ctx_tgt, tok_idx)
                                       : llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(slot.ctx_tgt)));
-                bool bad = false;
-                for (int i = 0; lg && i < nv; ++i) { bad = bad || std::isnan(lg[i]); }
+                int n_nan = 0, i_nan = -1;
+                for (int i = 0; lg && i < nv; ++i) { if (std::isnan(lg[i])) { if (i_nan < 0) { i_nan = i; } ++n_nan; } }
+                const bool bad = n_nan > 0;
                 if (bad) {
                     SLT_ERR(slot, "NaN logits at generated token %d: the engine computed garbage, the request fails (a debug run: --moe verify=1, GGML_SCHED_NAN_CHECK=1)\n", (int) slot.stats.n_gen);
+                    SLT_ERR(slot, "NaN logits: %d of %d values, first at %d, in the %s row (output index %d, i_batch %d, off %d)\n", n_nan, nv, i_nan,
+                            sl ? "backend-sampled" : "raw", tok_idx, slot.i_batch, off);
                     send_error(slot, "the model produced NaN logits: an engine bug, see the server log", ERROR_TYPE_SERVER);
                     slot.i_batch = -1;
                     slot.release();
