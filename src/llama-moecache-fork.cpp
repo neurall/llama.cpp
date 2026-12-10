@@ -23403,6 +23403,10 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     g_pp_save_us = 0.0;
     g_pp_cs_reported = false;
     g_pp_last_n.store(n_tokens, std::memory_order_relaxed); g_pp_last_ub.store(ub_max, std::memory_order_relaxed);
+    // no call learns with an earlier call's features: one that returns below unplanned learns nothing (the report needs phi[1] > 0). Left set, the 128-token call
+    // after Inkling's 9344-token prompt pass (DSpark draft) was learned as a pass of 9344 ("INV phi: stream: features for 9344 tokens, the pass had 128")
+    for (auto & f : g_pp_phi) { f[1] = 0.0; }
+    g_pp_pick = -1;
     // a refused chain (g_pp_short) only takes the chain arm out below: the other arms are still decided (llama_moe_cache_pp_short_fork)
     if (!mc || !pp_chain_on() || !g_prompt_call.load(std::memory_order_relaxed) || g_pp_dec.load(std::memory_order_relaxed) || !mb_is_auto() || ub_max == 0 || mc->n_links <= 0) {
         return;
