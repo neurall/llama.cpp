@@ -28,6 +28,7 @@
 #include "ggml-fence-ledger-fork.h"
 #include "ggml-hazard-fork.h"
 #include "ggml-impl.h"
+#include "ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 
 #include <assert.h>
 #include <limits.h>
@@ -4570,7 +4571,7 @@ static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int sp
     GGML_LOG_WARN("nan-node:   op_params %d %d, expert range [%d,%d); first node of the split: %s %s\n", (int) t->op_params[0], (int) t->op_params[1],
             (int) t->op_params[8], (int) t->op_params[9], ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name);
     if (t->op == GGML_OP_MUL_MAT_ID && t->type == GGML_TYPE_F32) {
-        // which experts gave the bad values: an output row is (token, the token's n-th expert); with an expert cache's chain src[3] holds the ids, src[4] the table id -> block
+        // which experts gave the bad values: an output row is (token, the token's n-th expert); with an expert cache's chain GGML_FORK_MMID_SRC_TABLE holds the ids, GGML_FORK_MMID_SRC_AUX the table id -> block
         const int64_t nc = t->ne[0], ns = t->ne[1];
         std::vector<int64_t> where;
         std::map<int64_t, int64_t> per_col;
@@ -4587,7 +4588,7 @@ static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int sp
         std::string cols;
         for (const auto & c : per_col) { if (cols.size() < 160) { cols += " " + std::to_string(c.first) + ":" + std::to_string(c.second); } }
         GGML_LOG_WARN("nan-node:   bad values per column (column:count):%s\n", cols.c_str());
-        const struct ggml_tensor * ids_t = t->src[4] ? t->src[3] : t->src[2];
+        const struct ggml_tensor * ids_t = t->src[GGML_FORK_MMID_SRC_AUX] ? t->src[GGML_FORK_MMID_SRC_TABLE] : t->src[2];
         std::vector<uint8_t> ids_b;
         if (ids_t && ids_t->data && ids_t->buffer) {   // a view with a stride: its whole span, read through its own strides below
             ids_b.resize(ggml_nbytes(ids_t));
@@ -4595,7 +4596,7 @@ static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int sp
         }
         if (!ids_b.empty()) {
             std::vector<uint8_t> table_b;
-            if (t->src[4] && read(t->src[4])) { table_b = buf; }
+            if (t->src[GGML_FORK_MMID_SRC_AUX] && read(t->src[GGML_FORK_MMID_SRC_AUX])) { table_b = buf; }
             std::map<int32_t, int64_t> per_expert;
             for (int64_t w : where) {
                 const int64_t row = w / nc, slot = row % ns, tok = row / ns;

@@ -82,6 +82,7 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include "llama-passplan-fork.h"
 #include "llama-layermajor-fork.h"   // lm_in: the layer-major planner's inputs
 #include "llama-kvtier-fork.h"
+#include "../ggml/src/ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -4539,9 +4540,9 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
     mc->last_prefill = prefill;
     if (prefill) { mc->boot_done = true; }   // a big prompt batch fills the cache by adoption: the strict entry of the boot is for a cold cache only
     mc->last_tokens  = n_tokens;
-    if (get_policy() == policy::rel && op && op->src[6] && op->src[6]->type == GGML_TYPE_F32 && op->src[6]->data && op->src[6]->ne[0] == (int64_t) ls->relevance.size()) {
+    if (get_policy() == policy::rel && op && op->src[GGML_FORK_MMID_SRC_PROBS] && op->src[GGML_FORK_MMID_SRC_PROBS]->type == GGML_TYPE_F32 && op->src[GGML_FORK_MMID_SRC_PROBS]->data && op->src[GGML_FORK_MMID_SRC_PROBS]->ne[0] == (int64_t) ls->relevance.size()) {
         static const float d = [] { const char * v = moe_opt("rel-decay"); return v ? (float) atof(v) : 0.5f; }();   // 0.5: halve the old relevance, add the current one
-        const ggml_tensor * pr = op->src[6];
+        const ggml_tensor * pr = op->src[GGML_FORK_MMID_SRC_PROBS];
         for (int64_t t = 0; t < std::min<int64_t>(n_tokens, pr->ne[1]); ++t) {
             const float * p = (const float *) ((const char *) pr->data + t*pr->nb[1]);
             for (size_t e = 0; e < ls->relevance.size(); ++e) { ls->relevance[e] = d*ls->relevance[e] + p[e]; }
@@ -4655,7 +4656,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
         tr(TR_CPU, tr_fmt("router L%zu: %d miss", li, n_miss), ggml_time_us(), -1,
                 tr_fmt("\"ids (- miss, + streamed)\":\"%s\",\"streamed hits\":%d", idl.c_str(), n_str));
     }
-    const ggml_tensor * pred = op ? op->src[4] : nullptr;
+    const ggml_tensor * pred = op ? op->src[GGML_FORK_MMID_SRC_AUX] : nullptr;
     // (sampled: 1 token in 16 -- this runs while the other CPU threads wait at the barrier)
     if (!prefill && mc->pred_m > 0 && mc->n_steps % 16 == 0) {
         // this layer's real choice (token 0) scores the predictions made for it at earlier layers
@@ -24811,7 +24812,7 @@ static void bell_pool_obs(bell_chain & c) {
     void * ud = nullptr;
     ggml_moe_obs_cb_t cb = ggml_get_moe_obs_callback(&ud);
     const ggml_tensor * g = c.gate;
-    if (cb && ggml_fork_obs_node(g) && strncmp(g->name, "ffn_moe_defer", 13) != 0) { cb(g->src[0]->name, g->src[5] ? g->src[5] : g->src[2], (ggml_tensor *) g, ud); }   // the gate product, or the marked up of a chain without one (Ergo)
+    if (cb && ggml_fork_obs_node(g) && strncmp(g->name, "ffn_moe_defer", 13) != 0) { cb(g->src[0]->name, g->src[GGML_FORK_MMID_SRC_PICKS] ? g->src[GGML_FORK_MMID_SRC_PICKS] : g->src[2], (ggml_tensor *) g, ud); }   // the gate product, or the marked up of a chain without one (Ergo)
 }
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 

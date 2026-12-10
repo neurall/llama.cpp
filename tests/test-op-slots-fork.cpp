@@ -7,6 +7,7 @@
 #include "ggml-fork.h"   // fork API
 #include "ggml-cpu.h"
 #include "../ggml/src/ggml-op-slots-fork.h"
+#include "../ggml/src/ggml-impl.h"   // ggml_get_src_scale
 
 #include <cmath>
 #include <cstdio>
@@ -166,6 +167,33 @@ static void test_mmid(ggml_context * ctx) {
     }
 }
 
+// MUL_MAT_ID src slots: the expert cache's (GGML_FORK_MMID_SRC_*, counted down from the top) and upstream's quant scales (src[3], src[4] since
+// a38695013), where the cache's table and predictor were: the CPU and CUDA scaled the product by the table
+static void test_mmid_src(ggml_context * ctx) {
+    const int K = 32, N = 16, N_AS = 4, N_USED = 2, T = 3;
+    ggml_tensor * as  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, K, N, N_AS);
+    ggml_tensor * b   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, K, N_USED, T);
+    ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, N_USED, T);
+    const int slots[] = { GGML_FORK_MMID_SRC_TABLE, GGML_FORK_MMID_SRC_AUX, GGML_FORK_MMID_SRC_PICKS, GGML_FORK_MMID_SRC_PROBS };
+    for (int i = 0; i < 4; ++i) {
+        CHECK(slots[i] > 4 && slots[i] < GGML_MAX_SRC);
+        for (int j = 0; j < i; ++j) { CHECK(slots[i] != slots[j]); }
+    }
+    // the cache's slots set: upstream reads no scale
+    ggml_tensor * t = ggml_mul_mat_id(ctx, as, b, ids);
+    for (int s : slots) {
+        CHECK(t->src[s] == nullptr);
+        t->src[s] = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, N_AS);
+    }
+    CHECK(ggml_get_src_scale(t, 0) == nullptr && ggml_get_src_scale(t, 1) == nullptr);
+    // upstream's scales set: the cache's slots stay empty
+    ggml_tensor * sa = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, N_AS);
+    ggml_tensor * sb = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
+    ggml_tensor * e  = ggml_mul_mat_id_ext(ctx, as, b, ids, sa, sb);
+    CHECK(ggml_get_src_scale(e, 0) == sa && ggml_get_src_scale(e, 1) == sb);
+    for (int s : slots) { CHECK(e->src[s] == nullptr); }
+}
+
 // the KQ mask input: the cells of its graph (llama-graph.cpp build_attn_inp_kq_mask, can_reuse_kq_mask)
 static void test_mask(ggml_context * ctx) {
     g_covered.insert("mask_n_kv");
@@ -202,6 +230,7 @@ int main() {
 
     test_fa_sparse_min(ctx);
     test_mmid(ctx);
+    test_mmid_src(ctx);
     test_mask(ctx);
     test_bell(ctx);
 

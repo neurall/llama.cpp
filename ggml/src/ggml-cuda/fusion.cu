@@ -24,6 +24,7 @@
 
 #include <cstring>
 #include <initializer_list>
+#include "ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 
 
 // fork: the fork's own fusion helpers and kernels (moved here with upstream's fusion code)
@@ -529,11 +530,11 @@ static bool ggml_cuda_mul_mat_q_fusion_matches(const ggml_tensor * up, const ggm
         return false;
     }
 
-    // fork: a matmul of the expert cache chain carries the expert ids and the table id -> block (src[3], src[4], set by the graph). Gate and up of a chain share both, so an expert
+    // fork: a matmul of the expert cache chain carries the expert ids and the table id -> block (GGML_FORK_MMID_SRC_TABLE, GGML_FORK_MMID_SRC_AUX, set by the graph). Gate and up of a chain share both, so an expert
     // sits in the same block of the two tensors and the fused kernel reads them at one offset; the fused call hands it the ids and the table. Without that pair (the CPU chain's
-    // skip table: src[3] alone) or with two different ones there is no fusion. --moe chain-fuse=0 keeps the chain as two matmuls.
+    // skip table: GGML_FORK_MMID_SRC_TABLE alone) or with two different ones there is no fusion. --moe chain-fuse=0 keeps the chain as two matmuls.
     static const bool no_chain_fuse = getenv("GGML_CUDA_NO_CHAIN_FUSE") != nullptr;
-    if (up->src[3] != gate->src[3] || up->src[4] != gate->src[4] || (up->src[3] == nullptr) != (up->src[4] == nullptr) || (up->src[4] != nullptr && no_chain_fuse)) {
+    if (up->src[GGML_FORK_MMID_SRC_TABLE] != gate->src[GGML_FORK_MMID_SRC_TABLE] || up->src[GGML_FORK_MMID_SRC_AUX] != gate->src[GGML_FORK_MMID_SRC_AUX] || (up->src[GGML_FORK_MMID_SRC_TABLE] == nullptr) != (up->src[GGML_FORK_MMID_SRC_AUX] == nullptr) || (up->src[GGML_FORK_MMID_SRC_AUX] != nullptr && no_chain_fuse)) {
         return false;
     }
 
@@ -587,7 +588,7 @@ static bool ggml_cuda_should_fuse_mul_mat_q(const ggml_tensor * up, const ggml_t
     // For MUL_MAT_ID: the MMVQ/MMQ choice of ggml_cuda_mul_mat_id, with the nominal tiles of all experts (the per-expert token counts are only known on the GPU).
     const bool    is_id     = up->op == GGML_OP_MUL_MAT_ID;
     const int64_t ncols     = is_id ? y->ne[2]    : y->ne[1];
-    const int64_t nchannels = is_id ? (up->src[4] ? up->src[4]->ne[1] : x_up->ne[2]) : y->ne[2]*y->ne[3];   // fork: a table: the kernel's grid runs over the experts, not the pool's blocks
+    const int64_t nchannels = is_id ? (up->src[GGML_FORK_MMID_SRC_AUX] ? up->src[GGML_FORK_MMID_SRC_AUX]->ne[1] : x_up->ne[2]) : y->ne[2]*y->ne[3];   // fork: a table: the kernel's grid runs over the experts, not the pool's blocks
     const bool    use_mmvq  = is_id ? ncols <= get_mmvq_mmid_max_batch(x_up->type, cc) : ggml_cuda_should_use_mmvq(x_up->type, cc, ncols);
     // do not fuse the matmuls that few-row MMQ takes in ggml_cuda_mul_mat; for MUL_MAT_ID the fused MMQ keeps the expert gate and up
     if (!is_id && ggml_cuda_should_use_mmq_few(x_up, y, nullptr, up, cc)) {
@@ -3118,7 +3119,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 }
                 // Do not read weight or ids before an intervening write, including aliases.
                 if (!ggml_cuda_is_view_or_noop(cgraph->nodes[k])) {
-                    for (const ggml_tensor * src : { dst->src[0], dst->src[2], dst->src[3], dst->src[4] }) {
+                    for (const ggml_tensor * src : { dst->src[0], dst->src[2], dst->src[GGML_FORK_MMID_SRC_TABLE], dst->src[GGML_FORK_MMID_SRC_AUX] }) {
                         if (src && ggml_cuda_tensors_overlap(src, cgraph->nodes[k])) {
                             output_safe = false;
                         }
@@ -3126,11 +3127,11 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 }
             }
             if (output_safe) {
-                // fork: as ggml_cuda_mul_mat_id: the heat count, the zeroed output, and an expert cache chain's expert ids and table (src[3], src[4]; src[2] holds its blocks).
+                // fork: as ggml_cuda_mul_mat_id: the heat count, the zeroed output, and an expert cache chain's expert ids and table (GGML_FORK_MMID_SRC_TABLE, GGML_FORK_MMID_SRC_AUX; src[2] holds its blocks).
                 // The output is zeroed inside ggml_cuda_mul_mat_q, behind the quantize: the GLU was gate's and up's last reader, so the allocator may lay dst over them.
                 const bool mmid = dst->op == GGML_OP_MUL_MAT_ID;
                 if (mmid) { ggml_cuda_mul_mat_id_begin(*cuda_ctx, dst, false); }
-                ggml_cuda_mul_mat_q(*cuda_ctx, dst->src[0], glu, mmid ? (dst->src[4] ? dst->src[3] : dst->src[2]) : nullptr, dst, nullptr, mmid ? dst->src[4] : nullptr, true);
+                ggml_cuda_mul_mat_q(*cuda_ctx, dst->src[0], glu, mmid ? (dst->src[GGML_FORK_MMID_SRC_AUX] ? dst->src[GGML_FORK_MMID_SRC_TABLE] : dst->src[2]) : nullptr, dst, nullptr, mmid ? dst->src[GGML_FORK_MMID_SRC_AUX] : nullptr, true);
                 nodes_fused[i] = true;
                 nodes_fused[j] = true;
             }
@@ -3553,14 +3554,14 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 if (up->op == GGML_OP_MUL_MAT_ID && (g_obs_on.load(std::memory_order_relaxed) || g_obs_prompt_on.load(std::memory_order_relaxed))) {
                     ggml_cuda_obs_count(*cuda_ctx, gate, ids);
                 }
-                if (up->src[4]) {   // fork: the expert cache chain, ids and table as in ggml_cuda_mul_mat_id
+                if (up->src[GGML_FORK_MMID_SRC_AUX]) {   // fork: the expert cache chain, ids and table as in ggml_cuda_mul_mat_id
                     static bool fired_logged = false;   // once per process: this fusion fired
                     if (!fired_logged) {
                         fired_logged = true;
                         GGML_LOG_INFO("%s: fused gate/up MMQ on the expert cache chain fires: %s, %lld tokens\n", __func__, src0->name, (long long) src1->ne[2]);
                     }
                 }
-                ggml_cuda_mul_mat_q(*cuda_ctx, src0, src1, up->src[4] ? up->src[3] : ids, glu, &fusion_data, up->src[4]);
+                ggml_cuda_mul_mat_q(*cuda_ctx, src0, src1, up->src[GGML_FORK_MMID_SRC_AUX] ? up->src[GGML_FORK_MMID_SRC_TABLE] : ids, glu, &fusion_data, up->src[GGML_FORK_MMID_SRC_AUX]);
                 fused_mul_mat_vec = true;
                 fused_node_count  = 3;
                 break;

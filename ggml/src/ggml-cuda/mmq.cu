@@ -4,6 +4,7 @@
 #include "mmid.cuh"
 
 #include <cstdint>
+#include "ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 extern "C" void ggml_backend_fork_pool_access(const struct ggml_tensor * t, const void * ptr, size_t len, const char * op);   // ggml-backend.cpp: the pool guard (no header edit)
 
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1) {
@@ -612,7 +613,7 @@ size_t ggml_cuda_mmq_scratch_fork(const int id, const ggml_tensor * src0, const 
     const size_t y_block_size       = use_native_fp4 ? sizeof(block_fp4_mmq) : sizeof(block_q8_1_mmq);
     const size_t y_values_per_block = use_native_fp4 ? QK_FP4_MMQ            : QK8_1_MMQ;
     const int64_t n_expert_used = ids ? ids->ne[0] : 0;
-    const int64_t n_grid = dst->src[4] ? dst->src[4]->ne[1] : ne02;   // the op's tile grid: the experts of a table, not the pool's blocks
+    const int64_t n_grid = dst->src[GGML_FORK_MMID_SRC_AUX] ? dst->src[GGML_FORK_MMID_SRC_AUX]->ne[1] : ne02;   // the op's tile grid: the experts of a table, not the pool's blocks
 
     int64_t ncols_opt = ne11;
     if (ids) {

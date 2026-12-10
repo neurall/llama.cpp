@@ -3322,7 +3322,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // MoE expert cache (see llama-moecache-fork.h): during decode and small batches
     // (short prefills, speculative verify) on a layer whose experts live in host
     // memory, run a parallel mul_mat_id chain over a device-resident cache of hot
-    // experts. Cached ids are skipped by the CPU chain (src[3] table) and served
+    // experts. Cached ids are skipped by the CPU chain (the table slot) and served
     // by the cache chain; uncached ids map to the cache's zero slot. The two
     // outputs sum to the exact result. Larger batches keep the stock path, where
     // the scheduler streams the used experts to the GPU instead.
@@ -3759,12 +3759,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // token count, as for the other experts. An uncached expert has id -1 (flush_tables, every kernel skips it): MMQ and the sorted path leave its rows
         // alone, so a pass of several tokens has its outputs zeroed first (op_params[1]); the prompt chain has no such ids, its misses were uploaded right behind the router.
         const bool mc_zero = !mc_pp && n_tokens > 1;
-        // A pass of several tokens also gives the backend the expert ids and the table it took the blocks from (src[3], src[4]): MMQ's grid then runs over the experts, not over
+        // A pass of several tokens also gives the backend the expert ids and the table it took the blocks from (GGML_FORK_MMID_SRC_TABLE, _AUX): MMQ's grid then runs over the experts, not over
         // every block of the pool (ggml_cuda_mul_mat_q).
         auto mc_mm = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * ids, ggml_tensor * table) {
             ggml_tensor * m = ggml_mul_mat_id(ctx0, w, x, ids);
             if (mc_zero) { ggml_fork_mmid_set_neg_ids(m); }
-            if (n_tokens > 1) { m->src[3] = sel_dev; m->src[4] = table; }
+            if (n_tokens > 1) { m->src[GGML_FORK_MMID_SRC_TABLE] = sel_dev; m->src[GGML_FORK_MMID_SRC_AUX] = table; }
             return m;
         };
         // fork: a per-expert scale (NVFP4's second scale) multiplies each product as in build_lora_mm_id, gathered by expert id: the slots only say where a block is
@@ -3874,7 +3874,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
             if (mcache && !mc_mix_b) {
                 ggml_tensor * up_p = moe_scaled_product_fork(up);   // the product, under a per-expert scale
-                up_p->src[3] = mcache->host_table;
+                up_p->src[GGML_FORK_MMID_SRC_TABLE] = mcache->host_table;
                 ggml_fork_mmid_set_cache_absent(up_p, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);   // no id equals INT32_MIN: nothing on the host, the router observation stays
                 if (mc_cpu_backend) {
                     // must run where the skip table is honored (CPU), never op-offloaded
@@ -3899,12 +3899,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 if (mcache && !mc_mix_b) {
                     ggml_tensor * gate_p = moe_scaled_product_fork(cur);   // the product, under a per-expert scale
                     if (mc_pred) {
-                        gate_p->src[4] = mc_pred;
+                        gate_p->src[GGML_FORK_MMID_SRC_AUX] = mc_pred;
                     }
                     if (probs && llama_moe_cache_wants_probs_fork()) {
-                        gate_p->src[6] = probs;   // policy r: the router's probability of every expert for these tokens, the relevance the cache scores by
+                        gate_p->src[GGML_FORK_MMID_SRC_PROBS] = probs;   // policy r: the router's probability of every expert for these tokens, the relevance the cache scores by
                     }
-                    gate_p->src[3] = mcache->host_table;
+                    gate_p->src[GGML_FORK_MMID_SRC_TABLE] = mcache->host_table;
                     ggml_fork_mmid_set_cache_absent(gate_p, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);
                     if (mc_ppk) { ggml_format_name(gate_p, "ffn_moe_defer_ppk-%d", il); }   // the prompt upload observed the pass's ids already: the CPU's op must not count them again
                     if (mc_cpu_backend) {
@@ -4483,8 +4483,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // zero first: the ids of the other parts' ranges are -1 (a part with every expert has none, unless the mix's table masks the other card's: NaN on
                 // Qwen3.6, mix_on_stream: the home part's down matmul left 148 output values unwritten, the weighted sum made NaN logits of them)
                 if (pt.lo > 0 || pt.hi < n_expert || mix_on) { ggml_fork_mmid_set_neg_ids(m); }
-                m->src[3] = sel;
-                m->src[4] = pt.pc->dev_table;
+                m->src[GGML_FORK_MMID_SRC_TABLE] = sel;
+                m->src[GGML_FORK_MMID_SRC_AUX] = pt.pc->dev_table;
                 return pin(m);
             };
             // per-expert scales (NVFP4's second scale) as the other chains apply them, gathered by the picks' expert ids, not by their blocks (sl).
@@ -4632,7 +4632,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         std::function<void(ggml_tensor *, int)> each = [&](ggml_tensor * t, int depth) {
             if (!t || depth > 12) { return; }   // fork: 12, a per-expert scale puts a multiply and its gather between the products (was 6)
             if (t->op == GGML_OP_MUL_MAT_ID) {
-                t->src[3] = llama_moe_cache_bell_table_fork(mcache);
+                t->src[GGML_FORK_MMID_SRC_TABLE] = llama_moe_cache_bell_table_fork(mcache);
                 ggml_fork_mmid_set_cache_absent(t, mcache->n_slots);
                 if (strstr(t->src[0]->name, "gate_exps")) { first_mm = t; }
                 if (strstr(t->src[0]->name, "up_exps"))   { up_mm = t; }
@@ -4643,7 +4643,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // all_h unattached stays out of the graph, unallocated: bell_serve's copy into it wrote to NULL (Ergo SIGSEGV in bell_split_cb, 2026-12-04)
         if (!first_mm) { first_mm = up_mm; }
         GGML_ASSERT(first_mm && "moe-cache: bell: the host chain has no gate or up product to show the picks");
-        first_mm->src[5] = all_h;
+        first_mm->src[GGML_FORK_MMID_SRC_PICKS] = all_h;
         ggml_set_output(chain);
         ggml_format_name(chain, "ffn_moe_bell_host-%d", il);
         llama_moe_cache_bell_chain_fork(mcache, mc_cpu_backend, x_h, ids_h, all_h, chain);
@@ -4684,7 +4684,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     if (mcache && !mc_pp && !mc_bell && !mc_resident) {
         ggml_tensor * down_p = moe_scaled_product_fork(experts);   // the product, under a per-expert scale
-        down_p->src[3] = mcache->host_table;
+        down_p->src[GGML_FORK_MMID_SRC_TABLE] = mcache->host_table;
         ggml_fork_mmid_set_cache_absent(down_p, mc_miss_ids && !mc_cpu_ids ? INT32_MIN : mcache->n_slots);
         if (mc_cpu_backend) {
             ggml_backend_sched_set_tensor_backend(sched, down_p, mc_cpu_backend);
@@ -4740,13 +4740,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         };
         // the immediate gate op observes the layer's full selection for the cache (its own ids hide the deferred ones)
         each_mmid(experts, 0, [&](ggml_tensor * t) {
-            if (t->src[2] == selected_experts && strstr(t->src[0]->name, "gate_exps")) { t->src[5] = mc_ids_all; if (probs && llama_moe_cache_wants_probs_fork()) { t->src[6] = probs; } }
+            if (t->src[2] == selected_experts && strstr(t->src[0]->name, "gate_exps")) { t->src[GGML_FORK_MMID_SRC_PICKS] = mc_ids_all; if (probs && llama_moe_cache_wants_probs_fork()) { t->src[GGML_FORK_MMID_SRC_PROBS] = probs; } }
         });
         ggml_tensor * dexp = expert_chain(cur, mc_ids_def);
         each_mmid(dexp, 0, [&](ggml_tensor * t) {
-            t->src[3] = mc_defer_tbl;
+            t->src[GGML_FORK_MMID_SRC_TABLE] = mc_defer_tbl;
             ggml_fork_mmid_set_cache_absent(t, mcache->n_slots);
-            t->src[4] = nullptr; // no predictor handoff on the deferred gate op
+            t->src[GGML_FORK_MMID_SRC_AUX] = nullptr; // no predictor handoff on the deferred gate op
             const char * kind = strstr(t->src[0]->name, "gate_exps") ? "gate" : strstr(t->src[0]->name, "up_exps") ? "up" : "down";
             ggml_format_name(t, "ffn_moe_defer_%s-%d", kind, il);
             ggml_backend_sched_set_tensor_backend(sched, t, mc_cpu_backend);
