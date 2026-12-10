@@ -1,6 +1,7 @@
 #if defined(__linux__)
 #include <malloc.h>
 #endif
+#include "llama-idring-fork.h"
 #include "llama-kvborder-fork.h"
 #include "llama-misssplit-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"
@@ -259,12 +260,7 @@ struct layer_state {
     std::vector<float>    relevance;      // expert id -> router probability for the current token, smoothed: rel = decay * rel + p (policy r)
     std::vector<uint8_t>  ghost_flag;     // expert id -> evicted within the last n_cache evictions of this layer (regret counter)
     std::deque<int32_t>   ghost_q;
-    struct id_ring {   // the ids of the window's tokens, oldest first: window x k ids allocated once (a deque of one vector a token allocated 2-5 times a token and layer)
-        std::vector<int32_t>  buf;   // token slot r holds its ids at buf[r * k ...]
-        std::vector<uint16_t> n;     // ids of the token in slot r
-        int32_t head = 0, size = 0, cap = 0, k = 0;
-        void clear() { head = size = 0; }
-    } recent;
+    llama_id_ring_fork    recent;         // the ids of the window's tokens (win_count counts them)
     // where up/gate/down live on disk (fd < 0: unknown, upload from host memory)
     int    src_fd[llama_moe_cache_layer_fork::MAX_SL]   = { -1, -1, -1, -1 };
     int    src_dfd[llama_moe_cache_layer_fork::MAX_SL]  = { -1, -1, -1, -1 };   // --moe read-direct: the file again with O_DIRECT, set only for a tensor that stayed mapped (not in pinned memory)
@@ -4553,17 +4549,9 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
     for (int64_t t = 0; t < n_tokens; ++t) {
         ls->tok++;
         auto & rc = ls->recent;
-        if (rc.cap != std::max<int32_t>(1, mc->window) || rc.k < (int32_t) n_ids) {   // first token, or the window or the ids a token changed: the held tokens leave the counts
-            for (int32_t q = 0; q < rc.size; ++q) { const int32_t r = (rc.head + q) % rc.cap; for (int32_t j = 0; j < rc.n[r]; ++j) { ls->win_count[rc.buf[(size_t) r * rc.k + j]]--; } }
-            rc.cap = std::max<int32_t>(1, mc->window); rc.k = (int32_t) std::max<int64_t>(1, n_ids);
-            rc.buf.assign((size_t) rc.cap * rc.k, 0); rc.n.assign(rc.cap, 0); rc.clear();
-        }
-        if (rc.size >= rc.cap) {
-            for (int32_t j = 0; j < rc.n[rc.head]; ++j) { ls->win_count[rc.buf[(size_t) rc.head * rc.k + j]]--; }
-            rc.head = (rc.head + 1) % rc.cap; rc.size--;
-        }
-        const int32_t r_new = (rc.head + rc.size) % rc.cap;
-        rc.n[r_new] = 0; rc.size++;
+        const auto leave = [&](int32_t id) { ls->win_count[id]--; };
+        rc.fit(std::max<int32_t>(1, mc->window), (int32_t) std::max<int64_t>(1, n_ids), leave);   // first token, or the window or the ids a token changed: the held tokens leave the counts
+        const int32_t r_new = rc.push(leave);
         for (int64_t i = 0; i < n_ids; ++i) {
             const int32_t id = *(const int32_t *) ((const char *) ids->data + t*ids->nb[1] + i*ids->nb[0]);
             if (id < 0 || id >= (int32_t) ls->expert_slot.size()) {
@@ -4585,7 +4573,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
                     if (oldest >= 0) { ls->prot[oldest] = 0; ls->n_prot--; }
                 }
             }
-            rc.buf[(size_t) r_new * rc.k + rc.n[r_new]++] = id;
+            rc.add(r_new, id);
             if (g_exptok.n > 0 && n_tokens == (int64_t) g_exptok.batch.size() && (uint32_t) il < g_exptok.n_layers && (uint32_t) id < g_exptok.n_exp) {
                 const size_t c = (size_t) il * g_exptok.n_exp + (size_t) id;   // --moe expids: this token to this expert's ring
                 g_exptok.ring[c * (size_t) g_exptok.n + g_exptok.seen[c] % (uint32_t) g_exptok.n] = g_exptok.batch[t];

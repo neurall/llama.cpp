@@ -250,6 +250,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     if (NOT WIN32)
         llama_build_and_test(test-slab-fork.cpp)       # the slabs of the pool heap: per-thread pages, foreign frees, adoption, class table at compile time (ggml/src/ggml-slab-fork.h)
     endif()
+    llama_build_and_test(test-idring-fork.cpp)          # the MoE cache window of expert ids: counts equal a plain window through wraparound, changes, reset (src/llama-idring-fork.h)
     llama_build_and_test(test-kvborder-fork.cpp)        # --moe kv-border: a KV row changed outside its graph's cells, between graphs, a dirty pad row (src/llama-kvborder-fork.h)
     llama_build_and_test(test-outside-hooks-fork.cpp)    # its hooks in a real process: mmap, partial munmap, mremap, memfd, driver notes, asked-first (ggml-malloc-track-fork.cpp)
     llama_build_and_test(test-fence-ledger-fork.cpp)     # the fence ledger: a graph waits for another scheduler's last graph on bytes they share (ggml/src/ggml-fence-ledger-fork.h), no GPU
