@@ -35,6 +35,12 @@
 #if GGML_MAX_SRC - 4 <= 4
 #error "the fork's MUL_MAT_ID src slots meet upstream's (src[0..4]: as, b, ids, scale_as, scale_b)"
 #endif
+// The only setter of these slots: a product with upstream's in-op scale (src[3], src[4]: ggml_mul_mat_id_ext) cannot take them, its scale pass gathers the
+// scale by src[2], which holds card blocks on the cache's products (the fork scales them after the product: moe_mul_mat_id_fork, moe_expert_scale_fork)
+static inline void ggml_fork_mmid_set_src(struct ggml_tensor * t, int slot, struct ggml_tensor * v) {
+    GGML_ASSERT(t->op == GGML_OP_MUL_MAT_ID && t->src[3] == NULL && t->src[4] == NULL);
+    t->src[slot] = v;
+}
 
 // Reviewed overlaps, printed by fork/op-slot-check instead of failed (fork op, slot, upstream op whose accesses are reviewed, why):
 // op-slot-reviewed: MUL_MAT_ID 1 MUL_MAT the hint of a MUL_MAT reaches our flag only through a slice of the MUL_MAT_ID, which ggml_fork_mm_slice_params clears, and the fused gate/up check, which reads it on a MUL_MAT only (574af86934)
