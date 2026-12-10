@@ -5230,9 +5230,21 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
             win_open = false;
             decided  = true;
             const double   reb_us = std::max(0.0, win_us - 4.0 * tok_us);
-            const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us);
-            LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token: decode passes read the cells in use rounded up to %u%s\n",
-                    __func__, reb_us / 1e3, tok_us / 1e3, pad, pad == was ? "" : " (1024 until now: rebuilds are cheap here)");
+            // what one more cell costs a one-token pass: the attention probe's slope (one layer, f16 or q8_0 as the cache is) times the attention layers that read
+            // every cell (a sliding window's read stays at its window). 0 without a probe: the rule by rebuild share alone.
+            bool llama_dsplit_att_kv_fork(kvx_att_pts & out);   // llama-dsplit-fork.cpp (no header edit)
+            double cell_us = 0.0;
+            kvx_att_pts att;
+            if (llama_dsplit_att_kv_fork(att) && att.n >= 2 && att.C[att.n - 1] > att.C[0]) {
+                const int ty = kv_type_k == GGML_TYPE_Q8_0 ? 1 : 0;
+                const double per_layer = (att.dec[ty][att.n - 1] - att.dec[ty][0]) / (att.C[att.n - 1] - att.C[0]);
+                int n_full = 0;
+                for (uint32_t il = 0; il < model.hparams.n_layer; ++il) { n_full += model.hparams.is_swa(il) ? 0 : 1; }
+                cell_us = std::max(0.0, per_layer) * n_full;
+            }
+            const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us);
+            LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us: decode passes read the cells in use rounded up to %u%s\n",
+                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad, pad == was ? "" : " (1024 until now)");
             if (pad != was) { llama_kv_decode_pad_set_fork(pad); }
         }
         if (n_since < (1 << 30)) { n_since++; }
