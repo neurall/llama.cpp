@@ -129,7 +129,7 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
                 xin[r] = ggml_cont(ctx0, ds_rows(h, r));
                 pn[r] = build_norm(xin[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
                 if (layer.ffn_gate_inp == nullptr) {
-                    f[r] = build_ffn(pn[r], L[r].ffn_up, L[r].ffn_up_b, NULL, L[r].ffn_gate, L[r].ffn_gate_b, NULL, L[r].ffn_down, L[r].ffn_down_b, NULL,
+                    f[r] = build_ffn(pn[r], L[r].ffn_up, L[r].ffn_up_b, L[r].ffn_gate, L[r].ffn_gate_b, L[r].ffn_down, L[r].ffn_down_b,
                             NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                 }
                 ds_pin(ds_r[r].b);
@@ -162,7 +162,7 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
             ggml_tensor * c = build_norm(x, layer.ffn_norm, NULL, LLM_NORM_RMS, il);
             cb(c, "ffn_norm", il);
             if (layer.ffn_gate_inp == nullptr) {
-                c = build_ffn(c, layer.ffn_up, layer.ffn_up_b, NULL, layer.ffn_gate, layer.ffn_gate_b, NULL, layer.ffn_down, layer.ffn_down_b, NULL,
+                c = build_ffn(c, layer.ffn_up, layer.ffn_up_b, layer.ffn_gate, layer.ffn_gate_b, layer.ffn_down, layer.ffn_down_b,
                         NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
             } else {
                 c = build_moe_ffn(c, layer.ffn_gate_inp, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_exp_probs_b,
@@ -237,7 +237,7 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
                 const auto att = ds_attn_kv(inp_attn, q, k, v, sinks, 1.0f/sqrtf(float(n_embd_head_k)), il);
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * a = build_lora_mm(L[r].wo, att[r], L[r].wo_s);
+                    ggml_tensor * a = build_lora_mm(L[r].wo, att[r]);
                     if (v_scale) { a = ggml_scale(ctx0, a, v_scale); }
                     ffn_inp[r] = ggml_add(ctx0, a, x[r]);
                     pn[r]      = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
@@ -247,7 +247,7 @@ llama_model_mimo2::graph::graph(const llm_graph_params & params) : llm_graph_con
                 if (model.layers[il].ffn_gate_inp == nullptr) {
                     for (size_t r = 0; r < NR; ++r) {
                         ds_skip();
-                        f[r] = build_ffn(pn[r], L[r].ffn_up, L[r].ffn_up_b, NULL, L[r].ffn_gate, L[r].ffn_gate_b, NULL, L[r].ffn_down, L[r].ffn_down_b, NULL,
+                        f[r] = build_ffn(pn[r], L[r].ffn_up, L[r].ffn_up_b, L[r].ffn_gate, L[r].ffn_gate_b, L[r].ffn_down, L[r].ffn_down_b,
                                 NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                         ds_pin(ds_r[r].b);
                     }

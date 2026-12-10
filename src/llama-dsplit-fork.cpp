@@ -256,6 +256,19 @@ void llama_dsplit_mirror_build_fork(llama_model & model) {
         LLAMA_LOG_INFO("%s: dense split: %zu dense tensors (%.1f MiB) copied to %s in %.2f s\n", __func__, src.size(), bytes / 1048576.0,
                 ggml_backend_dev_name(D), (ggml_time_us() - t0) / 1e6);
     }
+    // a copy's quant scales: upstream keys them by the weight (llama_weight_scales), so a copy gets its own entries, the scale's copy on the same card when the
+    // scale was copied too (a ".scale" tensor of the layer), else the scale itself. Set before any graph reads the map.
+    for (auto & dm : S.mirror) {
+        for (const auto & pr : dm.second) {
+            for (auto * mp : { &model.w_scales.scale, &model.w_scales.input_scale }) {
+                const auto it = mp->find(pr.first);
+                if (it == mp->end()) { continue; }
+                const auto sc = dm.second.find(it->second);
+                ggml_tensor * s = sc != dm.second.end() ? sc->second : it->second;
+                (*mp)[pr.second] = s;
+            }
+        }
+    }
     std::lock_guard<std::mutex> lk(g_mu);
     g_sets[&model] = std::move(S);
 }

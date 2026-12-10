@@ -409,7 +409,7 @@ ggml_tensor * llama_model_ernie5_5::graph::build_mla_out(
     ggml_tensor * k_att = ggml_view_4d(ctx0, k, kv_lora_rank + n_embd_rope, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
     ggml_tensor * v     = ggml_view_4d(ctx0, k, kv_lora_rank,               k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
 
-    ggml_tensor * out = build_attn_mha(q, k_att, v, nullptr, kq_mask, nullptr,
+    ggml_tensor * out = build_attn_mha(q, k_att, v, kq_mask, nullptr, nullptr, nullptr,
             layer.attn_sinks, layer.wv_b, n_kv_max, 1.0f/sqrtf(float(qk_head)), il);
     cb(out, "attn_mla", il);
 
@@ -488,9 +488,9 @@ ggml_tensor * llama_model_ernie5_5::graph::ernie_moe_post(const llama_layer & la
     cb(moe_out, "ffn_routed_up", il);
 
     ggml_tensor * shexp = build_ffn(cur,
-            layer.ffn_up_shexp,   nullptr, nullptr,
-            layer.ffn_gate_shexp, nullptr, nullptr,
-            layer.ffn_down_shexp, nullptr, nullptr,
+            layer.ffn_up_shexp,   nullptr,
+            layer.ffn_gate_shexp, nullptr,
+            layer.ffn_down_shexp, nullptr,
             nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
     cb(shexp, "ffn_shexp", il);
 
@@ -553,9 +553,9 @@ ggml_tensor * llama_model_ernie5_5::graph::build_layer_ffn_hc(ggml_tensor * rh, 
 
     if ((uint32_t) il < hparams.n_layer_dense_lead) {
         cur = build_ffn(cur,
-                layer.ffn_up,   nullptr, nullptr,
-                layer.ffn_gate, nullptr, nullptr,
-                layer.ffn_down, nullptr, nullptr,
+                layer.ffn_up,   nullptr,
+                layer.ffn_gate, nullptr,
+                layer.ffn_down, nullptr,
                 nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
     } else {
         cur = build_latent_moe(cur, il);
@@ -602,7 +602,7 @@ llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
                 post[r] = hp.post; comb[r] = hp.comb;
                 ffn_in[r] = build_norm(hp.cur, L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
                 if (dense) {
-                    f[r] = build_ffn(ffn_in[r], L[r].ffn_up, nullptr, nullptr, L[r].ffn_gate, nullptr, nullptr, L[r].ffn_down, nullptr, nullptr,
+                    f[r] = build_ffn(ffn_in[r], L[r].ffn_up, nullptr, L[r].ffn_gate, nullptr, L[r].ffn_down, nullptr,
                             nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
                 } else {
                     const ernie_route rt = ernie_route_of(L[r], ffn_in[r], il);
@@ -703,7 +703,7 @@ llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
                     { hc_pre hp = build_hc_pre_ernie(h, L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il); cur_r[r] = hp.cur; post[r] = hp.post; comb[r] = hp.comb; }
                     ffn_in[r] = build_norm(cur_r[r], L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
                     if (dense) {
-                        f[r] = build_ffn(ffn_in[r], L[r].ffn_up, nullptr, nullptr, L[r].ffn_gate, nullptr, nullptr, L[r].ffn_down, nullptr, nullptr,
+                        f[r] = build_ffn(ffn_in[r], L[r].ffn_up, nullptr, L[r].ffn_gate, nullptr, L[r].ffn_down, nullptr,
                                 nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
                     } else {
                         const ernie_route rt = ernie_route_of(L[r], ffn_in[r], il);

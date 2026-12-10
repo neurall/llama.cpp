@@ -1335,7 +1335,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
             moe_ranges.clear();
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                ggml_tensor * sh = build_ffn(fin[r], L[r].ffn_up_shexp, nullptr, nullptr, L[r].ffn_gate_shexp, nullptr, nullptr, L[r].ffn_down_shexp, nullptr, nullptr,
+                ggml_tensor * sh = build_ffn(fin[r], L[r].ffn_up_shexp, nullptr, L[r].ffn_gate_shexp, nullptr, L[r].ffn_down_shexp, nullptr,
                         nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
                 ggml_tensor * o = build_cvec(build_hc_post(ggml_add(ctx0, mo[r], sh), h[r], post[r], comb[r], il), il);
                 y[r] = ggml_reshape_2d(ctx0, o, n_embd*hc, o->ne[2]);
@@ -1360,7 +1360,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
             ggml_tensor * moe_out = build_moe_ffn(c, layer.ffn_gate_inp, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, exp_probs_b,
                     n_expert, hparams.n_expert_used(), LLM_FFN_SILU, hparams.expert_weights_norm, hparams.expert_weights_scale,
                     (llama_expert_gating_func_type) hparams.expert_gating_func, il, nullptr, nullptr, sel);
-            ggml_tensor * sh = build_ffn(c, layer.ffn_up_shexp, nullptr, nullptr, layer.ffn_gate_shexp, nullptr, nullptr, layer.ffn_down_shexp, nullptr, nullptr,
+            ggml_tensor * sh = build_ffn(c, layer.ffn_up_shexp, nullptr, layer.ffn_gate_shexp, nullptr, layer.ffn_down_shexp, nullptr,
                     nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
             ggml_tensor * o = build_cvec(build_hc_post(ggml_add(ctx0, moe_out, sh), h, hp.post, hp.comb, il), il);
             return ggml_reshape_2d(ctx0, o, n_embd*hc, nt);
@@ -1477,8 +1477,8 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
                 ds_skip();
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * sh = build_ffn(ffn_in[r], L[r].ffn_up_shexp, nullptr, nullptr, L[r].ffn_gate_shexp, nullptr, nullptr,
-                            L[r].ffn_down_shexp, nullptr, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    ggml_tensor * sh = build_ffn(ffn_in[r], L[r].ffn_up_shexp, nullptr, L[r].ffn_gate_shexp, nullptr,
+                            L[r].ffn_down_shexp, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     x[r] = build_cvec(build_hc_post(ggml_add(ctx0, mo[r], sh), residual[r], post[r], comb[r], il), il);
                     ds_pin(ds_r[r].b);
                     ggml_build_forward_expand(gf, x[r]);

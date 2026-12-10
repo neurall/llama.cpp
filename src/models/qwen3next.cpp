@@ -210,8 +210,8 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
                     ds_skip();
                     ggml_tensor * f = mo[r];
                     if (L[r].ffn_up_shexp != nullptr) {
-                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
-                                L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL,
+                                L[r].ffn_down_shexp, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                         sh = ggml_mul(ctx0, sh, ggml_sigmoid(ctx0, build_lora_mm(L[r].ffn_gate_inp_shexp, pn[r])));
                         f = ggml_add(ctx0, f, sh);
                     }
@@ -221,7 +221,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
             } else {
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, L[r].ffn_gate, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     x[r] = build_cvec(ggml_add(ctx0, f, resid[r]), il);
                     ds_pin(ds_r[r].b);
                 }
@@ -356,7 +356,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
                     const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
                     ds_skip();
                     ggml_tensor * gt = ggml_sigmoid(ctx0, ggml_cont_2d(ctx0, g[r], n_embd_head * n_head, nr));
-                    cr[r] = build_lora_mm(L[r].wo, ggml_mul(ctx0, att[r], gt), L[r].wo_s);
+                    cr[r] = build_lora_mm(L[r].wo, ggml_mul(ctx0, att[r], gt));
                     ds_pin(ds_r[r].b);
                 }
             }
@@ -389,8 +389,8 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
                     ds_skip();
                     ggml_tensor * f = mo[r];
                     if (L[r].ffn_up_shexp != nullptr) {
-                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
-                                L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                        ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL,
+                                L[r].ffn_down_shexp, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                         sh = ggml_mul(ctx0, sh, ggml_sigmoid(ctx0, build_lora_mm(L[r].ffn_gate_inp_shexp, pn[r])));
                         f = ggml_add(ctx0, f, sh);
                     }
@@ -401,7 +401,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
             } else {
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, L[r].ffn_gate, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    ggml_tensor * f = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     x[r] = build_cvec(ggml_add(ctx0, f, resid[r]), il);
                     ds_pin(ds_r[r].b);
                     ggml_build_forward_expand(gf, x[r]);

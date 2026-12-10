@@ -109,7 +109,7 @@ llama_model_olmoe::graph::graph(const llm_graph_params & params) : llm_graph_con
             const auto att = ds_attn_kv(inp_attn, q, k, v, {}, 1.0f/sqrtf(float(n_embd_head)), il);
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                ffn_inp[r] = ggml_add(ctx0, build_lora_mm(L[r].wo, att[r], L[r].wo_s), x[r]);
+                ffn_inp[r] = ggml_add(ctx0, build_lora_mm(L[r].wo, att[r]), x[r]);
                 fx[r] = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
                 lg[r] = build_lora_mm(L[r].ffn_gate_inp, fx[r]);
                 ds_pin(ds_r[r].b);

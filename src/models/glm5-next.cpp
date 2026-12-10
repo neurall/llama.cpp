@@ -712,7 +712,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                 post[r] = hp.post; comb[r] = hp.comb;
                 c[r] = build_norm(hp.cur, L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
                 if (dense) {
-                    f[r] = build_ffn(c[r], L[r].ffn_up, nullptr, nullptr, L[r].ffn_gate, nullptr, nullptr, L[r].ffn_down, nullptr, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    f[r] = build_ffn(c[r], L[r].ffn_up, nullptr, L[r].ffn_gate, nullptr, L[r].ffn_down, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
                 } else {
                     lg[r] = build_lora_mm(L[r].ffn_gate_inp, c[r]);
                 }
@@ -733,7 +733,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                 moe_ranges.clear();
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * sh = build_ffn(c[r], L[r].ffn_up_shexp, nullptr, nullptr, L[r].ffn_gate_shexp, nullptr, nullptr, L[r].ffn_down_shexp, nullptr, nullptr,
+                    ggml_tensor * sh = build_ffn(c[r], L[r].ffn_up_shexp, nullptr, L[r].ffn_gate_shexp, nullptr, L[r].ffn_down_shexp, nullptr,
                             nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     f[r] = ggml_add(ctx0, mo[r], sh);
                     ds_pin(ds_r[r].b);
@@ -759,13 +759,13 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
             ggml_tensor * c = build_norm(ffn_hc.cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
             cb(c, "ffn_norm", il);
             if ((uint32_t) il < hparams.n_layer_dense_lead) {
-                c = build_ffn(c, layer.ffn_up, nullptr, nullptr, layer.ffn_gate, nullptr, nullptr, layer.ffn_down, nullptr, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                c = build_ffn(c, layer.ffn_up, nullptr, layer.ffn_gate, nullptr, layer.ffn_down, nullptr, nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
             } else {
                 ggml_tensor * moe_out = build_moe_ffn(c, layer.ffn_gate_inp, layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_exp_probs_b,
                         n_expert, n_expert_used, LLM_FFN_SILU, hparams.expert_weights_norm, hparams.expert_weights_scale,
                         (llama_expert_gating_func_type) hparams.expert_gating_func, il);
                 cb(moe_out, "ffn_moe_out", il);
-                ggml_tensor * ffn_shexp = build_ffn(c, layer.ffn_up_shexp, nullptr, nullptr, layer.ffn_gate_shexp, nullptr, nullptr, layer.ffn_down_shexp, nullptr, nullptr,
+                ggml_tensor * ffn_shexp = build_ffn(c, layer.ffn_up_shexp, nullptr, layer.ffn_gate_shexp, nullptr, layer.ffn_down_shexp, nullptr,
                         nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
                 c = ggml_add(ctx0, moe_out, ffn_shexp);
             }
@@ -1133,7 +1133,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                     ggml_tensor * mask = ggml_reshape_4d(ctx0, sel, n_kv, nr, 1, 1);
                     ggml_tensor * k = mctx_mla->get_k(ctx0, il);
                     ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
-                    ggml_tensor * o = build_attn_mha(qa[r], k, v, nullptr, mask, nullptr, nullptr, Lr.wv_b, inp_kpool->n_sel, kq_scale, il);
+                    ggml_tensor * o = build_attn_mha(qa[r], k, v, mask, nullptr, nullptr, nullptr, nullptr, Lr.wv_b, inp_kpool->n_sel, kq_scale, il);
                     cr[r] = ggml_mul_mat(ctx0, Lr.wo, o);
                     pin(R[r].b);
                 }
@@ -1167,7 +1167,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
             if ((uint32_t) il < hparams.n_layer_dense_lead) {
                 for (size_t r = 0; r < NR; ++r) {
                     skip();
-                    cr[r] = build_ffn(cr[r], L[r].ffn_up, nullptr, nullptr, L[r].ffn_gate, nullptr, nullptr, L[r].ffn_down, nullptr, nullptr,
+                    cr[r] = build_ffn(cr[r], L[r].ffn_up, nullptr, L[r].ffn_gate, nullptr, L[r].ffn_down, nullptr,
                             nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     pin(R[r].b);
                 }
@@ -1209,7 +1209,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                 skip();   // the router's selection follows its input (the logits, on the expert card's range); the expert chains are pinned inside
                 for (size_t r = 0; r < NR; ++r) {
                     skip();
-                    ggml_tensor * sh = build_ffn(cr[r], L[r].ffn_up_shexp, nullptr, nullptr, L[r].ffn_gate_shexp, nullptr, nullptr, L[r].ffn_down_shexp, nullptr, nullptr,
+                    ggml_tensor * sh = build_ffn(cr[r], L[r].ffn_up_shexp, nullptr, L[r].ffn_gate_shexp, nullptr, L[r].ffn_down_shexp, nullptr,
                             nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     cr[r] = ggml_add(ctx0, mo[r], sh);
                     pin(R[r].b);

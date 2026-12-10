@@ -973,9 +973,9 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_layer_ffn_hc(const llama_mod
 
     if ((uint32_t) il < hparams.n_layer_dense_lead) {
         cur = build_ffn(cur,
-                layer.ffn_up,   NULL, NULL,
-                layer.ffn_gate, NULL, NULL,
-                layer.ffn_down, NULL, NULL,
+                layer.ffn_up,   NULL,
+                layer.ffn_gate, NULL,
+                layer.ffn_down, NULL,
                 NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
     } else {
         cur = build_latent_moe(model, cur, il);
@@ -1024,7 +1024,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
                 post[r] = hp.post;
                 fin[r] = build_norm(hp.cur, L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
                 if (dense) {
-                    f[r] = build_ffn(fin[r], L[r].ffn_up, NULL, NULL, L[r].ffn_gate, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                    f[r] = build_ffn(fin[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                 } else {
                     lg[r]  = build_lora_mm(L[r].ffn_gate_inp, fin[r]);
                     rin[r] = L[r].ffn_routed_down ? build_lora_mm(L[r].ffn_routed_down, fin[r]) : fin[r];
@@ -1048,7 +1048,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
                     ggml_tensor * m = L[r].ffn_routed_up ? build_lora_mm(L[r].ffn_routed_up, mo[r]) : mo[r];
-                    ggml_tensor * sh = build_ffn(fin[r], L[r].ffn_up_shexp, NULL, NULL, L[r].ffn_gate_shexp, NULL, NULL, L[r].ffn_down_shexp, NULL, NULL,
+                    ggml_tensor * sh = build_ffn(fin[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL, L[r].ffn_down_shexp, NULL,
                             NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     f[r] = ggml_add(ctx0, m, sh);
                     ds_pin(ds_r[r].b);
@@ -1186,7 +1186,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
                     { hc_pre hp = build_hc_pre(h, L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il); cur_r[r] = hp.cur; post[r] = hp.post; }
                     ffn_in[r] = build_norm(cur_r[r], L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
                     if (dense) {
-                        f[r] = build_ffn(ffn_in[r], L[r].ffn_up, NULL, NULL, L[r].ffn_gate, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                        f[r] = build_ffn(ffn_in[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                     } else {
                         lg[r]  = build_lora_mm(L[r].ffn_gate_inp, ffn_in[r]);
                         rin[r] = L[r].ffn_routed_down ? build_lora_mm(L[r].ffn_routed_down, ffn_in[r]) : ffn_in[r];
@@ -1209,7 +1209,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
                     for (size_t r = 0; r < NR; ++r) {
                         ds_skip();
                         ggml_tensor * m = L[r].ffn_routed_up ? build_lora_mm(L[r].ffn_routed_up, mo[r]) : mo[r];
-                        ggml_tensor * sh = build_ffn(ffn_in[r], L[r].ffn_up_shexp, NULL, NULL, L[r].ffn_gate_shexp, NULL, NULL, L[r].ffn_down_shexp, NULL, NULL,
+                        ggml_tensor * sh = build_ffn(ffn_in[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL, L[r].ffn_down_shexp, NULL,
                                 NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
                         f[r] = ggml_add(ctx0, m, sh);
                         ds_pin(ds_r[r].b);
