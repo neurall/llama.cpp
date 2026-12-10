@@ -7234,7 +7234,7 @@ def cmd_build(a):
       SMOKE_IMAGES, DEVBUILDS/NAME = the archives unpacked. Image llama-rel-el8 from fork/docker/Dockerfile.
     --stock: upstream at --ref from --src with upstream's release recipe (was hcf/lrel/stock-build.sh) into <gh_rel>/stock-b<build>-<hash> (no NAME).
     After a pc1 build the regress cell runs (restricted OLMoE, pinned knobs, against the best binary) unless --no-regress.
-    --machine pc3: the same commit built on the W10 laptop (git bundle over ssh, its release-out\winbuild.bat) into N:\NAME, then the w10reg list on W10 unless --no-regress;
+    --machine pc3: the same commit built on the W10 laptop (pushed to neurall as a branch, fetched there, its release-out\winbuild.bat) into N:\NAME, then the w10reg list on W10 unless --no-regress;
       with --release also the zip (binaries, VC runtime DLLs, LICENSE) in N:\dev\fork\llama.cpp\release-out and a copy in REL_OUT."""
     if a.stock:
         return _build_stock(a)
@@ -7255,32 +7255,24 @@ def cmd_build(a):
         sys.exit("build --machine pc3: only the release recipe (clang 20 for the CPU backend, as every published Windows release); the dev bat uses MSVC and fails on the GCC-style kernels. Add --release.")
     if a.machine == "pc3":
         rev = _git(a.tree or a.repo, "rev-parse", a.commit or "HEAD")   # --commit wins over the tree's HEAD (with --tree it was ignored: 2026-11-26 built the wrong commit)
-        short = rev[:9]; ref = f"run-build-{name}"; bundle = f"/tmp/{ref}.bundle"
+        short = rev[:9]
         repo = a.tree or a.repo
-        _git(repo, "branch", "-f", ref, rev)
-        base = a.w10_base or "6846d4803"   # the laptop's own checkout as the base when this repository has it: the bundle then carries only the commits since (a few KB, not the hundreds since the fixed default)
-        _h = fcfg.get("hosts", "w10_ssh")
-        if _h and not a.w10_base:
-            _r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", _h, "cd /d N:\\dev\\fork\\llama.cpp && git rev-parse HEAD"], capture_output=True, text=True)
-            _wh = (_r.stdout.strip().splitlines() or [""])[-1].strip()
-            if re.fullmatch(r"[0-9a-f]{40}", _wh) and subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", _wh, rev]).returncode == 0:
-                base = _wh if _wh != rev else rev + "~1"   # the laptop is at this commit already (a rebuild): git refuses an empty bundle, so it carries the last commit
-        r = subprocess.run(["git", "-C", repo, "bundle", "create", bundle, ref, "--not", base], capture_output=True, text=True)
-        _git(repo, "branch", "-D", ref)
+        # the commit goes to W10 as a branch on neurall (W10's origin), fetched there; no bundles (user 2026-12-10: "stop doing bundles, push branch to remote and pull on w10")
+        _br = subprocess.run(["git", "-C", repo, "symbolic-ref", "-q", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+        ref = _br if _br and _git(repo, "rev-parse", "HEAD") == rev else f"run-build-{name}"   # the tree's own branch when it is the commit built, else a build branch
+        r = subprocess.run(["git", "-C", repo, "push", "-q", "neurall", f"{rev}:refs/heads/{ref}"], capture_output=True, text=True)   # never force: a rejected push stops the build
         if r.returncode != 0:
-            sys.exit(f"bundle: {r.stderr.strip()}")
+            sys.exit(f"push {ref} to neurall: {r.stderr.strip()}")
         host = fcfg.get("hosts", "w10_ssh") or sys.exit("build --machine pc3: set [hosts] w10_ssh in the fork config (ssh target of the Windows build host)")
         w10 = fcfg.get("hosts", "w10_root")   # drive/root of the build host, e.g. N:
         ssh = ["ssh", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=120", host]
         with open(log, "w") as lf:
-            subprocess.run(["scp", "-q", bundle, f"{host}:C:/Users/o/{ref}.bundle"], stdout=lf, stderr=subprocess.STDOUT, check=True)
-            cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q C:\\Users\\o\\{ref}.bundle {ref} && (del /q C:\\Users\\o\\{ref}.bundle) && git checkout -q -f FETCH_HEAD && call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
+            cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q origin {ref} && git checkout -q -f {rev} && call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
                    f" && (if not exist N:\\dev\\fork\\build mkdir N:\\dev\\fork\\build) && (if not exist N:\\dev\\fork\\build\\{name} mkdir N:\\dev\\fork\\build\\{name}) && xcopy /q /y /e N:\\dev\\fork\\build\\rel-cuda134-clang\\* N:\\dev\\fork\\build\\{name}\\"
                    f" & (copy /y N:\\dev\\fork\\build\\admit-pin-b12353-10d6c1e5c\\*140*.dll N:\\dev\\fork\\build\\{name}\\ >nul 2>&1) & echo PKG_OK {short}")   # the VC runtime DLLs of an old build, when it is still there: the release zip takes them from the b11214 zip anyway
             _bp = threading.Event(); build_progress(log, _bp, name + " (pc3)")
             subprocess.run(ssh + [cmd], stdout=lf, stderr=subprocess.STDOUT)
             _bp.set()
-        os.remove(bundle)
         ok = f"PKG_OK {short}" in open(log).read() and "BUILD_OK" in open(log).read()   # PKG_OK is echoed even when the bat failed
         if ok and a.release and a.pack:   # (--pack only: a real release; dev builds' 1.6 GB of zips a build filled the drives, user 2026-12-06) the zip the way every published Windows release was made (build-cuda-dl\bin + the VC runtime DLLs + LICENSE)
             vout = subprocess.run(ssh + [f"N:\\dev\\fork\\build\\{name}\\llama-server.exe --version"], capture_output=True, text=True)
@@ -14792,7 +14784,7 @@ if __name__ == "__main__":
     bd.add_argument("--commit", help="commit to build in a temporary worktree of --repo")
     bd.add_argument("--repo", default=BUILD_REPO)
     bd.add_argument("--machine", default="pc1", choices=["pc1", "pc3"])
-    bd.add_argument("--w10-base", default=None, help="a commit the W10 repository has: the bundle carries only what is newer (default: the laptop's HEAD when this repository has it, else 6846d4803)")
+    bd.add_argument("--w10-base", default=None, help="unused since 2026-12-10 (the commit reaches W10 as a pushed branch) (default: the laptop's HEAD when this repository has it, else 6846d4803)")
     bd.add_argument("--no-regress", action="store_true", help="skip the regress cell after the build")
     bd.add_argument("--no-gate-tests", action="store_true", help="install even when a unit test is red (a bisect of old commits); --release ignores it")
     bd.add_argument("--cross", default="", help="--release: the dev build whose kept stats.logs the crossover audit (test cross) judges before the build; default: every model's newest")
