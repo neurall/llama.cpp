@@ -4643,7 +4643,7 @@ static size_t ggml_cuda_mm_scratch_fork(int device, const ggml_tensor * src0, co
     if (src1->type == GGML_TYPE_F32 && ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, ne11, /*mul_mat_id =*/ false)) {
         return top;
     }
-    const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, cc);   // in ggml_cuda_mul_mat's order: few-row MMQ before MMVQ
+    const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, nullptr, dst, cc);   // in ggml_cuda_mul_mat's order: few-row MMQ before MMVQ
     if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
         ggml_cuda_mmvq_q8_take_fork(top, ne13*ne12 * ne11*GGML_PAD(ne10, MATRIX_ROW_PADDING) * sizeof(block_q8_1)/QK8_1);
         return top;
@@ -4722,7 +4722,7 @@ static size_t ggml_cuda_mmid_scratch_fork(int device, const ggml_tensor * dst) {
     const int64_t   n_used = ids->ne[0];
     const size_t    rows   = (size_t) (ne12 * n_used);   // (token, used expert) pairs
     size_t top = 0;
-    const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, ids, cc);   // in ggml_cuda_mul_mat_id's order: few-row MMQ before MMVQ
+    const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, ids, dst, cc);   // in ggml_cuda_mul_mat_id's order: few-row MMQ before MMVQ
     if (!use_mmq_few && dst->ne[2] <= MMVQ_MAX_BATCH_SIZE) {
         if (ggml_is_quantized(type)) {
             if (dst->ne[2] <= get_mmvq_mmid_max_batch(type, cc)) {   // MMVQ: the activations as q8_1 (mmvq.cu)
@@ -8510,10 +8510,6 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             // only F32 is implemented, and rows must be contiguous (same as the CPU implementation)
             return op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
                 op->src[0]->nb[0] == ggml_type_size(op->src[0]->type) && op->nb[0] == ggml_type_size(op->type);
-        case GGML_OP_CROSS_ENTROPY_LOSS:
-        case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
-        case GGML_OP_OPT_STEP_ADAMW:
-        case GGML_OP_OPT_STEP_SGD:
         case GGML_OP_FILL:
         case GGML_OP_TRI:
             return true;
