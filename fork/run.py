@@ -7264,7 +7264,7 @@ def cmd_build(a):
             _r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", _h, "cd /d N:\\dev\\fork\\llama.cpp && git rev-parse HEAD"], capture_output=True, text=True)
             _wh = (_r.stdout.strip().splitlines() or [""])[-1].strip()
             if re.fullmatch(r"[0-9a-f]{40}", _wh) and subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", _wh, rev]).returncode == 0:
-                base = _wh
+                base = _wh if _wh != rev else rev + "~1"   # the laptop is at this commit already (a rebuild): git refuses an empty bundle, so it carries the last commit
         r = subprocess.run(["git", "-C", repo, "bundle", "create", bundle, ref, "--not", base], capture_output=True, text=True)
         _git(repo, "branch", "-D", ref)
         if r.returncode != 0:
@@ -12833,6 +12833,22 @@ def cmd_stop(a):
         elif p not in protected and is_harness(argv) and want_pc not in ("", "all", "pc1") and (rp or "pc1") != want_pc:
             print(f"  local    {p:>8}  left running (runs on {rp or 'pc1'}, not {want_pc})  {' '.join(argv)[:80]}")
             protected.add(p)
+    # a run a build started (its regression after the build, e.g. w10reg) belongs to the build: left alone unless told (--builds / --match / --pid; user 2026-12-10
+    # "adapt stop to not kill builds unless told": stop -hw w10 ended rel_recover_w10's w10reg and the build exited with its code)
+    told = bool(getattr(a, "builds", False) or getattr(a, "match", None) or getattr(a, "pid", None))
+    def build_of(p):
+        q = procs[p][1]
+        while q in procs and q > 1:
+            av = procs[q][0]
+            if any(x.endswith("run.py") for x in av[1:4]) and "build" in av[2:5]:
+                return q
+            q = procs[q][1]
+        return 0
+    if not told:
+        for p, (argv, _) in procs.items():
+            if p not in protected and (b := build_of(p)):
+                print(f"  build    {p:>8}  left running (started by build {b}; stop --match or --pid stops it)  {' '.join(argv)[:80]}")
+                protected.add(p)
     roots = {p for p, (argv, _) in procs.items() if p not in protected and (is_driver(p, argv) or is_harness(argv) or is_tool(argv) or (os.path.basename(argv[0]) in ("flock", "timeout") and any(x.endswith("run.py") for x in argv)))}
     if want_pc not in ("", "all", "pc1"):   # a remote stop (-hw w10): only that machine's harnesses and what they started; PC1's own servers stayed roots and a PC1 cell died (2026-12-01, row 39387)
         roots = {p for p in roots if is_harness(procs[p][0]) or (os.path.basename(procs[p][0][0]) in ("flock", "timeout") and remote_pc(procs[p][0]) == want_pc)}   # a PC1 cell runs as `timeout 5400 python3 run.py bench ...`: the wrapper is not a harness by its argv[0], and it was stopped (row 39421)

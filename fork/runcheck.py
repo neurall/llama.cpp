@@ -114,6 +114,8 @@ def box_ok(note, tps):
     stored failed (ok=0) with a real decode rate, and stock_row (ok=1 only) never saw it."""
     t = num(tps)
     if "boxed: cut: " in str(note or ""): return "boxed: cut: decided at" in str(note)   # PERF_CUT: ok only when the decision line showed (none = an engine bug, user 2026-12-04)
+    # no decoded token counted in the box ("t 0 tok"): its rate is no measurement (stock-b12921 Inkling 82.8 o/s and Qwen3.6 162 o/s stored ok=1, 2026-12-02)
+    if re.search(r"(?:^|[;:]\s*)t 0 tok\b", str(note or "")): return False
     return "boxed: " in str(note or "") and t is not None and t > 0
 
 
