@@ -1,4 +1,5 @@
 #include "ggml-alloc.h"
+#include "ggml-alloc-fork.h"   // fork API
 #include "../ggml/src/ggml-backend-impl.h"
 #include "ggml-cpp.h"
 #include "../ggml/src/ggml-impl.h"

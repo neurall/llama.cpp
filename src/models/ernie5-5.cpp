@@ -1,5 +1,6 @@
 #include "llama-hparams.h"
 #include "models.h"
+#include "models-fork.h"
 
 #include "llama-kv-cache-dsv4.h"
 #include "lm-half-fork.h"

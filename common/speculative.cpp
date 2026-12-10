@@ -1,4 +1,5 @@
 #include "speculative.h"
+#include "llama-fork.h"   // fork API
 #include "spec-depth-fork.h"
 #include "spec-suffix-fork.h"
 

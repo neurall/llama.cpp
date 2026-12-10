@@ -1,4 +1,5 @@
 #include "llama-model.h"
+#include "llama-fork.h"   // fork API
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 
 #ifdef _WIN32
@@ -40,6 +41,7 @@ LLAMA_API void llama_moe_host_pending_fork(const void * base, bool pending);   /
 
 #include "llama.h"
 #include "models/models.h"
+#include "models/models-fork.h"
 
 #include "ggml.h"
 #include "ggml-cpp.h"

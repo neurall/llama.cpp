@@ -1,4 +1,5 @@
 #include "llama-moestate-fork.h"
+#include "llama-fork.h"   // fork API
 #include "llama-moestate-route-fork.h"
 #include "llama-estimate-fork.h"
 

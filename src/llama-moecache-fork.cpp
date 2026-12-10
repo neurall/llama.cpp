@@ -2,6 +2,9 @@
 #include <malloc.h>
 #endif
 #include "llama-idring-fork.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
+#include "ggml-fork.h"   // fork API
 #include "llama-kvborder-fork.h"
 #include "llama-misssplit-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"

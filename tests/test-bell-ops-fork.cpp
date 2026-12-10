@@ -5,6 +5,8 @@
 // Then the engine's way (run_sched): the graph goes through the scheduler and the scheduler has each split's bells served (ggml_backend_set_split_bell_callback),
 // with a card's token as long as a real one.
 #include "ggml.h"
+#include "ggml-backend-fork.h"   // fork API
+#include "ggml-fork.h"   // fork API
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "../ggml/src/ggml-bell-fork.h"

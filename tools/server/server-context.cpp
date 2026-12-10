@@ -1,4 +1,5 @@
 #include "../../ggml/src/ggml-evlog-fork.h"
+#include "llama-fork.h"   // fork API
 #include "server-context.h"
 #include <atomic>
 #include <thread>

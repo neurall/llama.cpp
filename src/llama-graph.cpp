@@ -1,4 +1,6 @@
 #include "llama-graph.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-fork.h"   // fork API
 
 #include <atomic>
 // fork: token pieces (build_moe_ffn) only when they cut the pass count: llama_context::sched_reserve's micro-batch probe turns them off when the largest pass

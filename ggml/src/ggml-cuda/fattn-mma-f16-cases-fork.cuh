@@ -2,7 +2,7 @@
 // fork: the instance declarations of the fork's KV types (TBQ3_0, mixed q8_0 / q4_0, f8_e4m3, quantized K/V at the f16 tiles), read by the
 // dispatcher (fattn.cu) only: a new instance type changes this file, not fattn-mma-f16.cuh, which every instance file includes
 
-#include "fattn-mma-f16.cuh"
+// needs fattn-mma-f16.cuh included before it (that header has no include guard: fattn.cu includes both)
 
 // fork: TBQ3_0 K and V, q8_0 K with TBQ3_0 V
 extern DECL_FATTN_MMA_F16_CASE(192, 128, 1, 16, GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0);

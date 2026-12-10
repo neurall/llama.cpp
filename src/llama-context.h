@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama.h"
+#include "llama-fork.h"   // fork API
 #include "llama-ext.h"
 #include "llama-cparams.h"
 #include "llama-graph.h"

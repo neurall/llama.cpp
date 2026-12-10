@@ -4,6 +4,7 @@
 //
 // build: cmake --build <dir> --target test-split-fork;  run: ctest -R test-split-fork   or   test-split-fork [iterations] [seed]
 #include "../src/llama-splitplan-fork.h"
+#include "llama-fork.h"   // fork API
 #include "../src/llama-rls-fork.h"
 
 #include <cmath>

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.h"
+#include "llama-fork.h"   // fork API
 #include "log.h"
 #include "llama.h"
 #include "chat.h"

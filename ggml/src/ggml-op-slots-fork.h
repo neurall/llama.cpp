@@ -13,6 +13,7 @@
 // MUL_MAT too. A new fork slot: a constant, an entry in ggml_fork_op_slots, a setter and a reader here, a case in the test.
 
 #include "ggml.h"
+#include "ggml-fork.h"   // fork API
 
 #define GGML_FORK_SLOT_FA_SPARSE_MIN     6  // FLASH_ATTN_EXT: the K/V length from which a sparse attention gathers (0: the backend's own rule)
 #define GGML_FORK_SLOT_MMID_NEG_IDS      1  // MUL_MAT_ID: ids may be -1 (an expert this card does not compute): the output is zeroed first

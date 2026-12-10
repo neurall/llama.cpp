@@ -1,4 +1,5 @@
 #include "ops.h"
+#include "ggml-fork.h"   // fork API
 
 #include "ggml-cpu.h"
 #include "ggml-impl.h"

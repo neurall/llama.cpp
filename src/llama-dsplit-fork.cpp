@@ -16,6 +16,9 @@
 // Memory: the copies come out of the expert cache pool of the receiving card (the pool is sized from the memory that is free after the model is loaded).
 
 #include "llama-dsplit-fork.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
+#include "ggml-fork.h"   // fork API
 #include "llama-splitplan-fork.h"
 #include "llama-gpu-probe-fork.h"
 #include "llama-moecache-fork.h"

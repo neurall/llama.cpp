@@ -1,4 +1,5 @@
 #include "models.h"
+#include "llama-fork.h"   // fork API
 #include "../llama-dsplit-fork.h"
 #include "../llama-moecache-fork.h"
 #include "lm-half-fork.h"

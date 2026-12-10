@@ -1,4 +1,5 @@
 #include "models.h"
+#include "models-fork.h"
 #include "../llama-dsplit-fork.h"
 #include <algorithm>
 #include "lm-half-fork.h"   // fork: layer-major FFN half

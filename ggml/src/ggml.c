@@ -2,6 +2,7 @@
 #define _USE_MATH_DEFINES // For M_PI on MSVC
 
 #include "ggml-version.h"
+#include "ggml-fork.h"   // fork API
 #include "ggml-backend.h"
 #include "ggml-impl.h"
 #if defined(__linux__) && defined(__GLIBC__)

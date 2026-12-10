@@ -1,6 +1,7 @@
 #define GGML_COMMON_IMPL_CPP
 #define GGML_COMMON_DECL_CPP
 #include "ggml-common.h"
+#include "ggml-fork.h"   // fork API
 #include "ggml-backend-impl.h"
 
 #include "ggml-impl.h"

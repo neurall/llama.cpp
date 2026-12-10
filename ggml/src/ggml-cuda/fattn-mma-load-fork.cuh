@@ -3,6 +3,8 @@
 // layout traits. Only fattn-mma-f16.cuh includes this: a change here rebuilds the MMA instances, not the vec / tile kernels that include fattn-common.cuh.
 
 #include "fattn-common.cuh"
+#include "mma-fork.cuh"
+#include "../ggml-tbq-fork.h"   // the TBQ3_0 levels and index helpers (fattn-common.cuh needs only the block layout, ggml-common.h)
 
 // fork: q8_0 / q4_0 K/V rows dequantized into the f16 tile as they are loaded (the MMA kernel on quantized KV without a conversion pass over every cell first).
 // KV: the blocks of the first row (stride_KV in blocks); col0 and the tile's columns in half2 units of the head (a chunk of 4 half2 = 8 values lies in one block).

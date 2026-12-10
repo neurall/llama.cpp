@@ -1,4 +1,5 @@
 #include "../ggml-evlog-fork.h"
+#include "ggml-fork.h"   // fork API
 #if defined(__linux__)
 #include <sys/mman.h>
 #endif
