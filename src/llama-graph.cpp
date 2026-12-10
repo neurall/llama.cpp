@@ -3684,7 +3684,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             ggml_tensor * ids_flat = ggml_reshape_1d(ctx0, ggml_cont(ctx0, sel_dev), n_expert_used*n_tokens);
             if (mc_res_bell) {   // count-only bell: the slots, and the picks left for the host's counts
                 mc_slot_ids = ggml_moe_bell(ctx0, ggml_reshape_2d(ctx0, ids_flat, n_expert_used*n_tokens, 1), mcache->dev_table, mc_inp, mc_res_bell);
-                mc_slot_ids->op_params[2] = 1;
+                mc_slot_ids->op_params[GGML_FORK_SLOT_BELL_COUNT_ONLY] = 1;
                 ggml_backend_sched_set_tensor_backend(sched, mc_slot_ids, mc_res_b);
             } else {
             mc_slot_ids = ggml_get_rows(ctx0, mcache->dev_table, ids_flat); // [1, n_expert_used*n_tokens]

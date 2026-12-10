@@ -23,6 +23,7 @@
 #define GGML_FORK_SLOT_MASK_N_KV         15 // the KQ mask input (GGML_OP_NONE): the cells its graph's K/V views cover (can_reuse_kq_mask); not 0, which
                                             // upstream's own NONE nodes use (hexagon fences)
 #define GGML_FORK_SLOT_BELL_PTR          0  // MOE_BELL, MOE_ROWS (fork ops): the struct ggml_bell pointer, two slots
+#define GGML_FORK_SLOT_BELL_COUNT_ONLY   2  // MOE_BELL: count only (every expert of the layer in its slots): slots and picks, no sequence
 
 // Reviewed overlaps, printed by fork/op-slot-check instead of failed (fork op, slot, upstream op whose accesses are reviewed, why):
 // op-slot-reviewed: MUL_MAT_ID 1 MUL_MAT the hint of a MUL_MAT reaches our flag only through a slice of the MUL_MAT_ID, which ggml_fork_mm_slice_params clears, and the fused gate/up check, which reads it on a MUL_MAT only (574af86934)
@@ -44,6 +45,7 @@ static inline const struct ggml_fork_op_slot * ggml_fork_op_slots(int * n) {
         { GGML_OP_MUL_MAT_ID,     GGML_FORK_SLOT_MMID_CACHE_ABSENT, 1, "mmid_cache_absent" },
         { GGML_OP_NONE,           GGML_FORK_SLOT_MASK_N_KV,         1, "mask_n_kv"         },
         { GGML_OP_MOE_BELL,       GGML_FORK_SLOT_BELL_PTR,          2, "bell_ptr"          },
+        { GGML_OP_MOE_BELL,       GGML_FORK_SLOT_BELL_COUNT_ONLY,   1, "bell_count_only"   },
         { GGML_OP_MOE_ROWS,       GGML_FORK_SLOT_BELL_PTR,          2, "bell_ptr"          },
     };
     *n = (int) (sizeof(slots)/sizeof(slots[0]));

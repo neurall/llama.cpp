@@ -168,6 +168,20 @@ class Ctx:
 
         whos = [t, base] if base != t else [t]
 
+        # an access inside a lambda named after its op (ggml-backend-meta.cpp: `auto handle_permute = [&](...) { ... tensor->op_params[axis] ... }`): the
+        # enclosing function's switch names other ops, and the index is computed (2026-12-10: four false MUL_MAT overlaps)
+        depth = 0
+        for j in range(i, s - 1, -1):
+            line = self.lines[j]
+            if j != i:
+                depth += line.count('}') - line.count('{')
+            m = re.search(r'\bauto\s+(\w+)\s*=\s*\[', line)
+            if m and (j == i or depth < 0):
+                op = re.sub(r'^(?:handle|do|run|op)_', '', m.group(1)).upper()
+                if op in self.fn2op['__ops__']:
+                    return {op}
+                break
+
         def case_group(j):
             ops = set(re.findall(r'\bcase\s+GGML_OP_(\w+)\s*:', self.lines[j]))
             k = j - 1
