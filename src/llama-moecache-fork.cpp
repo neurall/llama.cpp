@@ -23131,6 +23131,10 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         }
     }
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
+    // the features belong to the call they were decided for: read by this report only, then gone (under the lock, at every return). A call that never went
+    // through llama_moe_cache_pp_decide_fork (Inkling 2 Mini + DSpark: the 128-token call after a 9344-token prompt pass) learned with the last call's
+    // ("INV phi: stream: features for 9344 tokens, the pass had 128"); now it finds phi[1] == 0 and learns nothing
+    struct phi_once { ~phi_once() { for (auto & f : g_pp_phi) { f[1] = 0.0; } } } phi_once_guard;
     {   // the plan follows the passes that ran (rls_plan_ran): the call's time is divided by them, the compute fit counts their uploads
         const rls_plan rp = rls_plan_ran({ g_pp_n, g_pp_P, g_pp_ub, g_pp_Usum }, g_pp_ran, n_tokens);
         g_pp_P = rp.P; g_pp_ub = rp.ub; g_pp_Usum = rp.Usum;
