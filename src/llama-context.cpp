@@ -6837,7 +6837,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
     void llama_lm_phase_set_fork(int ph);
     bool llama_moe_cache_lm_hold_fork(int il);
-    struct lm_reset_t { bool on; ~lm_reset_t() { if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(-1); g_lm_carry.begin(0); g_lm_ask_sched = nullptr; } } } lm_reset { lm_n > 1 };   // every return
+    void llama_kv_replay_call_set_fork(bool on);   // llama-kv-cache.cpp: the memory keeps each ubatch's window layout for the replays of this call only
+    llama_kv_replay_call_set_fork(lm_n > 1);
+    struct lm_reset_t { bool on; ~lm_reset_t() { llama_kv_replay_call_set_fork(false); if (on) { llama_lm_window_set_fork(0, -1); llama_lm_phase_set_fork(0); llama_moe_cache_lm_group_fork(-1, -1); llama_moe_cache_lm_hold_fork(-1); g_lm_carry.begin(0); g_lm_ask_sched = nullptr; } } } lm_reset { lm_n > 1 };   // every return
     // fork (--moe cut): the cut stops the call here, at a boundary: its positions leave the memory, the server frees the slot (decode returns 2)
     auto cut_stop = [&]() -> bool {
         if (!g_cut_abort.load()) { return false; }
