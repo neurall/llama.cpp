@@ -1,0 +1,10 @@
+name,model,n,test,tokens,args,extra
+qwen4-24g-canary-pm7424,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=7424","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm7488,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=7488","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm2112,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=2112","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm2176,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=2176","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm1216,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=1216","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm1280,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=1280","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm3712,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=3712","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm3776,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=3776","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm4960,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=4960","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"

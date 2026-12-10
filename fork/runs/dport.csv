@@ -1,0 +1,16 @@
+name,model,n,test,tokens,args,extra,engine
+dport-ds-nodraft,ds,2,1k1k,1024,,
+dport-ds-dspark-luce,ds,2,1k1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 5,
+dport-ds-dspark-luce-team,ds,2,1k1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 5 --moe spec-threads=0,
+dport-qwen38-12k-1gpu-nodraft,qn_iq4xs,2,pf12k1k,1024,,--env CUDA_VISIBLE_DEVICES=0,
+dport-qwen38-12k-1gpu-mtp,qn_iq4xs,2,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,--env CUDA_VISIBLE_DEVICES=0,
+dport-qwen38-12k-1gpu-mtp-team,qn_iq4xs,2,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe spec-threads=0,--env CUDA_VISIBLE_DEVICES=0,
+dport-qwen38-12k-1gpu-dspark,qn_iq4xs,2,pf12k1k,1024,-md /m/q/1/dspark-Qwen3.8-Flash-Next-Q8_0.gguf --spec-type draft-dspark --spec-draft-n-max 2,--env CUDA_VISIBLE_DEVICES=0,
+dport-q38-2c-12k-nodraft,qn_iq4xs,2,pf12k1k,1024,,
+dport-q38-2c-12k-mtp,qn_iq4xs,2,pf12k1k,1024,-md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+dport-glm35-mtp,glm35,2,pf12k1k,1024,--spec-type draft-mtp,--env PERF_LEDGER=0
+dport-mimo-mtp,mimo,2,pf12k1k,1024,--spec-type draft-mtp,--env PERF_LEDGER=0
+dport-glm35-nodraft,glm35,2,pf12k1k,1024,,--env PERF_LEDGER=0
+dport-mimo-nodraft,mimo,2,pf12k1k,1024,,--env PERF_LEDGER=0
+dport-ds-i-sp,ds,2,pfbest1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1 -nm 90,
+dport-qwen38-12k-1gpu-auto,qn_iq4xs,2,pf12k1k,1024,--moe spec-auto=1,--env CUDA_VISIBLE_DEVICES=0,

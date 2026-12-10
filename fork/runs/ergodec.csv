@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ed-dec,ergo,2,tetrisc,256,"--moe pp-path=dec",--clean-state
+ed-dec-cmp,ergo,1,tetrisc,256,"--moe pp-path=dec,bell-cmp=4",--clean-state
+ed-dec-nobell,ergo,2,tetrisc,256,"--moe pp-path=dec,bell=0",--clean-state
+ed-chain,ergo,2,tetrisc,256,"--moe pp-path=chain",--clean-state

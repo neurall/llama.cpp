@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen4-w10-14k-1k-cache-admit-9999,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,"-np 1 --moe admit=9999",
+qwen4-w10-14k-1k-refill-in-prompt-tail,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,"-np 1 --moe pool-v2=1",
+qwen4-w10-14k-1k-refill-in-prompt-tail-no-decode-uploads,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,14k-1k,1024,"-np 1 --moe pool-v2=1,up-max=0",

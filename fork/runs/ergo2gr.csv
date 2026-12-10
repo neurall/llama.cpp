@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+e2r-def,ergo,1,pf5k,256,,--clean-state
+e2r-lm,ergo,1,pf5k,256,"--moe layer-major=1",--clean-state
+e2r-lms,ergo,1,pf5k,256,"--moe layer-major=1,lm-split=1",--clean-state
+e2r-passes,ergo,1,pf5k,256,"--moe layer-major=0",--clean-state
+e2r-one,ergo,1,pf5k,256,"--moe dense-split=0",--clean-state

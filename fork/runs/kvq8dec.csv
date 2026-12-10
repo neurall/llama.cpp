@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+ink2m-i,ink2m,2,pfbest1k,1024,,
+ink2m-i-kvf16,ink2m,2,pfbest1k,1024,--moe kv-start=f16,
+ink2m-i-q8vec,ink2m,2,pfbest1k,1024,--moe fattn-kernel=vec,
+ink2m-i-q8tile,ink2m,2,pfbest1k,1024,--moe fattn-kernel=tile,
+mimo-i,mimo,2,pfbest1k,1024,,
+mimo-i-kvf16,mimo,2,pfbest1k,1024,--moe kv-start=f16,

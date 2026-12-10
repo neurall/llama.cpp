@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+es-load,ergo,1,tetrisc,64,"--moe dense-split=1",--clean-state

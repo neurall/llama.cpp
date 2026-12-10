@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+qwen4-24g-canary-pm7456,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=7456","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-pm2144,qwen4,1,pf14k1k,1024,"--moe spec-auto=0,pass-max=2144","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-24g-canary-f32,qwen4,1,pf14k1k,1024,"--moe spec-auto=0","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_CUBLAS_COMPUTE_TYPE=f32 --canary 14k --canary-k 60 --nothink"
+qwen4-12g-canary-nofuse-pm7456,qwen4,1,pf14k1k,1024,"--moe sim-vram=12288,sim-ram=32768,spec-auto=0,pass-max=7456","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_DISABLE_FUSION=1 --canary 14k --canary-k 60 --nothink"
+qwen4-12g-canary-q8r0-pm7456,qwen4,1,pf14k1k,1024,"--moe sim-vram=12288,sim-ram=32768,spec-auto=0,pass-max=7456","--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_Q8_REUSE=0 --canary 14k --canary-k 60 --nothink"

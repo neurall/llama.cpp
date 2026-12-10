@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+q4ppl-stock,qwen4,1,ppl,8192,,--env CUDA_VISIBLE_DEVICES=0
+q4ppl-stock-ub2144,qwen4,1,ppl,8192,-ub 2144,--env CUDA_VISIBLE_DEVICES=0

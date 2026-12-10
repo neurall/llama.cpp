@@ -1,0 +1,11 @@
+name,model,n,test,tokens,args,extra
+ink-f16,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
+ink-f8,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-ctk f8_e4m3 -ctv f8_e4m3,
+ink-f8-kq,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-ctk f8_e4m3 -ctv f8_e4m3 --moe fattn-kq-f8=1,
+q4-f16,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,1,14k-1k,1024,-np 1,
+ink-q8,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-ctk q8_0 -ctv q8_0,
+ink-q8-kqi8,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-ctk q8_0 -ctv q8_0 --moe fattn-kq-i8=1,
+q4-q8,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,1,14k-1k,1024,-np 1 -ctk q8_0 -ctv q8_0,
+q4-q8-kqi8,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,1,14k-1k,1024,-np 1 -ctk q8_0 -ctv q8_0 --moe fattn-kq-i8=1,
+q4-f8,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,1,14k-1k,1024,-np 1 -ctk f8_e4m3 -ctv f8_e4m3,
+q4-f8-kq,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,1,14k-1k,1024,-np 1 -ctk f8_e4m3 -ctv f8_e4m3 --moe fattn-kq-f8=1,

@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+q2-lm,qwen36,2,pf12k1k,256,"--moe layer-major=1",--clean-state
+q2-pass,qwen36,2,pf12k1k,256,"--moe layer-major=0",--clean-state
+q2-lm-poison,qwen36,2,pf12k1k,256,"--moe layer-major=1,poison=3",--clean-state

@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+qwen4-canary-stock-ub512,qwen4,2,pf14k1k,1024,-np 1 -b 8192 -ub 512,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink
+qwen4-canary-stock-ub2144,qwen4,2,pf14k1k,1024,-np 1 -b 8192 -ub 2144,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink
+qwen4-canary-stock-ub2496,qwen4,2,pf14k1k,1024,-np 1 -b 8192 -ub 2496,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink
+qwen4-canary-stock-ub3744,qwen4,2,pf14k1k,1024,-np 1 -b 8192 -ub 3744,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink
+qwen4-canary-stock-ub7456,qwen4,2,pf14k1k,1024,-np 1 -b 8192 -ub 7456,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink
+qwen4-canary-stock-ub8192,qwen4,2,pf14k1k,1024,-np 1 -b 8192 -ub 8192,--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink

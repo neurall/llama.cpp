@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+qwen4-forkoff,qwen4,1,pf14k1k,1024,"-c 19456 -fitt 2048 --fork off","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"
+qwen4-moeoff,qwen4,1,pf14k1k,1024,"-c 19456 -fitt 2048 --moe off","--env CUDA_VISIBLE_DEVICES=0 --canary 14k --canary-k 60 --nothink"

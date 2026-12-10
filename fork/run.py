@@ -1441,7 +1441,7 @@ def canary_budget(want):
          "one per line, in the order they appear in the source. Write nothing else.")
     think = "".join(f'{i + 1}. "// note for the reader: record {rid} holds code {code}." -> {rid}={code}\n' for i, (rid, code) in enumerate(want.items()))
     ans = "".join(f"{rid}={code}\n" for rid, code in want.items())
-    return [[q, 1], [think, 1], [ans, 1]]
+    return [[q, 1], [think, 2], [ans, 1]]   # think x2: the exact size cut Inkling at 2334 tokens with 41-56 of 60 reached, 0 wrong (full_upmerge_fold 2026-12-10, user "usual case of asking too short"); a right answer ends at its end token, so room costs nothing
 
 
 def canary_positions(text, want, idx, prompt_n):
@@ -1709,7 +1709,7 @@ NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 30
 
 
 NIGHT_FLAG = "/p/bw/data/night-now"
-NIGHT_START_H = 20   # user 2026-11-28 20:35 "make 8pm as default night mode start" (was 22)
+NIGHT_START_H = 22   # user 2026-12-10 20:55 "night after 10 pm" (was 20 from 2026-11-28, 22 before)
 NIGHT_END_H = 9   # user 2026-11-27 "full dayly power enabled from 9am globally" (was 10, before that 07:00)
 
 
@@ -1776,7 +1776,7 @@ def power_targets(widths, spec=None, maxes=None, loud=None):
     return [min(w, X4_MAX_W) if wd < max(widths) else w for w, wd in zip(t, widths)]
 
 
-NIGHT_CPU_KHZ = 3000000   # 2026-12-09 "cap to 3gz", kept with 32 jobs (user: "keep 32 but 3gz"); "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
+NIGHT_CPU_KHZ = 2000000   # user 2026-12-10 21:00 "3gh was temp morning experiments": back to 2 GHz. Earlier: 2026-12-09 "cap to 3gz", kept with 32 jobs (user: "keep 32 but 3gz"); "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
 
 
 class JoinArgs(argparse.Action):
@@ -3920,13 +3920,12 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 COMMON += ["-c", str(OVR["ctx"])]   # --ctx N in bare mode: the pf tests built their own -c and dropped it (a 'static 20k' run had the calculated 203k)
         _pfn = re.fullmatch(r"pf(\d+)k", test)   # pf4k, pf6k, pf8k ...: the first N thousand tokens of the frozen 12k source (one pass when -ub >= N thousand)
         if test in ("pf12k", "pf12k-stock", "pf128k", "fix12k") or (_pfn and int(_pfn.group(1)) not in (12, 128)):
-            pf_ctx = str(OVR.get("ctx") or (131072 if test == "pf128k" else (int(_pfn.group(1)) + 2) * 1024 if _pfn and int(_pfn.group(1)) > 14 else 20480 if test == "pf12k" and int(OVR.get("tokens") or 0) >= 1024 else 16384))   # 20480: Inkling 2 tokenizes the 12k text to 18642 tokens, + a 1k answer (stock refused at 16384, inkgap 2026-11-29)
+            pf_ctx = str(OVR.get("ctx") or (131072 if test == "pf128k" else (int(_pfn.group(1)) + 2) * 1024 if _pfn and int(_pfn.group(1)) > 14 else 20480 if test == "pf12k" and (int(OVR.get("tokens") or 0) >= 1024 or int(OVR.get("canary") or 0) > 0) else 16384))   # 20480: Inkling 2 tokenizes the 12k text to 18642 tokens, + a 1k answer (stock refused at 16384, inkgap 2026-11-29; the 12k canary is 16758 Inkling tokens: stock HTTP 400 at 16384, 2026-12-10)
             dev = (["-t", THREADS] if THREADS else []) + ["-dev", os.environ.get("PERF_PF_DEV") or ("CUDA1,CUDA0" if DEVS == "CUDA0,CUDA1" else DEVS)] + _ctx_args(pf_ctx, ours=not (plain or build.startswith("stock"))) + ["-ub", "2048", "-b", "2048"]   # -c for stock only (user 2026-11-29: our context is automatic)
             args = list(extra_args) if BARE else dev + ((["--moe-expert-cache", "0"] if test == "pf12k-stock" and not build.startswith("stock") else []) if test == "pf12k-stock" or plain or build.startswith("stock") else ["--cpu-moe", "-nr", "--moe-expert-cache", "-1"]) + list(extra_args)
             if BARE and OVR.get("ctx") and int(OVR["ctx"]) > 0 and "-c" not in args:
                 args += ["-c", str(OVR["ctx"])]   # --ctx N in bare mode (see above)
-            if BARE and (plain or build.startswith("stock")) and "-c" not in args:
-                args += ["-c", pf_ctx]  # stock's default context (4096) rejects the 12k prompt (HTTP 400); the fork sets 32k itself
+            # no -c for stock either (user 2026-12-10 "del -c try again"): -c 16384 refused the 16758-token Inkling canary (HTTP 400); stock's own default fits it
             if BARE and (plain or build.startswith("stock")) and "-np" not in args and "--parallel" not in args:
                 args += ["-np", "1"]    # stock's auto slots (4) split -c: 16384 / 4 = 4096 per slot, the same HTTP 400 ("exceeds the available context size (4096 tokens)", 2026-10-19)
             _pf_big = test == "pf128k" or (_pfn and int(_pfn.group(1)) > 12)   # pf40k, pf64k ...: the first N thousand tokens of the 128k source
@@ -4661,7 +4660,11 @@ def judge_sync(con):
         snap = sqlite3.connect(os.path.join(d, "runs.db.tmp"))
         con.backup(snap)
         snap.close()
-        scp = lambda *a: subprocess.run(["scp", "-q", "-o", "ConnectTimeout=5", *a], capture_output=True, text=True)
+        def scp(*a):   # W10 under a build accepts the connection and then stalls: a run list waited 11 minutes here (2026-12-10)
+            try:
+                return subprocess.run(["scp", "-q", "-o", "ConnectTimeout=5", *a], capture_output=True, text=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                return subprocess.CompletedProcess(a, 1, "", "no answer in 60 s")
         for f in (os.path.join(d, "runs.db.tmp"), os.path.join(here, "judge_w10.py"), os.path.join(os.path.dirname(here), "README.md")):
             r = scp(f, remote + "/")
             if r.returncode:
@@ -6967,7 +6970,7 @@ def _linux_modules(W, log):
     """libggml-vulkan.so and libggml-hip.so of tree W for the release tarball (fork/docker/build-vk.sh, build-hip.sh in their images), the CUDA build's commit;
     every published release since b15065 carries both (user 2026-11-20: b16038 went out CUDA-only, 210 MB)"""
     gitc = _git(W, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    base = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache", "-e", "CCACHE_MAXSIZE=100G",
+    base = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache",
             "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}", "-v", f"{gitc}:{gitc}:ro",
             "-v", os.path.dirname(os.path.abspath(__file__)) + "/docker:/s:ro", "-e", f"JOBS={build_jobs()}"]   # the harness's own scripts (the tree's may be older)   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
     out = []
@@ -7227,6 +7230,11 @@ def dev_cuda_archs_flag():
     (2026-12-09: 152 new FA instances made a dev build 50 min at eight arches). Empty when no card answers: the CMake default list."""
     r = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], capture_output=True, text=True)
     caps = sorted({c.strip().replace(".", "") for c in r.stdout.split() if re.fullmatch(r"\d+\.\d+", c.strip())}) if r.returncode == 0 else []
+    kf = os.path.expanduser("~/.config/llama-fork/dev-cuda-caps")   # the last caps seen: a driver hiccup (no card answers) must not switch the arch flags, which misses every CUDA object in ccache
+    if caps:
+        open(kf, "w").write(";".join(caps))
+    elif os.path.exists(kf):
+        caps = open(kf).read().split(";")
     return f"-DCMAKE_CUDA_ARCHITECTURES={';'.join(c + '-real' for c in caps)} " if caps else ""
 
 
@@ -7355,7 +7363,7 @@ def cmd_build(a):
              "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache "   # without these the mounted ccache was never used: every new tree compiled all CUDA kernels (24 min)
              "-DCMAKE_CUDA_HOST_COMPILER=/opt/rh/gcc-toolset-13/root/usr/bin/gcc -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DBUILD_SHARED_LIBS=ON "
              "-DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=ON "
-             + ("" if a.release else dev_cuda_archs_flag()) +
+             + ("" if a.release else dev_cuda_archs_flag()) + (f"-DGGML_CUDA_FA_QUANTS='{a.fa_quants.replace(',', ';')}' " if getattr(a, "fa_quants", None) and not a.release else "-UGGML_CUDA_FA_QUANTS ") +   # -U: a reduced list from an earlier --fa-quants must not stay in the cache
              f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF "
              "-DCMAKE_EXE_LINKER_FLAGS=\"$SLD -pthread\" -DCMAKE_SHARED_LINKER_FLAGS=\"$SLD\" -DCMAKE_MODULE_LINKER_FLAGS=\"$SLD\" && "
              + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity test-backend-ops " + " ".join(dict.fromkeys(a.targets + gate_tests))))   # test-backend-ops: built for hand runs, not run here (GPU, many minutes)
@@ -7390,7 +7398,7 @@ def cmd_build(a):
         print(f"build: stopping {len(old)} earlier build container(s) of {name}", flush=True)
         subprocess.run(["docker", "rm", "-f"] + old, capture_output=True)
     docker = ([] if a.release else ["nice", "-n", "19"]) + ["docker", "run", "--rm", "--label", f"fork-build={name}", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache",
-              "-e", "CCACHE_MAXSIZE=100G", "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}",
+              "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}",
               "-v", f"{gitc}:{gitc}:ro"]
     hc = "/p/bw/tools/ccache-host"   # the image's ccache 3.7.7 passes every .cu file through uncached ("unsupported source language"); the host's 4.9.1 with its own loader and libs caches nvcc
     if os.path.exists(hc + "/wrap.sh"):
@@ -11128,7 +11136,7 @@ def run_list(name, argv):
             if _isst and (o.stock_opt or _whole) and "--ctx" not in (r.get("extra") or ""):   # a row's own --ctx wins; the context a user would set for this prompt and answer (a whole cell too: --fit cut big models to 4096 and stock refused a 13k prompt)
                 _m = re.search(r"PERF_PTOK=(\d+)", r.get("extra") or ""); _ti = str(TEST_IN.get(r["test"]) or 0).lstrip("~"); _pt = int(_m.group(1)) if _m else int(float(_ti[:-1]) * 1000) if _ti[-1:] in "kK" and _ti[:-1] else int(_ti)   # prompts.ini gives "14k"
                 _sc = __import__("runcheck").stock_full_ctx(_pt, r.get("tokens") or 0)
-                _soc = f" -c {_sc}" if _sc else ""
+                _soc = ""   # no -c for stock (user 2026-12-10 "del -c try again"): the nominal 12k + 25% gave -c 16384 and stock refused the 16758-token Inkling canary (HTTP 400)
             tag = f"{r['_b']}{'-moe' if o.stock_moe else ''}{'-so' if o.stock_opt else ''}{'-res' if (o.stock_args or o.hog_gpu) else ''}-{r['name']}" if _isst and (o.stock_moe or o.stock_opt or o.stock_args or o.hog_gpu) else f"{r['_b']}-{r['name']}"
             # a boxed stock cell gets -b 512 (not PERF_BOX=off: drift's stock cells ran 512-token passes whatever -ub said, 2026-11-29): progress after every 512 tokens, so the box can stop its prompt (a 2048-token batch reports only at its end: K3.1 about 23 min)
             cmd = [sys.executable, os.path.abspath(__file__), "cell", tag, r["model"], r["_b"], r["n"] or "1", r["test"], ((" " + r["args"]) if r.get("args") else "") + (((" " + o.stock_args) if o.stock_args else "") + (" -b 512" if _isst and "PERF_BOX" in (r.get("extra") or "") and "PERF_BOX=off" not in (r.get("extra") or "") and not re.search(r"(^|\s)(-b|--batch-size)\s", f" {o.stock_args or ''} {r.get('args') or ''}") else "") + (stock_moe_args(o.stock_moe) if o.stock_moe else "") + _soc if _isst else "")] + (["--warm"] if o.warm else []) + ([] if o.kill else ["--keep-server"]) + (["--clean-state"] if o.clean_state else []) + (["--ledger"] if o.ledger else [])
@@ -14804,6 +14812,7 @@ if __name__ == "__main__":
     rg.add_argument("--verbose", action="store_true", help="show the output of the runs")
     bd = sp.add_parser("build", help="dev build (default), --release (archives in REL_OUT, DEVBUILDS/NAME = the archives unpacked) or --stock (upstream recipe) of a worktree (--tree) or a commit (--commit), then the regress cell; --machine pc3 builds on the W10 laptop")
     bd.add_argument("name", nargs="?", help="directory under DEVBUILDS (not for --stock)")
+    bd.add_argument("--fa-quants", default=None, help="CUDA FA K-V type pairs to compile (GGML_CUDA_FA_QUANTS), e.g. f16-f16,q8_0-q8_0: a dev build iterating on the FA kernel compiles ~2 of 12 pairs (the MMA instances are most of a rebuild); cells on other KV types then lack their kernels. Default: the tree's list")
     bd.add_argument("--release", action="store_true", help="the release recipe and packaging (was hcf/lrel/build.sh RELEASE=1); with --machine pc3 the Windows zip")
     bd.add_argument("--pack", action="store_true", help="--machine pc3 --release: also the Windows zips (CUDA, then Vulkan + HIP): only for a real release, a dev build keeps the binaries in N:\\NAME")
     bd.add_argument("--stock", action="store_true", help="upstream llama.cpp with upstream's release recipe (was hcf/lrel/stock-build.sh) into <gh_rel>/stock-b<build>-<hash>")
