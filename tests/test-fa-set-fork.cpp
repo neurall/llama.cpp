@@ -53,6 +53,22 @@ int main() {
         CHECK(first((double) vram_free_seen_fork(f0, tot, held), (double) vram_free_seen_fork(f1, tot, 0)) == 25);       // the probe's hold counted as free
         CHECK(vram_free_seen_fork(tot - 1, tot, held) == tot);
     }
+    // the walk where no symbol table names the instances (Windows): the Qwen3.8 set plans 3 pairs at 10 Q column counts and 5 GQA ratios, every one of the
+    // set's pairs and nothing outside it; MLA's "any head size" walks every head size pair of its types; "all" every pair
+    {
+        static fa_walk_case_fork c[200000];
+        const int n = fa_walk_fork(spec.c_str(), c, 200000);
+        CHECK(n == 3 * 10 * 5);
+        bool in_set = true, has[3] = {};
+        for (int i = 0; i < n; ++i) {
+            in_set = in_set && fa_set_has_fork(spec.c_str(), c[i].dk, c[i].dv, c[i].tk, c[i].tv);
+            for (int k = 0; k < 3; ++k) { const int t[3] = { 1, 2, 8 }; if (c[i].tk == t[k] && c[i].nq == 1 && c[i].gqa == 16) { has[k] = true; } }
+        }
+        CHECK(in_set && has[0] && has[1] && has[2]);
+        CHECK(fa_walk_fork("0:0:44:44", c, 0) == 12 * 10 * 5);   // counts with no room to fill
+        CHECK(fa_walk_fork("all", c, 200000) == 12 * 9 * 9 * 10 * 5);
+        CHECK(fa_walk_fork("", c, 200000) == 0);
+    }
     if (g_fail) { fprintf(stderr, "test-fa-set-fork: %d failed\n", g_fail); return 1; }
     printf("test-fa-set-fork: ok\n");
     return 0;
