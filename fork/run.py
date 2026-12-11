@@ -2499,6 +2499,7 @@ RUNS_DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")
 def state_paths(args):
     """the learned-state file a start reads (its --moe state=, the clean-state file, else the default) and the model's dirs beside it (globalhot.ini)"""
     st = None
+    args = shlex.split(args) if isinstance(args, str) else args   # split_variant gives one string: walked as characters, a cell's own --moe state= was never seen and the hot map read the -cs file (settle: "the state file holds no counts", 2026-12-11)
     for i, x in enumerate(args):
         if x == "--moe" and i + 1 < len(args):
             st = next((kv[6:] for kv in args[i + 1].split(",") if kv.startswith("state=")), st)
