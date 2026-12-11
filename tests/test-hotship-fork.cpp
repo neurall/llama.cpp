@@ -28,6 +28,16 @@ int main() {
     assert(!llama_hotship_mix_fork(own, ship));
     C none;
     assert(!llama_hotship_mix_fork(none, C{}) && none.empty());
+    // another quantization or finetune of the model: the names agree before the first quantization word
+    const auto fam = llama_hotship_family_fork;
+    assert(fam("Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf 83617662656", "Qwen3.8-Flash-Next-UD-IQ4_XS.gguf_93682584224.ini") == 3);
+    assert(fam("qwen3.8-flash-next-Q8_0.gguf 1", "Qwen3.8-Flash-Next-UD-IQ4_XS.gguf_2.ini") == 3);
+    assert(fam("Ling-3.2-flash-Q4_K_M.gguf 1", "Ling-3.2-flash-abliterated-Mix-189G.gguf_2.ini") == 3);       // a finetune
+    assert(fam("GLM-5.3-Flash-GSQ-RCO-3.5bit.gguf 1", "GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf_2.ini") == 3);
+    assert(fam("Ergo-IQ2_XXS-onecard.gguf 1", "Ergo-Q4.gguf_2.ini") == 1);
+    assert(fam("Qwen3.8-27B-Q4_0.gguf 1", "Qwen3.8-Flash-Next-UD-IQ4_XS.gguf_2.ini") == 0);                   // another model of the same maker
+    assert(fam("Kimi-K3.1-Pro-IQ1_S.gguf 1", "Kimi-K2-Pro-IQ1_S.gguf_2.ini") == 0);
+    assert(fam("Q4_0.gguf 1", "Q8_0.gguf_2.ini") == 0);                                                      // no name left: no family
     printf("test-hotship-fork: ok\n");
     return 0;
 }
