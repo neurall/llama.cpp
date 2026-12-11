@@ -10831,7 +10831,10 @@ def run_list(name, argv):
             # the probe runs with this run's pinning and cell arguments: the ceiling depends on the RAM left beside the pinned weights
             _pa = (["-nm", o.no_pool] if o.no_pool is not None else []) + (["-a", o.cell_args] if o.cell_args else [])
             cmd_calib(argparse.Namespace(build=o.build, n_gpus=o.n_gpus, models=model_alias(_m), dry=False, nowrite=False, ceil=True, pass_args=_pa))
-            if not prompt_known(_m): sys.exit(f"{model_alias(_m)}: calib --ceil stored no pass ceiling (the engine gave none): fix that first, nothing is guessed")
+            if not prompt_known(_m):
+                _msg = f"{model_alias(_m)}: calib --ceil stored no pass ceiling (the engine gave none): fix that first, nothing is guessed"
+                if not o.keep_going: sys.exit(_msg)
+                print(col(31, _msg + "; --keep-going: its rows are left out, the other models run"), flush=True); rows = [r for r in rows if r["model"] != _m]
     for r in rows:
         if not _sel(r): continue
         was = r["test"]; r["test"] = best_test(r["model"], r["test"], remote=o.machine.split("-")[0] != "pc1")
