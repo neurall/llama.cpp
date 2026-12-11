@@ -79,3 +79,26 @@ static inline uint32_t ub_fit_nocache_fork(size_t lt, size_t lt2, uint32_t n_tok
     const uint32_t u = (uint32_t) std::min<double>(n_tokens, (room - fixed) / per_tok) / 32 * 32;
     return u >= 128 ? u : 0;
 }
+
+// The pools' fit (llama_context::sched_reserve, fit_ub) sizes a pass with measure-only probes against each card's room; the real reserve then checks the
+// graph it built against the pool (llama_moe_cache_alias_fit_fork). When the real one refuses a size the probe passed, the probe missed short_b (the real
+// reserve's shortfall over the pool) plus the slack it saw (room0 - s0 at that size). gap: what the fit adds to that card's probes from then on, so both rules
+// refuse the same size and the next fit is the last. 0 when the card fit for real.
+static inline size_t ub_fit_gap_fork(size_t s0, size_t room0, size_t short_b) {
+    return short_b ? short_b + (room0 > s0 ? room0 - s0 : 0) : 0;
+}
+
+// the first size above hi the fit tries after the free-VRAM cut (which runs before the pools exist and can sit below what they hold): hi scaled by the
+// tightest card's room / (graph + scratch + gap) at hi, at most asked, on 32 tokens; 0 when that is not 32 tokens above hi. asked 0: no free-VRAM cut to
+// back up from (and after a real reserve refused a size: the fit then only steps down, merge_rel Qwen3.8 14k on 2 x 8 GB, 2026-12-11: the back-up
+// returned the refused 8032 tokens again, 1660 reserves in 20 min, no request served)
+static inline uint32_t ub_up_fork(uint32_t hi, uint32_t asked, const size_t * s, const size_t * gap, const size_t * room, size_t n) {
+    if (asked <= hi || hi == 0) { return 0; }
+    double scale = (double) asked / (double) hi;
+    for (size_t k = 0; k < n; ++k) {
+        const double need = (double) s[k] + (double) gap[k];
+        if (need > 0) { scale = std::min(scale, (double) room[k] / need); }
+    }
+    const uint32_t up = (uint32_t) ((double) hi * scale) / 32 * 32;
+    return up >= hi + 32 ? up : 0;
+}

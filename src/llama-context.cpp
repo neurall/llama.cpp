@@ -208,6 +208,7 @@ void llama_moe_cache_prompt_call_fork(bool on);   // llama-moecache-fork.cpp
 void     llama_dsplit_note_limit_fork(uint32_t cap);   // src/llama-dsplit-fork.cpp: the one-card pass limit of this call
 void     llama_dsplit_note_card_max_fork(uint32_t cap);   // src/llama-dsplit-fork.cpp: the context's card limit (what %limit is of)
 size_t   llama_moe_cache_alias_room_fork(ggml_backend_dev_t dev, uint32_t n_tokens);   // src/llama-moecache-fork.cpp: what a card's pool lends a prompt graph of n tokens
+size_t   llama_moe_cache_alias_short_fork(ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp: bytes the last worst-case reserve ran over what a card's pool lends
 size_t   llama_moe_cache_vram_margin_fork(ggml_backend_dev_t dev);
 void     llama_moe_cache_kv_arena_shape_fork(ggml_backend_dev_t dev, size_t * margin, size_t * fixed, size_t * row);   // src/llama-moecache-fork.cpp: the KV arena beside the first graph
 void     llama_moe_cache_alias_refused_fork(uint32_t n_tokens);                        // src/llama-moecache-fork.cpp: a graph that did not fit the lent blocks counts as a refusal                     // src/llama-moecache-fork.cpp: the VRAM margin a card keeps (the first micro-batch cap below)
@@ -490,6 +491,8 @@ static const llama_context * ub_asked_ctx = nullptr;   // the size the first mic
 static uint32_t              ub_asked     = 0;
 static const llama_context * ub_capped    = nullptr;   // the free-VRAM cut ran
 static const llama_context * ub_fitted    = nullptr;   // the pools' fit ran
+static const llama_context * ub_gap_ctx   = nullptr;   // ub_gap belongs to this context
+static std::vector<size_t>   ub_gap;                   // per backend: what the pools' fit adds to its probes after a real reserve refused a size (ub_fit_gap_fork)
 
 static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
     /*.op               =*/ LLM_FUSED_OP_CONV_2D_DW,
@@ -2571,7 +2574,8 @@ void llama_context::sched_reserve() {
             return;
         }
     }
-    auto fit_ub = [&](uint32_t hi) -> uint32_t {
+    // refused: a size the real reserve refused (llama_moe_cache_alias_fit_fork), 0: none. The fit then learns each card's gap from it and only steps down.
+    auto fit_ub = [&](uint32_t hi, uint32_t refused) -> uint32_t {
         std::vector<std::pair<size_t, ggml_backend_dev_t>> gi;   // backends whose card has a pool
         for (size_t i = 0; i < backend_ptrs.size(); ++i) {
             ggml_backend_dev_t d = ggml_backend_get_device(backend_ptrs[i]);
@@ -2581,6 +2585,7 @@ void llama_context::sched_reserve() {
             return hi;
         }
         std::vector<size_t> s(backend_ptrs.size(), 0);
+        if (ub_gap_ctx != this || ub_gap.size() != backend_ptrs.size()) { ub_gap.assign(backend_ptrs.size(), 0); ub_gap_ctx = this; }
         int probes = 0;
         auto fits = [&](uint32_t u) {
             std::fill(s.begin(), s.end(), 0);
@@ -2620,13 +2625,24 @@ void llama_context::sched_reserve() {
             }
             llama_moe_cache_measure_stream_fork(false);   // behind the scratch: it is computed from the reserve's splits
             for (const auto & [i, d] : gi) { llama_moe_cache_note_graph_fork(d, u, s[i]); }
-            for (const auto & [i, d] : gi) { if (s[i] > llama_moe_cache_alias_room_fork(d, u)) { return false; } }
+            for (const auto & [i, d] : gi) { if (s[i] + ub_gap[i] > llama_moe_cache_alias_room_fork(d, u)) { return false; } }
             return true;
         };
+        if (refused > 0) {   // the probe at the refused size against the real reserve's shortfall: what the probes missed on each card
+            ub_asked_ctx = nullptr;   // a refused size: the fit steps down only, no back-up to the free-VRAM cut's size
+            fits(refused);
+            std::string g;
+            for (const auto & [i, d] : gi) {
+                ub_gap[i] = std::max(ub_gap[i], ub_fit_gap_fork(s[i], llama_moe_cache_alias_room_fork(d, refused), llama_moe_cache_alias_short_fork(d)));
+                g += format(" %s %.1f MiB", ggml_backend_dev_name(d), ub_gap[i] / 1048576.0);
+            }
+            LLAMA_LOG_WARN("%s: the real reserve refused %u tokens: the probes add%s from now on\n", __func__, refused, g.c_str());
+        }
         std::string line;
         auto say = [&](uint32_t u, const char * how) {
             for (const auto & [i, d] : gi) {
-                line += format(" | %s: graph + scratch %.0f MiB, room %.0f MiB", ggml_backend_dev_name(d), s[i] / 1048576.0, llama_moe_cache_alias_room_fork(d, u) / 1048576.0);
+                line += format(" | %s: graph + scratch %.0f MiB%s, room %.0f MiB", ggml_backend_dev_name(d), s[i] / 1048576.0,
+                               ub_gap[i] ? format(" + gap %.0f", ub_gap[i] / 1048576.0).c_str() : "", llama_moe_cache_alias_room_fork(d, u) / 1048576.0);
             }
             LLAMA_LOG_WARN("%s: micro-batch from the pools: %u tokens (%s, %d measure-only reserves)%s\n", __func__, u, how, probes, line.c_str());
             llama_moe_decision_fork("stage", "micro-batch size chosen", "");
@@ -2654,10 +2670,10 @@ void llama_context::sched_reserve() {
             // The free-VRAM cut of the first reserve is made before the pools lend anything and can sit well below what they hold (two cards, GLM 3.0: 10144 tokens where 13024 fit, so a
             // 12k prompt took two passes, each with the whole fixed cost of a pass). Back up along the line through the origin per card, at most to the size asked; a probe that does not fit steps down 1/32.
             const uint32_t asked = ub_asked_ctx == this ? ub_asked : 0;
-            if (asked > hi) {
-                double scale = (double) asked / (double) hi;
-                for (const auto & [i, d] : gi) { if (s[i] > 0) { scale = std::min(scale, (double) llama_moe_cache_alias_room_fork(d, hi) / (double) s[i]); } }
-                uint32_t up = (uint32_t) ((double) hi * scale) / 32 * 32;
+            std::vector<size_t> sv, gv, rv;
+            for (const auto & [i, d] : gi) { sv.push_back(s[i]); gv.push_back(ub_gap[i]); rv.push_back(llama_moe_cache_alias_room_fork(d, hi)); }
+            uint32_t up = ub_up_fork(hi, asked, sv.data(), gv.data(), rv.data(), sv.size());
+            if (up > 0) {
                 for (int k = 0; k < 3 && up >= hi + 32; ++k, up -= std::max<uint32_t>(32, up / 32 / 32 * 32)) {
                     if (fits(up)) { say(up, "above the free-VRAM cut"); return up; }
                 }
@@ -2684,7 +2700,7 @@ void llama_context::sched_reserve() {
                 for (const auto & [i, d] : gi) {
                     const double b = s_hi[i] > s[i] ? (double) (s_hi[i] - s[i]) / (double) (hi - u1) : (double) s_hi[i] / (double) hi;
                     const double a = (double) s_hi[i] - b * (double) hi;
-                    if (a + b * (double) m > (double) llama_moe_cache_alias_room_fork(d, m)) { ok = false; }
+                    if (a + b * (double) m + (double) ub_gap[i] > (double) llama_moe_cache_alias_room_fork(d, m)) { ok = false; }
                 }
                 if (ok) { a0 = m; } else { b0 = m; }
             }
@@ -2706,7 +2722,7 @@ void llama_context::sched_reserve() {
     };
     if (!moe_alias_bufs.empty() && !model.no_alloc() && ub_fitted != this && n_tokens > 512) {
         ub_fitted = this;
-        const uint32_t u = fit_ub(n_tokens);
+        const uint32_t u = fit_ub(n_tokens, 0);
         if (u >= 512 && u != n_tokens) {
             cparams.n_ubatch = u;
             sched_need_reserve = true;
@@ -2753,7 +2769,8 @@ void llama_context::sched_reserve() {
             if (!gf && !moe_alias_bufs.empty()) {   // the graph does not fit in the lent blocks: the largest that does (computed), or the alias off
                 // measure-only fits (fit_ub) can pass where the real reserve fails; every retry pins the host inputs again (GLM 3.0, mirror-pool=0: 3.7 s each, 11 steps of 32 tokens = 41 s of load)
                 // shortcut: a fixed 1/32 step gives up to 3% of the pass, replace with the real reserve's own shortfall when it reports one
-                const uint32_t u = n_tokens > 512 ? fit_ub(std::max<uint32_t>(512, n_tokens - std::max<uint32_t>(32, n_tokens / 32 / 32 * 32))) : 0;
+                ub_asked_ctx = nullptr;   // a refused size: the fit steps down only
+                const uint32_t u = n_tokens > 512 ? fit_ub(std::max<uint32_t>(512, n_tokens - std::max<uint32_t>(32, n_tokens / 32 / 32 * 32)), 0) : 0;
                 if (u >= 512) {
                     cparams.n_ubatch = u;
                     sched_need_reserve = true;
@@ -2883,7 +2900,7 @@ void llama_context::sched_reserve() {
     if (!moe_alias_bufs.empty() && !model.no_alloc()) {
         const llama_moe_alias_fit_fork fit = llama_moe_cache_alias_fit_fork(sched.get(), (int32_t) n_tokens);
         if (!fit.graph && n_tokens > 512) {   // the graph does not fit (the pool changed since the micro-batch was computed): the largest that does
-            const uint32_t u = fit_ub(n_tokens - 32);
+            const uint32_t u = fit_ub(n_tokens - 32, n_tokens);
             if (u >= 512) {
                 cparams.n_ubatch = u;
                 sched_need_reserve = true;
