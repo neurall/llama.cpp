@@ -5827,7 +5827,10 @@ static bool ggml_flash_attn_ext_set_bias_validate(const struct ggml_tensor * a) 
     if (mask->type != GGML_TYPE_F16 || !ggml_is_contiguous(mask)) {
         return false;
     }
-    if (mask->ne[0] != (rows ? rows->ne[0] : k->ne[1]) || mask->ne[1] != q->ne[1]) {
+    // fork: without rows, a mask may cover only K's last cells (llama_kv_cache::kq_mask_k0: the cells before them are visible to every query);
+    // the kernels read the bias bin by the key's own index, so the indices still cover every key
+    const int64_t n_keys = rows ? rows->ne[0] : k->ne[1];
+    if ((rows ? mask->ne[0] != n_keys : mask->ne[0] > n_keys) || mask->ne[1] != q->ne[1]) {
         return false;
     }
     if (mask->ne[2] != 1 || mask->ne[3] != q->ne[3]) {
@@ -5859,7 +5862,7 @@ static bool ggml_flash_attn_ext_set_bias_validate(const struct ggml_tensor * a) 
     if (bias_idxs->type != GGML_TYPE_I32 || !ggml_is_contiguous(bias_idxs) || !ggml_is_matrix(bias_idxs)) {
         return false;
     }
-    if (bias_idxs->ne[0] != mask->ne[0] || bias_idxs->ne[1] != bias->ne[2]) {
+    if (bias_idxs->ne[0] != n_keys || bias_idxs->ne[1] != bias->ne[2]) {
         return false;
     }
     return true;
