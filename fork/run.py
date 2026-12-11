@@ -6175,7 +6175,7 @@ def cmd_remote(a):
             if os.environ.get("RUN_GLOBAL_HOT") and getattr(a, "test", None):
                 import hotglobal; print(hotglobal.before_start(lf, MODEL, a.test), flush=True)
             subprocess.run(["scp", "-q", lf, f'{m["ssh"]}:{(run + S + "state.ini").replace(chr(92), "/")}'], check=True)
-            sf = f' --moe state={run}{S}state.ini'
+            sf = f' --moe state={run}{S}state.ini' + (',hot-ship=0' if os.environ.get("RUN_GLOBAL_HOT") else '')   # as a local -gh cell: the build's shipped map is not added to the pinned one
         if os.environ.get("PERF_CUT", "0") not in ("", "0") and not build.startswith(("stock", "strata", "adamant")):
             sf += f' --moe cut={os.environ["PERF_CUT"]}'   # cut runs: the server ends itself at the cut (llama_cut_fork); each --moe occurrence sets its keys
         cmd_w = f'python "{m["root"]}{S}w10cell.py" "{run}" {a.n} {a.path} "{eng}" "{a.model}" {ng_args}{sf}'
