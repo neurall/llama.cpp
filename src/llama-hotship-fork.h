@@ -43,3 +43,34 @@ static inline bool llama_hotship_mix_fork(std::vector<std::vector<uint64_t>> & o
     }
     return true;
 }
+
+// the model's own name in a state section or a shipped file name: the lower-case words before ".gguf" and before the first quantization word
+static inline std::vector<std::string> llama_hotship_stem_fork(const std::string & name) {
+    std::vector<std::string> out;
+    std::string w;
+    for (size_t i = 0; i <= name.size(); ++i) {
+        const char c = i < name.size() ? (char) tolower((unsigned char) name[i]) : '-';
+        if (c != '-' && c != '_' && c != ' ') { w += c; continue; }
+        const size_t g = w.find(".gguf");
+        const bool last = g != std::string::npos;
+        if (last) { w.resize(g); }
+        const auto num = [&](const char * pre) { const size_t n = std::string(pre).size(); return w.size() > n && w.compare(0, n, pre) == 0 && isdigit((unsigned char) w[n]); };
+        const bool quant = num("q") || num("iq") || num("tq") || num("tbq") || w == "ud" || w == "gsq" || w == "rco" || w == "mix" || w == "f16" || w == "bf16" ||
+                           w == "f32" || w == "fp8" || w == "int8" || (w.size() > 3 && w.compare(w.size() - 3, 3, "bit") == 0);
+        if (quant) { break; }
+        if (!w.empty()) { out.push_back(w); }
+        if (last) { break; }
+        w.clear();
+    }
+    return out;
+}
+
+// how closely two names are one model: the words of the shorter stem when the longer starts with them (another quantization, a finetune), else 0
+static inline int llama_hotship_family_fork(const std::string & a, const std::string & b) {
+    const std::vector<std::string> x = llama_hotship_stem_fork(a), y = llama_hotship_stem_fork(b);
+    const size_t n = x.size() < y.size() ? x.size() : y.size();
+    for (size_t i = 0; i < n; ++i) {
+        if (x[i] != y[i]) { return 0; }
+    }
+    return (int) n;
+}

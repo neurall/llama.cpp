@@ -3437,6 +3437,20 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
             from = shipped.c_str();
         }
     }
+    if (const char * o = moe_opt("hot-ship"); !ok && !shipped_hot_path(moe_state_section(model)).empty() && !(o && strstr(o, ".ini"))) {
+        // no map of this file: one of the same model family and layout (another quantization numbers its experts the same), the closest name first
+        const std::string section = moe_state_section(model);
+        std::vector<std::pair<int, std::string>> alike;
+        std::error_code ec;
+        for (const auto & f : std::filesystem::directory_iterator(std::filesystem::path(shipped_hot_path(section)).parent_path(), ec)) {
+            const std::string name = f.path().filename().string();
+            if (const int n = llama_hotship_family_fork(section, name); n > 0 && f.path().extension() == ".ini") { alike.emplace_back(-n, f.path().string()); }
+        }
+        std::sort(alike.begin(), alike.end());
+        for (const auto & [n, path] : alike) {
+            if (shipped_hot_counts(path, mc, counts)) { shipped = path; from = shipped.c_str(); ok = true; break; }
+        }
+    }
     if (const char * f = moe_opt("fill"); f && strcmp(f, "layers") == 0) {
         mc->fill_layers = std::any_of(mc->layers.begin(), mc->layers.end(), [](const layer_state & ls) { return ls.any_dfd(); });
         LLAMA_LOG_WARN("moe-cache: fill=layers %s\n", mc->fill_layers ? "on: whole layers from layer 0 on, the VRAM caches first, then the RAM pool"
