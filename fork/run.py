@@ -7275,7 +7275,7 @@ def build_progress(log, done, label):
     threading.Thread(target=loop, daemon=True).start()
 
 
-W10_REL_BUILD = "pkg_mtp_w10"   # the last published release built on W10 (b17509): w10reg runs against it
+W10_REL_BUILD = "rel_ergo_w10_t32_scratchlend"   # the last published release built on W10 (b18088 ergo): w10reg runs against it
 
 
 def gate_uncovered():
