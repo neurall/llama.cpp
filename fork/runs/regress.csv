@@ -22,3 +22,4 @@ qwen38-27b-mtp-ppl-2k,q27_mtp,4,ppl,2048,,--clean-state --env CUDA_VISIBLE_DEVIC
 qwen3-next-ppl-2k,q3next,2,ppl,2048,--cpu-moe,--clean-state
 qwen3-moe-ppl-2k,q3moe,2,ppl,2048,--cpu-moe,--clean-state
 minimax-m31-ppl-2k,mm31,2,ppl,2048,--cpu-moe,--clean-state
+ling32-ppl-2k,ling32,2,ppl,2048,--cpu-moe,--clean-state
