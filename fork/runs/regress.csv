@@ -12,3 +12,13 @@ rg8g-qwen4-12k,qwen4,1,pf12k1k,256,"-np 1 --moe sim-vram=6963,sim-ram=24576",--c
 rg8g-qwen38-14k,qwen38,1,pf14k1k,256,"-np 1 --moe sim-vram=6963,sim-ram=24576",--clean-state
 rg8g-ink2m-12k,ink2m,1,pf12k1k,256,"-np 1 --moe sim-vram=6963,sim-ram=24576",--clean-state
 rg-ds4-2k,ds4,1,pf2k1k,256,,
+deepseek41-ppl-2k,ds,2,ppl,2048,--cpu-moe,--clean-state
+hy4-ppl-2k,hy4,2,ppl,2048,--cpu-moe,--clean-state
+ergo-ppl-2k,ergo,2,ppl,2048,--cpu-moe,--clean-state
+ernie55-ppl-2k,ernie55,2,ppl,2048,--cpu-moe,--clean-state
+glm53-35bit-ppl-2k,glm35,2,ppl,2048,--cpu-moe,--clean-state
+kimi-k31-ppl-2k,k31,2,ppl,2048,--cpu-moe,--clean-state
+qwen38-27b-mtp-ppl-2k,q27_mtp,4,ppl,2048,,--clean-state --env CUDA_VISIBLE_DEVICES=1
+qwen3-next-ppl-2k,q3next,2,ppl,2048,--cpu-moe,--clean-state
+qwen3-moe-ppl-2k,q3moe,2,ppl,2048,--cpu-moe,--clean-state
+minimax-m31-ppl-2k,mm31,2,ppl,2048,--cpu-moe,--clean-state
