@@ -1415,7 +1415,9 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
             __func__, dsv4_comp_size(kv_size, ratio_csa));
 
     extern thread_local bool g_kv_no_tier_rot_fork;   // llama-kv-cache.cpp: compressed rows stay plain in every type (the graph rotates them after the read)
-    g_kv_no_tier_rot_fork = true;
+    // only V4.1 reads its compressed rows plain (deepseek41.cpp comp_k). V4 (deepseek4.cpp) writes them with this cache's own k_rot and reads them
+    // beside the rotated window and q: plain rows there met a rotated q under q8_0 KV and gave garbage from the first answer token (rg-ds4-2k).
+    g_kv_no_tier_rot_fork = is_v41;
     kv_csa = std::make_unique<llama_kv_cache>(
             model, no_alloc, hparams_csa, type_k, type_v,
             v_trans, offload, unified_compressed, GGML_PAD(dsv4_comp_size(kv_size, ratio_csa), 256u), n_seq_max,
