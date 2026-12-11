@@ -29,6 +29,20 @@ static void report(const char * what, bool ok, const std::string & why = "") {
 struct caps_t { size_t f16, k8v8, k4v4, ram, k8v4 = 0, k8tq = 0, tq = 0; };   // the new tiers (k8v4, k8tq, tq) hold nothing unless a test sets them
 static size_t cap_of(const caps_t & c, int t) { return t == 0 ? c.f16 : t == 1 ? c.k8v8 : t == 2 ? c.k4v4 : c.ram; }
 
+static void test_drop_unbuilt() {
+    const std::vector<int> all = { KVX_F16, KVX_K8V8, KVX_K8V4, KVX_K8TQ, KVX_K4V4, KVX_TQ, KVX_RAM };
+    // the default release list: no tbq3_0 pair, so k8tq and tq go; f16 and RAM always stay
+    std::vector<int> dropped;
+    const auto a = kvx_drop_unbuilt(all, "q4_0-q4_0,q8_0-q8_0,q8_0-q4_0,q4_0-q8_0,f16-f16,bf16-bf16", &dropped);
+    report("drop_unbuilt: tbq3_0 tiers dropped", a == std::vector<int>({ KVX_F16, KVX_K8V8, KVX_K8V4, KVX_K4V4, KVX_RAM }));
+    report("drop_unbuilt: dropped ones reported", dropped == std::vector<int>({ KVX_K8TQ, KVX_TQ }));
+    // the stale W10 list (no mixes): k8v4 goes too
+    report("drop_unbuilt: no mixes", kvx_drop_unbuilt(all, "q4_0-q4_0,q8_0-q8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3") == std::vector<int>({ KVX_F16, KVX_K8V8, KVX_K4V4, KVX_RAM }));
+    // no CUDA (empty) or "all": nothing dropped; separators and spaces as CMake passes them
+    report("drop_unbuilt: empty or all keeps every tier", kvx_drop_unbuilt(all, "") == all && kvx_drop_unbuilt(all, "all") == all);
+    report("drop_unbuilt: ';' list and spaces", kvx_pair_built(" q8_0-q8_0 ; tbq3_0-tbq3_0", KVX_TQ) && !kvx_pair_built("q8_0-q8_0", KVX_K4V4));
+}
+
 static void test_list() {
     printf("Testing the kv-fallback list:\n");
     auto eq = [](std::vector<int> a, std::vector<int> b) { return a == b; };
@@ -428,6 +442,7 @@ static void test_new_tiers() {
 }
 
 int main(int argc, char ** argv) {
+    test_drop_unbuilt();
     test_new_tiers();
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
