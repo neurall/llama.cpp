@@ -4894,13 +4894,13 @@ def w10_run_going():
 
 def judge_w10_stop(m):
     """before a W10 list: its judge tasks end and the two judge servers (ports 8190, 8191) with them; no other process"""
-    remote_sh(m, 'schtasks /end /tn judge & schtasks /end /tn gensrv & powershell -NoProfile -c "Get-NetTCPConnection -LocalPort 8190,8191 -State Listen -EA SilentlyContinue | ForEach-Object { Stop-Process -Force -Id $_.OwningProcess }"', 90)
+    remote_sh(m, r"N:\m\stopjudge.bat", 90)   # the reader judge_w10.py and the servers on 8190, 8191
 
 
 def judge_w10_start():
     """user 2026-12-11 "always start it on demand as eating gpu": only `run.py judge --sync` starts the W10 judge; the task is enabled for this one start and disabled again
-    (a disabled task keeps running). judge.bat runs judge_w10.py --once: starts its server, reads, stops it, exits"""
-    remote_sh(machine("pc3"), "schtasks /change /tn judge /enable >nul & schtasks /run /tn judge & schtasks /change /tn judge /disable >nul", 60)
+    no scheduled task. judge_w10.py --once reads, stops its server, exits"""
+    remote_sh(machine("pc3"), r"N:\m\startjudge.bat", 60)   # the user's bat: the Qwen3.6 server on 8190 if not running, and the reader judge_w10.py --once
 
 
 def judge_start_free():
