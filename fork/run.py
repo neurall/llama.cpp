@@ -4676,7 +4676,6 @@ def judge_sync(con):
                 judge_local_start()
                 return
         subprocess.run(["ssh", "-o", "ConnectTimeout=5", host, f"move /y {root}\\judge\\runs.db.tmp {root}\\judge\\runs.db.new"], capture_output=True)
-        subprocess.run(["ssh", "-o", "ConnectTimeout=5", host, "schtasks /run /tn judge"], capture_output=True)   # a reboot or an empty battery leaves the reading loop off; a running one is left alone
         vf = os.path.join(d, "verdicts.jsonl")
         if scp(remote + "/verdicts.jsonl", vf).returncode:
             print("no verdicts on W10 yet")
@@ -4898,6 +4897,12 @@ def judge_w10_stop(m):
     remote_sh(m, 'schtasks /end /tn judge & schtasks /end /tn gensrv & powershell -NoProfile -c "Get-NetTCPConnection -LocalPort 8190,8191 -State Listen -EA SilentlyContinue | ForEach-Object { Stop-Process -Force -Id $_.OwningProcess }"', 90)
 
 
+def judge_w10_start():
+    """user 2026-12-11 "always start it on demand as eating gpu": only `run.py judge --sync` starts the W10 judge; the task is enabled for this one start and disabled again
+    (a disabled task keeps running). judge.bat runs judge_w10.py --once: starts its server, reads, stops it, exits"""
+    remote_sh(machine("pc3"), "schtasks /change /tn judge /enable >nul & schtasks /run /tn judge & schtasks /change /tn judge /disable >nul", 60)
+
+
 def judge_start_free():
     """the answers get read wherever hardware is idle (user 2026-11-30): a PC1 card no run wants (the loop gives it back the moment one does), and W10 while no run uses it.
     judge --sync brings W10's verdicts. A judge that cannot start is said, never raised: the run's own result stands."""
@@ -4906,7 +4911,6 @@ def judge_start_free():
         if not w10_run_going():
             import sqlite3
             con = sqlite3.connect(RUNS_DB, timeout=60); judge_sync(con); con.commit(); con.close()   # the new rows and judge_w10.py to W10 first
-            remote_sh(machine("pc3"), "schtasks /run /tn judge", 60)   # judge.bat runs judge_w10.py --once: starts its server, reads, stops it, exits
     except (Exception, SystemExit) as e:
         print(f"judge: not started: {str(e)[:200]}", flush=True)
 
@@ -5019,7 +5023,7 @@ def cmd_judge(a):
     db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")
     con = sqlite3.connect(db, timeout=60)
     if "judge" not in [r[1] for r in con.execute("PRAGMA table_info(runs)")]: con.execute('ALTER TABLE runs ADD COLUMN "judge" TEXT')
-    if a.sync: judge_sync(con)
+    if a.sync: judge_sync(con); judge_w10_start()
     q = "select rowid, ts, build, test, model, tps, pp from runs where "
     line = lambda r, j, ok="": f"{r[0]:6d}  {r[2][:26]:26s}  {r[3][:9]:9s}  {os.path.basename(r[4] or '')[:24]:24s}  decode {r[5] or 0:6.1f}  prompt {r[6] or 0:7.1f}  {ok}{j}"
     if a.ids or a.build:
