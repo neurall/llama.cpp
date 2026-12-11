@@ -7149,6 +7149,8 @@ def cmd_publish(a):
     if unread and getattr(a, "skip_judge", None):   # user 2026-12-08: the unread rows are other builds' (the release binary has none yet): say why, go on
         print(f"publish: {len(unread)} answers of today not read by the judge, skipped: {a.skip_judge}", flush=True); unread = []
     if unread: sys.exit(f"publish: {len(unread)} answers of today not read by the judge (run.py judge --local, run.py judge --sync): {unread[:20]}")
+    if pend and getattr(a, "skip_check", None):   # user 2026-12-11 "i said ship now": say how many and why, go on
+        print(f"publish: {len(pend)} open rows today, skipped: {a.skip_check}", flush=True); pend = []
     if pend: sys.exit("publish: %d open rows today (run.py check): %s" % (len(pend), ", ".join(str(d["id"]) for d, _ in pend[:20])))
     rev = _git(tree, "rev-parse", "HEAD"); h = rev[:9]
     # the commit in an archive name is as long as the building git made it (the Linux recipe gave 10 characters on 2026-10-28, the Windows build 9): match the
@@ -7156,6 +7158,8 @@ def cmd_publish(a):
     arch = sorted(f for f in os.listdir(REL_OUT) if "llama-release-b" in f and re.search(rf"-{h}[0-9a-f]*-", f))
     if not arch: sys.exit(f"publish: no archives for {h} in {REL_OUT}")
     arch = [f for f in arch if ("-hip-" in f and ("-vulkan-" in f) != a.no_vulkan) or f.startswith("cudart-")]   # CPU+CUDA-only archives of a build are never published
+    if getattr(a, "win_later", False):   # the Windows vulkan-hip zip is still building: the CPU+CUDA zip goes out now, `gh release upload` adds the full one (user 2026-12-11 "i said ship now")
+        arch += sorted(f for f in os.listdir(REL_OUT) if f.startswith("llama-release-b") and re.search(rf"-{h}[0-9a-f]*-bin-win-cuda-[0-9.]+-x64\.zip$", f))
     if not any("-ubuntu-" in f and f.startswith("llama-") for f in arch) or not any("-win-" in f and f.startswith("llama-") for f in arch):
         sys.exit(f"publish: {h} needs both (vulkan-)hip archives (Linux: build --release, Windows: build --release --machine pc3) in {REL_OUT}; found {arch}")
     arch += [f for f in os.listdir(REL_OUT) if f.startswith("cudart-llama-bin-win-") and any("-bin-win-cuda-" in x for x in arch)]   # the shared Windows CUDA runtime has no hash in its name: without it every Windows release ran on the CPU (b14965 and before)
@@ -14840,6 +14844,8 @@ if __name__ == "__main__":
     pu = sp.add_parser("publish", help="push the tree's branch to the fork (neurall) + runs.db; with --name the tag and the GitHub release from the REL_OUT archives")
     pu.add_argument("--tree", default="/p/bw/wt-rel"); pu.add_argument("--name"); pu.add_argument("--notes"); pu.add_argument("--replace", help="old release tag to delete first"); pu.add_argument("--no-vulkan", action="store_true", help="publish the -hip- archives without the Vulkan backend (user 2026-12-01: Vulkan broke on this build)")
     pu.add_argument("--skip-judge", metavar="REASON", help="publish while today's answers are unread by the judge; the reason is printed (the rows are not this build's)")
+    pu.add_argument("--skip-check", metavar="REASON", help="publish with today's open rows (run.py check); the reason is printed")
+    pu.add_argument("--win-later", action="store_true", help="publish with the Windows CPU+CUDA zip; the vulkan-hip zip is uploaded afterwards")
     pu.add_argument("--local", action="store_true", help="only build the local branch runs-db (runs.db and fork/hotmaps), push nothing")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
