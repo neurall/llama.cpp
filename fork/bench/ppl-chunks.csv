@@ -8432,3 +8432,131 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,4,2.1853
 2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,5,2.1257
 2026-12-09 17:04:33,kvmma_tq64 -np 1 -ctk f16 -ctv f16 --moe spec-auto=0,Qwen3-30B-A3B-Q4_K_M.gguf,pplb,6,2.1241
+2026-12-10 09:52:58,"idring_tested -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9398
+2026-12-10 09:52:58,"idring_tested -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9407
+2026-12-10 09:53:14,"idring_tested -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9388
+2026-12-10 09:53:14,"idring_tested -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9401
+2026-12-10 09:53:49,idring_tested -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.668
+2026-12-10 09:53:49,idring_tested -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5239
+2026-12-10 09:54:16,idring_tested -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.665
+2026-12-10 09:54:16,idring_tested -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5231
+2026-12-10 09:56:29,"kvcopy_lm_only -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9414
+2026-12-10 09:56:29,"kvcopy_lm_only -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.943
+2026-12-10 09:56:46,"kvcopy_lm_only -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9402
+2026-12-10 09:56:46,"kvcopy_lm_only -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9413
+2026-12-10 09:57:18,kvcopy_lm_only -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6664
+2026-12-10 09:57:18,kvcopy_lm_only -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5243
+2026-12-10 09:57:45,kvcopy_lm_only -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6669
+2026-12-10 09:57:45,kvcopy_lm_only -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5222
+2026-12-10 10:17:53,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1314
+2026-12-10 10:17:53,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1149
+2026-12-10 10:18:49,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1273
+2026-12-10 10:18:49,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1119
+2026-12-10 10:20:00,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3652
+2026-12-10 10:20:00,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4294
+2026-12-10 10:21:41,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3658
+2026-12-10 10:21:41,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4172
+2026-12-10 10:23:38,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4588
+2026-12-10 10:23:38,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5732
+2026-12-10 10:25:04,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4458
+2026-12-10 10:25:04,kvcopy_lm_only -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5675
+2026-12-10 10:26:47,kvcopy_lm_only -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-10 10:26:47,kvcopy_lm_only -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-10 10:27:26,kvcopy_lm_only -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-10 10:27:26,kvcopy_lm_only -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-10 15:45:46,stock-latest -np 1 -c 11264 -fitt 2048,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6677
+2026-12-10 15:45:46,stock-latest -np 1 -c 11264 -fitt 2048,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5251
+2026-12-10 15:46:17,stock-latest -np 1 -c 11264 -fitt 2048,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6677
+2026-12-10 15:46:17,stock-latest -np 1 -c 11264 -fitt 2048,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5251
+2026-12-10 15:46:59,stock-latest -np 1 -ub 2144 -c 11264 -fitt 2048,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6677
+2026-12-10 15:46:59,stock-latest -np 1 -ub 2144 -c 11264 -fitt 2048,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5251
+2026-12-10 15:47:30,stock-latest -np 1 -ub 2144 -c 11264 -fitt 2048,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6677
+2026-12-10 15:47:30,stock-latest -np 1 -ub 2144 -c 11264 -fitt 2048,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5251
+2026-12-10 15:48:21,pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6592
+2026-12-10 15:48:21,pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5184
+2026-12-10 15:48:52,pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6592
+2026-12-10 15:48:52,pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5184
+2026-12-10 15:49:39,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=2144",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6592
+2026-12-10 15:49:39,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=2144",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5184
+2026-12-10 15:50:09,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=2144",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6592
+2026-12-10 15:50:09,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=2144",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5184
+2026-12-10 15:50:56,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=1152",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6592
+2026-12-10 15:50:56,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=1152",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5184
+2026-12-10 15:51:27,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=1152",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6592
+2026-12-10 15:51:27,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=1152",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5184
+2026-12-10 15:52:13,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=4096",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6592
+2026-12-10 15:52:13,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=4096",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5184
+2026-12-10 15:52:44,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=4096",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6592
+2026-12-10 15:52:44,"pool_probe_wait_passmax2 -np 1 --moe spec-auto=0,pass-max=4096",Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.5184
+2026-12-11 02:28:08,"rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9396
+2026-12-11 02:28:08,"rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9404
+2026-12-11 02:28:40,"rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.939
+2026-12-11 02:28:40,"rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9405
+2026-12-11 02:29:38,"merge_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9407
+2026-12-11 02:29:38,"merge_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9419
+2026-12-11 02:30:09,"merge_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9386
+2026-12-11 02:30:09,"merge_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9397
+2026-12-11 02:31:07,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6653
+2026-12-11 02:31:07,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.522
+2026-12-11 02:32:22,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6696
+2026-12-11 02:32:22,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5242
+2026-12-11 02:34:05,merge_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6651
+2026-12-11 02:34:05,merge_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.523
+2026-12-11 02:35:14,merge_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6675
+2026-12-11 02:35:14,merge_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5226
+2026-12-11 02:36:51,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1285
+2026-12-11 02:36:51,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1104
+2026-12-11 02:39:43,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1273
+2026-12-11 02:39:43,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1119
+2026-12-11 02:43:04,merge_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1263
+2026-12-11 02:43:04,merge_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1128
+2026-12-11 02:45:52,merge_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1265
+2026-12-11 02:45:52,merge_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1105
+2026-12-11 02:49:06,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3686
+2026-12-11 02:49:06,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.422
+2026-12-11 02:53:47,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3717
+2026-12-11 02:53:47,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4247
+2026-12-11 02:58:56,merge_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3713
+2026-12-11 02:58:56,merge_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4297
+2026-12-11 03:03:29,merge_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3683
+2026-12-11 03:03:29,merge_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4213
+2026-12-11 03:08:32,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4505
+2026-12-11 03:08:32,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5656
+2026-12-11 03:11:49,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4499
+2026-12-11 03:11:49,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5663
+2026-12-11 03:15:33,merge_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4503
+2026-12-11 03:15:33,merge_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.566
+2026-12-11 03:18:47,merge_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4483
+2026-12-11 03:18:47,merge_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5701
+2026-12-11 03:22:29,rel_ergo_t32_scratchlend -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-12-11 03:22:29,rel_ergo_t32_scratchlend -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-12-11 03:26:11,rel_ergo_t32_scratchlend -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5665
+2026-12-11 03:26:11,rel_ergo_t32_scratchlend -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4244
+2026-12-11 03:30:21,merge_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5644
+2026-12-11 03:30:21,merge_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4224
+2026-12-11 03:33:52,merge_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5644
+2026-12-11 03:33:52,merge_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4224
+2026-12-11 03:37:50,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1414
+2026-12-11 03:37:50,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.125
+2026-12-11 03:40:47,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1446
+2026-12-11 03:40:47,rel_ergo_t32_scratchlend -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1372
+2026-12-11 03:44:11,merge_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1384
+2026-12-11 03:44:11,merge_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1298
+2026-12-11 03:47:02,merge_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1426
+2026-12-11 03:47:02,merge_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1368
+2026-12-11 03:50:21,rel_ergo_t32_scratchlend -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 03:50:21,rel_ergo_t32_scratchlend -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 03:53:00,rel_ergo_t32_scratchlend -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 03:53:00,rel_ergo_t32_scratchlend -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 03:56:05,merge_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 03:56:05,merge_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 03:58:31,merge_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 03:58:31,merge_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 04:01:25,rel_ergo_t32_scratchlend -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 04:01:25,rel_ergo_t32_scratchlend -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 04:04:04,rel_ergo_t32_scratchlend -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 04:04:04,rel_ergo_t32_scratchlend -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 04:07:10,merge_rel -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 04:07:10,merge_rel -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 04:09:37,merge_rel -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 04:09:37,merge_rel -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043

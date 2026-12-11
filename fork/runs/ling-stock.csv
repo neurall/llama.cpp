@@ -1,2 +1,2 @@
 name,model,n,test,tokens,args,extra
-ling-3.2-flash-12k,/m3/ling32/Ling-3.2-flash-abliterated-Mix-189G.gguf,2,pf12k1k,1024,-np 1,--ctx 20480
+ling-3.2-flash-12k,/m3/ling32/Ling-3.2-flash-abliterated-Mix-189G.gguf,2,pf12k1k,1024,-np 1 -c 20480,

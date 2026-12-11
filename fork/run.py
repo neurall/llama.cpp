@@ -10173,7 +10173,7 @@ def cmd_calib(a):
     sizes = [4, 5, 6, 7, 8, 9, 10, 11, 12]; c = sqlite3.connect(os.path.join(here, "runs.db")); picks = {}
     def probe(r, n):
         """one request of n k: (passes, pass tokens, prompt tokens, prompt t/s) of its row; None when it did not run"""
-        base = r["name"].rsplit("-", 1)[0]; name = f"{base}-p{n}"
+        base = r["model"] + "-calibration"; name = f"{base}-{n}k-prompt"   # plain words (user: no -p<n> abbreviations in cell names)
         with open(os.path.join(here, "runs", "calib.csv"), "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(r.keys())); w.writeheader(); w.writerow(dict(r, name=name, test=f"pf{n}k1k", n="1"))
         cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-nodl"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
@@ -10300,7 +10300,7 @@ def cmd_status(a):
                 if ts is not None and ts >= cs["t0"] - 5: last[cp] = (ps, nt, pp, tps)
             for cp, (ps, nt, pp, tps) in last.items():
                 tk = re.search(r"prompt_n=(\d+)", nt or ""); print(f"  {cp.split('-')[-2] if cp.count('-') > 1 else cp:<8} {tk.group(1) if tk else '?':>6} tokens  {ps or 0} pass(es)  prompt {pp:6.0f} t/s  decode {tps or 0:5.1f} t/s")
-            print(col(33, f"  now: probe {cs['base']}-p{cs['now']} ({cs['now']}k)") if live else col(90, f"  last probe: {cs['now']}k; the calib is not running"), flush=True)
+            print(col(33, f"  now: probe {cs['base']}-{cs['now']}k-prompt") if live else col(90, f"  last probe: {cs['now']}k; the calib is not running"), flush=True)
             if live: print(col(90, "  next: the search halves while the score rises, then refines around the best (decided from the result of the probe now running)"), flush=True)
             return 0
     return run_list(name, [x for x in argv if x not in ("-n", "--dry", "--status")] + ["--dry", "--status"])
