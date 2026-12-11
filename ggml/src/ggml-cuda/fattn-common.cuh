@@ -1559,8 +1559,9 @@ void launch_fattn(
     // Optional optimization where the mask is scanned to determine whether part of the calculation can be skipped.
     // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
     //     multiple sequences of possibly different lengths, or kv_rows lists that end with padding.
+    // fork: an indexed bias is looked up per (query, key), so it takes the cut too (Inkling 2 read the masked future cells of every prompt pass)
     // fork: the scan reads at most the mask's rows (n_rows): a mask not padded to whole tiles keeps the scan (upstream turned it off there: MiMo 12k FA +88%)
-    const bool scan_mask = !bias_indexed && !use_sparse && ncols1_eff == ncols1 && mask && mask->ne[2] == 1 &&
+    const bool scan_mask = !use_sparse && ncols1_eff == ncols1 && mask && mask->ne[2] == 1 &&
         n_kv_cols % FATTN_KQ_STRIDE == 0 && (Q->ne[1] >= 1024 || Q->ne[3] > 1 || kv_rows);
     if (scan_mask && plan) {
         plan_take(size_t(ntiles_x) * Q->ne[3] * sizeof(int));   // KV_max below
