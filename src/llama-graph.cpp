@@ -6008,12 +6008,13 @@ static ggml_tensor * build_attn_iswa_impl(
         if (mask_block && n_block > 0 && n_q > n_block) {
             // fork: a dense per-head mask (KV cells x tokens x heads) built for the whole pass grows with pass x context; the queries attend in
             // blocks, each with its own block of the mask, so only one block of it exists at a time (Inkling 2 relative bias, see build_attn below)
+            std::vector<ggml_tensor *> outs;
             for (int64_t t0 = 0; t0 < n_q; t0 += n_block) {
                 const int64_t nt = std::min(n_block, n_q - t0);
                 ggml_tensor * q_b = ggml_view_3d(ctx0, q, q->ne[0], q->ne[1], nt, q->nb[1], q->nb[2], t0*q->nb[2]);
                 // each block's mask waits for the block before (after): independent blocks are interleaved for the side streams and then every mask is live at once
                 int64_t c0 = 0;
-                ggml_tensor * m_b = mask_block(t0, nt, cur, c0);
+                ggml_tensor * m_b = mask_block(t0, nt, outs.empty() ? nullptr : outs.back(), c0);
                 ggml_tensor * k_b = k;
                 ggml_tensor * v_b = v;
                 if (m_b->ne[0] != k->ne[2]) {   // fork: the block reads only the cells its mask covers (a narrower mask would read as a trimmed start in the kernels)
@@ -6022,8 +6023,21 @@ static ggml_tensor * build_attn_iswa_impl(
                     v_b = ggml_view_4d(ctx0, v, v->ne[0], v->ne[1], m_b->ne[0], v->ne[3], v->nb[1], v->nb[2], v->nb[3], c0*v->nb[2]);
                 }
                 ggml_tensor * o_b = gctx.build_attn_mha(q_b, k_b, v_b, m_b, kv_rows, nullptr, nullptr, sinks, v_mla, 0, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
-                cur = cur ? ggml_concat(ctx0, cur, o_b, 1) : o_b;
+                outs.push_back(o_b);
             }
+            // the blocks' outputs joined pairwise: a chain of concats copied the growing output once per block (a 12000-token pass in 94 blocks of 128:
+            // 47 x the output per layer; pairwise: 7 x)
+            while (outs.size() > 1) {
+                std::vector<ggml_tensor *> next;
+                for (size_t i = 0; i + 1 < outs.size(); i += 2) {
+                    next.push_back(ggml_concat(ctx0, outs[i], outs[i + 1], 1));
+                }
+                if (outs.size() % 2) {
+                    next.push_back(outs.back());
+                }
+                outs.swap(next);
+            }
+            cur = outs[0];
         } else {
             cur = gctx.build_attn_mha(q, k, v, kq_mask, kv_rows, bias, bias_idxs, sinks, v_mla, 0, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
         }
