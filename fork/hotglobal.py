@@ -153,14 +153,13 @@ def after_run(state_file, model, test):
     hist = " ".join(f"{100 * c:.2f}%" for c in meta["changes"][-4:])
     return f"hot map {test}: run {meta['runs']}, the map before it misses {100 * ch:.2f}% of the uses its update covers (last: {hist}){': settled, frozen from now' if meta['settled'] else ''}"
 
-def ship(dest):
+def ship(dest, state=None, known=None):
     """the release's hot maps (user 2026-11-28: they ship in the archives and the engine reads <exe dir>/hotmaps/<state section>.ini, src/llama-moecache-fork.cpp
     shipped_hot_path): per model the settled maps of every test summed per layer (a general-use start, no single prompt's), in the engine's file name (the state
     section, characters other than letters, digits, '-', '.', '_' as '_'). Maps of different layer counts or expert counts are not mixed. Returns the files written."""
     out = []
-    if not os.path.isdir(DIR): return out
     os.makedirs(dest, exist_ok=True)
-    for mdir in sorted(os.listdir(DIR)):
+    for mdir in sorted(os.listdir(DIR)) if os.path.isdir(DIR) else []:
         full = os.path.join(DIR, mdir)
         if not os.path.isdir(full): continue
         sec, tot = None, {}
@@ -182,7 +181,42 @@ def ship(dest):
         with open(os.path.join(dest, name), "w") as fo:
             fo.write(f"# shipped hot map of {mdir}: settled maps summed\n" + "\n".join(f"hot.{l} = " + " ".join(map(str, tot[l])) for l in sorted(tot)) + "\n")
         out.append(name)
+    return out + _ship_lifetime(dest, out, state, known)
+
+def _ship_lifetime(dest, done, state, known):
+    """a model of models.ini with no settled map ships its lifetime counts, the model's section of the user's own state file, which every plain run updates
+    (user 2026-12-11: Ling had run all day and shipped none)"""
+    state = state or os.path.expanduser("~/.cache/llama.cpp/moe-state.ini")
+    if known is None:
+        ini = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models.ini")
+        known = {_base(l.split("=", 1)[1].strip()) for l in open(ini) if re.match(r"path\s*=", l)} if os.path.exists(ini) else set()
+    if not os.path.exists(state): return []
+    lines = open(state, errors="replace").read().split("\n")
+    out = []
+    for sec, a, b in _sections(lines):
+        model = sec.rsplit(" ", 1)[0]
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", sec) + ".ini"
+        if model not in known or name in done or name in out: continue
+        hot = [l for l in lines[a:b] if re.match(r"hot\.\d+\s*=", l)]
+        if not hot: continue
+        os.makedirs(dest, exist_ok=True)
+        with open(os.path.join(dest, name), "w") as fo:
+            fo.write(f"# shipped hot map of {model}: lifetime counts (no settled map)\n" + "\n".join(hot) + "\n")
+        out.append(name)
     return out
+
+def _selftest_ship():
+    import tempfile
+    global DIR
+    d = tempfile.mkdtemp(); DIR = os.path.join(d, "hot")
+    st = os.path.join(d, "state.ini")
+    open(st, "w").write("[A.gguf 1]\nhot.1 = 5 6\ndhot.1 = 1 1\n\n[B.gguf 2]\nhot.1 = 7 8\n\n[Old.gguf 3]\nhot.1 = 1 2\n")
+    os.makedirs(os.path.join(DIR, "A.gguf"))
+    open(os.path.join(DIR, "A.gguf", "t.ini"), "w").write('# meta {"settled": true, "section": "A.gguf 1"}\nhot.1 = 100 200\n')
+    got = ship(os.path.join(d, "out"), state=st, known={"A.gguf", "B.gguf"})
+    assert got == ["A.gguf_1.ini", "B.gguf_2.ini"], got
+    assert "hot.1 = 100 200" in open(os.path.join(d, "out", "A.gguf_1.ini")).read(), "the settled map wins over the lifetime counts"
+    assert open(os.path.join(d, "out", "B.gguf_2.ini")).read().endswith("hot.1 = 7 8\n")
 
 def _selftest():
     import tempfile, random
@@ -221,7 +255,7 @@ def _selftest():
 
 if __name__ == "__main__":
     import sys
-    if "--selftest" in sys.argv: _selftest()
+    if "--selftest" in sys.argv: _selftest_ship(); _selftest()
     else:
         for root, _, files in sorted(os.walk(DIR)):
             for f in sorted(files):
