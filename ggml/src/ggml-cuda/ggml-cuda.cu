@@ -2104,8 +2104,70 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void
 // took 12.7 s (each pin holds the driver), 1.8 s alone. Without NVML the free bytes are compared instead, which the load beside them moves. 0: not measured.
 // a probe process of this program (mode: CUDA_MODULE_LOADING; fa: GGML_FORK_CUDA_PROBE_FA, nullptr: none): each card's free bytes, own VRAM (-1: no NVML) and,
 // with fa, own VRAM after the flash-attention instances of that set loaded (-1: none loaded or not measured). false: no line came back
+static std::atomic<int> g_probe_running_fork{0};   // probe processes of this program running now (ggml_cuda_probe_held_fork)
+
+#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+// is pid a descendant of this process (popen: sh, then the probe; env execs it)
+static bool ggml_cuda_is_descendant_fork(unsigned pid) {
+    const int self = (int) getpid();
+    for (int depth = 0; depth < 4 && pid > 1; ++depth) {
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%u/stat", pid);
+        FILE * f = fopen(path, "r");
+        if (!f) { return false; }
+        char buf[512] = {};
+        const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        const char * rp = strrchr(buf, ')');   // comm may hold blanks: the fields after its closing parenthesis are "state ppid ..."
+        int ppid = 0;
+        if (!rp || sscanf(rp + 1, " %*c %d", &ppid) != 1) { return false; }
+        if (ppid == self) { return true; }
+        pid = (unsigned) ppid;
+    }
+    return false;
+}
+#endif
+
+// VRAM the probe processes of this program hold on the card now (NVML, their own use): free memory read while they run counts it as free (vram_free_seen_fork).
+// The lazy probe loads every flash-attention instance (2.2 GiB on a 3090) while the loader splits the layers by free memory: the card it had reached read 1.3
+// GiB less free and took 22 of 49 layers instead of 25 (Qwen3.8 14k, merge build, 2026-12-11: prompt 188 against 217 i/s). 0 without NVML or on Windows.
+static size_t ggml_cuda_probe_held_fork(int device) {
+#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (g_probe_running_fork.load() == 0) { return 0; }
+    static int (*nv_bus)(const char *, void **) = nullptr;
+    static int (*nv_proc)(void *, unsigned *, void *) = nullptr;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        void * nv = dlopen("libnvidia-ml.so.1", RTLD_NOW);
+        auto nv_init = nv ? (int (*)()) dlsym(nv, "nvmlInit_v2") : nullptr;
+        if (nv_init && nv_init() == 0) {
+            nv_bus  = (int (*)(const char *, void **)) dlsym(nv, "nvmlDeviceGetHandleByPciBusId_v2");
+            nv_proc = (int (*)(void *, unsigned *, void *)) dlsym(nv, "nvmlDeviceGetComputeRunningProcesses_v3");
+        }
+    });
+    char bus[32];
+    void * h = nullptr;
+    struct { unsigned pid; unsigned long long used; unsigned gi, ci; } p[64];   // nvmlProcessInfo_t
+    unsigned np = 64;
+    if (!nv_bus || !nv_proc || cudaDeviceGetPCIBusId(bus, sizeof(bus), device) != cudaSuccess || nv_bus(bus, &h) != 0 || nv_proc(h, &np, p) != 0) {
+        (void) cudaGetLastError();
+        return 0;
+    }
+    size_t held = 0;
+    for (unsigned i = 0; i < np && i < 64; ++i) {
+        if (p[i].used != ~0ull && ggml_cuda_is_descendant_fork(p[i].pid)) { held += (size_t) p[i].used; }
+    }
+    return held;
+#else
+    (void) device;
+    return 0;
+#endif
+}
+
 static bool ggml_cuda_probe_run_fork(const char * mode, const char * fa, size_t * out, long long * own, long long * own_fa) {
     for (int d = 0; d < GGML_CUDA_MAX_DEVICES; ++d) { own[d] = -1; if (own_fa) { own_fa[d] = -1; } }
+    struct running { running() { g_probe_running_fork++; } ~running() { g_probe_running_fork--; } } run_guard;
     char exe[4096] = {};
 #if defined(_WIN32)
     if (GetModuleFileNameA(nullptr, exe, sizeof(exe) - 1) == 0) { return false; }
@@ -7986,6 +8048,8 @@ static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t *
         *total = 0;
         return;
     }
+
+    *free = vram_free_seen_fork(*free, *total, ggml_cuda_probe_held_fork(ctx->device));   // fork: not what this program's own probe processes hold for a moment
 
 // ref: https://github.com/ggml-org/llama.cpp/pull/17368
 #if defined(__linux__) && !defined(GGML_USE_HIP)
