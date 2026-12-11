@@ -6532,8 +6532,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // OLMoE: off until fixed (W10 3k prompt, k31rel_w10 rows 42487-42498: the answers differ run to run and from passes, the second call is garbage;
     // passes are the same every run). Suspect: a kept graph plan of the first call with stale KV addresses after the KV zone moved during the call
     const bool lm_whole = model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP;
-    // a call with many outputs (a prompt call since out-prompt) keeps its passes: the layer-major groups take logits from one row a pass
-    const bool lm_any   = (lm_arch || lm_whole) && n_outputs_all <= 1;
+    const bool lm_any   = lm_arch || lm_whole;
     struct lm_meas_t {   // a passes call's drive bytes and re-reads (the RAM pool's per-expert read epoch: read twice in a call = evicted and revisited), at its end
         bool on = false; double c0 = 0.0, h0 = 0.0, M = 0.0, later = 0.0; uint32_t k = 0;
         ~lm_meas_t() {
