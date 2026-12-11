@@ -5445,6 +5445,7 @@ def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
             row["note"] = f"CONTAINS: the answer does not hold {_want!r} | " + str(row.get("note") or "")
             print(f"CONTAINS FAIL (wants {_want!r}) {str(row.get('output') or '').strip()[:60]!r}: row stored as failed", flush=True)
             break
+        if _want: row["note"] = f"CONTAINS ok {_want!r} | " + str(row.get("note") or "")   # the table shows PASS <word> from this
         loop = not KEEP_LOOPS and (row.get("loop_abort") or is_loop(row.get("output")))
         if not loop:
             break
@@ -9467,7 +9468,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         cell = lambda k: "  " + col(c[k][0], f"{c[k][1]:>{W[k]}}")
         gcell = lambda k, v: "  " + (col("1;91" if v < 1 else "37" if v < 2 else "1;97" if v < 10 else "1;93" if v < 40 else "1;92", f"{x[k]:>{W[k]}}") if v is not None else " " * W[k])   # below 1 red, 1-2 plain, 2x bold white, 10x yellow, 40x green
         vcell = lambda k: "  " + (col("1;91" if x[k + "v"] < 0.99 else "1;92" if x[k + "v"] > 1.01 else "37", f"{x[k]:>{W[k]}}") if x.get(k + "v") else col(90, f"{x[k]:>{W[k]}}") if x.get(k) == "first" else " " * W[k])   # against the best earlier run of ours: below 0.99 red (worse), above 1.01 green (better), "first" without one
-        ln = col(37 if x.get("is_old") else {"done": "1;92", "running": "1;97", "queued": "90"}.get(x.get("section"), 1), f"{x['name']:<{W['name']}}") + "".join(cell(k) for k in ours[1:]) + (col("1;31", " FAILED") if x["fail"] else "") + (col(33, " STOCK") if x.get("stock") else "") + (col(33, " LOOP") if x.get("loop") else "")   # name colour = state (`run status`): green done, white running, grey next
+        ln = col(37 if x.get("is_old") else {"done": "1;92", "running": "1;97", "queued": "90"}.get(x.get("section"), 1), f"{x['name']:<{W['name']}}") + "".join(cell(k) for k in ours[1:]) + (col("1;31", " FAILED") if x["fail"] else "") + contains_mark(x.get("id")) + (col(33, " STOCK") if x.get("stock") else "") + (col(33, " LOOP") if x.get("loop") else "")   # name colour = state (`run status`): green done, white running, grey next
         bcell = lambda: "  " + col(90, f"{x.get('vp', ''):<{W['vp']}}")   # the best run: build, prompt, pp and t with ms per token, power limits
         part = {"st": lambda: cell("st"), "sp": lambda: cell("sp"), "gt": lambda: gcell("gt", x["gtv"]), "gp": lambda: gcell("gp", x["gpv"]), "vt": lambda: vcell("vt"), "vp": bcell,
                 "ppl": lambda: "  " + col(36, f"{x.get('ppl', ''):>{W['ppl']}}"), "bt": lambda: "  " + col(37 if x.get("is_old") else 36, f"{x['bt']:<{W['bt']}}"),
@@ -9487,6 +9488,15 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         ms_ = list(dict.fromkeys(os.path.basename(r["model"]) + msz(r["model"]) for r in recs if r.get("model")))
         if ms_: out = [col("1;94", "  ".join(ms_))] + out
     return out
+
+
+def contains_mark(rid):
+    """run -q/-contains and the paris test (user 2026-12-11 "i dont see pass or fail", "show the word too"): PASS <word> / FAIL <word> from the row's note"""
+    if not rid or not str(rid).isdigit(): return ""
+    try: n = __import__("sqlite3").connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select note from runs where rowid=?", (int(rid),)).fetchone()
+    except Exception: return ""
+    m = re.search(r"CONTAINS(?P<ok> ok)?:? (?:the answer does not hold )?'([^']*)'", (n or [""])[0] or "")
+    return "" if not m else col("1;92", f" PASS {m.group(2)}") if m.group("ok") else col("1;91", f" FAIL {m.group(2)}")
 
 
 LIVE_HDR = [False]
