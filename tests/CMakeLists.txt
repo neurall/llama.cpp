@@ -201,6 +201,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-rows-copy-fork.cpp)       # the CUDA rows copy pitch of a single-row view (ggml/src/ggml-cuda/rows-copy-fork.h), no GPU
     llama_build_and_test(test-fuse-deps-fork.cpp)       # fork fusions that read inputs of skipped nodes: what graph_optimize keeps alive (ggml/src/ggml-cuda/mix-match-fork.h), no GPU
     llama_build_and_test(test-opoffload-fork.cpp)       # op offload off when the graph's fixed part does not fit, the micro-batch without it (src/llama-opoffload-fork.h), no GPU
+    llama_build_and_test(test-fa-set-fork.cpp)          # the flash-attention instances a run can call, for CUDA's tail area (ggml/src/ggml-cuda/fa-set-fork.h), no GPU
     llama_build_and_test(test-cacheskip-fork.cpp)       # the expert cache says why it leaves layers out, a WARN when it is left with none (src/llama-cacheskip-fork.h), no GPU
     llama_build_and_test(test-hotship-fork.cpp)         # where the shipped hot map is read: beside the program, or --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h), no GPU
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
