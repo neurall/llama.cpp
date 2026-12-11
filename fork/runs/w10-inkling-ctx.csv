@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+inkling-12k-ctx20k-round1,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,--ctx 20480
+inkling-12k-ctx20k-round2,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,--ctx 20480
+inkling-12k-ctx20k-round3,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,--ctx 20480

@@ -6079,6 +6079,16 @@ def pick_gpus(n, smi_out):
 GPU_Q_NG = "nvidia-smi --query-gpu=index,pcie.link.gen.max,pcie.link.width.max,clocks.max.sm,memory.total,name --format=csv,noheader,nounits"
 
 
+def power_source(text):
+    """'ac' or 'BATTERY NN%' from Win32_Battery's "status charge" (status 1 = discharging); '' on a machine with no battery or no answer"""
+    f = (text or "").split()
+    if len(f) < 2 or not f[0].isdigit(): return ""
+    return f"BATTERY {f[1]}%" if f[0] == "1" else "ac"
+
+
+assert power_source("2 11\n") == "ac" and power_source("1 87") == "BATTERY 87%" and power_source("") == ""
+
+
 def remote_pid(text):
     """the server pid w10cell.py wrote to the cell's `pid` file ("PID PORT"), None when the text is anything else (no file: an error message)"""
     t = (text or "").split()
@@ -6247,6 +6257,9 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
             subprocess.run(["scp", "-q", f'{m["ssh"]}:{run}/final-stats.json', os.path.join(QDIR, "final-stats.json")])
     rows = []
     _ss = start_cols_json(remote_sh(m, f'type "{run}{S}start.json"', 30)) if W else start_cols_sh(remote_sh(m, f"cat {run}/start.txt", 30))   # START_COLS as the machine measured them before its server started
+    # a laptop on battery runs ~40% slower: every remote row says what powered it (user 2026-12-11 "log in runs if ac is in"; read when the cell's requests ended)
+    _ac = power_source(remote_sh(m, 'powershell -NoProfile -Command "$b = Get-CimInstance Win32_Battery; if ($b) { \'{0} {1}\' -f $b.BatteryStatus, $b.EstimatedChargeRemaining }"', 30)) if W else ""
+    if "BATTERY" in _ac: print(col("1;91", f"    {m['ssh']} is on battery: these speeds are not comparable ({_ac})"), flush=True)
     for r in range(1, a.n + 1):
         try:
             d = json.loads(remote_sh(m, f'type "{run}{S}resp-{r}.json"' if W else f"cat {run}/resp-{r}.json", 60))
@@ -6263,7 +6276,7 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
         _el = (t.get("prompt_ms") or 0) / 1000 + (t.get("predicted_ms") or 0) / 1000; _now = time.time()   # remote rows carry start/end like local ones: -nrt and the stock lookups read start_ts
         rows.append(dict(_ss, start_ts=time.strftime("%F %T", time.localtime(_now - _el)), end_ts=time.strftime("%F %T", time.localtime(_now)), wall_s=_el,
                          tps=t.get("predicted_per_second"), pp_tps=t.get("prompt_per_second"), n_gen=t.get("predicted_n"), output=txt, ok=0 if loop or not t else 1, args=a.args,
-                         note=f"remote {m['ssh']}:{run}" + (" LOOP" if loop else "") + (f" {err}" if err else "")))
+                         note=f"remote {m['ssh']}:{run}" + (f" {_ac}" if _ac else "") + (" LOOP" if loop else "") + (f" {err}" if err else "")))
         if _can_want:   # exact answer check, as a local canary cell: a wrong code marks the pass that computed it; no record at all is a fail too
             _got, _miss, _cut = canary_verdict(txt, _can_want, int(t.get("predicted_n") or 0), ((d.get("choices") or [{}])[0].get("finish_reason") or d.get("stop_type")) in ("length", "limit")); _pn = int(t.get("prompt_n") or 0)
             _at = canary_positions(_ctext, _can_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_can_want) * _can) for i in _miss]
