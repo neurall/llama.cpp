@@ -10638,6 +10638,7 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                 live_clear(); print(line, flush=True); CELL_LINES.append(line)
                 CELL_REC.append(dict(args=r.get("args") or "", tag=x["tag"], asked=int(r["tokens"]) if r.get("tokens") else 0, ref=None, sbno=own_build_no(r["_b"]), xfer="", sdate="", rid=run_id(f"{x['tag']}-{r['test']}"), build=r["_b"],
                                      prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"], name=r["name"], el=el, lt="", rc=rc or (0 if res else 1), res=res, st=None, stock_row=False))
+                shutil.rmtree(x["hdir"], ignore_errors=True)   # the slot's private hot-map copy (read only, about 3 GB a slot): gone with its cell
                 del run[i]
             if stop_new or not todo: slot_frame(); time.sleep(2); continue
             free = smi()
@@ -10675,12 +10676,13 @@ def run_slots(q, per_card, vram_mib, keep_going=False):
                     alt = os.path.join(mdirs[i % len(mdirs)], mb_)
                     if mp and alt != mp and os.path.isfile(alt) and os.path.getsize(alt) == os.path.getsize(mp): cmd = [alt if c == mp else c for c in cmd]
                 with open(f"{QDIR}/{tag}.list.log", "w") as lf:
-                    run[i] = dict(p=subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT), tag=tag, r=r, t0=time.time(), logf=logf, ino=ino(logf), ready=False, card=s["card"], results=f"{QDIR}/{tag}-{r['test']}.run.out")
+                    run[i] = dict(p=subprocess.Popen(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT), tag=tag, r=r, t0=time.time(), logf=logf, ino=ino(logf), ready=False, card=s["card"], results=f"{QDIR}/{tag}-{r['test']}.run.out", hdir=hdir)
                 live_clear(); print(col(90, f"  slot {s['card']}.{s['k']} port {s['port']} cpus {s['cpus']}: {tag} {r['test']}"), flush=True)
             slot_frame(); time.sleep(2)
         live_clear()
     finally:
         for x in run.values(): kill_tree(x["p"].pid)   # Ctrl-C / an error: the cells, their benches and servers go with the list
+        for x in run.values(): shutil.rmtree(x["hdir"], ignore_errors=True)
         if lk: lk.close()
     return bad
 
