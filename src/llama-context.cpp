@@ -6456,7 +6456,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         size_t n_out = 0;
         for (const auto & t : batch_inp.tokens) { n_out += t.output ? 1 : 0; }
         static const bool prefill_cpu = [] { const char * e = moe_opt("prefill-cpu"); return e && atoi(e) != 0; }();   // --moe prefill-cpu=1: comparison switch, a prompt pass runs as a decode call, misses computed on the CPU
-        return !prefill_cpu && n_tokens_all > 1 && n_out <= 1 && !cparams.ctx_other;
+        // a call with many outputs (llama-perplexity: every position scored) reads the cache's blocks as a prompt does. As a decode call its passes ran the plain
+        // path: every pass uploaded the host expert weights again, also with every expert on the card (Inkling 2 Mini, 1k chunks in one pass: 1098 t/s without
+        // the cache, 2026-12-11). --moe out-prompt=0: such a call runs as a decode call (the old rule)
+        static const bool out_prompt = [] { const char * e = moe_opt("out-prompt"); return !e || atoi(e) != 0; }();
+        return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && !cparams.embeddings)) && !cparams.ctx_other;
     }());
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_decide_fork(n_tokens_all, n_ubatch_lim); }
     g_decode_n_tokens = n_tokens_all;
@@ -6528,7 +6532,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // OLMoE: off until fixed (W10 3k prompt, k31rel_w10 rows 42487-42498: the answers differ run to run and from passes, the second call is garbage;
     // passes are the same every run). Suspect: a kept graph plan of the first call with stale KV addresses after the KV zone moved during the call
     const bool lm_whole = model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP;
-    const bool lm_any   = lm_arch || lm_whole;
+    // a call with many outputs (a prompt call since out-prompt) keeps its passes: the layer-major groups take logits from one row a pass
+    const bool lm_any   = (lm_arch || lm_whole) && n_outputs_all <= 1;
     struct lm_meas_t {   // a passes call's drive bytes and re-reads (the RAM pool's per-expert read epoch: read twice in a call = evicted and revisited), at its end
         bool on = false; double c0 = 0.0, h0 = 0.0, M = 0.0, later = 0.0; uint32_t k = 0;
         ~lm_meas_t() {
