@@ -1784,7 +1784,7 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
 
     // pad the n_kv value so that the graph remains constant across batches and can be reused
     // note: this also helps some backends with performance (f.ex https://github.com/ggml-org/llama.cpp/pull/16812#issuecomment-3455112220)
-    const uint32_t n_pad = 256;
+    const uint32_t n_pad = n_pad_cells;
 
     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
         const auto & cells = v_cells[sinfo.strm[s]];
@@ -2542,6 +2542,29 @@ uint32_t llama_kv_cache::kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) cons
     }
     llama_moe_cache_mask_tail_fork();
     return k0;
+}
+
+// fork: host-memory KV is excluded: its attention may run off the card on kernels that take whole masks, and each block's view would be a copy of its own
+int32_t llama_kv_cache::ubatch_run_fork(const slot_info & sinfo, const llama_ubatch & ubatch, bool & older) const {
+    older = false;
+    if (v_cells.size() != 1 || kv_rev || llama_moe_cache_kv_any_host_fork() || ubatch.n_pos != 1 || ubatch.n_tokens == 0 || sinfo.n_stream() != 1 || sinfo.idxs[0].size() != ubatch.n_tokens) {
+        return -1;
+    }
+    const auto & cells = v_cells[0];
+    const uint32_t h = sinfo.idxs[0][0];
+    for (uint32_t i = 1; i < ubatch.n_tokens; ++i) {
+        if (sinfo.idxs[0][i] != h + i || ubatch.pos[i] != ubatch.pos[0] + (llama_pos) i) {
+            return -1;
+        }
+    }
+    if (cells.used_max_p1() > h + ubatch.n_tokens) {   // a used cell past the run could be visible to any token
+        return -1;
+    }
+    older = true;
+    for (uint32_t c = 0; c < h && older; ++c) {
+        older = cells.is_empty(c) || cells.pos_get(c) < ubatch.pos[0];
+    }
+    return (int32_t) h;
 }
 
 void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn, uint32_t k0) const {
@@ -4074,6 +4097,11 @@ void llama_kv_cache_context::set_input_attn_mask(const llm_attn_mask & attn_mask
 
 uint32_t llama_kv_cache_context::get_kq_mask_k0() const {
     return sinfos.empty() ? 0 : kv->kq_mask_k0(sinfos[i_cur], get_n_kv());
+}
+
+int32_t llama_kv_cache_context::get_ubatch_run_fork(const llama_ubatch & ubatch, bool & older) const {
+    older = false;
+    return sinfos.empty() ? -1 : kv->ubatch_run_fork(sinfos[i_cur], ubatch, older);
 }
 
 void llama_kv_cache_context::set_input_attn_mask_f32(float * data, int64_t n_kv, int64_t n_stream, const llama_ubatch * ubatch,

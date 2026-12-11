@@ -67,3 +67,15 @@ static inline uint32_t llama_kv_decode_k0_fork(uint32_t k0_first, uint32_t n_kv,
 static inline bool llama_kq_mask_trim_ok_fork(bool rel_bias, bool fa_indexed_bias) {
     return !rel_bias || fa_indexed_bias;
 }
+
+// The K/V cells [c0, c1) the queries [t0, t0 + nt) of a pass can see, when the pass's tokens sit in the cells h, h + 1, ... at consecutive positions and no
+// used cell lies past them (llama_kv_cache::ubatch_run_fork). Causal: nothing past the block's last token. A sliding window of n_swa positions (0: none)
+// with every cell before h holding an older position (older): nothing before the first token its first query still sees. Both ends on the 256 stride of
+// get_n_kv's padding (pad: llama_kv_cache::n_pad_cells). Inkling 2 Mini, 16k prompt in 2 passes of 12000: every block of 128 queries read all
+// 12000 / 24000 cells in 24 layers, 20 of them with a window of 1024 (2026-12-11: 1051 prompt t/s against 1427 in 6 passes of 4000).
+static inline void llama_kv_block_cells_fork(int64_t h, int64_t t0, int64_t nt, int64_t n_kv, int64_t n_swa, bool older, int64_t pad, int64_t & c0, int64_t & c1) {
+    c0 = 0;
+    c1 = std::min(n_kv, (h + t0 + nt + pad - 1) / pad * pad);
+    const int64_t j0 = t0 - n_swa + 1;   // the pass's tokens before j0 are out of the first query's window, and so are the older cells before h
+    if (n_swa > 0 && older && j0 > 0) { c0 = (h + j0) / pad * pad; }
+}
