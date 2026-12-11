@@ -971,7 +971,7 @@ struct mmq_few_wmma_y {
 
 // The C registers of a lane, on RDNA3 the ones with v >= 4 hold only the columns >= 8.
 template <bool half>
-static constexpr int mmq_few_wmma_nv() {
+static constexpr __host__ __device__ int mmq_few_wmma_nv() {
     return half && MMQ_FEW_WMMA_NE == 4 ? 4 : 8;
 }
 
