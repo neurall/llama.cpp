@@ -101,7 +101,8 @@ function(ggml_cuda_fattn_instances DIR OUT_SRCS)
     list(REMOVE_DUPLICATES FA_COMBINATIONS)
 
     string(REPLACE ";" "," FA_QUANTS_DEFINE "${FA_QUANTS}")
-    add_compile_definitions(GGML_CUDA_FA_QUANTS="${FA_QUANTS_DEFINE}")
+    # fork: only the files that read the list get it (dispatch, tile, feature line): as global definitions a list change missed ccache for every CUDA object
+    set(FA_DEFS "GGML_CUDA_FA_QUANTS=\"${FA_QUANTS_DEFINE}\"")
     foreach (TYPE_V IN LISTS FA_TYPES)
         foreach (TYPE_K IN LISTS FA_TYPES)
             if ("${TYPE_K}-${TYPE_V}" IN_LIST FA_COMBINATIONS)
@@ -110,9 +111,10 @@ function(ggml_cuda_fattn_instances DIR OUT_SRCS)
                 set(COMPILED 0)
             endif()
             string(TOUPPER "GGML_CUDA_FA_${TYPE_K}_${TYPE_V}" COMBINATION_DEF)
-            add_compile_definitions(${COMBINATION_DEF}=${COMPILED})
+            list(APPEND FA_DEFS "${COMBINATION_DEF}=${COMPILED}")
         endforeach()
     endforeach()
+    set_property(SOURCE "${DIR}/fattn.cu" "${DIR}/fattn-tile.cu" "${DIR}/ggml-cuda.cu" APPEND PROPERTY COMPILE_DEFINITIONS ${FA_DEFS})
 
     message(STATUS "FlashAttention K-V type combinations: ${FA_COMBINATIONS}")
 
