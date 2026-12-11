@@ -153,7 +153,9 @@ static void x23_replays() {
         const double took[3] = { 0.0, 0.0, 0.0 };
         pp_path_rules(1280, 58, false, false, mu, runs, kn, ok, known, tonly);
         const pp_pick_out o = pp_pick(mu, var, ok, known, tonly, 1, took);
-        check("X3 replay Qwen3.6 1280 after a dense split: the stream variant, not the drawn mix, as logged", o.pick == PP_RING && o.drawn == PP_MIX && !o.trial, o.pick);
+        // since the split's variant pick weighs estimates (an untried variant only where its estimate is not above the best measured one, the lowest
+        // first when none ran): the mix (3565 ms, lowest with layer parallel, first in order), the drawn path itself, no trial
+        check("X3 replay Qwen3.6 1280 after a dense split: the untried variant with the lowest estimate (the mix), no trial", o.pick == PP_MIX && !o.trial, o.pick);
         char what[300];
         snprintf(what, sizeof what, "X3 replay Qwen3.6 1280 after a dense split: (c) the reason names the split's variant rule, no mean: \"%s\"", o.why);
         check(what, !claims_known(o.why) && std::strstr(o.why, "lowest mean") == nullptr, 0);
