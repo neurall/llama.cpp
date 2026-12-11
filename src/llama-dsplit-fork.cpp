@@ -16,6 +16,7 @@
 // Memory: the copies come out of the expert cache pool of the receiving card (the pool is sized from the memory that is free after the model is loaded).
 
 #include "llama-dsplit-fork.h"
+#include "llama-kvpad-fork.h"   // llama_kv_block_size_fork
 #include "llama-fork.h"   // fork API
 #include "ggml-backend-fork.h"   // fork API
 #include "ggml-fork.h"   // fork API
@@ -1319,6 +1320,12 @@ static bool        g_bench_logged = false;
 struct dsplit_att_fit { double a = 0.0, b = 0.0, g = 0.0; bool ok = false; };
 static std::map<ggml_backend_dev_t, dsplit_att_fit> g_att_fit;   // under g_plan_mu
 static constexpr int64_t ATT_T = 512;
+static std::atomic<int64_t> g_att_block { 0 };
+// queries per block of a sliding-window layer (0: no blocks, the attention was not measured). --moe swa-block=N: N queries, 0 off
+int64_t llama_dsplit_att_block_fork() {
+    static const int64_t fix = [] { const char * e = llama_moe_get_opt("swa-block"); return e ? (int64_t) atoll(e) : (int64_t) -1; }();
+    return fix >= 0 ? fix : g_att_block.load(std::memory_order_relaxed);
+}
 static bool g_mm_done = false;
 static double dsplit_mm_rate(ggml_backend_dev_t d) {
     auto it = g_mm_rate.find(d);
@@ -1482,6 +1489,8 @@ static void dsplit_att_bench(const llama_model & model, ggml_backend_dev_t d, gg
     f.a = t[0] - f.b * (double) C[0] - f.g * (double) C[0] * (double) C[0];
     f.ok = f.b > 0.0 || f.g > 0.0;
     g_att_fit[d] = f;
+    // the block of a sliding-window layer that attends in blocks (llama_kv_block_size_fork): the op's fixed cost against a cell's, the largest over the cards
+    g_att_block = std::max<int64_t>(g_att_block, llama_kv_block_size_fork(f.a, f.b / (double) ATT_T, 256));
     dsplit_sparse_bench(model, d, be, hsk, hsv, nh, nkv, mla);
     BENCH_LOG("split planner: attention latency on %s (layer %d, %lld heads / %lld KV heads, K %lld V %lld%s, %lld tokens): %.0f / %.0f / %.0f us at 2k / 8k / 32k cells: "
                    "t(c) = %.1f + %.5f c + %.3g c^2 us, %.4f us per token per cell (at 32k cells %.0f%% of it from the c^2 term)\n",
