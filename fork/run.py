@@ -5438,10 +5438,12 @@ def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
             row["note"] = "GARBAGE: NaN logits, one repeated token | " + str(row.get("note") or "")
             print(f"GARBAGE ANSWER {str(row.get('output') or '').strip()[:24]!r}: NaN logits, row stored as failed, its speeds mean nothing", flush=True)
             break
-        if test == "paris" and "paris" not in str(row.get("output") or "").lower():   # user 2026-12-11: the paris smoke passes only when the answer names Paris (any case); no judge needed
+        import urllib.parse
+        _want = urllib.parse.unquote(os.environ.get("PERF_CONTAINS", "")) or ("paris" if test == "paris" else "")   # run -q TEXT -contains WORD (user 2026-12-11); the paris test alone wants Paris
+        if _want and _want.lower() not in str(row.get("output") or "").lower():   # passes only when the answer holds the word, any case; no judge needed
             row["ok"] = 0
-            row["note"] = "PARIS: the answer does not name Paris | " + str(row.get("note") or "")
-            print(f"PARIS FAIL {str(row.get('output') or '').strip()[:60]!r}: row stored as failed", flush=True)
+            row["note"] = f"CONTAINS: the answer does not hold {_want!r} | " + str(row.get("note") or "")
+            print(f"CONTAINS FAIL (wants {_want!r}) {str(row.get('output') or '').strip()[:60]!r}: row stored as failed", flush=True)
             break
         loop = not KEEP_LOOPS and (row.get("loop_abort") or is_loop(row.get("output")))
         if not loop:
@@ -15020,6 +15022,27 @@ if __name__ == "__main__":
         w = ["rec"] + w[1:] if w[0] == "simrec" else ["run"] + w[1:] if w[0] == "runsim" else w[1:]
         if w[:1] == ["rec"]: sys.exit(simrec.simrec_cmd(w[1:], resolve_build, run_list_detached))
         sys.exit(simrec.runsim_cmd(w[1:] if w[:1] == ["run"] else w))
+    if len(sys.argv) > 2 and sys.argv[1] == "run" and any(x in ("-q", "--question") for x in sys.argv[2:]):
+        # `run -q "what is the capital of France? one word" -contains paris -b B [-onl/-skp/-nrt ...]` (user 2026-12-11): one answer per model of models.ini
+        # (files present), pass = the answer holds WORD in any case. Written as runs/question.csv and run as that list, so every list switch works
+        import urllib.parse
+        here = os.path.dirname(os.path.abspath(__file__))
+        src = sys.argv[2] if not sys.argv[2].startswith("-") and os.path.exists(os.path.join(here, "runs", sys.argv[2] + ".csv")) else None   # `run gainers2 -q ...`: that list's models, its prompts replaced by the question
+        w, q, want, rest, i = sys.argv[3 if src else 2:], None, None, [], 0
+        while i < len(w):
+            if w[i] in ("-q", "--question") and i + 1 < len(w): q = w[i + 1]; i += 2
+            elif w[i] in ("-contains", "--contains") and i + 1 < len(w): want = w[i + 1]; i += 2
+            else: rest.append(w[i]); i += 1
+        if not q or not want: sys.exit("run -q TEXT needs -contains WORD: the answer passes when it holds WORD (any case)")
+        word = re.sub(r"[^a-z0-9]+", "-", want.lower()).strip("-") or "word"
+        os.makedirs(QDIR, exist_ok=True); pf = os.path.join(QDIR, f"question-{word}.txt"); open(pf, "w").write(q)
+        if src: models = list(dict.fromkeys(r["model"] for r in csv.DictReader(open(os.path.join(here, "runs", src + ".csv"), newline="")) if r.get("model")))
+        else: models = [k for k, v in (fcfg.models_ini() or {}).items() if v.get("path") and os.path.exists(os.path.expanduser(v["path"]))]
+        with open(os.path.join(here, "runs", "question.csv"), "w", newline="") as f:
+            cw = csv.writer(f); cw.writerow(["name", "model", "n", "test", "tokens", "args", "extra"])
+            for k in models:
+                cw.writerow([f"{k}-question-{word}", k, 1, "paris", 256, "", f"--prompt @{pf} --env PERF_CONTAINS={urllib.parse.quote(want)}"])
+        sys.argv = sys.argv[:2] + ["question"] + rest
     if len(sys.argv) > 2 and sys.argv[1] == "run" and os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", sys.argv[2] + ".csv")):
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
