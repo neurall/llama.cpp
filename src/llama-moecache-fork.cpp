@@ -7554,6 +7554,7 @@ static int g_kv_epoch_built = 0;
 // fields or attaches views (tests/test_kvzone_writer_lint.py).
 static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo, size_t F, size_t R, size_t h, size_t lend_end, const char * who,
                            size_t & n_take, size_t & n_give, size_t & n_evict, bool blocks = true) {   // blocks false: the pool is being built (no zone, no owner tables yet)
+    const size_t lo_old = ap.kv_start, h_old = ap.kv_h;
     ap.kv_start = lo; ap.kv_fixed = F; ap.kv_row = R; ap.kv_h = h;
     const size_t hi = poolx_kv_end(ap);
     GGML_ASSERT((blocks || !poolx_kv_on(ap)) && "kv_zone_commit: a zone laid out before the pool's owner tables");
@@ -7567,7 +7568,7 @@ static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo
         r.at = at; r.at_st = st;
         if (r.attach) { r.attach(ap.buf, at, st); }
     }
-    if (moved) { g_kv_epoch++; }   // graphs built before read the old places
+    if (moved || kvz_layout_changed(lo, lo_old, h, h_old)) { g_kv_epoch++; }   // graphs built before read the old places or the old extent (a zone grown in place)
     ap.kv_zhi = 0;   // the pad window (rows past the cells in use that the attention reads) is zeroed again
     if (blocks) {
         std::lock_guard<std::mutex> lk(mc->mtx);
