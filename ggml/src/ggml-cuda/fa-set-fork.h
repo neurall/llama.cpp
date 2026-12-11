@@ -47,6 +47,33 @@ static inline bool fa_set_has_fork(const char * spec, int dk, int dv, int tk, in
     return false;
 }
 
+// the flash-attention calls a probe plans to load the set's kernels where no symbol table names them (Windows, a stripped library): every head size pair
+// and K/V type pair of the set (dk or dv 0: every head size; "all": every pair), each at every Q column count and GQA ratio the kernel choice tells apart.
+// A planned call picks its kernel as a real one and asks its occupancy, which loads it under lazy loading (launch_fattn). Fills at most cap cases,
+// returns how many there are. Head sizes and K/V types: the template instances of ggml-cuda/template-instances.
+struct fa_walk_case_fork { int dk, dv, tk, tv, nq, gqa; };
+static inline int fa_walk_fork(const char * spec, fa_walk_case_fork * out, int cap) {
+    static const int dims[][2] = { {40,40}, {64,64}, {72,72}, {80,80}, {96,96}, {112,112}, {128,128}, {192,128}, {256,256}, {320,256}, {512,512}, {576,512} };
+    static const int types[]   = { 1 /* f16 */, 30 /* bf16 */, 2 /* q4_0 */, 3 /* q4_1 */, 6 /* q5_0 */, 7 /* q5_1 */, 8 /* q8_0 */, 43 /* f8_e4m3 */, 44 /* tbq3_0 */ };
+    static const int nqs[]     = { 1, 2, 4, 8, 16, 32, 64, 128, 512, 2048 };
+    static const int gqas[]    = { 1, 2, 4, 8, 16 };
+    int n = 0;
+    for (const auto & d : dims) {
+        for (int tk : types) {
+            for (int tv : types) {
+                if (!fa_set_has_fork(spec, d[0], d[1], tk, tv)) { continue; }
+                for (int nq : nqs) {
+                    for (int g : gqas) {
+                        if (n < cap) { out[n] = { d[0], d[1], tk, tv, nq, g }; }
+                        n++;
+                    }
+                }
+            }
+        }
+    }
+    return n;
+}
+
 // CUDA's own memory with the kernels this run can call: every kernel loaded (all: eager less lazy), less every flash-attention instance (fa_all, all of them
 // loaded lazily), plus the instances of the set (fa_set, only they loaded lazily). fa_all 0: not measured, all stands.
 static inline size_t fa_kernels_bytes_fork(size_t all, size_t fa_all, size_t fa_set) {
