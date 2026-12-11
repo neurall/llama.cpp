@@ -10723,10 +10723,8 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     }
 
     // fork: the K/V dequant scratch is sized before any memory is named below, so the sizing pass (scratch_measure) can stop here
-    const uint64_t k_sz = use_dequant_kv ? (uint64_t)ggml_nelements(k) * kv_scratch_ts : 0;
-    const uint64_t v_sz = use_dequant_kv ? (uint64_t)ggml_nelements(v) * kv_scratch_ts : 0;
-    if (use_dequant_kv && ctx->prealloc_size_x < k_sz + v_sz) {
-        ctx->prealloc_size_x = k_sz + v_sz;
+    if (use_dequant_kv && ctx->prealloc_size_x < dequant_kv_sz) {
+        ctx->prealloc_size_x = dequant_kv_sz;
         ggml_vk_preallocate_buffers(ctx, subctx);
     }
     if (ctx->scratch_measure) {
