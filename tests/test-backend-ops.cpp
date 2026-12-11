@@ -11811,17 +11811,18 @@ struct test_flash_attn_ext_large_logits : public test_flash_attn_ext {
 struct test_flash_attn_ext_mask_tail : public test_case {
     const int64_t hs, nh, nr2, kv, nb, k0;
     const ggml_type type_KV;
+    const int64_t n_bins;   // > 0: an indexed bias (Inkling 2, --moe ink-fa-bias=1): its indices cover every key, the mask only the cells from k0
 
     std::string vars() override {
-        return VARS_TO_STR7(hs, nh, nr2, kv, nb, k0, type_KV);
+        return VARS_TO_STR8(hs, nh, nr2, kv, nb, k0, type_KV, n_bins);
     }
 
     double max_nmse_err() override {
         return 5e-4;
     }
 
-    test_flash_attn_ext_mask_tail(int64_t hs, int64_t nh, int64_t nr2, int64_t kv, int64_t nb, int64_t k0, ggml_type type_KV = GGML_TYPE_F16)
-        : hs(hs), nh(nh), nr2(nr2), kv(kv), nb(nb), k0(k0), type_KV(type_KV) {}
+    test_flash_attn_ext_mask_tail(int64_t hs, int64_t nh, int64_t nr2, int64_t kv, int64_t nb, int64_t k0, ggml_type type_KV = GGML_TYPE_F16, int64_t n_bins = 0)
+        : hs(hs), nh(nh), nr2(nr2), kv(kv), nb(nb), k0(k0), type_KV(type_KV), n_bins(n_bins) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hs, nb, nh*nr2, 1);
@@ -11830,6 +11831,12 @@ struct test_flash_attn_ext_mask_tail : public test_case {
         ggml_tensor * m = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, kv - k0, nb, 1, 1);
         ggml_set_name(m, "m");
         ggml_tensor * out = ggml_flash_attn_ext(ctx, q, k, v, m, 1.0f/sqrtf(hs), 0.0f, 0.0f);
+        if (n_bins > 0) {
+            ggml_tensor * bias = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_bins, nh*nr2, nb);
+            ggml_tensor * idxs = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, kv, nb);
+            ggml_set_name(idxs, "bias_idxs");
+            ggml_flash_attn_ext_set_bias(out, bias, idxs);
+        }
         ggml_prec_set_acc(out, GGML_PREC_F32);
         return out;
     }
@@ -11838,6 +11845,10 @@ struct test_flash_attn_ext_mask_tail : public test_case {
         for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
             if (strcmp(t->name, "m") == 0) {
                 init_tensor_kq_mask(t);
+            } else if (strcmp(t->name, "bias_idxs") == 0) {
+                std::vector<int32_t> d(ggml_nelements(t));
+                for (size_t i = 0; i < d.size(); ++i) { d[i] = (int32_t) ((i * 7 + i / kv) % n_bins); }
+                ggml_backend_tensor_set(t, d.data(), 0, d.size()*sizeof(int32_t));
             } else {
                 init_tensor_uniform(t);
             }
@@ -17247,6 +17258,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     // fork: a mask of the cells from k0 on (KV tail); the first case is OLMoE's first answer token after a 2761-token prompt, wrong on Vulkan (#356)
     test_cases.emplace_back(new test_flash_attn_ext_mask_tail(128, 16, 1, 2816,   1, 2560));
+    // fork: the same mask tail under an indexed bias: Inkling 2's second prompt pass with --moe ink-fa-bias=1 aborted in the bias check (2026-12-11)
+    test_cases.emplace_back(new test_flash_attn_ext_mask_tail(128,  8, 3, 2816,  64, 2560, GGML_TYPE_F16, 17));
+    test_cases.emplace_back(new test_flash_attn_ext_mask_tail(128,  8, 3, 2816,   1, 2560, GGML_TYPE_F16, 17));
     for (ggml_type tm : { GGML_TYPE_F16, GGML_TYPE_F32 }) {   // fork: Inkling 2 relative-bias mask (24 heads, 1025 distances)
         for (ggml_type to : { GGML_TYPE_F16, GGML_TYPE_F32 }) {
             test_cases.emplace_back(new test_rel_bias_mask(1000, 37, 24, 1025, tm, to));
