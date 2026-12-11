@@ -11035,7 +11035,7 @@ def run_list(name, argv):
             STOCK_REC[0] = None
             try: gain = stock_gain((r["model"], r["test"]), res, r["_b"])
             except Exception as e: gain = f"  | gain: {e}"
-            _rid = run_id(f"{r['_b']}-{r['name']}-{r['test']}"); _el, _lt = run_times(_rid)
+            _rid = run_id(f"{r['_b']}-{r['name']}-{r['test']}") or run_id(f"{os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, r['_b'])))}-{r['name']}-{r['test']}"); _el, _lt = run_times(_rid)   # -b latest: the rows carry the build the link pointed to
             if STOCK_REC[0] and _rid:   # the label is the build that made the run, not the one `latest` points to now
                 _b = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select bno, start_ts from runs where rowid=?", (_rid,)).fetchone()
                 if _b and _b[0]: STOCK_REC[0]["ob"] = int(_b[0]); STOCK_REC[0]["od"] = str(_b[1])[:10]
@@ -11043,7 +11043,10 @@ def run_list(name, argv):
             CELL_LINES.append(col(1, f"{stock_prefix(r) + r['name']:<{NAMEW[0]}}") + "  " + "  ".join(speed_txt(t, p) for t, p, *_ in res) + gain + (f"  [{col(36, CELL_TEST[0])}]" if CELL_TEST[0] else ""))
         RELAX_STOCK[0] = bool(o.status)
         if o.nrts is not None: print(f"-nrts: nothing runs; {len(rows)} cells show their best run", flush=True)
-        elif len(keep) < len(rows): print(f"-nrt: {len(rows) - len(keep)} cells already run in the last {o.not_today} day(s) skipped (they are in the table at the end)", flush=True)
+        elif len(keep) < len(rows):
+            print(f"-nrt: {len(rows) - len(keep)} cells already run in the last {o.not_today} day(s) skipped (they are in the table at the end):", flush=True)
+            try: print("\n".join(final_table([x for x in CELL_REC if x.get("skipped")])), flush=True)   # the done rows at the start too (user 2026-12-11 "why it starts paris but doesnt show done runs")
+            except Exception as e: print(f"  (table of the skipped cells: {str(e)[:120]})", flush=True)
         rows = keep
         if o.nrts is not None and rows: sys.exit("-nrts: a cell is left to run; nothing may run under -nrts")
     if o.status:   # one table in the -nrt columns: the cells done today, the one running now, the cells queued next (the rest of the list, then the queue daemon's waiting tasks); nothing else happens
