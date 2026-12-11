@@ -62,4 +62,23 @@ int main() {
         printf("ok: step: %zu grows block by block, 0 inside the request after one reserve\n", grows_nostep);
     }
     printf("ok: 400k random allocs/frees (aligned, calloc), contents intact, all merged back, peak lim %zu MiB, grows %zu\n", (size_t) (h.lim - h.base) >> 20, h.n_grow);
+    {   // search cost (531cc753c: first fit walked every smaller block of a range bin on each call, 15 ms a decode token): 2000 free blocks of 4100 B
+        // in the 4096..5119 bin, kept apart by small blocks in use, then 2000 requests of 5000 B (same bin): each walks at most WALK_MAX steps
+        ph::heap s; s.base = s.top = s.lim = mem; s.grow = grow; s.ud = mem;
+        std::vector<void *> holes, seps, got;
+        for (int i = 0; i < 2000; ++i) { holes.push_back(ph::alloc(s, 4100 - 16)); seps.push_back(ph::alloc(s, 32)); }
+        for (void * q : holes) { ph::release(s, q); }
+        assert(ph::bin_of(4100) == ph::bin_of(5024));   // 5000 bytes + the 16-byte head, rounded to 16
+        s.n_walk = 0;
+        for (int i = 0; i < 2000; ++i) { void * q = ph::alloc(s, 5000); assert(q && ph::usable(q) >= 5000); memset(q, 1, 5000); got.push_back(q); }
+        const size_t walk_big = s.n_walk;
+        assert(walk_big <= (size_t) 2000 * ph::WALK_MAX);         // first fit: 2000 * 2000 / 2 steps
+        s.n_walk = 0;
+        for (int i = 0; i < 2000; ++i) { void * q = ph::alloc(s, 4000); assert(q && ph::usable(q) >= 4000); got.push_back(q); }   // the holes serve smaller requests
+        assert(s.top - s.base < (ptrdiff_t) (2000 * (4100 + 48) + 2000 * 5024 + (1 << 20)));   // they were used, not left behind the wilderness
+        for (void * q : got) { ph::release(s, q); }
+        for (void * q : seps) { ph::release(s, q); }
+        assert(s.used == 0 && s.top == s.base);
+        printf("ok: search: 2000 requests past 2000 smaller blocks in their bin took %zu list steps (cap %d each), the smaller blocks served later\n", walk_big, ph::WALK_MAX);
+    }
 }

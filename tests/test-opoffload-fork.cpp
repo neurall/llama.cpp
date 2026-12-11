@@ -80,6 +80,26 @@ int main() {
     if (!opoff_oom_exits_fork(49, false)) { fprintf(stderr, "FAIL: GPU run without the cache must stop\n"); ++g_fail; }
     if (opoff_oom_exits_fork(49, true))   { fprintf(stderr, "FAIL: GPU run with the cache must go on with op offload off\n"); ++g_fail; }
     if (opoff_oom_exits_fork(0, false))   { fprintf(stderr, "FAIL: -ngl 0 keeps the old way\n"); ++g_fail; }
+    {   // the pools' fit after a real reserve refused a size (merge_rel, Qwen3.8 14k, 2 x 8 GB sim, 2026-12-11): the free-VRAM cut asked 16384; the probes:
+        // CUDA0 graph 2178.5 + scratch 222.3 MiB at 8032 tokens, 2169.8 + 221.4 at 8000, room 2405; CUDA1 925.2 + 65.3 / 921.6 + 65.0, room 2168. The real
+        // reserve refused 8032; the step-down fit at 8000 backed up to 8032 again (old rule: no gap), 1660 times
+        const auto M = [&](double m) { return (size_t) (m * MiB); };
+        const size_t s0[2]   = { M(2178.5 + 222.3), M(925.2 + 65.3) };   // at the refused 8032
+        const size_t s[2]    = { M(2169.8 + 221.4), M(921.6 + 65.0) };   // at 8000
+        const size_t room[2] = { M(2405), M(2168) };
+        const size_t none[2] = { 0, 0 };
+        CHECK(ub_up_fork(8000, 16384, s, none, room, 2) == 8032);        // the old rule: back to the refused size
+        CHECK(ub_fit_gap_fork(s0[1], room[1], 0) == 0);                  // a card that fit for real learns nothing
+        for (double short_m : { 0.5, 4.0, 200.0 }) {                      // whatever the real reserve's shortfall on CUDA0
+            const size_t gap[2] = { ub_fit_gap_fork(s0[0], room[0], M(short_m)), ub_fit_gap_fork(s0[1], room[1], 0) };
+            CHECK(s0[0] + gap[0] > room[0]);                             // the probe now refuses what the real reserve refused
+            CHECK(ub_up_fork(8000, 16384, s, gap, room, 2) < 8032);       // and the fit does not go back up to it
+        }
+        CHECK(ub_up_fork(8000, 0, s, none, room, 2) == 0);               // no free-VRAM cut (or a refused size): no back-up
+        CHECK(ub_up_fork(8000, 16384, s, none, room, 2) <= 16384);
+        const size_t big[2] = { M(9000), M(9000) };
+        CHECK(ub_up_fork(8000, 16384, s, none, big, 2) == 16384);        // the pools hold the asked size: back up to it, no further
+    }
     if (g_fail) { fprintf(stderr, "test-opoffload-fork: %d failed\n", g_fail); return 1; }
     printf("test-opoffload-fork: ok\n");
     return 0;

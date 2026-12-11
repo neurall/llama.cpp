@@ -22,8 +22,23 @@ static inline uint32_t llama_kv_decode_pad_fork(double rebuild_us, double token_
 // The pad a context goes on with after a measurement. It starts at 1024 (the measured models: a rebuild costs 50 to 100 ms, a token 13 to 55 ms, a
 // padded cell under 0.4 us) and only gives the wider reads up when rebuilds turned out cheap (CPU decode: no capture, slow tokens): a quarter of the
 // current pad or less. Every other change would build the graph once more for a gain inside the noise.
-static inline uint32_t llama_kv_decode_pad_next_fork(uint32_t cur, double rebuild_us, double token_us) {
-    const uint32_t m = llama_kv_decode_pad_fork(rebuild_us, token_us);
+// With the cost of reading one more cell in a one-token pass known (cell_us: every attention layer, from the attention probe), the pad is the one of 256 ..
+// 2048 that costs a token least: a rebuild per pad tokens plus the cells read past the 256-rounding, (pad - 256) / 2 on average. OLMoE (2026-12-10: 4.3 ms
+// a rebuild, 2.25 ms a token, 0.17 us a cell) read up to 1024 under the rule above: ~0.07 ms a token against 0.017 at 256, its whole gap to stock (504 vs
+// 519 o/s). Unknown cell cost (0): the rule above.
+static inline uint32_t llama_kv_decode_pad_cost_fork(double rebuild_us, double token_us, double cell_us) {
+    if (!(cell_us > 0.0) || !(rebuild_us > 0.0) || !(token_us > 0.0)) { return llama_kv_decode_pad_fork(rebuild_us, token_us); }
+    uint32_t best = 256;
+    double best_us = rebuild_us / 256.0;
+    for (uint32_t p = 512; p <= 2048; p *= 2) {
+        const double us = rebuild_us / p + cell_us * (p - 256) / 2.0;
+        if (us < best_us) { best = p; best_us = us; }
+    }
+    return best;
+}
+
+static inline uint32_t llama_kv_decode_pad_next_fork(uint32_t cur, double rebuild_us, double token_us, double cell_us = 0.0) {
+    const uint32_t m = llama_kv_decode_pad_cost_fork(rebuild_us, token_us, cell_us);
     return (uint64_t) m * 4 <= cur ? m : cur;
 }
 

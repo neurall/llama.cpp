@@ -182,19 +182,6 @@ extern "C" {
 
     struct ggml_tensor;
 
-    // MoE expert-routing observation callback: invoked by the CPU mul_mat_id
-    // with the op's expert-id tensor (I32 [n_expert_used, n_tokens]). Used by
-    // the llama MoE expert cache to drive LRU placement decisions. `op` is the
-    // mul_mat_id node (src[1]: input activations, src[4]: the cache's next-layer router logits) or NULL.
-    typedef void (*ggml_moe_obs_cb_t)(const char * tensor_name, const struct ggml_tensor * ids, const struct ggml_tensor * op, void * ud);
-    GGML_API void            ggml_set_moe_obs_callback(ggml_moe_obs_cb_t cb, void * ud);
-    GGML_API ggml_moe_obs_cb_t ggml_get_moe_obs_callback(void ** ud);
-    // called with busy=1 when the CPU starts a MoE-cache host expert matmul (bytes: expert weights it reads),
-    // busy=0 when none runs any more
-    typedef void (*ggml_moe_phase_cb_t)(int busy, size_t bytes, void * ud);
-    GGML_API void              ggml_set_moe_phase_callback(ggml_moe_phase_cb_t cb, void * ud);
-    GGML_API ggml_moe_phase_cb_t ggml_get_moe_phase_callback(void ** ud);
-
     GGML_NORETURN GGML_ATTRIBUTE_FORMAT(3, 4)
     GGML_API void ggml_abort(const char * file, int line, const char * fmt, ...);
 
@@ -276,7 +263,8 @@ extern "C" {
         GGML_TYPE_Q1_0    = 41,
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_F8_E4M3 = 43,
-        GGML_TYPE_COUNT   = 44,
+        GGML_TYPE_TBQ3_0  = 44, // fork: 3-bit Lloyd-Max KV blocks after TurboQuant (ggml-tbq-fork.h), rotated rows only
+        GGML_TYPE_COUNT   = 45,
     };
 
     // [TAG_GGML_PREC]
@@ -570,11 +558,6 @@ extern "C" {
         char padding[8];
     };
 
-    // fork: the MUL_MAT_ID nodes the observation reads: the gate product (by its weight's name), or a node the graph marked (GGML_TENSOR_FLAG_FORK_OBS)
-    static inline bool ggml_fork_obs_node(const struct ggml_tensor * node) {
-        return (node->flags & GGML_TENSOR_FLAG_FORK_OBS) || (node->src[0] && strstr(node->src[0]->name, "ffn_gate_exps") != NULL);
-    }
-
     static const size_t GGML_TENSOR_SIZE = sizeof(struct ggml_tensor);
 
     typedef struct ggml_tensor * ggml_tensor_t;
@@ -632,6 +615,7 @@ extern "C" {
     GGML_API size_t  ggml_element_size(const struct ggml_tensor * tensor);
 
     GGML_API bool    ggml_is_quantized(enum ggml_type type);
+    GGML_API bool    ggml_needs_scale(enum ggml_type type);
 
     // TODO: temporary until model loading of ggml examples is refactored
     GGML_API enum ggml_type ggml_ftype_to_ggml_type(enum ggml_ftype ftype);
@@ -916,6 +900,7 @@ extern "C" {
             struct ggml_tensor  * a);
 
     // argmax along rows
+    // note: on ties the returned index is implementation-dependent
     GGML_API struct ggml_tensor * ggml_argmax(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
@@ -1347,6 +1332,17 @@ extern "C" {
             struct ggml_tensor  * a,
             struct ggml_tensor  * b);
 
+    // matrix multiplication with optional quantization scales
+    // scale_a is F32, either a scalar or one value per output channel.
+    // scale_b is an optional F32 scalar, the quantization scale of b.
+    // Divide b by the scale before quantization, then multiply the matmul result by the scale.
+    GGML_API struct ggml_tensor * ggml_mul_mat_ext(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * b,
+            struct ggml_tensor  * scale_a,
+            struct ggml_tensor  * scale_b);
+
     // change the hint of a matrix multiplication
     GGML_API void ggml_mul_mat_set_hint(
             struct ggml_tensor * a,
@@ -1360,6 +1356,17 @@ extern "C" {
             struct ggml_tensor  * as,
             struct ggml_tensor  * b,
             struct ggml_tensor  * ids);
+
+    // indirect matrix multiplication with optional quantization scales
+    // scale_as: F32, [1], [n_as] or [n_out, n_as], selected by ids
+    // scale_b:  F32, [1] or [n_as], selected by ids
+    GGML_API struct ggml_tensor * ggml_mul_mat_id_ext(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * as,
+            struct ggml_tensor  * b,
+            struct ggml_tensor  * ids,
+            struct ggml_tensor  * scale_as,
+            struct ggml_tensor  * scale_b);
 
     // A: m columns, n rows,
     // B: p columns, n rows,
@@ -2310,28 +2317,37 @@ extern "C" {
 
     // Use finite mask entries as a sparse K/V set. Set 0 to disable.
     // n_kv_max must bound the number of finite entries in every mask row.
-    // fork: the K/V length from which a flash attention with n_kv_max uses the sparse gather (0: the backend's own rule). Measured by llama at load:
-    // the context where gathering the selected cells beats attending to all of them with a mask
-    GGML_API void ggml_flash_attn_ext_set_sparse_min(
-            struct ggml_tensor * a,
-            int32_t              n_kv_min);
 
     GGML_API void ggml_flash_attn_ext_set_n_kv_max(
             struct ggml_tensor * a,
             int32_t              n_kv_max);
 
-    GGML_API void ggml_flash_attn_ext_add_sinks(
+    GGML_API void ggml_flash_attn_ext_set_sinks(
             struct ggml_tensor * a,
             struct ggml_tensor * sinks);
 
-    GGML_API bool ggml_flash_attn_ext_has_indexed_bias(const struct ggml_tensor * a);
-
-    // Add table[indices[key, query], head, query] to the mask, in F32.
-    // Queries from all streams are flattened in stream order. Indices must be in [0, table->ne[0]).
-    GGML_API void ggml_flash_attn_ext_add_indexed_bias(
+    GGML_DEPRECATED(GGML_API void ggml_flash_attn_ext_add_sinks(
             struct ggml_tensor * a,
-            struct ggml_tensor * table,
-            struct ggml_tensor * indices);
+            struct ggml_tensor * sinks),
+            "use ggml_flash_attn_ext_set_sinks instead");
+
+    // Add bias[bias_idxs[key, query], head, query] to the mask, in F32.
+    // The bias is added after the KQ scaling.
+    // Queries from all streams are flattened in stream order. Indices must be in [0, bias->ne[0]).
+    // If bias_idxs is NULL, bias is a dense K*Q bias with shape [n_kv, n_batch, n_head_kv, n_stream].
+    GGML_API void ggml_flash_attn_ext_set_bias(
+            struct ggml_tensor * a,
+            struct ggml_tensor * bias,
+            struct ggml_tensor * bias_idxs);
+
+    GGML_DEPRECATED(GGML_API bool ggml_flash_attn_ext_has_indexed_bias(const struct ggml_tensor * a),
+            "use ggml_flash_attn_ext_bias_is_indexed instead");
+
+    GGML_DEPRECATED(GGML_API void ggml_flash_attn_ext_add_indexed_bias(
+            struct ggml_tensor * a,
+            struct ggml_tensor * bias,
+            struct ggml_tensor * bias_idxs),
+            "use ggml_flash_attn_ext_set_bias instead");
 
     // TODO: needs to be adapted to ggml_flash_attn_ext
     GGML_API struct ggml_tensor * ggml_flash_attn_back(
@@ -2592,39 +2608,6 @@ extern "C" {
             struct ggml_tensor  * blocks,
             struct ggml_tensor  * extra);
 
-    // fork: the decode bell (ggml/src/ggml-bell-fork.h, fork/docs/decode-doorbell-plan-2026-11-18.md): a MoE cache layer of a decode token meets the host
-    // through a block of memory both reach by pointer, without leaving the card's graph.
-    // ids:   [n_used, 1] I32, the router's picks      table: I32, n_expert entries: an expert's block on this card, < 0 when it has none
-    // x:     [n_embd, 1, 1] F32, the layer input      bell:  the layer's struct ggml_bell
-    // res:   [n_used, 1] I32, the block of each pick (-1: none). The picks and their blocks are written into the bell, x too when a pick has no block
-    GGML_API struct ggml_tensor * ggml_moe_bell(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * ids,
-            struct ggml_tensor  * table,
-            struct ggml_tensor  * x,
-            void                * bell);
-
-    // down:  [n_embd, n_used, 1] F32, the card's expert rows    ids, slots: as given to and returned by ggml_moe_bell
-    // res:   down, in place: the rows of the picks without a block come from the bell, once the host has written them. Every pick on the card: nothing is
-    //        read and nobody is waited for
-    GGML_API struct ggml_tensor * ggml_moe_rows(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * down,
-            struct ggml_tensor  * ids,
-            struct ggml_tensor  * slots,
-            void                * bell);
-
-    // fork: out[kv, t, h] = table[h, b, t] + mask[kv, t], one plane per head (the relative-position bias of Inkling 2 gathered by distance into a
-    // flash-attention mask in one pass), b = d if 0 <= d < n_dist - 1 else n_dist - 1, d = tok_pos[t] - kv_pos[kv] (an empty cell: kv_pos INT32_MAX).
-    // table F32 [n_head, n_dist, n_tok], kv_pos I32 [n_kv], tok_pos I32 [n_tok], mask F16/F32 [n_kv, n_tok]; out is type (F16 or F32) [n_kv, n_tok, n_head]
-    GGML_API struct ggml_tensor * ggml_rel_bias_mask(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * table,
-            struct ggml_tensor  * kv_pos,
-            struct ggml_tensor  * tok_pos,
-            struct ggml_tensor  * mask,
-            enum ggml_type        type);
-
     // custom operators
 
     typedef void (*ggml_custom1_op_t)(struct ggml_tensor * dst , const struct ggml_tensor * a, int ith, int nth, void * userdata);
@@ -2683,6 +2666,17 @@ extern "C" {
             void                * userdata);
 
     typedef void (*ggml_custom_op_t)(struct ggml_tensor * dst, int ith, int nth, void * userdata);
+
+    // Internal ops
+    //
+    // With fun == NULL the node is an internal op: userdata must point to a null-terminated string that identifies
+    // an op implemented in the backends (e.g. "ggml_internal_saxpy"). The string must outlive the graph.
+    //
+    // Internal ops work like the regular ops: the CPU backend implements all of them, the other backends report
+    // the ones they implement in supports_op. They are not part of the API and can change or be removed at any time.
+
+#define GGML_INTERNAL_OP_PARAMS 8
+    // the params of an internal op are stored in the op_params of the node, starting at this index
 
     GGML_API struct ggml_tensor * ggml_custom_4d(
             struct ggml_context * ctx,
@@ -2878,12 +2872,14 @@ extern "C" {
     typedef void (*ggml_to_float_t)  (const void  * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
     typedef void (*ggml_from_float_t)(const float * GGML_RESTRICT x, void  * GGML_RESTRICT y, int64_t k);
 
+    // TODO: deprecate struct definition from the public API, replace with functions [TAG_GGML_AVOID_PUBLIC_STRUCTS]
     struct ggml_type_traits {
         const char             * type_name;
         int64_t                  blck_size;
         int64_t                  blck_size_interleave; // interleave elements in blocks
         size_t                   type_size;
-        bool                     is_quantized;
+        bool                     is_quantized; // whether it's a block-quantized data-type
+        //bool                     needs_scale; // add this flag in the next update [TAG_GGML_VERSION_MAJOR_UPDATE]
         ggml_to_float_t          to_float;
         ggml_from_float_t        from_float_ref;
     };
@@ -2905,6 +2901,7 @@ extern "C" {
 
     // threadpool params
     // Use ggml_threadpool_params_default() or ggml_threadpool_params_init() to populate the defaults
+    // TODO: deprecate struct definition from the public API, replace with functions [TAG_GGML_AVOID_PUBLIC_STRUCTS]
     struct ggml_threadpool_params {
         bool                cpumask[GGML_MAX_N_THREADS]; // mask of cpu cores (all-zeros means use default affinity settings)
         int                 n_threads;                   // number of threads

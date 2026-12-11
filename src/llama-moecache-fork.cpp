@@ -1,6 +1,10 @@
 #if defined(__linux__)
 #include <malloc.h>
 #endif
+#include "llama-idring-fork.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
+#include "ggml-fork.h"   // fork API
 #include "llama-kvborder-fork.h"
 #include "llama-misssplit-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"
@@ -78,6 +82,8 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include "llama-passplan-fork.h"
 #include "llama-layermajor-fork.h"   // lm_in: the layer-major planner's inputs
 #include "llama-kvtier-fork.h"
+#include "../ggml/src/ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
+#include "llama-moe-scale-fork.h"         // moe_mul_mat_id_fork
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -259,7 +265,7 @@ struct layer_state {
     std::vector<float>    relevance;      // expert id -> router probability for the current token, smoothed: rel = decay * rel + p (policy r)
     std::vector<uint8_t>  ghost_flag;     // expert id -> evicted within the last n_cache evictions of this layer (regret counter)
     std::deque<int32_t>   ghost_q;
-    std::deque<std::vector<int32_t>> recent; // ids of those tokens, oldest first
+    llama_id_ring_fork    recent;         // the ids of the window's tokens (win_count counts them)
     // where up/gate/down live on disk (fd < 0: unknown, upload from host memory)
     int    src_fd[llama_moe_cache_layer_fork::MAX_SL]   = { -1, -1, -1, -1 };
     int    src_dfd[llama_moe_cache_layer_fork::MAX_SL]  = { -1, -1, -1, -1 };   // --moe read-direct: the file again with O_DIRECT, set only for a tensor that stayed mapped (not in pinned memory)
@@ -478,6 +484,7 @@ struct moe_cache {
         size_t                tail_real = 0, vol_lo = 0, room_lo = 0, room_lo_want = 0, room_base = 0, room_step = 0;
         size_t                room_vsz = 0, room_max = 0, room_unmapped = 0, room_keep = 0, room_gran = 0;   // address space, the most CUDA can get, unmapped now, free VRAM that is not the room's
         size_t                base_off = 0;     // where the graph being built starts: mirror_b when it splits (the copies before it), else 0
+        size_t                fit_short = 0;    // bytes the last worst-case reserve's graph ran over what the pool lends (llama_moe_cache_alias_fit_fork), 0: it fit
         // KV zone (--moe kv-tail=1, fork/docs/kv-grow.md): the records of the caches on this card interleaved in one combined row per cell (kv_row bytes, record r at
         // byte `prefix` of it), [kv_start, kv_start + kv_h * kv_row) of the buffer, behind the compute lend and in front of the experts; blocks under it are owner -3
         struct kvt_run { void * owner = nullptr; size_t bytes = 0, row = 0, pad = 1, prefix = 0, cells_max = 0, ratio = 1; bool fixed = false; std::function<size_t()> rows; std::function<size_t(size_t)> need; std::function<void(ggml_backend_buffer_t, uint8_t *, size_t)> attach; size_t cells = 0, plan = 0, laid = 0; float bpv = 2.0f;   // plan: the cells the prompt being planned will fill; bpv: bytes per value of the record's types
@@ -3421,11 +3428,28 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
         }
         from = "GGUF moe_cache.expert_usage";
     }
-    std::string shipped;
-    if (!ok) {   // no learned profile and none in the GGUF: the map shipped with the program, then learned on as the user's own
-        shipped = shipped_hot_path(moe_state_section(model));
-        ok = !shipped.empty() && shipped_hot_counts(shipped, mc, counts);
-        if (ok) { from = shipped.c_str(); }
+    std::string shipped;   // the map shipped with the program: alone without own counts, added to thinner ones; then learned on as the user's own
+    if (std::vector<std::vector<uint64_t>> sc; !(shipped = shipped_hot_path(moe_state_section(model))).empty() && shipped_hot_counts(shipped, mc, sc)) {
+        if (!ok) { counts.clear(); }
+        if (llama_hotship_mix_fork(counts, sc)) {
+            if (ok) { shipped = std::string(from) + " + " + shipped; }
+            ok = true;
+            from = shipped.c_str();
+        }
+    }
+    if (const char * o = moe_opt("hot-ship"); !ok && !shipped_hot_path(moe_state_section(model)).empty() && !(o && strstr(o, ".ini"))) {
+        // no map of this file: one of the same model family and layout (another quantization numbers its experts the same), the closest name first
+        const std::string section = moe_state_section(model);
+        std::vector<std::pair<int, std::string>> alike;
+        std::error_code ec;
+        for (const auto & f : std::filesystem::directory_iterator(std::filesystem::path(shipped_hot_path(section)).parent_path(), ec)) {
+            const std::string name = f.path().filename().string();
+            if (const int n = llama_hotship_family_fork(section, name); n > 0 && f.path().extension() == ".ini") { alike.emplace_back(-n, f.path().string()); }
+        }
+        std::sort(alike.begin(), alike.end());
+        for (const auto & [n, path] : alike) {
+            if (shipped_hot_counts(path, mc, counts)) { shipped = path; from = shipped.c_str(); ok = true; break; }
+        }
     }
     if (const char * f = moe_opt("fill"); f && strcmp(f, "layers") == 0) {
         mc->fill_layers = std::any_of(mc->layers.begin(), mc->layers.end(), [](const layer_state & ls) { return ls.any_dfd(); });
@@ -4535,9 +4559,9 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
     mc->last_prefill = prefill;
     if (prefill) { mc->boot_done = true; }   // a big prompt batch fills the cache by adoption: the strict entry of the boot is for a cold cache only
     mc->last_tokens  = n_tokens;
-    if (get_policy() == policy::rel && op && op->src[6] && op->src[6]->type == GGML_TYPE_F32 && op->src[6]->data && op->src[6]->ne[0] == (int64_t) ls->relevance.size()) {
+    if (get_policy() == policy::rel && op && op->src[GGML_FORK_MMID_SRC_PROBS] && op->src[GGML_FORK_MMID_SRC_PROBS]->type == GGML_TYPE_F32 && op->src[GGML_FORK_MMID_SRC_PROBS]->data && op->src[GGML_FORK_MMID_SRC_PROBS]->ne[0] == (int64_t) ls->relevance.size()) {
         static const float d = [] { const char * v = moe_opt("rel-decay"); return v ? (float) atof(v) : 0.5f; }();   // 0.5: halve the old relevance, add the current one
-        const ggml_tensor * pr = op->src[6];
+        const ggml_tensor * pr = op->src[GGML_FORK_MMID_SRC_PROBS];
         for (int64_t t = 0; t < std::min<int64_t>(n_tokens, pr->ne[1]); ++t) {
             const float * p = (const float *) ((const char *) pr->data + t*pr->nb[1]);
             for (size_t e = 0; e < ls->relevance.size(); ++e) { ls->relevance[e] = d*ls->relevance[e] + p[e]; }
@@ -4547,13 +4571,10 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
     static const bool count_prompt = [] { const char * v = moe_opt("count-prompt"); return !v || atoi(v) != 0; }();   // --moe count-prompt=0: prompt batches warm the window but not the lifetime counts
     for (int64_t t = 0; t < n_tokens; ++t) {
         ls->tok++;
-        if ((int32_t) ls->recent.size() >= mc->window) {
-            for (int32_t old : ls->recent.front()) {
-                ls->win_count[old]--;
-            }
-            ls->recent.pop_front();
-        }
-        ls->recent.emplace_back();
+        auto & rc = ls->recent;
+        const auto leave = [&](int32_t id) { ls->win_count[id]--; };
+        rc.fit(std::max<int32_t>(1, mc->window), (int32_t) std::max<int64_t>(1, n_ids), leave);   // first token, or the window or the ids a token changed: the held tokens leave the counts
+        const int32_t r_new = rc.push(leave);
         for (int64_t i = 0; i < n_ids; ++i) {
             const int32_t id = *(const int32_t *) ((const char *) ids->data + t*ids->nb[1] + i*ids->nb[0]);
             if (id < 0 || id >= (int32_t) ls->expert_slot.size()) {
@@ -4575,7 +4596,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
                     if (oldest >= 0) { ls->prot[oldest] = 0; ls->n_prot--; }
                 }
             }
-            ls->recent.back().push_back(id);
+            rc.add(r_new, id);
             if (g_exptok.n > 0 && n_tokens == (int64_t) g_exptok.batch.size() && (uint32_t) il < g_exptok.n_layers && (uint32_t) id < g_exptok.n_exp) {
                 const size_t c = (size_t) il * g_exptok.n_exp + (size_t) id;   // --moe expids: this token to this expert's ring
                 g_exptok.ring[c * (size_t) g_exptok.n + g_exptok.seen[c] % (uint32_t) g_exptok.n] = g_exptok.batch[t];
@@ -4654,7 +4675,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
         tr(TR_CPU, tr_fmt("router L%zu: %d miss", li, n_miss), ggml_time_us(), -1,
                 tr_fmt("\"ids (- miss, + streamed)\":\"%s\",\"streamed hits\":%d", idl.c_str(), n_str));
     }
-    const ggml_tensor * pred = op ? op->src[4] : nullptr;
+    const ggml_tensor * pred = op ? op->src[GGML_FORK_MMID_SRC_AUX] : nullptr;
     // (sampled: 1 token in 16 -- this runs while the other CPU threads wait at the barrier)
     if (!prefill && mc->pred_m > 0 && mc->n_steps % 16 == 0) {
         // this layer's real choice (token 0) scores the predictions made for it at earlier layers
@@ -6980,8 +7001,14 @@ llama_moe_alias_fit_fork llama_moe_cache_alias_fit_fork(ggml_backend_sched_t sch
         }
         fit.cap  = std::min(fit.cap ? fit.cap : cap, cap);
         fit.need = std::max(fit.need, base);
+        ap.fit_short = base > cap ? base - cap : 0;
         if (base > cap) {
             fit.graph = false;
+            size_t bmax = 0;
+            for (const auto & sg : ap.segs) { bmax = std::max(bmax, sg.B); }
+            LLAMA_LOG_WARN("moe-cache: alias fit %s refused %d tokens: graph peak %.1f + CUDA scratch %.1f MiB behind %.1f MiB (copies %.1f, draft %.1f, block %.1f) = %.1f MiB, the pool lends %.1f: %.1f MiB short\n",
+                    ggml_backend_dev_name(ap.dev), n_tokens, peak / 1048576.0, scratch / 1048576.0, ap.base_off / 1048576.0, ap.mirror_b / 1048576.0, ap.draft_c / 1048576.0,
+                    bmax / 1048576.0, base / 1048576.0, cap / 1048576.0, ap.fit_short / 1048576.0);
         }
         {
             // A staging slot holds one whole expert tensor. The scheduler only knows its slot size once a prompt batch has been computed, so at reserve time it
@@ -7018,6 +7045,14 @@ llama_moe_alias_fit_fork llama_moe_cache_alias_fit_fork(ggml_backend_sched_t sch
         }
     }
     return fit;
+}
+
+// bytes the last worst-case reserve's graph ran over what the pool of dev lends (llama_moe_cache_alias_fit_fork), 0: it fit or no pool
+size_t llama_moe_cache_alias_short_fork(ggml_backend_dev_t dev) {
+    moe_cache * mc = g_cache;
+    if (!mc) { return 0; }
+    for (const auto & ap : mc->alias) { if (ap.dev == dev) { return ap.fit_short; } }
+    return 0;
 }
 
 // What the pool of `dev` can lend the graph of a prompt pass of n_tokens tokens: up to the KV zone of those cells, behind the dense split's copies (the worst
@@ -7262,6 +7297,10 @@ void llama_moe_cache_kv_pool_expected_fork(bool on) {
     // --moe fattn-kernel=vec|tile|mma: the kernel of decode-sized attention nodes, where it can run them (fork/docs/fork-knobs.md); values of BEST_FATTN_KERNEL_*
     static const int k = [] { const char * e = moe_opt("fattn-kernel"); return !e ? 0 : !strcmp(e, "vec") ? 100 : !strcmp(e, "tile") ? 200 : !strcmp(e, "mma") ? 400 : 0; }();
     if (k) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_force_fork")) { fn(k); } }
+    if (const char * e = moe_opt("fattn-kq-i8"); e && atoi(e) != 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_kq_i8_fork")) { fn(1); } }   // Q·K on int8 tensor cores (q8_0 / q4_0 K; 0: f16 tiles)
+    if (const char * e = moe_opt("fattn-kq-i4"); e && atoi(e) != 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_kq_i4_fork")) { fn(1); } }   // Q·K on s4 tensor cores (q4_0 / tbq3_0 K; takes precedence over fattn-kq-i8 for them)
+    if (const char * e = moe_opt("fattn-kq-f8"); e && atoi(e) != 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_kq_f8_fork")) { fn(1); } }   // Q·K on e4m3 tensor cores (f8_e4m3 K, cc >= 8.9; 0: f16 tiles)
+    if (const char * e = moe_opt("fattn-mma-quant"); e && atoi(e) == 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_mma_quant_fork")) { fn(0); } }   // quantized K/V through an f16 copy (the A/B arm)
     if (const char * e = moe_opt("fattn-rows"); e && atoi(e) == 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_rows_fork")) { fn(0); } }   // a gather converts all of quantized K/V
 }
 bool llama_moe_cache_kv_pool_expected_fork() { return g_kv_pool_expected.load(); }
@@ -7532,6 +7571,7 @@ static int g_kv_epoch_built = 0;
 // fields or attaches views (tests/test_kvzone_writer_lint.py).
 static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo, size_t F, size_t R, size_t h, size_t lend_end, const char * who,
                            size_t & n_take, size_t & n_give, size_t & n_evict, bool blocks = true) {   // blocks false: the pool is being built (no zone, no owner tables yet)
+    const size_t lo_old = ap.kv_start, h_old = ap.kv_h;
     ap.kv_start = lo; ap.kv_fixed = F; ap.kv_row = R; ap.kv_h = h;
     const size_t hi = poolx_kv_end(ap);
     GGML_ASSERT((blocks || !poolx_kv_on(ap)) && "kv_zone_commit: a zone laid out before the pool's owner tables");
@@ -7545,7 +7585,7 @@ static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo
         r.at = at; r.at_st = st;
         if (r.attach) { r.attach(ap.buf, at, st); }
     }
-    if (moved) { g_kv_epoch++; }   // graphs built before read the old places
+    if (moved || kvz_layout_changed(lo, lo_old, h, h_old)) { g_kv_epoch++; }   // graphs built before read the old places or the old extent (a zone grown in place)
     ap.kv_zhi = 0;   // the pad window (rows past the cells in use that the attention reads) is zeroed again
     if (blocks) {
         std::lock_guard<std::mutex> lk(mc->mtx);
@@ -7904,8 +7944,17 @@ static bool kv_records_as(const kvt_runs & kvt, int tier, kvt_runs & out, size_t
     out = kvt;
     for (auto & r : out) {
         if (!r.convertible) { continue; }
-        const ggml_type tk = tier == 3 ? r.tk : tier == 1 ? GGML_TYPE_Q8_0 : tier == 2 ? GGML_TYPE_Q4_0 : r.tk0;   // 3: the types now (the RAM part moves layers, not types)
-        const ggml_type tv = tier == 3 ? r.tv : tier == 1 ? GGML_TYPE_Q8_0 : tier == 2 ? GGML_TYPE_Q4_0 : r.tv0;
+        // RAM: the types now (the RAM part moves layers, not types); f16: the types the record was created with; the others: their pair (llama-kvtier-fork.h)
+        ggml_type tk = r.tk0, tv = r.tv0;
+        switch (tier) {
+            case KVX_RAM:  tk = r.tk;            tv = r.tv;              break;
+            case KVX_K8V8: tk = GGML_TYPE_Q8_0;  tv = GGML_TYPE_Q8_0;    break;
+            case KVX_K4V4: tk = GGML_TYPE_Q4_0;  tv = GGML_TYPE_Q4_0;    break;
+            case KVX_K8V4: tk = GGML_TYPE_Q8_0;  tv = GGML_TYPE_Q4_0;    break;
+            case KVX_K8TQ: tk = GGML_TYPE_Q8_0;  tv = GGML_TYPE_TBQ3_0;  break;
+            case KVX_TQ:   tk = GGML_TYPE_TBQ3_0; tv = GGML_TYPE_TBQ3_0; break;
+            default: break;
+        }
         const size_t row = r.layout(tk, tv, &r.out_next, nullptr);
         if (row == 0) { return false; }
         r.tk = tk; r.tv = tv; r.row = row; r.unit = kv_rec_unit(tk, tv); r.bytes = row * r.cells_max;
@@ -8271,12 +8320,25 @@ static size_t kv_prompt_room(const moe_cache::alias_pool & ap) {
 // n_pass > 64: beside a prompt pass of that many tokens (the layers ahead kept: kv_fit_select tries every quant tier with it before the passes shrink)
 // The KV's start tier from the pool's records (kvx_start_tier): the zone of a quarter of the context (the growing records' cells), as created, against each card's
 // memory (a --moe sim-vram card: its simulated size). 1 when any card's quarter is more than a quarter of it, 0 when none, -1 with no KV in the pool.
-// --moe kv-q8-start=0: 0 always (f16 until a request needs less), =1: 1 always. Said once per card.
+// --moe kv-start=<tier> (f16, k8v8, k4v4, k8v4, k8tq, tq; kvx_start_opt) always that tier; the old --moe kv-q8-start=0|1 is f16 | k8v8. Said once per card.
 int32_t llama_moe_cache_kv_start_tier_fork(void) {
     moe_cache * mc = g_cache;
     if (!mc) { return -1; }
-    static const int opt = [] { const char * e = llama_moe_get_opt("kv-q8-start"); return e ? atoi(e) : -1; }();
-    if (opt == 0 || opt == 1) { return opt; }
+    static const int opt = [] {
+        std::string bad;
+        const int t = kvx_start_opt(llama_moe_get_opt("kv-start"), llama_moe_get_opt("kv-q8-start"), &bad);
+        if (!bad.empty()) { LLAMA_LOG_WARN("kv-fit: --moe kv-start=%s: not a tier (f16, k8v8, k8v4, k8tq, k4v4, tq): the start tier is estimated\n", bad.c_str()); }
+        return t;
+    }();
+    if (opt >= 0) { return opt; }
+    // each request's size picks the tier (user 2026-12-10 "size start ctx from request not model max"): a quarter of the model's maximum put Inkling 2 (1M) on q8_0
+    // from a 20k request that f16 holds 27 times over, 79 against stock's 87 o/s; the in-place conversion when a request needs it costs ~10 ms. --moe kv-start=k8v8: the old start.
+    static const bool quarter = [] { const char * e = getenv("LLAMA_KV_START_QUARTER"); return e && atoi(e) != 0; }();   // =1: the context-quarter start (A/B only)
+    if (!quarter) {
+        bool any = false;
+        for (auto & ap : mc->alias) { any = any || (!ap.kvt.empty() && ap.kv_row != 0); }
+        return any ? 0 : -1;
+    }
     static std::set<std::string> said;
     int32_t tier = -1;
     for (auto & ap : mc->alias) {
@@ -8296,23 +8358,38 @@ int32_t llama_moe_cache_kv_start_tier_fork(void) {
         if (said.insert(dn).second) {
             LLAMA_LOG_WARN("kv-fit: KV start on %s: a quarter of the context (%zu tokens) takes %.2f GiB as created = %.0f%% of the card's %.1f GiB: %s\n",
                            dn.c_str(), q, kv / 1073741824.0, total ? 100.0 * kv / total : 0.0, total / 1073741824.0,
-                           t ? "q8_0 from the first request (more than 25%; --moe kv-q8-start=0 keeps f16)" : "f16 (25% or less; each request's size picks the tier)");
+                           t ? "q8_0 from the first request (more than 25%; --moe kv-start=f16 keeps f16)" : "f16 (25% or less; each request's size picks the tier)");
         }
     }
     return tier;
+}
+
+const std::string & llama_fork_fa_quants(void) {
+    static const std::string fa = [] {
+        for (size_t i = 0; i < ggml_backend_reg_count(); ++i) {
+            ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+            auto fn = (ggml_backend_get_features_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
+            if (!fn) { continue; }
+            for (ggml_backend_feature * f = fn(reg); f && f->name; ++f) { if (strcmp(f->name, "FA_QUANTS") == 0) { return std::string(f->value); } }
+        }
+        return std::string();
+    }();
+    return fa;
 }
 
 llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass) {
     llama_kv_fit_caps out;
     moe_cache * mc = g_cache;
     if (!mc) { return out; }
-    size_t cap[3] = { (size_t) -1, (size_t) -1, (size_t) -1 }, row0 = 0;
+    size_t cap[KVX_N]; for (size_t & c : cap) { c = (size_t) -1; }
+    size_t row0 = 0;
     bool any = false;
     for (auto & ap : mc->alias) {
         if (ap.kvt.empty() || ap.kv_row == 0) { continue; }
         any = true;
         out.pool += ap.tail_end;   // the pool of this card: what the experts and the KV zone share
-        for (int t = 0; t < 3; ++t) {
+        for (int t = 0; t < KVX_N; ++t) {
+            if (!kvx_in_place(t)) { continue; }
             kvt_runs v; size_t F = 0, R = 0, pc = 0, pcd = 0;
             if (!kv_records_as(ap.kvt, t, v, F, R)) { cap[t] = 0; continue; }
             kv_lend_pc_of(v, pc, pcd);
@@ -8323,7 +8400,8 @@ llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass) {
         }
     }
     if (!any) { return out; }
-    out.valid = true; out.f16 = cap[0]; out.k8v8 = cap[1]; out.k4v4 = cap[2]; out.row_f16 = row0;
+    out.valid = true; out.f16 = cap[KVX_F16]; out.k8v8 = cap[KVX_K8V8]; out.k4v4 = cap[KVX_K4V4]; out.row_f16 = row0;
+    out.k8v4 = cap[KVX_K8V4]; out.k8tq = cap[KVX_K8TQ]; out.tq = cap[KVX_TQ];
     {   // RAM part: every growing layer's KV in q4_0 in host memory (the free RAM less 4 GiB, or the host buffers already made), the pool keeps the fixed part
         size_t row_all = 0, have = 0; bool made = false;
         for (auto & ap : mc->alias) {
@@ -8631,7 +8709,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
     g_kv_epoch++;   // graphs built before point at the old types and places
     flush_tables();
     if (n_give_all > 0) { mc->kv_gave_back = true; }
-    const char * tn = tier == 1 ? "q8_0/q8_0" : tier == 2 ? "q4_0/q4_0" : "the cache's own types";
+    const char * tn = tier > 0 && tier < KVX_N && tier != KVX_RAM ? KVX_NAME[tier] : "the cache's own types";
     LLAMA_LOG_WARN("kv-fit: KV converted in place to %s on %zu card(s): %.1f -> %.1f MiB of rows (%.1f MiB staged) in %.1f ms; %zu blocks back to the experts, %zu taken\n",
             tn, plans.size(), b_old / 1048576.0, b_new / 1048576.0, moved / 1048576.0, (ggml_time_us() - t0) / 1000.0, n_give_all, n_take_all);
     say("kv-fit: KV converted in place to %s (%.1f -> %.1f MiB)", tn, b_old / 1048576.0, b_new / 1048576.0);
@@ -11252,6 +11330,15 @@ static void preheat_run(moe_cache * mc) {
 // window's own time. A line has the decode steps of the window and the time per token they took, RAM traffic (CPU compute, uploads, prompt streaming) against the RAM ceiling, every link's
 // traffic against its probed maximum, and how full the cache in VRAM is. Windows where nothing moved are not written. A 3 s prompt call so shows its own rates, not a 10 s average.
 // a link's probed maximum (the early probe's; gbs_link turns into the per-expert upload average once decode uploads: 19 against 26.7 GB/s on PC1 x16). Lookup only.
+// the pinned host buffer type of the cache's cards: any link's GPU (all of a backend's cards share it). Not link 0 alone: squeezed so that the prompt
+// card holds no cache layer (OLMoE, sim-vram=1536 on two cards: every layer's slots on CUDA1), link 0 has no device and the table snapshots asserted
+static ggml_backend_buffer_type_t mc_host_buft(const moe_cache * mc) {
+    for (int k = 0; k < mc->n_links; ++k) {
+        if (mc->link_dev[k]) { return ggml_backend_dev_host_buffer_type(mc->link_dev[k]); }
+    }
+    return nullptr;
+}
+
 static double link_max_gbs(const moe_cache * mc, int k) {
     for (const auto & e : g_early_gbs) { if (e.first == mc->link_dev[k] && e.second > 0) { return e.second; } }
     return mc->gbs_link[k];
@@ -11767,6 +11854,11 @@ static void rp_prepin(moe_cache * mc, ggml_backend_dev_t gpu, const std::string 
         // The pool's chunks are pinned after the fill (rp_alloc, rp_pin_raw), so after the sizing: one piece is pinned here, and what it took of each card's VRAM
         // (PC1: 2 MiB per GiB, a GPU page table entry per 4 KiB page) is left free at the sizing for every other GiB of the budget. shortcut: reserved for the
         // whole budget, a pool that turns out smaller leaves the difference unused (2 MiB per GiB per card), a reserve from the fill's own plan if that shows.
+        // the kernels' two probe processes (started at the placement decision) hold VRAM of their own while they run: a piece measured beside them read their
+        // growth as its own cost (Qwen4 8 GB, 2026-12-10: "took 148.0 MiB", 4292 MiB left free, pool 1731 instead of 5963 MiB, prompt 1200 against 3600 i/s; a
+        // faster start had moved the piece under the probe). The sizing waits for the probe anyway: the wait comes here instead
+        typedef size_t (*kbytes_t)(int);
+        if (auto kb = (kbytes_t) ggml_backend_reg_get_proc_address(greg, "ggml_backend_fork_kernels_bytes_fork")) { (void) kb(0); }
         std::vector<std::pair<ggml_backend_dev_t, size_t>> f0;
         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
@@ -14059,9 +14151,29 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             if (pool_on && room_capable(buft, free)) {
                 // the tail area: what every kernel of this build takes on this card with this CUDA and driver, measured by two probe processes started at the
                 // placement decision (never stored: a stored need was far under what a new shape took, glm-i 24 vs 94 MiB, and a new CUDA needs other memory)
-                typedef size_t (*kbytes_t)(int);
-                auto kb = (kbytes_t) llama_fork_proc_dev(dev, "ggml_backend_fork_kernels_bytes_fork");
-                area = kb ? kb(llama_fork_dev_index(dev)) : 0;
+                // only the kernels this run can call (ggml_backend_cuda_kernels_bytes_set_fork): the flash-attention instances of the model's head sizes and its
+                // caches' K/V types and tiers (kvx_fa_spec). "all" unless the server said no other model runs beside this one (--moe fa-set=model: no draft, no
+                // mmproj): their heads and caches are not this model's
+                static const std::string fa_spec = [&] {
+                    const char * fs = moe_opt("fa-set");
+                    if (!fs || strcmp(fs, "model") != 0) { return std::string("all"); }
+                    const auto & hp = model.hparams;
+                    std::vector<std::pair<int, int>> dims, types;
+                    if (!hp.is_mla() && hp.n_lora_kv == 0) {
+                        for (uint32_t il = 0; il < hp.n_layer(); ++il) {
+                            if (!hp.is_recr(il) && hp.has_kv(il)) { dims.push_back({ (int) hp.n_embd_head_k(il), (int) hp.n_embd_head_v(il) }); }
+                        }
+                    }
+                    {
+                        std::lock_guard<std::mutex> klk(g_kvt_mtx);
+                        for (const auto & r : g_kvt) { types.push_back({ (int) r.type_k, (int) r.type_v }); }
+                    }
+                    const char * lst = moe_opt("kv-fallback");
+                    return kvx_fa_spec(dims, types, kvx_drop_unbuilt(kvx_allowed(lst ? lst : KVX_DEFAULT), llama_fork_fa_quants()));   // no kernel load for a pair the build lacks
+                }();
+                typedef size_t (*kbytes_t)(int, const char *);
+                auto kb = (kbytes_t) llama_fork_proc_dev(dev, "ggml_backend_fork_kernels_bytes_set_fork");
+                area = kb ? kb(llama_fork_dev_index(dev), fa_spec.c_str()) : 0;
                 if (area > 0) {
                     // free VRAM as of now: the loader pinned on while the probe ran, and every pin takes page tables on every card (cuda_room_tail read it 12.7 s
                     // early and asked for 19153 MiB that were no longer there: "cache disabled"). The pins still to come stay free beside the pool, computed
@@ -14159,7 +14271,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     ggml_tensor * cw[llama_moe_cache_layer_fork::MAX_SL] = {};
                     const int ncw = layer_expert_tensors(*cands[i].l, cw);
                     for (const ggml_tensor * w : std::vector<const ggml_tensor *>(cw, cw + ncw)) {
-                        ggml_tensor * hs = w ? model.get_w_scale(w) : nullptr;
+                        ggml_tensor * hs = w ? model.w_scales.get(w) : nullptr;
                         if (!hs || hs->type != GGML_TYPE_F32 || std::any_of(scl.begin(), scl.end(), [&](const auto & q) { return q.first == hs; })) { continue; }
                         ggml_tensor * ds = ggml_new_tensor_1d(tctx, GGML_TYPE_F32, ggml_nelements(hs));
                         ggml_format_name(ds, "moe_cache_scale.%d.%zu", cands[i].il, scl.size());
@@ -14743,7 +14855,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 ap.room_lo = ap.room_lo_want = lo;
                                 ap.room_unmapped = u;
                                 ap.room_max = std::max(ap.room_max, ap.tail_real - lo);
-                                LLAMA_LOG_WARN("moe-cache: tail area on %s: CUDA's room from the start, %zu blocks (%.0f MiB unmapped: every kernel of this build %.0f MiB, "
+                                LLAMA_LOG_WARN("moe-cache: tail area on %s: CUDA's room from the start, %zu blocks (%.0f MiB unmapped: the kernels this run can call %.0f MiB, "
                                         "%.0f MiB of page tables for the %.1f GiB the loader still pins%s)\n", ggml_backend_buft_name(buft), (size_t) ((ap.tail_real - lo) / lc.B),
                                         u / 1048576.0, sz_area / 1048576.0, sz_pins / 1048576.0, sz_pins / 8.0 * 4096 / 1073741824.0, u > want0
                                         ? ", more: the driver could not back it (VRAM taken since the sizing)" : "");
@@ -16871,7 +16983,7 @@ static void cs_pio_hook(moe_cache * mc, ggml_backend_t be, struct ggml_cgraph * 
     if (nb_max > io.slot) {   // more room: what is on its way lands first; the records so far are dropped (their layers fall back to the whole range)
         for (auto & v : io.rec) { for (auto & r : v) { if (r.ev && r.h) { ggml_backend_event_synchronize(r.ev); } r.h = nullptr; r.pass = 0; } }
         if (io.buf) { ggml_backend_buffer_free(io.buf); io.buf = nullptr; }
-        ggml_backend_buffer_type_t hb = mc->link_dev[0] ? ggml_backend_dev_host_buffer_type(mc->link_dev[0]) : nullptr;
+        ggml_backend_buffer_type_t hb = mc_host_buft(mc);
         io.slot = GGML_PAD(nb_max, 4096);
         io.buf  = hb ? ggml_backend_buft_alloc_buffer(hb, 2 * CS_PIO * io.slot) : nullptr;
         if (!io.buf) { io.slot = 0; io.pend.clear(); }
@@ -18388,7 +18500,7 @@ static void cs_begin(moe_cache * mc) {
     if (!mc->cs_snap_buf || n_snap > mc->cs_snap_n) {   // the first pass, or new shadows: room for every table
         for (int k = 0; k < mc->n_links; ++k) { if (mc->ring_be[k]) { ggml_backend_synchronize(mc->ring_be[k]); } }   // the old snapshots' copies are done
         if (mc->cs_snap_buf) { ggml_backend_buffer_free(mc->cs_snap_buf); }
-        ggml_backend_buffer_type_t hb = mc->link_dev[0] ? ggml_backend_dev_host_buffer_type(mc->link_dev[0]) : nullptr;
+        ggml_backend_buffer_type_t hb = mc_host_buft(mc);
         mc->cs_snap_buf = hb ? ggml_backend_buft_alloc_buffer(hb, std::max<size_t>(n_snap, 1)*sizeof(int32_t)) : nullptr;
         if (!mc->cs_snap_buf && hb && mc->rp_on) {
             // no commit left (the RAM pool grew into it): the pool gives back what the snapshots need and a little more, then the snapshots are pinned again.
@@ -19471,7 +19583,7 @@ static double miss_chain_us(ggml_backend_dev_t dev, ggml_tensor * const * sl, in
     ggml_cgraph * gf = ggml_new_graph(ctx);
     for (int k = 0; k < n_sl; ++k) {
         xs[k]   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, sl[k]->ne[0], 1, 1);
-        outs[k] = ggml_mul_mat_id(ctx, sl[k], xs[k], ids);
+        outs[k] = moe_mul_mat_id_fork(ctx, sl[k], xs[k], ids);
         ggml_build_forward_expand(gf, outs[k]);
     }
     double res = -1.0;
@@ -23110,6 +23222,10 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         }
     }
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
+    // the features belong to the call they were decided for: read by this report only, then gone (under the lock, at every return). A call that never went
+    // through llama_moe_cache_pp_decide_fork (Inkling 2 Mini + DSpark: the 128-token call after a 9344-token prompt pass) learned with the last call's
+    // ("INV phi: stream: features for 9344 tokens, the pass had 128"); now it finds phi[1] == 0 and learns nothing
+    struct phi_once { ~phi_once() { for (auto & f : g_pp_phi) { f[1] = 0.0; } } } phi_once_guard;
     {   // the plan follows the passes that ran (rls_plan_ran): the call's time is divided by them, the compute fit counts their uploads
         const rls_plan rp = rls_plan_ran({ g_pp_n, g_pp_P, g_pp_ub, g_pp_Usum }, g_pp_ran, n_tokens);
         g_pp_P = rp.P; g_pp_ub = rp.ub; g_pp_Usum = rp.Usum;
@@ -23382,6 +23498,10 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     g_pp_save_us = 0.0;
     g_pp_cs_reported = false;
     g_pp_last_n.store(n_tokens, std::memory_order_relaxed); g_pp_last_ub.store(ub_max, std::memory_order_relaxed);
+    // no call learns with an earlier call's features: one that returns below unplanned learns nothing (the report needs phi[1] > 0). Left set, the 128-token call
+    // after Inkling's 9344-token prompt pass (DSpark draft) was learned as a pass of 9344 ("INV phi: stream: features for 9344 tokens, the pass had 128")
+    for (auto & f : g_pp_phi) { f[1] = 0.0; }
+    g_pp_pick = -1;
     // a refused chain (g_pp_short) only takes the chain arm out below: the other arms are still decided (llama_moe_cache_pp_short_fork)
     if (!mc || !pp_chain_on() || !g_prompt_call.load(std::memory_order_relaxed) || g_pp_dec.load(std::memory_order_relaxed) || !mb_is_auto() || ub_max == 0 || mc->n_links <= 0) {
         return;
@@ -23413,7 +23533,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         // after a chain pass of Qwen3.8 IQ3_S 2442 tokens, 2026-11-14: the stream's upload priced 2863 ms against 1054 and the router won)
         const double r0 = link_max_gbs(mc, 0) * 1e3;   // bytes / us
         const double rc = cpu_gbs_now(mc) * 1e3;   // as llama_moe_cache_jit_fork
-        ggml_backend_buffer_type_t pinned_buft = mc->link_dev[0] ? ggml_backend_dev_host_buffer_type(mc->link_dev[0]) : nullptr;
+        ggml_backend_buffer_type_t pinned_buft = mc_host_buft(mc);
         cpu_known = rc > 0.0;
         for (const auto & l : mc->layers) {
             if (l.pub.n_sl == 0) {
@@ -24502,7 +24622,14 @@ static bellpool * bell_pool() {
         }
         return c;
     }();
-    static bellpool * p = bell_pool_n() > 0 ? new bellpool(bell_pool_n(), pin) : nullptr;   // shortcut: never freed, its threads end with the process
+    static bellpool * p = [] {
+        bellpool * q = bell_pool_n() > 0 ? new bellpool(bell_pool_n(), pin) : nullptr;   // shortcut: never freed, its threads end with the process
+        if (const char * e = moe_opt("bell-spin-us"); q && e) {   // --moe bell-spin-us=N: an idle worker spins N us, then sleeps (0: sleeps at once)
+            q->spin_us.store(std::max<int64_t>(0, atoll(e)), std::memory_order_relaxed);
+            LLAMA_LOG_WARN("moe-cache: bell pool: idle workers spin %lld us before they sleep\n", (long long) q->spin_us.load());
+        }
+        return q;
+    }();
     return p;
 }
 static const ggml_type_traits_cpu * bell_traits(ggml_type t) {
@@ -24769,7 +24896,7 @@ static void bell_pool_obs(bell_chain & c) {
     void * ud = nullptr;
     ggml_moe_obs_cb_t cb = ggml_get_moe_obs_callback(&ud);
     const ggml_tensor * g = c.gate;
-    if (cb && ggml_fork_obs_node(g) && strncmp(g->name, "ffn_moe_defer", 13) != 0) { cb(g->src[0]->name, g->src[5] ? g->src[5] : g->src[2], (ggml_tensor *) g, ud); }   // the gate product, or the marked up of a chain without one (Ergo)
+    if (cb && ggml_fork_obs_node(g) && strncmp(g->name, "ffn_moe_defer", 13) != 0) { cb(g->src[0]->name, g->src[GGML_FORK_MMID_SRC_PICKS] ? g->src[GGML_FORK_MMID_SRC_PICKS] : g->src[2], (ggml_tensor *) g, ud); }   // the gate product, or the marked up of a chain without one (Ergo)
 }
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 

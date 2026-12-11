@@ -6,6 +6,8 @@
 #include "llama-io.h"
 #include "llama-model.h"
 
+bool llama_kv_replay_call_fork();   // fork (llama-kv-cache.cpp): this thread's call runs layer-major, its ubatches replay
+
 #include <algorithm>
 #include <cassert>
 #include <climits>
@@ -192,8 +194,9 @@ static llama_ubatch dsv4_build_raw_write_ubatch(const llama_ubatch & ubatch) {
         /*.seq_idx      =*/ data->seq_idx.data(),
         /*.output       =*/ data->output.data(),
         /*.type         =*/ nullptr,
-        /*.decision_order =*/ nullptr,
-        /*.decision_group =*/ nullptr,
+        /*.span         =*/ nullptr,
+        /*.span_type    =*/ nullptr,
+        /*.attn_scope   =*/ nullptr,
         /*.data         =*/ data,
     };
 
@@ -1412,7 +1415,9 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
             __func__, dsv4_comp_size(kv_size, ratio_csa));
 
     extern thread_local bool g_kv_no_tier_rot_fork;   // llama-kv-cache.cpp: compressed rows stay plain in every type (the graph rotates them after the read)
-    g_kv_no_tier_rot_fork = true;
+    // only V4.1 reads its compressed rows plain (deepseek41.cpp comp_k). V4 (deepseek4.cpp) writes them with this cache's own k_rot and reads them
+    // beside the rotated window and q: plain rows there met a rotated q under q8_0 KV and gave garbage from the first answer token (rg-ds4-2k).
+    g_kv_no_tier_rot_fork = is_v41;
     kv_csa = std::make_unique<llama_kv_cache>(
             model, no_alloc, hparams_csa, type_k, type_v,
             v_trans, offload, unified_compressed, GGML_PAD(dsv4_comp_size(kv_size, ratio_csa), 256u), n_seq_max,
@@ -1902,6 +1907,10 @@ int32_t llama_kv_cache_dsv4::get_comp_read_layer(int32_t il) const {
     return comp_read[il];
 }
 
+uint32_t llama_kv_cache_dsv4::get_n_seq_max() const {
+    return n_seq_max;
+}
+
 uint32_t llama_kv_cache_dsv4::get_n_rs_seq() const {
     return n_rs_seq;
 }
@@ -2106,7 +2115,7 @@ bool llama_kv_cache_dsv4_raw_context::apply() {
             kv_swa->apply_ubatch(sinfos_write[i_next], ubatches_write[i_next]);
             return kv_swa->get_n_kv(sinfos_read[i_next]);
         });
-        if (kv_swa->swa_fork()) {
+        if (kv_swa->swa_fork() && ubatches_write.size() > 1 && llama_kv_replay_call_fork()) {   // only a layer-major call replays: no other keeps a copy of every cell (as llama_kv_cache_context::apply)
             if (const auto * cl = cells_fork.at(i_next)) { kv_swa->cells_set_fork(*cl); } else { cells_fork.put(i_next, kv_swa->cells_get_fork()); }
         }
     }
@@ -2118,6 +2127,7 @@ bool llama_kv_cache_dsv4_raw_context::replay_fork(uint32_t i) {
     if (status != LLAMA_MEMORY_STATUS_SUCCESS || i >= ubatches.size() || (!ubatches_write.empty() && views_fork.at(i) == nullptr)) {
         return false;
     }
+    if (!ubatches_write.empty() && kv_swa->swa_fork() && ubatches_write.size() > 1 && cells_fork.at(i) == nullptr) { return false; }   // no layout stored: the call was not marked
     if (ctx_base_mem && !ctx_base_mem->replay_fork(i)) { return false; }
     if (ctx_swa_mem  && !ctx_swa_mem->replay_fork(i))  { return false; }
     i_next = i;
@@ -2257,6 +2267,12 @@ void llama_kv_cache_dsv4_raw_context::set_input_attn_mask_idx(ggml_tensor * dst,
 void llama_kv_cache_dsv4_raw_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
     GGML_ASSERT(kv_swa != nullptr);
     kv_swa->get_prev_tokens(ubatch, n, res);
+}
+
+void llama_kv_cache_dsv4_raw_context::get_cells_in_pos_range(
+        llama_seq_id seq_id, llama_pos p0, llama_pos p1, uint32_t n_kv, std::vector<uint32_t> & res) const {
+    GGML_ASSERT(kv_swa != nullptr);
+    kv_swa->get_cells_in_pos_range(seq_id, p0, p1, n_kv, res);
 }
 
 //
@@ -2413,6 +2429,29 @@ llama_kv_cache_dsv4_context::llama_kv_cache_dsv4_context(
     status(ctx_raw->get_status()),
     kv(kv) {
     kv->update_rs_for_ubatches(this->ubatches);
+    const uint32_t n_seq_max = this->kv->get_n_seq_max();
+    std::vector<llama_pos> p_min(n_seq_max, INT32_MAX);
+    std::vector<llama_pos> p_max(n_seq_max, -1);
+    std::vector<llama_pos> output_pos(n_seq_max, INT32_MAX);
+    for (size_t i = 0; i < this->ubatches.size(); i++) {
+        for (uint32_t j = 0; j < this->ubatches[i].n_tokens; j++) {
+            for (int32_t s = 0; s < this->ubatches[i].n_seq_id[j]; s++) {
+                const llama_seq_id seq_id = this->ubatches[i].seq_id[j][s];
+                p_min[seq_id] = std::min(p_min[seq_id], this->ubatches[i].pos[j]);
+                p_max[seq_id] = std::max(p_max[seq_id], this->ubatches[i].pos[j]);
+                if (this->ubatches[i].output && this->ubatches[i].output[j] != 0) {
+                    output_pos[seq_id] = std::min(output_pos[seq_id], this->ubatches[i].pos[j]);
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0; i < n_seq_max; i++) {
+        if (output_pos[i] == INT32_MAX && p_max[i] != -1) {
+            output_pos[i] = p_max[i];
+        }
+    }
+    this->output_pos = std::move(output_pos);
+    this->p_min      = std::move(p_min);
 }
 
 llama_kv_cache_dsv4_context::~llama_kv_cache_dsv4_context() = default;
@@ -2599,4 +2638,16 @@ const llama_kv_cache_dsv4_context::comp_plan & llama_kv_cache_dsv4_context::get_
             lid_state->get_state_size(), get_lid()->get_n_kv(), lid_state->get_n_stream(), lid_state->get_n_rs_seq());
 
     return reserve_plan_lid;
+}
+
+const std::vector<llama_pos> & llama_kv_cache_dsv4_context::get_output_pos() const {
+    return this->output_pos;
+}
+
+const std::vector<llama_pos> & llama_kv_cache_dsv4_context::get_p_min() const {
+    return this->p_min;
+}
+
+uint32_t llama_kv_cache_dsv4_context::get_n_rs_seq() const {
+    return this->kv->get_n_rs_seq();
 }

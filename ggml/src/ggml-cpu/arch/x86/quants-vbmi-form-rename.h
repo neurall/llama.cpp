@@ -1,6 +1,7 @@
 // Generated list: every function exported by arch/x86/quants.c, renamed with the suffix _vbmi so the second compile of that file (quants-avx2-form.c, AVX-512 off) can live
 // in the same library. Regenerate with:  grep -oP '^(void|size_t|float|int|bool)\s+\K\w+(?=\s*\()' arch/x86/quants.c
 #pragma once
+#define ggml_vec_dot_f8_e4m3_f32 ggml_vec_dot_f8_e4m3_f32_vbmi
 #define ggml_vec_dot_iq1_m_q8_K ggml_vec_dot_iq1_m_q8_K_vbmi
 #define ggml_vec_dot_iq1_s_q8_K ggml_vec_dot_iq1_s_q8_K_vbmi
 #define ggml_vec_dot_iq2_s_q8_K ggml_vec_dot_iq2_s_q8_K_vbmi

@@ -1,4 +1,6 @@
 #include "../ggml/src/ggml-sim-fork.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
 #include <csignal>
 #include "ggml.h"
 #include "ggml-cpp.h"
@@ -2164,8 +2166,13 @@ static uint32_t common_auto_ctx(common_params & params) {
     }
     uint32_t ctx = (uint32_t) std::min<double>(c, (double) trained);
     ctx = std::max<uint32_t>(C1, ctx / 256 * 256);
+    if (params.ctx_cap > 0 && params.ctx_cap < ctx) {   // -ccap: the user's cap on what the memory would allow
+        LOG_INF("%s: -ccap %u cuts the automatic context %u\n", __func__, params.ctx_cap, ctx);
+        ctx = std::max<uint32_t>(C1, params.ctx_cap / 256 * 256);
+    }
+    ctx = std::min(ctx, trained);   // the floor C1 above can pass a small model maximum (OLMoE 4096: the log said 8192)
     LOG_INF("%s: no -c: context %u tokens = min(model max %u, the size where the KV and the context-scaled graph buffers fill %.0f%% of the expert cache VRAM)\n", __func__, ctx, trained, 100 * AUTO_CTX_SHARE);
-    return std::min(ctx, trained);
+    return ctx;
 }
 
 // -ub from the request and the card, no VRAM tiers: the compute buffer of a ubatch is probed (no_alloc, per candidate) and what it
@@ -3207,6 +3214,7 @@ static const std::map<common_decision_type, std::string> COMMON_DECISION_TYPE_NA
     { COMMON_DECISION_TYPE_MINICPM_OCR_JEV, "openbmb-minicpm-ocr-jev" },
     { COMMON_DECISION_TYPE_LFM3_D1,        "lfm3-d1"       },
     { COMMON_DECISION_TYPE_LFM3_D1_OMNI,   "lfm3-d1-omni"  },
+    { COMMON_DECISION_TYPE_CLEF_OMNI,      "cloudflare-clef-omni" },
     // for future models, ALWAYS add org name prefix to avoid name collisions, e.g. "orgname-modelname"
 };
 
@@ -3417,6 +3425,15 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     common_refresh_ssd(params);
     common_moe_cache_auto(params);
     common_spec_auto(params);
+    // fork: the server sized the target's outputs from the draft cap of its own common_spec_auto call, before the placement picked the cards. This call's
+    // state key names the picked cards and can find a stored depth with a deeper cap (Inkling 2 Mini + DSpark, one 3090: max 5 there, 6 here): the draft
+    // then offered 6 tokens, the verify call asked 7 outputs of a target built for 6 and failed (NaN logits at token 0, HTTP 500). Raised, never lowered
+    // (0 is the call's own size; TTS and pooled embeddings set theirs from the batch)
+    if (params.n_outputs_max_per_seq > 0 || params.n_outputs_max > 0) {
+        const auto lim = common_speculative_get_output_limits(params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
+        if (params.n_outputs_max_per_seq > 0) { params.n_outputs_max_per_seq = std::max(params.n_outputs_max_per_seq, lim.per_seq); }
+        if (params.n_outputs_max > 0)         { params.n_outputs_max         = std::max(params.n_outputs_max, lim.total); }
+    }
     // the decode pool holds every CPU this process may run on, and the thread search (llama_context::thread_tune_feed) only lowers the count inside it. It
     // starts at the computed count (below: the true cores with GPUs, every thread CPU only) or at the count an earlier server stored. Only for a count that
     // came from the default; the batch count is not changed here.
@@ -3491,6 +3508,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     const auto decision_type = common_get_decision_type(model);
     // minicpm-ocr-jev reads its class scores from the pooled output, the pooling type is the one of the GGUF
     if (decision_type == COMMON_DECISION_TYPE_LAYA || decision_type == COMMON_DECISION_TYPE_KEV || decision_type == COMMON_DECISION_TYPE_CLEF ||
+        decision_type == COMMON_DECISION_TYPE_CLEF_OMNI ||
         decision_type == COMMON_DECISION_TYPE_LFM2_D1_OMNI || decision_type == COMMON_DECISION_TYPE_VLLM_DECISION2 ||
         decision_type == COMMON_DECISION_TYPE_MINICPM_OCR_JEV) {
         const auto pooling_type = decision_type == COMMON_DECISION_TYPE_MINICPM_OCR_JEV ? LLAMA_POOLING_TYPE_UNSPECIFIED : LLAMA_POOLING_TYPE_NONE;
@@ -4340,6 +4358,9 @@ std::string common_detokenize(const struct llama_vocab * vocab, const std::vecto
     std::string text;
     text.resize(std::max(text.capacity(), tokens.size()));
     int32_t n_chars = llama_detokenize(vocab, tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
+    if (n_chars == std::numeric_limits<int32_t>::min()) {
+        throw std::runtime_error("Detokenization failed: output text too large, detokenization result exceeds int32_t limit");
+    }
     if (n_chars < 0) {
         text.resize(-n_chars);
         n_chars = llama_detokenize(vocab, tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
@@ -4754,11 +4775,11 @@ llama_batch_ext * common_batch::get_sub_batch(int32_t off, int32_t n) {
         if (t.state_row >= 0 && !llama_batch_ext_set_embd_state_row(res, idx, t.state_row)) {
             GGML_ABORT("%s: failed to set the state row of the entry at index %d\n", __func__, i);
         }
-        if (t.decision_order != 0) {
-            llama_batch_ext_set_decision_order(res, idx, (llama_decision_order) t.decision_order);
+        if (t.span != 0 && !(llama_batch_ext_set_pool_span(res, idx, t.span) && llama_batch_ext_set_pool_span_type(res, t.span, (llama_pool_span_type) t.span_type))) {
+            GGML_ABORT("%s: failed to set the span of the entry at index %d\n", __func__, i);
         }
-        if (t.decision_group != 0 && !llama_batch_ext_set_decision_group(res, idx, t.decision_group)) {
-            GGML_ABORT("%s: failed to set the decision group of the entry at index %d\n", __func__, i);
+        if (t.attn_scope != 0 && !llama_batch_ext_set_attn_scope(res, idx, t.attn_scope)) {
+            GGML_ABORT("%s: failed to set the attention scope of the entry at index %d\n", __func__, i);
         }
     }
 

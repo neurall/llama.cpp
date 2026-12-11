@@ -8,6 +8,7 @@
 // LLAMA_MOE_STATE=<file> moves it, =0 (or the older LLAMA_MOE_CACHE_PROFILE=0) turns all of it off.
 
 #include <string>
+#include "llama-fork.h"   // fork API
 #include <utility>
 #include <vector>
 

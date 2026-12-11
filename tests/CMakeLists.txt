@@ -201,11 +201,15 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-rows-copy-fork.cpp)       # the CUDA rows copy pitch of a single-row view (ggml/src/ggml-cuda/rows-copy-fork.h), no GPU
     llama_build_and_test(test-fuse-deps-fork.cpp)       # fork fusions that read inputs of skipped nodes: what graph_optimize keeps alive (ggml/src/ggml-cuda/mix-match-fork.h), no GPU
     llama_build_and_test(test-opoffload-fork.cpp)       # op offload off when the graph's fixed part does not fit, the micro-batch without it (src/llama-opoffload-fork.h), no GPU
+    llama_build_and_test(test-fa-set-fork.cpp)          # the flash-attention instances a run can call, for CUDA's tail area (ggml/src/ggml-cuda/fa-set-fork.h), no GPU
     llama_build_and_test(test-cacheskip-fork.cpp)       # the expert cache says why it leaves layers out, a WARN when it is left with none (src/llama-cacheskip-fork.h), no GPU
     llama_build_and_test(test-hotship-fork.cpp)         # where the shipped hot map is read: beside the program, or --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h), no GPU
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
     llama_build_and_test(test-spec-window-fork.cpp)     # the lookup draft's verify window per round (common/spec-depth-fork.h, spec_window_fork), a simulated slot, no GPU
     llama_build_and_test(test-spec-suffix-fork.cpp)     # the suffix lookup draft (common/spec-suffix-fork.h) against a search of the whole history, no GPU
+    if (NOT GGML_BACKEND_DL)   # it computes a graph with the CPU backend directly (ggml_graph_compute_with_ctx): not linkable when the CPU backends load at run time
+    llama_build_and_test(test-msa-gather-fork.cpp)       # the MSA decode gather reads cells by their own stride (src/llama-msa-gather-fork.h), CPU only
+    endif()
     llama_build_and_test(test-spec-auto-fork.cpp)       # the draft a start uses: draft files beside the target and the measured pick (common/spec-auto-fork.h), no GPU
     llama_build_and_test(test-park-fork.cpp)            # target park start rule: no call of a run without a draft starts it (src/llama-park-fork.h), no GPU
     llama_build_and_test(test-kvrot-fork.cpp)           # KV conversion round trip over every cache kind (src/llama-kvrot-fork.h), no GPU
@@ -244,6 +248,10 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-sim-shared-fork.cpp)       # several simulated machines on one: each sees only its own use (ggml/src/ggml-sim-fork.h), no GPU
     llama_build_and_test(test-lmcarry-fork.cpp)          # layer-major carry: rows a later layer group reads from an earlier one (src/llama-lmcarry-fork.h), no GPU
     llama_build_and_test(test-outside-fork.cpp)          # the ledger of memory outside the RAM pool (ggml/src/ggml-outside-fork.h): sites, frees, partial unmaps
+    if (NOT WIN32)
+        llama_build_and_test(test-slab-fork.cpp)       # the slabs of the pool heap: per-thread pages, foreign frees, adoption, class table at compile time (ggml/src/ggml-slab-fork.h)
+    endif()
+    llama_build_and_test(test-idring-fork.cpp)          # the MoE cache window of expert ids: counts equal a plain window through wraparound, changes, reset (src/llama-idring-fork.h)
     llama_build_and_test(test-kvborder-fork.cpp)        # --moe kv-border: a KV row changed outside its graph's cells, between graphs, a dirty pad row (src/llama-kvborder-fork.h)
     llama_build_and_test(test-outside-hooks-fork.cpp)    # its hooks in a real process: mmap, partial munmap, mremap, memfd, driver notes, asked-first (ggml-malloc-track-fork.cpp)
     llama_build_and_test(test-fence-ledger-fork.cpp)     # the fence ledger: a graph waits for another scheduler's last graph on bytes they share (ggml/src/ggml-fence-ledger-fork.h), no GPU
@@ -261,6 +269,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-fetchlist-fork.cpp)        # the predictor's ordered fetch list (src/llama-moe-fetchlist-fork.h)
     llama_build_and_test(test-moestate-route-fork.cpp)    # the state file split: heat keys in a shared file, the rest per hardware (src/llama-moestate-route-fork.h)
     llama_build_and_test(test-kvtier-fork.cpp)
+    llama_build_and_test(test-tbq-fork.cpp)            # TBQ3_0 3-bit KV format (ggml/src/ggml-tbq-fork.h): error against a uniform grid, cells, int8 levels
     llama_build_and_test(test-fork-off.cpp)
     # the CUDA scratch the expert pool lends a graph, against what the real op takes (needs a CUDA card, skipped without one)
     llama_build_and_test(test-scratch-fork.cpp)
@@ -339,9 +348,15 @@ if (GGML_CPU AND (NOT WIN32 OR NOT BUILD_SHARED_LIBS))
     set_tests_properties(test-generate-fp8-models PROPERTIES FIXTURES_SETUP fp8-models)
     llama_test(test-fp8 NAME test-fp8-requantize LABEL "main behavior backend"
         ARGS --models "${FP8_MODEL_DIR}")
+    set(FP8_KV_MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-models-fp8-kv")
+    file(MAKE_DIRECTORY "${FP8_KV_MODEL_DIR}")
+    llama_test(test-llama-archs NAME test-generate-fp8-kv-models LABEL "main behavior backend"
+        ARGS -a "^(llama|gemma3)$" -s 1 -o "${FP8_KV_MODEL_DIR}")
+    set_tests_properties(test-generate-fp8-kv-models PROPERTIES FIXTURES_SETUP fp8-kv-models)
     llama_test(test-fp8 NAME test-fp8-kv LABEL "main behavior backend"
-        ARGS --models "${FP8_MODEL_DIR}" --kv)
-    set_tests_properties(test-fp8-requantize test-fp8-kv PROPERTIES FIXTURES_REQUIRED fp8-models)
+        ARGS --models "${FP8_KV_MODEL_DIR}" --kv)
+    set_tests_properties(test-fp8-requantize PROPERTIES FIXTURES_REQUIRED fp8-models)
+    set_tests_properties(test-fp8-kv PROPERTIES FIXTURES_REQUIRED fp8-kv-models)
 endif()
 
 set(MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-models/")
@@ -468,6 +483,9 @@ endif()
 
 llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
 
+# the internal ops of the MoE expert cache, on the devices that have them
+llama_build_and_test(test-moe-cache-ops.cpp LINK ggml)
+
 llama_build_and_test(test-backend-tensor.cpp LINK ggml)
 llama_build_and_test(test-sleep.cpp LINK ggml)
 llama_build_and_test(test-backend-sched.cpp LINK ggml)
@@ -504,6 +522,8 @@ endif()
 llama_build_and_test(test-mtmd-c-api.c  LABEL behavior  LINK mtmd)
 
 llama_build_and_test(test-mtmd-impl.cpp  LABEL behavior  LINK mtmd llama-common)
+
+llama_build_and_test(test-mtmd-model.cpp  LABEL "behavior backend"  LINK mtmd)
 
 # GGUF model data fetcher library for tests that need real model metadata
 # Only compile when cpp-httplib has SSL support (CPPHTTPLIB_OPENSSL_SUPPORT)

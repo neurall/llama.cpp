@@ -701,6 +701,8 @@ struct llama_model_qwen3vlmoe : public llama_model_base {
         graph(const llm_graph_params & params);
     };
 
+    // if false, the derived model does not use the LM head and builds its own output
+    virtual bool has_lm_head() const { return true; }
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
@@ -1183,6 +1185,7 @@ struct llama_model_olmo2 : public llama_model_base {
     llama_model_olmo2(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
+    float get_yarn_attn_factor(const llama_cparams & cparams) const override;
 
     template <bool iswa>
     struct graph : public llm_graph_context {
@@ -1281,6 +1284,7 @@ struct llama_model_deepseek2 : public llama_model_base {
     llama_model_deepseek2(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
+    float get_yarn_attn_factor(const llama_cparams & cparams) const override;
 
     struct graph : public llm_graph_context {
         graph(const llm_graph_params & params);
@@ -1596,78 +1600,6 @@ struct llama_model_deepseek41 : public llama_model_deepseek4 {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
-// ERNIE 5.5: DeepSeek-V4 HCA layers (plus an output gate and a VHA head mix) with MLA layers in between,
-// latent MoE with split-feature routing, situ activations and a MultiMax head
-struct llama_model_ernie5_5 : public llama_model_deepseek4 {
-    llama_model_ernie5_5(const struct llama_model_params & params) : llama_model_deepseek4(params) {}
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
-
-    struct graph : public llama_model_deepseek4::graph {
-        graph(const llm_graph_params & params, no_build) : llama_model_deepseek4::graph(params, no_build{}) {}
-        graph(const llm_graph_params & params);
-
-        // hc mixes with the ERNIE pre-norm factor 1 / (sqrt(mean(x^2)) + eps)
-        hc_pre build_hc_pre_ernie(
-                ggml_tensor * x,
-                ggml_tensor * hc_fn,
-                ggml_tensor * hc_scale,
-                ggml_tensor * hc_base,
-                int il) const;
-
-        // an MLA layer's query, its cache row [kv latent | rope | indexer key], q_c (shared with the indexer) and
-        // the output gate
-        struct mla_qk {
-            ggml_tensor * q;
-            ggml_tensor * k;
-            ggml_tensor * q_c;
-            ggml_tensor * gate;
-        };
-        mla_qk build_mla_qk(ggml_tensor * cur, ggml_tensor * inp_pos, int il) const;
-
-        // the cells the lightning indexer picks: top_k of the older ones plus the window (idx_mask, see
-        // llama_kv_cache_dsv4_raw_context::set_input_attn_mask_idx)
-        ggml_tensor * build_mla_top_k(
-                ggml_tensor * cur,
-                ggml_tensor * q_c,
-                ggml_tensor * k,
-                ggml_tensor * idx_mask,
-                ggml_tensor * inp_pos,
-                int il) const;
-
-        // attention over the cache rows k, then VHA, gate and the output projection; n_kv_max > 0 bounds the cells
-        // kq_mask leaves visible per query (the indexer's selection), see ggml_flash_attn_ext_set_n_kv_max
-        ggml_tensor * build_mla_out(
-                ggml_tensor * q,
-                ggml_tensor * k,
-                ggml_tensor * kq_mask,
-                ggml_tensor * gate,
-                int64_t n_kv_max,
-                int il) const;
-
-        ggml_tensor * build_mla_attention(
-                llm_graph_input_dsv4 * inp_dsv4,
-                ggml_tensor * cur,
-                ggml_tensor * inp_pos,
-                int il) const;
-
-        ggml_tensor * build_latent_moe(ggml_tensor * cur, int il) const;
-        struct ernie_route { ggml_tensor * probs, * selected, * routed; };   // fork: the latent MoE's routing and input (dense split ranges route on their card)
-        ernie_route   ernie_route_of(const llama_layer & layer, ggml_tensor * cur, int il) const;
-        ggml_tensor * ernie_moe_post(const llama_layer & layer, ggml_tensor * moe_out, ggml_tensor * cur, int il) const;
-        ggml_tensor * build_layer_ffn_hc(ggml_tensor * rh, int il);   // fork (layer-major): the FFN of one layer on the hc-wide residual
-
-        ggml_tensor * build_multimax(ggml_tensor * logits) const;
-    };
-
-    // the MTP draft block: an MLA layer on [enorm(e) | hnorm(h)], with its own mHC head; dense attention
-    struct graph_mtp : public graph {
-        graph_mtp(const llm_graph_params & params);
-    };
-
-    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
-};
-
 struct llama_model_deepseek2ocr : public llama_model_base {
     llama_model_deepseek2ocr(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
@@ -1808,7 +1740,7 @@ struct llama_model_dflash : public llama_model_base {
     // graph helpers shared by the backbones
     static ggml_tensor * build_inject_inp(llm_graph_context & g, const llama_model & model);
     static ggml_tensor * get_tok_embd(const llm_graph_context & g, const llama_model & model);
-    static std::pair<ggml_tensor *, ggml_tensor *> get_lm_head(const llm_graph_context & g, const llama_model & model);
+    static ggml_tensor * get_lm_head(const llm_graph_context & g, const llama_model & model);
 
     // DFlash2 local conv, run by the base layers of DFlash2 and LiliCorr drafts
     static ggml_tensor * build_dflash2_conv(llm_graph_context & g, ggml_tensor * hidden, ggml_tensor * dynamic, ggml_tensor * base, int side);
@@ -2386,6 +2318,18 @@ struct llama_model_arcee : public llama_model_base {
 
 struct llama_model_afmoe : public llama_model_base {
     llama_model_afmoe(const struct llama_model_params & params) : llama_model_base(params) {}
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+
+    struct graph : public llm_graph_context {
+        graph(const llm_graph_params & params);
+    };
+
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+};
+
+struct llama_model_minicpm5_moe : public llama_model_base {
+    llama_model_minicpm5_moe(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
 
@@ -3102,15 +3046,13 @@ struct llama_model_qwen35 : public llama_model_base {
         graph_mtp(const llm_graph_params & params);
     };
 
+    // if false, the derived model does not use the LM head and builds its own output
+    virtual bool has_lm_head() const { return true; }
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
-// Qwen3.5 backbone evaluated without memory, with a joint decision head on top of its hidden states
-struct llama_model_clef : public llama_model_qwen35 {
-    llama_model_clef(const struct llama_model_params & params) : llama_model_qwen35(params) {}
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
-
+// joint decision head of clef, on top of the final hidden states of a backbone evaluated without memory
+struct llama_clef_head {
     struct attn {
         ggml_tensor * wq = nullptr;
         ggml_tensor * bq = nullptr;
@@ -3159,18 +3101,43 @@ struct llama_model_clef : public llama_model_qwen35 {
     ggml_tensor * proj_option_context  = nullptr;
     ggml_tensor * proj_option_lexical  = nullptr;
     ggml_tensor * scales               = nullptr; // prior scale, joint scale, residual gate
+    ggml_tensor * type_embd            = nullptr;
     ggml_tensor * scorer               = nullptr;
     ggml_tensor * scorer_b             = nullptr;
     ggml_tensor * scorer_out           = nullptr;
     ggml_tensor * scorer_out_b         = nullptr;
+    ggml_tensor * output_lexical       = nullptr;
 
     class input_decision;
+
+    void load_hparams(llama_model_loader & ml, llama_hparams & hparams);
+    void load_tensors(llama_model_loader & ml, llama_model_base & model);
+
+    // causal mask by batch order, for the attention layers of the backbone
+    static llm_graph_input_attn_no_cache * build_attn_inp_causal(const llm_graph_context & ctx);
+
+    // hidden: [n_embd, n_tokens]
+    // set res->t_embd_span to the score of each span, see llama_batch_ext_set_pool_span_type()
+    // returns [1, n_tokens], unused without spans
+    ggml_tensor * build(const llm_graph_context & ctx, ggml_tensor * hidden) const;
+
+private:
+    ggml_tensor * build_head_norm(const llm_graph_context & ctx, ggml_tensor * cur, const norm & n) const;
+    ggml_tensor * build_head_attn(const llm_graph_context & ctx, ggml_tensor * q, ggml_tensor * kv, const attn & a, ggml_tensor * kq_mask = nullptr) const;
+    ggml_tensor * build_head_ffn (const llm_graph_context & ctx, ggml_tensor * cur, const head_layer & layer) const;
+};
+
+// Qwen3.5 backbone evaluated without memory, with a joint decision head on top of its hidden states
+struct llama_model_clef : public llama_model_qwen35 {
+    llama_model_clef(const struct llama_model_params & params) : llama_model_qwen35(params) {}
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+
+    llama_clef_head head;
 
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
     private:
-        llm_graph_input_attn_no_cache * build_attn_inp_causal();
-
         ggml_tensor * build_layer_attn(
         llm_graph_input_attn_no_cache * inp_attn,
                     ggml_tensor * cur,
@@ -3181,18 +3148,26 @@ struct llama_model_clef : public llama_model_qwen35 {
                     ggml_tensor * cur,
                             int   il);
 
-        // hidden: [n_embd, n_tokens], returns one score per option: [1, n_options]
-        ggml_tensor * build_head(
-                    ggml_tensor * hidden,
-                 input_decision * inp);
-
-        ggml_tensor * build_head_norm(ggml_tensor * cur, const norm & n);
-        ggml_tensor * build_head_attn(ggml_tensor * q, ggml_tensor * kv, const attn & a, ggml_tensor * kq_mask = nullptr);
-        ggml_tensor * build_head_ffn (ggml_tensor * cur, const head_layer & layer);
-
         const llama_model_clef & model;
     };
 
+    bool has_lm_head() const override { return false; }
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+};
+
+// Qwen3-Omni thinker (Qwen3 MoE) backbone evaluated without memory, with the clef decision head
+struct llama_model_clef_omni : public llama_model_qwen3vlmoe {
+    llama_model_clef_omni(const struct llama_model_params & params) : llama_model_qwen3vlmoe(params) {}
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+
+    llama_clef_head head;
+
+    struct graph : public llm_graph_context {
+        graph(const llm_graph_params & params);
+    };
+
+    bool has_lm_head() const override { return false; }
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
@@ -3687,8 +3662,8 @@ struct llama_model_k2_horizon : public llama_model_base {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
-struct llama_model_kolibri1 : public llama_model_base {
-    llama_model_kolibri1(const struct llama_model_params & params) : llama_model_base(params) {}
+struct llama_model_bienenelfe1 : public llama_model_base {
+    llama_model_bienenelfe1(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
 

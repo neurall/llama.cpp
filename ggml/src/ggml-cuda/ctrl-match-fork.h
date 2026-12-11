@@ -65,11 +65,12 @@ static inline bool ggml_ctrl_match_fork_at(const ggml_cgraph * cgraph, int i, gg
     }
     const ggml_tensor * tf = mfc->src[0], * tg = mgm->src[0], * msg = mgm->src[1];
     const ggml_tensor * mmf = tf->src[0], * mmg = tg->src[0];
-    if (mmf->op != GGML_OP_MUL_MAT || mmg->op != GGML_OP_MUL_MAT || mmf->src[1] != mmg->src[1]) {
+    // a matmul with a weight scale (ggml_mul_mat_ext, upstream a38695013): the fused kernel runs it itself, without the scale pass of ggml_cuda_compute_forward
+    if (mmf->op != GGML_OP_MUL_MAT || mmg->op != GGML_OP_MUL_MAT || mmf->src[1] != mmg->src[1] || ggml_get_src_scale(mmf, 0) || ggml_get_src_scale(mmg, 0)) {
         return false;
     }
     const ggml_tensor * mmd = mmf->src[1];
-    if (mmd->op != GGML_OP_MUL_MAT || mmd->src[1]->op != GGML_OP_CONCAT || ggml_get_op_params_i32(mmd->src[1], 0) != 0) {
+    if (mmd->op != GGML_OP_MUL_MAT || mmd->src[1]->op != GGML_OP_CONCAT || ggml_get_op_params_i32(mmd->src[1], 0) != 0 || ggml_get_src_scale(mmd, 0)) {
         return false;
     }
     const ggml_tensor * cat = mmd->src[1];

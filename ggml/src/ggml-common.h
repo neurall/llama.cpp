@@ -102,6 +102,7 @@ typedef sycl::half2 ggml_half2;
 
 #define QI4_0 (QK4_0 / (4 * QR4_0))
 #define QR4_0 2
+#define QR_TBQ3_0 1   // fork: TBQ3_0, two neighbouring values a dequantize step
 
 #define QI4_1 (QK4_1 / (4 * QR4_1))
 #define QR4_1 2
@@ -190,6 +191,18 @@ typedef struct {
     uint8_t qs[QK2_0 / 4];   // 2 bits per element
 } block_q2_0;
 static_assert(sizeof(block_q2_0) == sizeof(ggml_half) + QK2_0 / 4, "wrong q2_0 block size/padding");
+
+// fork: TBQ3_0 (ggml-tbq-fork.h): f16 scale, index low 2 bits 4 a byte, high bits 8 a byte; 26 bytes per 64 values (3.25 bits)
+#ifndef QK_TBQ3_FORK
+#define QK_TBQ3_FORK 64   // the block size of ggml-tbq-fork.h (QK_TBQ3)
+#endif
+#define QK_TBQ3_0 QK_TBQ3_FORK
+typedef struct {
+    ggml_half d;
+    uint8_t qs[QK_TBQ3_0 / 4];
+    uint8_t qh[QK_TBQ3_0 / 8];
+} block_tbq3_0;
+static_assert(sizeof(block_tbq3_0) == sizeof(ggml_half) + QK_TBQ3_0 / 4 + QK_TBQ3_0 / 8, "wrong tbq3_0 block size/padding");
 
 #define QK4_0 32
 typedef struct {

@@ -27,6 +27,12 @@ int main() {
     CHECK(llama_kv_decode_pad_next_fork(1024, 8000.0, 120000.0) == 256);     // CPU decode: a rebuild is a fraction of a token
     CHECK(llama_kv_decode_pad_next_fork(1024, 0.0, 12900.0) == 256);
     CHECK(llama_kv_decode_pad_next_fork(256, 62000.0, 11500.0) == 256);      // switched off (LLAMA_KV_DECODE_PAD=0) stays off
+    // the cost of a cell known (2026-12-10): OLMoE 4.3 ms a rebuild, 2.25 ms a token, 0.17 us a cell (16 layers x 0.0107): 256, not the 1024 kept above
+    CHECK(llama_kv_decode_pad_next_fork(1024, 4300.0, 2250.0) == 1024);           // the old rule: kept
+    CHECK(llama_kv_decode_pad_next_fork(1024, 4300.0, 2250.0, 0.17) == 256);      // the new rule: 16.8 us a token against ~70 at 1024
+    CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.1) == 1024);          // a 62 ms rebuild, a cheap cell: the wide read
+    CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.3) == 512);           // the same at 0.3 us a cell: 159 us a token against 176 at 1024
+    CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.0) == llama_kv_decode_pad_fork(62000.0, 12900.0));   // no cell cost: the old rule
 
     const uint64_t all = (uint64_t) -1;
     // pad 256 (or nothing measured) is the old rule exactly

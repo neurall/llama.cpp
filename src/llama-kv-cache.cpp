@@ -1,4 +1,6 @@
 #include "llama-kv-cache.h"
+#include "llama-fork.h"   // fork API
+#include "ggml-backend-fork.h"   // fork API
 #include "llama-moecache-fork.h"
 #include "llama-kvrot-fork.h"   // fork: who rotates a KV row and who turns it back (tests/test-kvrot-fork.cpp)
 #include <algorithm>
@@ -219,14 +221,26 @@ llama_kv_cache::llama_kv_cache(
         const char * uc = llama_moe_get_opt("kv-user-ctx");
         const char * tm = llama_moe_get_opt("kv-token-major");
         bool gpu_kv = false;   // the tail record lives on a GPU: a model whose KV layers all sit on the CPU (-ngl 0) keeps a normal buffer, of the full size asked for
-        for (uint32_t il = 0; il < hparams.n_layer_all && offload; ++il) {
-            if (hparams.has_kv(il) && (!filter || filter(il)) && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
+        bool any_kv = false;   // no layer at all (DeepSeek 4.1's full-attention half of the sliding-window pair): nothing to lay out, nothing to report
+        for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
+            if (!hparams.has_kv(il) || (filter && !filter(il))) { continue; }
+            any_kv = true;
+            if (offload && ggml_backend_dev_is_gpu(model.dev_layer(il))) { gpu_kv = true; break; }
         }
-        const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv && hparams.indexer_block_size == 0;   // MSA: no token-major record (below)
+        const char * mt = llama_moe_get_opt("kv-msa-tail");   // MiniMax's block-sparse cache takes the growing record too (its gathers read cells by their own stride); --moe kv-msa-tail=0: the old fixed layout
+        const bool msa_ok = hparams.indexer_block_size == 0 || !(mt && atoi(mt) == 0);   // on by default since 2026-12-09 (bug 56: prompt 77.8 -> 115.6 i/s, decode equal)
+        const bool can = tm && atoi(tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v && !share && offload && gpu_kv && msa_ok;
         if (kt && atoi(kt) != 0 && uc && !can) {
             const uint32_t user = (uint32_t) atoi(uc);
             if (user < kv_size) {
-                LLAMA_LOG_WARN("%s: kv-tail is not possible for this cache (needs flash attention, one stream, equal K and V types, no shared layers, GPU offload): the normal layout with %u cells\n", __func__, user);
+                if (any_kv) {   // the conditions that failed, by name: a cache that silently keeps a fixed size was bug 56's class
+                    std::string why;
+                    const auto add = [&](bool bad, const char * w) { if (bad) { why += why.empty() ? w : std::string(", ") + w; } };
+                    add(!(tm && atoi(tm) != 0), "no token-major layout"); add(other != nullptr, "shares another cache's cells"); add(n_stream != 1, "several streams");
+                    add(v_trans, "transposed V"); add(type_k != type_v, "K and V types differ"); add(share != nullptr, "shared layers"); add(!offload || !gpu_kv, "no GPU layer");
+                    add(!msa_ok, "block-sparse (MSA) cache with --moe kv-msa-tail=0");
+                    LLAMA_LOG_WARN("%s: kv-tail is not possible for this cache (%s): the normal layout with %u cells\n", __func__, why.c_str(), user);
+                }
                 kv_size = user;
             }
         }
@@ -303,14 +317,16 @@ llama_kv_cache::llama_kv_cache(
     const char * o_kt_rev = llama_moe_get_opt("kv-tail");
     const bool   tail_req = o_kt_rev && atoi(o_kt_rev) != 0;
     const bool   tm_base = o_tm && atoi(o_tm) != 0 && !other && n_stream == 1 && !v_trans && type_k == type_v &&
-                           (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_BF16 || type_k == GGML_TYPE_F32 || ggml_is_quantized(type_k)) && !share;
+                           (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_BF16 || type_k == GGML_TYPE_F32 || type_k == GGML_TYPE_F8_E4M3 || ggml_is_quantized(type_k)) && !share;   // f8_e4m3: whole 1-byte elements (W10 Inkling -ctk/-ctv f8_e4m3 fell back to a KV buffer of its own, 16 GiB cudaMalloc on an 8 GB card)
     // kv-token-major=2 without the tail: cell c in row kv_size-1-c (reversed). The tail keeps forward rows (cell c is row c): its record sits in front of the
     // experts and grows toward them (fork/docs/kv-grow.md). A sparse-attention indexer (GLM5-Next, DeepSeek 3.2, Qwen4Exp) addresses its K rows by CELL number
     // (k-pool gathers and scatters, mask columns): with reversed rows those reads were wrong and GLM answered '!!!!' (2026-10-17), so reversed rows are refused there.
     const bool   rev_req = tm_base && atoi(o_tm) == 2 && !tail_req;
     // MiniMax block-sparse attention (MSA, indexer_block_size > 0) reads K/V and its indexer keys through its own position<->cell maps: the token-major record's
-    // strided rows gave garbage from the first token (MiniMax M3.1 Flash 2026-12-01, kv-token-major=0 and kv-tail=0 both answered right), so it keeps the old layout
-    const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0) && hparams.indexer_block_size == 0;
+    // strided rows gave garbage from the first token (MiniMax M3.1 Flash 2026-12-01): the decode gather viewed several groups' heads of a cell as one row. The gather
+    // now takes whole cells and then each group's head (llama-msa-gather-fork.h, test-msa-gather-fork), so MSA takes the record too; --moe kv-msa-tail=0: the old layout
+    const char * o_mt    = llama_moe_get_opt("kv-msa-tail");
+    const bool   tm_on   = tm_base && !(rev_req && hparams.indexer_top_k > 0) && (hparams.indexer_block_size == 0 || !(o_mt && atoi(o_mt) == 0));
     kv_rev = tm_on && rev_req;
     if (o_tm && atoi(o_tm) != 0 && !tm_on) {
         LLAMA_LOG_WARN("%s: kv-token-major needs K and V of the same float type, one stream, flash attention, no shared cells, no reversed rows with a sparse-attention indexer, no block-sparse attention (MSA): old layout\n", __func__);
@@ -752,6 +768,20 @@ llama_kv_cache::llama_kv_cache(
 
     LLAMA_LOG_INFO("%s: n_rot_k = %u, n_embd_head_k_all = %d\n", __func__, n_rot_k, n_embd_head_k_all);
     LLAMA_LOG_INFO("%s: n_rot_v = %u, n_embd_head_k_all = %d\n", __func__, n_rot_v, n_embd_head_v_all);
+
+    // fork: a tbq3_0 block (64 values, ggml-tbq-fork.h) must not span two heads, and its codebook assumes rotated rows (attn_rot needs head % 64 too)
+    for (const auto & [tq, head, rot] : { std::tuple<ggml_type, uint32_t, uint32_t>{ type_k, hparams.n_embd_head_k(), n_rot_k },
+                                          std::tuple<ggml_type, uint32_t, uint32_t>{ type_v, hparams.n_embd_head_v(), n_rot_v } }) {
+        if (tq != GGML_TYPE_TBQ3_0) {
+            continue;
+        }
+        if (head % ggml_blck_size(GGML_TYPE_TBQ3_0) != 0) {
+            throw std::runtime_error(format("tbq3_0 KV cache: head size %u is not a multiple of %d (the tbq3_0 block)", head, (int) ggml_blck_size(GGML_TYPE_TBQ3_0)));
+        }
+        if (rot == 0) {
+            LLAMA_LOG_WARN("%s: tbq3_0 KV cache without the rotation: its codebook expects rotated (near Gaussian) rows, expect a larger error\n", __func__);
+        }
+    }
 
     // pre-compute the haramard matrices and keep them in host memory
     if (n_rot_k || n_rot_v || n_rot_k_tier || n_rot_v_tier) {
@@ -1501,6 +1531,8 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                 //    - (disabled) mask causally, if the sequence is the same as the one we are inserting
                 //    - mask SWA, using current max pos for that sequence in the cache
                 //                always insert in the cell with minimum pos
+                //  - the cell is shared by several sequences (e.g. after llama_memory_seq_cp in a unified cache):
+                //    - mask SWA, the cell must be masked for all of its sequences
                 bool can_use = cells.is_empty(idx);
 
                 if (!can_use && cells.seq_count(idx) == 1) {
@@ -1518,6 +1550,20 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                         // SWA mask
                         if (llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, cells.seq_pos_max(seq_id_cell) + 1)) {
                             can_use = true;
+                        }
+                    }
+                } else if (!can_use && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
+                    const llama_pos pos_cell = cells.pos_get(idx);
+                    const auto &    seq_set  = cells.seq_get_all(idx);
+
+                    // SWA mask
+                    can_use = true;
+
+                    for (uint32_t seq_id_cell = 0; seq_id_cell < LLAMA_MAX_SEQ; ++seq_id_cell) {
+                        if (seq_set.test(seq_id_cell) &&
+                            !llama_hparams::is_masked_swa(n_swa, swa_type, pos_cell, cells.seq_pos_max(seq_id_cell) + 1)) {
+                            can_use = false;
+                            break;
                         }
                     }
                 }
@@ -1589,12 +1635,15 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
             const auto idx = sinfo.idxs[s][ii];
 
             if (!cells.is_empty(idx)) {
-                assert(cells.seq_count(idx) == 1);
+                // the cell can be shared by several sequences (see find_slot)
+                const auto &    seq_set = cells.seq_get_all(idx);
+                const llama_pos pos     = cells.pos_get(idx);
 
-                const llama_seq_id seq_id = cells.seq_get(idx);
-                const llama_pos    pos    = cells.pos_get(idx);
-
-                seq_pos_max_rm[seq_id] = std::max(seq_pos_max_rm[seq_id], pos);
+                for (uint32_t seq_id = 0; seq_id < LLAMA_MAX_SEQ; ++seq_id) {
+                    if (seq_set.test(seq_id)) {
+                        seq_pos_max_rm[seq_id] = std::max(seq_pos_max_rm[seq_id], pos);
+                    }
+                }
 
                 cells.rm(idx);
             }
@@ -1905,12 +1954,8 @@ ggml_tensor * llama_kv_cache::get_v(ggml_context * ctx, int32_t il, uint32_t n_k
             ggml_row_size(v->type, kv_size*n_embd_v_gqa)*sinfo.s0);
 }
 
-static bool is_type_scaled(ggml_type type) {
-    return type == GGML_TYPE_F8_E4M3;
-}
-
 ggml_tensor * llama_kv_cache::get_k_scale(int32_t il) const {
-    if (!is_type_scaled(type_k())) {
+    if (!ggml_needs_scale(type_k())) {
         return nullptr;
     }
 
@@ -1920,7 +1965,7 @@ ggml_tensor * llama_kv_cache::get_k_scale(int32_t il) const {
 }
 
 ggml_tensor * llama_kv_cache::get_v_scale(int32_t il) const {
-    if (!is_type_scaled(type_v())) {
+    if (!ggml_needs_scale(type_v())) {
         return nullptr;
     }
 
@@ -2854,6 +2899,27 @@ void llama_kv_cache::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, st
     }
 }
 
+void llama_kv_cache::get_cells_in_pos_range(
+        llama_seq_id seq_id, llama_pos p0, llama_pos p1, uint32_t n_kv, std::vector<uint32_t> & res) const {
+    res.clear();
+    if (p0 >= p1) {
+        return;
+    }
+
+    const auto & cells = v_cells.at(seq_to_stream[seq_id]);
+    const uint32_t lim = std::min<uint32_t>(n_kv, cells.size());
+
+    for (uint32_t c = 0; c < lim; ++c) {
+        if (cells.is_empty(c) || !cells.seq_has(c, seq_id)) {
+            continue;
+        }
+        const llama_pos p = cells.pos_get(c);
+        if (p >= p0 && p < p1) {
+            res.push_back(c);
+        }
+    }
+}
+
 size_t llama_kv_cache::total_size() const {
     size_t size = 0;
 
@@ -2908,7 +2974,7 @@ ggml_tensor * llama_kv_cache::build_rope_shift(
     const int64_t n_embd_head_k = hparams.n_embd_head_k(il);
     const int64_t n_cells       = ggml_nelements(k)/n_embd_k_gqa;
 
-    if (!ggml_is_quantized(k->type) && k->type != GGML_TYPE_F8_E4M3 && !rot && !rp.k_norm) {
+    if (!ggml_is_quantized(k->type) && !ggml_needs_scale(k->type) && !rot && !rp.k_norm) {
         // we rotate only the n_rot dimensions
         ggml_tensor * k_rope =
             ggml_view_3d(ctx, k,
@@ -3864,6 +3930,13 @@ bool llama_kv_cache_context::next() {
     return true;
 }
 
+// fork: this thread's decode call runs layer-major (several layer groups): its memory replays ubatches, so their first apply keeps the window cache's cells
+void llama_kv_replay_call_set_fork(bool on);
+bool llama_kv_replay_call_fork();
+static thread_local bool t_kv_replay_call_fork = false;
+void llama_kv_replay_call_set_fork(bool on) { t_kv_replay_call_fork = on; }
+bool llama_kv_replay_call_fork() { return t_kv_replay_call_fork; }
+
 bool llama_kv_cache_context::apply() {
     assert(!llama_memory_status_is_fail(status));
 
@@ -3881,7 +3954,9 @@ bool llama_kv_cache_context::apply() {
     });
     n_kv      = view.first;
     n_kv_rows = view.second;
-    if (kv->swa_fork()) {   // the first apply stores the layout; a replay puts it back (the mask is built from the cells)
+    // the first apply stores the layout; a replay puts it back (the mask is built from the cells). Only a layer-major call of several ubatches replays: any other
+    // call keeps no copy (the copy of every cell, both sets included, was 30M+ allocations a 1k-token answer on Inkling, one a decoded token; one a ubatch of a prompt)
+    if (kv->swa_fork() && ubatches.size() > 1 && llama_kv_replay_call_fork()) {
         if (const auto * c = cells_fork.at(i_cur)) { kv->cells_set_fork(*c); } else { cells_fork.put(i_cur, kv->cells_get_fork()); }
     }
 
@@ -3889,7 +3964,7 @@ bool llama_kv_cache_context::apply() {
 }
 
 bool llama_kv_cache_context::replay_fork(uint32_t i) {
-    if (status != LLAMA_MEMORY_STATUS_SUCCESS || views_fork.at(i) == nullptr) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || views_fork.at(i) == nullptr || (kv->swa_fork() && ubatches.size() > 1 && cells_fork.at(i) == nullptr)) {   // no layout stored: the call was not marked (llama_kv_replay_call_set_fork)
         return false;
     }
     i_cur = i;

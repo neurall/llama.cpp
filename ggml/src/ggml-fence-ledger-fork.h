@@ -8,6 +8,7 @@
 // owns bytes, not until when the GPU still uses them.
 // Pure (no ggml types): ranges are absolute addresses per device, fences and owners opaque pointers; the scheduler waits and records (ggml-backend.cpp).
 #include <cstdint>
+#include "ggml-backend-fork.h"   // fork API
 #include <vector>
 
 struct fence_ledger {

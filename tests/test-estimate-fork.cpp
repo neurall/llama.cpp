@@ -772,6 +772,13 @@ int main() {
         if (split_variant_pick(all3, ok3, 3) != 1)     { printf("FAIL split variant: all measured should keep the fastest (mix)\n"); g_fail++; }
         const bool no_ring[3] = { false, true, true };
         if (split_variant_pick(both, no_ring, 3) != 1) { printf("FAIL split variant: a struck variant is never picked\n"); g_fail++; }
+        // estimates decide the trials (Qwen3.8 12k two 3090s, q8_0 KV 2026-11-30: layer parallel untried under the split was tried first, 6.01 s against the
+        // stream's 5.10 s, +0.9 s a call; its one-card estimate 1454 ms was above the stream's 1409)
+        const double est[3] = { 1409, 1454, 1454 }, ring_ran[3] = { 5.10, 0, 0 }, est_lp[3] = { 1409, 1454, 1300 };
+        if (split_variant_pick(none, ok3, 3, est) != 0)        { printf("FAIL split variant: nothing measured should start on the lowest estimate\n"); g_fail++; }
+        if (split_variant_pick(ring_ran, ok3, 3, est) != 0)    { printf("FAIL split variant: an untried variant estimated slower is no trial\n"); g_fail++; }
+        if (split_variant_pick(ring_ran, ok3, 3, est_lp) != 2) { printf("FAIL split variant: an untried variant estimated faster is tried\n"); g_fail++; }
+        if (split_variant_pick(none, ok3, 3, est_lp) != 2)     { printf("FAIL split variant: the lowest estimate starts\n"); g_fail++; }
         const bool none_ok[3] = { false, false, false };
         if (split_variant_pick(both, none_ok, 3) != -1) { printf("FAIL split variant: nothing allowed is -1\n"); g_fail++; }
     }

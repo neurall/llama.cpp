@@ -15,7 +15,7 @@
 //  - an I32 table[512] maps expert id -> slot, or n_slots when uncached.
 //    One copy on device (read by get_rows to remap ids for the cache-side
 //    mul_mat_id chain) and one on host (read by the CPU mul_mat_id via
-//    src[3] to SKIP cached ids, zeroing their dst rows).
+//    GGML_FORK_MMID_SRC_TABLE to SKIP cached ids, zeroing their dst rows).
 //  - the two down-projection outputs are summed; uncached ids contribute 0
 //    through the cache chain (zero slot) and cached ids contribute 0 through
 //    the CPU chain (skip), so the result is exact.
@@ -26,6 +26,7 @@
 // Enabled via llama_context_params.n_moe_cache_slots (CLI: --moe-expert-cache).
 
 #include <cstdint>
+#include "llama-fork.h"   // fork API
 #include <functional>
 #include <string>
 #include <vector>
@@ -72,7 +73,7 @@ struct llama_moe_cache_layer_fork {
     ggml_tensor * host_table = nullptr;
 
     // router prediction (LLAMA_MOE_CACHE_PRED): the next layer's router weights; the graph applies
-    // them to this layer's MoE input and hands the logits to the CPU expert op (src[4])
+    // them to this layer's MoE input and hands the logits to the CPU expert op (GGML_FORK_MMID_SRC_AUX)
     ggml_tensor * pred_w = nullptr;
     // learned predictors: pred_all (fp16 [n_embd, n_expert * pred_ahead]; block k initialized from the router of layer
     // il+1+k) predicts that layer's router logits from this layer's MoE input and is trained in the
@@ -206,8 +207,10 @@ void llama_moe_cache_kv_tail_add_fork(const llama_kv_tail_fork & rec);
 void llama_moe_cache_kv_tail_rebind_fork();
 // qkv-ram-fallback (fork/docs/qkv-ram-fallback.md): the tokens the pool can hold as KV with the expert cache at its floor, per tier, the smallest over the cards,
 // from the exact row layouts of each tier. valid is false before the pool exists. row_f16: bytes of one token's KV over all cards as f16.
-struct llama_kv_fit_caps { bool valid = false; size_t f16 = 0, k8v8 = 0, k4v4 = 0, row_f16 = 0, ram = 0, pool = 0; };   // ram: tokens with every growing layer's KV (tier 2 types) in host memory, from free RAM less 4 GiB
-llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass = 0);   // n_pass > 64: beside a prompt pass of that many tokens
+struct llama_kv_fit_caps { bool valid = false; size_t f16 = 0, k8v8 = 0, k4v4 = 0, row_f16 = 0, ram = 0, pool = 0, k8v4 = 0, k8tq = 0, tq = 0; };   // ram: tokens with every growing layer's KV (tier 2 types) in host memory, from free RAM less 4 GiB
+llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass = 0);
+// the K-V pairs the CUDA build compiled flash attention for (its FA_QUANTS feature), "" without such a backend: kvx_drop_unbuilt leaves the other tiers out
+const std::string & llama_fork_fa_quants(void);   // n_pass > 64: beside a prompt pass of that many tokens
 int32_t llama_moe_cache_kv_start_tier_fork(void);   // 1: the KV starts as q8_0 (a quarter of the context takes more than a quarter of a card), 0: f16, -1: no pool KV (0: the least pass)
 uint32_t llama_moe_cache_pp_even_pass_fork(uint32_t n_tokens);             // the smallest prompt pass whose upload hides behind its compute (0: not known)
 // qkv-ram-fallback in place: the convertible records of every card take K type tk and V type tv inside the pool. The rows in use are converted on the card
@@ -244,7 +247,7 @@ struct llama_kv_tail_stat_fork {
 std::vector<llama_kv_tail_stat_fork> llama_moe_cache_kv_tail_stats_fork(bool reset);
 void llama_moe_cache_kv_tail_report_fork(const char * when);   // the same as one log line per card (info level)
 bool    llama_moe_cache_active_fork();
-bool    llama_moe_cache_wants_probs_fork();   // --moe policy=r: the gate op of every cached layer also gets the router probabilities (src[6]) for the relevance score
+bool    llama_moe_cache_wants_probs_fork();   // --moe policy=r: the gate op of every cached layer also gets the router probabilities (GGML_FORK_MMID_SRC_PROBS) for the relevance score
 // startup probe: how many reader threads reach 95% of the CPU's RAM read rate (0: not measured)
 int32_t llama_moe_cache_cpu_sat_threads_fork();
 // live cache state for llama_get_tuning_info(): false when the cache is off

@@ -38,8 +38,8 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
         type_r, type_s, rs_size,
         n_seq_max, n_rs_seq, rs_replay, offload, unified,
         filter_attn, filter_recr),
-    mem_idx(filter_idx == nullptr ? nullptr : new llama_kv_cache_kpool(
-        model, no_alloc, type_k, type_v, v_trans, offload, unified,
+    mem_idx(filter_idx == nullptr ? nullptr : new llama_kv_cache_kpool(   // fork: the indexer's keys stay f16 under an f8 cache (they pick the top-k blocks; small next to the K/V)
+        model, no_alloc, type_k == GGML_TYPE_F8_E4M3 ? GGML_TYPE_F16 : type_k, type_v == GGML_TYPE_F8_E4M3 ? GGML_TYPE_F16 : type_v, v_trans, offload, unified,
         kv_size, n_seq_max, n_swa, swa_type, filter_idx)) {}
 
 llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {

@@ -112,7 +112,7 @@ static inline void bellpool_pin_self(int cpu) {
 struct bellpool {
     int n_workers = 1;   // worker 0 is the caller
     std::vector<int> cpus;   // the CPU of each thread, [0] the caller's; -1 or past the end: not pinned
-    int64_t spin_us = 20000;
+    std::atomic<int64_t> spin_us{20000};   // idle spin before a worker sleeps (--moe bell-spin-us=N; not measured: spin against sleep, user 2026-12-10)
     std::vector<std::thread> th;
     std::atomic<uint64_t> gen{0};
     std::atomic<int> arrived{0};
@@ -239,7 +239,7 @@ struct bellpool {
                 if ((++checks & 63u) != 0) { continue; }   // the clock once every 64 checks
                 const int64_t idle = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - idle_from).count();
                 // no yield before the sleep: rows are split ahead over the workers, a worker the scheduler parks holds the whole layer at the phase wait
-                if (idle > spin_us) {
+                if (idle > spin_us.load(std::memory_order_relaxed)) {
                     std::unique_lock<std::mutex> lk(mtx);
                     sleeping++;
                     cv.wait(lk, [&] { return gen.load() != seen || stop; });

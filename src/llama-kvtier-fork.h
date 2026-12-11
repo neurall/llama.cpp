@@ -11,10 +11,31 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
+#include "ggml.h"
 
 static const char * const KVX_DEFAULT = "f16,k8v8,k4v4";
+
+// Tier ids (stable: ids 0-3 keep their old meaning) and the order they are tried in (rank: fewer bytes a cell = higher). 2026-12-09: mixed and 3-bit steps
+// (user: "q8 q4 step between q8 and q4 when kv mem runs out", "add tq as last", "and q8 tq"): K8V4 (q8_0 K, q4_0 V: K is the sensitive one), K8+TQ (q8_0 K, TBQ3_0 V),
+// TQ (TBQ3_0 both). Bits a value: f16 16, k8v8 8.5, k8v4 6.5, k8tq 5.875, k4v4 4.5, tq 3.25 (tbq3_0: one scale per 64 values since 2026-12-09). Off until listed (kv-fallback) until perplexity says otherwise.
+enum { KVX_F16 = 0, KVX_K8V8 = 1, KVX_K4V4 = 2, KVX_RAM = 3, KVX_K8V4 = 4, KVX_K8TQ = 5, KVX_TQ = 6, KVX_N = 7 };
+static const char * const KVX_WORD[KVX_N] = { "f16", "k8v8", "k4v4", "ram", "k8v4", "k8tq", "tq" };
+static const char * const KVX_NAME[KVX_N] = { "f16", "q8_0/q8_0", "q4_0/q4_0", "RAM", "q8_0/q4_0", "q8_0/tbq3_0", "tbq3_0/tbq3_0" };
+static const int KVX_RANK[KVX_N] = { 0, 1, 4, 6, 2, 3, 5 };
+static inline int kvx_rank(int t) { return t >= 0 && t < KVX_N ? KVX_RANK[t] : -1; }
+static inline bool kvx_in_place(int t) { return t >= 0 && t < KVX_N && t != KVX_RAM; }
+// the tokens tier t holds (caps of llama_kv_fit_caps or a test's struct with the same fields)
+template <class C> static size_t kvx_cap(const C & c, int t) {
+    switch (t) {
+        case KVX_F16:  return c.f16;  case KVX_K8V8: return c.k8v8; case KVX_K4V4: return c.k4v4; case KVX_RAM: return c.ram;
+        case KVX_K8V4: return c.k8v4; case KVX_K8TQ: return c.k8tq; case KVX_TQ:   return c.tq;   default: return 0;
+    }
+}
+// the lowest rank a request may take: min_tier when given, else the rank above the cache's own (RAM repeats)
+static inline int kvx_lo_rank(int kv_tier, int min_tier) { return min_tier < 0 ? std::min(kvx_rank(kv_tier) + 1, KVX_RANK[KVX_RAM]) : kvx_rank(min_tier); }
 
 // the tiers a kv-fallback list allows, ascending (a list that names no tier: f16 only, as "none"). Words are matched without case or blanks; a word that is none of them is left out of the tiers and, with `unknown`,
 // reported (a typo like "RAM" or "q8" otherwise reads as "no fallback" and the refusal later prints the list as typed, which looks consistent with it); an empty list too.
@@ -28,13 +49,14 @@ static inline std::vector<int> kvx_allowed(const std::string & list, std::vector
         std::string e = list.substr(i, j - i);
         e.erase(std::remove_if(e.begin(), e.end(), [](unsigned char c) { return c == ' ' || c == '\t'; }), e.end());
         for (char & c : e) { c = (char) tolower((unsigned char) c); }
-        if (e == "f16") { allowed.push_back(0); } else if (e == "k8v8") { allowed.push_back(1); } else if (e == "k4v4") { allowed.push_back(2); } else if (e == "ram") { allowed.push_back(3); }
-        else if (unknown) { unknown->push_back(list.substr(i, j - i)); }
+        int w = -1;
+        for (int t = 0; t < KVX_N; ++t) { if (e == KVX_WORD[t]) { w = t; } }
+        if (w >= 0) { allowed.push_back(w); } else if (unknown) { unknown->push_back(list.substr(i, j - i)); }
         i = j + 1;
     }
     if (allowed.empty()) { allowed.push_back(0); }
-    allowed.push_back(3);   // RAM: the last resort of every list but "none"
-    std::sort(allowed.begin(), allowed.end());   // tried from the cheapest tier up whatever the order of the list
+    allowed.push_back(KVX_RAM);   // RAM: the last resort of every list but "none"
+    std::sort(allowed.begin(), allowed.end(), [](int a, int b) { return kvx_rank(a) < kvx_rank(b); });   // tried from the cheapest tier up whatever the order of the list
     allowed.erase(std::unique(allowed.begin(), allowed.end()), allowed.end());
     return allowed;
 }
@@ -43,10 +65,10 @@ static inline std::vector<int> kvx_allowed(const std::string & list, std::vector
 // lo: min_tier when given (>= 0), else the tier above the cache's own (a request whose KV filled up goes higher, whatever the estimate said); the RAM tier repeats
 // (a request that outgrows the layers moved so far moves more of them), so lo is at most 3. Caps: tokens each tier holds (llama_kv_fit_caps).
 template <class C> static int kvx_select(const C & cp, const std::vector<int> & allowed, int kv_tier, int min_tier, size_t n_tokens) {
-    const int lo = min_tier < 0 ? std::min(kv_tier + 1, 3) : min_tier;
+    const int lo = kvx_lo_rank(kv_tier, min_tier);
     for (int t : allowed) {
-        if (t < lo) { continue; }
-        if (n_tokens <= (t == 0 ? cp.f16 : t == 1 ? cp.k8v8 : t == 2 ? cp.k4v4 : cp.ram)) { return t; }
+        if (kvx_rank(t) < lo) { continue; }
+        if (n_tokens <= kvx_cap(cp, t)) { return t; }
     }
     return -1;
 }
@@ -56,11 +78,10 @@ template <class C> static int kvx_select(const C & cp, const std::vector<int> & 
 // smallest KV the list allows in place (the last in-place tier that holds it at all); then RAM. With cp alone f16 was kept until not even a 64-token pass fitted
 // (Qwen3.6 128k at 4.5 GiB a card: 485 passes of 64 tokens, 293 prompt tokens/s against 2194 with the KV at q8_0).
 template <class C> static int kvx_select_pass(const C & cw, const C & cp, const std::vector<int> & allowed, int kv_tier, int min_tier, size_t n_tokens) {
-    const int lo = min_tier < 0 ? std::min(kv_tier + 1, 3) : min_tier;
-    const auto cap = [](const C & c, int t) { return t == 0 ? c.f16 : t == 1 ? c.k8v8 : t == 2 ? c.k4v4 : c.ram; };
-    for (int t : allowed) { if (t >= lo && t < 3 && n_tokens <= cap(cw, t)) { return t; } }
-    for (auto it = allowed.rbegin(); it != allowed.rend(); ++it) { if (*it >= lo && *it < 3 && n_tokens <= cap(cp, *it)) { return *it; } }
-    for (int t : allowed) { if (t >= lo && t == 3 && n_tokens <= cp.ram) { return t; } }
+    const int lo = kvx_lo_rank(kv_tier, min_tier);
+    for (int t : allowed) { if (kvx_rank(t) >= lo && kvx_in_place(t) && n_tokens <= kvx_cap(cw, t)) { return t; } }
+    for (auto it = allowed.rbegin(); it != allowed.rend(); ++it) { if (kvx_rank(*it) >= lo && kvx_in_place(*it) && n_tokens <= kvx_cap(cp, *it)) { return *it; } }
+    for (int t : allowed) { if (kvx_rank(t) >= lo && t == KVX_RAM && n_tokens <= cp.ram) { return t; } }
     return -1;
 }
 
@@ -71,7 +92,7 @@ template <class C> static int kvx_select_pass(const C & cw, const C & cp, const 
 template <class H> static int kvx_fewest_passes(const std::vector<int> & allowed, int lo, size_t n_tokens, size_t pass_max, H holds) {
     int best = -1; size_t best_n = SIZE_MAX;
     for (int t : allowed) {
-        if (t < lo || t >= 3 || pass_max < 64 || !holds(t, (size_t) 64)) { continue; }
+        if (kvx_rank(t) < lo || !kvx_in_place(t) || pass_max < 64 || !holds(t, (size_t) 64)) { continue; }
         size_t a = 64, b = pass_max;   // holds(t, a) is true
         while (a < b) { const size_t m = a + (b - a + 1) / 2; if (holds(t, m)) { a = m; } else { b = m - 1; } }
         const size_t np = (n_tokens + a - 1) / a;
@@ -84,11 +105,10 @@ template <class H> static int kvx_fewest_passes(const std::vector<int> & allowed
 // caps_at(p): the caps beside a pass of p tokens (p <= 64: cp).
 template <class C, class F> static int kvx_select_pass_fewest(const C & cw, const C & cp, const std::vector<int> & allowed, int kv_tier, int min_tier, size_t n_tokens,
                                                               size_t pass_max, F caps_at) {
-    const auto cap = [](const C & c, int t) { return t == 0 ? c.f16 : t == 1 ? c.k8v8 : c.k4v4; };
     const int tier = kvx_select_pass(cw, cp, allowed, kv_tier, min_tier, n_tokens);
-    if (tier < 0 || tier >= 3 || n_tokens <= cap(cw, tier)) { return tier; }
-    const int lo = min_tier < 0 ? std::min(kv_tier + 1, 3) : min_tier;
-    const int fp = kvx_fewest_passes(allowed, lo, n_tokens, pass_max, [&](int t, size_t p) { return n_tokens <= cap(p > 64 ? caps_at(p) : cp, t); });
+    if (tier < 0 || !kvx_in_place(tier) || n_tokens <= kvx_cap(cw, tier)) { return tier; }
+    const int lo = kvx_lo_rank(kv_tier, min_tier);
+    const int fp = kvx_fewest_passes(allowed, lo, n_tokens, pass_max, [&](int t, size_t p) { return n_tokens <= kvx_cap(p > 64 ? caps_at(p) : cp, t); });
     return fp >= 0 ? fp : tier;
 }
 
@@ -96,6 +116,33 @@ template <class C, class F> static int kvx_select_pass_fewest(const C & cw, cons
 // then q8 from start, as no ppl lost and many gb saved"): 1 (q8_0 K and V from the first request on) when the KV of a quarter of the context, as the records
 // were created, takes more than a quarter of the card's memory; else 0 (the request's size picks the tier, kvx_select). kv: bytes of that quarter; total: the card's.
 static inline int kvx_start_tier(size_t kv, size_t total) { return total > 0 && kv > total / 4 ? 1 : 0; }
+
+// The forced start tier: --moe kv-start=<word> (an in-place tier: f16, k8v8, k4v4, k8v4, k8tq, tq; case and blanks ignored), else the old --moe kv-q8-start=0|1
+// (0 f16, 1 k8v8). -1: neither given (kvx_start_tier decides), or a word that is no in-place tier (then *bad is set to it and the caller warns; kv-start wins).
+static inline int kvx_start_opt(const char * word, const char * q8, std::string * bad = nullptr) {
+    if (word) {
+        std::string e = word;
+        e.erase(std::remove_if(e.begin(), e.end(), [](unsigned char c) { return c == ' ' || c == '\t'; }), e.end());
+        for (char & c : e) { c = (char) tolower((unsigned char) c); }
+        for (int t = 0; t < KVX_N; ++t) { if (kvx_in_place(t) && e == KVX_WORD[t]) { return t; } }
+        if (bad) { *bad = word; }
+        return -1;
+    }
+    if (q8) { const int v = atoi(q8); return v == 0 ? KVX_F16 : v == 1 ? KVX_K8V8 : -1; }
+    return -1;
+}
+
+// The start tier the kv-fallback list allows: st itself when listed, else the in-place listed tier nearest by rank (a tie takes the lower rank, the better
+// quality: allowed is ascending); -1 when the list has no in-place tier.
+static inline int kvx_start_allowed(int st, const std::vector<int> & allowed) {
+    int best = -1, bd = 0;
+    for (int t : allowed) {
+        if (!kvx_in_place(t)) { continue; }
+        const int d = std::abs(kvx_rank(t) - kvx_rank(st));
+        if (best < 0 || d < bd) { best = t; bd = d; }
+    }
+    return best;
+}
 
 // --moe kv-keep-experts (default on, =0 off): f16 only while its rows take no more expert blocks than q8_0's would; else q8_0 when q8_0 holds the request. f16 on
 // request 2 took 290 blocks from the experts on an 8 GB card (W10 RTX 4060, Inkling 2 Mini 12k: KV 0.95 -> 1.9 GB, decode 5616 -> 6642 ms a 128 steps, 2026-11-30).
@@ -196,11 +243,11 @@ static inline void kvx_ring_weights(const kvx_ring & r, double prompt, double ma
 }
 
 // no tier in the pool (the list is "ram" alone): the RAM tier moves every layer's KV, not only as many as the request needs
-static inline bool kvx_ram_only(const std::vector<int> & allowed) { return !allowed.empty() && allowed.front() == 3; }
+static inline bool kvx_ram_only(const std::vector<int> & allowed) { return !allowed.empty() && allowed.front() == KVX_RAM; }
 
 // the RAM tier takes the pool's KV to q4_0 first when the list allows q4_0 and the cache is below it (the layers moved to host memory hold q4_0)
 static inline bool kvx_ram_needs_q4(const std::vector<int> & allowed, int kv_tier) {
-    return kv_tier < 2 && std::find(allowed.begin(), allowed.end(), 2) != allowed.end();
+    return kvx_rank(kv_tier) < kvx_rank(KVX_K4V4) && std::find(allowed.begin(), allowed.end(), (int) KVX_K4V4) != allowed.end();
 }
 
 // cells a prompt's KV can grow to behind a lend0 and a fixed part F with combined row R while the lend grows by pc bytes per cell
@@ -232,4 +279,63 @@ static inline size_t kvx_host_used(size_t host_cells, const std::vector<size_t> 
     size_t used = 0;
     for (size_t st : strides) { used += (host_cells * st + 255) / 256 * 256; }
     return used;
+}
+
+// the K and V types a tier stores (RAM: tier 2's, q4_0 both)
+static inline void kvx_types(int t, ggml_type & tk, ggml_type & tv) {
+    switch (t) {
+        case KVX_K8V8: tk = GGML_TYPE_Q8_0;   tv = GGML_TYPE_Q8_0;   break;
+        case KVX_K4V4: case KVX_RAM: tk = GGML_TYPE_Q4_0; tv = GGML_TYPE_Q4_0; break;
+        case KVX_K8V4: tk = GGML_TYPE_Q8_0;   tv = GGML_TYPE_Q4_0;   break;
+        case KVX_K8TQ: tk = GGML_TYPE_Q8_0;   tv = GGML_TYPE_TBQ3_0; break;
+        case KVX_TQ:   tk = GGML_TYPE_TBQ3_0; tv = GGML_TYPE_TBQ3_0; break;
+        default:       tk = GGML_TYPE_F16;    tv = GGML_TYPE_F16;    break;
+    }
+}
+
+// fa: the K-V pairs the CUDA build compiled (its "FA_QUANTS" feature: "all" or "q8_0-q8_0,q4_0-q4_0,..."); empty = no such backend (CPU, Vulkan) = every pair.
+// A tier whose pair is not in it would run flash attention on the CPU: kvx_drop_unbuilt leaves it out. f16 (always compiled) and RAM (host KV) stay.
+static inline const char * kvx_type_word(ggml_type t) {
+    switch (t) { case GGML_TYPE_Q8_0: return "q8_0"; case GGML_TYPE_Q4_0: return "q4_0"; case GGML_TYPE_TBQ3_0: return "tbq3_0"; default: return "f16"; }
+}
+static inline bool kvx_pair_built(const std::string & fa, int t) {
+    if (fa.empty() || fa == "all" || t == KVX_F16 || t == KVX_RAM) { return true; }
+    ggml_type tk, tv; kvx_types(t, tk, tv);
+    const std::string want = std::string(kvx_type_word(tk)) + "-" + kvx_type_word(tv);
+    size_t i = 0;
+    while (i <= fa.size()) {
+        size_t j = fa.find_first_of(",;", i); if (j == std::string::npos) { j = fa.size(); }
+        std::string w = fa.substr(i, j - i);
+        while (!w.empty() && std::isspace((unsigned char) w.front())) { w.erase(w.begin()); }
+        while (!w.empty() && std::isspace((unsigned char) w.back())) { w.pop_back(); }
+        if (w == want) { return true; }
+        i = j + 1;
+    }
+    return false;
+}
+static inline std::vector<int> kvx_drop_unbuilt(const std::vector<int> & allowed, const std::string & fa, std::vector<int> * dropped = nullptr) {
+    std::vector<int> out;
+    for (int t : allowed) { if (kvx_pair_built(fa, t)) { out.push_back(t); } else if (dropped) { dropped->push_back(t); } }
+    return out;
+}
+
+// The flash-attention instances a run can call, for the CUDA tail area (ggml-cuda/fa-set-fork.h: "dk:dv:tk:tv;..."): the head sizes of the model's attention
+// layers (dims; empty: any, as MLA, whose graph reads other sizes than its heads) against the K/V type pairs of its caches (types) and of every tier the run
+// may convert them to (tiers, kvx_allowed), f16 always (the quantized K/V that a kernel converts first, and the f16 start). 2026-12-11: every instance loaded
+// took 1982 MiB of a 3090 where Qwen3.8's 256/256 with f16, q8_0, q4_0 took 114.
+static inline std::string kvx_fa_spec(const std::vector<std::pair<int, int>> & dims, std::vector<std::pair<int, int>> types, const std::vector<int> & tiers) {
+    types.push_back({ GGML_TYPE_F16, GGML_TYPE_F16 });
+    for (int t : tiers) { ggml_type a, b; kvx_types(t, a, b); types.push_back({ a, b }); }
+    std::sort(types.begin(), types.end());
+    types.erase(std::unique(types.begin(), types.end()), types.end());
+    std::vector<std::pair<int, int>> ds = dims.empty() ? std::vector<std::pair<int, int>>{ { 0, 0 } } : dims;
+    std::sort(ds.begin(), ds.end());
+    ds.erase(std::unique(ds.begin(), ds.end()), ds.end());
+    std::string s;
+    for (const auto & d : ds) {
+        for (const auto & ty : types) {
+            s += (s.empty() ? "" : ";") + std::to_string(d.first) + ":" + std::to_string(d.second) + ":" + std::to_string(ty.first) + ":" + std::to_string(ty.second);
+        }
+    }
+    return s;
 }

@@ -1,10 +1,15 @@
 #include "common.cuh"
+#include "ggml-fork.h"   // fork API
 #include "fattn-common.cuh"
 #include "fattn-mma-f16.cuh"
+#include "fattn-mma-f16-cases-fork.cuh"
 #include "fattn-tile.cuh"
 #include "fattn-vec.cuh"
 #include "fattn.cuh"
 #include "ggml-op-slots-fork.h"
+
+#include <mutex>
+#include <unordered_set>
 
 thread_local size_t * ggml_cuda_fattn_plan_fork = nullptr;   // fork: launch_fattn plans instead of running (fattn-common.cuh)
 bool ggml_cuda_fattn_f16_scratch_fork[GGML_CUDA_MAX_DEVICES] = {};   // fork: see fattn-common.cuh
@@ -132,6 +137,71 @@ void ggml_cuda_flash_attn_ext_compact_mask(
     CUDA_CHECK(cudaGetLastError());
 #endif // !defined(GGML_USE_MUSA)
 }
+
+#ifdef GGML_USE_HIP
+bool ggml_cuda_flash_attn_ext_tile_shall_use_sparse(const int cc, const ggml_tensor * dst, const int DKQ, const int DV) {
+    const ggml_tensor * Q    = dst->src[0];
+    const ggml_tensor * K    = dst->src[1];
+    const ggml_tensor * mask = dst->src[3];
+
+    const int n_kv_max = ggml_get_op_params_i32(dst, 4);
+    const int64_t n_kv = K->ne[1];
+
+    float max_bias = 0.0f;
+    memcpy(&max_bias, (const float *) dst->op_params + 1, sizeof(float));
+
+    if (!mask || mask->ne[0] != n_kv || mask->ne[1] < Q->ne[1] ||
+        mask->ne[2] != 1 || dst->src[5] || n_kv_max <= 0 || max_bias != 0.0f) {
+        return false;
+    }
+
+    if (GGML_CUDA_CC_IS_GCN(cc)) {
+        // Sparse compaction is not beneficial when the selected positions exceed 25% of the KV cache.
+        if (n_kv_max > n_kv/4) {
+            return false;
+        }
+
+        const int gqa_ratio = Q->ne[2] / K->ne[2];
+
+        if (DKQ == 72 && DV == 72) {
+            return n_kv >= 8192;
+        }
+        if (DKQ == 80 && DV == 80) {
+            return n_kv >= 16384;
+        }
+        if (DKQ == 96 && DV == 96) {
+            return n_kv >= 16384;
+        }
+        if (DKQ == 112 && DV == 112) {
+            return n_kv >= 16384;
+        }
+        if (DKQ == 128 && DV == 128) {
+            return n_kv >= 8192;
+        }
+        if (DKQ == 192 && DV == 128) {
+            return n_kv >= 16384;
+        }
+        if (DKQ == 256 && DV == 256) {
+            if (gqa_ratio == 2) {
+                return (n_kv_max <= DKQ && n_kv >= 16384) ||
+                       (n_kv >= 32768 && (Q->ne[1] == 1 || n_kv_max <= 2*DKQ));
+            }
+            return n_kv >= 4096 && (Q->ne[1] == 1 || n_kv_max < n_kv/8);
+        }
+        if (DKQ == 320 && DV == 256) {
+            return n_kv >= 65536 && gqa_ratio >= 64;
+        }
+        if (DKQ == 512 && DV == 512) {
+            return n_kv >= 16384 && gqa_ratio >= 16;
+        }
+        if (DKQ == 576 && DV == 512) {
+            return n_kv >= 32768 && gqa_ratio >= 32;
+        }
+    }
+
+    return false;
+}
+#endif // GGML_USE_HIP
 
 bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_tensor * dst, const int ncols1, const int ncols2) {
 #ifdef GGML_USE_MUSA
@@ -299,11 +369,13 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
     const ggml_tensor * K    = dst->src[1];
     const ggml_tensor * V    = dst->src[2];
     const ggml_tensor * mask = dst->src[3];
+    // fork: q8_0 / q4_0 are compiled for the head sizes of ggml_cuda_fattn_mma_quant_heads_fork only (ggml_cuda_flash_attn_ext_mma_quant_ok_fork keeps the rest away)
+    constexpr bool quant_fork = type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q4_0 || type_K == GGML_TYPE_TBQ3_0 || type_K == GGML_TYPE_F8_E4M3;
 
     switch (Q->ne[0]) {
         case 40:
             GGML_ASSERT(V->ne[0] == 40);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 40,  40, type_K, type_V>(ctx, dst);
+            if constexpr (!quant_fork) { ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 40,  40, type_K, type_V>(ctx, dst); } else { GGML_ABORT("fatal error"); }
             break;
         case 64:
             GGML_ASSERT(V->ne[0] == 64);
@@ -311,19 +383,19 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
             break;
         case 72:
             GGML_ASSERT(V->ne[0] == 72);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 72,  72, type_K, type_V>(ctx, dst);
+            if constexpr (!quant_fork) { ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 72,  72, type_K, type_V>(ctx, dst); } else { GGML_ABORT("fatal error"); }
             break;
         case 80:
             GGML_ASSERT(V->ne[0] == 80);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 80,  80, type_K, type_V>(ctx, dst);
+            if constexpr (!quant_fork) { ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 80,  80, type_K, type_V>(ctx, dst); } else { GGML_ABORT("fatal error"); }
             break;
         case 96:
             GGML_ASSERT(V->ne[0] == 96);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 96,  96, type_K, type_V>(ctx, dst);
+            if constexpr (!quant_fork) { ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 96,  96, type_K, type_V>(ctx, dst); } else { GGML_ABORT("fatal error"); }
             break;
         case 112:
             GGML_ASSERT(V->ne[0] == 112);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2<112, 112, type_K, type_V>(ctx, dst);
+            if constexpr (!quant_fork) { ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2<112, 112, type_K, type_V>(ctx, dst); } else { GGML_ABORT("fatal error"); }
             break;
         case 128:
             GGML_ASSERT(V->ne[0] == 128);
@@ -362,7 +434,7 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
                 const int gqa_ratio = Q->ne[2] / K->ne[2];
                 GGML_ASSERT(gqa_ratio % 32 == 0);
 
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<320, 256, 32, type_K, type_V>(ctx, dst);
+                if constexpr (!quant_fork) { ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<320, 256, 32, type_K, type_V>(ctx, dst); } else { GGML_ABORT("fatal error"); }
             }
             break;
         case 512:
@@ -432,9 +504,88 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
     }
 }
 
+// fork: q8_0 / q4_0 K and V of one type at decode size (the 8-column tiles): the MMA kernel reads the blocks and dequantizes them into its f16 tiles, where the
+// fallback below first converts every cell of K and V to f16 (template-instances/fattn-mma-f16-instance-q8_0-q8_0-*, q4_0-q4_0-*). --moe fattn-mma-quant=0: the fallback.
+int ggml_cuda_fattn_mma_quant_fork = 1;
+int ggml_cuda_fattn_kq_i8_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I8"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I8=1: test-backend-ops on the int8 path;   // --moe fattn-kq-i8=1: Q·K of that kernel on int8 tensor cores (Q rounded to int8 per 32 values; fattn-mma-f16.cuh, fattn_kq_i8); 0: f16 tiles
+int ggml_cuda_fattn_kq_i4emu_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I4EMU"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I4EMU=1: on the int8 path with q4_0 / tbq3_0 K, Q rounded to [-7, 7] and tbq3_0 K on odd s4 levels (precision of an int4 Q·K, no s4 kernel)
+int ggml_cuda_fattn_kq_f8_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_F8"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_F8=1 or --moe fattn-kq-f8=1: with f8_e4m3 K on cc >= 8.9 (a compiled arch >= 8.9), Q·K of the MMA kernel on e4m3 tensor cores (K's raw bytes, Q e4m3 per 32 values)
+int ggml_cuda_fattn_kq_i4_fork = [] { const char * e = getenv("GGML_CUDA_FATTN_KQ_I4"); return e ? atoi(e) : 0; }();   // GGML_CUDA_FATTN_KQ_I4=1 or --moe fattn-kq-i4=1: with q4_0 / tbq3_0 K, Q·K of the MMA kernel on s4 tensor cores (K and Q packed s4 per 32 values, Q on [-7, 7]); takes precedence over int8 for those K types
+template <ggml_type type_K, ggml_type type_V>
+static bool ggml_cuda_flash_attn_ext_mma_quant_fork(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    ggml_cuda_flash_attn_ext_mma_f16_switch_head_size<type_K, type_V>(ctx, dst);   // the tile f16 would take, its K/V read as blocks
+    return true;
+}
+// the q8_0 / q4_0 K-V pairs compiled into the MMA kernel (GGML_CUDA_FA_QUANTS): same type, K8V4, K4V8
+static bool ggml_cuda_fattn_mma_quant_pair_fork(const ggml_type tk, const ggml_type tv) {
+    return (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q8_0_Q8_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q4_0_Q4_0) ||
+           (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_Q4_0 && GGML_CUDA_FA_Q8_0_Q4_0) || (tk == GGML_TYPE_Q4_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_Q4_0_Q8_0) ||
+           (tk == GGML_TYPE_TBQ3_0 && tv == GGML_TYPE_TBQ3_0 && GGML_CUDA_FA_TBQ3_0_TBQ3_0) || (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_TBQ3_0 && GGML_CUDA_FA_Q8_0_TBQ3_0) ||
+           (tk == GGML_TYPE_TBQ3_0 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_TBQ3_0_Q8_0) ||   // fork: TQ K + q8 V (better than K8+TQ on some models)
+           (tk == GGML_TYPE_F8_E4M3 && tv == GGML_TYPE_F8_E4M3 && GGML_CUDA_FA_F8_E4M3_F8_E4M3) ||   // fork: f8_e4m3 converted to f16 on load (e4m3 Q·K: GGML_CUDA_FATTN_KQ_F8)
+           (tk == GGML_TYPE_Q8_0 && tv == GGML_TYPE_F8_E4M3 && GGML_CUDA_FA_Q8_0_F8_E4M3) || (tk == GGML_TYPE_F8_E4M3 && tv == GGML_TYPE_Q8_0 && GGML_CUDA_FA_F8_E4M3_Q8_0);
+}
+// the head sizes the q8_0 / q4_0 MMA instances are compiled for (K, V): the models that run quantized KV. Others keep the conversion to f16.
+static bool ggml_cuda_fattn_mma_quant_heads_fork(const int64_t dk, const int64_t dv) {
+    return (dk == dv && (dk == 64 || dk == 128 || dk == 256 || dk == 512)) || (dk == 192 && dv == 128) || (dk == 576 && dv == 512);
+}
+bool ggml_cuda_flash_attn_ext_mma_quant_ok_fork(const ggml_tensor * dst) {   // the MMA kernel reads these K/V blocks itself (ggml_cuda_get_best_fattn_kernel)
+    const ggml_tensor * KQV  = dst;
+    const ggml_tensor * Q    = dst->src[0];
+    const ggml_tensor * K    = dst->src[1];
+    const ggml_tensor * V    = dst->src[2];
+    const ggml_tensor * mask = dst->src[3];
+    const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+    if (!ggml_cuda_fattn_mma_quant_fork || !turing_mma_available(cc) || !ggml_cuda_fattn_mma_quant_heads_fork(K->ne[0], V->ne[0]) ||
+            !ggml_cuda_fattn_mma_quant_pair_fork(K->type, V->type)) {
+        return false;
+    }
+    // tbq3_0 rows are whole blocks of QK_TBQ3_0 values (64; 128 in a -DQK_TBQ3_FORK=128 build): other head sizes do not take the MMA quant path
+    if ((K->type == GGML_TYPE_TBQ3_0 && K->ne[0] % QK_TBQ3_0 != 0) || (V->type == GGML_TYPE_TBQ3_0 && V->ne[0] % QK_TBQ3_0 != 0)) {
+        return false;
+    }
+    const int ncols2 = ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(cc, dst);
+    // the blocks are dequantized by every column tile that reads them: one tile (decode, small batches) reads K/V once, a prompt of 4096 tokens 64 times over.
+    // Past that the fallback converts each cell to f16 once and runs the f16 tiles (Inkling 2, 8k cells, 4096 tokens a layer: 9017 us read as q8_0 blocks
+    // against 7161 for f16, 2026-12-10). GGML_CUDA_FATTN_MMA_QUANT_TILES=N: up to N column tiles of 64 read the blocks (0: no limit, the old rule).
+    static const int max_tiles = [] { const char * e = getenv("GGML_CUDA_FATTN_MMA_QUANT_TILES"); return e ? atoi(e) : 1; }();
+    const bool convertible = K->type != GGML_TYPE_TBQ3_0 && V->type != GGML_TYPE_TBQ3_0;   // tbq3_0 has no conversion path: the MMA kernel or the CPU
+    if (convertible && max_tiles > 0 && Q->ne[1] * ncols2 > 64 * (int64_t) max_tiles) {
+        return false;
+    }
+    if (Q->ne[0] == 512) {
+        return ncols2 >= 2;   // no ncols2 = 1 tile at 512, as for f16
+    }
+    if (Q->ne[0] == 192 || Q->ne[0] == 576) {   // the GQA tiles only, as for f16 (the asserts of the head-size switch)
+        float max_bias = 0.0f;
+        memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
+        const int gqa_ratio = Q->ne[2] / K->ne[2];
+        return mask && max_bias == 0.0f && Q->ne[2] % K->ne[2] == 0 && gqa_ratio % (Q->ne[0] == 192 ? 8 : 4) == 0;
+    }
+    return true;
+}
+
 static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
+
+    if (ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
+#define FATTN_MMA_QUANT_PAIR_FORK(TK, TV, tk, tv)                                                                         \
+        if constexpr (GGML_CUDA_FA_##TK##_##TV) {                                                                          \
+            if (K->type == tk && V->type == tv && ggml_cuda_flash_attn_ext_mma_quant_fork<tk, tv>(ctx, dst)) { return; }   \
+        }
+        FATTN_MMA_QUANT_PAIR_FORK(Q8_0, Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0)
+        FATTN_MMA_QUANT_PAIR_FORK(Q4_0, Q4_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0)
+        FATTN_MMA_QUANT_PAIR_FORK(Q8_0, Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0)
+        FATTN_MMA_QUANT_PAIR_FORK(Q4_0, Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0)
+        FATTN_MMA_QUANT_PAIR_FORK(TBQ3_0, TBQ3_0, GGML_TYPE_TBQ3_0, GGML_TYPE_TBQ3_0)
+        FATTN_MMA_QUANT_PAIR_FORK(Q8_0, TBQ3_0, GGML_TYPE_Q8_0, GGML_TYPE_TBQ3_0)
+        FATTN_MMA_QUANT_PAIR_FORK(TBQ3_0, Q8_0, GGML_TYPE_TBQ3_0, GGML_TYPE_Q8_0)
+        FATTN_MMA_QUANT_PAIR_FORK(F8_E4M3, F8_E4M3, GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E4M3)
+        FATTN_MMA_QUANT_PAIR_FORK(Q8_0, F8_E4M3, GGML_TYPE_Q8_0, GGML_TYPE_F8_E4M3)
+        FATTN_MMA_QUANT_PAIR_FORK(F8_E4M3, Q8_0, GGML_TYPE_F8_E4M3, GGML_TYPE_Q8_0)
+#undef FATTN_MMA_QUANT_PAIR_FORK
+    }
 
     if constexpr (GGML_CUDA_FA_F16_F16) {
         if (K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16) {
@@ -575,6 +726,7 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
         case GGML_TYPE_F16:
         case GGML_TYPE_BF16:
         case GGML_TYPE_Q4_0:
+        case GGML_TYPE_TBQ3_0:   // fork: the MMA kernel only (ggml_cuda_get_best_fattn_kernel)
         case GGML_TYPE_Q4_1:
         case GGML_TYPE_Q5_0:
         case GGML_TYPE_Q5_1:
@@ -586,7 +738,7 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
     }
 }
 
-static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const ggml_tensor * dst) {
+static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_impl(const int device, const ggml_tensor * dst) {
 #ifndef FLASH_ATTN_AVAILABLE
     GGML_UNUSED(device); GGML_UNUSED(dst);
     return BEST_FATTN_KERNEL_NONE;
@@ -599,7 +751,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
     const ggml_tensor * mask  = dst->src[3];
     const ggml_tensor * kv_rows = dst->src[5];
 
-    if (!ggml_validate_flash_attn_ext_indexed_bias(dst)) {
+    if (ggml_flash_attn_ext_has_bias(dst) && !ggml_flash_attn_ext_bias_is_indexed(dst)) {
         return BEST_FATTN_KERNEL_NONE;
     }
 
@@ -682,9 +834,13 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
     if (!ggml_cuda_fattn_kv_type_supported(K->type) || !ggml_cuda_fattn_kv_type_supported(V->type)) {
         return BEST_FATTN_KERNEL_NONE;
     }
+    // fork: TBQ3_0 has no vector or tile kernel and no conversion path: the MMA kernel where it is built, else the CPU's
+    if (K->type == GGML_TYPE_TBQ3_0 || V->type == GGML_TYPE_TBQ3_0) {
+        return ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst) ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
+    }
 
     // the tile and vec kernels implement the indexed bias, the mma kernel does not
-    if (ggml_flash_attn_ext_has_indexed_bias(dst)) {
+    if (ggml_flash_attn_ext_bias_is_indexed(dst)) {
         float logit_softcap;
         memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
         if (Q->ne[0] != 128 && !(Q->ne[0] == 64 && logit_softcap == 0.0f)) {
@@ -710,10 +866,23 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         }
     }
 
-    // without a bias only the MMA kernel reads K/V through kv_rows
+    // without a bias only the MMA and vec kernels read K/V through kv_rows
     if (kv_rows) {
-        return GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mask && Q->ne[0] != 40 && Q->ne[0] != 72 ?
-            BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
+        if (!(GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mask)) {
+            return BEST_FATTN_KERNEL_NONE;
+        }
+        float logit_softcap = 0.0f;
+        memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
+
+        // the vec kernel reads quantized/bf16/f8 K/V in place, the MMA kernel would convert the whole cache to f16
+        // only for K/V pairs with a compiled vec kernel, the f16 fallback of the vec kernel also converts the whole cache
+        const bool vec_rows = n_kv % FATTN_KQ_STRIDE == 0 &&
+            (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) && K->type != GGML_TYPE_F32 && V->type != GGML_TYPE_F32 &&
+            Q->ne[1] == 1 && logit_softcap == 0.0f && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr;
+        if (vec_rows) {
+            return BEST_FATTN_KERNEL_VEC;
+        }
+        return Q->ne[0] != 40 && Q->ne[0] != 72 ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
     }
 
     // For small batch sizes the vector kernel may be preferable over the kernels optimized for large batch sizes:
@@ -738,25 +907,42 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
     if (turing_mma_available(cc)) {
         // fork: K 192 / V 128 (MiMo) has no vector kernel, and the MMA kernel would convert all of K and V to f16 on every token (MiMo q8_0 at 126k cells, 9 full layers: 2.9 GiB
         // written, decode 47-52 to 67-69 ms per token). The tile kernel reads them as they are. A prompt pass stays on MMA: one conversion for all its tokens.
-        if (Q->ne[0] == 192 && Q->ne[1] <= 2 && (ggml_is_quantized(K->type) || ggml_is_quantized(V->type)) && gqa_opt_applies && ggml_cuda_fattn_tile_use_native_kv(cc, dst)) {
+        // With the q8_0 / q4_0 MMA instances the MMA kernel reads the blocks itself (below), no conversion.
+        if (Q->ne[0] == 192 && Q->ne[1] <= 2 && (ggml_is_quantized(K->type) || ggml_is_quantized(V->type)) && gqa_opt_applies && ggml_cuda_fattn_tile_use_native_kv(cc, dst) &&
+                !ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
             return BEST_FATTN_KERNEL_TILE;
         }
         if (can_use_vector_kernel) {
-            if (!ggml_is_quantized(K->type) && !ggml_is_quantized(V->type)) {
-                // the sparse gather exists only in the MMA kernel: (DKQ, DV, 1, 8) with GQA > 4
-                const bool sparse_decode = gqa_opt_applies && gqa_ratio > 4 &&
-                    ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(K->ne[0], V->ne[0], 1, 8) &&
-                    ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, 8);
+            const bool quantized = ggml_is_quantized(K->type) || ggml_is_quantized(V->type);
+
+            // the sparse gather exists only in the MMA kernel: (DKQ, DV, 1, 8) with GQA > 4, a quantized K/V needs a row converter
+            const bool sparse_decode = gqa_opt_applies && gqa_ratio > 4 &&
+                (!quantized || (ggml_get_to_fp16_rows_cuda(K->type) && ggml_get_to_fp16_rows_cuda(V->type))) &&
+                ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(K->ne[0], V->ne[0], 1, 8) &&
+                ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, 8);
+            if (!quantized) {
                 if (!sparse_decode && cc >= GGML_CUDA_CC_ADA_LOVELACE && Q->ne[1] == 1 && Q->ne[3] == 1 &&
                         !(gqa_ratio > 4 && (Q->ne[0] >= 256 || K->ne[1] >= 8192))) {
                     return BEST_FATTN_KERNEL_VEC;
                 }
-            } else {
+            } else if (!sparse_decode) {
                 // fork: a gather over quantized K/V converts only the rows it reads (launch_fattn), so it costs what it costs over f16, far less than any scan of all the cells
                 if (ggml_cuda_fattn_rows_fork && gqa_opt_applies && gqa_ratio > 4 &&
                         ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(K->ne[0], V->ne[0], 1, 8) &&
                         ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, 8)) {
                     return BEST_FATTN_KERNEL_MMA_F16;
+                }
+                // fork: the MMA kernel reads q8_0 / q4_0 blocks into its f16 tiles (no conversion pass): half or a quarter of f16's bytes on the tensor cores.
+                // The tile kernel took 420 us against MMA f16's 229 us per Qwen3.8 decode layer at 8k cells (RTX 3090, 24 / 2 heads, K 256), 2026-12-09.
+                // Where f16 takes the vector kernel (Ada and newer, one token, few heads per KV head or a short context) the quantized vector kernel stays too.
+                // One token with one head per KV head takes the vector kernel on every arch, as f16 does (MMA wastes 7 of 8 columns): OLMoE RTX 3090 16/16 heads, K 128:
+                // f16 VEC 83.6, q8_0 MMA 63.0, q4_0 MMA 59.6 o/s decode.
+                const bool f16_takes_vec = (cc >= GGML_CUDA_CC_ADA_LOVELACE && Q->ne[1] == 1 && Q->ne[3] == 1 &&
+                    !(gqa_ratio > 4 && (Q->ne[0] >= 256 || K->ne[1] >= 8192))) ||
+                    (!gqa_opt_applies && Q->ne[1] == 1 && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr);
+                // Where the q8_0 / q4_0 MMA instances cover the shape, the same kernel as f16 (MMA or vector); the tile kernel only where they do not.
+                if (ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
+                    return f16_takes_vec ? BEST_FATTN_KERNEL_VEC : BEST_FATTN_KERNEL_MMA_F16;
                 }
                 // fork: quantized K/V with heads sharing a KV head: the tile kernel reads it as it is and scans K once per group of heads, the vector kernel once per head
                 // (Qwen3.6 q8_0 at 137k cells, RTX 3090, 16 heads / 2 KV heads: 68-71 against 52-54 t/s decode). Compiled for q8_0 and q4_0 (flash_attn_tile, skip_quant_arch).
@@ -827,6 +1013,12 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         return BEST_FATTN_KERNEL_MMA_F16;
     }
 
+    // Mask-less attention with many queries (e.g. vision encoders) cannot use the GQA tiles above.
+    // The WMMA kernel is still much faster than the tile kernel for this case:
+    if (amd_wmma_available(cc) && !mask && Q->ne[0] <= 256 && Q->ne[1] >= 128) {
+        return BEST_FATTN_KERNEL_MMA_F16;
+    }
+
     // If there are no tensor cores available, use the generic tile kernel:
     if (can_use_vector_kernel) {
         if (!ggml_is_quantized(K->type) && !ggml_is_quantized(V->type)) {
@@ -842,6 +1034,21 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         }
     }
     return tile_kernel;
+}
+
+// fork: the MMA kernel at K 576 / V 512 reads V as the first 512 values of K's rows (V_is_K_view in fattn-mma-f16.cuh). A V of its own (not a view of K) goes to the
+// tile kernel, which reads V through its own pointer (K and V converted to f16 apart); before, MMA took it and returned softmax(QK)*K (q4_0 576/512 GQA 4 kv 256: ERR 2).
+static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const ggml_tensor * dst) {
+    const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel_impl(device, dst);
+    const ggml_tensor * Q = dst->src[0];
+    const ggml_tensor * K = dst->src[1];
+    const ggml_tensor * V = dst->src[2];
+    const bool V_is_K_view = V->view_src && (V->view_src == K || (V->view_src == K->view_src && V->view_offs == K->view_offs));
+    if (kernel != BEST_FATTN_KERNEL_MMA_F16 || Q->ne[0] != 576 || V_is_K_view) {
+        return kernel;
+    }
+    const bool tile_ok = K->type != GGML_TYPE_TBQ3_0 && V->type != GGML_TYPE_TBQ3_0 && !dst->src[5] && (Q->ne[2] / K->ne[2]) % 4 == 0;
+    return tile_ok ? BEST_FATTN_KERNEL_TILE : BEST_FATTN_KERNEL_NONE;
 }
 
 size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * dst) {
@@ -889,9 +1096,84 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
     return f16_extra.end - (uintptr_t) dst->data;
 }
 
+// fork: one line per distinct case (types, head sizes, GQA, token class, kernel, Q·K mode) naming the kernel that runs; a WARN where quantized K/V takes a slow path
+static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor * dst, const best_fattn_kernel kernel) {
+    const ggml_tensor * Q = dst->src[0];
+    const ggml_tensor * K = dst->src[1];
+    const ggml_tensor * V = dst->src[2];
+    const bool quant_kv = ggml_is_quantized(K->type) || ggml_is_quantized(V->type) || K->type == GGML_TYPE_F8_E4M3 || V->type == GGML_TYPE_F8_E4M3;   // f8: stored narrow too
+    const int cc = ggml_cuda_info().devices[device].cc;
+
+    int kq_mode = 0;  // 0: f16 Q·K, 1: int8, 2: int4 emulated on int8, 3: s4, 4: e4m3 (ggml_cuda_flash_attn_ext_mma_f16_case)
+    int path    = 0;   // 0: native (K/V read as they are), 1: K/V converted to f16 first, 2: CPU
+    const char * family = "cpu";
+    switch (kernel) {
+        case BEST_FATTN_KERNEL_NONE:
+            path = 2;
+            break;
+        case BEST_FATTN_KERNEL_MMA_F16:
+            family = "mma";
+            if (ggml_cuda_flash_attn_ext_mma_quant_ok_fork(dst)) {
+                kq_mode = Q->ne[0] % 32 == 0 ? ggml_cuda_fattn_kq_mode_fork(K->type, cc) : 0;
+            } else if (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) {
+                path = 1;
+            }
+            break;
+        case BEST_FATTN_KERNEL_VEC:
+            family = "vec";
+            path = ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) ? 0 : 1;
+            break;
+        case BEST_FATTN_KERNEL_TILE:
+            family = "tile";
+            path = quant_kv && !ggml_cuda_fattn_tile_use_native_kv(cc, dst) ? 1 : 0;
+            break;
+    }
+    const int64_t gqa    = Q->ne[2] / std::max<int64_t>(K->ne[2], 1);
+    const int64_t n_tok  = Q->ne[1];
+    const int     tokcls = n_tok == 1 ? 0 : n_tok <= 2 ? 1 : n_tok <= 8 ? 2 : n_tok <= 16 ? 3 : n_tok <= 32 ? 4 : 5;
+    static const char * tokname[] = {"1", "2", "<=8", "<=16", "<=32", ">32"};
+
+    const uint64_t key = (uint64_t) K->type | (uint64_t) V->type << 8 | (uint64_t) (K->ne[0] & 0xfff) << 16 | (uint64_t) (V->ne[0] & 0xfff) << 28 |
+        (uint64_t) (gqa & 0xff) << 40 | (uint64_t) tokcls << 48 | (uint64_t) kernel / 100 << 52 | (uint64_t) kq_mode << 55 | (uint64_t) path << 58 |
+        (uint64_t) (device & 0xf) << 60;
+    static std::mutex mtx;
+    static std::unordered_set<uint64_t> seen;
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!seen.insert(key).second) {
+            return;
+        }
+    }
+
+    const char * how;
+    if (path == 2) {
+        how = "no CUDA kernel, the op runs on the CPU";
+    } else if (path == 1) {
+        how = "K/V converted to f16 first";
+    } else if (!quant_kv) {
+        how = "f16 K/V";
+    } else if (kernel != BEST_FATTN_KERNEL_MMA_F16) {
+        how = "quantized blocks read in the kernel";
+    } else {
+        how = kq_mode == 4 ? "f8_e4m3 read in the kernel, fp8 QK (e4m3 mma)" :
+              kq_mode == 3 ? "quantized blocks read in the kernel, int4 QK (s4 mma)" :
+              kq_mode == 2 ? "quantized blocks read in the kernel, int8 QK on, int4 emulated" :
+              kq_mode == 1 ? "quantized blocks read in the kernel, int8 QK on" : "quantized blocks read in the kernel, int8 QK off";
+    }
+    if (quant_kv && path != 0) {
+        GGML_LOG_WARN("fattn kernel: K=%s V=%s hs=%lld/%lld gqa=%lld tokens=%s -> %s (%s) - SLOW path for quantized K/V\n", ggml_type_name(K->type), ggml_type_name(V->type),
+            (long long) K->ne[0], (long long) V->ne[0], (long long) gqa, tokname[tokcls], family, how);
+    } else {
+        GGML_LOG_INFO("fattn kernel: K=%s V=%s hs=%lld/%lld gqa=%lld tokens=%s -> %s (%s)\n", ggml_type_name(K->type), ggml_type_name(V->type),
+            (long long) K->ne[0], (long long) V->ne[0], (long long) gqa, tokname[tokcls], family, how);
+    }
+}
+
 void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_cuda_set_device(ctx.device);
-    switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+    const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst);
+    ggml_cuda_fattn_log_kernel_fork(ctx.device, dst, kernel);
+    switch (kernel) {
         case BEST_FATTN_KERNEL_NONE:
             GGML_ABORT("fatal error");
         case BEST_FATTN_KERNEL_TILE:
@@ -907,5 +1189,9 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
 }
 
 bool ggml_cuda_flash_attn_ext_supported(int device, const ggml_tensor * dst) {
-    return ggml_cuda_get_best_fattn_kernel(device, dst) != BEST_FATTN_KERNEL_NONE;
+    const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(device, dst);
+    if (kernel == BEST_FATTN_KERNEL_NONE && dst->src[0] && dst->src[1] && dst->src[2]) {
+        ggml_cuda_fattn_log_kernel_fork(device, dst, kernel);   // the scheduler puts the op on the CPU
+    }
+    return kernel != BEST_FATTN_KERNEL_NONE;
 }

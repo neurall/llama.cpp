@@ -17,6 +17,7 @@
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
+#include "../ggml/src/ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 
 #include <algorithm>
 #include <cstdio>
@@ -148,8 +149,8 @@ int main(int argc, char ** argv) {
                                      (long long) ne11, routing == 0 ? "same-expert" : "spread");
                             check(asked, computed, routing == 0);
 
-                            // the same matmul on an expert cache (llama-graph mc_mm): src0 holds a pool's blocks, far more than experts; src[2] the blocks, src[3] the expert ids,
-                            // src[4] the table id -> block, -1 not on the card. MMQ's tile width and grid must follow the experts, while MMF still sizes by the blocks.
+                            // the same matmul on an expert cache (llama-graph mc_mm): src0 holds a pool's blocks, far more than experts; src[2] the blocks, GGML_FORK_MMID_SRC_TABLE the expert ids,
+                            // GGML_FORK_MMID_SRC_AUX the table id -> block, -1 not on the card. MMQ's tile width and grid must follow the experts, while MMF still sizes by the blocks.
                             const int64_t n_block = sh.n_expert * 4;
                             std::vector<int32_t> table((size_t) sh.n_expert), blocks(iv.size());
                             for (size_t e = 0; e < table.size(); ++e) { table[e] = e % 5 == 4 ? -1 : (int32_t) (e * 4); }
@@ -162,9 +163,9 @@ int main(int argc, char ** argv) {
                                     sel  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, sh.n_used, nt);
                                     tbl  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 1, sh.n_expert);
                                     ggml_tensor * m = ggml_mul_mat_id(ctx, w, x, *ids);
-                                    m->op_params[1] = 1;   // ids hold -1: the graph zeroes such an output first
-                                    m->src[3] = sel;
-                                    m->src[4] = tbl;
+                                    ggml_fork_mmid_set_neg_ids(m);   // ids hold -1: the graph zeroes such an output first
+                                    m->src[GGML_FORK_MMID_SRC_TABLE] = sel;
+                                    m->src[GGML_FORK_MMID_SRC_AUX]   = tbl;
                                     return m;
                                 }, blocks, asked, computed, [&] {
                                     ggml_backend_tensor_set(sel, iv.data(), 0, ggml_nbytes(sel));

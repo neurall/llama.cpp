@@ -36,7 +36,7 @@ static chain make_chain(const std::vector<int32_t> & ids_v, const std::vector<in
     memcpy(table->data, table_v.data(), table_v.size() * sizeof(int32_t));
     if (ids_from_this_graph) { ids = ggml_cont(c.ctx, ids); }   // the picks are computed by this very graph: the plan cannot read them
     c.out = ggml_mul_mat_id(c.ctx, as, x, ids);
-    c.out->src[3] = table;
+    c.out->src[GGML_FORK_MMID_SRC_TABLE] = table;
     ggml_fork_mmid_set_cache_absent(c.out, N_SLOTS);
     ggml_build_forward_expand(c.gf, c.out);
     return c;
