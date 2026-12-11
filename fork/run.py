@@ -10924,7 +10924,7 @@ def run_list(name, argv):
     if o.stock_opt: os.environ["PERF_STOCK_C"] = "1"   # -so: the stock cells keep their -c (strip_ctx_ours)
     os.environ["PERF_SHOW_CUT"] = ",".join(k for k, f in (("cut", getattr(o, "cut", False) or bool(o.stock_clip)), ("stl", getattr(o, "settle", False)), ("slots", bool(o.slots))) if f)   # the rows tables and lookups take (cut_rows_sql); the cells inherit it
     if o.stock_moe: os.environ["STOCK_MOE"] = o.stock_moe   # the cell processes read it (run_one)
-    if o.not_today and not o.stock and not sb and not o.no_stock_gap and not name.endswith("onepass"): sb = stock_latest(o.dry)   # (not for the one-pass lists: they measure our best prompt size, stock cells there cost hours and compare nothing)   # -nrt also runs the stock cell of a row that has no stock run of its answer length yet (gap filling)
+    if o.not_today and not o.stock and not sb and not o.no_stock_gap and not name.endswith("onepass") and name not in ("paris", "question"): sb = stock_latest(o.dry)   # answer checks (paris, run -q) never fill stock gaps (user 2026-12-11 "why it runs stock")   # (not for the one-pass lists: they measure our best prompt size, stock cells there cost hours and compare nothing)   # -nrt also runs the stock cell of a row that has no stock run of its answer length yet (gap filling)
     def stock_missing(r):
         import sqlite3
         gen = int(r["tokens"]) if r.get("tokens") else None
