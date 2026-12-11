@@ -10792,7 +10792,7 @@ def run_list(name, argv):
     ap.add_argument("-a", "--cell-args", default="", action=JoinArgs, metavar="ARGS", help="extra cell arguments for OUR cells (not stock), e.g. -a \"moe:split-f16=1\" (one moe: word per --moe key); stored in the args column of the runs, so the rows stay apart from the defaults. -nrt matches by cell, not by arguments: leave it off for an A/B")
     ap.add_argument("-pt", "--prompt-type", dest="pt", metavar="LIST", help="only the cells of these prompt types (comma list): i = input-heavy (mimo-i), io = input+output-heavy (mimo-io), o = output-heavy (mimo-o); the last word of the row name")
     ap.add_argument("-ps", "--prompt-size", dest="ps", action="append", metavar="TEST", help="run THESE sizes instead of the list's own, for the models the other filters leave (repeatable): 100k4k = the source cut at 100k tokens behind an instruction, 4000 answer tokens; 4k512 = 4k tokens, 512 answer tokens; 4096t512 = exactly 4096 prompt tokens of the model's tokenizer, 512 answer tokens; 1p10 = a prompt that fills one pass of the model's measured pass maximum, 10 answer tokens; 100k = prompt only (the list's answer length); tetrisc4k = that test with 4000 answer tokens; any other name is a test as it is")
-    ap.add_argument("-ub", "--ubatch", dest="ub", metavar="LIST", help="micro-batch clamps, a comma list (4k,8k,16k; k = 1024): every selected cell once per size with the server argument -ub N, which clamps the largest micro-batch per card (the automatic one is never raised); rows are named <name>-ub<size>")
+    ap.add_argument("-ub", "--ubatch", dest="ub", metavar="LIST", help="micro-batch clamps, a comma list (4k,8k,16k; k = 1024): every selected cell once per size with the server argument -ubold N (builds from 0dd25ce7e on), which clamps the largest micro-batch per card (the automatic one is never raised); rows are named <name>-ub<size>")
     ap.add_argument("-sim", dest="hog_gpu", help="VRAM left free on every GPU for OUR cells (the server reports only that free and refuses past it, nothing held: --moe sim-vram): -sim 16g = every card behaves like a 16 GiB card; a bare number is GiB, m = MiB")
     ap.add_argument("-simram", dest="hog_ram", help="RAM left free for OUR cells (--moe sim-ram): -simram 32g; a bare number is GiB, m = MiB")
     ap.add_argument("-ds", "--dense-split", dest="dense_split", choices=["on", "off", "one", "auto"], help="force the dense split for OUR cells: on = --moe dense-split=1, off = 0 (expert split alone), one = copies made but every prompt pass on one card, auto = the engine's own choice (the default); stored in the args column like -a")
@@ -10956,11 +10956,9 @@ def run_list(name, argv):
         _ks = o.knobs.split("|")
         rows = [dict(r, name=f"{r['name']}-k{i + 1}", args=((r.get("args") or "") + (f" --moe {k.strip()}" if k.strip() else "")).strip()) for r in rows for i, k in enumerate(_ks)]
         for i, k in enumerate(_ks): print(f"knob set k{i + 1}: {k.strip() or '(the row as it is)'}")
-    if o.ub:   # the micro-batch sweep: each row once per size
-        if "-ub" in AUTO_FLAGS:   # strip_ctx_ours drops -ub from every cell (full auto): the sweep would run the automatic pass under new names (2026-12-01, lmv-off-ub768)
-            sys.exit("run: -ub is dropped from every cell (AUTO_FLAGS, full auto); sweep a size with an engine knob in the row args instead, e.g. --moe lm-chunk=N")
+    if o.ub:   # the micro-batch sweep: each row once per size, as -ubold N (-ub is dropped by AUTO_FLAGS and the server ignores it, 2026-12-11)
         _sz = [(x, int(x[:-1]) * 1024 if x.lower().endswith("k") else int(x)) for x in o.ub.split(",") if x]
-        rows = [dict(r, name=f"{r['name']}-ub{x.lower()}", args=((r.get("args") or "") + f" -ub {n}").strip()) for r in rows for x, n in _sz]   # -skp: same matching as -onl, rows dropped
+        rows = [dict(r, name=f"{r['name']}-ub{x.lower()}", args=((r.get("args") or "") + f" -ubold {n}").strip()) for r in rows for x, n in _sz]   # -skp: same matching as -onl, rows dropped
     for r in rows:
         if o.runs not in (None, "0"): r["n"] = o.runs
     if o.from_best:   # the rows (a stock cell stays with its row) by the gain known from runs.db
