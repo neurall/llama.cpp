@@ -12,7 +12,10 @@ import hashlib, json, os, sqlite3, subprocess, sys, time, urllib.request, re
 PARTS = (300, 1000)   # tokens of an answer's end, read from the end backward, each piece on its own. The next piece only if this one seems fine: the first piece called nonsense ends the reading
 PARTS_DEEP = (1000, 4000, 8000)   # the second opinion reads further; the server's context is 16384
 SECOND_PORT = 8191   # Qwen3.8-27B, started by the first flagged row. On the CPU: Qwen3.6 keeps the card
-SECOND_CMD = [r"N:\dev\fork\build\stock-de7fa0a3c\llama-server.exe", "-m", r"N:\m\Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf", "--host", "0.0.0.0", "--port", str(SECOND_PORT), "-np", "1", "-c", "16384", "-ngl", "0", "--no-webui"]
+# the judge's own server (was task gensrv -> gensrv.bat, deleted twice by N:\ cleanups): stock llama-server with Qwen3.6, -np PAR
+JUDGE_CMD = [r"N:\dev\fork\build\stock-b13146-official\llama-server.exe", "-m", r"N:\m\Qwen3.6-35B-A3B-GSQ-hybrid.gguf", "--host", "0.0.0.0", "--port", "8190", "-np", "4", "-c", "16384", "--no-webui"]
+JUDGE_SRV_LOG = r"N:\dev\fork\judge\judge-server.log"
+SECOND_CMD = [r"N:\dev\fork\build\stock-b13146-official\llama-server.exe", "-m", r"N:\m\Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf", "--host", "0.0.0.0", "--port", str(SECOND_PORT), "-np", "1", "-c", "16384", "-ngl", "0", "--no-webui"]
 SECOND_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "second.log")
 BAD = 2   # quality at or below this is nonsense. Measured 2026-11-01: damaged texts, loops and `!!!!` 1-2, real answers 3-5. A separate true/false field came back false for every text, so the scale alone decides
 MIN_CHARS = 16   # a shorter answer is too little to tell (prompt rows ask for one token)
@@ -233,8 +236,8 @@ def main(d):
             continue
         if not server_up(url):
             # user 2026-12-11: no W10 task may stay enabled ("always start it on demand as eating gpu"): the judge starts the server itself
-            print("server down, starting gensrv.bat", flush=True)
-            subprocess.Popen(["cmd.exe", "/c", r"N:\dev\fork\tmp\gensrv.bat"], cwd=r"N:\dev\fork\build\dspark_fix3", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print("server down, starting the judge server", flush=True)
+            subprocess.Popen(JUDGE_CMD, stdin=subprocess.DEVNULL, stdout=open(JUDGE_SRV_LOG, "w"), stderr=subprocess.STDOUT)
             time.sleep(60)
             continue
         if os.path.exists(new): os.replace(new, db)
