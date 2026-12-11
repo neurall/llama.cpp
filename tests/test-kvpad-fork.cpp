@@ -80,6 +80,41 @@ int main() {
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 768) == 768);     // the ring's own laid rows: none past them
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 768) <= 768);
     }
+    {   // the cells a block of queries reads: every cell one of its queries can see is inside, the ends are on the 256 stride and inside the graph's cells
+        int n = 0;
+        for (int64_t h : {0, 1, 255, 256, 3000, 12000}) {
+            for (int64_t n_tok : {300, 1000, 4000}) {
+                for (int64_t n_swa : {0, 64, 1024}) {
+                    for (int older = 0; older < 2; ++older) {
+                        const int64_t n_kv = (h + n_tok + 255) / 256 * 256;
+                        for (int64_t nt : {64, 128}) {
+                            for (int64_t t0 = 0; t0 < n_tok; t0 += nt) {
+                                const int64_t nb = std::min<int64_t>(nt, n_tok - t0);
+                                int64_t c0 = -1, c1 = -1;
+                                llama_kv_block_cells_fork(h, t0, nb, n_kv, n_swa, older != 0, 256, c0, c1);
+                                CHECK(c0 >= 0 && c0 < c1 && c1 <= n_kv && c0 % 256 == 0 && (c1 % 256 == 0 || c1 == n_kv));
+                                // the first and last cell any query of the block sees: cells before h are older positions (older) or unknown ones (all visible)
+                                const int64_t q_first = t0, q_last = t0 + nb - 1;
+                                int64_t lo = h + std::max<int64_t>(0, n_swa > 0 ? q_first - n_swa + 1 : 0);
+                                if (h > 0 && (n_swa == 0 || !older || q_first - n_swa + 1 <= 0)) { lo = 0; }
+                                const int64_t hi = h + q_last;
+                                CHECK(c0 <= lo && hi < c1);
+                                n++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        CHECK(n > 1000);
+        int64_t c0, c1;
+        llama_kv_block_cells_fork(12000, 4096, 128, 24064, 1024, true, 256, c0, c1);   // Inkling 2 Mini, second pass of 12000, a window layer: 1536 of 24064 cells
+        CHECK(c0 == 14848 && c1 == 16384);
+        llama_kv_block_cells_fork(12000, 4096, 128, 24064, 0, true, 256, c0, c1);      // a full layer: up to the block's end
+        CHECK(c0 == 0 && c1 == 16384);
+        llama_kv_block_cells_fork(12000, 4096, 128, 24064, 1024, false, 256, c0, c1);  // cells before the pass may hold any position: from cell 0
+        CHECK(c0 == 0 && c1 == 16384);
+    }
     printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias\n");
     return 0;
 }
