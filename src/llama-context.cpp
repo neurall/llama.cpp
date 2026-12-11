@@ -8480,6 +8480,14 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
         return false;
     }
 
+    // fork: a looped layer's later run reads the device copy its first run made (this scheduler keeps one copy of a host weight per backend, not upstream's copy
+    // per split, #33256), and picks other experts: the whole weight is copied. Upstream dropped this guard with #33256 and the merge took the drop alone: every
+    // multi-token pass of Inkling 2 Loop on host experts read experts that were never copied (perplexity nan from 64-token passes on, 2026-12-11).
+    // shortcut: a full copy per looped weight, port the per-split copies of #33256 into this scheduler to copy only the picked experts.
+    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP) {
+        return false;
+    }
+
     const ggml_tensor * ids = node->src[2];
     if (ggml_nelements(ids) == 0) {
         return true;
