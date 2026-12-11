@@ -2,6 +2,7 @@
 #include "ggml-common.h"
 
 #include "ggml-quants.h"
+#include "ggml-tbq-fork.h"
 #include "ggml-impl.h"
 #include "ggml-cpu/ggml-cpu-impl.h"
 #include "ggml-cpu.h"
@@ -107,6 +108,22 @@ void quantize_row_q2_0_ref(const float * GGML_RESTRICT x, block_q2_0 * GGML_REST
 }
 
 // reference implementation for deterministic creation of model files
+// fork: TBQ3_0, the block rule in ggml-tbq-fork.h
+static_assert(QK_TBQ3 == QK_TBQ3_0, "ggml-tbq-fork.h and ggml-common.h disagree on the tbq3_0 block");
+void quantize_row_tbq3_0_ref(const float * GGML_RESTRICT x, block_tbq3_0 * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_TBQ3_0 == 0);
+    for (int64_t i = 0; i < k / QK_TBQ3_0; ++i) {
+        y[i].d = GGML_FP32_TO_FP16(tbq3_quantize_block(x + i*QK_TBQ3_0, y[i].qs, y[i].qh));
+    }
+}
+
+void dequantize_row_tbq3_0(const block_tbq3_0 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_TBQ3_0 == 0);
+    for (int64_t i = 0; i < k / QK_TBQ3_0; ++i) {
+        tbq3_dequantize_block(GGML_FP16_TO_FP32(x[i].d), x[i].qs, x[i].qh, y + i*QK_TBQ3_0);
+    }
+}
+
 void quantize_row_q4_0_ref(const float * GGML_RESTRICT x, block_q4_0 * GGML_RESTRICT y, int64_t k) {
     static const int qk = QK4_0;
 
@@ -2133,6 +2150,13 @@ size_t quantize_q2_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, 
         qrow += row_size;
     }
     return nrow * row_size;
+}
+
+// fork: TBQ3_0 has no importance-weighted variant: the weights are ignored (ggml_quantize_chunk, tests)
+size_t quantize_tbq3_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
+    (void) quant_weights;
+    quantize_row_tbq3_0_ref(src, dst, (int64_t)nrow*n_per_row);
+    return nrow * ggml_row_size(GGML_TYPE_TBQ3_0, n_per_row);
 }
 
 size_t quantize_q4_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
@@ -5635,6 +5659,10 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
         case GGML_TYPE_Q4_0:
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_q4_0, data, nb);
+            } break;
+        case GGML_TYPE_TBQ3_0:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_tbq3_0, data, nb);
             } break;
         case GGML_TYPE_Q4_1:
             {

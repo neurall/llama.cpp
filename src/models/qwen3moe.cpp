@@ -187,7 +187,7 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
             const auto att = ds_attn_kv(inp_attn, q, k, v, {}, kq_scale, il);
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                ggml_tensor * o = build_lora_mm(L[r].wo, att[r], L[r].wo_s);
+                ggml_tensor * o = build_lora_mm(L[r].wo, att[r]);
                 if (L[r].wo_b) { o = ggml_add(ctx0, o, L[r].wo_b); }
                 fin[r] = ggml_add(ctx0, o, x[r]);
                 ds_pin(ds_r[r].b);
@@ -232,7 +232,7 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
             cb(Vcur, "Vcur", il);
 
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, model.layers[il].wo_b, model.layers[il].wo_s,
+                    model.layers[il].wo, model.layers[il].wo_b,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
         }
         if (il == n_layer - 1 && inp_out_ids) {
@@ -270,7 +270,7 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;

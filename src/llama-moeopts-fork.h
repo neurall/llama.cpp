@@ -5,6 +5,7 @@
 #pragma once
 
 #include <string>
+#include "llama-fork.h"   // fork API
 #include <vector>
 
 static inline std::vector<std::string> llama_moe_opt_items_fork(const std::string & value) {

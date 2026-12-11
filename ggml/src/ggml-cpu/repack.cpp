@@ -1,6 +1,7 @@
 #define GGML_COMMON_IMPL_CPP
 #define GGML_COMMON_DECL_CPP
 #include "ggml-common.h"
+#include "ggml-fork.h"   // fork API
 #include "ggml-backend-impl.h"
 
 #include "ggml-impl.h"
@@ -4852,7 +4853,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 
             // llama MoE expert cache: skip ids served by the device cache and zero
             // their dst rows (same contract as the generic CPU mul_mat_id)
-            const int32_t * moe_tbl   = dst->src[3] ? (const int32_t *) dst->src[3]->data : nullptr;
+            const int32_t * moe_tbl   = dst->src[GGML_FORK_MMID_SRC_TABLE] ? (const int32_t *) dst->src[GGML_FORK_MMID_SRC_TABLE]->data : nullptr;
             const int32_t   moe_dummy = ggml_fork_mmid_cache_absent(dst);
 
             // group rows by src0 matrix

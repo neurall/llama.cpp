@@ -1,4 +1,5 @@
 #include "models.h"
+#include "models-fork.h"
 #include "../llama-dsplit-fork.h"
 #include <algorithm>
 #include "lm-half-fork.h"   // fork: layer-major FFN half
@@ -103,9 +104,9 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
 
         if ((uint32_t) il < hparams.n_layer_dense_lead) {
             c = build_ffn(c,
-                    layer.ffn_up,   NULL, NULL,
-                    NULL,           NULL, NULL,
-                    layer.ffn_down, NULL, NULL,
+                    layer.ffn_up,   NULL,
+                    NULL,           NULL,
+                    layer.ffn_down, NULL,
                     NULL,
                     LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
             cb(c, "ffn_out", il);
@@ -127,9 +128,9 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
             cb(moe_out, "ffn_moe_out", il);
 
             ggml_tensor * shexp_out = build_ffn(c,
-                    layer.ffn_up_shexp,   NULL, NULL,
-                    NULL,                 NULL, NULL,
-                    layer.ffn_down_shexp, NULL, NULL,
+                    layer.ffn_up_shexp,   NULL,
+                    NULL,                 NULL,
+                    layer.ffn_down_shexp, NULL,
                     NULL,
                     LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
             shexp_out = build_norm(shexp_out, layer.ffn_post_shexp_norm, NULL, LLM_NORM_RMS, il);
@@ -161,7 +162,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
         if ((uint32_t) il < hparams.n_layer_dense_lead) {
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, NULL, NULL, NULL, L[r].ffn_down, NULL, NULL, NULL, LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
+                f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, NULL, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
                 ds_pin(ds_r[r].b);
             }
         } else {
@@ -183,7 +184,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
             moe_ranges.clear();
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, NULL, NULL, NULL, NULL, L[r].ffn_down_shexp, NULL, NULL, NULL,
+                ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, NULL, NULL, L[r].ffn_down_shexp, NULL, NULL,
                         LLM_FFN_RELU_SQR, LLM_FFN_SEQ, il);
                 f[r] = ggml_add(ctx0, f[r], build_norm(sh, L[r].ffn_post_shexp_norm, NULL, LLM_NORM_RMS, il));
                 ds_pin(ds_r[r].b);
@@ -274,7 +275,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
                 const auto att = ds_attn_kv(inp_attn, q, k, v, {}, kq_scale, il);
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * a = build_norm(build_lora_mm(L[r].wo, att[r], L[r].wo_s), L[r].attn_post_norm, NULL, LLM_NORM_RMS, il);
+                    ggml_tensor * a = build_norm(build_lora_mm(L[r].wo, att[r]), L[r].attn_post_norm, NULL, LLM_NORM_RMS, il);
                     ffn_inp[r] = ggml_add(ctx0, a, ggml_mul(ctx0, x[r], L[r].attn_resid_scale));
                     ds_pin(ds_r[r].b);
                 }
@@ -316,7 +317,7 @@ llama_model_ergo::graph::graph(const llm_graph_params & params) : llm_graph_cont
             cb(Kcur, "Kcur", il);
 
             cur = build_attn(inp_attn,
-                    layer.wo, NULL, NULL,
+                    layer.wo, NULL,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
         }
 

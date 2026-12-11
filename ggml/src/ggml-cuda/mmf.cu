@@ -2,6 +2,7 @@
 #include "mmf.cuh"
 #include <cstdlib>
 #include "mmid.cuh"
+#include "ggml-op-slots-fork.h"   // ggml_fork_mmid_neg_ids
 
 static __forceinline__ int mmf_get_rows_per_block(const int cc) {
     if (GGML_CUDA_CC_IS_CDNA(cc)) {
@@ -86,7 +87,7 @@ void ggml_cuda_mul_mat_f(ggml_backend_cuda_context & ctx, const ggml_tensor * sr
 
         GGML_ASSERT(sis1 > 0);
 
-        if (dst->op_params[1] != 0) {
+        if (ggml_fork_mmid_neg_ids(dst) != 0) {
             // ids may be -1 (skipped experts): no helper entries for them, keep the unused compact range valid
             CUDA_CHECK(cudaMemsetAsync(ids_src_compact_dev.get(), 0, ne_get_rows*sizeof(int32_t), ctx.stream()));
             CUDA_CHECK(cudaMemsetAsync(ids_dst_compact_dev.get(), 0, ne_get_rows*sizeof(int32_t), ctx.stream()));
@@ -95,7 +96,7 @@ void ggml_cuda_mul_mat_f(ggml_backend_cuda_context & ctx, const ggml_tensor * sr
         }
         ggml_cuda_launch_mm_ids_helper(ids_d, ids_src_compact_dev.get(), ids_dst_compact_dev.get(), tile_spec_dev.get(),
             static_cast<int>(n_experts), static_cast<int>(n_tokens), static_cast<int>(n_expert_used), static_cast<int>(ne11), 16,
-            si1, sis1, /*write_inverse =*/ false, ctx.stream());
+            si1, sis1, /*write_inverse =*/ false, dst_d, static_cast<int>(ne0), stride_channel_dst, stride_col_dst, ctx.stream());
         CUDA_CHECK(cudaGetLastError());
 
         ids_info.ids_src_compact = ids_src_compact_dev.get();

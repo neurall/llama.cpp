@@ -28,6 +28,10 @@ template <class P> static size_t kvz_zone_bytes(const P & ap, size_t h) { return
 template <class P> static size_t kvz_row_at(const P & ap, size_t cell) { return ap.kv_start + kvz_bytes(ap, cell); }
 // the end of the zone as laid out (its horizon, kv_h cells)
 template <class P> static size_t kvz_end(const P & ap) { return kvz_row_at(ap, ap.kv_h); }
+// Does a layout change of the KV zone stop the reuse of a graph built before? A graph keeps the views it was built with, so any change of the zone's start OR of
+// its size does (the draft's zone grown in place, same start, over expert blocks behind it: the reused graph's row write ran with the old extent, "illegal memory
+// access" in k_set_rows on the second card 0.1-0.3 s later, Qwen3.8 + MTP draft on 2 x 3090, 2026-12-02; graph reuse off passed). A moved record alone missed it.
+static inline bool kvz_layout_changed(size_t lo, size_t lo_old, size_t h, size_t h_old) { return lo != lo_old || h != h_old; }
 // the cells the attention reads while `cells` are in use: rounded up to the pad (flash attention reads whole pads), at most `cap`
 static inline size_t kvz_read_cells(size_t cells, size_t pad, size_t cap = (size_t) -1) {
     pad = pad > 0 ? pad : 1;

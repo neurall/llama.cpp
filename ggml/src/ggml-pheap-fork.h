@@ -11,6 +11,7 @@
 namespace ph {
 constexpr size_t INUSE = 1, PINUSE = 2, FLAGS = 15, MIN = 48, ALIGNED_TAG = 0xA11C0DEC0FFEE00Cull;   // the tag's low nibble 0xC never occurs in a head
 constexpr int NB = 256;
+constexpr int WALK_MAX = 8;   // find(): list steps in the own range bin before the wilderness serves
 
 struct heap {
     char * base = nullptr, * top = nullptr, * lim = nullptr;
@@ -20,6 +21,7 @@ struct heap {
     char * bin[NB] = {};
     uint64_t map[NB / 64] = {};
     size_t used = 0, n_grow = 0;
+    size_t n_walk = 0;   // list steps find() took past a smaller block (a test's measure of the search cost)
     size_t step = 0;   // the least one growth asks for (the owner's measure of a request's demand, 0: what the block needs): fewer, bigger takes of the pool's blocks
 };
 
@@ -47,10 +49,21 @@ inline void unlink(heap & h, char * b) {
     if (nxt(b)) { prv(nxt(b)) = prv(b); }
     if (!h.bin[i]) { h.map[i / 64] &= ~(1ull << (i % 64)); }
 }
+// Good fit (as TLSF): the own bin's head when it fits (always so in an exact bin, under 1024), else the head of the next non-empty higher bin (bin_of
+// is monotonic: every block there is larger than need; found by the bitmap, no list walk), else a walk of the own range bin. The old first fit walked
+// every smaller block of a range bin on each call: 8% of the decode CPU, ~15 ms a token for Inkling (531cc753c, 62 -> 40 o/s).
 inline char * find(heap & h, size_t need) {
-    for (int i = bin_of(need); i < NB; ++i) {
-        if (!(h.map[i / 64] >> (i % 64) & 1)) { if ((i % 64) == 0 && !h.map[i / 64]) { i += 63; } continue; }
-        for (char * b = h.bin[i]; b; b = nxt(b)) { if (bsize(b) >= need) { return b; } }
+    const int i0 = bin_of(need);
+    const bool own = h.map[i0 / 64] >> (i0 % 64) & 1;
+    if (own && bsize(h.bin[i0]) >= need) { return h.bin[i0]; }
+    for (int w = (i0 + 1) / 64; w < NB / 64; ++w) {
+        uint64_t m = h.map[w];
+        if (w == (i0 + 1) / 64) { m &= ~0ull << ((i0 + 1) % 64); }
+        if (m) { return h.bin[w * 64 + __builtin_ctzll(m)]; }
+    }
+    if (own) {   // a few steps only: a bin full of smaller blocks costs no more than this; a skipped one serves a smaller request later
+        int k = 0;
+        for (char * b = nxt(h.bin[i0]); b && k < WALK_MAX; b = nxt(b), ++k) { h.n_walk++; if (bsize(b) >= need) { return b; } }
     }
     return nullptr;
 }

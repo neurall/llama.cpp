@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../ggml-tbq-fork.h"
 #include "ggml-common.h"
 #include "convert.cuh"
 
@@ -12,6 +13,11 @@ static __device__ __forceinline__ int best_index_int8(int n, const int8_t * val,
         if (x < val[mav]) mu = mav; else ml = mav;
     }
     return x - val[mu-1] < val[mu] - x ? mu-1 : mu;
+}
+
+// fork: TBQ3_0 (ggml-tbq-fork.h): the same block rule as the CPU reference
+static __device__ void quantize_f32_tbq3_0_block(const float * __restrict__ x, block_tbq3_0 * __restrict__ y) {
+    y->d = tbq3_quantize_block(x, y->qs, y->qh);
 }
 
 static __device__ void quantize_f32_q4_0_block(const float * __restrict__ x, block_q4_0 * __restrict__ y) {

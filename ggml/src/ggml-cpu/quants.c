@@ -6,6 +6,7 @@
 #include "vec.h"
 #include "ggml-quants.h"
 #include "quants.h"
+#include "ggml-tbq-fork.h"
 
 #include "arch-fallback.h"
 
@@ -30,6 +31,27 @@ void quantize_row_q1_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, in
 
 void quantize_row_q2_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
     quantize_row_q2_0_ref(x, y, k);
+}
+
+// fork: TBQ3_0 (ggml-tbq-fork.h)
+void quantize_row_tbq3_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
+    quantize_row_tbq3_0_ref(x, (block_tbq3_0 *) y, k);
+}
+
+void ggml_vec_dot_tbq3_0_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    assert(nrc == 1);
+    UNUSED(nrc); UNUSED(bs); UNUSED(bx); UNUSED(by);
+    const block_tbq3_0 * GGML_RESTRICT x = (const block_tbq3_0 *) vx;
+    const float        * GGML_RESTRICT y = (const float *) vy;
+    float sum = 0.0f;
+    for (int i = 0; i < n / QK_TBQ3_0; ++i) {
+        float b = 0.0f;
+        for (int j = 0; j < QK_TBQ3_0; ++j) {
+            b += tbq3_level(tbq3_index(x[i].qs, x[i].qh, j)) * y[i*QK_TBQ3_0 + j];
+        }
+        sum += GGML_CPU_FP16_TO_FP32(x[i].d) * b;
+    }
+    *s = sum;
 }
 
 void quantize_row_q4_0(const float * GGML_RESTRICT x, void * GGML_RESTRICT y, int64_t k) {
@@ -842,7 +864,7 @@ void ggml_vec_dot_nvfp4_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, 
     *s = sumf;
 }
 
-void ggml_vec_dot_f8_e4m3_f32(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+void ggml_vec_dot_f8_e4m3_f32_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     assert(nrc == 1);
     UNUSED(nrc);
     UNUSED(bx);
@@ -860,20 +882,11 @@ void ggml_vec_dot_f8_e4m3_f32(int n, float * GGML_RESTRICT s, size_t bs, const v
     for (; pos < np; pos += GGML_F32_STEP) {
         for (int j = 0; j < GGML_F32_ARR; ++j) {
             const int offset = pos + j*GGML_F32_EPR;
-            GGML_F32_VEC ax;
-#if defined(__AVX512F__) && defined(__AVX512BW__)
-            const __m128i codes = _mm_loadu_si128((const __m128i *) (x + offset));
-            ax = _mm512_i32gather_ps(_mm512_cvtepu8_epi32(codes), ggml_table_f32_f8_e4m3, sizeof(float));
-#elif defined(__AVX2__) && !defined(__AVX512F__)
-            const __m128i codes = _mm_loadl_epi64((const __m128i *) (x + offset));
-            ax = _mm256_i32gather_ps(ggml_table_f32_f8_e4m3, _mm256_cvtepu8_epi32(codes), sizeof(float));
-#else
             float values[GGML_F32_EPR];
             for (int k = 0; k < GGML_F32_EPR; ++k) {
                 values[k] = ggml_table_f32_f8_e4m3[x[offset + k].bits];
             }
-            ax = GGML_F32_VEC_LOAD(values);
-#endif
+            const GGML_F32_VEC ax = GGML_F32_VEC_LOAD(values);
             sum[j] = GGML_F32_VEC_FMA(sum[j], ax, GGML_F32_VEC_LOAD(y + offset));
         }
     }

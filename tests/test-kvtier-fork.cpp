@@ -26,8 +26,22 @@ static void report(const char * what, bool ok, const std::string & why = "") {
     if (!ok) { n_failed++; }
 }
 
-struct caps_t { size_t f16, k8v8, k4v4, ram; };
+struct caps_t { size_t f16, k8v8, k4v4, ram, k8v4 = 0, k8tq = 0, tq = 0; };   // the new tiers (k8v4, k8tq, tq) hold nothing unless a test sets them
 static size_t cap_of(const caps_t & c, int t) { return t == 0 ? c.f16 : t == 1 ? c.k8v8 : t == 2 ? c.k4v4 : c.ram; }
+
+static void test_drop_unbuilt() {
+    const std::vector<int> all = { KVX_F16, KVX_K8V8, KVX_K8V4, KVX_K8TQ, KVX_K4V4, KVX_TQ, KVX_RAM };
+    // the default release list: no tbq3_0 pair, so k8tq and tq go; f16 and RAM always stay
+    std::vector<int> dropped;
+    const auto a = kvx_drop_unbuilt(all, "q4_0-q4_0,q8_0-q8_0,q8_0-q4_0,q4_0-q8_0,f16-f16,bf16-bf16", &dropped);
+    report("drop_unbuilt: tbq3_0 tiers dropped", a == std::vector<int>({ KVX_F16, KVX_K8V8, KVX_K8V4, KVX_K4V4, KVX_RAM }));
+    report("drop_unbuilt: dropped ones reported", dropped == std::vector<int>({ KVX_K8TQ, KVX_TQ }));
+    // the stale W10 list (no mixes): k8v4 goes too
+    report("drop_unbuilt: no mixes", kvx_drop_unbuilt(all, "q4_0-q4_0,q8_0-q8_0,f16-f16,bf16-bf16,f8_e4m3-f8_e4m3") == std::vector<int>({ KVX_F16, KVX_K8V8, KVX_K4V4, KVX_RAM }));
+    // no CUDA (empty) or "all": nothing dropped; separators and spaces as CMake passes them
+    report("drop_unbuilt: empty or all keeps every tier", kvx_drop_unbuilt(all, "") == all && kvx_drop_unbuilt(all, "all") == all);
+    report("drop_unbuilt: ';' list and spaces", kvx_pair_built(" q8_0-q8_0 ; tbq3_0-tbq3_0", KVX_TQ) && !kvx_pair_built("q8_0-q8_0", KVX_K4V4));
+}
 
 static void test_list() {
     printf("Testing the kv-fallback list:\n");
@@ -49,6 +63,30 @@ static void test_list() {
     }
     report("the order of the list does not matter, a repeat counts once", eq(kvx_allowed("ram,k8v8,ram"), { 1, 3 }));
     report("a wrong word between right ones is skipped", eq(kvx_allowed("k8v8,xx,ram"), { 1, 3 }));
+}
+
+static void test_start_opt() {
+    printf("Testing --moe kv-start / kv-q8-start:\n");
+    report("each in-place word gives its tier", kvx_start_opt("f16", nullptr) == KVX_F16 && kvx_start_opt("k8v8", nullptr) == KVX_K8V8 && kvx_start_opt("k4v4", nullptr) == KVX_K4V4
+           && kvx_start_opt("k8v4", nullptr) == KVX_K8V4 && kvx_start_opt("k8tq", nullptr) == KVX_K8TQ && kvx_start_opt("tq", nullptr) == KVX_TQ);
+    report("case and blanks ignored: ' K8V4' -> k8v4", kvx_start_opt(" K8V4", nullptr) == KVX_K8V4);
+    {
+        std::string bad;
+        const int t = kvx_start_opt("q8", nullptr, &bad);
+        report("unknown word -> -1, reported", t == -1 && bad == "q8");
+        std::string bad2;
+        report("ram is no start tier -> -1, reported", kvx_start_opt("ram", nullptr, &bad2) == -1 && bad2 == "ram");
+        std::string none;
+        report("nothing given -> -1, nothing reported", kvx_start_opt(nullptr, nullptr, &none) == -1 && none.empty());
+    }
+    report("alias kv-q8-start=0 -> f16, =1 -> k8v8, =2 -> -1", kvx_start_opt(nullptr, "0") == KVX_F16 && kvx_start_opt(nullptr, "1") == KVX_K8V8 && kvx_start_opt(nullptr, "2") == -1);
+    report("kv-start wins over kv-q8-start", kvx_start_opt("tq", "1") == KVX_TQ);
+    report("listed start tier is kept", kvx_start_allowed(KVX_K4V4, kvx_allowed(KVX_DEFAULT)) == KVX_K4V4);
+    report("k8v4 (rank 2) off f16,k8v8,k4v4: nearest k8v8 (rank 1)", kvx_start_allowed(KVX_K8V4, kvx_allowed(KVX_DEFAULT)) == KVX_K8V8);
+    report("tq (rank 5) off the default list: k4v4 (rank 4)", kvx_start_allowed(KVX_TQ, kvx_allowed(KVX_DEFAULT)) == KVX_K4V4);
+    report("k8tq (rank 3) between k8v4 (2) and k4v4 (4): the tie takes k8v4", kvx_start_allowed(KVX_K8TQ, kvx_allowed("k8v4,k4v4")) == KVX_K8V4);
+    report("none (f16 only): k8v8 start falls to f16", kvx_start_allowed(KVX_K8V8, kvx_allowed("none")) == KVX_F16);
+    report("ram alone: no in-place tier -> -1", kvx_start_allowed(KVX_K8V8, kvx_allowed("ram")) == -1);
 }
 
 static void test_select_properties() {
@@ -378,10 +416,38 @@ static void test_keep_cases() {
     report("a quant tier is never moved", kvx_keep_by_time(1, true, 0.0, 1e9) == 1 && kvx_keep_by_time(2, true, 0.0, 1e9) == 2);
 }
 
+// 2026-12-09: the mixed and 3-bit tiers (k8v4, k8tq, tq) slot in by bytes a cell; ids 0-3 keep their meaning
+static void test_new_tiers() {
+    printf("Testing the k8v4 / k8tq / tq tiers:\n");
+    caps_t c = { 1000, 1900, 3500, 20000 }; c.k8v4 = 2400; c.k8tq = 2700; c.tq = 4400;   // holds grow as bytes a cell shrink
+    const auto all = kvx_allowed("f16,k8v8,k8v4,k8tq,k4v4,tq,ram");
+    report("all words read, tried by bytes a cell: f16 k8v8 k8v4 k8tq k4v4 tq ram",
+           all == std::vector<int>({ KVX_F16, KVX_K8V8, KVX_K8V4, KVX_K8TQ, KVX_K4V4, KVX_TQ, KVX_RAM }));
+    int tier = KVX_F16; std::vector<int> path;
+    for (size_t n : { (size_t) 1500, (size_t) 2200, (size_t) 2600, (size_t) 3000, (size_t) 4000, (size_t) 9000 }) {
+        const int t = kvx_select(c, all, tier, -1, n); if (t < 0) { break; } tier = t; path.push_back(t);
+    }
+    report("a KV that fills up climbs f16 -> q8_0 -> k8v4 -> k8tq -> q4_0 -> tq -> RAM",
+           path == std::vector<int>({ KVX_K8V8, KVX_K8V4, KVX_K8TQ, KVX_K4V4, KVX_TQ, KVX_RAM }));
+    report("a new request takes the first that holds it (2200 tokens: k8v4)", kvx_select(c, all, KVX_F16, 0, 2200) == KVX_K8V4);
+    report("never back down a rank once above it (cache at k8tq, 2000 tokens, decode-time call: q4_0)", kvx_select(c, all, KVX_K8TQ, -1, 2000) == KVX_K4V4);
+    report("the default list leaves the new tiers off", kvx_select(c, kvx_allowed(KVX_DEFAULT), KVX_F16, 0, 2200) == KVX_K4V4);
+    report("RAM after k8tq takes the KV to q4_0 first when listed; after tq not",
+           kvx_ram_needs_q4(all, KVX_K8TQ) && !kvx_ram_needs_q4(all, KVX_TQ) && !kvx_ram_needs_q4(kvx_allowed("f16,k8v4,ram"), KVX_K8V4));
+    report("names of every tier", std::string(KVX_NAME[KVX_K8V4]) == "q8_0/q4_0" && std::string(KVX_NAME[KVX_TQ]) == "tbq3_0/tbq3_0");
+    // the pass rule with the new tiers: the cheapest in-place tier beside the wanted pass, else the smallest KV in place, RAM last
+    caps_t w = c; w.f16 = 500; w.k8v8 = 900; w.k8v4 = 1300; w.k8tq = 1500; w.k4v4 = 2000; w.tq = 2600;
+    report("beside a wanted pass: k8tq holds 1400 (f16, q8_0, k8v4 do not)", kvx_select_pass(w, c, all, KVX_F16, 0, 1400) == KVX_K8TQ);
+    report("nothing in place holds 3000 beside the pass: the smallest that holds it beside the least pass (tq)", kvx_select_pass(w, c, all, KVX_F16, 0, 3000) == KVX_TQ);
+}
+
 int main(int argc, char ** argv) {
+    test_drop_unbuilt();
+    test_new_tiers();
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
     test_list();
+    test_start_opt();
     test_select_properties();
     test_select_pass();
     test_fewest_passes();

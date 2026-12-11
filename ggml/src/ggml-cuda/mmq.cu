@@ -4,6 +4,7 @@
 #include "mmid.cuh"
 
 #include <cstdint>
+#include "ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 extern "C" void ggml_backend_fork_pool_access(const struct ggml_tensor * t, const void * ptr, size_t len, const char * op);   // ggml-backend.cpp: the pool guard (no header edit)
 
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1) {
@@ -116,18 +117,24 @@ static ggml_prec ggml_cuda_mmq_get_prec_env() {
     return GGML_PREC_UNDEFINED;
 }
 
+// GGML_CUDA_MMQ_PREC if set, else the src1 precision requested by the graph
+static ggml_prec ggml_cuda_mmq_get_prec(const ggml_prec prec_requested) {
+    static const ggml_prec prec_env = ggml_cuda_mmq_get_prec_env();
+    return prec_env != GGML_PREC_UNDEFINED ? prec_env : prec_requested;
+}
+
+bool ggml_cuda_mmq_prec_src1_supported(const ggml_prec prec_requested) {
+    const ggml_prec prec = ggml_cuda_mmq_get_prec(prec_requested);
+    return prec == GGML_PREC_UNDEFINED || prec == GGML_PREC_Q8 || prec == GGML_PREC_Q4;
+}
+
 // src1 is quantized to Q8_1 unless the FP4 types can use 4-bit activations, in which case they
 // default to the native W4A4 instructions on Blackwell.
-static ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec_requested, const int cc) {
-    static const ggml_prec prec_env = ggml_cuda_mmq_get_prec_env();
-
-    ggml_prec prec = prec_env;
-    if (prec == GGML_PREC_UNDEFINED) {
-        prec = prec_requested;
-    }
+ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec_requested, const int cc) {
+    GGML_ASSERT(ggml_cuda_mmq_prec_src1_supported(prec_requested));
+    const ggml_prec prec = ggml_cuda_mmq_get_prec(prec_requested);
 
     // Q4 only for the FP4 types on Blackwell
-    GGML_ASSERT(prec == GGML_PREC_UNDEFINED || prec == GGML_PREC_Q8 || prec == GGML_PREC_Q4);
     const bool can_use_q4 = (type == GGML_TYPE_NVFP4 || type == GGML_TYPE_MXFP4) && blackwell_mma_available(cc);
     if (prec == GGML_PREC_Q8 || !can_use_q4) {
         return GGML_PREC_Q8;
@@ -173,7 +180,7 @@ void ggml_cuda_mul_mat_q(
     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
 
     // Fused gate/up/GLU: src0 is the up weight, dst the GLU output.
-    // Fused scale (no gate): dst is the MUL that applies the weight scale to the MUL_MAT.
+    // Fused scale (no gate): dst is the MUL_MAT whose attached weight scale is applied.
     const ggml_tensor * gate = fusion ? fusion->gate : nullptr;
     ggml_cuda_mm_fusion_args_device fusion_device = {};
     if (fusion) {
@@ -241,7 +248,7 @@ void ggml_cuda_mul_mat_q(
 
     const bool fallback = ggml_cuda_mmq_needs_fallback(ne01);
 
-    // With fusion dst is the GLU output or the scale node, not a MUL_MAT; the src1 precision requested by the fused MUL_MATs is in the fusion args.
+    // With fusion dst can be the GLU output, not a MUL_MAT; the src1 precision requested by the fused MUL_MATs is in the fusion args.
     const ggml_prec prec_src1 = ggml_cuda_mmq_get_prec_src1(src0->type, fusion ? fusion->prec_src1 : ggml_prec_get_src(dst, 1), cc);
 
     const bool use_native_fp4 = prec_src1 == GGML_PREC_Q4;
@@ -345,11 +352,11 @@ void ggml_cuda_mul_mat_q(
         const int si1  = ids->nb[1] / ggml_element_size(ids);
         const int sis1 = nb12 / nb11;
 
-        static const bool id_clear_always = [] { const char * e = getenv("GGML_MMQ_ID_CLEAR"); return !(e && atoi(e) == 0); }();   // =0: only with op_params[1], as before (measurement only: unsafe)
-        if (id_clear_always || dst->op_params[1] != 0) {
+        static const bool id_clear_always = [] { const char * e = getenv("GGML_MMQ_ID_CLEAR"); return !(e && atoi(e) == 0); }();   // =0: only with the zero-first flag (ggml_fork_mmid_neg_ids), as before (measurement only: unsafe)
+        if (id_clear_always || ggml_fork_mmid_neg_ids(dst) != 0) {
             // ids may be -1 (skipped experts): the helper writes no entries for them; row 0 is a safe target (it lies
             // in the unused compact range below expert 0, which holds the skipped slots)
-            // Always, not only when the outputs are zeroed (op_params[1]): the prompt chain counts on its misses being uploaded behind the router, but an
+            // Always, not only when the outputs are zeroed (the zero-first flag): the prompt chain counts on its misses being uploaded behind the router, but an
             // upload skipped inside a move range leaves a -1 there too, and then stale scratch bytes picked the rows written (audit 2026-11-10). A few KiB per call.
             CUDA_CHECK(cudaMemsetAsync(ids_src1.get(), 0, ne_get_rows*sizeof(int32_t), stream));
             CUDA_CHECK(cudaMemsetAsync(ids_dst.get(),  0, ne_get_rows*sizeof(int32_t), stream));
@@ -358,7 +365,7 @@ void ggml_cuda_mul_mat_q(
             CUDA_CHECK(cudaMemsetAsync(tile_spec.get(), 0, ntj*sizeof(ggml_cuda_mm_id_tile_spec), stream));
         }
         ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(), tile_spec.get(),
-            n_grid, ne12, n_expert_used, ne11, J_best, si1, sis1, /*write_inverse =*/ dedup_bcast, stream);
+            n_grid, ne12, n_expert_used, ne11, J_best, si1, sis1, /*write_inverse =*/ dedup_bcast, dst_d, ne0, s1, s2, stream);
         CUDA_CHECK(cudaGetLastError());
     }
 
@@ -403,7 +410,7 @@ void ggml_cuda_mul_mat_q(
 
     // fork: the zeroed output of ggml_cuda_mul_mat_id_begin for a fused GLU, not before this point: gate and up are read by the quantize above and dst can sit on their bytes
     // (MiMo: on all 46 expert layers of a 121-token pass), zeroed first every GPU expert of the pass came out as zero and only the CPU's picks reached the answer (2026-11-02).
-    if (fuse_glu && dst->op_params[1] != 0) {
+    if (fuse_glu && ggml_fork_mmid_neg_ids(dst) != 0) {
         CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), stream));
     }
 
@@ -606,7 +613,7 @@ size_t ggml_cuda_mmq_scratch_fork(const int id, const ggml_tensor * src0, const 
     const size_t y_block_size       = use_native_fp4 ? sizeof(block_fp4_mmq) : sizeof(block_q8_1_mmq);
     const size_t y_values_per_block = use_native_fp4 ? QK_FP4_MMQ            : QK8_1_MMQ;
     const int64_t n_expert_used = ids ? ids->ne[0] : 0;
-    const int64_t n_grid = dst->src[4] ? dst->src[4]->ne[1] : ne02;   // the op's tile grid: the experts of a table, not the pool's blocks
+    const int64_t n_grid = dst->src[GGML_FORK_MMID_SRC_AUX] ? dst->src[GGML_FORK_MMID_SRC_AUX]->ne[1] : ne02;   // the op's tile grid: the experts of a table, not the pool's blocks
 
     int64_t ncols_opt = ne11;
     if (ids) {

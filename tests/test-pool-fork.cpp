@@ -1727,6 +1727,14 @@ static void test_regress_room_moves_not_evicts() {
 }
 
 // ---- the draft's compute area ([Qwen3.8 + MTP draft, 2026-11-25]: the draft's compute buffer came after the pool, outside it: 349 MiB on CUDA0, 1265 MiB on CUDA1) ----
+static void test_regress_kv_zone_growth_epoch() {
+    printf("Testing [bug: Qwen3.8 + MTP draft on two cards, 2026-12-02] a KV zone grown in place stops a graph reuse (the old rule looked at the start only):\n");
+    report("nothing changed: reuse allowed", !kvz_layout_changed(1000, 1000, 256, 256));
+    report("grown in place (same start, bigger): no reuse", kvz_layout_changed(1000, 1000, 512, 256));
+    report("shrunk in place: no reuse", kvz_layout_changed(1000, 1000, 256, 512));
+    report("moved: no reuse", kvz_layout_changed(2000, 1000, 256, 256));
+}
+
 static void test_regress_draft_area() {
     printf("Testing the draft's compute area at the pool start (Qwen3.8 MTP draft outside the pool, 2026-11-25):\n");
     const size_t MiB = 1048576, B = (size_t) (2.24 * MiB) / 256 * 256;
@@ -2284,6 +2292,7 @@ int main(int argc, char ** argv) {
     test_regress_pool_buffer_limits();
     test_regress_room_moves_not_evicts();
     test_regress_draft_area();
+    test_regress_kv_zone_growth_epoch();
     test_regress_room_keeps_queued_uploads();
     test_regress_pool_holds_every_expert();
     test_regress_room_keeps_while_cache_free();

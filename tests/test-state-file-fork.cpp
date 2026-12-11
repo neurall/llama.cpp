@@ -4,6 +4,7 @@
 // path batches them (ggml_backend_tensor_get_n / set_n). Needs a model, so it is built but not run by ctest:
 //   test-state-file-fork MODEL.gguf [DEVICE] [N_TOKENS]      OLMoE-1B-7B: 16 layers, 4096 tokens = 131072 entries; DEVICE e.g. CUDA0 or Vulkan0
 #include "llama.h"
+#include "llama-fork.h"   // fork API
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 

@@ -2,6 +2,8 @@
 #define _USE_MATH_DEFINES // For M_PI on MSVC
 
 #include "ggml-backend-impl.h"
+#include "ggml-cpu-fork.h"   // fork API
+#include "ggml-fork.h"   // fork API
 #include "ggml-backend.h"
 #include "traits.h"
 #include "ggml-cpu-impl.h"
@@ -299,6 +301,12 @@ static struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {   // not
         .from_float               = quantize_row_nvfp4,
         .vec_dot                  = ggml_vec_dot_nvfp4_q8_0,
         .vec_dot_type             = GGML_TYPE_Q8_0,
+        .nrows                    = 1,
+    },
+    [GGML_TYPE_TBQ3_0] = {   // fork: KV only; Q stays f32 (flash attention, set_rows)
+        .from_float               = quantize_row_tbq3_0,
+        .vec_dot                  = ggml_vec_dot_tbq3_0_f32,
+        .vec_dot_type             = GGML_TYPE_F32,
         .nrows                    = 1,
     },
     [GGML_TYPE_F8_E4M3] = {
@@ -1323,6 +1331,38 @@ static void ggml_cpu_bf16_to_vec_dot_type(const ggml_bf16_t * x, void * y, int64
     }
 }
 
+// apply the scale of a (src[2]) carried by ggml_mul_mat_ext, broadcast over dst
+static void ggml_compute_forward_mul_mat_scale(
+        const struct ggml_compute_params * params,
+              struct ggml_tensor * dst) {
+    const struct ggml_tensor * scale = dst->src[2];
+    if (!scale) {
+        return;
+    }
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int64_t ne0 = dst->ne[0], ne1 = dst->ne[1], ne2 = dst->ne[2], ne3 = dst->ne[3];
+    const size_t  nb1 = dst->nb[1], nb2 = dst->nb[2], nb3 = dst->nb[3];
+
+    ggml_barrier(params->threadpool);
+
+    const char * sd = (const char *) scale->data;
+    const int64_t sne0 = scale->ne[0], sne1 = scale->ne[1], sne2 = scale->ne[2], sne3 = scale->ne[3];
+    const int64_t nr = ne1 * ne2 * ne3;
+    for (int64_t ir = ith; ir < nr; ir += nth) {
+        const int64_t i1 = ir % ne1;
+        const int64_t i2 = (ir / ne1) % ne2;
+        const int64_t i3 = ir / (ne1 * ne2);
+        float * dp = (float *) ((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
+        const size_t so = (i1 % sne1)*scale->nb[1] + (i2 % sne2)*scale->nb[2] + (i3 % sne3)*scale->nb[3];
+        for (int64_t i0 = 0; i0 < ne0; i0++) {
+            dp[i0] *= *(const float *) (sd + (i0 % sne0)*scale->nb[0] + so);
+        }
+    }
+}
+
 void ggml_compute_forward_mul_mat(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
@@ -1338,6 +1378,7 @@ void ggml_compute_forward_mul_mat(
 
     // If tiled is supported, it will execute the full op here and we return
     if (ggml_compute_forward_mul_mat_tiled(params, dst)) {
+        ggml_compute_forward_mul_mat_scale(params, dst);
         return;
     }
 
@@ -1391,6 +1432,7 @@ void ggml_compute_forward_mul_mat(
                                      src1->type,
                                      dst->type))
                     goto UseGgmlGemm1;
+        ggml_compute_forward_mul_mat_scale(params, dst);
         return;
     }
 UseGgmlGemm1:;
@@ -1471,6 +1513,7 @@ UseGgmlGemm1:;
                                      vec_dot_type,
                                      dst->type))
                     goto UseGgmlGemm2;
+        ggml_compute_forward_mul_mat_scale(params, dst);
         return;
     }
 UseGgmlGemm2:;
@@ -1506,8 +1549,8 @@ UseGgmlGemm2:;
     }
 
     // The number of elements in each chunk
-    const int64_t dr0 = (nr0 + nchunk0 - 1) / nchunk0;
-    const int64_t dr1 = (nr1 + nchunk1 - 1) / nchunk1;
+    const int64_t dr0 = GGML_PAD((nr0 + nchunk0 - 1) / nchunk0, vec_dot_num_rows);
+    const int64_t dr1 = GGML_PAD((nr1 + nchunk1 - 1) / nchunk1, vec_dot_num_rows);
 
     // The first chunk comes from our thread_id, the rest will get auto-assigned.
     int current_chunk = ith;
@@ -1538,6 +1581,8 @@ UseGgmlGemm2:;
 
         current_chunk = atomic_fetch_add_explicit(&params->threadpool->current_chunk, 1, memory_order_relaxed);
     }
+
+    ggml_compute_forward_mul_mat_scale(params, dst);
 }
 
 // ggml_compute_forward_mul_mat_id
@@ -1625,7 +1670,7 @@ static void * incr_ptr_aligned(void ** p, size_t size, size_t align) {
 // bytes one host-expert MUL_MAT_ID reads from RAM: one src0 matrix per distinct uncached expert
 static size_t ggml_moe_host_bytes(const struct ggml_tensor * dst) {
     const struct ggml_tensor * ids = dst->src[2];
-    const int32_t * tbl   = (const int32_t *) dst->src[3]->data;
+    const int32_t * tbl   = (const int32_t *) dst->src[GGML_FORK_MMID_SRC_TABLE]->data;
     const int32_t   dummy = ggml_fork_mmid_cache_absent(dst);
     const int64_t   n_as  = dst->src[0]->ne[2];
     // an expert counts once however many tokens use it: a seen flag per expert (O(tokens x used), was a rescan of every earlier slot)
@@ -1644,6 +1689,53 @@ static size_t ggml_moe_host_bytes(const struct ggml_tensor * dst) {
     }
     if (seen != seen_stack) { free(seen); }
     return bytes;
+}
+
+// apply the scale of as (src[3]) carried by ggml_mul_mat_id_ext: per-tensor [1],
+// per-expert [n_expert] or per-channel-per-expert [n_out, n_expert], indexed via ids
+static void ggml_compute_forward_mul_mat_id_scale(
+        const struct ggml_compute_params * params,
+              struct ggml_tensor * dst) {
+    const struct ggml_tensor * scale = dst->src[3];
+    if (!scale) {
+        return;
+    }
+
+    const struct ggml_tensor * ids = dst->src[2];
+
+    const int ith = params->ith;
+    const int nth = params->nth;
+
+    const int64_t ne0 = dst->ne[0], ne1 = dst->ne[1], ne2 = dst->ne[2];
+    const int64_t ne02 = dst->src[0]->ne[2];
+    const size_t  nb1 = dst->nb[1], nb2 = dst->nb[2];
+
+    ggml_barrier(params->threadpool);
+
+    const char * sd = (const char *) scale->data;
+    const bool per_ch_exp = scale->ne[0] == ne0 && scale->ne[1] == ne02;
+    const bool per_expert = ggml_nelements(scale) == ne02;
+    const int64_t nr = ne1 * ne2;
+    for (int64_t ir = ith; ir < nr; ir += nth) {
+        const int64_t i1 = ir % ne1;
+        const int64_t i2 = ir / ne1;
+        const int32_t expert = *(const int32_t *) ((const char *) ids->data + i1*ids->nb[0] + i2*ids->nb[1]);
+        if (expert < 0) {
+            continue;
+        }
+        float * dp = (float *) ((char *) dst->data + i1*nb1 + i2*nb2);
+        if (per_ch_exp) {
+            const char * sp = sd + expert*scale->nb[1];
+            for (int64_t i0 = 0; i0 < ne0; i0++) {
+                dp[i0] *= *(const float *) (sp + i0*scale->nb[0]);
+            }
+        } else {
+            const float s = *(const float *) (sd + (per_expert ? expert*scale->nb[0] : 0));
+            for (int64_t i0 = 0; i0 < ne0; i0++) {
+                dp[i0] *= s;
+            }
+        }
+    }
 }
 
 static void ggml_compute_forward_mul_mat_id_impl(
@@ -1746,14 +1838,14 @@ static void ggml_compute_forward_mul_mat_id_impl(
         // initialize matrix_row_counts
         memset(matrix_row_counts, 0, n_as*sizeof(int64_t));
 
-        // llama MoE expert cache: when src[3] is set it is an I32 table mapping
+        // llama MoE expert cache: when GGML_FORK_MMID_SRC_TABLE is set it is an I32 table mapping
         // expert id -> device cache slot, with op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT] holding the "not
         // cached" dummy value. Cached ids are served by the device-side cache
         // chain, so this op skips them and zeroes their dst rows instead.
         const int32_t * moe_tbl   = NULL;
         int32_t         moe_dummy = 0;
-        if (dst->src[3]) {
-            moe_tbl   = (const int32_t *) dst->src[3]->data;
+        if (dst->src[GGML_FORK_MMID_SRC_TABLE]) {
+            moe_tbl   = (const int32_t *) dst->src[GGML_FORK_MMID_SRC_TABLE]->data;
             moe_dummy = ggml_fork_mmid_cache_absent(dst);
         }
 
@@ -1779,9 +1871,9 @@ static void ggml_compute_forward_mul_mat_id_impl(
         {
             void * moe_obs_ud = NULL;
             ggml_moe_obs_cb_t moe_obs_cb = ggml_get_moe_obs_callback(&moe_obs_ud);
-            // LLAMA_MOE_DEFER: the immediate op carries the layer's full ids in src[5]; deferred ops don't observe
+            // LLAMA_MOE_DEFER: the immediate op carries the layer's full ids in GGML_FORK_MMID_SRC_PICKS; deferred ops don't observe
             if (moe_obs_cb && ggml_fork_obs_node(dst) && strncmp(dst->name, "ffn_moe_defer", 13) != 0) {
-                moe_obs_cb(src0->name, dst->src[5] ? dst->src[5] : ids, dst, moe_obs_ud);
+                moe_obs_cb(src0->name, dst->src[GGML_FORK_MMID_SRC_PICKS] ? dst->src[GGML_FORK_MMID_SRC_PICKS] : ids, dst, moe_obs_ud);
             }
         }
 
@@ -1880,7 +1972,7 @@ static void ggml_compute_forward_mul_mat_id_impl(
             const char * e = getenv("GGML_MOE_CCX_SPLIT");
             ccx_split = e ? atoi(e) : 0;
         }
-        if (ccx_split > 0 && dst->src[3] && nth >= ccx_split) {
+        if (ccx_split > 0 && dst->src[GGML_FORK_MMID_SRC_TABLE] && nth >= ccx_split) {
             // GGML_MOE_CCX_SPLIT=D: D L3 domains; threads [d*nth/D, (d+1)*nth/D) compute rows [d*nr0/D, (d+1)*nr0/D)
             const int     D    = ccx_split;
             const int     side = ith * D / nth;
@@ -1922,18 +2014,20 @@ static void ggml_compute_forward_mul_mat_id_impl(
             current_chunk = atomic_fetch_add_explicit(current_chunk_ctr, 1, memory_order_relaxed);
         }
     }
+
+    ggml_compute_forward_mul_mat_id_scale(params, dst);
 }
 
-// llama MoE expert cache: the host matmuls of uncached experts (src[3] = slot table) are the phases
+// llama MoE expert cache: the host matmuls of uncached experts (GGML_FORK_MMID_SRC_TABLE = slot table) are the phases
 // where decode reads DDR4 for expert weights; the first thread in reports busy, the last one out idle,
 // so uploads can be timed around them
 static atomic_int g_moe_cpu_active;
 
-// A MoE cache product (src[3]: the host table, op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT]: the table's value for an expert that is not on a card) has host work when one of its picks is such
+// A MoE cache product (GGML_FORK_MMID_SRC_TABLE: the host table, op_params[GGML_FORK_SLOT_MMID_CACHE_ABSENT]: the table's value for an expert that is not on a card) has host work when one of its picks is such
 // an expert. Every pick cached, skipped or negative (fully cached layers, empty deferred runs): nothing to compute, the op only zeroes its output.
 static bool ggml_moe_host_work(const struct ggml_tensor * dst) {
     const struct ggml_tensor * ids = dst->src[2];
-    const int32_t * tbl   = (const int32_t *) dst->src[3]->data;
+    const int32_t * tbl   = (const int32_t *) dst->src[GGML_FORK_MMID_SRC_TABLE]->data;
     const int32_t   dummy = ggml_fork_mmid_cache_absent(dst);
     for (int64_t t = 0; t < ids->ne[1]; ++t) {
         for (int64_t i = 0; i < ids->ne[0]; ++i) {
@@ -1947,7 +2041,7 @@ static bool ggml_moe_host_work(const struct ggml_tensor * dst) {
 static void ggml_compute_forward_mul_mat_id(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
-    if (!dst->src[3]) {
+    if (!dst->src[GGML_FORK_MMID_SRC_TABLE]) {
         ggml_compute_forward_mul_mat_id_impl(params, dst);
         return;
     }
@@ -1967,7 +2061,7 @@ static void ggml_compute_forward_mul_mat_id(
             void * moe_obs_ud = NULL;
             ggml_moe_obs_cb_t moe_obs_cb = ggml_get_moe_obs_callback(&moe_obs_ud);
             if (moe_obs_cb && ggml_fork_obs_node(dst) && strncmp(dst->name, "ffn_moe_defer", 13) != 0) {
-                moe_obs_cb(dst->src[0]->name, dst->src[5] ? dst->src[5] : dst->src[2], dst, moe_obs_ud);
+                moe_obs_cb(dst->src[0]->name, dst->src[GGML_FORK_MMID_SRC_PICKS] ? dst->src[GGML_FORK_MMID_SRC_PICKS] : dst->src[2], dst, moe_obs_ud);
             }
         }
     } else {
@@ -2011,6 +2105,11 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
 
     // extra_buffer op?
     if (ggml_cpu_extra_compute_forward(params, tensor)) {
+        if (tensor->op == GGML_OP_MUL_MAT) {
+            ggml_compute_forward_mul_mat_scale(params, tensor);
+        } else if (tensor->op == GGML_OP_MUL_MAT_ID) {
+            ggml_compute_forward_mul_mat_id_scale(params, tensor);
+        }
         return;
     }
 
@@ -3298,7 +3397,7 @@ struct ggml_cplan ggml_graph_plan(
         max_tasks = MAX(max_tasks, n_tasks);
 
         // fork: the host chain of a MoE cache layer (see below the loop)
-        if (node->op == GGML_OP_MUL_MAT_ID && node->src[3]) {
+        if (node->op == GGML_OP_MUL_MAT_ID && node->src[GGML_FORK_MMID_SRC_TABLE]) {
             const struct ggml_tensor * ids = node->src[2]->view_src ? node->src[2]->view_src : node->src[2];
             bool known = true;   // the picks are an input of this graph, so they are final now
             for (int j = 0; j < cgraph->n_nodes && known; j++) { known = cgraph->nodes[j] != ids && cgraph->nodes[j] != node->src[2]; }
@@ -3332,7 +3431,7 @@ struct ggml_cplan ggml_graph_plan(
                 case GGML_OP_ADD:
                 case GGML_OP_ADD_ID:
                     {
-                        if (ggml_is_quantized(node->src[0]->type) || node->src[0]->type == GGML_TYPE_F8_E4M3) {
+                        if (ggml_is_quantized(node->src[0]->type) || ggml_needs_scale(node->src[0]->type)) {
                             cur = ggml_type_size(GGML_TYPE_F32) * node->src[0]->ne[0] * n_tasks;
                         }
                     } break;
@@ -3380,7 +3479,7 @@ struct ggml_cplan ggml_graph_plan(
                     } break;
                 case GGML_OP_OUT_PROD:
                     {
-                        if (ggml_is_quantized(node->src[0]->type) || node->src[0]->type == GGML_TYPE_F8_E4M3 ||
+                        if (ggml_is_quantized(node->src[0]->type) || ggml_needs_scale(node->src[0]->type) ||
                             node->src[0]->type == GGML_TYPE_F16) {
                             cur = ggml_type_size(GGML_TYPE_F32) * node->src[0]->ne[0] * n_tasks;
                         }

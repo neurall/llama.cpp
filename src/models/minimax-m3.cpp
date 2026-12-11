@@ -1,4 +1,5 @@
 #include "models.h"
+#include "../llama-msa-gather-fork.h"
 #include "lm-half-fork.h"   // fork: layer-major FFN half
 bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
@@ -248,14 +249,13 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
         ggml_tensor * c = build_norm(ffn_inp, model.layers[il].ffn_norm, NULL, LLM_NORM_RMS, il);
         cb(c, "ffn_norm", il);
         if ((uint32_t) il < hparams.n_layer_dense_lead) {
-            c = build_ffn(c, model.layers[il].ffn_up, NULL, model.layers[il].ffn_up_s, model.layers[il].ffn_gate, NULL, model.layers[il].ffn_gate_s,
-                    model.layers[il].ffn_down, NULL, model.layers[il].ffn_down_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+            c = build_ffn(c, model.layers[il].ffn_up, NULL, model.layers[il].ffn_gate, NULL,
+                    model.layers[il].ffn_down, NULL, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
         } else {
             ggml_tensor * moe_out = build_moe_ffn(c, model.layers[il].ffn_gate_inp, model.layers[il].ffn_up_exps, model.layers[il].ffn_gate_exps,
                     model.layers[il].ffn_down_exps, model.layers[il].ffn_exp_probs_b, n_expert, n_expert_used, LLM_FFN_SWIGLU_OAI_MOE,
                     hparams.expert_weights_norm, hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il);
-            ggml_tensor * sh = build_ffn(c, model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_up_shexp_s, model.layers[il].ffn_gate_shexp, NULL,
-                    model.layers[il].ffn_gate_shexp_s, model.layers[il].ffn_down_shexp, NULL, model.layers[il].ffn_down_shexp_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+            ggml_tensor * sh = build_ffn(c, model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_gate_shexp, NULL, model.layers[il].ffn_down_shexp, NULL, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
             c = ggml_add(ctx0, moe_out, sh);
         }
         c = build_cvec(ggml_add(ctx0, c, ffn_inp), il);
@@ -275,7 +275,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
             ds_skip();
             pn[r] = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
             if (dense) {
-                f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_up_s, L[r].ffn_gate, NULL, L[r].ffn_gate_s, L[r].ffn_down, NULL, L[r].ffn_down_s,
+                f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL,
                         NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
             } else {
                 lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]);
@@ -298,8 +298,8 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
             moe_ranges.clear();
             for (size_t r = 0; r < NR; ++r) {
                 ds_skip();
-                ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_up_shexp_s, L[r].ffn_gate_shexp, NULL, L[r].ffn_gate_shexp_s,
-                        L[r].ffn_down_shexp, NULL, L[r].ffn_down_shexp_s, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
+                ggml_tensor * sh = build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL,
+                        L[r].ffn_down_shexp, NULL, NULL, LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
                 f[r] = ggml_add(ctx0, mo[r], sh);
                 ds_pin(ds_r[r].b);
             }
@@ -448,7 +448,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
             const bool is_sparse = msa_enabled && hparams.is_indexer_full(il);
 
             if (!is_sparse) {
-                cur = build_attn(inp_attn, model.layers[il].wo, NULL, model.layers[il].wo_s,
+                cur = build_attn(inp_attn, model.layers[il].wo, NULL,
                         Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
                         1.0f/sqrtf(float(n_embd_head)), il);
             } else {
@@ -509,7 +509,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                     // the reference computes the indexer scores in F32: https://github.com/huggingface/transformers/blob/0f53828e83f2212060233d2ea552cc76617b8712/src/transformers/models/minimax_m3_vl/modeling_minimax_m3_vl.py#L562
                     ggml_prec_set_acc(sc, GGML_PREC_F32);
                     // unmapped positions come out -inf, so they can never rank into the top-k
-                    sc = ggml_add_inplace(ctx0, sc,
+                    sc = ggml_add(ctx0, sc,
                             ggml_reshape_4d(ctx0, msa->pos_mask, n_ps, 1, 1, ns));
                     ggml_tensor * bs = ggml_pool_2d(ctx0, sc, GGML_OP_POOL_MAX, blk, 1, blk, 1, 0, 0);
                     cb(bs, "msa_bs", il);
@@ -533,18 +533,15 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                             ggml_reshape_3d(ctx0, msa->pos_slot_f, 1, n_ps, ns), tokj);   // [1, blk*K*Hd, ns]
                     cs = ggml_reshape_4d(ctx0, cs, blk, K, Hd, ns);
 
-                    ggml_tensor * tr = ggml_add(ctx0,
-                            ggml_scale(ctx0, cs, (float) HKV),
-                            ggml_reshape_3d(ctx0, ggml_arange(ctx0, 0.0f, (float) HKV, 1.0f), 1, 1, Hd));
-
-                    ggml_tensor * tokr = ggml_cast(ctx0, ggml_reshape_2d(ctx0, tr, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
-
-                    ggml_tensor * k3 = ggml_view_3d(ctx0, k, D, HKV*n_kv, ns, k->nb[1], k->nb[3], 0);
-                    ggml_tensor * v3 = ggml_view_3d(ctx0, v, D, HKV*n_kv, ns, v->nb[1], v->nb[3], 0);
+                    // the K/V of a cell are one row (its heads side by side) and the stride between cells is the cache's own (nb[2]): a cache whose cells
+                    // are strided rows (the growing record of --moe kv-tail) has no one stride over (head, cell), so a view merging the two read the wrong
+                    // rows (MiniMax M3.1 2026-12-01: garbage with kv-token-major). The gather takes whole cells, then each group's own head of them.
+                    ggml_tensor * tokc = ggml_cast(ctx0, ggml_reshape_2d(ctx0, cs, (int64_t) blk*K*Hd, ns), GGML_TYPE_I32);
+                    auto gather_group_heads = [&](ggml_tensor * c) { return llama_msa_gather_group_heads_fork(ctx0, c, D, HKV, n_kv, ns, tokc, (int64_t) blk*K, Hd); };
                     ggml_tensor * mp = ggml_reshape_3d(ctx0, msa->pos_mask, 1, n_ps, ns);
 
-                    ggml_tensor * kg = ggml_get_rows(ctx0, k3, tokr);
-                    ggml_tensor * vg = ggml_get_rows(ctx0, v3, tokr);
+                    ggml_tensor * kg = gather_group_heads(k);
+                    ggml_tensor * vg = gather_group_heads(v);
                     ggml_tensor * mg = ggml_get_rows(ctx0, mp, tokj);
 
                     // fold (group, stream) onto the FA channel dim
@@ -592,7 +589,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                         ggml_prec_set_acc(sc, GGML_PREC_F32);
                         sc = ggml_reshape_3d(ctx0, sc, n_ps, Hd, n_tps);
                         // unmapped positions (holes, padding, empty cells) come out -inf
-                        sc = ggml_add_inplace(ctx0, sc, pm_s);
+                        sc = ggml_add(ctx0, sc, pm_s);
                         ggml_tensor * bs = ggml_pool_2d(ctx0, sc, GGML_OP_POOL_MAX, blk, 1, blk, 1, 0, 0);
                         cb(bs, "msa_bs", il);
 
@@ -623,7 +620,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                         ggml_tensor * bmc = ggml_get_rows(ctx0, bm2, cb_s);        // [n_tps*Hd, n_kv] F32
                         ggml_tensor * bmx = ggml_cont(ctx0, ggml_transpose(ctx0, bmc));
                         bmx = ggml_reshape_3d(ctx0, bmx, n_kv, n_tps, Hd);
-                        ggml_tensor * mask4 = ggml_add_inplace(ctx0, bmx, mf_s);
+                        ggml_tensor * mask4 = ggml_add(ctx0, bmx, mf_s);
                         mask4 = ggml_cast(ctx0,
                                 ggml_reshape_4d(ctx0, mask4, n_kv, n_tps, 1, Hd), GGML_TYPE_F16);
                         cb(mask4, "msa_mask4", il);
@@ -644,7 +641,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                 }
                 cb(cur, "kqv_out", il);
                 if (model.layers[il].wo) {
-                    cur = build_lora_mm(model.layers[il].wo, cur, model.layers[il].wo_s);
+                    cur = build_lora_mm(model.layers[il].wo, cur);
                 }
             }
         }
@@ -714,9 +711,9 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
         if ((uint32_t) il < hparams.n_layer_dense_lead) {
             // leading dense FFN (swigluoai)
             cur = build_ffn(cur,
-                    model.layers[il].ffn_up,   NULL, model.layers[il].ffn_up_s,
-                    model.layers[il].ffn_gate, NULL, model.layers[il].ffn_gate_s,
-                    model.layers[il].ffn_down, NULL, model.layers[il].ffn_down_s,
+                    model.layers[il].ffn_up,   NULL,
+                    model.layers[il].ffn_gate, NULL,
+                    model.layers[il].ffn_down, NULL,
                     NULL,
                     LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
             cb(cur, "ffn_out", il);
@@ -737,9 +734,9 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
 
             // shared expert (swigluoai)
             ggml_tensor * ffn_shexp = build_ffn(cur,
-                    model.layers[il].ffn_up_shexp,   NULL, model.layers[il].ffn_up_shexp_s,
-                    model.layers[il].ffn_gate_shexp, NULL, model.layers[il].ffn_gate_shexp_s,
-                    model.layers[il].ffn_down_shexp, NULL, model.layers[il].ffn_down_shexp_s,
+                    model.layers[il].ffn_up_shexp,   NULL,
+                    model.layers[il].ffn_gate_shexp, NULL,
+                    model.layers[il].ffn_down_shexp, NULL,
                     NULL,
                     LLM_FFN_SWIGLU_OAI_MOE, LLM_FFN_PAR, il);
             cb(ffn_shexp, "ffn_shexp", il);
@@ -779,7 +776,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lora_mm(model.output, cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }

@@ -1,3 +1,4 @@
+#include "../ggml-tbq-fork.h"
 #include "common.cuh"
 #include "convert.cuh"
 
@@ -41,6 +42,14 @@ static __device__ __forceinline__ void dequantize_q2_0(const void * vx, const in
 
     v.x = (c0 - 1) * d;
     v.y = (c1 - 1) * d;
+}
+
+// fork: TBQ3_0 (ggml-tbq-fork.h): values iqs and iqs + 1 of block ib
+static __device__ __forceinline__ void dequantize_tbq3_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
+    const block_tbq3_0 * x = (const block_tbq3_0 *) vx;
+    const float d = x[ib].d;
+    v.x = d * tbq3_level(tbq3_index(x[ib].qs, x[ib].qh, iqs + 0));
+    v.y = d * tbq3_level(tbq3_index(x[ib].qs, x[ib].qh, iqs + 1));
 }
 
 static __device__ __forceinline__ void dequantize_q4_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
