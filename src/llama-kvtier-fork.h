@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include "ggml.h"
 
 static const char * const KVX_DEFAULT = "f16,k8v8,k4v4";
 
@@ -278,4 +279,37 @@ static inline size_t kvx_host_used(size_t host_cells, const std::vector<size_t> 
     size_t used = 0;
     for (size_t st : strides) { used += (host_cells * st + 255) / 256 * 256; }
     return used;
+}
+
+// the K and V types a tier stores (RAM: tier 2's, q4_0 both)
+static inline void kvx_types(int t, ggml_type & tk, ggml_type & tv) {
+    switch (t) {
+        case KVX_K8V8: tk = GGML_TYPE_Q8_0;   tv = GGML_TYPE_Q8_0;   break;
+        case KVX_K4V4: case KVX_RAM: tk = GGML_TYPE_Q4_0; tv = GGML_TYPE_Q4_0; break;
+        case KVX_K8V4: tk = GGML_TYPE_Q8_0;   tv = GGML_TYPE_Q4_0;   break;
+        case KVX_K8TQ: tk = GGML_TYPE_Q8_0;   tv = GGML_TYPE_TBQ3_0; break;
+        case KVX_TQ:   tk = GGML_TYPE_TBQ3_0; tv = GGML_TYPE_TBQ3_0; break;
+        default:       tk = GGML_TYPE_F16;    tv = GGML_TYPE_F16;    break;
+    }
+}
+
+// The flash-attention instances a run can call, for the CUDA tail area (ggml-cuda/fa-set-fork.h: "dk:dv:tk:tv;..."): the head sizes of the model's attention
+// layers (dims; empty: any, as MLA, whose graph reads other sizes than its heads) against the K/V type pairs of its caches (types) and of every tier the run
+// may convert them to (tiers, kvx_allowed), f16 always (the quantized K/V that a kernel converts first, and the f16 start). 2026-12-11: every instance loaded
+// took 1982 MiB of a 3090 where Qwen3.8's 256/256 with f16, q8_0, q4_0 took 114.
+static inline std::string kvx_fa_spec(const std::vector<std::pair<int, int>> & dims, std::vector<std::pair<int, int>> types, const std::vector<int> & tiers) {
+    types.push_back({ GGML_TYPE_F16, GGML_TYPE_F16 });
+    for (int t : tiers) { ggml_type a, b; kvx_types(t, a, b); types.push_back({ a, b }); }
+    std::sort(types.begin(), types.end());
+    types.erase(std::unique(types.begin(), types.end()), types.end());
+    std::vector<std::pair<int, int>> ds = dims.empty() ? std::vector<std::pair<int, int>>{ { 0, 0 } } : dims;
+    std::sort(ds.begin(), ds.end());
+    ds.erase(std::unique(ds.begin(), ds.end()), ds.end());
+    std::string s;
+    for (const auto & d : ds) {
+        for (const auto & ty : types) {
+            s += (s.empty() ? "" : ";") + std::to_string(d.first) + ":" + std::to_string(d.second) + ":" + std::to_string(ty.first) + ":" + std::to_string(ty.second);
+        }
+    }
+    return s;
 }
