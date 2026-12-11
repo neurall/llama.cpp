@@ -590,6 +590,11 @@ public:
     llm_attn_mask self_attn_mask;
     llm_attn_mask self_attn_mask_swa;
 
+    // fork: where the ubatch's tokens sit in the SWA cache (llama_kv_cache::ubatch_run_fork, h = -1: unknown): the window layers attend in blocks over
+    // their own cells (build_attn_iswa_impl); a graph whose blocks cut on it (blk_used_swa) is reused only for the same cells
+    llama_kv_run_fork blk_run_swa;
+    bool              blk_used_swa = false;
+
     std::vector<ggml_tensor *> self_k_rot;
     std::vector<ggml_tensor *> self_v_rot;
 

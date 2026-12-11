@@ -163,6 +163,21 @@ int main() {
             }
         }
     }
+    // queries per block of a window layer: the op's fixed cost against a cell's, a power of two from the pad up; no measurement, no blocks
+    CHECK(llama_kv_block_size_fork(0.0, 0.0006, 256) == 0);
+    CHECK(llama_kv_block_size_fork(118.8, 0.0, 256) == 0);
+    CHECK(llama_kv_block_size_fork(-3.0, 0.0006, 256) == 0);
+    CHECK(llama_kv_block_size_fork(118.8, 0.30986 / 512, 256) == 512);    // MiMo-V2 on CUDA0 (2026-12-11): sqrt = 443
+    CHECK(llama_kv_block_size_fork(33.6, 0.34694 / 512, 256) == 256);     // the same model on CUDA1: sqrt = 223
+    CHECK(llama_kv_block_size_fork(28.4, 0.12508 / 512, 256) == 256);     // Inkling 2 Mini: sqrt = 341
+    CHECK(llama_kv_block_size_fork(1.0, 1.0, 256) == 256);                // never under the pad: the ranges are rounded to it
+    CHECK(llama_kv_block_size_fork(4000.0, 0.0005, 256) == 2048);         // sqrt = 2828: 2048 is nearer than 4096
+    {   // the pick is the cheapest power of two for the cost it models (within the two neighbours)
+        const double F = 118.8, a = 0.30986 / 512;
+        const int64_t b = llama_kv_block_size_fork(F, a, 256);
+        const auto cost = [&](double x) { return F / x + a * x; };
+        CHECK(cost((double) b) <= cost(b * 2.0) && cost((double) b) <= cost(b / 2.0));
+    }
     printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias\n");
     return 0;
 }

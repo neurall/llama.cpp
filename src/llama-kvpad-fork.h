@@ -6,6 +6,7 @@
 // 12.9 ms a token: 2% of the decode time. A one-token pass therefore rounds up further, over rows the KV zone already backs and keeps zero.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -123,4 +124,16 @@ static inline bool llama_kv_ring_place_fork(const std::vector<bool> & usable, ui
         return false;
     };
     return first_run(n_tail, 0, 0, h_tail) && first_run(n - n_tail, h_tail, h_tail + n_tail, h_body);
+}
+
+// Queries per block of a sliding-window layer that attends in blocks (build_attn_iswa_impl). A block of b queries reads its window and its own b cells:
+// per token call_us / b for the op's fixed cost plus cell_us x b for the cells only the later queries of the block need. Least at
+// b = sqrt(call_us / cell_us); the power of two nearest to it, at least the pad the ranges are rounded to (a smaller block reads the same cells).
+// Both costs are measured at load (split planner's attention probe: t(c) = a + b c us for its query tokens). 0: not measured, no blocks.
+static inline int64_t llama_kv_block_size_fork(double call_us, double cell_us, int64_t pad) {
+    if (!(call_us > 0.0) || !(cell_us > 0.0)) { return 0; }
+    const double b = std::sqrt(call_us / cell_us);
+    int64_t p = pad;
+    while ((double) p * 1.4142135623730951 < b) { p *= 2; }
+    return p;
 }
