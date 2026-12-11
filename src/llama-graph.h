@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama-arch.h"
+#include "llama-kvpad-fork.h"   // llama_kv_run_fork
 #include "llama-batch.h"
 #include "llama-hparams.h"
 #include "llama-adapter.h"
@@ -853,14 +854,12 @@ public:
     ggml_tensor * self_kv_pos_swa  = nullptr; // I32 [n_kv_swa]
     ggml_tensor * self_tok_pos     = nullptr; // I32 [n_batch]
 
-    // fork: the ubatch's first cell in the base / SWA cache (llama_kv_cache::ubatch_run_fork, -1: none) and whether older cells hold older positions;
-    // the query blocks' K/V ranges are cut on them (build_attn), so a graph whose blocks used them (run_used) is reused only for the same values
-    int32_t run_head      = -1;
-    int32_t run_head_swa  = -1;
-    bool    run_older     = false;
-    bool    run_older_swa = false;
-    bool    run_used      = false;
-    bool    run_used_swa  = false;
+    // fork: where the ubatch's tokens sit in the base / SWA cache (llama_kv_cache::ubatch_run_fork, h = -1: no cut); the query blocks' K/V ranges are
+    // cut on them (build_attn), so a graph whose blocks used them (run_used) is reused only for the same values
+    llama_kv_run_fork run;
+    llama_kv_run_fork run_swa;
+    bool              run_used     = false;
+    bool              run_used_swa = false;
 
     const uint32_t extent;
     const uint32_t extent_swa;
