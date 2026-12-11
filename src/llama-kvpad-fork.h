@@ -68,14 +68,39 @@ static inline bool llama_kq_mask_trim_ok_fork(bool rel_bias, bool fa_indexed_bia
     return !rel_bias || fa_indexed_bias;
 }
 
-// The K/V cells [c0, c1) the queries [t0, t0 + nt) of a pass can see, when the pass's tokens sit in the cells h, h + 1, ... at consecutive positions and no
-// used cell lies past them (llama_kv_cache::ubatch_run_fork). Causal: nothing past the block's last token. A sliding window of n_swa positions (0: none)
-// with every cell before h holding an older position (older): nothing before the first token its first query still sees. Both ends on the 256 stride of
-// get_n_kv's padding (pad: llama_kv_cache::n_pad_cells). Inkling 2 Mini, 16k prompt in 2 passes of 12000: every block of 128 queries read all
-// 12000 / 24000 cells in 24 layers, 20 of them with a window of 1024 (2026-12-11: 1051 prompt t/s against 1427 in 6 passes of 4000).
-static inline void llama_kv_block_cells_fork(int64_t h, int64_t t0, int64_t nt, int64_t n_kv, int64_t n_swa, bool older, int64_t pad, int64_t & c0, int64_t & c1) {
-    c0 = 0;
-    c1 = std::min(n_kv, (h + t0 + nt + pad - 1) / pad * pad);
-    const int64_t j0 = t0 - n_swa + 1;   // the pass's tokens before j0 are out of the first query's window, and so are the older cells before h
-    if (n_swa > 0 && older && j0 > 0) { c0 = (h + j0) / pad * pad; }
+// Where the tokens of a pass sit in the cache: token j in cell h + j for j < n1, in cell h2 + (j - n1) after (n1 == n_tokens: one run). A sliding-window
+// ring takes its cells from cell 0 again and jumps over the live window, so a later pass is two runs (Inkling 2 Mini, second pass of 12000: cells
+// 0 .. 10975, then 12000 ..). out_max_p1: one past the last used cell that is not the pass's own (0: none). older: every such cell holds a position
+// before the pass's first one.
+struct llama_kv_run_fork {
+    int64_t h = -1, n1 = 0, h2 = 0, out_max_p1 = 0;
+    bool    older = false;
+    bool operator==(const llama_kv_run_fork & o) const { return h == o.h && n1 == o.n1 && h2 == o.h2 && out_max_p1 == o.out_max_p1 && older == o.older; }
+};
+
+// The K/V cells [c0, c1) the queries [t0, t0 + nt) of a pass can see, the pass's tokens at consecutive positions in the cells of run. Causal: of the pass's
+// own cells, nothing past the block's last token. A sliding window of n_swa positions (0: none) whose first query no longer sees the pass's first token, with
+// every other used cell older: only the pass's cells from the first token that query still sees. Otherwise from cell 0 and past every other used cell.
+// Both ends on the pad of get_n_kv (pad: llama_kv_cache::n_pad_cells). Inkling 2 Mini, 16k prompt in 2 passes of 12000: every block of 128 queries read
+// all 12000 / 24000 cells in 24 layers, 20 of them with a window of 1024 (2026-12-11: 1051 prompt t/s against 1427 in 6 passes of 4000).
+static inline void llama_kv_block_cells_fork(const llama_kv_run_fork & run, int64_t t0, int64_t nt, int64_t n_kv, int64_t n_swa, int64_t pad, int64_t & c0, int64_t & c1) {
+    const int64_t last = t0 + nt - 1;
+    const int64_t j0   = t0 - n_swa + 1;   // the pass's tokens before j0 are out of the first query's window, and so is every older cell
+    const bool window  = n_swa > 0 && run.older && j0 > 0;
+    const int64_t lo   = window ? j0 : 0;
+    int64_t mn = n_kv, mx = 0;
+    if (lo < run.n1) {     // the part in the first run
+        mn = std::min(mn, run.h + lo);
+        mx = std::max(mx, run.h + std::min(last, run.n1 - 1) + 1);
+    }
+    if (last >= run.n1) {  // the part in the second run
+        mn = std::min(mn, run.h2 + std::max(lo, run.n1) - run.n1);
+        mx = std::max(mx, run.h2 + last - run.n1 + 1);
+    }
+    if (!window) {         // the cells of earlier passes are visible too, wherever they are
+        mn = 0;
+        mx = std::max(mx, run.out_max_p1);
+    }
+    c0 = mn / pad * pad;
+    c1 = std::min(n_kv, (mx + pad - 1) / pad * pad);
 }

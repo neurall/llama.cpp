@@ -1971,14 +1971,14 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
     return res;
 }
 
-// fork: the ubatch's first cell when build_attn's query blocks (relative bias) may cut their K/V range on it (-1: they read all cells): flash attention
+// fork: where the ubatch's tokens sit when build_attn's query blocks (relative bias) may cut their K/V range on it (h = -1: they read all cells): flash attention
 // (V cells in dim 2), causal, one stream, and a mask over all of K's cells (a mask narrower than K is a trimmed start to the kernels, kq_mask_k0)
-static int32_t rel_run_head_fork(const llama_kv_cache_context * kv, const ggml_tensor * raw, const llama_ubatch & ubatch, const llama_cparams & cparams, bool & older) {
-    older = false;
-    if (!raw || !cparams.flash_attn || !cparams.causal_attn || raw->ne[3] != 1 || raw->ne[0] != (int64_t) kv->get_n_kv()) {
-        return -1;
+static llama_kv_run_fork rel_run_fork(const llama_kv_cache_context * kv, const ggml_tensor * raw, const llama_ubatch & ubatch, const llama_cparams & cparams) {
+    llama_kv_run_fork run;
+    if (raw && cparams.flash_attn && cparams.causal_attn && raw->ne[3] == 1 && raw->ne[0] == (int64_t) kv->get_n_kv()) {
+        kv->get_ubatch_run_fork(ubatch, run);
     }
-    return kv->get_ubatch_run_fork(ubatch, older);
+    return run;
 }
 
 void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch) {
@@ -2055,9 +2055,8 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
 
     res &= can_reuse_kq_mask(inp_attn->self_attn_mask.raw, attn_ctx->get_base(), params.ubatch, params.cparams);
 
-    if (run_used) {   // fork: the blocks' K/V ranges were cut for this run of cells
-        bool older = false;
-        res &= rel_run_head_fork(attn_ctx->get_base(), inp_attn->self_attn_mask.raw, params.ubatch, params.cparams, older) == run_head && older == run_older;
+    if (run_used) {   // fork: the blocks' K/V ranges were cut for these cells
+        res &= rel_run_fork(attn_ctx->get_base(), inp_attn->self_attn_mask.raw, params.ubatch, params.cparams) == run;
     }
 
     if (self_rel_pos) {
@@ -2074,9 +2073,8 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
 
     res &= can_reuse_kq_mask(inp_attn->self_attn_mask_swa.raw, attn_ctx->get_swa(), params.ubatch, params.cparams);
 
-    if (run_used_swa) {
-        bool older = false;
-        res &= rel_run_head_fork(attn_ctx->get_swa(), inp_attn->self_attn_mask_swa.raw, params.ubatch, params.cparams, older) == run_head_swa && older == run_older_swa;
+    if (run_used_swa) {   // fork: the blocks' K/V ranges were cut for these cells
+        res &= rel_run_fork(attn_ctx->get_swa(), inp_attn->self_attn_mask_swa.raw, params.ubatch, params.cparams) == run_swa;
     }
 
     if (self_rel_pos_swa) {
@@ -6775,8 +6773,8 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
         ggml_set_input(inp->self_tok_pos);
         ggml_set_name(inp->self_tok_pos, "attn_inp_tok_pos");
 
-        inp->run_head     = rel_run_head_fork(attn_ctx->get_base(), inp->inp_attn->self_attn_mask.raw,     ubatch, cparams, inp->run_older);
-        inp->run_head_swa = rel_run_head_fork(attn_ctx->get_swa(),  inp->inp_attn->self_attn_mask_swa.raw, ubatch, cparams, inp->run_older_swa);
+        inp->run     = rel_run_fork(attn_ctx->get_base(), inp->inp_attn->self_attn_mask.raw,     ubatch, cparams);
+        inp->run_swa = rel_run_fork(attn_ctx->get_swa(),  inp->inp_attn->self_attn_mask_swa.raw, ubatch, cparams);
     }
 
     return (llm_graph_input_mem_hybrid_iswa_rel *) res->add_input(std::move(inp));
@@ -6819,12 +6817,11 @@ ggml_tensor * llm_graph_context::build_attn(
         kv_pos = ggml_view_1d(ctx0, kv_pos, n_kv, (kv_pos->ne[0] - n_kv)*kv_pos->nb[0]);
     }
 
-    // fork: a block of queries reads cells [c0, c1) only: they end at the block's last token (causal) and, on a sliding-window layer, start at the
-    // first cell its first token still sees. Valid when the ubatch's cells are one run at consecutive positions with nothing used past it
-    // (llama_kv_cache::ubatch_run_fork); the cut cells are masked for every query of the block, so the scores are unchanged. On the K stride of
-    // the flash attention kernels and of get_n_kv's padding (256), so the views keep their aligned path. Without a run: all n_kv cells as before
-    const int64_t run_h_cut = n_stream == 1 && kv_pos ? (is_swa ? inp->run_head_swa : inp->run_head) : -1;
-    const bool    run_older = is_swa ? inp->run_older_swa : inp->run_older;
+    // fork: a block of queries reads cells [c0, c1) only (llama_kv_block_cells_fork): of the pass's own cells nothing past the block's last token, and on a
+    // sliding-window layer nothing before the first token its first query still sees. The cut cells are masked for every query of the block, so the
+    // scores are unchanged. Without a run of cells (h < 0): all n_kv cells as before
+    const llama_kv_run_fork & run = is_swa ? inp->run_swa : inp->run;
+    const bool run_cut = n_stream == 1 && kv_pos && run.h >= 0;
 
     // the mask of queries [t0, t0 + nt): their bias gathered by distance, plus the causal / window mask, one head per plane
     auto mask_of = [&](int64_t t0, int64_t nt, ggml_tensor * after, int64_t & c0) {
@@ -6834,13 +6831,13 @@ ggml_tensor * llm_graph_context::build_attn(
         }
         c0 = 0;
         int64_t c1 = n_kv;
-        if (run_h_cut >= 0 && nt < n_tokens) {
-            llama_kv_block_cells_fork(run_h_cut, t0, nt, n_kv, is_swa && hparams.swa_type == LLAMA_SWA_TYPE_STANDARD ? (int64_t) hparams.n_swa : 0, run_older, llama_kv_cache::n_pad_cells, c0, c1);
+        if (run_cut && nt < n_tokens) {
+            llama_kv_block_cells_fork(run, t0, nt, n_kv, is_swa && hparams.swa_type == LLAMA_SWA_TYPE_STANDARD ? (int64_t) hparams.n_swa : 0, llama_kv_cache::n_pad_cells, c0, c1);
             if (c1 - c0 < n_kv) {
                 (is_swa ? inp->run_used_swa : inp->run_used) = true;
-                static bool said[2] = { false, false };
-                if (!said[is_swa]) {
-                    said[is_swa] = true;
+                static int64_t said[2] = { -1, -1 };   // once per layer kind and cell count: the pass's last block (a window layer's cut is at both ends there)
+                if (t0 + nt >= n_tokens && said[is_swa] != n_kv) {
+                    said[is_swa] = n_kv;
                     LLAMA_LOG_WARN("%s: fork: query block cut (%s layers): layer %d, queries [%lld, %lld) read cells [%lld, %lld), %lld of %lld\n", __func__,
                             is_swa ? "SWA" : "full", il, (long long) t0, (long long) (t0 + nt), (long long) c0, (long long) c1, (long long) (c1 - c0), (long long) n_kv);
                 }

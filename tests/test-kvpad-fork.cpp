@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <set>
+#include <vector>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 
@@ -80,40 +81,65 @@ int main() {
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 768) == 768);     // the ring's own laid rows: none past them
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 768) <= 768);
     }
-    {   // the cells a block of queries reads: every cell one of its queries can see is inside, the ends are on the 256 stride and inside the graph's cells
-        int n = 0;
-        for (int64_t h : {0, 1, 255, 256, 3000, 12000}) {
-            for (int64_t n_tok : {300, 1000, 4000}) {
-                for (int64_t n_swa : {0, 64, 1024}) {
-                    for (int older = 0; older < 2; ++older) {
-                        const int64_t n_kv = (h + n_tok + 255) / 256 * 256;
-                        for (int64_t nt : {64, 128}) {
-                            for (int64_t t0 = 0; t0 < n_tok; t0 += nt) {
-                                const int64_t nb = std::min<int64_t>(nt, n_tok - t0);
-                                int64_t c0 = -1, c1 = -1;
-                                llama_kv_block_cells_fork(h, t0, nb, n_kv, n_swa, older != 0, 256, c0, c1);
-                                CHECK(c0 >= 0 && c0 < c1 && c1 <= n_kv && c0 % 256 == 0 && (c1 % 256 == 0 || c1 == n_kv));
-                                // the first and last cell any query of the block sees: cells before h are older positions (older) or unknown ones (all visible)
-                                const int64_t q_first = t0, q_last = t0 + nb - 1;
-                                int64_t lo = h + std::max<int64_t>(0, n_swa > 0 ? q_first - n_swa + 1 : 0);
-                                if (h > 0 && (n_swa == 0 || !older || q_first - n_swa + 1 <= 0)) { lo = 0; }
-                                const int64_t hi = h + q_last;
-                                CHECK(c0 <= lo && hi < c1);
-                                n++;
+    {   // the cells a block of queries reads, against a cache laid out cell by cell: every cell one of its queries can see is inside [c0, c1)
+        struct lay { int64_t n_kv, h, n1, h2, n_tok, n_old; bool old_after; };
+        int n = 0, cut = 0;
+        for (const lay & L : { lay{ 4096,     0,  3000,     0,  3000,    0, false },     // a first pass
+                               lay{24064, 12000, 11983,     0, 11983, 12000, false },    // a second pass behind the first (full layers)
+                               lay{13056,     0, 10976, 12000, 11983,  1024, true  },    // a sliding-window ring: from cell 0 again, over the live window at 10976 .. 11999
+                               lay{ 4096,   300,   500,  1500,  1200,  300,  false },    // two runs, older cells before them
+                               lay{ 4096,  1000,   700,     0,  1000,  200,  true  } }) {// the second run before the first, older cells past both
+            for (int64_t n_swa : {0, 64, 1024}) {
+                for (int stale = 0; stale < 2; ++stale) {   // stale: one cell outside the pass holds a position that is not older (no window cut then)
+                    const int64_t pos0 = 50000;
+                    std::vector<int64_t> pos(L.n_kv, -1);   // -1: empty
+                    llama_kv_run_fork run;
+                    run.h = L.h; run.n1 = L.n1; run.h2 = L.h2; run.older = true;
+                    for (int64_t j = 0; j < L.n_tok; ++j) { pos[j < L.n1 ? L.h + j : L.h2 + (j - L.n1)] = pos0 + j; }
+                    for (int64_t i = 0, c = L.old_after ? L.n_kv - 1 : 0; i < L.n_old; c += L.old_after ? -1 : 1) {   // the older cells: the free ones from one end
+                        if (pos[c] < 0) { pos[c] = pos0 - 1 - i; ++i; if (L.old_after && run.out_max_p1 == 0) { run.out_max_p1 = c + 1; } if (!L.old_after) { run.out_max_p1 = c + 1; } }
+                    }
+                    if (L.old_after && L.n_old > 0) {   // the ring's shape: the window right behind the first run
+                        std::fill(pos.begin(), pos.end(), -1);
+                        for (int64_t j = 0; j < L.n_tok; ++j) { pos[j < L.n1 ? L.h + j : L.h2 + (j - L.n1)] = pos0 + j; }
+                        int64_t c = L.h + L.n1, i = 0; run.out_max_p1 = 0;
+                        for (; i < L.n_old && c < L.n_kv; ++c) { if (pos[c] < 0) { pos[c] = pos0 - L.n_old + i; ++i; run.out_max_p1 = c + 1; } }
+                    }
+                    if (stale && run.out_max_p1 > 0) { pos[run.out_max_p1 - 1] = pos0; run.older = false; }
+                    for (int64_t nt : {128, 256}) {
+                        for (int64_t t0 = 0; t0 < L.n_tok; t0 += nt) {
+                            const int64_t nb = std::min<int64_t>(nt, L.n_tok - t0);
+                            int64_t c0 = -1, c1 = -1;
+                            llama_kv_block_cells_fork(run, t0, nb, L.n_kv, n_swa, 256, c0, c1);
+                            CHECK(c0 >= 0 && c0 < c1 && c1 <= L.n_kv && c0 % 256 == 0 && (c1 % 256 == 0 || c1 == L.n_kv));
+                            for (int64_t c = 0; c < L.n_kv; ++c) {
+                                if (pos[c] < 0 || (c >= c0 && c < c1)) { continue; }
+                                // outside the range: no query of the block may see the cell (causal, and inside the window when there is one)
+                                const int64_t q_lo = pos0 + t0, q_hi = pos0 + t0 + nb - 1;
+                                const bool seen = pos[c] <= q_hi && (n_swa == 0 || std::max(q_lo, pos[c]) - pos[c] < n_swa);
+                                CHECK(!seen);
                             }
+                            n++; cut += c1 - c0 < L.n_kv;
                         }
                     }
                 }
             }
         }
-        CHECK(n > 1000);
+        CHECK(n > 1000 && cut > n / 2);
+        llama_kv_run_fork r2; r2.h = 12000; r2.n1 = 11983; r2.out_max_p1 = 12000; r2.older = true;   // Inkling 2 Mini, second pass of 12000, base cache
         int64_t c0, c1;
-        llama_kv_block_cells_fork(12000, 4096, 128, 24064, 1024, true, 256, c0, c1);   // Inkling 2 Mini, second pass of 12000, a window layer: 1536 of 24064 cells
-        CHECK(c0 == 14848 && c1 == 16384);
-        llama_kv_block_cells_fork(12000, 4096, 128, 24064, 0, true, 256, c0, c1);      // a full layer: up to the block's end
+        llama_kv_block_cells_fork(r2, 4096, 128, 24064, 0, 256, c0, c1);      // a full layer: up to the block's end
         CHECK(c0 == 0 && c1 == 16384);
-        llama_kv_block_cells_fork(12000, 4096, 128, 24064, 1024, false, 256, c0, c1);  // cells before the pass may hold any position: from cell 0
-        CHECK(c0 == 0 && c1 == 16384);
+        llama_kv_run_fork rr; rr.h = 0; rr.n1 = 10976; rr.h2 = 12000; rr.out_max_p1 = 12000; rr.older = true;   // the same pass in the sliding-window ring
+        llama_kv_block_cells_fork(rr, 4096, 128, 13056, 1024, 256, c0, c1);   // 1280 of 13056 cells
+        CHECK(c0 == 3072 && c1 == 4352);
+        llama_kv_block_cells_fork(rr, 0, 128, 13056, 1024, 256, c0, c1);      // the first queries still see the window of the pass before
+        CHECK(c0 == 0 && c1 == 12032);
+        llama_kv_block_cells_fork(rr, 11008, 128, 13056, 1024, 256, c0, c1);  // over the jump: both ends of it
+        CHECK(c0 == 9984 && c1 == 12288);
+        rr.older = false;
+        llama_kv_block_cells_fork(rr, 4096, 128, 13056, 1024, 256, c0, c1);   // another cell may hold any position: from cell 0, past every used cell
+        CHECK(c0 == 0 && c1 == 12032);
     }
     printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias\n");
     return 0;

@@ -2545,26 +2545,39 @@ uint32_t llama_kv_cache::kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) cons
 }
 
 // fork: host-memory KV is excluded: its attention may run off the card on kernels that take whole masks, and each block's view would be a copy of its own
-int32_t llama_kv_cache::ubatch_run_fork(const slot_info & sinfo, const llama_ubatch & ubatch, bool & older) const {
-    older = false;
+bool llama_kv_cache::ubatch_run_fork(const slot_info & sinfo, const llama_ubatch & ubatch, llama_kv_run_fork & run) const {
+    run = llama_kv_run_fork();
     if (v_cells.size() != 1 || kv_rev || llama_moe_cache_kv_any_host_fork() || ubatch.n_pos != 1 || ubatch.n_tokens == 0 || sinfo.n_stream() != 1 || sinfo.idxs[0].size() != ubatch.n_tokens) {
-        return -1;
+        return false;
     }
     const auto & cells = v_cells[0];
-    const uint32_t h = sinfo.idxs[0][0];
-    for (uint32_t i = 1; i < ubatch.n_tokens; ++i) {
-        if (sinfo.idxs[0][i] != h + i || ubatch.pos[i] != ubatch.pos[0] + (llama_pos) i) {
-            return -1;
+    const auto & idxs  = sinfo.idxs[0];
+    const uint32_t n = ubatch.n_tokens;
+    uint32_t n1 = n;   // the first token of the second run
+    for (uint32_t i = 1; i < n; ++i) {
+        if (ubatch.pos[i] != ubatch.pos[0] + (llama_pos) i) {
+            return false;
+        }
+        if (idxs[i] != idxs[i - 1] + 1) {
+            if (n1 != n) {
+                return false;   // a third run
+            }
+            n1 = i;
         }
     }
-    if (cells.used_max_p1() > h + ubatch.n_tokens) {   // a used cell past the run could be visible to any token
-        return -1;
+    const uint32_t h = idxs[0], h2 = n1 < n ? idxs[n1] : 0;
+    const auto own = [&](uint32_t c) { return (c >= h && c < h + n1) || (n1 < n && c >= h2 && c < h2 + (n - n1)); };
+    bool older = true;
+    uint32_t out_max_p1 = 0;
+    for (uint32_t c = 0, e = cells.used_max_p1(); c < e; ++c) {
+        if (own(c) || cells.is_empty(c)) {
+            continue;
+        }
+        out_max_p1 = c + 1;
+        older = older && cells.pos_get(c) < ubatch.pos[0];
     }
-    older = true;
-    for (uint32_t c = 0; c < h && older; ++c) {
-        older = cells.is_empty(c) || cells.pos_get(c) < ubatch.pos[0];
-    }
-    return (int32_t) h;
+    run.h = h; run.n1 = n1; run.h2 = h2; run.out_max_p1 = out_max_p1; run.older = older;
+    return true;
 }
 
 void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn, uint32_t k0) const {
@@ -4099,9 +4112,9 @@ uint32_t llama_kv_cache_context::get_kq_mask_k0() const {
     return sinfos.empty() ? 0 : kv->kq_mask_k0(sinfos[i_cur], get_n_kv());
 }
 
-int32_t llama_kv_cache_context::get_ubatch_run_fork(const llama_ubatch & ubatch, bool & older) const {
-    older = false;
-    return sinfos.empty() ? -1 : kv->ubatch_run_fork(sinfos[i_cur], ubatch, older);
+bool llama_kv_cache_context::get_ubatch_run_fork(const llama_ubatch & ubatch, llama_kv_run_fork & run) const {
+    run = llama_kv_run_fork();
+    return !sinfos.empty() && kv->ubatch_run_fork(sinfos[i_cur], ubatch, run);
 }
 
 void llama_kv_cache_context::set_input_attn_mask_f32(float * data, int64_t n_kv, int64_t n_stream, const llama_ubatch * ubatch,
