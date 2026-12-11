@@ -44,6 +44,15 @@ int main() {
     CHECK(fa_kernels_bytes_fork(all, 0, fa_set) == all);         // not measured: every kernel
     CHECK(fa_kernels_bytes_fork(all, 3000 * MiB, fa_set) == all); // a measure that cannot be: every kernel
 
+    // the loader's layer split by free memory while the lazy probe held 1.26 GiB on CUDA0 (Qwen3.8 14k, 49 layers on two 6.8 GiB simulated cards, 2026-12-11):
+    // 22 layers on CUDA0 where the release put 25 (load_tensors: the first card takes the layers il with il / n < its share of the free memory)
+    {
+        const size_t GiB = 1ull << 30, tot = 24 * GiB, f1 = (size_t) (6.8 * GiB), held = (size_t) (1.26 * GiB), f0 = f1 - held;
+        auto first = [](double a, double b) { int n = 0; for (int il = 0; il < 49; ++il) { if ((double) il / 49 < a / (a + b)) { n++; } } return n; };
+        CHECK(first((double) f0, (double) f1) == 22);                                                                   // the old reading
+        CHECK(first((double) vram_free_seen_fork(f0, tot, held), (double) vram_free_seen_fork(f1, tot, 0)) == 25);       // the probe's hold counted as free
+        CHECK(vram_free_seen_fork(tot - 1, tot, held) == tot);
+    }
     if (g_fail) { fprintf(stderr, "test-fa-set-fork: %d failed\n", g_fail); return 1; }
     printf("test-fa-set-fork: ok\n");
     return 0;

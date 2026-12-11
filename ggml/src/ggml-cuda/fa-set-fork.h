@@ -53,3 +53,10 @@ static inline size_t fa_kernels_bytes_fork(size_t all, size_t fa_all, size_t fa_
     if (fa_all == 0 || fa_all > all) { return all; }
     return all - fa_all + (fa_set < fa_all ? fa_set : fa_all);
 }
+
+// free VRAM as the run's decisions read it: what the card reports plus what this program's own probe processes hold on it while they run (they exit
+// within seconds; the loader's layer split and the context size read free memory meanwhile), at most the card's total
+static inline size_t vram_free_seen_fork(size_t free, size_t total, size_t probe_held) {
+    const size_t f = free + probe_held;
+    return f < total ? f : total;
+}
