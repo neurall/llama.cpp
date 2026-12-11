@@ -5438,6 +5438,11 @@ def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
             row["note"] = "GARBAGE: NaN logits, one repeated token | " + str(row.get("note") or "")
             print(f"GARBAGE ANSWER {str(row.get('output') or '').strip()[:24]!r}: NaN logits, row stored as failed, its speeds mean nothing", flush=True)
             break
+        if test == "paris" and "paris" not in str(row.get("output") or "").lower():   # user 2026-12-11: the paris smoke passes only when the answer names Paris (any case); no judge needed
+            row["ok"] = 0
+            row["note"] = "PARIS: the answer does not name Paris | " + str(row.get("note") or "")
+            print(f"PARIS FAIL {str(row.get('output') or '').strip()[:60]!r}: row stored as failed", flush=True)
+            break
         loop = not KEEP_LOOPS and (row.get("loop_abort") or is_loop(row.get("output")))
         if not loop:
             break
