@@ -2081,6 +2081,9 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
     if (run_used_swa) {   // fork: the blocks' K/V ranges were cut for these cells
         res &= rel_run_fork(attn_ctx->get_swa(), inp_attn->self_attn_mask_swa.raw, params.ubatch, params.cparams) == run_swa;
     }
+    if (inp_attn->blk_used_swa) {   // the window blocks of the indexed-bias path
+        res &= rel_run_fork(attn_ctx->get_swa(), inp_attn->self_attn_mask_swa.raw, params.ubatch, params.cparams) == inp_attn->blk_run_swa;
+    }
 
     if (self_rel_pos_swa) {
         res &= self_rel_pos_swa->ne[0] == attn_ctx->get_swa()->get_n_kv();
@@ -6015,7 +6018,11 @@ static ggml_tensor * build_attn_iswa_impl(
         // can reach (llama_kv_block_cells_fork) with that part of the mask; the block size from the measured attention costs
         // (llama_dsplit_att_block_fork). The cut cells are masked for every query of the block: the scores are unchanged.
         std::function<ggml_tensor * (int64_t, int64_t, ggml_tensor *, int64_t &)> swa_block;
-        if (!mask_block && is_swa && kq_mask && !kv_rows && !bias && !bias_idxs && !v_mla && !use_kv_cur && cparams.flash_attn && inp->blk_run_swa.h >= 0 &&
+        // an indexed bias (Inkling 2 with --moe ink-fa-bias=1) goes with its block: the queries' tables, the cells' part of the indices
+        const bool bias_ok = (!bias && !bias_idxs) || (bias && bias_idxs && bias_idxs->type == GGML_TYPE_I32 && bias->ne[2] == n_q && bias->ne[3] == 1 &&
+                bias_idxs->ne[0] == k->ne[2] && bias_idxs->ne[1] == n_q && bias_idxs->ne[2] == 1 && bias_idxs->ne[3] == 1);
+        ggml_tensor * idxs_all = nullptr;
+        if (!mask_block && is_swa && kq_mask && !kv_rows && bias_ok && !v_mla && !use_kv_cur && cparams.flash_attn && inp->blk_run_swa.h >= 0 &&
                 hparams.swa_type == LLAMA_SWA_TYPE_STANDARD && kq_mask->type == GGML_TYPE_F16 && kq_mask->ne[1] == n_q && kq_mask->ne[2] == 1 && kq_mask->ne[3] == 1 &&
                 kq_mask->ne[0] == k->ne[2] && v->nb[1] <= v->nb[2]) {
             const int64_t b = llama_dsplit_att_block_fork();
@@ -6023,6 +6030,9 @@ static ggml_tensor * build_attn_iswa_impl(
                 n_block = b;
                 // one copy of the mask on the layer's card, the blocks view it (a view of a graph input is a split input of its own, see build_attn below)
                 ggml_tensor * m_all = ggml_cont(ctx0, kq_mask);
+                if (bias_idxs) {
+                    idxs_all = ggml_cont(ctx0, bias_idxs);
+                }
                 const int64_t n_kv = kq_mask->ne[0];
                 swa_block = [=, &gctx](int64_t t0, int64_t nt, ggml_tensor *, int64_t & c0) {
                     int64_t c1 = n_kv;
@@ -6059,7 +6069,13 @@ static ggml_tensor * build_attn_iswa_impl(
                     k_b = ggml_view_4d(ctx0, k, k->ne[0], k->ne[1], m_b->ne[0], k->ne[3], k->nb[1], k->nb[2], k->nb[3], c0*k->nb[2]);
                     v_b = ggml_view_4d(ctx0, v, v->ne[0], v->ne[1], m_b->ne[0], v->ne[3], v->nb[1], v->nb[2], v->nb[3], c0*v->nb[2]);
                 }
-                ggml_tensor * o_b = gctx.build_attn_mha(q_b, k_b, v_b, m_b, kv_rows, nullptr, nullptr, sinks, v_mla, 0, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
+                ggml_tensor * bias_b = nullptr;
+                ggml_tensor * idxs_b = nullptr;
+                if (idxs_all) {   // the window blocks under an indexed bias
+                    bias_b = ggml_view_3d(ctx0, bias, bias->ne[0], bias->ne[1], nt, bias->nb[1], bias->nb[2], t0*bias->nb[2]);
+                    idxs_b = ggml_cont(ctx0, ggml_view_2d(ctx0, idxs_all, m_b->ne[0], nt, idxs_all->nb[1], t0*idxs_all->nb[1] + c0*idxs_all->nb[0]));
+                }
+                ggml_tensor * o_b = gctx.build_attn_mha(q_b, k_b, v_b, m_b, kv_rows, bias_b, idxs_b, sinks, v_mla, 0, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
                 outs.push_back(o_b);
             }
             // the blocks' outputs joined pairwise: a chain of concats copied the growing output once per block (a 12000-token pass in 94 blocks of 128:
@@ -6815,6 +6831,9 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
         inp->self_rel_pos_swa = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, attn_ctx->get_swa()->get_n_kv(), ubatch.n_tokens);
         ggml_set_input(inp->self_rel_pos_swa);
         ggml_set_name(inp->self_rel_pos_swa, "attn_inp_rel_pos_swa");
+
+        // fork: the window layers of the indexed-bias path attend in blocks over their own cells (build_attn_iswa_impl; one stream: rel_run_fork)
+        inp->inp_attn->blk_run_swa = rel_run_fork(attn_ctx->get_swa(), inp->inp_attn->self_attn_mask_swa.raw, ubatch, cparams);
     } else {   // fork: one stream, positions only (ggml_rel_bias_mask computes the distances)
         inp->self_kv_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, attn_ctx->get_base()->get_n_kv());
         ggml_set_input(inp->self_kv_pos);
