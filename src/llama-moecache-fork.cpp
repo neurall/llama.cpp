@@ -14120,9 +14120,29 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             if (pool_on && room_capable(buft, free)) {
                 // the tail area: what every kernel of this build takes on this card with this CUDA and driver, measured by two probe processes started at the
                 // placement decision (never stored: a stored need was far under what a new shape took, glm-i 24 vs 94 MiB, and a new CUDA needs other memory)
-                typedef size_t (*kbytes_t)(int);
-                auto kb = (kbytes_t) llama_fork_proc_dev(dev, "ggml_backend_fork_kernels_bytes_fork");
-                area = kb ? kb(llama_fork_dev_index(dev)) : 0;
+                // only the kernels this run can call (ggml_backend_cuda_kernels_bytes_set_fork): the flash-attention instances of the model's head sizes and its
+                // caches' K/V types and tiers (kvx_fa_spec). "all" unless the server said no other model runs beside this one (--moe fa-set=model: no draft, no
+                // mmproj): their heads and caches are not this model's
+                static const std::string fa_spec = [&] {
+                    const char * fs = moe_opt("fa-set");
+                    if (!fs || strcmp(fs, "model") != 0) { return std::string("all"); }
+                    const auto & hp = model.hparams;
+                    std::vector<std::pair<int, int>> dims, types;
+                    if (!hp.is_mla() && hp.n_lora_kv == 0) {
+                        for (uint32_t il = 0; il < hp.n_layer(); ++il) {
+                            if (!hp.is_recr(il) && hp.has_kv(il)) { dims.push_back({ (int) hp.n_embd_head_k(il), (int) hp.n_embd_head_v(il) }); }
+                        }
+                    }
+                    {
+                        std::lock_guard<std::mutex> klk(g_kvt_mtx);
+                        for (const auto & r : g_kvt) { types.push_back({ (int) r.type_k, (int) r.type_v }); }
+                    }
+                    const char * lst = moe_opt("kv-fallback");
+                    return kvx_fa_spec(dims, types, kvx_allowed(lst ? lst : KVX_DEFAULT));
+                }();
+                typedef size_t (*kbytes_t)(int, const char *);
+                auto kb = (kbytes_t) llama_fork_proc_dev(dev, "ggml_backend_fork_kernels_bytes_set_fork");
+                area = kb ? kb(llama_fork_dev_index(dev), fa_spec.c_str()) : 0;
                 if (area > 0) {
                     // free VRAM as of now: the loader pinned on while the probe ran, and every pin takes page tables on every card (cuda_room_tail read it 12.7 s
                     // early and asked for 19153 MiB that were no longer there: "cache disabled"). The pins still to come stay free beside the pool, computed
@@ -14804,7 +14824,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 ap.room_lo = ap.room_lo_want = lo;
                                 ap.room_unmapped = u;
                                 ap.room_max = std::max(ap.room_max, ap.tail_real - lo);
-                                LLAMA_LOG_WARN("moe-cache: tail area on %s: CUDA's room from the start, %zu blocks (%.0f MiB unmapped: every kernel of this build %.0f MiB, "
+                                LLAMA_LOG_WARN("moe-cache: tail area on %s: CUDA's room from the start, %zu blocks (%.0f MiB unmapped: the kernels this run can call %.0f MiB, "
                                         "%.0f MiB of page tables for the %.1f GiB the loader still pins%s)\n", ggml_backend_buft_name(buft), (size_t) ((ap.tail_real - lo) / lc.B),
                                         u / 1048576.0, sz_area / 1048576.0, sz_pins / 1048576.0, sz_pins / 8.0 * 4096 / 1073741824.0, u > want0
                                         ? ", more: the driver could not back it (VRAM taken since the sizing)" : "");

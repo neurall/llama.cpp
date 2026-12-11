@@ -1516,6 +1516,11 @@ private:
         if (spec_mtp && llama_moe_get_opt("mtp-fold") == nullptr) {
             llama_moe_set_opt("mtp-fold", "1");
         }
+        // fork: no draft model and no mmproj: only this model's attention runs, so CUDA's tail area of the expert pool holds the flash-attention instances of its
+        // head sizes and KV types only, not all of the build's (1982 of 2068 MiB on a 3090: Qwen3.8 14k ran 5 passes where 2 fit, 2026-12-11)
+        if (!has_mmproj && !has_draft && llama_moe_get_opt("fa-set") == nullptr) {
+            llama_moe_set_opt("fa-set", "model");
+        }
 
         if (callback_state) {
             std::vector<std::string> stages = {"text_model"};
