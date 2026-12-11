@@ -18,6 +18,7 @@ public:
     bool visit_tensors_fork(const std::function<void(ggml_tensor *)> & f) const override {
         return kv_base->visit_tensors_fork(f) && kv_swa->visit_tensors_fork(f);
     }
+    void ring_trim_fork() override { kv_swa->ring_trim_fork(); }   // fork: the window cache clears what left the window
 
     llama_kv_cache_iswa(
             const llama_model & model,

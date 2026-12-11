@@ -7,6 +7,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 // The pad of a one-token pass from what a rebuild costs against a token (both measured by the context, microseconds): one rebuild per pad tokens may take half
 // a percent of the decode time. 256 (the rule for every other pass) until both are known. Never past 2048: the cells past the ones in use are read and masked,
@@ -103,4 +104,23 @@ static inline void llama_kv_block_cells_fork(const llama_kv_run_fork & run, int6
     }
     c0 = mn / pad * pad;
     c1 = std::min(n_kv, (mx + pad - 1) / pad * pad);
+}
+
+// Where a pass of n tokens goes in a sliding-window ring whose cells live in the expert pool. Its last n_tail tokens (the window: all the next pass and
+// the answer still see) take the lowest run of free cells, the tokens before them the lowest run among the rest. Once the pass is done every cell above
+// the window is out of it and is cleared (llama_kv_cache::ring_trim_fork), so the answer's passes read a ring of about the window, whatever the length
+// of the prompt pass was: Inkling 2 Mini after 2 passes of 12000 read 13056 ring cells a token in 40 layers, after 6 passes of 4000 5120
+// (2026-12-11: 65 against 77 answer t/s). usable: the cell is empty or out of every window. False: no two such runs (the caller's own search).
+static inline bool llama_kv_ring_place_fork(const std::vector<bool> & usable, uint32_t n, uint32_t n_tail, uint32_t & h_body, uint32_t & h_tail) {
+    if (n_tail == 0 || n <= n_tail) { return false; }
+    const uint32_t size = (uint32_t) usable.size();
+    const auto first_run = [&](uint32_t len, uint32_t skip0, uint32_t skip1, uint32_t & h) {   // the lowest run of len usable cells outside [skip0, skip1)
+        uint32_t run = 0;
+        for (uint32_t c = 0; c < size; ++c) {
+            run = usable[c] && (c < skip0 || c >= skip1) ? run + 1 : 0;
+            if (run == len) { h = c + 1 - len; return true; }
+        }
+        return false;
+    };
+    return first_run(n_tail, 0, 0, h_tail) && first_run(n - n_tail, h_tail, h_tail + n_tail, h_body);
 }

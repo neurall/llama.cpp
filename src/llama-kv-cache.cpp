@@ -67,6 +67,12 @@ static size_t tm_unit_fork(ggml_type t) { return ggml_is_quantized(t) ? std::lcm
 bool llama_moe_cache_kv_any_host_fork();   // llama-moecache-fork.cpp: a layer's KV lies in host memory (the RAM tier): its attention may run off the card, on kernels with whole masks
 void llama_moe_cache_mask_tail_fork();     // llama-moecache-fork.cpp: masks cover the pass's own cells: a pass's lend no longer grows with the cells (need_at_cells)
 bool llama_rel_fa_bias_opt_fork();         // llama-graph.cpp: --moe ink-fa-bias=1, a relative bias goes to flash attention as its indexed bias
+const char * moe_opt(const char * key);     // llama-moestate-fork.cpp
+// fork: --moe ring-low=0: the ring as before (a pass's cells in order from cell 0, cells out of the window kept until they are taken again)
+static bool kv_ring_low_fork() {
+    static const bool on = [] { const char * e = moe_opt("ring-low"); return !e || atoi(e) != 0; }();
+    return on;
+}
 // fork: --moe attn-split: the attention of some layer runs on several cards now (the dense split stays out, llm_graph_context::ds_plan)
 static std::atomic<bool> g_kv_parts_on_fork { false };
 void llama_kv_parts_on_set_fork(bool on) { g_kv_parts_on_fork.store(on); }
@@ -1503,6 +1509,21 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
             return { };
         }
 
+        // fork, kv-tail ring: a pass longer than the window puts its last window in the lowest free cells (llama_kv_ring_place_fork)
+        if (kv_tail_on && !cont && n_stream == 1 && n_seqs == 1 && n_swa > 0 && swa_type == LLAMA_SWA_TYPE_STANDARD && n_tokens > n_swa && !g_kv_restoring && kv_ring_low_fork()) {
+            std::vector<bool> usable(csize);
+            for (uint32_t idx = 0; idx < csize; ++idx) {
+                usable[idx] = cells.is_empty(idx) || (cells.seq_count(idx) == 1 &&
+                        llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(idx), cells.seq_pos_max(cells.seq_get(idx)) + 1));
+            }
+            uint32_t h_body = 0, h_tail = 0;
+            if (llama_kv_ring_place_fork(usable, n_tokens, n_swa, h_body, h_tail)) {
+                for (uint32_t i = 0; i < n_tokens - n_swa; ++i) { res.idxs[s].push_back(h_body + i); }
+                for (uint32_t i = 0; i < n_swa; ++i)            { res.idxs[s].push_back(h_tail + i); }
+                continue;
+            }
+        }
+
         uint32_t n_tested = 0;
 
         // for continuous slots, we test that all tokens in the ubatch fit, starting from the current head
@@ -1609,6 +1630,19 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
     }
 
     return res;
+}
+
+void llama_kv_cache::ring_trim_fork() {
+    if (other || !kv_tail_on || n_swa == 0 || swa_type == LLAMA_SWA_TYPE_NONE || v_cells.size() != 1 || !kv_ring_low_fork()) {
+        return;
+    }
+    auto & cells = v_cells[0];
+    for (uint32_t idx = 0, e = cells.used_max_p1(); idx < e; ++idx) {
+        if (!cells.is_empty(idx) && cells.seq_count(idx) == 1 &&
+                llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(idx), cells.seq_pos_max(cells.seq_get(idx)) + 1)) {
+            cells.rm(idx);
+        }
+    }
 }
 
 void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & ubatch) {

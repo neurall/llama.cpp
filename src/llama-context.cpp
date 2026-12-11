@@ -7816,6 +7816,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
 
+    if (memory) { memory->ring_trim_fork(); }   // fork: the call is computed: a sliding-window ring clears what left the window
+
     return 0;
 }
 
