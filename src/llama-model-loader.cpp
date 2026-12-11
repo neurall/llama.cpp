@@ -1955,6 +1955,13 @@ void llama_model_loader::done_getting_tensors(bool partial) const {
                 scale_name.resize(scale_name.size() - 7);
             }
             scale_name += ".scale";
+            // fork: a row-read (GET_ROWS) table with no scale in the file reads as scale 1, as before the scale check
+            // (Hy4 IQ2_AH per_layer_token_embd f8_e4m3); only matmul weights and stored scales must be created
+            if (!created.count(scale_name) && !matmul_weight_bufts.count(ggml_get_name(t)) && !get_tensor_meta(scale_name.c_str())) {
+                LLAMA_LOG_WARN("%s: %s (%s) has no weight scale and is not a matmul weight: read with scale 1\n",
+                    __func__, ggml_get_name(t), ggml_type_name(t->type));
+                continue;
+            }
             if (!created.count(scale_name)) {
                 throw std::runtime_error(format("tensor '%s' of type %s requires a weight scale, but '%s' is missing or not used by this architecture; re-convert the model",
                     ggml_get_name(t), ggml_type_name(t->type), scale_name.c_str()));
