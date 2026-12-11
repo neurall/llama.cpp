@@ -10176,7 +10176,7 @@ def cmd_calib(a):
         base = r["model"] + "-calibration"; name = f"{base}-{n}k-prompt"   # plain words (user: no -p<n> abbreviations in cell names)
         with open(os.path.join(here, "runs", "calib.csv"), "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(r.keys())); w.writeheader(); w.writerow(dict(r, name=name, test=f"pf{n}k1k", n="1"))
-        cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-nodl"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
+        cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-nodl", "-r", "1"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
         print(col(90, " ".join(cmd)), flush=True)
         if a.dry: return None
         st = os.path.join(QDIR, "calib-state.json")   # what `run status` shows for a calib: the model, its build, when it began and the probe now running
@@ -10194,7 +10194,7 @@ def cmd_calib(a):
         base = r["name"].rsplit("-", 1)[0]; name = f"{base}-a{n}"; ctx = int(n * 1100 + 2048)
         with open(os.path.join(here, "runs", "calib.csv"), "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(r.keys())); w.writeheader(); w.writerow(dict(r, name=name, test="pf2k1k", n="1", tokens="1", extra=f"--ctx {ctx}"))
-        cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-nodl"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
+        cmd = [sys.executable, os.path.join(here, "run.py"), "jobs", "calib", "-b", b, "-nodl", "-r", "1"] + (["-ng", str(a.n_gpus)] if a.n_gpus is not None else []) + list(getattr(a, "pass_args", None) or [])
         print(col(90, f"dry allocation of {ctx} tokens of context: " + " ".join(cmd)), flush=True)
         if a.dry: return False
         subprocess.call(cmd)
