@@ -117,6 +117,8 @@ struct llama_memory_i {
 
     // fork: visit every ggml tensor this memory owns (moving a layer between GPUs); false: this memory type is not covered
     virtual bool visit_tensors_fork(const std::function<void(ggml_tensor *)> & f) const { GGML_UNUSED(f); return false; }
+    // fork: a decode call is done: a sliding-window ring clears the cells that left the window (llama_kv_cache::ring_trim_fork)
+    virtual void ring_trim_fork() {}
     // fork (layer-major prompt): its contexts can replay a call's pass views for the later layers (replay_fork). False: the prompt runs in passes
     virtual bool can_replay_fork() const { return false; }
 

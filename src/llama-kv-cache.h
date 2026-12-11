@@ -235,6 +235,10 @@ public:
     // fork: the first cell the attention mask of this ubatch has to cover: every cell before it is visible to all its tokens
     uint32_t kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) const;
 
+    // fork: a sliding-window ring in the expert pool clears every cell that is out of its sequence's window (no later token sees it), so the ring's
+    // cells in use stay near the window and one-token passes read few cells (--moe ring-low=0: off, with the placement of llama_kv_ring_place_fork)
+    void ring_trim_fork() override;
+
     // fork: where the ubatch's tokens sit when they hold consecutive positions in one or two runs of cells (llama_kv_run_fork, llama-kvpad-fork.h), else
     // false (run.h = -1): the query blocks of a relative-bias pass cut their K/V range on it
     bool ubatch_run_fork(const slot_info & sinfo, const llama_ubatch & ubatch, llama_kv_run_fork & run) const;

@@ -141,6 +141,28 @@ int main() {
         llama_kv_block_cells_fork(rr, 4096, 128, 13056, 1024, 256, c0, c1);   // another cell may hold any position: from cell 0, past every used cell
         CHECK(c0 == 0 && c1 == 12032);
     }
+    {   // a pass in a sliding-window ring: its last window in the lowest free run, the tokens before it in the lowest run of the rest
+        uint32_t hb = 0, ht = 0;
+        std::vector<bool> u(13056, true);
+        CHECK(llama_kv_ring_place_fork(u, 12000, 1024, hb, ht) && ht == 0 && hb == 1024);          // an empty ring
+        for (uint32_t c = 0; c < 1024; ++c) { u[c] = false; }                                      // the window of the pass before in cells 0 .. 1023
+        CHECK(llama_kv_ring_place_fork(u, 11983, 1024, hb, ht) && ht == 1024 && hb == 2048);       // the second pass: above it, 2048 + 10959 <= 13056
+        std::fill(u.begin(), u.end(), true);
+        for (uint32_t c = 300; c < 1324; ++c) { u[c] = false; }                                    // an answer left the window in cells 300 .. 1323
+        CHECK(llama_kv_ring_place_fork(u, 5000, 1024, hb, ht) && ht == 1324 && hb == 2348);        // 300 free cells below it hold neither run
+        CHECK(llama_kv_ring_place_fork(u, 1200, 1024, hb, ht) && ht == 1324 && hb == 0);           // 176 tokens before the window fit below
+        CHECK(!llama_kv_ring_place_fork(u, 1024, 1024, hb, ht));                                    // no longer than the window: the caller's search
+        CHECK(!llama_kv_ring_place_fork(u, 13000, 1024, hb, ht));                                   // no room for two runs
+        // the runs never share a cell and stay inside the ring
+        for (uint32_t n : {1025u, 2048u, 6000u, 11000u}) {
+            if (llama_kv_ring_place_fork(u, n, 1024, hb, ht)) {
+                CHECK(ht + 1024 <= u.size() && hb + (n - 1024) <= u.size());
+                CHECK(hb + (n - 1024) <= ht || ht + 1024 <= hb);
+                for (uint32_t c = ht; c < ht + 1024; ++c) { CHECK(u[c]); }
+                for (uint32_t c = hb; c < hb + n - 1024; ++c) { CHECK(u[c]); }
+            }
+        }
+    }
     printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias\n");
     return 0;
 }
