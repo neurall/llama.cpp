@@ -2050,6 +2050,16 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     std::vector<std::string> unknown;
     std::vector<int> allowed = kvx_allowed(list, &unknown);
     if (model.arch == LLM_ARCH_ERNIE5_5) { allowed = { 0 }; }   // fork: its MLA layers read K unquantized (src/models/ernie5-5.cpp): f16 only, the passes shrink instead
+    {   // fork: a tier whose K-V pair the CUDA build has no flash-attention kernel for would run attention on the CPU: left out (the default list never names one)
+        std::vector<int> unbuilt;
+        allowed = kvx_drop_unbuilt(allowed, llama_fork_fa_quants(), &unbuilt);
+        static bool warned_unbuilt = false;
+        if (!unbuilt.empty() && !warned_unbuilt) {
+            warned_unbuilt = true;
+            std::string w; for (int t : unbuilt) { w += (w.empty() ? "" : ", ") + std::string(KVX_WORD[t]); }
+            LLAMA_LOG_WARN("%s: --moe kv-fallback=%s: tier %s left out: this build has no flash-attention kernel for its K-V pair (GGML_CUDA_FA_QUANTS=%s)\n", __func__, list.c_str(), w.c_str(), llama_fork_fa_quants().c_str());
+        }
+    }
     static bool warned_list = false;
     if (!unknown.empty() && !warned_list) {   // once: the words that are no tier (k8v8, k4v4, ram, or none) are left out
         warned_list = true;
@@ -10029,6 +10039,14 @@ llama_context * llama_init_from_model(
         return nullptr;
     }
 
+    {   // fork: an explicit -ctk/-ctv pair the CUDA build compiled no flash-attention kernel for runs attention on the CPU: say so once
+        const std::string & fa = llama_fork_fa_quants();
+        const std::string pair = std::string(ggml_type_name(params.type_k)) + "-" + ggml_type_name(params.type_v);
+        if (!fa.empty() && fa != "all" && pair != "f16-f16" && params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED &&
+            ("," + fa + ",").find("," + pair + ",") == std::string::npos) {
+            LLAMA_LOG_WARN("%s: KV cache %s: this build has no CUDA flash-attention kernel for that pair (GGML_CUDA_FA_QUANTS=%s): attention runs on the CPU\n", __func__, pair.c_str(), fa.c_str());
+        }
+    }
     const bool fp8_cache = params.type_k == GGML_TYPE_F8_E4M3 || params.type_v == GGML_TYPE_F8_E4M3;
     // Direct cache consumers do not use the shared attention scaling helpers.
     if (fp8_cache && (model->hparams.is_mla() ||

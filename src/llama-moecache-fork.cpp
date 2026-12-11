@@ -8347,6 +8347,19 @@ int32_t llama_moe_cache_kv_start_tier_fork(void) {
     return tier;
 }
 
+const std::string & llama_fork_fa_quants(void) {
+    static const std::string fa = [] {
+        for (size_t i = 0; i < ggml_backend_reg_count(); ++i) {
+            ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+            auto fn = (ggml_backend_get_features_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
+            if (!fn) { continue; }
+            for (ggml_backend_feature * f = fn(reg); f && f->name; ++f) { if (strcmp(f->name, "FA_QUANTS") == 0) { return std::string(f->value); } }
+        }
+        return std::string();
+    }();
+    return fa;
+}
+
 llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass) {
     llama_kv_fit_caps out;
     moe_cache * mc = g_cache;
@@ -14139,7 +14152,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         for (const auto & r : g_kvt) { types.push_back({ (int) r.type_k, (int) r.type_v }); }
                     }
                     const char * lst = moe_opt("kv-fallback");
-                    return kvx_fa_spec(dims, types, kvx_allowed(lst ? lst : KVX_DEFAULT));
+                    return kvx_fa_spec(dims, types, kvx_drop_unbuilt(kvx_allowed(lst ? lst : KVX_DEFAULT), llama_fork_fa_quants()));   // no kernel load for a pair the build lacks
                 }();
                 typedef size_t (*kbytes_t)(int, const char *);
                 auto kb = (kbytes_t) llama_fork_proc_dev(dev, "ggml_backend_fork_kernels_bytes_set_fork");

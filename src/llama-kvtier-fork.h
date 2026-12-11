@@ -293,6 +293,32 @@ static inline void kvx_types(int t, ggml_type & tk, ggml_type & tv) {
     }
 }
 
+// fa: the K-V pairs the CUDA build compiled (its "FA_QUANTS" feature: "all" or "q8_0-q8_0,q4_0-q4_0,..."); empty = no such backend (CPU, Vulkan) = every pair.
+// A tier whose pair is not in it would run flash attention on the CPU: kvx_drop_unbuilt leaves it out. f16 (always compiled) and RAM (host KV) stay.
+static inline const char * kvx_type_word(ggml_type t) {
+    switch (t) { case GGML_TYPE_Q8_0: return "q8_0"; case GGML_TYPE_Q4_0: return "q4_0"; case GGML_TYPE_TBQ3_0: return "tbq3_0"; default: return "f16"; }
+}
+static inline bool kvx_pair_built(const std::string & fa, int t) {
+    if (fa.empty() || fa == "all" || t == KVX_F16 || t == KVX_RAM) { return true; }
+    ggml_type tk, tv; kvx_types(t, tk, tv);
+    const std::string want = std::string(kvx_type_word(tk)) + "-" + kvx_type_word(tv);
+    size_t i = 0;
+    while (i <= fa.size()) {
+        size_t j = fa.find_first_of(",;", i); if (j == std::string::npos) { j = fa.size(); }
+        std::string w = fa.substr(i, j - i);
+        while (!w.empty() && std::isspace((unsigned char) w.front())) { w.erase(w.begin()); }
+        while (!w.empty() && std::isspace((unsigned char) w.back())) { w.pop_back(); }
+        if (w == want) { return true; }
+        i = j + 1;
+    }
+    return false;
+}
+static inline std::vector<int> kvx_drop_unbuilt(const std::vector<int> & allowed, const std::string & fa, std::vector<int> * dropped = nullptr) {
+    std::vector<int> out;
+    for (int t : allowed) { if (kvx_pair_built(fa, t)) { out.push_back(t); } else if (dropped) { dropped->push_back(t); } }
+    return out;
+}
+
 // The flash-attention instances a run can call, for the CUDA tail area (ggml-cuda/fa-set-fork.h: "dk:dv:tk:tv;..."): the head sizes of the model's attention
 // layers (dims; empty: any, as MLA, whose graph reads other sizes than its heads) against the K/V type pairs of its caches (types) and of every tier the run
 // may convert them to (tiers, kvx_allowed), f16 always (the quantized K/V that a kernel converts first, and the f16 start). 2026-12-11: every instance loaded
