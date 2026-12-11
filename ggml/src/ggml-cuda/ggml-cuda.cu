@@ -6773,7 +6773,10 @@ static void ggml_cuda_q8_revive_fork() {
 
 static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph_arg, const bool cuda_graph_update_required, const void * graph_key) {
     bool use_cuda_graph = use_cuda_graph_arg;   // fork: false from a chunk whose instantiation ran out of VRAM after earlier chunks ran (below)
-    static ggml_cuda_op_prof op_prof;
+    // one profiler per card: its events belong to the card that made them (one shared profiler recorded card 0's events on card 1's stream:
+    // "invalid resource handle" in mark, Qwen3.8 8 GB on two cards with GGML_CUDA_OP_PROFILE, 2026-12-11)
+    static ggml_cuda_op_prof op_profs[GGML_CUDA_MAX_DEVICES];
+    ggml_cuda_op_prof & op_prof = op_profs[cuda_ctx->device];
     bool graph_evaluated_or_captured = false;
 
     // flag used to determine whether it is an integrated_gpu
