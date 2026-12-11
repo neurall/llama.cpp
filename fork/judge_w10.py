@@ -232,8 +232,9 @@ def main(d):
             time.sleep(60)
             continue
         if not server_up(url):
-            print("server down, starting task gensrv", flush=True)
-            subprocess.run(["schtasks", "/run", "/tn", "gensrv"], capture_output=True)
+            # user 2026-12-11: no W10 task may stay enabled ("always start it on demand as eating gpu"): the judge starts the server itself
+            print("server down, starting gensrv.bat", flush=True)
+            subprocess.Popen(["cmd.exe", "/c", r"N:\dev\fork\tmp\gensrv.bat"], cwd=r"N:\dev\fork\build\dspark_fix3", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(60)
             continue
         if os.path.exists(new): os.replace(new, db)
