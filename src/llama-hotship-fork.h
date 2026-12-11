@@ -5,7 +5,10 @@
 // <name>.ini; no opt: <exe dir>hotmaps/<name>.ini. name = the state section with characters other than letters, digits, '-', '.', '_' as '_'.
 
 #include <cctype>
+#include <cstddef>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 static inline std::string llama_hotship_path_fork(const std::string & exe_dir, const char * opt, const std::string & section) {
     if (section.empty()) { return ""; }
@@ -20,4 +23,23 @@ static inline std::string llama_hotship_path_fork(const std::string & exe_dir, c
     }
     if (exe_dir.empty()) { return ""; }
     return exe_dir + "hotmaps/" + name + ".ini";
+}
+
+// own = the per-layer expert counts a start found (empty: none). While they hold fewer uses than the shipped map they get it added, so a thin or old profile
+// does not hide it (user 2026-12-11: "otherwise shipped maps are useless"); the sum is saved as the user's own and then holds more, so it is added once.
+// true: own changed.
+static inline bool llama_hotship_mix_fork(std::vector<std::vector<uint64_t>> & own, const std::vector<std::vector<uint64_t>> & ship) {
+    if (ship.empty()) { return false; }
+    if (own.empty()) { own = ship; return true; }
+    if (own.size() != ship.size()) { return false; }
+    uint64_t n_own = 0, n_ship = 0;
+    for (size_t il = 0; il < own.size(); ++il) {
+        if (own[il].size() != ship[il].size()) { return false; }
+        for (size_t e = 0; e < own[il].size(); ++e) { n_own += own[il][e]; n_ship += ship[il][e]; }
+    }
+    if (n_own >= n_ship) { return false; }
+    for (size_t il = 0; il < own.size(); ++il) {
+        for (size_t e = 0; e < own[il].size(); ++e) { own[il][e] += ship[il][e]; }
+    }
+    return true;
 }

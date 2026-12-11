@@ -3428,11 +3428,14 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
         }
         from = "GGUF moe_cache.expert_usage";
     }
-    std::string shipped;
-    if (!ok) {   // no learned profile and none in the GGUF: the map shipped with the program, then learned on as the user's own
-        shipped = shipped_hot_path(moe_state_section(model));
-        ok = !shipped.empty() && shipped_hot_counts(shipped, mc, counts);
-        if (ok) { from = shipped.c_str(); }
+    std::string shipped;   // the map shipped with the program: alone without own counts, added to thinner ones; then learned on as the user's own
+    if (std::vector<std::vector<uint64_t>> sc; !(shipped = shipped_hot_path(moe_state_section(model))).empty() && shipped_hot_counts(shipped, mc, sc)) {
+        if (!ok) { counts.clear(); }
+        if (llama_hotship_mix_fork(counts, sc)) {
+            if (ok) { shipped = std::string(from) + " + " + shipped; }
+            ok = true;
+            from = shipped.c_str();
+        }
     }
     if (const char * f = moe_opt("fill"); f && strcmp(f, "layers") == 0) {
         mc->fill_layers = std::any_of(mc->layers.begin(), mc->layers.end(), [](const layer_state & ls) { return ls.any_dfd(); });
