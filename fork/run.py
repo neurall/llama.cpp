@@ -7209,6 +7209,40 @@ def set_latest_link(tree, link="/p/bw/latest"):
         print(f"latest link not set: {e}", flush=True)
 
 
+def w10_detached(host, ssh, cmd, lf, tag, poll=20):
+    """runs a cmd.exe command line on the W10 build host as a hidden scheduled task at the highest run level and follows its log into lf; returns the
+    task's whole output. An ssh session's children die with it (2026-10-16, a build at 66/208 objects), and at the limited run level the task cannot
+    read the ROCm SDK (N:\\rocm7, admin-only ACL: NO_HIP7_SDK, 2026-12-11). User 2026-12-11: "detached shall be default"."""
+    bat, rlog = f"N:\\dev\\fork\\tmp\\run-{tag}.bat", f"N:\\dev\\fork\\tmp\\run-{tag}.log"
+    done = f"W10TASK_DONE {tag} {time.time():.0f}"
+    ps = (f"$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd.exe /c {bat} > {rlog} 2>&1' -WorkingDirectory 'N:\\dev\\fork'\r\n"
+          "$s = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 10)\r\n"
+          f"Unregister-ScheduledTask -TaskName 'run-{tag}' -Confirm:$false -ErrorAction SilentlyContinue\r\n"
+          f"Register-ScheduledTask -TaskName 'run-{tag}' -Action $a -Settings $s -User $env:USERNAME -RunLevel Highest -ErrorAction Stop | Out-Null\r\n"
+          f"Start-ScheduledTask -TaskName 'run-{tag}'\r\n")
+    with tempfile.TemporaryDirectory() as td:   # a command line becomes a bat line: its "for %F" loops need "%%F" (no %VAR% is used by these callers)
+        open(os.path.join(td, "b.bat"), "w", newline="").write(f"@echo off\r\nif not exist N:\\dev\\fork\\tmp mkdir N:\\dev\\fork\\tmp\r\n{cmd.replace('%', '%%')}\r\necho {done}\r\n")
+        open(os.path.join(td, "l.ps1"), "w", newline="").write(ps)
+        subprocess.run(ssh + ["if not exist N:\\dev\\fork\\tmp mkdir N:\\dev\\fork\\tmp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for src, dst in (("b.bat", f"run-{tag}.bat"), ("l.ps1", f"run-{tag}.ps1")):
+            if subprocess.run(["scp", "-q", os.path.join(td, src), f"{host}:N:/dev/fork/tmp/{dst}"]).returncode != 0:
+                lf.write(f"w10 task {tag}: scp of {dst} failed\n"); lf.flush(); return ""
+    subprocess.run(ssh + [f"del {rlog} 2>nul & powershell -NoProfile -ExecutionPolicy Bypass -File N:\\dev\\fork\\tmp\\run-{tag}.ps1"], stdout=lf, stderr=subprocess.STDOUT)
+    seen, misses = "", 0
+    while True:   # the log is read whole each poll (a build log is a few MB at most); an ssh failure is retried, 30 in a row (10 min) end the wait
+        time.sleep(poll)
+        r = subprocess.run(ssh + [f"type {rlog}"], capture_output=True, text=True, errors="replace")
+        if r.returncode != 0 and not r.stdout:
+            misses += 1
+            if misses >= 30: lf.write(f"w10 task {tag}: log unreadable for {misses * poll} s, wait ended\n"); lf.flush(); return seen
+            continue
+        misses = 0
+        if len(r.stdout) > len(seen): lf.write(r.stdout[len(seen):]); lf.flush(); seen = r.stdout
+        if done in seen:
+            subprocess.run(ssh + [f"powershell -NoProfile -Command \"Unregister-ScheduledTask -TaskName 'run-{tag}' -Confirm:$false\""], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return seen
+
+
 def build_progress(log, done, label):
     """A progress bar of a build for the terminal, every 10 s until `done` is set: percent from the last "[ 47%]" (make) or "[123/456]" (ninja) line the build wrote to `log`, the object being compiled, and the
     time left from the progress of the last 3 minutes (the early objects are ccache hits and the CUDA template instances are slow, so the average since the start is a poor guide; it is the fallback).
@@ -7317,7 +7351,7 @@ def cmd_build(a):
                    f" && (if not exist N:\\dev\\fork\\build mkdir N:\\dev\\fork\\build) && (if not exist N:\\dev\\fork\\build\\{name} mkdir N:\\dev\\fork\\build\\{name}) && xcopy /q /y /e N:\\dev\\fork\\build\\rel-cuda134-clang\\* N:\\dev\\fork\\build\\{name}\\"
                    f" & (copy /y N:\\dev\\fork\\build\\admit-pin-b12353-10d6c1e5c\\*140*.dll N:\\dev\\fork\\build\\{name}\\ >nul 2>&1) & echo PKG_OK {short}")   # the VC runtime DLLs of an old build, when it is still there: the release zip takes them from the b11214 zip anyway
             _bp = threading.Event(); build_progress(log, _bp, name + " (pc3)")
-            subprocess.run(ssh + [cmd], stdout=lf, stderr=subprocess.STDOUT)
+            w10_detached(host, ssh, cmd, lf, f"build-{name}")
             _bp.set()
         ok = f"PKG_OK {short}" in open(log).read() and "BUILD_OK" in open(log).read()   # PKG_OK is echoed even when the bat failed
         if ok and a.release and a.pack:   # (--pack only: a real release; dev builds' 1.6 GB of zips a build filled the drives, user 2026-12-06) the zip the way every published Windows release was made (build-cuda-dl\bin + the VC runtime DLLs + LICENSE)
@@ -7343,13 +7377,13 @@ def cmd_build(a):
                 if subprocess.run(["scp", "-q", "-r", os.path.join(hmd, "hotmaps"), f"{host}:N:/dev/fork/build/{bd}/"]).returncode != 0: sys.exit(f"release zip: hot maps not copied to N:\\dev\\fork\\build\\{bd}")
             print(f"release zip: {len(hm)} hot maps in hotmaps\\", flush=True)
             with open(log, "a") as lf:
-                r = subprocess.run(ssh + [pkg], stdout=lf, stderr=subprocess.STDOUT)
+                w10_detached(host, ssh, pkg, lf, f"zip-{name}")
                 ok = "ZIP_OK" in open(log).read() and subprocess.run(["scp", "-q", f"{host}:N:/dev/fork/llama.cpp/release-out/{z}", os.path.join(REL_OUT, z)], stdout=lf, stderr=subprocess.STDOUT).returncode == 0
             print(f"release zip {z}: " + (f"OK, N:\\dev\\fork\\llama.cpp\\release-out and {REL_OUT}" if ok else f"FAILED, see {log}"), flush=True)
             if ok and not a.cuda_only:   # the published zip: + ggml-vulkan.dll, ggml-hip.dll and the ROCm runtime (fork/docker/winpkg-vh.bat on the laptop, same checkout); the CPU+CUDA zip is not published
                 zv = z.replace("-x64.zip", "-vulkan-hip-x64.zip")
-                r = subprocess.run(ssh + [f"N:\\dev\\fork\\llama.cpp\\release-out\\wpkgvh.bat {name} {zv}"], capture_output=True, text=True)   # ROCm 7.13 (winbuild-hip7r.bat); winpkg-vh.bat (ROCm 6.4) no longer compiles upstream #31617
-                with open(log, "a") as lf: lf.write(r.stdout + r.stderr)
+                with open(log, "a") as lf: _o = w10_detached(host, ssh, f"call N:\\dev\\fork\\llama.cpp\\release-out\\wpkgvh.bat {name} {zv}", lf, f"vkhip-{name}")
+                r = types.SimpleNamespace(stdout=_o, stderr="")   # ROCm 7.13 (winbuild-hip7r.bat); winpkg-vh.bat (ROCm 6.4) no longer compiles upstream #31617
                 ok = "ZIP_OK" in r.stdout and subprocess.run(["scp", "-q", f"{host}:N:/dev/fork/llama.cpp/release-out/{zv}", os.path.join(REL_OUT, zv)]).returncode == 0
                 if ok: os.remove(os.path.join(REL_OUT, z))
                 print(f"release zip {zv}: " + ("OK" if ok else f"FAILED ({', '.join(x for x in ('BUILD_VK_FAILED', 'BUILD_HIP_FAILED') if x in r.stdout) or 'packaging'}), see {log}"), flush=True)
