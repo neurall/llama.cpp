@@ -484,6 +484,7 @@ struct moe_cache {
         size_t                tail_real = 0, vol_lo = 0, room_lo = 0, room_lo_want = 0, room_base = 0, room_step = 0;
         size_t                room_vsz = 0, room_max = 0, room_unmapped = 0, room_keep = 0, room_gran = 0;   // address space, the most CUDA can get, unmapped now, free VRAM that is not the room's
         size_t                base_off = 0;     // where the graph being built starts: mirror_b when it splits (the copies before it), else 0
+        size_t                fit_short = 0;    // bytes the last worst-case reserve's graph ran over what the pool lends (llama_moe_cache_alias_fit_fork), 0: it fit
         // KV zone (--moe kv-tail=1, fork/docs/kv-grow.md): the records of the caches on this card interleaved in one combined row per cell (kv_row bytes, record r at
         // byte `prefix` of it), [kv_start, kv_start + kv_h * kv_row) of the buffer, behind the compute lend and in front of the experts; blocks under it are owner -3
         struct kvt_run { void * owner = nullptr; size_t bytes = 0, row = 0, pad = 1, prefix = 0, cells_max = 0, ratio = 1; bool fixed = false; std::function<size_t()> rows; std::function<size_t(size_t)> need; std::function<void(ggml_backend_buffer_t, uint8_t *, size_t)> attach; size_t cells = 0, plan = 0, laid = 0; float bpv = 2.0f;   // plan: the cells the prompt being planned will fill; bpv: bytes per value of the record's types
@@ -6983,8 +6984,14 @@ llama_moe_alias_fit_fork llama_moe_cache_alias_fit_fork(ggml_backend_sched_t sch
         }
         fit.cap  = std::min(fit.cap ? fit.cap : cap, cap);
         fit.need = std::max(fit.need, base);
+        ap.fit_short = base > cap ? base - cap : 0;
         if (base > cap) {
             fit.graph = false;
+            size_t bmax = 0;
+            for (const auto & sg : ap.segs) { bmax = std::max(bmax, sg.B); }
+            LLAMA_LOG_WARN("moe-cache: alias fit %s refused %d tokens: graph peak %.1f + CUDA scratch %.1f MiB behind %.1f MiB (copies %.1f, draft %.1f, block %.1f) = %.1f MiB, the pool lends %.1f: %.1f MiB short\n",
+                    ggml_backend_dev_name(ap.dev), n_tokens, peak / 1048576.0, scratch / 1048576.0, ap.base_off / 1048576.0, ap.mirror_b / 1048576.0, ap.draft_c / 1048576.0,
+                    bmax / 1048576.0, base / 1048576.0, cap / 1048576.0, ap.fit_short / 1048576.0);
         }
         {
             // A staging slot holds one whole expert tensor. The scheduler only knows its slot size once a prompt batch has been computed, so at reserve time it
@@ -7021,6 +7028,14 @@ llama_moe_alias_fit_fork llama_moe_cache_alias_fit_fork(ggml_backend_sched_t sch
         }
     }
     return fit;
+}
+
+// bytes the last worst-case reserve's graph ran over what the pool of dev lends (llama_moe_cache_alias_fit_fork), 0: it fit or no pool
+size_t llama_moe_cache_alias_short_fork(ggml_backend_dev_t dev) {
+    moe_cache * mc = g_cache;
+    if (!mc) { return 0; }
+    for (const auto & ap : mc->alias) { if (ap.dev == dev) { return ap.fit_short; } }
+    return 0;
 }
 
 // What the pool of `dev` can lend the graph of a prompt pass of n_tokens tokens: up to the KV zone of those cells, behind the dense split's copies (the worst
