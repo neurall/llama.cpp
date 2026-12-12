@@ -10,6 +10,7 @@
 // The input stays f32 (no q8_1 quantize): the dot reads Q8_0 weights against f32 activations.
 // Matched in ggml_cuda_try_fuse on the MUL_MAT of W_down (on by default, GGML_CUDA_HC_FUSE=0 turns it off; decode perplexity against unquantized HC weights -0.16 +- 0.03%, the unfused graph -0.51 +- 0.08%: f32 activations stay closer than q8_1 ones; 9 us a layer less, 2026-11-19); any other shape or type runs the graph as before.
 #include "common.cuh"
+#include "q8-store-fork.cuh"
 #include "ggml-impl.h"
 
 #include <algorithm>
@@ -248,7 +249,8 @@ static __global__ void hcf2_down(const uint8_t * __restrict__ w, int64_t row_byt
 // sout: the scale node's output [R, nt] (written by block 0); xn [hc*n_embd, nt]; dst [n_embd, nt]
 template <int RPW>
 static __global__ void hcf2_up_q6k(const uint8_t * __restrict__ w, int64_t row_bytes, const float * __restrict__ lo_g, int nt, const float * __restrict__ xn, int64_t xn_nb1,
-                                   float * __restrict__ dst, int64_t dst_nb1, int n_embd, int hc, int D, float pre_scale) {
+                                   float * __restrict__ dst, int64_t dst_nb1, int n_embd, int hc, int D, float pre_scale,
+                                   block_q8_1 * __restrict__ q8, int q8_row_blocks, unsigned * __restrict__ q8_cnt) {
     constexpr int KU = 256;
     __shared__ __align__(16) float lo[HCF2_NT][KU];
     extern __shared__ __align__(16) float gate[];   // [nt][D*hc]
@@ -314,7 +316,27 @@ static __global__ void hcf2_up_q6k(const uint8_t * __restrict__ w, int64_t row_b
         }
         ((float *) ((char *) dst + t * dst_nb1))[d] = pre_scale * s;
     }
+    // producer writes q8 (q8-store-fork.cuh): a q8_1 block spans 32 / D blocks' columns; the last block of each group to finish quantizes it
+    // (D divides 32, checked by the caller), and resets its counter for the next call
+    if (q8) {
+        __shared__ int last[HCF2_NT];
+        __threadfence();
+        __syncthreads();
+        const int per = 32 / D, g = d0 / 32;
+        if (tid < nt) {
+            last[tid] = atomicAdd(&q8_cnt[tid * (n_embd / 32) + g], 1u) == (unsigned) (per - 1);
+        }
+        __syncthreads();
+        if (warp < nt && last[warp]) {
+            __threadfence();
+            const float y = __ldcg((const float *) ((const char *) dst + warp * dst_nb1) + g * 32 + lane);
+            q8_store_warp_fork(y, q8 + (int64_t) warp * q8_row_blocks + g, lane);
+            if (lane == 0) { q8_cnt[warp * (n_embd / 32) + g] = 0; }
+        }
+    }
 }
+
+void * ggml_cuda_q8_producer_slot_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int first, int last, const ggml_tensor * out, int * ne_pad_out);   // fusion.cu
 
 static bool hcf_is_view(ggml_op op) {
     return op == GGML_OP_VIEW || op == GGML_OP_RESHAPE || op == GGML_OP_PERMUTE || op == GGML_OP_TRANSPOSE;
@@ -366,7 +388,7 @@ static size_t hcf2_scratch(const ggml_tensor * node) {
     if (K % (128 * HCF2_S) != 0 || R > HCF2_RMAX) {
         return 0;
     }
-    return (size_t) (K / (128 * HCF2_S) * R * node->ne[1] + 256 * node->ne[1] + 64) * sizeof(float);   // slices, lo, the done counter (hcf_try2)
+    return (size_t) (K / (128 * HCF2_S) * R * node->ne[1] + 256 * node->ne[1] + 64 + K / 32 * node->ne[1]) * sizeof(float);   // slices, lo, the done counter, q8 counters (hcf_try2)
 }
 
 static int hcf_try2(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
@@ -519,10 +541,14 @@ static int hcf_try2(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph,
                       rms ? ", norm in front" : "", down->name, K, R, KU, n_embd, hc, nt, (R + rows_up - 1) / rows_up, KS, n_embd / D, rms ? 8 : 7);
     }
     cudaStream_t st = ctx.stream();
-    ggml_cuda_pool_alloc<float> part(ctx.pool(), (size_t) KS * R * nt + 256 * nt + 64);   // as hcf2_scratch
+    ggml_cuda_pool_alloc<float> part(ctx.pool(), (size_t) KS * R * nt + 256 * nt + 64 + (size_t) K / 32 * nt);   // as hcf2_scratch
     float    * lo_g = part.get() + (size_t) KS * R * nt;
     unsigned * done = (unsigned *) (lo_g + 256 * nt);
-    CUDA_CHECK(cudaMemsetAsync(done, 0, 64 * sizeof(float), ctx.stream()));   // one counter a row group (R <= HCF2_RMAX: at most 16)
+    unsigned * q8_cnt = done + 64;   // one counter a q8_1 block of pre (n_embd / 32 a token, K / 32 >= that)
+    // producer writes q8: pre's q8_1 copy into the slot of the matvec that reads it next (the layer's input), so it runs without its quantize
+    int q8_pad = 0;
+    void * q8 = (32 % D == 0 && n_embd % MATRIX_ROW_PADDING == 0) ? ggml_cuda_q8_producer_slot_fork(ctx, cgraph, first, idx[3], pre, &q8_pad) : nullptr;
+    CUDA_CHECK(cudaMemsetAsync(done, 0, (64 + (q8 ? (size_t) n_embd / 32 * nt : 0)) * sizeof(float), ctx.stream()));   // a counter a row group (R <= HCF2_RMAX: at most 16), the q8 ones
     float sc, bi;
     memcpy(&sc, (const float *) scale->op_params + 0, sizeof(float));
     memcpy(&bi, (const float *) scale->op_params + 1, sizeof(float));
@@ -533,7 +559,8 @@ static int hcf_try2(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph,
         nmul ? (float *) nmul->data : nullptr);
     const size_t sh_up = (size_t) nt * D * hc * sizeof(float);
     hcf2_up_q6k<RPW><<<n_embd / D, dim3(32, NW), sh_up, st>>>(
-        (const uint8_t *) up->src[0]->data, up->src[0]->nb[1], lo_g, nt, (const float *) xs->data, xs->nb[2], (float *) pre->data, pre->nb[1], n_embd, hc, D, pre_scale);
+        (const uint8_t *) up->src[0]->data, up->src[0]->nb[1], lo_g, nt, (const float *) xs->data, xs->nb[2], (float *) pre->data, pre->nb[1], n_embd, hc, D, pre_scale,
+        (block_q8_1 *) q8, q8_pad / QK8_1, q8_cnt);
     CUDA_CHECK(cudaGetLastError());
     return idx[3] - first;
 }

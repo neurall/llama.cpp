@@ -6153,9 +6153,11 @@ struct test_gated_add_fork : public test_case {
 struct test_hc_mix_inject_fork : public test_case {
     const int64_t n_embd, n_hc, n_tokens;
     const bool norm;   // the stream norm in front (rms_norm, mul by the [n_embd, n_hc] gamma), as build_hc_mix: fused into the down kernel
-    test_hc_mix_inject_fork(int64_t n_embd = 2048, int64_t n_hc = 4, int64_t n_tokens = 1, bool norm = false) : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens), norm(norm) {}
+    const bool mm;     // a quantized matvec reads the mix (the layer's input): the fused kernel writes its q8_1 copy (producer writes q8)
+    test_hc_mix_inject_fork(int64_t n_embd = 2048, int64_t n_hc = 4, int64_t n_tokens = 1, bool norm = false, bool mm = false)
+        : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens), norm(norm), mm(mm) {}
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "HC_MIX_INJECT_FORK"; }
-    std::string vars() override { return VARS_TO_STR4(n_embd, n_hc, n_tokens, norm); }
+    std::string vars() override { return VARS_TO_STR5(n_embd, n_hc, n_tokens, norm, mm); }
     bool run_whole_graph() override { return true; }
     double max_nmse_err() override { return 1e-3; }   // the reference quantizes the activations too: unfused CUDA 5.0-6.1e-4 against it
     ggml_tensor * build_graph(ggml_context * ctx) override {
@@ -6172,7 +6174,12 @@ struct test_hc_mix_inject_fork : public test_case {
         ggml_tensor * inj  = ggml_view_2d(ctx, dn, n_hc, n_tokens, dn->nb[1], ggml_row_size(dn->type, n_lo));
         ggml_tensor * gate = ggml_mul_mat(ctx, w_up, ggml_silu(ctx, lo));
         ggml_tensor * mix  = ggml_dsv4_hc_pre_gated(ctx, xs, ggml_reshape_3d(ctx, gate, n_embd, n_hc, n_tokens), 1.0f / (float) n_hc);
-        return ggml_concat(ctx, ggml_reshape_2d(ctx, mix, n_embd, n_tokens), ggml_sigmoid(ctx, ggml_cont(ctx, inj)), 0);
+        ggml_tensor * out  = ggml_reshape_2d(ctx, mix, n_embd, n_tokens);
+        if (mm) {
+            ggml_tensor * w_nx = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, n_embd, 96);
+            out = ggml_concat(ctx, out, ggml_mul_mat(ctx, w_nx, out), 0);
+        }
+        return ggml_concat(ctx, out, ggml_sigmoid(ctx, ggml_cont(ctx, inj)), 0);
     }
 };
 
@@ -13921,6 +13928,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (int64_t nt : { 1, 2, 3, 8 }) { test_cases.emplace_back(new test_hc_mix_fork(640, 4, nt)); }
     for (int64_t nt : { 1, 2, 3, 4, 5 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt)); }
     for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true)); }
+    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, false, true)); }
+    test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true));
     for (int64_t nt : { 1, 2, 3, 4, 8 }) { test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt)); }
     test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
     for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_GELU, GGML_UNARY_OP_TANH, GGML_UNARY_OP_RELU, GGML_UNARY_OP_SOFTPLUS }) {

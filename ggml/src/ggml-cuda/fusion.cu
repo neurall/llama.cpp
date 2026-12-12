@@ -209,6 +209,78 @@ static const int MM_MULTI_WIN = [] { const char * e = getenv("GGML_CUDA_MM_MULTI
 void ggml_cuda_rms_norm_q8_fork(const float * x, int64_t s_x, const float * w, float * dst, int64_t s_dst, void * q8,
         int ne0, int ne_pad, int rows, float eps, cudaStream_t stream);   // norm-q8-fork.cu
 
+// fork: producer writes q8 (any producer kernel): the q8_1 slot of `out` that a later quantized matvec reading it (the output or a reshape of it)
+// looks up in the reuse cache (q8reuse-fork.h), claimed for the producer to fill beside its f32 output; nodes first..last are the producer's.
+// nullptr: no such matvec, or no slot. *ne_pad: the padded row length the slot holds (rows past ne0 are zeros).
+void * ggml_cuda_q8_producer_slot_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int first, int last, const ggml_tensor * out, int * ne_pad_out) {
+    const int device = ctx.device;
+    const int64_t ne0 = out->ne[0], rows = ggml_nrows(out);
+    if (g_q8r_buf[device] == nullptr || out->type != GGML_TYPE_F32 || !ggml_is_contiguous(out) || rows > MMVQ_MAX_BATCH_SIZE) {
+        return nullptr;
+    }
+    const int i = first;
+    // a later quantized matvec reads it: the output itself or a reshape of it (mmvq keys the slot by data pointer and its own flat rows)
+    bool mm = false;
+    int64_t q_ne0 = ne0;   // the row length the matvec reads; another split of the rows gives the same q8_1 bytes when neither row needs padding
+    for (int k = last + 1; k < cgraph->n_nodes && k <= last + 64 && !mm; ++k) {
+        const ggml_tensor * t = cgraph->nodes[k];
+        const ggml_tensor * b = t->src[1];
+        mm = t->op == GGML_OP_MUL_MAT && b && b->data == out->data && ggml_nbytes(b) == ggml_nbytes(out) && ggml_is_contiguous(b) && ggml_is_quantized(t->src[0]->type) &&
+             ggml_nrows(b) <= MMVQ_MAX_BATCH_SIZE && (b->ne[0] == ne0 || (ne0 % MATRIX_ROW_PADDING == 0 && b->ne[0] % MATRIX_ROW_PADDING == 0));
+        if (mm) {   // the hc mix fusion (hcmix-fork.cu) takes a one-row Q8_0 matvec followed by scale and silu and reads f32: no q8_1 copy wanted
+            int n1 = k + 1;
+            while (n1 < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[n1])) { ++n1; }
+            if (t->src[0]->type == GGML_TYPE_Q8_0 && ggml_nrows(b) == 1 && n1 < cgraph->n_nodes && cgraph->nodes[n1]->op == GGML_OP_SCALE && cgraph->nodes[n1]->src[0] == t) {
+                mm = false;
+                continue;
+            }
+            q_ne0 = b->ne[0];
+        }
+    }
+    static int log_left = getenv("GGML_CUDA_NORM_Q8_LOG") ? atoi(getenv("GGML_CUDA_NORM_Q8_LOG")) : 0;   // dev: why a norm is not fused
+    if (log_left > 0 && !mm) {
+        --log_left;
+        int k = last + 1;
+        while (k < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[k])) { ++k; }
+        const ggml_tensor * nx = k < cgraph->n_nodes ? cgraph->nodes[k] : nullptr;
+        GGML_LOG_WARN("norm-q8 skip %s: mul %d mm %d rows %lld uses %d next %s(%s) src1 %s\n", out->name, last != i, mm, (long long) rows, ggml_node_get_use_count(cgraph, last),
+                nx ? ggml_op_desc(nx) : "-", nx && nx->src[0] ? ggml_type_name(nx->src[0]->type) : "-", nx && nx->src[1] ? nx->src[1]->name : "-");
+    }
+    if (!mm) {
+        return nullptr;
+    }
+    if (log_left > 0) {
+        --log_left;
+        for (int k = last + 1; k < cgraph->n_nodes && k <= last + 64; ++k) {
+            const ggml_tensor * t = cgraph->nodes[k];
+            if (t->op == GGML_OP_MUL_MAT && t->src[1] && t->src[1]->data == out->data) {
+                GGML_LOG_WARN("norm-q8 fuse %s ne %lld x %lld: matvec %s src0 %s src1 ne %lld %lld %lld %lld nb1 %zu\n", out->name, (long long) ne0, (long long) rows, t->name,
+                        ggml_type_name(t->src[0]->type), (long long) t->src[1]->ne[0], (long long) t->src[1]->ne[1], (long long) t->src[1]->ne[2], (long long) t->src[1]->ne[3], t->src[1]->nb[1]);
+            }
+        }
+    }
+    const int64_t ne_pad = GGML_PAD(ne0, MATRIX_ROW_PADDING);
+    const size_t q8_bytes = rows*ne_pad*sizeof(block_q8_1)/QK8_1;
+    // the key mmvq.cu builds for a contiguous input: flat rows
+    const int64_t q_rows = ne0*rows/q_ne0;
+    const int64_t q8_ne[4] = { q_ne0, q_rows, 1, 1 };
+    const int64_t q8_s[3]  = { q_ne0, q_ne0*q_rows, q_ne0*q_rows };
+    for (int k = i; k <= last; ++k) { ggml_cuda_q8_written_fork(device, cgraph->nodes[k]); }
+    bool hit = false;
+    void * slot = ggml_cuda_q8_reuse_fork(device, ctx.curr_stream_no, out->data, q8_ne, q8_s, ggml_nbytes(out), q8_bytes, &hit);
+    if (slot == nullptr) {
+        return nullptr;
+    }
+    // the node loop marks the producer's skipped nodes written (which drops this claim), then revives it (ggml_cuda_q8_revive_fork)
+    g_q8r_revive.device = device; g_q8r_revive.lane = ctx.curr_stream_no;
+    g_q8r_revive.k.src = out->data;
+    for (int k = 0; k < 4; ++k) { g_q8r_revive.k.ne[k] = q8_ne[k]; }
+    for (int k = 0; k < 3; ++k) { g_q8r_revive.k.s[k] = q8_s[k]; }
+    g_q8r_revive.lo = (uintptr_t) out->data; g_q8r_revive.hi = (uintptr_t) out->data + ggml_nbytes(out);
+    *ne_pad_out = (int) ne_pad;
+    return slot;
+}
+
 // rms_norm, then optionally mul by a one-row f32 weight, read by a later quantized matvec: one kernel writes the f32 output and the matvec's q8_1 slot.
 // GGML_CUDA_NORM_Q8=0 turns it off. Returns the nodes to skip after i.
 static int ggml_cuda_try_fuse_norm_q8_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
@@ -238,67 +310,16 @@ static int ggml_cuda_try_fuse_norm_q8_fork(ggml_backend_cuda_context & ctx, cons
             out = mul; w = mul->src[1]; last = j;
         }
     }
-    // a later quantized matvec reads it: the output itself or a reshape of it (mmvq keys the slot by data pointer and its own flat rows)
-    bool mm = false;
-    int64_t q_ne0 = ne0;   // the row length the matvec reads; another split of the rows gives the same q8_1 bytes when neither row needs padding
-    for (int k = last + 1; k < cgraph->n_nodes && k <= last + 64 && !mm; ++k) {
-        const ggml_tensor * t = cgraph->nodes[k];
-        const ggml_tensor * b = t->src[1];
-        mm = t->op == GGML_OP_MUL_MAT && b && b->data == out->data && ggml_nbytes(b) == ggml_nbytes(out) && ggml_is_contiguous(b) && ggml_is_quantized(t->src[0]->type) &&
-             ggml_nrows(b) <= MMVQ_MAX_BATCH_SIZE && (b->ne[0] == ne0 || (ne0 % MATRIX_ROW_PADDING == 0 && b->ne[0] % MATRIX_ROW_PADDING == 0));
-        if (mm) {   // the hc mix fusion (hcmix-fork.cu) takes a one-row Q8_0 matvec followed by scale and silu and reads f32: no q8_1 copy wanted
-            int n1 = k + 1;
-            while (n1 < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[n1])) { ++n1; }
-            if (t->src[0]->type == GGML_TYPE_Q8_0 && ggml_nrows(b) == 1 && n1 < cgraph->n_nodes && cgraph->nodes[n1]->op == GGML_OP_SCALE && cgraph->nodes[n1]->src[0] == t) {
-                mm = false;
-                continue;
-            }
-            q_ne0 = b->ne[0];
-        }
-    }
-    static int log_left = getenv("GGML_CUDA_NORM_Q8_LOG") ? atoi(getenv("GGML_CUDA_NORM_Q8_LOG")) : 0;   // dev: why a norm is not fused
-    if (log_left > 0 && !mm) {
-        --log_left;
-        int k = last + 1;
-        while (k < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[k])) { ++k; }
-        const ggml_tensor * nx = k < cgraph->n_nodes ? cgraph->nodes[k] : nullptr;
-        GGML_LOG_WARN("norm-q8 skip %s: mul %d mm %d rows %lld uses %d next %s(%s) src1 %s\n", rms->name, last != i, mm, (long long) rows, ggml_node_get_use_count(cgraph, last),
-                nx ? ggml_op_desc(nx) : "-", nx && nx->src[0] ? ggml_type_name(nx->src[0]->type) : "-", nx && nx->src[1] ? nx->src[1]->name : "-");
-    }
-    if (!mm) {
-        return 0;
-    }
-    if (log_left > 0) {
-        --log_left;
-        for (int k = last + 1; k < cgraph->n_nodes && k <= last + 64; ++k) {
-            const ggml_tensor * t = cgraph->nodes[k];
-            if (t->op == GGML_OP_MUL_MAT && t->src[1] && t->src[1]->data == out->data) {
-                GGML_LOG_WARN("norm-q8 fuse %s ne %lld x %lld: matvec %s src0 %s src1 ne %lld %lld %lld %lld nb1 %zu\n", out->name, (long long) ne0, (long long) rows, t->name,
-                        ggml_type_name(t->src[0]->type), (long long) t->src[1]->ne[0], (long long) t->src[1]->ne[1], (long long) t->src[1]->ne[2], (long long) t->src[1]->ne[3], t->src[1]->nb[1]);
-            }
-        }
-    }
-    const int64_t ne_pad = GGML_PAD(ne0, MATRIX_ROW_PADDING);
-    const size_t q8_bytes = rows*ne_pad*sizeof(block_q8_1)/QK8_1;
-    // the key mmvq.cu builds for a contiguous input: flat rows
-    const int64_t q_rows = ne0*rows/q_ne0;
-    const int64_t q8_ne[4] = { q_ne0, q_rows, 1, 1 };
-    const int64_t q8_s[3]  = { q_ne0, q_ne0*q_rows, q_ne0*q_rows };
-    for (int k = i; k <= last; ++k) { ggml_cuda_q8_written_fork(device, cgraph->nodes[k]); }
-    bool hit = false;
-    void * slot = ggml_cuda_q8_reuse_fork(device, ctx.curr_stream_no, out->data, q8_ne, q8_s, ggml_nbytes(out), q8_bytes, &hit);
+    int ne_pad_i = 0;
+    void * slot = ggml_cuda_q8_producer_slot_fork(ctx, cgraph, i, last, out, &ne_pad_i);
     if (slot == nullptr) {
         return 0;
     }
+    const int64_t ne_pad = ne_pad_i;
     float eps;
     memcpy(&eps, rms->op_params, sizeof(float));
     ggml_cuda_rms_norm_q8_fork((const float *) x->data, x->nb[1]/sizeof(float), w ? (const float *) w->data : nullptr, (float *) out->data, ne0, slot,
             (int) ne0, (int) ne_pad, (int) rows, eps, ctx.stream());
-    g_q8r_revive.device = device; g_q8r_revive.lane = ctx.curr_stream_no;
-    g_q8r_revive.k.src = out->data;
-    for (int k = 0; k < 4; ++k) { g_q8r_revive.k.ne[k] = q8_ne[k]; }
-    for (int k = 0; k < 3; ++k) { g_q8r_revive.k.s[k] = q8_s[k]; }
-    g_q8r_revive.lo = (uintptr_t) out->data; g_q8r_revive.hi = (uintptr_t) out->data + ggml_nbytes(out);
     if (last == i) {   // a bare norm: no written() calls follow, the claim stands
         g_q8r_revive.device = -1;
         return -1;
