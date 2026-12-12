@@ -129,8 +129,11 @@ constexpr int HCF2_NT = 4, HCF2_S = 4, HCF2_RMAX = 512;   // S 4: K 8192 in 16 s
 
 // grid (ceil(R / (NW*RPW)), K / (128*S)), block (32, NW); x: [K, nt] floats; part[(kc*nt + t)*R + r]
 template <int RPW, int S>
+// The last block to finish sums the K slices once (deterministic order), writes the scale output whole (sout) and silu of the first KU rows (lo):
+// with each up block summing the slices itself, 256 blocks read ~8 MB from L2 a mix (13.5 us up kernel, Qwen4 2026-12-12).
 static __global__ void hcf2_down(const uint8_t * __restrict__ w, int64_t row_bytes, const float * __restrict__ x, int64_t x_nb1, int K, int R, int nt,
-                                 float * __restrict__ part) {
+                                 float * __restrict__ part, unsigned * __restrict__ done, float sc, float bi, float * __restrict__ sout,
+                                 float * __restrict__ lo, int KU) {
     constexpr int KC = 128 * S;
     __shared__ __align__(16) float xs[HCF2_NT][KC];
     const int lane = threadIdx.x, warp = threadIdx.y, sub = lane & 7, bl = lane >> 3;
@@ -180,13 +183,29 @@ static __global__ void hcf2_down(const uint8_t * __restrict__ w, int64_t row_byt
             }
         }
     }
+    __shared__ bool last;
+    __threadfence();
+    __syncthreads();
+    if (tid == 0) { last = atomicAdd(done, 1u) == gridDim.x * gridDim.y - 1; }
+    __syncthreads();
+    if (!last) { return; }
+    __threadfence();
+    const int KS = gridDim.y;
+    for (int e = tid; e < nt * R; e += nthr) {
+        const int t = e / R, r = e % R;
+        float v = 0.0f;
+        for (int k = 0; k < KS; ++k) { v += __ldcg(&part[((int64_t) k * nt + t) * R + r]); }
+        v = v * sc + bi;
+        sout[(int64_t) t * R + r] = v;
+        if (r < KU) { lo[t * KU + r] = v / (1.0f + expf(-v)); }
+    }
+    if (tid == 0) { *done = 0; }
 }
 
 // grid n_embd / D with D*hc = NW*RPW rows a block (row j: stream j / D, column d0 + j % D), block (32, NW); up: Q6_K, K_up = 256 (one super-block a row)
 // sout: the scale node's output [R, nt] (written by block 0); xn [hc*n_embd, nt]; dst [n_embd, nt]
 template <int RPW>
-static __global__ void hcf2_up_q6k(const uint8_t * __restrict__ w, int64_t row_bytes, const float * __restrict__ part, int KS, int R, int nt,
-                                   float sc, float bi, float * __restrict__ sout, const float * __restrict__ xn, int64_t xn_nb1,
+static __global__ void hcf2_up_q6k(const uint8_t * __restrict__ w, int64_t row_bytes, const float * __restrict__ lo_g, int nt, const float * __restrict__ xn, int64_t xn_nb1,
                                    float * __restrict__ dst, int64_t dst_nb1, int n_embd, int hc, int D, float pre_scale) {
     constexpr int KU = 256;
     __shared__ __align__(16) float lo[HCF2_NT][KU];
@@ -213,13 +232,8 @@ static __global__ void hcf2_up_q6k(const uint8_t * __restrict__ w, int64_t row_b
         dw[r] = __half2float(b->d);
     }
     const int tid = warp * 32 + lane, nthr = 32 * blockDim.y;
-    for (int e = tid; e < nt * R; e += nthr) {
-        const int t = e / R, r = e % R;
-        float v = 0.0f;
-        for (int k = 0; k < KS; ++k) { v += part[((int64_t) k * nt + t) * R + r]; }
-        v = v * sc + bi;
-        if (blockIdx.x == 0) { sout[(int64_t) t * R + r] = v; }
-        if (r < KU) { lo[t][r] = v / (1.0f + expf(-v)); }
+    for (int e = tid; e < nt * KU; e += nthr) {
+        lo[e / KU][e % KU] = lo_g[e];
     }
     __syncthreads();
 #pragma unroll
@@ -310,7 +324,7 @@ static size_t hcf2_scratch(const ggml_tensor * node) {
     if (K % (128 * HCF2_S) != 0 || R > HCF2_RMAX) {
         return 0;
     }
-    return (size_t) (K / (128 * HCF2_S) * R * node->ne[1]) * sizeof(float);
+    return (size_t) (K / (128 * HCF2_S) * R * node->ne[1] + 256 * node->ne[1] + 64) * sizeof(float);   // slices, lo, the done counter (hcf_try2)
 }
 
 static int hcf_try2(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
@@ -437,17 +451,19 @@ static int hcf_try2(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph,
                       down->name, K, R, KU, n_embd, hc, nt, (R + rows_up - 1) / rows_up, KS, n_embd / D);
     }
     cudaStream_t st = ctx.stream();
-    ggml_cuda_pool_alloc<float> part(ctx.pool(), (size_t) KS * R * nt);
+    ggml_cuda_pool_alloc<float> part(ctx.pool(), (size_t) KS * R * nt + 256 * nt + 64);   // as hcf2_scratch
+    float    * lo_g = part.get() + (size_t) KS * R * nt;
+    unsigned * done = (unsigned *) (lo_g + 256 * nt);
+    CUDA_CHECK(cudaMemsetAsync(done, 0, sizeof(unsigned), ctx.stream()));
     float sc, bi;
     memcpy(&sc, (const float *) scale->op_params + 0, sizeof(float));
     memcpy(&bi, (const float *) scale->op_params + 1, sizeof(float));
     const float pre_scale = ggml_get_op_params_f32(pre, 0);
     hcf2_down<RPW, HCF2_S><<<dim3((R + rows_up - 1) / rows_up, KS), dim3(32, NW), 0, st>>>(
-        (const uint8_t *) down->src[0]->data, down->src[0]->nb[1], (const float *) down->src[1]->data, down->src[1]->nb[1], K, R, nt, part.get());
+        (const uint8_t *) down->src[0]->data, down->src[0]->nb[1], (const float *) down->src[1]->data, down->src[1]->nb[1], K, R, nt, part.get(), done, sc, bi, (float *) scale->data, lo_g, KU);
     const size_t sh_up = (size_t) nt * D * hc * sizeof(float);
     hcf2_up_q6k<RPW><<<n_embd / D, dim3(32, NW), sh_up, st>>>(
-        (const uint8_t *) up->src[0]->data, up->src[0]->nb[1], part.get(), KS, R, nt, sc, bi, (float *) scale->data,
-        (const float *) xs->data, xs->nb[2], (float *) pre->data, pre->nb[1], n_embd, hc, D, pre_scale);
+        (const uint8_t *) up->src[0]->data, up->src[0]->nb[1], lo_g, nt, (const float *) xs->data, xs->nb[2], (float *) pre->data, pre->nb[1], n_embd, hc, D, pre_scale);
     CUDA_CHECK(cudaGetLastError());
     return idx[3] - i;
 }
