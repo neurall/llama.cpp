@@ -1246,6 +1246,11 @@ static bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
             for (int src_idx = 0; src_idx < GGML_MAX_SRC; ++src_idx) {
                 const ggml_tensor * src = cgraph->nodes[j]->src[src_idx];
 
+                // fork: a SET_ROWS's destination (src[2]) is written in place by design; the KV cache's layer tensors are views of the pooled buffer, not
+                // leaves (GGML_OP_NONE), so it read as an overlap and every store fusion was refused (rope + set_rows, the rotation chains: MiMo decode)
+                if (src_idx == 2 && cgraph->nodes[j]->op == GGML_OP_SET_ROWS) {
+                    continue;
+                }
                 if (!src || src->op == GGML_OP_NONE || src == may_alias ||
                     (may_alias && src->data == may_alias->data && src->type == may_alias->type &&
                      ggml_nbytes(src) == ggml_nbytes(may_alias) && ggml_is_contiguous(src) && ggml_is_contiguous(may_alias))) {
