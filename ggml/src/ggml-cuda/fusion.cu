@@ -433,7 +433,8 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_f(const ggml_tensor * tensor, cons
     return use_mul_mat_vec_f;
 }
 
-bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
+// fork: max_cols: the columns of a MUL_MAT the caller's fusion runs at (1 for all but the gate, GLU and bias fusion, which the kernel runs per column)
+static bool ggml_cuda_should_fuse_mul_mat_vec_q_cols(const ggml_tensor * tensor, int max_cols) {
     ggml_tensor *       src0 = tensor->src[0];
     ggml_tensor *       src1 = tensor->src[1];
     const ggml_tensor * dst  = tensor;
@@ -450,8 +451,7 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
     if (cc < GGML_CUDA_CC_VOLTA) {
         return false;
     }
-    //we only support fusion for ncols_dst = 1
-    if (tensor->op == GGML_OP_MUL_MAT && dst->ne[1] != 1) {
+    if (tensor->op == GGML_OP_MUL_MAT && dst->ne[1] > max_cols) {
         return false;
     }
 
@@ -465,6 +465,16 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
     }
 
     return use_mul_mat_vec_q;
+}
+
+bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
+    return ggml_cuda_should_fuse_mul_mat_vec_q_cols(tensor, 1);
+}
+
+// fork: the gate + GLU (+ bias) fusion: a MUL_MAT of up to the compiled columns (mmvq.cu), so a draft's verify call keeps it
+static bool ggml_cuda_should_fuse_mul_mat_vec_q_gate(const ggml_tensor * tensor) {
+    extern int ggml_cuda_mmvq_gate_max_cols_fork();
+    return ggml_cuda_should_fuse_mul_mat_vec_q_cols(tensor, ggml_cuda_mmvq_gate_max_cols_fork());
 }
 
 static bool ggml_cuda_match_shared_expert(const ggml_cgraph * graph, int routed_idx, int shared_idx) {
@@ -1417,7 +1427,7 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
 
         if (ggml_cuda_should_fuse_mul_mat(ffn_up, ffn_gate, glu)) {
             // mmvq quantizes src1 into a pool buffer before the matmul writes, so the output may overlap src1
-            const bool src1_quantized = !ggml_cuda_should_fuse_mul_mat_vec_f(ffn_up, ffn_gate) && ggml_cuda_should_fuse_mul_mat_vec_q(ffn_up);
+            const bool src1_quantized = !ggml_cuda_should_fuse_mul_mat_vec_f(ffn_up, ffn_gate) && ggml_cuda_should_fuse_mul_mat_vec_q_gate(ffn_up);
             int out_nodes[] = { node_idx + 2 };
             return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1, src1_quantized ? ffn_up->src[1] : nullptr);
         }
@@ -3485,7 +3495,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 break;
             }
 
-            if (ggml_cuda_should_fuse_mul_mat_vec_q(up_n)) {
+            if (ggml_cuda_should_fuse_mul_mat_vec_q_gate(up_n)) {
                 ggml_cuda_mm_fusion_args_host fusion_data{};
                 fusion_data.gate       = gate_n->src[0];
                 fusion_data.x_bias     = up_bias_tensor;
@@ -3530,7 +3540,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 break;
             }
 
-            if (ggml_cuda_should_fuse_mul_mat_vec_q(up)) {
+            if (ggml_cuda_should_fuse_mul_mat_vec_q_gate(up)) {
                 ggml_cuda_mm_fusion_args_host fusion_data{};
                 fusion_data.gate       = gate->src[0];
                 fusion_data.x_scale    = ggml_get_src_scale(up, 0);
@@ -3789,12 +3799,12 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
     // fork: a decode matvec and the elementwise chain after it in one kernel: mmvq runs the chain on each row it writes (ew-chain-fork.cu builds it)
     // shortcut: rows <= 65536 keeps vocab-size heads out (each block's epilogue adds latency: Inkling 2 logits + softcap, 201024 rows, 442 -> 541 us),
     // upgrade to a per-shape cost estimate if a tall matvec with a long chain shows up
-    if (node->op == GGML_OP_MUL_MAT && node->ne[1] == 1 && node->ne[0] <= 65536 && ggml_is_quantized(node->src[0]->type) && !node->src[2]) {
+    if (node->op == GGML_OP_MUL_MAT && node->ne[2] == 1 && node->ne[3] == 1 && node->ne[0] <= 65536 && ggml_is_quantized(node->src[0]->type) && !node->src[2]) {
         static const bool epi_on = !getenv("GGML_CUDA_MM_EPI") || atoi(getenv("GGML_CUDA_MM_EPI")) != 0;
         extern bool ggml_cuda_ew_epi_build_fork(const ggml_cgraph * cgraph, int i, ggml_cuda_ew_epi & E, int & end);
         ggml_cuda_ew_epi epi;
         int end = 0;
-        if (epi_on && ggml_cuda_should_fuse_mul_mat_vec_q(node) && ggml_cuda_ew_epi_build_fork(cgraph, i, epi, end)) {
+        if (epi_on && ggml_cuda_should_fuse_mul_mat_vec_q_gate(node) && ggml_cuda_ew_epi_build_fork(cgraph, i, epi, end)) {   // up to the compiled columns
             ggml_cuda_mm_fusion_args_host fusion{};
             fusion.epi = &epi;
             ggml_cuda_mul_mat_vec_q(*cuda_ctx, node->src[0], node->src[1], nullptr, node, &fusion);

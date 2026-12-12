@@ -4,16 +4,18 @@
 #include "common.cuh"
 #include "unary.cuh"
 
-// fork: an elementwise chain run on each matvec result as it is written (ew-chain-fork.cu builds it, ew-epi-fork.cuh runs it); one matvec column,
-// operand k read at (row % ne0)*nb0, an operand with p == nullptr is the matvec value itself
+// fork: an elementwise chain run on each matvec result as it is written (ew-chain-fork.cu builds it, ew-epi-fork.cuh runs it); the matvec's columns
+// (a draft's verify call has a few), operand k read at (row % ne0)*nb0 + col*nb1 (nb1 0: one column for all), an operand with p == nullptr is the
+// matvec value itself
 struct ggml_cuda_ew_epi {
     static constexpr int MAX_ST = 8, MAX_OPD = 4;
-    struct opd  { const char * p; int ne0; int nb0; };
+    struct opd  { const char * p; int ne0; int nb0; int nb1; };
     struct step { uint8_t op; int8_t a, b; float p0, p1; };   // a, b: >= 0 the value of step a, < 0 operand -1 - a
     opd    o[MAX_OPD];
     step   st[MAX_ST];
     int    n_st = 0;
     int    dst_nb0 = 0;
+    int    dst_nb1 = 0;
     char * dst = nullptr;
 };
 
@@ -57,23 +59,23 @@ static __device__ __forceinline__ float ewc_eval(uint8_t op, float a, float b, f
     }
 }
 
-static __device__ __forceinline__ float ewc_epi_get(const ggml_cuda_ew_epi & E, const float * r, int ref, float acc, int row) {
+static __device__ __forceinline__ float ewc_epi_get(const ggml_cuda_ew_epi & E, const float * r, int ref, float acc, int row, int col) {
     if (ref >= 0) { return r[ref]; }
     const ggml_cuda_ew_epi::opd & o = E.o[-1 - ref];
-    return o.p ? *(const float *) (o.p + (int64_t) (row % o.ne0) * o.nb0) : acc;
+    return o.p ? *(const float *) (o.p + (int64_t) (row % o.ne0) * o.nb0 + (int64_t) col * o.nb1) : acc;
 }
 
-// runs the program on matvec row `row` whose value is acc, and writes the chain's last value
-static __device__ __forceinline__ void ewc_epi_write(const ggml_cuda_ew_epi & E, float acc, int row) {
+// runs the program on matvec row `row` of column `col` whose value is acc, and writes the chain's last value
+static __device__ __forceinline__ void ewc_epi_write(const ggml_cuda_ew_epi & E, float acc, int row, int col) {
     float r[ggml_cuda_ew_epi::MAX_ST];
 #pragma unroll 1
     for (int s = 0; s < E.n_st; ++s) {
         const ggml_cuda_ew_epi::step & S = E.st[s];
-        const float a = S.op == EWC_FILL ? 0.0f : ewc_epi_get(E, r, S.a, acc, row);
-        const float b = ewc_binary(S.op) ? ewc_epi_get(E, r, S.b, acc, row) : 0.0f;
+        const float a = S.op == EWC_FILL ? 0.0f : ewc_epi_get(E, r, S.a, acc, row, col);
+        const float b = ewc_binary(S.op) ? ewc_epi_get(E, r, S.b, acc, row, col) : 0.0f;
         r[s] = ewc_eval(S.op, a, b, S.p0, S.p1);
     }
-    *(float *) (E.dst + (int64_t) row * E.dst_nb0) = r[E.n_st - 1];
+    *(float *) (E.dst + (int64_t) row * E.dst_nb0 + (int64_t) col * E.dst_nb1) = r[E.n_st - 1];
 }
 
 // the full program (ew-chain's own kernel, and producers that run the chain after them: conv step). Element e of the last node is walked in its

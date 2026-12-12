@@ -694,7 +694,9 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
             case 6:
             case 7:
             case 8:
-                return 2;
+                // fork: a few columns' small-K block cut to the warps K keeps busy (Ampere) takes the table's warps in rows, as one column does
+                return small_k && table_id == MMVQ_PARAMETERS_GENERIC && nwarps < calc_nwarps(type, ncols_dst, MMVQ_PARAMETERS_GENERIC) ?
+                    calc_nwarps(type, ncols_dst, MMVQ_PARAMETERS_GENERIC) : 2;
             default:
                 return 1;
         }
@@ -1039,8 +1041,8 @@ static __global__ void mul_mat_vec_q(
                         }
                     }
                 }
-                if constexpr (has_epi) {   // fork: the chain after this matvec, written in its place (one column, one channel)
-                    ewc_epi_write(fusion.epi, result, row0 + i);
+                if constexpr (has_epi) {   // fork: the chain after this matvec, written in its place (per column, one channel)
+                    ewc_epi_write(fusion.epi, result, row0 + i, j);
                     continue;
                 }
                 dst[j*stride_col_dst + i] = result;
@@ -1311,6 +1313,11 @@ static std::pair<dim3, dim3> calc_launch_params(
     return {block_nums, block_dims};
 }
 
+// fork: the gate, GLU and bias fusion and the elementwise epilogue run per column in the kernel; compiled up to this many columns of a MUL_MAT (a
+// draft's verify call), the rest of the fusions (grouped matrices, shared expert) stay at one column. fusion.cu asks through the function (no header edit)
+static constexpr int MMVQ_GATE_MAX_COLS = 4;
+int ggml_cuda_mmvq_gate_max_cols_fork() { return MMVQ_GATE_MAX_COLS; }
+
 template<ggml_type type, int c_ncols_dst, bool small_k = false, bool halve_iters = false, int c_nwarps = 0>
 static void mul_mat_vec_q_switch_fusion(
         const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_ext fusion, float * dst,
@@ -1363,7 +1370,26 @@ static void mul_mat_vec_q_switch_fusion(
         }
     }
 
-    GGML_ASSERT(!has_fusion && "fusion only supported for ncols_dst=1");
+    if constexpr (c_ncols_dst > 1 && c_ncols_dst <= MMVQ_GATE_MAX_COLS) {   // fork: gate, GLU and bias at a few columns
+        if (has_fusion) {
+            GGML_ASSERT(!fusion.shared_up && !fusion.multi.n && "a few columns fuse gate, GLU, bias and the epilogue only");
+            const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
+            if (fusion.epi.n_st) {
+                ggml_cuda_kernel_launch(mul_mat_vec_q<type, c_ncols_dst, true, small_k, halve_iters, false, c_nwarps, true>, launch_params,
+                     vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
+                     channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
+                     sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride);
+                return;
+            }
+            ggml_cuda_kernel_launch(mul_mat_vec_q<type, c_ncols_dst, true, small_k, halve_iters, false, c_nwarps>, launch_params,
+                 vx, vy, ids, fusion, dst, ncols_x, nchannels_y, stride_row_x, stride_col_y, stride_col_dst,
+                 channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
+                 sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride);
+            return;
+        }
+    }
+
+    GGML_ASSERT(!has_fusion && "fusion only supported up to MMVQ_GATE_MAX_COLS columns");
 
     const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
     ggml_cuda_kernel_launch(mul_mat_vec_q<type, c_ncols_dst, false, small_k, halve_iters, false, c_nwarps>, launch_params,
@@ -1520,6 +1546,41 @@ static void mul_mat_vec_q_switch_ncols_dst(
         return;
     }
 
+    // fork: 2 to 4 columns (a draft's verify call) on Ampere: the one-column small-K block, only the warps whose threads get a K slot (the others add
+    // zeros), the table's warps in rows. Qwen4 hc_up (q6_K, K 256) ran 9.9 us at 2 columns against 4.4 us at one, 42 calls a card a round (2026-12-12)
+    const auto launch_few_cols = [&](auto nc_tag) -> bool {
+        constexpr int nc = decltype(nc_tag)::value;
+        if (!is_ampere || has_ids || !should_use_small_k(nc)) {
+            return false;
+        }
+        const int table_nw = calc_nwarps(type, nc, table_id, true);
+        const int slots    = blocks_per_row_x * (qi / vdr);
+        int nw = 1;
+        while (nw * warp_size < slots) { nw *= 2; }
+        if (nw >= table_nw || nrows_x % calc_rows_per_block(type, nc, table_id, true, nw) != 0) {   // whole blocks only, as one column
+            return false;
+        }
+        const std::pair<dim3, dim3> dims = calc_launch_params<type>(nc, nrows_x, nchannels_dst, nsamples_dst, warp_size, table_id, true);
+        const auto go = [&](auto nw_tag) {
+            constexpr int c_nw = decltype(nw_tag)::value;
+            dim3 bd = dims.second;
+            bd.y = c_nw;
+            dim3 gd = dims.first;
+            const int rpb = calc_rows_per_block(type, nc, table_id, true, c_nw);
+            gd.x = (nrows_x + rpb - 1) / rpb;
+            mul_mat_vec_q_switch_fusion<type, decltype(nc_tag)::value, true, false, decltype(nw_tag)::value>(
+                vx, vy, ids, fusion, dst, ncols_x, nchannels_y_fd, stride_row_x, stride_col_y, stride_col_dst,
+                channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst, sample_ratio_fd,
+                stride_sample_x, stride_sample_y, stride_sample_dst, gd, bd, 0, ids_stride, stream);
+        };
+        if (nw == 1) {
+            go(std::integral_constant<int, 1>{});
+        } else {
+            go(std::integral_constant<int, 2>{});
+        }
+        return true;
+    };
+
     switch (ncols_dst) {
         case 1: {
             // static, else MSVC lambda capture breaks the constexpr uses below
@@ -1606,6 +1667,9 @@ static void mul_mat_vec_q_switch_ncols_dst(
         } break;
         case 2: {
             constexpr int c_ncols_dst = 2;
+            if (launch_few_cols(std::integral_constant<int, c_ncols_dst>{})) {
+                break;
+            }
             std::pair<dim3, dim3> dims = calc_launch_params<type>(c_ncols_dst, nrows_x, nchannels_dst, nsamples_dst, warp_size, table_id);
             mul_mat_vec_q_switch_fusion<type, c_ncols_dst>(vx, vy, ids, fusion, dst, ncols_x, nchannels_y_fd, stride_row_x, stride_col_y, stride_col_dst,
                  channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
@@ -1614,6 +1678,9 @@ static void mul_mat_vec_q_switch_ncols_dst(
         } break;
         case 3: {
             constexpr int c_ncols_dst = 3;
+            if (launch_few_cols(std::integral_constant<int, c_ncols_dst>{})) {
+                break;
+            }
             std::pair<dim3, dim3> dims = calc_launch_params<type>(c_ncols_dst, nrows_x, nchannels_dst, nsamples_dst, warp_size, table_id);
             mul_mat_vec_q_switch_fusion<type, c_ncols_dst>(vx, vy, ids, fusion, dst, ncols_x, nchannels_y_fd, stride_row_x, stride_col_y, stride_col_dst,
                  channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
@@ -1622,6 +1689,9 @@ static void mul_mat_vec_q_switch_ncols_dst(
         } break;
         case 4: {
             constexpr int c_ncols_dst = 4;
+            if (launch_few_cols(std::integral_constant<int, c_ncols_dst>{})) {
+                break;
+            }
             std::pair<dim3, dim3> dims = calc_launch_params<type>(c_ncols_dst, nrows_x, nchannels_dst, nsamples_dst, warp_size, table_id);
             mul_mat_vec_q_switch_fusion<type, c_ncols_dst>(vx, vy, ids, fusion, dst, ncols_x, nchannels_y_fd, stride_row_x, stride_col_y, stride_col_dst,
                  channel_ratio_fd, stride_channel_x, stride_channel_y, stride_channel_dst,
@@ -1846,7 +1916,7 @@ static void ggml_cuda_mul_mat_vec_q_impl(
     if (fusion) {
         const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
         GGML_ASSERT( !ids || dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc));
-        GGML_ASSERT(  ids || dst->ne[1] == 1);
+        GGML_ASSERT(  ids || dst->ne[1] <= MMVQ_GATE_MAX_COLS);
         // Scale fusion is only allowed for NVFP4 currently as the cost of checking this at run-time in the prologue is
         // non-negligible for some models such as gpt-oss-20b
         GGML_ASSERT((fusion->x_scale == nullptr && fusion->gate_scale == nullptr) || src0->type == GGML_TYPE_NVFP4);
@@ -1898,8 +1968,8 @@ static void ggml_cuda_mul_mat_vec_q_impl(
         }
         fusion_local.glu_op = fusion->glu_op;
         fusion_local.glu_limit = fusion->glu_limit;
-        if (fusion->epi) {   // fork: one column, one channel, no ids (ggml_cuda_ew_epi_build_fork checks the chain)
-            GGML_ASSERT(!ids && !fusion->shared_up && ne1 == 1 && ne2 == 1 && ne3 == 1 && fusion->epi->n_st > 0);
+        if (fusion->epi) {   // fork: a few columns, one channel, no ids (ggml_cuda_ew_epi_build_fork checks the chain)
+            GGML_ASSERT(!ids && !fusion->shared_up && ne1 <= MMVQ_GATE_MAX_COLS && ne2 == 1 && ne3 == 1 && fusion->epi->n_st > 0);
             fusion_local.epi = *fusion->epi;
         }
     }
