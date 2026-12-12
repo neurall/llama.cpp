@@ -1433,6 +1433,7 @@ static void mul_mat_vec_q_switch_ncols_dst(
     const mmvq_parameter_table_id table_id  = get_device_table_id(cc);
 
     const bool has_ids = ids != nullptr;
+    const bool is_ampere = GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE && cc < GGML_CUDA_CC_ADA_LOVELACE && table_id == MMVQ_PARAMETERS_GENERIC;
 
     // How the K loop divides up at the baseline block width, both decisions below use these.
     constexpr int qk                    = ggml_cuda_type_traits<type>::qk;
@@ -1446,6 +1447,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
         // Trigger when the full thread block covers all K blocks in a single loop iteration and few threads remain idle.
         const int  nwarps = calc_nwarps(type, c_ncols_dst, table_id);
         bool       use    = nwarps > 1 && blocks_per_row_x < nwarps * blocks_per_iter_1warp;
+        // Ampere (RTX 3090 at 100 W): rows of up to 4 K loop trips gain from the small-K rows per block too, each row's sum is the same
+        // (q5_K 12288x2048 133 -> 100 us, q8_0 8192x2048 108 -> 75 us); 8 trips lost (q8_0 260x8192, 65 blocks). Whole blocks only.
+        if (is_ampere && c_ncols_dst == 1 && blocks_per_row_x <= 4 * nwarps * blocks_per_iter_1warp &&
+                nrows_x % calc_rows_per_block(type, c_ncols_dst, table_id, true, nwarps) == 0) {
+            use = true;
+        }
 
         constexpr std::array<ggml_type, 2> iq_slow_turing = {
             GGML_TYPE_IQ3_XXS,
