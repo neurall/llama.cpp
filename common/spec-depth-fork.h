@@ -394,6 +394,9 @@ struct spec_window_fork {
             const double r = tokens(j, match) / c;
             if (r > r_best) { r_best = r; b = j; }
         }
+        if (b == 0 && n_prop > 0 && !why[0]) {   // drafting does not pay by what was measured: say the numbers it was weighed by
+            snprintf(why, sizeof(why), "spec window: 0 drafts of %d: 1 row %.0f us, 2 rows %.0f us, draft 1 holds %.2f", n_prop, cost_est(1), cost_est(2), q(1));
+        }
         return b;
     }
     // the most tokens per microsecond a window of this proposal is expected to give, over the sizes whose round time is known; < 0: no size known yet

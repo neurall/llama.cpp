@@ -3271,8 +3271,22 @@ llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, 
 LLAMA_API llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok) {
     std::lock_guard<std::mutex> lk(g_mtp_fold_mtx);
     const auto it = g_mtp_fold_rows.find(ctx);
-    if (it == g_mtp_fold_rows.end()) { return -1; }
-    for (const auto & r : it->second) { if (r.pos == pos) { return r.pick == tok ? r.draft : -1; } }
+    static int n_said = 0;   // why a round got no draft (each such round runs one row): the first 24 cases
+    auto say = [&](const char * why, int32_t pick) {
+        if (n_said++ < 24) {
+            std::string have;
+            if (it != g_mtp_fold_rows.end()) { for (const auto & r : it->second) { have += format(" %d:%d>%d", (int) r.pos, r.pick, r.draft); } }
+            LLAMA_LOG_WARN("%s: no draft at pos %d behind token %d: %s (pick %d; rows pos:pick>draft%s)\n", __func__, (int) pos, tok, why, pick, have.c_str());
+        }
+    };
+    if (it == g_mtp_fold_rows.end()) { say("no rows", -1); return -1; }
+    for (const auto & r : it->second) {
+        if (r.pos == pos) {
+            if (r.pick != tok) { say("the sampled token is not the card's pick", r.pick); return -1; }
+            return r.draft;
+        }
+    }
+    say("no row at that position", -1);
     return -1;
 }
 
