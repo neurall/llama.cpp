@@ -173,18 +173,18 @@ static __global__ void dsv4_hc_post(
         float gate_scale_in,
         float gate_scale_out) {
     ggml_cuda_pdl_lc();
-    const int64_t ir = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    const int64_t nr = n_embd * hc * n_tokens;
+    // blockIdx.x: one (token, stream) row, blockIdx.y: a chunk of n_embd. A flat index split by 64-bit % and / ran at 90 GB/s on a 3090
+    // (12.3 ms a call, a 16380-token Qwen4-35B-A3B prompt pass)
+    const int64_t i0 = (int64_t) blockIdx.y * blockDim.x + threadIdx.x;
 
-    if (ir >= nr) {
+    if (i0 >= n_embd) {
         return;
     }
 
     ggml_cuda_pdl_sync();
 
-    const int64_t i0   = ir % n_embd;
-    const int64_t idst = (ir / n_embd) % hc;
-    const int64_t it   = ir / (n_embd * hc);
+    const int64_t idst = blockIdx.x % (uint32_t) hc;
+    const int64_t it   = blockIdx.x / (uint32_t) hc;
 
     float p = ggml_cuda_cast<float>(post[idst*sp0 + it*sp1]);
     if constexpr (gated) {
@@ -375,9 +375,8 @@ static void dsv4_hc_post_cuda(ggml_backend_cuda_context & ctx, ggml_tensor * dst
     const int64_t hc       = residual->ne[1];
 
     const int block_size = 256;
-    const int64_t nr = n_embd * hc * n_tokens;
     const dim3 block_dims(block_size, 1, 1);
-    const dim3 grid_dims((nr + block_size - 1) / block_size, 1, 1);
+    const dim3 grid_dims(hc * n_tokens, (n_embd + block_size - 1) / block_size, 1);
     const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(grid_dims, block_dims, 0, ctx.stream());
 
     auto kernel = comb ? (gated ? dsv4_hc_post<true,  true, T> : dsv4_hc_post<true,  false, T>)
