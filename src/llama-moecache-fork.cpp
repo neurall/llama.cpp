@@ -7556,6 +7556,8 @@ static void kv_move_bytes(moe_cache::alias_pool & ap, size_t from, size_t to, si
 }
 
 static std::string g_alias_err;   // why the last llama_moe_cache_alias_fork refused its graph (empty: it did not)
+static std::atomic<bool> g_lend_ahead { false };   // the context runs the micro-batch pipeline: lends are taken ahead (compute alias)
+void llama_moe_cache_lend_ahead_fork(bool on) { g_lend_ahead.store(on, std::memory_order_relaxed); }
 static std::atomic<size_t> g_refuse_need { 0 }, g_refuse_room { 0 };   // the last refused lend: what the graph needed, what the pool could lend beside the KV
 // the last refused lend's need and room (bytes), once: the dense split's pass loop shrinks the refused pass by room / need and runs it again (0: none refused)
 bool llama_moe_cache_refusal_fork(size_t * need, size_t * room) {
@@ -9802,7 +9804,13 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 ap.graph_tok_n = (uint32_t) n_tokens;
             }
         }
-        const size_t need_b = stage_off + stage;   // the bytes this graph borrows from the start of the buffer: its tensors, the CUDA scratch, the staging slots
+        size_t need_b = stage_off + stage;   // the bytes this graph borrows from the start of the buffer: its tensors, the CUDA scratch, the staging slots
+        // the micro-batch pipeline (llama_moe_cache_lend_ahead_fork): a pass of this size borrows at once the most a pass of its size has borrowed. A prompt's
+        // passes grow with the cells before them, so every pass lent a few blocks more and waited for the pass before on every card (the tables change): the
+        // cards never overlapped (Qwen4 16k, two cards, 2026-12-12: 8 passes of 2048 tokens, each 105-115 ms of wait in a 390 ms pass).
+        if (g_lend_ahead.load(std::memory_order_relaxed) && n_tokens >= 64) {
+            if (const auto it = ap.need_tok.find(n_tokens); it != ap.need_tok.end() && !ap.need_est.count(n_tokens)) { need_b = std::max(need_b, it->second + stage); }
+        }
         if (!ap.need_tok.empty() || !ap.kvt.empty()) {   // remembered per graph size: the next graph of this size gets its lend before it is built (prepare)
             size_t cells_now = 0;
             for (auto & r : ap.kvt) { if (!r.fixed) { cells_now = std::max(cells_now, r.rows ? r.rows() : 0); } }
