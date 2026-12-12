@@ -619,3 +619,12 @@ Each row is one paired A/B on the same binary and settings, measured when the fe
 
 Which features drive which number: the **expert cache** is what lifts decode over stock; **pinned weights and the big micro-batch** (with its buffer lent only to the prompt pass, so decode keeps its cache) are what lift prompt speed. The rest are smaller, single-digit effects.
 
+
+## Poster rows replaced on 2026-12-12
+
+| model | machine | test | prompt i/s: stock → ours | decode o/s: stock → ours | ours | stock | answers |
+|---|---|---|---|---|---|---|---|
+| DeepSeek 4.1 Flash IQ2_XXS | TR | 14k/1k | 91.7 → 733.6 (8.0x) | 4.91¶ → 40.06 (**8.2x**) | b18123 | b12426 | [44374](fork/outputs/44374.txt), [29435s](fork/outputs/29435s.txt) |
+| MiMo 2.6 Flash 3-bit | TR | 12k/1k | 115.6 → 1699.9 (**14.7x**) | 30.01 → 47.90 (1.6x) | b15463, b17365 | b12317 | [28397](fork/outputs/28397.txt), [38640](fork/outputs/38640.txt), [26475s](fork/outputs/26475s.txt) |
+
+¶ stock ran the same review at 15.3k tokens and was asked for 184 tokens, so its decode rate is over 184 tokens.

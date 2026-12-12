@@ -1,0 +1,4 @@
+run 34076 | stock-b12670-official | tetrisc | Inkling-2-Mini-UD-IQ4_XS.gguf | decode 22.47 o/s | prompt 42.3 i/s | 277 tokens | args: -np 1 -c 32768 -b 512 | power 280+280 W | 2026-11-24 11:04:45
+
+
+---
