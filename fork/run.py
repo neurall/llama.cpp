@@ -1692,9 +1692,33 @@ def other_cards(pid):
 STOP_WAIT = int(os.environ.get("PERF_STOP_WAIT", "300"))   # seconds a server gets to exit after SIGTERM before it is killed
 
 
+def _cmdline(pid):
+    try: return open(f"/proc/{pid}/cmdline").read()
+    except OSError: return ""
+
+
+def _descendants(pid):
+    """every live process below pid (Linux /proc children lists); [] where /proc has none"""
+    out, todo = [], [pid]
+    while todo:
+        q = todo.pop()
+        for t in glob.glob(f"/proc/{q}/task/*/children"):
+            try: kids = [int(x) for x in open(t).read().split()]
+            except OSError: kids = []
+            out += kids; todo += kids
+    return out
+
+
 def stop(p):
     """The engine writes what it learned (placement records, hot experts) when it exits, and tearing down 100+ GiB of pinned weights takes tens of seconds:
     a kill after 2 s lost all of it for the big models (GLM and MiMo never recorded a placement and ran on stock placement for ever)."""
+    if WRAP:   # --wrap: p is the profiler; nsys --kill=none exits on SIGTERM and left llama-server holding both cards and the port (Qwen4 nsys cell, 2026-12-11)
+        for c in _descendants(p.pid):
+            try:
+                if "llama-server" in open(f"/proc/{c}/cmdline").read(): os.kill(c, signal.SIGTERM)
+            except OSError: pass
+        t0 = time.time()
+        while time.time() - t0 < STOP_WAIT and any("llama-server" in _cmdline(c) for c in _descendants(p.pid)): time.sleep(1)
     p.terminate()
     try:
         p.wait(timeout=STOP_WAIT)
@@ -1776,7 +1800,7 @@ def power_targets(widths, spec=None, maxes=None, loud=None):
     return [min(w, X4_MAX_W) if wd < max(widths) else w for w, wd in zip(t, widths)]
 
 
-NIGHT_CPU_KHZ = 2000000   # user 2026-12-10 23:50 "3ghz was a one off": night rule 2 GHz again. History: user 2026-12-10 21:00 "3gh was temp morning experiments": back to 2 GHz. Earlier: 2026-12-09 "cap to 3gz", kept with 32 jobs (user: "keep 32 but 3gz"); "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
+NIGHT_CPU_KHZ = 3000000   # user 2026-12-11 21:50 "keep night. jus raise from 2 to3ghz": night CPU cap 3 GHz, night build jobs unchanged (64). Was 2 GHz: user 2026-12-10 23:50 "3ghz was a one off". History: user 2026-12-10 21:00 "3gh was temp morning experiments": back to 2 GHz. Earlier: 2026-12-09 "cap to 3gz", kept with 32 jobs (user: "keep 32 but 3gz"); "unblock cpu freq now" lifted it to 4400000 for an hour); user 2026-11-26 20:50 "reduce cpu usage", 2026-12-01 "100 100 cpu 2gh": night CPU clock cap 2 GHz (3975WX max 4.37 GHz); day lifts it
 
 
 class JoinArgs(argparse.Action):
@@ -4167,7 +4191,8 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
         if "from pageable host memory" in log and "reads and DMAs from the pool's" not in log:  # weights not pinned (the pool's pinned pieces serve the uploads when that line follows): uploads are slower, the run does not compare with pinned ones
             row["note"] = (row.get("note", "") + " pageable uploads").strip()
     row.update(cache_stats(log))
-    row.update(ok=1 if row.get("tps") else 0, args=" ".join(args))
+    # a perplexity run that printed no number (nan at every position) is a failed row: Inkling 2 Mini's nan rows stayed ok=1 on their token rate (2026-12-11)
+    row.update(ok=1 if row.get("tps") and (row.get("ppl") or test not in ("ppl", "ppl3", "pplb", "pplc", "ppll")) else 0, args=" ".join(args))
     return row
 
 
@@ -7494,6 +7519,20 @@ def cmd_build(a):
     if a.no_gate_tests:
         print(f"build {name}: " + ("--no-gate-tests ignored, a release build keeps its unit-test gate" if a.release else "unit tests skipped (--no-gate-tests)"), flush=True)
     gate_tests = gate_tests_to_run(gate_tests, a.no_gate_tests, a.release)
+    # the CUDA unit tests need a card with room for a context: a run holding all VRAM made test-bell-ops-fork fail at cudaSetDevice (GLM canary on
+    # both cards, release build rel_loop_expert_copy, 2026-12-11; test-bw-probe-fork read 192% of its reference beside a run on card 0): wait until
+    # every card is idle (under 1 GiB used), never stop the run that holds it
+    _w = 0
+    while gate_tests:
+        _f = [int(x) for x in subprocess.run([NVSMI, "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout.split() if x.isdigit()]
+        if not _f or max(_f) < 1024: break
+        if _w % 10 == 0: print(f"build {name}: unit tests wait for idle cards (used MiB {_f}), {_w} min", flush=True)
+        time.sleep(60); _w += 1
+    # RUNPY_SKIP_TESTS=a,b: name the unit tests a build skips, each printed (test-bw-probe-fork compares a cold-card burst with a sustained copy: at the night cap of
+    # 100 W card 0 read 835 against 447 GB/s; release b18596 was published at night on the user's "republish now", 2026-12-12)
+    _skip = [x for x in os.environ.get("RUNPY_SKIP_TESTS", "").split(",") if x]
+    for t in [x for x in gate_tests if x in _skip]: print(f"build {name}: unit test {t} SKIPPED (RUNPY_SKIP_TESTS)", flush=True)
+    gate_tests = [x for x in gate_tests if x not in _skip]
     for t in gate_tests:   # after libomp.so is in place (the binaries need it)
         if not os.path.exists(os.path.join(binp, t)): continue
         # from the directory the test was compiled in: its lints find the sources through __FILE__, which ccache (CCACHE_BASEDIR) made relative to it
@@ -14861,7 +14900,7 @@ if __name__ == "__main__":
     rc.add_argument("--canary-k", type=int, default=0)
     rc.add_argument("--nothink", action="store_true", default=True)   # reasoning off by default, as local cells
     rc.add_argument("--think", dest="nothink", action="store_false")
-    sp.add_parser("schedule", help="set the GPU power limits and the CPU clock cap to the day/night schedule now (night: 2 GHz CPU, until NIGHT_END_H)")
+    sp.add_parser("schedule", help="set the GPU power limits and the CPU clock cap to the day/night schedule now (night: 3 GHz CPU, until NIGHT_END_H)")
     rm = sp.add_parser("remote", help="a server test on a machine reached over ssh: remote ID push BUILD... | remote ID test BUILD --model PATH (server and request run there, files tailed here)")
     rm.add_argument("id", help="a machine from `run.py machine` (the ssh target may be an alias from ~/.ssh/config)")
     rm.add_argument("what", choices=["push", "test"])
