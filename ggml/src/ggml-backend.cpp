@@ -3423,6 +3423,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
 static int64_t g_sched_realloc_fork[4] = {};   // + [3] graphs placed by a kept plan
 void ggml_backend_sched_realloc_stats_fork(int64_t out[4], bool reset) { for (int i = 0; i < 4; ++i) { out[i] = g_sched_realloc_fork[i]; if (reset) { g_sched_realloc_fork[i] = 0; } } }
 
+extern "C" void ggml_gallocr_hold_grow_fork(int on);   // ggml-alloc.c: a reserve that would free a buffer to grow it fails instead
 static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
     bool backend_ids_changed = false;
     for (int i = 0; i < sched->graph.n_nodes; i++) {
@@ -3469,6 +3470,21 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
             if (unexpected || sched->debug_realloc > 1) {
                 GGML_ABORT("%s: unexpected graph reallocation (graph size = %d, nodes = %d, leafs = %d), debug_realloc = %d\n", __func__,
                         sched->graph_size, sched->graph.n_nodes, sched->graph.n_leafs, sched->debug_realloc);
+            }
+        }
+
+        // fork: the pipeline (n_copies > 1) re-plans a graph of a new shape without a sync when no buffer has to grow. Every write into a card's graph memory
+        // is queued on that card's stream (user inputs too, see ggml_backend_sched_copy_input; a cross-card copy waits for its destination's stream), so the
+        // tensors may move; only freeing memory a card still runs on needs the drain. Each prompt pass of a new length was a new shape: the sync held the
+        // cards in step, request 1 of Qwen4 16k on two cards ran ~5000 t/s a pass against ~7000 once the shapes had stored plans (2026-12-12).
+        if (sched->n_copies > 1) {
+            ggml_gallocr_hold_grow_fork(1);
+            const bool ok = ggml_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids);
+            ggml_gallocr_hold_grow_fork(0);
+            if (ok) {
+                g_sched_realloc_fork[0]++;
+                ggml_gallocr_plan_store_fork(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids);
+                if (ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) { return true; }
             }
         }
 
