@@ -1693,3 +1693,120 @@ Cause (PC1 RTX 3090 repro, compute-sanitizer memcheck): convert_unary_cont_vec4<
 launch_fattn<128,4,1> on the tile kernel. The tile launcher drops native K/V when there is an indexed bias (fattn-tile.cuh, !indexed_bias), but
 ggml_cuda_fattn_tile_use_native_kv, which get_alloc_size uses, did not: the alloc reserved no f16 copies, the launcher wrote them. Fork bug from merge 4b8f33a4b.
 FIXED d3b715df2 (ggml_cuda_fattn_tile_use_native_kv returns false with an indexed bias). Proof, build kvmma_fix3: compute-sanitizer on the repro case 0 errors, OK.
+
+## 60. Split planner chose the dense split for a context whose graph takes no ranges (found 2026-12-12 11:40, FIXED in tree 423437aa6, unmeasured)
+Class: twin-path / silent-fallback. The reasons a range graph cannot be built (recurrent state kept per sequence, an adapter, attention in parts) lived only in the
+builder (ds_plan); the planner (llama_dsplit_decide_fork) did not know them. A context that drafts keeps rollback state (n_rs_seq != 0, Qwen4 with the MTP draft).
+Qwen4 16k, 2 x 3090, build mtp_class_extra_to_trunk, rows 46029/46030: the planner chose the split (predicted 0.80 s), filled the copies (748 + 865 MiB), streamed
+4864 experts (8.29 GB) to the expert card every pass, the graph ran without ranges ("DECISION dense_split: ... built without ranges: the context keeps recurrent
+state per sequence", "split balance: 0 cards in the range"): 3.56-3.80 s a pass against 2.6 s one card; prompt 4085/4152 against 4602/4550 i/s, decode 131 against
+138-141 o/s (729 experts left off the card). The split's one sample then priced one card, never run, at 3.72 / 0.83 = 4.51 s (the mirror in dsf_pick), so the split
+stayed. On rel_hotmap the same cell ran one card only because llama_moe_cache_home_holds_all_fork vetoed (all 10496 experts on their cards): a model that does not
+fit, with a draft, has no such veto. Fix: one rule, llama_dsplit_ctx_refusal_fork (llama-splitplan-fork.h), asked by the planner before its pick and by the
+builder. Test: tests/test-split-fork.cpp test_ctx_can_range (failed before: rule missing; checks both callers). Measure: build draft_prompt_fixes, cell qwen4-i-draft.
+Not fixed here: the split itself for a context with rollback replay (ranges with the GDN replay and the kept inputs); open, see 62.
+
+## 61. Target park: parked schedulers dropped and built again every request of a server that drafts (found 2026-12-12 11:25, FIXED in tree e9fd489e6, unmeasured)
+Class: request-carryover. tgt_park_drop reset every parked scheduler at each memory update, mirror-offset change and scheduler reset; the next call of each
+size built a new one. Qwen4 16k with the MTP draft: "hot path park, request: 5-8 schedulers built for new call sizes, 219-353 ms"; before the prompt pass
+build + placement 303-374 ms against 13-29 ms without a draft (step line "pass of N tokens: host X ms before compute", 980daa96e). Fix: a soft drop keeps the
+scheduler, marks it stale; it is reset and placed again (apply_moe_alias) when its size comes back, as the context's own scheduler is. Measure: draft_prompt_fixes.
+
+## 62. Rejected: "pool leftover to the class with the most layers under staging=0" (2026-12-12, branch mtp_class_extra_to_trunk 82642ce7a, NOT merged)
+Class: pool-owner. Read as a bug (Qwen4 CUDA1: one-layer MTP class 6922 blocks, 19 trunk layers 5017). It is the layout the lend relies on: under staging=0 the
+first class sits at the pool's start, where the draft area, the graph's lend and the KV zone take blocks; its spare blocks are that room. With the leftover moved
+to the trunk class the MTP class kept 256 blocks, all inside the lend: its 256 experts were never cached (10240 of 10496 on the cards), the home-holds-all veto
+fell and entry 60 showed. Kept as is. Open: say in the pool's log line which class is the lend's room, so the split reads as intended.
+Open (user 2026-12-12 "fix it if it makes sense"): the dense split for a context with rollback replay. Makes sense where the split wins and a draft runs
+(Qwen3.8 13.8k: the split 11-13% faster); needs the range builder to do the replay in the first range and keep the last range's inputs.
+
+## 63. INV pool-owner: the 3.75 GiB layer-input buffer lived outside the RAM pool's account (12-12)
+- Seen: every DeepSeek-V4.1 + DSpark gainers cell (ds-i, ds-i-sp) since 12-08 shows FAILED (ENGINE CHECK FAIL: INV pool-owner) with ok=1 rows.
+- Wrong calculation: `output_reserve` sized the lazily paged layer-input buffer for every row of the batch (5120 x 3 layers x 16384 rows = 3.75 GiB) and allocated it with plain `new`, never asking the pool; the draft reads only the last 129 rows of each ubatch.
+- Fix (branch layer_inp_pool_owner): `llama_layer_inp_touched_floats_fork` (src/llama-layerinp-fork.h) counts the touched rows; the pool is asked for those bytes (`lm_host_ask_fork`, the state rows' rule) and the allocation carries the lent mark. Test: tests/test-layerinp-fork.cpp.
+- Still open in the same check: small callers (server vectors, sched_new arrays, llm_graph_result::reset, rows_get, rowread 62 MiB, ggml_lazy_alloc_fork 0.441 GiB, cuda host mmap 0.22 GiB).
+- 63 measured (layer_inp_pool_owner, ds-i-sp): outside the account 3.75 GiB -> 0.23 GiB; the check still fails. Left: `ggml_backend_sched_new` arrays (hash set 32 MiB, hv_tensor_* 96 + 16 + 4 MiB as plain malloc, three lazy buffers of 13.8 MiB under the 16 MiB mapping threshold), `llama_batch_allocr::ubatch_add` vector 7.6 MiB, `llm_graph_input_dsv41::set_input` 2.5 MiB, `ggml_rampool_rows_get_fork` 14.5 MiB, `llm_graph_result::reset` 4.1 MiB x3. Next: sched_new asks the pool once for its arrays and marks them lent; lazy threshold down to the pool block.
+
+## 64. Dense split refused for every context that drafts (12-12)
+- Seen: a draft (MTP) pins the whole prompt to one card: `ds_plan` refused any context with `n_rs_seq != 0`.
+- Cause: the range path of the recurrent parts (PLE conv, linear attention) reads and writes the state in the layout without rollback; rollback by replay stores [window | pending] rows and replays in the GDN op.
+- Fix (branch split_with_draft, 2853c72ae, Qwen4 first): under `cparams.rs_replay` the Qwen4 builder runs the PLE block and the linear attention joined on the layer's card with the one-card builders (which replay); attention, mixes and experts stay in ranges. `llama_dsplit_rs_seq_fork` gives planner and builder the same answer. Test: tests/test-split-fork.cpp (test_ctx_can_range). Unmeasured. Other replay models (Qwen3.5/3.6, Qwen3-Next, Kimi, GLM5-next) have no joined path yet.
+
+## 65. Qwen4 16k, two cards, no draft: request 2's prompt crashes with "illegal memory access" under the micro-batch pipeline (found 2026-12-12 18:12, OPEN)
+Class: request-carryover (suspected; confirm with the cause). Cell `qwen4-decode-kernel-trace-nodraft` (list kernel-trace-per-model, pfbest1k, 256 out) and every
+cell of `runs/qwen4-crash-bisect.csv`: request 1 (a 2-token call, then 16380 tokens in 8 passes of 2048, pipelined) answers; request 2 (a 4-token call, then 7 x 2048
++ 2044) dies in pass 2-3 with `CUDA error: an illegal memory access` caught at `ggml_backend_cuda_device_event_synchronize` (ggml-cuda.cu:8916) on both cards,
+backtrace in `cs_split_cb` / `ggml_backend_sched_compute_splits`. Rows 46351, 46357, 46359, 46361, 46363, 46365, 46367, 46369, 46371, 46373, 46379, 46381, 46383,
+46391, 46393, 46395.
+- Not the fusers: crashes with GGML_CUDA_DISABLE_FUSION=1, GGML_CUDA_STREAMS=0, GGML_CUDA_Q8_REUSE=0, GGML_CUDA_HC_FUSE=0. Passes with CUDA_LAUNCH_BLOCKING=1 (a race).
+- Bisect (same cell): passes rel_hotmap, pipeline_overlap (ba97a065c); crashes pipeline_room_per_call (38b6b1499) and every build after. pipeline_overlap passed only
+  because its pipeline was off for Qwen4 ("2 card(s) cannot hold the whole context's KV": 1M cells); 38b6b1499 turned the pipeline on for calls that fit. So the
+  race is in the pipelined prompt path, reached by a second request; which of 7622c815c..38b6b1499 (or older pipeline code) holds it is open.
+- Next: `--moe pipeline=0` cell (expect pass), GGML_HAZARD_CHECK=1 and GGML_SYNC_BT=30 cells, then a short repro (two requests, several passes) under compute-sanitizer.
+
+## 66. Qwen4 MTP canary 58/60 on store_fix_hc_q8 (found 2026-12-12 18:45, CLOSED as model behavior 19:00)
+Class: kernel (suspected: a fusion of this window). Cell qwen4-16k-pipeline-check-auto-mtp-canary (pf16k1k, 1024 out, draft-mtp, canary 16k k 60), row 46401: run 2
+omitted records at prompt tokens 9273, 9558; run 1 (46400) 60/60. Every build up to gated_add_shexp: 60/60 both runs (rows 46265-46314). Candidates: gated_add_generic,
+fuser_unfired_1 (rope Q/V hdmd cases, gated add f16/bf16, conv step dataflow), fuser_unfired_2 (view hoist), store_fix_hc_q8 (SET_ROWS overlap skip, hc mix q8). Next:
+canary on fuser_unfired_1, fuser_unfired_2, then switches.
+- 18:55 narrowed: pipeline_launch_queues (d956e87be) passes with the pipeline OFF; 38b6b1499 is the first build that pipelines this cell: it keeps the pipeline on
+  for calls that end within the cells the cards hold beside the experts (the whole 1M context does not fit). Request 2's start resizes the KV zone in place on both
+  cards ("kv-tail CUDA0: zone 17408 -> 16384 cells ... 8 given back"); pass 2 then faults. Suspect: a pipelined pass holds KV or graph bytes the zone change gives
+  back. Cells queued: --moe pipeline=0, GGML_HAZARD_CHECK=1, GGML_SYNC_BT=30, -cold 32768. (This note belongs to entry 65, the crash.)
+- 19:20 (entry 65): pipeline=0 passes 2/2; hazard-check, sync-bt and -cold 32768 crash. -cold IS applied (log line) but the kv-tail still grows
+  16384 -> 17408 and shrinks back at request 2 (8 blocks given back), so ctx32k did not remove the zone change. The backtraces are the host waiting in
+  cs_split_cb, not the faulting kernel; the hazard checker printed nothing. The pool holds all VRAM (1 MiB free): a stale pointer inside it reads wrong
+  values, an illegal access needs a garbage index or pointer (an I32 input rewritten while a pass on the other card still reads it). Next: pipeline on with
+  every pass synced, and zone shrink skipped at request start.
+- 19:40 (entry 65): pipeline_launch_queues (before the room commit 38b6b1499) with -cold 32768 crashes too (row 46423): every pipelined Qwen4 call
+  faults at request 2; the room commit only made Qwen4 pipeline by default. (Entry 66: stock b13171 gives 59/60 omitted on the same cell, rows 46424/46425.)
+- 20:30 (entry 65): cause commit f08e168a3 (lend-ahead: a pipelined pass borrows at once the most a pass of its size borrowed). lend_ahead_switch with
+  `--moe lend-ahead=0` passes 2/2 (prompt 4816/5010 i/s), with it on crashes (row 46447, 7073 i/s). `--moe log=aw` (row 46453): request 1 and request 2 lend
+  the same 1901.2 of 1901.6 MiB on CUDA0 every pass; request 1 reached it by a zone move (a synchronize), request 2 by growing from the decode lend of 28 MiB
+  with no zone move. Fault at request 2 pass 1 or 2 (pass 1's 39k t/s is submission only). CUDA coredumps unreadable (cuda-gdb ELF error, also the 74 KB
+  light core). Next: --moe lend-ahead=1|2|4 (lend_ahead_bits) names the term.
+- 20:50 (entry 65) CAUSE, class pipeline-input-reuse: a reused graph keeps the input copy index it was split with; the scheduler turns its copies only in
+  ggml_backend_sched_alloc_graph. Under the micro-batch pipeline nothing waits between passes, so a reused pass wrote input copy k while the pass before still
+  read copy k on the cards. Evidence (build lend_ahead_bits, -cold 32768): `--moe lend-ahead=1` crash, `=2` crash, `=4` 2/2 (6851/7557 i/s), lend-ahead on with
+  LLAMA_GRAPH_REUSE_DISABLE=1 2/2. Lend-ahead only exposed it: before it every pass changed the lend and synchronized. Fix (pipe_input_ring): a reused pass of a
+  pipelined call (>= 64 tokens) is split again on the same graph and takes the next copy of the existing ring (llama_pipe_reuse_turn, llama-pipe-fork.h; test
+  in test-estimate-fork). No VRAM added, no drain. Same class as 12-02 (draft copies on the host stream) and 7622c815c (stored plan over a running graph).
+- 21:50 (entry 65) the 20:50 CAUSE IS WRONG. pipe_input_ring still crashes (row 46465); LLAMA_REUSE_DEBUG shows no prompt pass is reused (reuse only for 1-4
+  token calls, always on input copy 2), so reuse-disable passing was a timing side effect. `GGML_SCHED_REPLAN_NOSYNC=0` (re-plan of a new shape drains the
+  cards again, commit 19b1ea1d8 turned that off) passes 2/2. replan_prev_wait2 (a cross-card input copy waits for the destination's previous graph after a
+  no-drain re-plan) still crashes, but that wait is skipped when xstage writes on the destination stream, so it likely never fired. CUDA_LAUNCH_BLOCKING=1
+  passes 2/2 (25 passes): a device-side ordering race. GGML_HAZARD_CHECK=1 printed nothing (not yet shown to print on a passing run: weak negative).
+  Fault: CUDA1, request 2 pass 2. Next: GGML_CUDA_XCOPY_ZC=0, GGML_CUDA_XCOPY=peer, GGML_SCHED_H2D_ASYNC=0, GGML_SCHED_DRAIN=1 cells; then a per-card drain mask.
+- 22:40 (entry 65) CAUSE, class blocking-input-write-over-running-graph (same class as the 12-02 fence-ledger case): xcopy zc off, peer, h2d sync, sched drain,
+  stored plans off all still crash; the ledger shows no foreign pool writer; Xid 13 Out Of Range Address on CUDA1. Draining ONLY CUDA0 before a no-drain re-plan
+  (build replan_sync_mask, GGML_SCHED_REPLAN_SYNC_MASK=1) passes 2/2 at 7107/8056 i/s; only CUDA1: 4748/5970. CUDA0's inputs computed on the CPU (model.input_embed,
+  ple_embd, 16 MiB each) are copied with a blocking tensor_set on CUDA's per-thread stream; before it ggml_backend_sched_first_wait waited only for the graph of
+  the same copy index (n_copies back). After a re-plan without a drain (or a stored plan of another shape) the new layout may put those inputs over memory the
+  previous pass still uses on CUDA0: garbage hidden state, garbage expert ids, CUDA1 reads out of range. Fix: after such a layout change the card's first wait
+  also waits for the graph just before (ggml_backend_sched_first_wait_copies_fork, ggml-sched-fork.h; test test_first_wait_copies in test-pass-fork); the
+  stored-plan load marks the layout change too.
+- 19:00 closed, class model-recall (not a bug of the code): gated_add_generic, fuser_unfired_1 and fuser_unfired_2 give 58/60 in both runs, store_fix_hc_q8
+  60/60 then 58/60 on one binary. The run has two outcomes: a 720-token answer naming 60 records, or a 696-token answer that skips the same 2 ("named nowhere:
+  a recall skip, no value given"); no wrong value in any run. The user's ruling: treat it as the model. A WRONG VALUE in the canary stays a blocker.
+
+  - 2026-12-12 21:00 VERIFIED: build first_wait_prev_graph, cell qwen4-decode-nodraft-ctx32k-lend-on 5/5 pass (request 1 / 2: 6964-7073 / 8076-8166 i/s). Same build, full drain (GGML_SCHED_REPLAN_NOSYNC=0) 4705 / 5519 i/s; lend-ahead=4 6852 / 7491. Unit test test_first_wait_copies (tests/test-pass-fork.cpp). Release check: same cell on rel_hotmap (fca45fb09) running.
+
+## 67. Qwen4 16k two cards, no draft: decode 125-127 o/s on dev builds vs 135-138 on the release (found 2026-12-12 21:00, OPEN)
+Class: performance regression in a fuser (decode).
+Same cell (qwen4-decode-nodraft-ctx32k-lend-on), same session: rel_hotmap (release fca45fb09) 135.4-137.9 o/s, first_wait_prev_graph 122.7-126.5.
+runs.db window on cell pf16k: lend_measured_growth (d27650014) 135.0, matvec_few_cols_fused (9fc6586b8) 131.5, gated_add_shexp (7b6d8b584) 127.7.
+Suspects in 9fc6586b8..7b6d8b584: hc mix second form (8c66b9f73..a45106157), argmax loads (7266943b9), gated add (7b6d8b584), few-column matvec (9fc6586b8).
+Bisect by switches on moe_q8_tail_on_fix: GGML_CUDA_HC_FUSE=0, GGML_CUDA_GATED_ADD=0, GGML_CUDA_MOE_Q8_TAIL=0, GGML_CUDA_MMVQ_AMPERE=0 (running).
+  - 21:15 CAUSE: the hc mix fuser. Same session on moe_q8_tail_on_fix: default 125.7/126.6 o/s, GGML_CUDA_HC_FUSE=0 134.7/135.5 (release 135.4-137.9),
+    GATED_ADD=0 125.8/127.0, MOE_Q8_TAIL=0 125.1/125.6. The second form (merged down + inject, Qwen4 shape, 8c66b9f73..a45106157) fires and loses ~7%.
+    Rule: a fuser that fires and loses is rewritten. Next: kernel trace pair HC_FUSE on/off, per-kernel time of hcf kernels vs the unfused chain.
+
+## 68. Strata cells wait 600 s idle before each kept-server request (found 2026-12-12 21:30, FIXED in harness)
+Class: harness process identity (a server is more than its own pid).
+Cell qwen4-16k-mtp-code-review on strata-0.2.28: request 2 waited 10 min on "waiting for GPU memory held by strata-host pid 1646145", its own server.
+Cause: before a kept server is reused, run.py clear_gpu_holders(keep={pid}) spares only the wrapper's pid; Strata's GPU memory is in a grandchild (strata-host),
+so the harness took its own server for a foreign holder and waited the full limit, then "started anyway". Numbers unaffected; 10 min lost per Strata request.
+Fix: keep = the kept pid and all its descendants (_descendants). Class test: a /proc process-tree self-check at import (this process is in its parent's descendants).
+Recurred 12-12 22:53 (qwen4-engine-kernel-trace on strata-0.2.28): the descendant fix did not cover it. Strata's control process daemonizes (strata_control.runtime
+has ppid 1), so strata-host is not a descendant of the kept wrapper. Fix: the kept-server record stores every GPU holder seen right after the server answers
+(clear_gpu_holders ran before its start, so all of them are its own), and reuse keeps those pids too.

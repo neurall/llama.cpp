@@ -1709,6 +1709,9 @@ def _descendants(pid):
     return out
 
 
+assert not os.path.isdir(f"/proc/{os.getppid()}/task") or os.getpid() in _descendants(os.getppid())   # a process tree check (kept server keeps its grandchildren, clear_gpu_holders)
+
+
 def stop(p):
     """The engine writes what it learned (placement records, hot experts) when it exits, and tearing down 100+ GiB of pinned weights takes tens of seconds:
     a kill after 2 s lost all of it for the big models (GLM and MiMo never recorded a placement and ran on stock placement for ever)."""
@@ -3633,7 +3636,7 @@ def server_run(build, env, args, path, body, render=None):
     key = repr((build, MODEL, tuple(args), sorted((k, v) for k, v in env.items() if os.environ.get(k) != v), os.environ.get("PERF_CELL_ENV", ""), STATE_FILE["v"], STATE_FILE.get("gen")))   # a cell that resets its state file (--clean-state) gets a server of its own
     d = kept_get() if KEEP_SERVER else None
     if d and d["key"] == key:
-        clear_gpu_holders(keep={d["pid"]})   # the reused server only: any other holder is an orphan
+        clear_gpu_holders(keep={d["pid"], *_descendants(d["pid"]), *d.get("gpu", [])})   # the reused server and its children only (Strata's GPU memory sits in a grandchild, strata-host: the harness waited 600 s on its own server, 2026-12-12); any other holder is an orphan
         p, logf = PidProc(d["pid"]), d["logf"]   # kept from an earlier run or cell: no start, no load wait
         PROCSTAT["kept"] = 1
         PROCSTAT.update(start_state()); _t0 = time.time()   # the kept server is in the numbers; its load time stays about 0
@@ -3646,7 +3649,7 @@ def server_run(build, env, args, path, body, render=None):
         DETACH[0] = KEEP_SERVER
         try: p, logf = server_start(build, env, args)
         finally: DETACH[0] = False
-        if KEEP_SERVER: json.dump(dict(key=key, pid=p.pid, logf=logf, port=PORT), open(KEPT, "w"))
+        if KEEP_SERVER: json.dump(dict(key=key, pid=p.pid, logf=logf, port=PORT, gpu=[g[0] for g in gpu_holders()]), open(KEPT, "w"))   # gpu: every holder now is this server's (cleared before its start), detached ones too (Strata's strata-host is reparented to init)
     PROCSTAT["load_s"] = round(time.time() - _t0, 1)   # server_start returns when the server answers (about 0 for a kept server)
     if not PROCSTAT.get("kept"):   # the server says when it is done: "srv llama_server: model loaded" with its own clock (min.sec.ms.us since it started), stock and ours alike
         try:
