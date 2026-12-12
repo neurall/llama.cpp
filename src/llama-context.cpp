@@ -4917,9 +4917,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         const int o   = n_outputs > 0;
         const int key = ((int) ubatch.n_tokens <= llama_bell_max_tok_fork(this) ? (int) ubatch.n_tokens : 0) * 2 + o;
         auto & p = g_tgt_park[this];
-        if (p.cur < 0) {   // the first call: the context's own scheduler and graph become this shape's
-            p.slots[key].res = std::make_unique<llm_graph_result>(gf_res_prev[o]->get_max_nodes());
-            p.cur = key; p.cur_o = o;
+        if (p.cur < 0) {   // the first call: the context's own scheduler and graph become the prompt passes' (key 0: a call above the bell's sizes, no logits; all a call's passes but its last)
+            // It is the one reserved for the largest pass (sched_reserve); a prompt pass on a scheduler the park built grew its buffers at every pass and
+            // drained the cards each time (ggml_backend_sched_alloc_graph): request 2 of Qwen4 16k with drafts ran its passes one card at a time, 3700
+            // against 8100 prompt t/s (two cards, 2026-12-12). The verify call that starts the park gets a scheduler of its own below
+            const int k_prompt = 0;
+            p.slots[k_prompt].res = std::make_unique<llm_graph_result>(gf_res_prev[0]->get_max_nodes());
+            p.cur = k_prompt; p.cur_o = 0;
         }
         if (p.cur != key) {
             {   // park the current one: its graph, scheduler and cache state go to its slot, the slot's spare comes back
