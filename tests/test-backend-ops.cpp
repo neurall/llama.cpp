@@ -6100,6 +6100,22 @@ struct test_hc_mix_fork : public test_case {
     }
 };
 
+// fork: the shared-expert gate of the Qwen family: base + x * sigmoid(w . v), w an F32 [K, 1] matrix (CUDA: one kernel, gated-add-fork.cu)
+struct test_gated_add_fork : public test_case {
+    const int64_t K, N, n_tokens;
+    test_gated_add_fork(int64_t K = 2048, int64_t N = 2048, int64_t n_tokens = 1) : K(K), N(N), n_tokens(n_tokens) {}
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "GATED_ADD_FORK"; }
+    std::string vars() override { return VARS_TO_STR3(K, N, n_tokens); }
+    bool run_whole_graph() override { return true; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * w    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 1);
+        ggml_tensor * v    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, n_tokens);
+        ggml_tensor * x    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, n_tokens);
+        ggml_tensor * base = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, n_tokens);
+        return ggml_add(ctx, base, ggml_mul(ctx, x, ggml_sigmoid(ctx, ggml_mul_mat(ctx, w, v))));
+    }
+};
+
 // fork: the Qwen4 form of the mix: one Q8_0 matmul for the down and inject rows (the last n_hc rows), scale, the down rows through silu and a Q6_K up
 // (K_up 256), gated hc_pre; the inject rows read later (here: sigmoid, concatenated to the output). CUDA fuses it at 1 to 4 tokens (hcmix-fork.cu, hcf_try2)
 struct test_hc_mix_inject_fork : public test_case {
@@ -13873,6 +13889,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (int64_t nt : { 1, 2, 3, 8 }) { test_cases.emplace_back(new test_hc_mix_fork(640, 4, nt)); }
     for (int64_t nt : { 1, 2, 3, 4, 5 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt)); }
     for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true)); }
+    for (int64_t nt : { 1, 2, 3, 4, 8 }) { test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt)); }
+    test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
     test_cases.emplace_back(new test_hc_mix_inject_fork(128, 4, 2));
     test_cases.emplace_back(new test_dsv4_hc_pre(1, 4, 1));
     test_cases.emplace_back(new test_dsv4_hc_pre(31, 4, 17));

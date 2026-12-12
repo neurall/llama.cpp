@@ -3090,6 +3090,12 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             return n;
         }
     }
+    if (node->op == GGML_OP_MUL_MAT) {   // fork: gate matvec of one row, sigmoid, mul, add in one kernel (gated-add-fork.cu)
+        extern int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+        if (const int n = ggml_cuda_try_fuse_gated_add_fork(*cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
 
 
     // fork, --moe fuse-off=GLU+MUL: the fusions that start at these ops stay apart, to name the one a bug needs (GGML_CUDA_DISABLE_FUSION parts all of them and changes the allocation too)
