@@ -4,6 +4,7 @@
 // the routed experts' sum) ran as 4 kernels: mmvf [1, nt], sigmoid, mul, add (fuse-why, Qwen4 MTP decode 2026-12-12: 21 such runs a card a graph).
 // Matched at the MUL_MAT; any other shape keeps the graph's kernels. GGML_CUDA_GATED_ADD=0 turns it off.
 #include "common.cuh"
+#include "convert.cuh"   // ggml_cuda_cast (f16 / bf16 gate weights)
 #include "ggml-impl.h"
 
 #include <cstdlib>
@@ -28,7 +29,8 @@ static bool ga_unary_ok(ggml_unary_op op) {
 }
 
 // grid (ceil(N / 256), nt), block 256: each block computes its token's G gates (G x K floats, L2) and writes 256 outputs; base null: no add
-static __global__ void gated_add_f32(const float * __restrict__ w, int64_t w_nb1, int G, int op, const float * __restrict__ v, int64_t v_nb1, int K,
+template <typename W>   // the gate weights: f32, f16 or bf16 (Qwen3.8's shared-expert gate is bf16)
+static __global__ void gated_add_f32(const W * __restrict__ w, int64_t w_nb1, int G, int op, const float * __restrict__ v, int64_t v_nb1, int K,
                                      const float * __restrict__ x, int64_t x_nb1, const float * __restrict__ base, int64_t b_nb1,
                                      float * __restrict__ dst, int64_t d_nb1, int N) {
     const int t = blockIdx.y;
@@ -37,9 +39,9 @@ static __global__ void gated_add_f32(const float * __restrict__ w, int64_t w_nb1
     __shared__ float gate[GA_MAX_G];
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     for (int gi = 0; gi < G; ++gi) {
-        const float * wg = (const float *) ((const char *) w + gi * w_nb1);
+        const W * wg = (const W *) ((const char *) w + gi * w_nb1);
         float s = 0.0f;
-        for (int k = threadIdx.x; k < K; k += blockDim.x) { s += wg[k] * vt[k]; }
+        for (int k = threadIdx.x; k < K; k += blockDim.x) { s += ggml_cuda_cast<float>(wg[k]) * vt[k]; }
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) { s += ggml_cuda_shfl_xor(s, o, 32); }
         if (lane == 0) { red[warp][gi] = s; }
@@ -66,7 +68,8 @@ static bool ga_rows_ok(const ggml_tensor * t, int64_t N, int64_t nt) {   // [N, 
 int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
     static const bool on = !getenv("GGML_CUDA_GATED_ADD") || atoi(getenv("GGML_CUDA_GATED_ADD")) != 0;
     const ggml_tensor * mm = cgraph->nodes[i];
-    if (!on || mm->op != GGML_OP_MUL_MAT || mm->src[0]->type != GGML_TYPE_F32 || mm->src[1]->type != GGML_TYPE_F32 || mm->ne[0] < 1 || mm->ne[0] > GA_MAX_G ||
+    if (!on || mm->op != GGML_OP_MUL_MAT || (mm->src[0]->type != GGML_TYPE_F32 && mm->src[0]->type != GGML_TYPE_F16 && mm->src[0]->type != GGML_TYPE_BF16) ||
+        mm->src[1]->type != GGML_TYPE_F32 || mm->ne[0] < 1 || mm->ne[0] > GA_MAX_G ||
         mm->ne[2] != 1 || mm->ne[3] != 1 || !ggml_is_contiguous(mm->src[0]) || mm->src[1]->nb[0] != sizeof(float) || ggml_get_src_scale(mm, 0)) {
         return 0;
     }
@@ -114,9 +117,16 @@ int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggm
         GGML_LOG_WARN("gated add fuse: %s K=%lld N=%lld gates=%lld %s tokens=%lld: 1 kernel for %d\n", mm->name, (long long) K, (long long) N, (long long) G,
                       ggml_unary_op_name(ggml_get_unary_op(sg)), (long long) nt, add ? 4 : 3);
     }
-    gated_add_f32<<<dim3((unsigned) ((N + 255) / 256), (unsigned) nt), 256, 0, ctx.stream()>>>(
-        (const float *) mm->src[0]->data, mm->src[0]->nb[1], (int) G, (int) ggml_get_unary_op(sg), (const float *) mm->src[1]->data, mm->src[1]->nb[1], (int) K,
-        (const float *) x->data, x->nb[1], base ? (const float *) base->data : nullptr, base ? base->nb[1] : 0, (float *) out->data, out->nb[1], (int) N);
+    const auto launch = [&](auto kernel, const auto * w) {
+        kernel<<<dim3((unsigned) ((N + 255) / 256), (unsigned) nt), 256, 0, ctx.stream()>>>(
+            w, mm->src[0]->nb[1], (int) G, (int) ggml_get_unary_op(sg), (const float *) mm->src[1]->data, mm->src[1]->nb[1], (int) K,
+            (const float *) x->data, x->nb[1], base ? (const float *) base->data : nullptr, base ? base->nb[1] : 0, (float *) out->data, out->nb[1], (int) N);
+    };
+    switch (mm->src[0]->type) {
+        case GGML_TYPE_F16:  launch(gated_add_f32<half>,          (const half *)          mm->src[0]->data); break;
+        case GGML_TYPE_BF16: launch(gated_add_f32<nv_bfloat16>,   (const nv_bfloat16 *)   mm->src[0]->data); break;
+        default:             launch(gated_add_f32<float>,         (const float *)         mm->src[0]->data); break;
+    }
     CUDA_CHECK(cudaGetLastError());
     return last - i;
 }

@@ -6119,13 +6119,18 @@ struct test_gated_add_fork : public test_case {
     const int64_t K, N, n_tokens, G;
     const ggml_unary_op op;
     const bool with_add;
-    test_gated_add_fork(int64_t K = 2048, int64_t N = 2048, int64_t n_tokens = 1, int64_t G = 1, ggml_unary_op op = GGML_UNARY_OP_SIGMOID, bool with_add = true)
-        : K(K), N(N), n_tokens(n_tokens), G(G), op(op), with_add(with_add) {}
+    const ggml_type type_w;   // the gate weights: f32, f16 or bf16 (Qwen3.8's)
+    test_gated_add_fork(int64_t K = 2048, int64_t N = 2048, int64_t n_tokens = 1, int64_t G = 1, ggml_unary_op op = GGML_UNARY_OP_SIGMOID, bool with_add = true,
+                        ggml_type type_w = GGML_TYPE_F32)
+        : K(K), N(N), n_tokens(n_tokens), G(G), op(op), with_add(with_add), type_w(type_w) {}
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "GATED_ADD_FORK"; }
-    std::string vars() override { return VARS_TO_STR6(K, N, n_tokens, G, op, with_add); }
+    std::string vars() override { return VARS_TO_STR7(K, N, n_tokens, G, op, with_add, type_w); }
+    double max_nmse_err() override {   // the CPU reference rounds the activations to the weight type (its vec_dot type); the kernels keep them f32
+        return type_w == GGML_TYPE_BF16 ? 1e-4 : type_w == GGML_TYPE_F16 ? 1e-6 : 1e-7;
+    }
     bool run_whole_graph() override { return true; }
     ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * w    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, G);
+        ggml_tensor * w    = ggml_new_tensor_2d(ctx, type_w, K, G);
         ggml_tensor * v    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, n_tokens);
         ggml_tensor * x    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, n_tokens);
         ggml_tensor * p    = ggml_mul(ctx, x, ggml_unary(ctx, ggml_mul_mat(ctx, w, v), op));
