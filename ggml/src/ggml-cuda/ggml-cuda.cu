@@ -7077,7 +7077,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 g_q8r_buf[cuda_ctx->device] = q8r_alloc.alloc((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES);
                 g_q8r[cuda_ctx->device].reset();
             }
-            const bool fuse_why_on = ggml_cuda_fuse_why_fork::wanted(cuda_ctx->device, cgraph->n_nodes);   // fork, dev (fuse-why-fork.h): a new graph size only
+            const bool fuse_why_on = ggml_cuda_fuse_why_fork::wanted(cuda_ctx->device, cgraph);   // fork, dev (fuse-why-fork.h): a new graph size only
             ggml_cuda_fuse_why_fork fuse_why;
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
@@ -7242,7 +7242,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             }
             sp_join();
             if (fuse_why_on) {   // once per graph size on a device (a graph of the same size is the same graph: the first 24 sizes)
-                if (ggml_cuda_fuse_why_fork::claim(cuda_ctx->device, cgraph->n_nodes)) {
+                if (ggml_cuda_fuse_why_fork::claim(cuda_ctx->device, cgraph)) {
                     GGML_LOG_WARN("fuse why: device %d graph of %d nodes\n", cuda_ctx->device, cgraph->n_nodes);
                     for (const std::string & l : fuse_why.report(40)) { GGML_LOG_WARN("fuse why: %s\n", l.c_str()); }
                 }

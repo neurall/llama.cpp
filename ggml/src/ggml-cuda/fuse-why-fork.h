@@ -28,16 +28,23 @@ struct ggml_cuda_fuse_why_fork {
     // the graph sizes already reported (a graph of the same size on a device is the same graph): collect only for a new one, the first 24, so the log
     // can stay on in every timed run (the per-node map inserts ran on every evaluation before)
     static std::mutex & said_mtx() { static std::mutex m; return m; }
-    static std::set<std::pair<int, int>> & said() { static std::set<std::pair<int, int>> s; return s; }
-    // graphs under 64 nodes (the pieces of a split prompt pass, small helper graphs) are skipped: they used up the 24 before decode ran
-    static bool wanted(int device, int n_nodes) {
-        if (!on() || n_nodes < 64) { return false; }
-        std::lock_guard<std::mutex> lock(said_mtx());
-        return said().size() < 24 && !said().count({ device, n_nodes });
+    static std::set<std::pair<int, int64_t>> & said() { static std::set<std::pair<int, int64_t>> s; return s; }
+    // a graph's key: its node count and the second dims of its first 16 nodes (1- and 2-token decode graphs have the same node count, so the
+    // 1-token one was never reported)
+    static int64_t key(const ggml_cgraph * g) {
+        int64_t k = g->n_nodes;
+        for (int i = 0; i < g->n_nodes && i < 16; ++i) { k = k*31 + g->nodes[i]->ne[1]; }
+        return k;
     }
-    static bool claim(int device, int n_nodes) {
+    // graphs under 64 nodes (the pieces of a split prompt pass, small helper graphs) are skipped: they used up the 24 before decode ran
+    static bool wanted(int device, const ggml_cgraph * g) {
+        if (!on() || g->n_nodes < 64) { return false; }
         std::lock_guard<std::mutex> lock(said_mtx());
-        return said().size() < 24 && said().insert({ device, n_nodes }).second;
+        return said().size() < 24 && !said().count({ device, key(g) });
+    }
+    static bool claim(int device, const ggml_cgraph * g) {
+        std::lock_guard<std::mutex> lock(said_mtx());
+        return said().size() < 24 && said().insert({ device, key(g) }).second;
     }
     static std::string shape(const ggml_tensor * t) {
         char b[64];
