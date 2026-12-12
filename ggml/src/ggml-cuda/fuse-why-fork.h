@@ -17,6 +17,7 @@
 
 struct ggml_cuda_fuse_why_fork {
     std::map<std::string, int> fused, alone, runs;
+    std::map<std::string, std::string> ctx;   // a lone kind's first node and the nodes after it, views too: op(name)/uses, for the order or shape a fuser missed
     std::string run;
     int         run_n = 0;
 
@@ -28,8 +29,9 @@ struct ggml_cuda_fuse_why_fork {
     // can stay on in every timed run (the per-node map inserts ran on every evaluation before)
     static std::mutex & said_mtx() { static std::mutex m; return m; }
     static std::set<std::pair<int, int>> & said() { static std::set<std::pair<int, int>> s; return s; }
+    // graphs under 64 nodes (the pieces of a split prompt pass, small helper graphs) are skipped: they used up the 24 before decode ran
     static bool wanted(int device, int n_nodes) {
-        if (!on()) { return false; }
+        if (!on() || n_nodes < 64) { return false; }
         std::lock_guard<std::mutex> lock(said_mtx());
         return said().size() < 24 && !said().count({ device, n_nodes });
     }
@@ -57,9 +59,18 @@ struct ggml_cuda_fuse_why_fork {
         for (int i = first; i <= last; ++i) { k += std::string(i == first ? "" : "+") + ggml_op_desc(g->nodes[i]); }
         ++fused[k + " " + shape(g->nodes[last])];
     }
-    // the node ran alone
-    void lone(const ggml_tensor * t) {
-        ++alone[std::string(ggml_op_desc(t)) + (heavy(t->op) ? std::string(" ") + ggml_type_name(t->src[0]->type) : "") + " " + shape(t)];
+    // node i ran alone
+    void lone(const ggml_cgraph * g, int i) {
+        const ggml_tensor * t = g->nodes[i];
+        const std::string kind = std::string(ggml_op_desc(t)) + (heavy(t->op) ? std::string(" ") + ggml_type_name(t->src[0]->type) : "") + " " + shape(t);
+        if (++alone[kind] == 1) {
+            std::string c;
+            for (int k = i; k < g->n_nodes && k <= i + 7; ++k) {
+                const ggml_tensor * n = g->nodes[k];
+                c += std::string(k == i ? "" : " > ") + ggml_op_desc(n) + "(" + n->name + ")/" + std::to_string(ggml_node_get_use_count(g, k)) + " " + ggml_type_name(n->type);
+            }
+            ctx[kind] = c;
+        }
         if (heavy(t->op)) {
             end_run();
             return;
@@ -78,6 +89,9 @@ struct ggml_cuda_fuse_why_fork {
             std::sort(v.begin(), v.end(), [](const auto & a, const auto & b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
             out.push_back(std::string(what) + ": " + std::to_string(total) + " in " + std::to_string(m.size()) + " kinds");
             for (int i = 0; i < (int) v.size() && i < top; ++i) { out.push_back("  " + std::to_string(v[i].first) + " x " + v[i].second); }
+            if (&m == &alone) {
+                for (int i = 0; i < (int) v.size() && i < top; ++i) { out.push_back("  next to " + v[i].second + ": " + ctx[v[i].second]); }
+            }
         };
         dump("fused groups", fused);
         dump("lone nodes", alone);
