@@ -6773,7 +6773,10 @@ static void ggml_cuda_q8_revive_fork() {
 
 static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph_arg, const bool cuda_graph_update_required, const void * graph_key) {
     bool use_cuda_graph = use_cuda_graph_arg;   // fork: false from a chunk whose instantiation ran out of VRAM after earlier chunks ran (below)
-    static ggml_cuda_op_prof op_prof;
+    // one profiler per card: its events belong to the card that made them (one shared profiler recorded card 0's events on card 1's stream:
+    // "invalid resource handle" in mark, Qwen3.8 8 GB on two cards with GGML_CUDA_OP_PROFILE, 2026-12-11)
+    static ggml_cuda_op_prof op_profs[GGML_CUDA_MAX_DEVICES];
+    ggml_cuda_op_prof & op_prof = op_profs[cuda_ctx->device];
     bool graph_evaluated_or_captured = false;
 
     // flag used to determine whether it is an integrated_gpu
@@ -9167,6 +9170,7 @@ static bool ggml_backend_cuda_event_query_fork(ggml_backend_event_t event) {
 // fork: the cuBLAS handles (each with its workspace) of every stream a graph's parallel branches run on, made before the MoE pool reads the free VRAM: streams 0..3
 // (ggml_backend_cuda_graph_optimize fans out to 3 branches). Made in the first prompt pass instead, they found the pool's ~95 MiB margin gone: "the resource allocation
 // failed ... cublasCreate_v2" (Qwen3.8 IQ3_S, 2 x 3090, 2026-11-12). shortcut: 3 is that function's max_fan_out, raise both together.
+void ggml_backend_cuda_fa_lists_fork(unsigned long long * out);   // fattn.cu
 static void ggml_backend_cuda_warm_cublas_fork(ggml_backend_t backend) {
     if (!backend || !ggml_backend_is_cuda(backend)) { return; }
     auto * ctx = (ggml_backend_cuda_context *) backend->context;
@@ -9206,6 +9210,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_mmvq_tune") == 0) {   // fork: (const ggml_tensor *) the one-token matvec block height for this weight, timed (mmvq.cu)
         return (void *) ggml_backend_cuda_mmvq_tune_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_fa_lists_fork") == 0) {   // fork: void (unsigned long long [2]) the cells and count of the 8-query sparse lists (fattn.cu)
+        return (void *) ggml_backend_cuda_fa_lists_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_h2d_bytes") == 0) {
         return (void *)ggml_backend_cuda_h2d_bytes;

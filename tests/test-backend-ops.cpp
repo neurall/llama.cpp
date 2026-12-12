@@ -44,6 +44,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 #include <unordered_map>
 
@@ -13883,6 +13884,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     // the sigmoid -> scale gate chain on a strided post, as qwen4exp builds it
     test_cases.emplace_back(new test_dsv4_hc_post(31, 17, true, true, false, GGML_TYPE_F32,  true));
     test_cases.emplace_back(new test_dsv4_hc_post(31, 17, true, true, false, GGML_TYPE_BF16, true));
+    test_cases.emplace_back(new test_dsv4_hc_post(2048, 21, true, true, false, GGML_TYPE_F32,  true));   // the same at a float4 width (Qwen4-35B-A3B)
     for (int64_t n_embd : {96, 256}) {
         for (int64_t n_tokens : {1, 64}) {
             test_cases.emplace_back(new test_dsv4_hc_chain(GGML_TYPE_Q4_0, n_embd, n_tokens, true,  true));
@@ -16223,6 +16225,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // qwen4-35b-a3b decode shapes (one token, few K blocks per row): the matvec's rows per block and warps follow K
+    for (auto [type_a, m, k] : std::vector<std::tuple<ggml_type, int64_t, int64_t>>{
+            {GGML_TYPE_Q5_K, 12288, 2048}, {GGML_TYPE_Q6_K, 8192, 256}, {GGML_TYPE_Q8_0, 8192, 2048}, {GGML_TYPE_Q8_0, 260, 8192},
+            {GGML_TYPE_Q8_0, 2048, 512}, {GGML_TYPE_Q4_K, 1000, 512}, {GGML_TYPE_IQ4_XS, 1000, 2048}}) {
+        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, 1, k, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048));
+    test_cases.emplace_back(new test_mul_mat_id_fusion(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048, 1));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
+
     // skipped slots (negative ids)
     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_MXFP4}) {
         for (int n_used : {1, 2, 4}) {
@@ -17354,6 +17366,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {16, 1}, 4096, 32, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16,  {0, 1, 2, 3}, true, true,   512, 0, 1, false, 1));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 4096, 64, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16,  {0, 1, 2, 3}, true, false, 2048, 0, 1, false, 1));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 4096, 64, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 2048, 0, 1, false, 1));
+    // Qwen4-35B-A3B (gqa 8, q8_0 cache) at 16k cells, top-k 2048: the 8-query gather against the CPU's masked pass, a full and a partial query tile
+    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, { 8, 1}, 16384, 64, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 2048, 0, 1, false, 1));
+    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, { 8, 1}, 16384, 69, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16,  GGML_TYPE_F16,  {0, 1, 2, 3}, true, false, 2048, 0, 1, false, 1));
 
     // sparse mask + quantized cache
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 1, { 8, 1}, 4096,  1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 512));
@@ -18054,6 +18069,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         test_cases.emplace_back(new test_dsv4_hc_post(2048, n_tokens, true, true, false)); // Qwen4-35B-A3B, sigmoid -> scale gate chain
         test_cases.emplace_back(new test_dsv4_hc_post(2560, n_tokens, true));       // synthetic, Qwen4-Exp kernel without the gate chain
     }
+    test_cases.emplace_back(new test_dsv4_hc_post(2048, 16380, true, true, false)); // Qwen4-35B-A3B, one 16k prompt pass (ubatch 16384)
+    // the hc mix matmuls of the same pass: down (260 rows, K 8192) and up (8192 rows, K 256)
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 260, 16380, 8192, {1, 1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32, 8192, 16380, 256, {1, 1}, {1, 1}));
 
     // Qwen3.8-Flash-Next pooled indexer prefill.
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F32));
@@ -18421,6 +18440,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
             }
         }
     }
+
+    // qwen4-35b-a3b decode (one token): the matvec shapes of its layers, {type, m (rows), k}
+    for (auto [type_a, m, k] : std::vector<std::tuple<ggml_type, int64_t, int64_t>>{
+            {GGML_TYPE_Q5_K, 12288, 2048}, {GGML_TYPE_Q6_K, 8192, 256}, {GGML_TYPE_Q8_0, 8192, 2048}, {GGML_TYPE_Q8_0, 2048, 4096},
+            {GGML_TYPE_Q8_0, 260, 8192}, {GGML_TYPE_Q8_0, 512, 2048}, {GGML_TYPE_Q8_0, 2048, 512}}) {
+        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, 1, k, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048));
+    test_cases.emplace_back(new test_mul_mat_id_fusion(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048, 1));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
 
 
     // gpt-oss-20b

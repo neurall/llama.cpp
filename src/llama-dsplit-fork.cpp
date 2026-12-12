@@ -27,6 +27,7 @@
 #include "llama-lockrank-fork.h"
 #include "llama-estimate-fork.h"   // dsplit_hw_due
 #include "llama-kvtier-fork.h"     // kvx_att_pts (--moe kv-keep-experts)
+#include "llama-sparsegate-fork.h"  // the sparse attention gate from the probe and the measured lists
 
 #include "llama-arch.h"
 #include "llama-impl.h"
@@ -35,6 +36,7 @@
 
 #include <chrono>
 #include <algorithm>
+#include <fstream>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -1340,18 +1342,84 @@ static double dsplit_mm_rate(ggml_backend_dev_t d) {
 // Here both paths are timed at load for the model's attention (its heads and head sizes) at 4k, 8k, 16k and 32k cells, over a mask that gives every
 // query a DIFFERENT selection (the union the gather collects per tile is then the largest it gets: the gate found is where the gather wins even so), and
 // the gate is set where the gather starts to win (interpolated), the largest over the cards. --moe sparse-gate=0: the kernel's own rule.
-static std::vector<int32_t> g_sparse_min_card;   // under g_plan_mu: one entry per measured card, 0 = the gather did not win up to 32k cells there
-static int32_t g_sparse_min = 0;
+// The probe's selections are disjoint, the real ones of neighbouring queries overlap: every prompt pass counts the cells of its 8-query lists (the CUDA
+// backend sums the counts of the gather's compaction, or of a count-only pass over the mask on the masked path, into host memory: no sync), and the gate is
+// picked again from the probe's times with the gather scaled to the measured lists (llama-sparsegate-fork.h). Until a pass measured them (the state file
+// holds the last value of this model, cards and build when --moe planner-state=1) the probe's own lists decide, as before.
+// Qwen4-35B-A3B 16k prompt, RTX 3090: real lists 1.75-1.83x top-k, the gather 117 against 226 ms a layer masked; the probe's lists made it lose at 16k.
+struct sparse_probe_t { std::string dev; int64_t C[4]; double td[4], ts[4], lp[4]; int kn = 0; };
+static std::mutex g_sparse_mu;
+static std::vector<sparse_probe_t> g_sparse_probe;   // under g_sparse_mu: one per measured card
+static int64_t g_sparse_nsel = 0;                     // the selection of a list's query at the probe's longest length
+static double g_sparse_overlap = 0.0;                 // the lists' mean cells over the selection, 0: not measured
+static uint64_t g_sparse_seen[2] = {};                // the backend's counts (cells, lists) at the last pick
+static std::atomic<int32_t> g_sparse_min{0};
+static std::string g_sparse_section;                 // the model's state section: its hot map's (run.py -gh carries the line with the map), under g_sparse_mu
+std::string llama_moe_shipped_hot_path_fork(const std::string & section);   // llama-moecache-fork.cpp: hotmaps/<section>.ini beside the program
+using sparse_lists_fn_t = void (*)(unsigned long long *);
+static std::atomic<sparse_lists_fn_t> g_sparse_lists_fn{nullptr};
+
+static void sparse_lists_read(ggml_backend_dev_t d, uint64_t out[2]) {
+    out[0] = out[1] = 0;
+    if (g_sparse_lists_fn.load() == nullptr && d != nullptr) {
+        if (ggml_backend_reg_t r = ggml_backend_dev_backend_reg(d)) {
+            g_sparse_lists_fn = (sparse_lists_fn_t) ggml_backend_reg_get_proc_address(r, "ggml_backend_cuda_fa_lists_fork");
+        }
+    }
+    if (sparse_lists_fn_t f = g_sparse_lists_fn.load()) { unsigned long long v[2] = {}; f(v); out[0] = v[0]; out[1] = v[1]; }
+}
+
+// the gate of every measured card from its probe and the overlap known now; one line with the overlap, its source, the pick and the times. Under g_sparse_mu
+static void sparse_gate_pick(const char * source) {
+    static const char * const CK[4] = { "4k", "8k", "16k", "32k" };
+    bool all = !g_sparse_probe.empty();
+    int32_t mx = 0;
+    std::string tm;
+    for (const auto & p : g_sparse_probe) {
+        const int32_t gate = llama_sparse_gate_pick_fork(p.C, p.td, p.ts, p.lp, p.kn, g_sparse_overlap, g_sparse_nsel);
+        all = all && gate > 0;
+        mx  = std::max(mx, gate);
+        tm += (tm.empty() ? "" : "; ") + p.dev + ": masked / gather";
+        for (int k = 0; k < p.kn; ++k) {
+            tm += format(" %.0f/%.0f us at %s", p.td[k], llama_sparse_gather_us_fork(p.ts[k], p.lp[k], p.C[k], g_sparse_overlap, g_sparse_nsel), CK[k]);
+        }
+        tm += gate > 0 ? format(", from %d cells", gate) : std::string(", never");
+    }
+    g_sparse_min = all ? mx : 0;
+    LLAMA_LOG_WARN("sparse attention gate: list overlap %s (%s), selection %lld cells: %s: the gather from %s\n",
+            g_sparse_overlap > 0.0 ? format("%.2fx the selection", g_sparse_overlap).c_str() : "not measured, the probe's own lists", source,
+            (long long) g_sparse_nsel, tm.c_str(), g_sparse_min.load() > 0 ? format("%d cells", g_sparse_min.load()).c_str() : "no length (the kernel's own rule)");
+}
+
 int32_t llama_dsplit_sparse_min_fork() {
     static const bool on = [] { const char * e = llama_moe_get_opt("sparse-gate"); return !e || atoi(e) != 0; }();
-    return on ? g_sparse_min : 0;
+    // --moe sparse-min=N: the gather from N cells, whatever the load-time bench measured (dev: the gather on real selections)
+    static const int32_t forced = [] { const char * e = llama_moe_get_opt("sparse-min"); return e ? atoi(e) : 0; }();
+    if (forced > 0) { return forced; }
+    if (!on) { return 0; }
+    if (g_sparse_lists_fn.load() != nullptr) {   // the lists the passes since the last pick counted (read when a graph is built: the previous pass ran)
+        std::lock_guard<std::mutex> lk(g_sparse_mu);
+        uint64_t v[2];
+        sparse_lists_read(nullptr, v);
+        if (!g_sparse_probe.empty() && v[1] > g_sparse_seen[1] && v[0] >= g_sparse_seen[0]) {
+            const double ov = llama_sparse_overlap_fork(v[0] - g_sparse_seen[0], v[1] - g_sparse_seen[1], g_sparse_nsel);
+            g_sparse_seen[0] = v[0];
+            g_sparse_seen[1] = v[1];
+            if (ov > 0.0) {
+                g_sparse_overlap = ov;
+                if (!g_sparse_section.empty()) { moe_state_set(g_sparse_section, { { "sparse.overlap", format("%.4f", ov) } }); }   // beside the hot map: the next start picks from it
+                sparse_gate_pick("this pass");
+            }
+        }
+    }
+    return g_sparse_min.load();
 }
 static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int64_t hsk, int64_t hsv, int64_t nh, int64_t nkv, bool mla) {
     const auto & hp = model.hparams;
     if (hp.indexer_top_k == 0) { return; }
     const int64_t kpool = std::max<int64_t>(1, hp.indexer_kpool);
     const int64_t C[4] = { 4096, 8192, 16384, 32768 };
-    double td[4], ts[4];
+    double td[4], ts[4], lp[4] = {};
     int64_t nsel_last = 0;
     int kn = 0;   // lengths measured: the first where the gather wins ends it, the gate needs no longer one (DS: wins at 4k, the 8k-32k timings took 0.8 s per card)
     for (int k = 0; k < 4; ++k) {
@@ -1383,7 +1451,9 @@ static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d,
             ggml_backend_tensor_set(m, mh.data(), 0, mh.size() * sizeof(ggml_fp16_t));
             ggml_cgraph * g2[2] = { gd, gs };
             double * t2[2] = { &td[k], &ts[k] };
+            uint64_t l0[2] = {}, l1[2] = {};
             for (int a = 0; a < 2; ++a) {
+                if (a == 1) { sparse_lists_read(d, l0); }
                 for (int r = 0; r < 2; ++r) { ggml_backend_graph_compute(be, g2[a]); }
                 ggml_backend_synchronize(be);
                 for (int r = 0; r < 5; ++r) {
@@ -1393,6 +1463,8 @@ static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d,
                     *t2[a] = std::min(*t2[a], (double) (ggml_time_us() - t0));
                 }
             }
+            sparse_lists_read(d, l1);
+            lp[k] = l1[1] > l0[1] ? (double) (l1[0] - l0[0]) / (double) (l1[1] - l0[1]) : 0.0;   // 0 (no counts from this backend): its time unscaled
             ggml_backend_buffer_free(buf);
         }
         ggml_free(ctx);
@@ -1400,25 +1472,38 @@ static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d,
         kn = k + 1;
         if (ts[k] < td[k]) { break; }
     }
-    // the gate: where the gather starts to win, interpolated between the two lengths around the change (0: it never won up to 32k cells)
-    int32_t gate = 0;
-    for (int k = 0; k < kn && gate == 0; ++k) {
-        if (ts[k] >= td[k]) { continue; }
-        if (k == 0) { gate = (int32_t) C[0]; break; }
-        const double a = td[k - 1] - ts[k - 1], b = td[k] - ts[k];   // a <= 0 < b
-        gate = (int32_t) ((double) C[k - 1] + (double) (C[k] - C[k - 1]) * (-a) / std::max(1e-9, b - a));
+    // the gate: where the gather starts to win (llama_sparse_gate_pick_fork), over every card measured, with the overlap stored for this model or measured since
+    std::lock_guard<std::mutex> lk(g_sparse_mu);
+    sparse_probe_t p;
+    p.dev = ggml_backend_dev_name(d);
+    p.kn  = kn;
+    for (int k = 0; k < kn; ++k) { p.C[k] = C[k]; p.td[k] = td[k]; p.ts[k] = ts[k]; p.lp[k] = lp[k]; }
+    g_sparse_probe.push_back(p);
+    g_sparse_nsel = nsel_last;
+    // the overlap a pass of this model measured before: the line beside its hot map (the state section; a -gh map carries it into a clean state), else the
+    // program's shipped map of the model (hotmaps/<section>.ini), else none (the probe's own lists until this process's first prompt pass)
+    const char * source = g_sparse_overlap > 0.0 ? "measured in this process" : "none yet";
+    g_sparse_section = moe_state_section(model);
+    std::string sv;
+    if (g_sparse_overlap <= 0.0 && moe_state_get(g_sparse_section, "sparse.overlap", sv) && atof(sv.c_str()) > 0.0) {
+        g_sparse_overlap = atof(sv.c_str());
+        source = "the model's hot map (state section)";
     }
-    g_sparse_min_card.push_back(gate);
-    bool all = !g_sparse_min_card.empty();
-    int32_t mx = 0;
-    for (int32_t v : g_sparse_min_card) { all = all && v > 0; mx = std::max(mx, v); }
-    g_sparse_min = all ? mx : 0;
-    static const char * const CK[4] = { "4k", "8k", "16k", "32k" };
-    std::string tm;
-    for (int k = 0; k < kn; ++k) { tm += std::to_string((long long) td[k]) + "/" + std::to_string((long long) ts[k]) + " us at " + CK[k] + (k + 1 < kn ? ", " : ""); }
-    BENCH_LOG("split planner: sparse attention gate on %s (selection %lld cells, %lld query heads, K %lld V %lld%s, %lld tokens): masked / gather %s cells: the gather from %s "
-                   "(the gate now: %d cells)\n", ggml_backend_dev_name(d), (long long) nsel_last, (long long) nh, (long long) hsk, (long long) hsv, mla ? ", MLA" : "",
-            (long long) ATT_T, tm.c_str(), gate > 0 ? (std::to_string(gate) + " cells").c_str() : "never up to 32k (the kernel's own rule stays)", g_sparse_min);
+    if (g_sparse_overlap <= 0.0) {
+        const std::string path = llama_moe_shipped_hot_path_fork(g_sparse_section);
+        std::ifstream in(path);
+        for (std::string line; in && std::getline(in, line); ) {
+            if (line.compare(0, 14, "sparse.overlap") == 0 && line.find('=') != std::string::npos) {
+                g_sparse_overlap = std::max(0.0, atof(line.c_str() + line.find('=') + 1));
+                source = g_sparse_overlap > 0.0 ? "the shipped hot map" : source;
+            }
+        }
+    }
+    sparse_lists_read(d, g_sparse_seen);   // the passes count from here: the probe's lists are no prompt's
+    BENCH_LOG("split planner: sparse attention probe on %s (selection %lld cells, %lld query heads, K %lld V %lld%s, %lld tokens): %d lengths, the probe's lists %.0f cells "
+                   "at the last\n", ggml_backend_dev_name(d), (long long) nsel_last, (long long) nh, (long long) hsk, (long long) hsv, mla ? ", MLA" : "",
+            (long long) ATT_T, kn, kn > 0 ? lp[kn - 1] : 0.0);
+    sparse_gate_pick(source);
 }
 
 static void dsplit_att_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be) {

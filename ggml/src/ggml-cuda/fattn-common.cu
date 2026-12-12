@@ -1,6 +1,11 @@
+#include <vector>
 // fork: the host side of launch_fattn (fattn-common.cuh), out of the header: it was compiled into every FA template instance, so an edit here
 // rebuilt all of them (92% of the HIP compile time on W10). The template kernels it launches come in lk, taken where launch_fattn is instantiated.
 #include "fattn-common.cuh"
+
+// fork (fattn.cu), declared here and not in fattn-common.cuh: a line in that header recompiles all FA template instances
+void ggml_cuda_flash_attn_ext_count_lists_fork(const ggml_tensor * mask, int32_t * counts, int32_t n_queries, int32_t n_kv_max, cudaStream_t stream);   // fork (fattn.cu)
+void ggml_cuda_flash_attn_ext_lists_add_fork(const int32_t * counts, int n_lists, cudaStream_t stream);   // fork (fattn.cu)
 
 void launch_fattn_impl(
     ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel, const fattn_launch_kernels & lk,
@@ -106,6 +111,34 @@ void launch_fattn_impl(
         } else {
             KV_max.alloc(size_t(n_kv_max)*n_lists + n_lists);
             ggml_cuda_flash_attn_ext_compact_mask(mask, KV_max.ptr, KV_max.ptr + size_t(n_kv_max)*n_lists, Q->ne[1], ncols1, n_kv_max, main_stream);
+            if (ncols1 == 8) { ggml_cuda_flash_attn_ext_lists_add_fork(KV_max.ptr + size_t(n_kv_max)*n_lists, int(n_lists), main_stream); }   // fork: the planner's measured overlap
+            static const bool log_lists = getenv("GGML_CUDA_FA_SPARSE_LOG") != nullptr;   // dev: how many cells the lists of a call hold (a sync per call)
+            cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+            if (log_lists) { CUDA_CHECK(cudaStreamIsCapturing(main_stream, &capturing)); }
+            if (log_lists && capturing == cudaStreamCaptureStatusNone) {
+                std::vector<int32_t> cnt(n_lists);
+                CUDA_CHECK(cudaMemcpyAsync(cnt.data(), KV_max.ptr + size_t(n_kv_max)*n_lists, n_lists*sizeof(int32_t), cudaMemcpyDeviceToHost, main_stream));
+                CUDA_CHECK(cudaStreamSynchronize(main_stream));
+                double sum = 0.0; int32_t mx = 0;
+                for (int32_t c : cnt) { sum += c; mx = std::max(mx, c); }
+                GGML_LOG_WARN("fa sparse lists: %zu lists of %d queries, %lld cells, top-k %d: mean %.0f cells (%.2f x top-k), max %d\n", n_lists, ncols1,
+                        (long long) K->ne[1], n_kv_max_query, sum / n_lists, sum / n_lists / n_kv_max_query, mx);
+            }
+        }
+    }
+
+    // fork: a prompt pass of a model whose attention selects cells, on the masked path: the lengths of the 8-query lists a gather would build, for the planner's
+    // measured overlap (llama-dsplit-fork.cpp sparse_gate_pick); one read of the mask, about 1% of the attention it goes with
+    ggml_cuda_pool_alloc<int32_t> lists_counts(pool);   // held to the end like the other buffers, so the scratch plan's sum is the real peak (test-scratch-fork)
+    if (!use_sparse && mask && !kv_rows && mask->ne[2] == 1 && Q->ne[1] >= 64 && ggml_get_op_params_i32(KQV, 4) > 0) {
+        const int32_t n_kv_list = std::min<int64_t>(K->ne[1], 8*int64_t(ggml_get_op_params_i32(KQV, 4)));
+        const int     n_lists   = int((Q->ne[1] + 7)/8 * mask->ne[3]);
+        if (plan) {
+            plan_take(size_t(n_lists)*sizeof(int32_t));   // the scratch plan counts the lists' bytes too (test-scratch-fork)
+        } else {
+            int32_t * counts = lists_counts.alloc(n_lists);
+            ggml_cuda_flash_attn_ext_count_lists_fork(mask, counts, int32_t(Q->ne[1]), n_kv_list, main_stream);
+            ggml_cuda_flash_attn_ext_lists_add_fork(counts, n_lists, main_stream);
         }
     }
 

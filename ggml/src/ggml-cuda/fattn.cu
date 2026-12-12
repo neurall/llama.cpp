@@ -18,8 +18,8 @@ bool ggml_cuda_fattn_rows_fork = true;   // fork: --moe fattn-rows=0: a gather o
 
 #if !defined(GGML_USE_MUSA)
 
-// one list per group of ncols1 queries: a column is selected if any query of the group can see it
-template <int ncols1, bool oob>
+// one list per group of ncols1 queries: a column is selected if any query of the group can see it. count_only: the lists' lengths alone (no indices)
+template <int ncols1, bool oob, bool count_only = false>
 __launch_bounds__(256, 1)
 static __global__ void flash_attn_mask_to_sparse_indices(
         const half * mask_ptr, int32_t * indices_ptr, int32_t * counts_ptr, const int ne30, const int n_queries,
@@ -89,7 +89,7 @@ static __global__ void flash_attn_mask_to_sparse_indices(
         for (int item = 0; item < values_per_lane; ++item) {
             const int i = i0 + (warp*values_per_lane + item)*warp_size + lane;
             const int dst = row_count + warp_offsets[warp] + warp_item_offset + ggml_cuda_popc(selected_warp[item] & lane_mask);
-            if ((selected_warp[item] & ((ggml_cuda_thread_mask_t)1 << lane)) && dst < n_kv_max) {
+            if (!count_only && (selected_warp[item] & ((ggml_cuda_thread_mask_t)1 << lane)) && dst < n_kv_max) {
                 indices[dst] = i;
             }
             warp_item_offset += ggml_cuda_popc(selected_warp[item]);
@@ -103,7 +103,7 @@ static __global__ void flash_attn_mask_to_sparse_indices(
     }
 
     const int count = min(row_count, n_kv_max);
-    for (int i = count + tid; i < n_kv_max; i += blockDim.x) {
+    for (int i = count + tid; i < n_kv_max && !count_only; i += blockDim.x) {
         indices[i] = -1;
     }
     if (tid == 0) {
@@ -136,6 +136,78 @@ void ggml_cuda_flash_attn_ext_compact_mask(
         (const half *) mask->data, indices, counts, int(mask->ne[0]), n_queries, n_kv_max, s31, s33);
     CUDA_CHECK(cudaGetLastError());
 #endif // !defined(GGML_USE_MUSA)
+}
+
+// fork: the cells of every 8-query list of a prompt pass, summed into host memory the card writes (no sync): the planner's measured overlap
+// (llama-dsplit-fork.cpp sparse_gate_pick). One block adds a call's counts; the calls of a card are ordered on its stream.
+// shortcut: two streams of one card running sparse attention at once could lose an add (a plain read-modify-write), a measurement off by one call
+static unsigned long long * g_fa_lists[GGML_CUDA_MAX_DEVICES];   // [cells, lists], mapped pinned host memory
+static std::mutex g_fa_lists_mu;
+
+static __global__ void flash_attn_lists_sum_fork(const int32_t * counts, const int n, unsigned long long * acc) {
+    __shared__ unsigned long long part[256];
+    unsigned long long sum = 0;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        sum += (unsigned long long) counts[i];
+    }
+    part[threadIdx.x] = sum;
+    __syncthreads();
+    for (int w = blockDim.x/2; w > 0; w /= 2) {
+        if (threadIdx.x < w) {
+            part[threadIdx.x] += part[threadIdx.x + w];
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        volatile unsigned long long * a = acc;
+        a[0] = a[0] + part[0];
+        a[1] = a[1] + (unsigned long long) n;
+    }
+}
+
+void ggml_cuda_flash_attn_ext_lists_add_fork(const int32_t * counts, int n_lists, cudaStream_t stream) {
+    const int id = ggml_cuda_get_device();
+    {
+        std::lock_guard<std::mutex> lk(g_fa_lists_mu);
+        if (g_fa_lists[id] == nullptr) {
+            void * p = nullptr;
+            if (cudaHostAlloc(&p, 2*sizeof(unsigned long long), cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
+                (void) cudaGetLastError();
+                return;
+            }
+            memset(p, 0, 2*sizeof(unsigned long long));
+            g_fa_lists[id] = (unsigned long long *) p;
+        }
+    }
+    flash_attn_lists_sum_fork<<<1, 256, 0, stream>>>(counts, n_lists, g_fa_lists[id]);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+// [cells, lists] counted so far over every card (what the passes that ran have added: read after the stream's work, a pass still running is partly in)
+void ggml_backend_cuda_fa_lists_fork(unsigned long long * out) {
+    out[0] = out[1] = 0;
+    std::lock_guard<std::mutex> lk(g_fa_lists_mu);
+    for (int id = 0; id < GGML_CUDA_MAX_DEVICES; ++id) {
+        if (const volatile unsigned long long * a = g_fa_lists[id]) {
+            out[0] += a[0];
+            out[1] += a[1];
+        }
+    }
+}
+
+// the lengths of the 8-query lists a gather would build from this mask, without building them (the masked path's measurement)
+void ggml_cuda_flash_attn_ext_count_lists_fork(const ggml_tensor * mask, int32_t * counts, int32_t n_queries, int32_t n_kv_max, cudaStream_t stream) {
+#ifdef GGML_USE_MUSA
+    GGML_UNUSED_VARS(mask, counts, n_queries, n_kv_max, stream);
+#else
+    const int64_t s31 = mask->nb[1] / sizeof(half);
+    const int64_t s33 = mask->nb[3] / sizeof(half);
+    const dim3 blocks_num((n_queries + 7)/8, mask->ne[3], 1);
+    const ggml_cuda_kernel_launch_params launch_params(blocks_num, dim3(256, 1, 1), 0, stream);
+    const auto kernel = n_queries % 8 != 0 ? flash_attn_mask_to_sparse_indices<8, true, true> : flash_attn_mask_to_sparse_indices<8, false, true>;
+    ggml_cuda_kernel_launch(kernel, launch_params, (const half *) mask->data, (int32_t *) nullptr, counts, int(mask->ne[0]), n_queries, n_kv_max, s31, s33);
+    CUDA_CHECK(cudaGetLastError());
+#endif // GGML_USE_MUSA
 }
 
 #ifdef GGML_USE_HIP
@@ -247,8 +319,10 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1(ggml_backend_cuda_con
 #if !defined(GGML_USE_MUSA)
     if constexpr (ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(DKQ, DV, 1, ncols2)) {
         // a sparse variant at the full tile width gathers the union of its queries once, prefer it for large batches
+        // GGML_CUDA_FA_SPARSE_WIDE=0 (dev): every query gathers its own list, also in a prompt pass
+        static const bool wide_on = !getenv("GGML_CUDA_FA_SPARSE_WIDE") || atoi(getenv("GGML_CUDA_FA_SPARSE_WIDE")) != 0;
         constexpr bool has_wide_sparse = ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(DKQ, DV, 64/ncols2, ncols2);
-        if (!(has_wide_sparse && Q->ne[1] > 32/ncols2) && ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, ncols2)) {
+        if (!(wide_on && has_wide_sparse && Q->ne[1] > 32/ncols2) && ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(cc, dst, 1, ncols2)) {
             ggml_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 1, ncols2, type_K, type_V>(ctx, dst);
             return;
         }
