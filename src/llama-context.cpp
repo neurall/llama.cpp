@@ -2860,22 +2860,27 @@ void llama_context::sched_reserve() {
             g_host_c = std::max(0.0, r1 - g_host_d * k1);
             g_host_ok = h21 > 0 && s1 > 0;
             if (g_host_ok) { llama_moe_cache_mask_bpc_fork(g_host_a); }
-            {   // the logits: bytes a graph holds per output token, from the graph (512 tokens, every one an output against one output; the first GPU's compute buffer)
-                size_t gi = SIZE_MAX;
-                for (size_t bi = 0; bi < backend_ptrs.size() && gi == SIZE_MAX; ++bi) { if (ggml_backend_dev_is_gpu(ggml_backend_get_device(backend_ptrs[bi]))) { gi = bi; } }
-                if (gi != SIZE_MAX) {
-                    auto gpu_bytes = [&](uint32_t nout) -> double {
-                        llama_kv_reserve_override_fork(4096);
-                        auto mc = memory->init_full();
-                        std::vector<size_t> sz(backend_ptrs.size(), 0);
-                        graph_reserve(512, 1, nout, mc.get(), true, sz.data());
-                        llama_kv_reserve_override_fork(0);
-                        return (double) sz[gi];
-                    };
-                    const double row_b = std::max(0.0, (gpu_bytes(512) - gpu_bytes(1)) / 511.0);
-                    llama_moe_cache_out_row_fork(row_b);
-                    LLAMA_LOG_WARN("%s: a graph holds %.0f KiB per output token (the logits)\n", __func__, row_b / 1024.0);
+            {   // the logits: bytes a graph holds per output token, from the graph (512 tokens, every one an output against one output). The card whose compute
+                // buffer grows with the outputs holds the head: the first GPU's buffer alone read 0 when the output layer sat on another card, and a pass with
+                // many output rows was then lent no room for them (Inkling 2 Mini perplexity: NaN from an expert layer, 2026-12-11)
+                auto all_bytes = [&](uint32_t nout) {
+                    llama_kv_reserve_override_fork(4096);
+                    auto mc = memory->init_full();
+                    std::vector<size_t> sz(backend_ptrs.size(), 0);
+                    graph_reserve(512, 1, nout, mc.get(), true, sz.data());
+                    llama_kv_reserve_override_fork(0);
+                    return sz;
+                };
+                const std::vector<size_t> s_all = all_bytes(512), s_one = all_bytes(1);
+                double row_b = 0.0;
+                std::string per;
+                for (size_t bi = 0; bi < backend_ptrs.size(); ++bi) {
+                    const double d = s_all[bi] > s_one[bi] ? (double) (s_all[bi] - s_one[bi]) / 511.0 : 0.0;
+                    per += format("%s%s %.1f / %.1f MiB", per.empty() ? "" : ", ", ggml_backend_name(backend_ptrs[bi]), s_all[bi] / 1048576.0, s_one[bi] / 1048576.0);
+                    if (ggml_backend_dev_is_gpu(ggml_backend_get_device(backend_ptrs[bi]))) { row_b = std::max(row_b, d); }
                 }
+                llama_moe_cache_out_row_fork(row_b);
+                LLAMA_LOG_WARN("%s: a graph holds %.0f KiB per output token (the logits; 512 tokens with 512 outputs / with 1: %s)\n", __func__, row_b / 1024.0, per.c_str());
             }
             LLAMA_LOG_WARN("%s: host buffer of a pass: %.0f MiB at (%.0f tokens, %.0f cells), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f) -> %.3f bytes per token per cell + %.0f bytes per token + %.3f bytes per cell + %.0f KiB\n", __func__,
                     h11 / 1048576.0, u1, k1, h21 / 1048576.0, u2, k1, h12 / 1048576.0, u1, k2, h22 / 1048576.0, u2, k2, g_host_a, g_host_b, g_host_d, g_host_c / 1024.0);
@@ -6451,7 +6456,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         size_t n_out = 0;
         for (const auto & t : batch_inp.tokens) { n_out += t.output ? 1 : 0; }
         static const bool prefill_cpu = [] { const char * e = moe_opt("prefill-cpu"); return e && atoi(e) != 0; }();   // --moe prefill-cpu=1: comparison switch, a prompt pass runs as a decode call, misses computed on the CPU
-        return !prefill_cpu && n_tokens_all > 1 && n_out <= 1 && !cparams.ctx_other;
+        // a call with many outputs (llama-perplexity: every position scored) reads the cache's blocks as a prompt does. As a decode call its passes ran the plain
+        // path: every pass uploaded the host expert weights again, also with every expert on the card (Inkling 2 Mini, 1k chunks in one pass: 1098 t/s without
+        // the cache, 2026-12-11). --moe out-prompt=0: such a call runs as a decode call (the old rule)
+        static const bool out_prompt = [] { const char * e = moe_opt("out-prompt"); return !e || atoi(e) != 0; }();
+        return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && !cparams.embeddings)) && !cparams.ctx_other;
     }());
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_decide_fork(n_tokens_all, n_ubatch_lim); }
     g_decode_n_tokens = n_tokens_all;
@@ -7819,6 +7828,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
 
+    if (memory) { memory->ring_trim_fork(); }   // fork: the call is computed: a sliding-window ring clears what left the window
+
     return 0;
 }
 
@@ -8470,6 +8481,14 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
 
     // with n_copies > 1, the scheduler shares one device copy across splits, so later passes would miss experts
     if (ggml_backend_sched_get_n_copies(lctx->sched.get()) > 1) {
+        return false;
+    }
+
+    // fork: a looped layer's later run reads the device copy its first run made (this scheduler keeps one copy of a host weight per backend, not upstream's copy
+    // per split, #33256), and picks other experts: the whole weight is copied. Upstream dropped this guard with #33256 and the merge took the drop alone: every
+    // multi-token pass of Inkling 2 Loop on host experts read experts that were never copied (perplexity nan from 64-token passes on, 2026-12-11).
+    // shortcut: a full copy per looped weight, port the per-split copies of #33256 into this scheduler to copy only the picked experts.
+    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP) {
         return false;
     }
 

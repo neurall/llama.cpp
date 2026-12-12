@@ -6,7 +6,9 @@
 // 12.9 ms a token: 2% of the decode time. A one-token pass therefore rounds up further, over rows the KV zone already backs and keeps zero.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <vector>
 
 // The pad of a one-token pass from what a rebuild costs against a token (both measured by the context, microseconds): one rebuild per pad tokens may take half
 // a percent of the decode time. 256 (the rule for every other pass) until both are known. Never past 2048: the cells past the ones in use are read and masked,
@@ -66,4 +68,72 @@ static inline uint32_t llama_kv_decode_k0_fork(uint32_t k0_first, uint32_t n_kv,
 // in the pool on a 7 GB card, one token a pass: PPL 1.615 / 1.609 against 1.586, 2026-11-27). Flash attention with the indexed bias adds it for every key.
 static inline bool llama_kq_mask_trim_ok_fork(bool rel_bias, bool fa_indexed_bias) {
     return !rel_bias || fa_indexed_bias;
+}
+
+// Where the tokens of a pass sit in the cache: token j in cell h + j for j < n1, in cell h2 + (j - n1) after (n1 == n_tokens: one run). A sliding-window
+// ring takes its cells from cell 0 again and jumps over the live window, so a later pass is two runs (Inkling 2 Mini, second pass of 12000: cells
+// 0 .. 10975, then 12000 ..). out_max_p1: one past the last used cell that is not the pass's own (0: none). older: every such cell holds a position
+// before the pass's first one.
+struct llama_kv_run_fork {
+    int64_t h = -1, n1 = 0, h2 = 0, out_max_p1 = 0;
+    bool    older = false;
+    bool operator==(const llama_kv_run_fork & o) const { return h == o.h && n1 == o.n1 && h2 == o.h2 && out_max_p1 == o.out_max_p1 && older == o.older; }
+};
+
+// The K/V cells [c0, c1) the queries [t0, t0 + nt) of a pass can see, the pass's tokens at consecutive positions in the cells of run. Causal: of the pass's
+// own cells, nothing past the block's last token. A sliding window of n_swa positions (0: none) whose first query no longer sees the pass's first token, with
+// every other used cell older: only the pass's cells from the first token that query still sees. Otherwise from cell 0 and past every other used cell.
+// Both ends on the pad of get_n_kv (pad: llama_kv_cache::n_pad_cells). Inkling 2 Mini, 16k prompt in 2 passes of 12000: every block of 128 queries read
+// all 12000 / 24000 cells in 24 layers, 20 of them with a window of 1024 (2026-12-11: 1051 prompt t/s against 1427 in 6 passes of 4000).
+static inline void llama_kv_block_cells_fork(const llama_kv_run_fork & run, int64_t t0, int64_t nt, int64_t n_kv, int64_t n_swa, int64_t pad, int64_t & c0, int64_t & c1) {
+    const int64_t last = t0 + nt - 1;
+    const int64_t j0   = t0 - n_swa + 1;   // the pass's tokens before j0 are out of the first query's window, and so is every older cell
+    const bool window  = n_swa > 0 && run.older && j0 > 0;
+    const int64_t lo   = window ? j0 : 0;
+    int64_t mn = n_kv, mx = 0;
+    if (lo < run.n1) {     // the part in the first run
+        mn = std::min(mn, run.h + lo);
+        mx = std::max(mx, run.h + std::min(last, run.n1 - 1) + 1);
+    }
+    if (last >= run.n1) {  // the part in the second run
+        mn = std::min(mn, run.h2 + std::max(lo, run.n1) - run.n1);
+        mx = std::max(mx, run.h2 + last - run.n1 + 1);
+    }
+    if (!window) {         // the cells of earlier passes are visible too, wherever they are
+        mn = 0;
+        mx = std::max(mx, run.out_max_p1);
+    }
+    c0 = mn / pad * pad;
+    c1 = std::min(n_kv, (mx + pad - 1) / pad * pad);
+}
+
+// Where a pass of n tokens goes in a sliding-window ring whose cells live in the expert pool. Its last n_tail tokens (the window: all the next pass and
+// the answer still see) take the lowest run of free cells, the tokens before them the lowest run among the rest. Once the pass is done every cell above
+// the window is out of it and is cleared (llama_kv_cache::ring_trim_fork), so the answer's passes read a ring of about the window, whatever the length
+// of the prompt pass was: Inkling 2 Mini after 2 passes of 12000 read 13056 ring cells a token in 40 layers, after 6 passes of 4000 5120
+// (2026-12-11: 65 against 77 answer t/s). usable: the cell is empty or out of every window. False: no two such runs (the caller's own search).
+static inline bool llama_kv_ring_place_fork(const std::vector<bool> & usable, uint32_t n, uint32_t n_tail, uint32_t & h_body, uint32_t & h_tail) {
+    if (n_tail == 0 || n <= n_tail) { return false; }
+    const uint32_t size = (uint32_t) usable.size();
+    const auto first_run = [&](uint32_t len, uint32_t skip0, uint32_t skip1, uint32_t & h) {   // the lowest run of len usable cells outside [skip0, skip1)
+        uint32_t run = 0;
+        for (uint32_t c = 0; c < size; ++c) {
+            run = usable[c] && (c < skip0 || c >= skip1) ? run + 1 : 0;
+            if (run == len) { h = c + 1 - len; return true; }
+        }
+        return false;
+    };
+    return first_run(n_tail, 0, 0, h_tail) && first_run(n - n_tail, h_tail, h_tail + n_tail, h_body);
+}
+
+// Queries per block of a sliding-window layer that attends in blocks (build_attn_iswa_impl). A block of b queries reads its window and its own b cells:
+// per token call_us / b for the op's fixed cost plus cell_us x b for the cells only the later queries of the block need. Least at
+// b = sqrt(call_us / cell_us); the power of two nearest to it, at least the pad the ranges are rounded to (a smaller block reads the same cells).
+// Both costs are measured at load (split planner's attention probe: t(c) = a + b c us for its query tokens). 0: not measured, no blocks.
+static inline int64_t llama_kv_block_size_fork(double call_us, double cell_us, int64_t pad) {
+    if (!(call_us > 0.0) || !(cell_us > 0.0)) { return 0; }
+    const double b = std::sqrt(call_us / cell_us);
+    int64_t p = pad;
+    while ((double) p * 1.4142135623730951 < b) { p *= 2; }
+    return p;
 }

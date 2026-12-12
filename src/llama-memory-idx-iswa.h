@@ -19,6 +19,7 @@ public:
     bool visit_tensors_fork(const std::function<void(ggml_tensor *)> & f) const override {
         return mem_attn->visit_tensors_fork(f) && (!mem_idx || mem_idx->get_cache()->visit_tensors_fork(f));
     }
+    void ring_trim_fork() override { mem_attn->ring_trim_fork(); }   // fork: the window cache clears what left the window
 
     llama_memory_idx_iswa(
             const llama_model & model,
