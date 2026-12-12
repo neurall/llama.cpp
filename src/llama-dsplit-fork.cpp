@@ -35,6 +35,7 @@
 
 #include <chrono>
 #include <algorithm>
+#include <random>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -1378,9 +1379,18 @@ static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d,
         td[k] = ts[k] = 1e30;
         if (buf) {
             ggml_backend_buffer_clear(buf, 0);
+            // the selections of a prompt's neighbouring queries overlap: in a 16380-token Qwen4-35B-A3B pass (top-k 2048, 16384 cells) the union of 8
+            // consecutive queries held 1.75-1.83x top-k cells (GGML_CUDA_FA_SPARSE_LOG, 2026-12-12). Each query here takes n_sel cells of one shuffled
+            // order, the next query's window moved on by d cells, so 8 queries cover n_sel + 7 d = 1.8x n_sel. Disjoint selections (before) made every
+            // union the whole context: the gather lost at 16k (20.5 against 18.7 ms) where it halves the real pass (117 against 226 ms a layer)
+            const double union8 = 1.8;
+            const int64_t d = (int64_t) ((union8 - 1.0) * (double) n_sel / 7.0);
+            std::vector<int64_t> order(C[k]);
+            for (int64_t i = 0; i < C[k]; ++i) { order[i] = i; }
+            std::shuffle(order.begin(), order.end(), std::mt19937(0x5A17));
             std::vector<ggml_fp16_t> mh((size_t) C[k] * ATT_T, ggml_fp32_to_fp16(-INFINITY));
             for (int64_t r = 0; r < ATT_T; ++r) {
-                for (int64_t j = 0; j < n_sel; ++j) { mh[(size_t) r * C[k] + (size_t) ((r * n_sel + j) % C[k])] = ggml_fp32_to_fp16(0.0f); }
+                for (int64_t j = 0; j < n_sel; ++j) { mh[(size_t) r * C[k] + (size_t) order[(r * d + j) % C[k]]] = ggml_fp32_to_fp16(0.0f); }
             }
             ggml_backend_tensor_set(m, mh.data(), 0, mh.size() * sizeof(ggml_fp16_t));
             ggml_cgraph * g2[2] = { gd, gs };
