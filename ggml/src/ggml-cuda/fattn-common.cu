@@ -129,12 +129,16 @@ void launch_fattn_impl(
 
     // fork: a prompt pass of a model whose attention selects cells, on the masked path: the lengths of the 8-query lists a gather would build, for the planner's
     // measured overlap (llama-dsplit-fork.cpp sparse_gate_pick); one read of the mask, about 1% of the attention it goes with
-    if (!use_sparse && !plan && mask && !kv_rows && mask->ne[2] == 1 && Q->ne[1] >= 64 && ggml_get_op_params_i32(KQV, 4) > 0) {
+    if (!use_sparse && mask && !kv_rows && mask->ne[2] == 1 && Q->ne[1] >= 64 && ggml_get_op_params_i32(KQV, 4) > 0) {
         const int32_t n_kv_list = std::min<int64_t>(K->ne[1], 8*int64_t(ggml_get_op_params_i32(KQV, 4)));
         const int     n_lists   = int((Q->ne[1] + 7)/8 * mask->ne[3]);
-        ggml_cuda_pool_alloc<int32_t> counts(pool, n_lists);
-        ggml_cuda_flash_attn_ext_count_lists_fork(mask, counts.ptr, int32_t(Q->ne[1]), n_kv_list, main_stream);
-        ggml_cuda_flash_attn_ext_lists_add_fork(counts.ptr, n_lists, main_stream);
+        if (plan) {
+            plan_take(size_t(n_lists)*sizeof(int32_t));   // the scratch plan counts the lists' bytes too (test-scratch-fork)
+        } else {
+            ggml_cuda_pool_alloc<int32_t> counts(pool, n_lists);
+            ggml_cuda_flash_attn_ext_count_lists_fork(mask, counts.ptr, int32_t(Q->ne[1]), n_kv_list, main_stream);
+            ggml_cuda_flash_attn_ext_lists_add_fork(counts.ptr, n_lists, main_stream);
+        }
     }
 
     // fork: a gather reads only the rows of its index lists: with few enough of them only those rows become f16, each at its place in a whole copy, so the kernel reads it as before.
