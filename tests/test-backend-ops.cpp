@@ -13884,6 +13884,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     // the sigmoid -> scale gate chain on a strided post, as qwen4exp builds it
     test_cases.emplace_back(new test_dsv4_hc_post(31, 17, true, true, false, GGML_TYPE_F32,  true));
     test_cases.emplace_back(new test_dsv4_hc_post(31, 17, true, true, false, GGML_TYPE_BF16, true));
+    test_cases.emplace_back(new test_dsv4_hc_post(2048, 21, true, true, false, GGML_TYPE_F32,  true));   // the same at a float4 width (Qwen4-35B-A3B)
     for (int64_t n_embd : {96, 256}) {
         for (int64_t n_tokens : {1, 64}) {
             test_cases.emplace_back(new test_dsv4_hc_chain(GGML_TYPE_Q4_0, n_embd, n_tokens, true,  true));
