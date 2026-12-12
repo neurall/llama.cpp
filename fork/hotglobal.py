@@ -53,7 +53,7 @@ def read_state(state_file, model, name=None):
         if m: hot[int(m.group(1))] = [int(x) for x in m.group(2).split()]
     return s[0], hot
 
-SIDE = re.compile(r"((?:[dp]hot|dhead)\.\d+)\s*=\s*(.*)$")   # the engine's decode-only and prompt-only counts (dhot./phot., 2026-12-03): carried beside the map, never part of its settling
+SIDE = re.compile(r"((?:[dp]hot|dhead)\.\d+|sparse\.overlap)\s*=\s*(.*)$")   # the engine's decode-only and prompt-only counts (dhot./phot., 2026-12-03) and the sparse gate's measured list overlap (sparse.overlap, 2026-12-12): carried beside the map, never part of its settling
 
 def read_side(state_file, model, name=None):
     """{"dhot.<layer>": "uses ...", "phot.<layer>": ...} of the model's section; {} when none"""
@@ -162,7 +162,7 @@ def ship(dest, state=None, known=None):
     for mdir in sorted(os.listdir(DIR)) if os.path.isdir(DIR) else []:
         full = os.path.join(DIR, mdir)
         if not os.path.isdir(full): continue
-        sec, tot = None, {}
+        sec, tot, ovs = None, {}, []
         for f in sorted(os.listdir(full)):
             if not f.endswith(".ini"): continue
             meta, hot = {}, {}
@@ -170,6 +170,8 @@ def ship(dest, state=None, known=None):
                 if l.startswith("# meta "): meta = json.loads(l[7:])
                 mm = re.match(r"hot\.(\d+)\s*=\s*(.*)$", l)
                 if mm: hot[int(mm.group(1))] = [int(x) for x in mm.group(2).split()]
+                mo = re.match(r"sparse\.overlap\s*=\s*([0-9.]+)", l)
+                if mo: ovs.append(float(mo.group(1)))   # the sparse gate's measured overlap of each prompt's map: the release starts from their mean
             if not hot or not meta.get("settled") or not meta.get("section"): continue
             if sec is None: sec = meta["section"]
             if meta["section"] != sec: continue
@@ -179,7 +181,8 @@ def ship(dest, state=None, known=None):
         if not tot: continue
         name = re.sub(r"[^A-Za-z0-9._-]", "_", sec) + ".ini"
         with open(os.path.join(dest, name), "w") as fo:
-            fo.write(f"# shipped hot map of {mdir}: settled maps summed\n" + "\n".join(f"hot.{l} = " + " ".join(map(str, tot[l])) for l in sorted(tot)) + "\n")
+            fo.write(f"# shipped hot map of {mdir}: settled maps summed\n" + "\n".join(f"hot.{l} = " + " ".join(map(str, tot[l])) for l in sorted(tot)) + "\n"
+                     + (f"sparse.overlap = {sum(ovs) / len(ovs):.4f}\n" if ovs else ""))
         out.append(name)
     return out + _ship_lifetime(dest, out, state, known)
 
