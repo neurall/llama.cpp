@@ -421,6 +421,26 @@ static void test_f_fresh() {
 // --moe staging=0: the dense split takes a prompt call from its one-card path only when the call streams into the cache's blocks (its experts come from that stream).
 // Qwen3.8 IQ3_S, 2442 tokens, 2 x 3090, 2026-11-14: it took a prompt chain call, its experts became plain graph inputs, every expert of every layer was copied when its
 // layer came up (50 GB at 15.9 GB/s): 3.0 s against the chain's 2.45 (742 against 997 prompt t/s).
+// The planner considers the split only for a context whose graph can take token ranges (user 2026-12-05: "it must consider split only when split is possible").
+// Qwen4 16k with the MTP draft, 2 x 3090 (2026-12-12, bug-log 60, rows 46029/46030): the context keeps recurrent state per sequence for the draft's rollback, the
+// builder refuses ranges for it, the planner did not know: it chose the split (predicted 0.80 s), filled the copies, streamed 8.29 GB of experts to the expert
+// card, and the graph ran without ranges: 3.6-3.8 s a pass against 2.6 s on one card, on every request.
+static void test_ctx_can_range() {
+    printf("the split is planned only for a context that can take ranges:\n");
+    report("a plain context: yes", llama_dsplit_ctx_refusal_fork(0, 0, false) == nullptr);
+    report("recurrent state kept per sequence (an MTP draft's rollback): no (the failure)", llama_dsplit_ctx_refusal_fork(1, 0, false) != nullptr);
+    report("an adapter loaded: no", llama_dsplit_ctx_refusal_fork(0, 1, false) != nullptr);
+    report("the attention in parts on several cards: no", llama_dsplit_ctx_refusal_fork(0, 0, true) != nullptr);
+    std::string dsp, gr;
+    for (auto pr : { std::make_pair("../src/llama-dsplit-fork.cpp", &dsp), std::make_pair("../src/llama-graph.cpp", &gr) }) {
+        std::string path = __FILE__;
+        path = path.substr(0, path.rfind('/') + 1) + pr.first;
+        if (FILE * f = fopen(path.c_str(), "rb")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) { pr.second->append(buf, n); } fclose(f); }
+    }
+    report("the planner asks it before its pick (llama_dsplit_decide_fork)", dsp.find("llama_dsplit_ctx_refusal_fork(") != std::string::npos);
+    report("the graph builder asks the same rule (ds_plan)", gr.find("llama_dsplit_ctx_refusal_fork(") != std::string::npos);
+}
+
 static void test_may_take_call() {
     printf("the split takes a call from its one-card path:\n");
     report("staged: any call", llama_dsplit_may_take_call_fork(false, false) && llama_dsplit_may_take_call_fork(false, true));
@@ -576,6 +596,7 @@ int main(int argc, char ** argv) {
     test_nc_plan();
     test_f_fresh();
     test_may_take_call();
+    test_ctx_can_range();
     test_turns();
     test_cs_bytes_counted();
     test_xstage_no_free_in_pass();
