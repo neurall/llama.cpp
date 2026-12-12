@@ -17366,6 +17366,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {16, 1}, 4096, 32, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16,  {0, 1, 2, 3}, true, true,   512, 0, 1, false, 1));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 4096, 64, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16,  {0, 1, 2, 3}, true, false, 2048, 0, 1, false, 1));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 4096, 64, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 2048, 0, 1, false, 1));
+    // Qwen4-35B-A3B (gqa 8, q8_0 cache) at 16k cells, top-k 2048: the 8-query gather against the CPU's masked pass, a full and a partial query tile
+    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, { 8, 1}, 16384, 64, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 2048, 0, 1, false, 1));
+    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, { 8, 1}, 16384, 69, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16,  GGML_TYPE_F16,  {0, 1, 2, 3}, true, false, 2048, 0, 1, false, 1));
 
     // sparse mask + quantized cache
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 1, { 8, 1}, 4096,  1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 512));
