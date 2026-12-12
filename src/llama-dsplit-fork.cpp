@@ -1432,6 +1432,30 @@ int32_t llama_dsplit_sparse_min_fork() {
     }
     return g_sparse_min.load();
 }
+
+// one prompt pass: the gate from the probe with the masked pass priced at the cells its n_q queries see of n_kv (llama_sparse_gather_wins_fork). The gather
+// is taken when it wins on every measured card (as the gate's largest length). Returns the K/V length for ggml_flash_attn_ext_set_sparse_min: 1 = the gather,
+// n_kv + 1 = the masked pass; --moe sparse-min=N, sparse-gate=0 and --moe sparse-visible=0 (the gate's one length, priced at every cell) keep their rule
+int32_t llama_dsplit_sparse_min_pass_fork(int64_t n_kv, int64_t n_q) {
+    const int32_t g = llama_dsplit_sparse_min_fork();
+    static const bool on = [] { const char * e = llama_moe_get_opt("sparse-visible"); return !e || atoi(e) != 0; }();
+    static const bool forced = llama_moe_get_opt("sparse-min") != nullptr;
+    if (!on || forced || g <= 0 || n_kv <= 0) { return g; }
+    std::lock_guard<std::mutex> lk(g_sparse_mu);
+    if (g_sparse_probe.empty()) { return g; }
+    bool wins = true;
+    for (const auto & p : g_sparse_probe) {
+        wins = wins && llama_sparse_gather_wins_fork(p.C, p.td, p.ts, p.lp, p.kn, g_sparse_overlap, g_sparse_nsel, n_kv, n_q);
+    }
+    const int32_t pick = wins ? 1 : (int32_t) std::min<int64_t>(n_kv + 1, INT32_MAX);
+    static std::atomic<int> logged{0};
+    if (((wins ? 1 : 0) != (n_kv >= g ? 1 : 0)) && logged.fetch_add(1) < 4) {
+        LLAMA_LOG_WARN("sparse attention gate: a pass of %lld queries over %lld cells sees %.0f%% of them: the %s, not the %s of the one length (%d cells)\n",
+                (long long) n_q, (long long) n_kv, 100.0 * llama_sparse_visible_share_fork(n_kv, n_q), wins ? "gather" : "masked pass",
+                wins ? "masked pass" : "gather", g);
+    }
+    return pick;
+}
 static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int64_t hsk, int64_t hsv, int64_t nh, int64_t nkv, bool mla) {
     const auto & hp = model.hparams;
     if (hp.indexer_top_k == 0) { return; }

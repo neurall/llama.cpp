@@ -104,6 +104,7 @@ extern "C" { GGML_API double ggml_backend_pred_get_fork(); }   // ggml-backend.c
 bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_tensor ** u);   // fork, src/llama-moecache-fork.cpp (no header edit): the halves of a split fused gate_up
 #include "llama-moe-scale-fork.h"
 
+int32_t llama_dsplit_sparse_min_pass_fork(int64_t n_kv, int64_t n_q);   // llama-dsplit-fork.cpp: the same for one prompt pass, priced at the cells its queries see
 int32_t llama_dsplit_sparse_min_fork();   // llama-dsplit-fork.cpp: the measured K/V length from which the sparse attention gather runs (0: backend rule)
 int64_t llama_dsplit_att_block_fork();    // llama-dsplit-fork.cpp: queries per block of a sliding-window layer that attends in blocks (0: none)
 
@@ -5326,7 +5327,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         // selection, the masked pass reads every cell. Qwen3.8 one card, 2026-11-20, gate 19995 cells: decode 80.2 t/s at 4k cells, 75.9 at 14k.
         // --moe sparse-gate-decode=1: the measured gate for one-token passes too, as before
         static const bool gate_decode = [] { const char * e = llama_moe_get_opt("sparse-gate-decode"); return e && atoi(e) != 0; }();
-        if (const int32_t smin = llama_dsplit_sparse_min_fork(); smin > 0 && n_kv_max > 0 && (q->ne[1] > 1 || gate_decode)) { ggml_flash_attn_ext_set_sparse_min(cur, smin); }
+        if (const int32_t smin = q->ne[1] > 1 ? llama_dsplit_sparse_min_pass_fork(k->ne[1], q->ne[1]) : llama_dsplit_sparse_min_fork();
+            smin > 0 && n_kv_max > 0 && (q->ne[1] > 1 || gate_decode)) { ggml_flash_attn_ext_set_sparse_min(cur, smin); }
         ggml_prec_set_acc(cur, GGML_PREC_F32);
 
         if (v_mla) {
