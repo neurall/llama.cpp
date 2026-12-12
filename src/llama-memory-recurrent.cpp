@@ -759,8 +759,14 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
             }
         }
 
-        rs_z = -1;
+        // fork: a zeroed state only when a cell of the range starts empty (src < 0): with rollback snapshots the range holds cells nobody refers to,
+        // so one was always found and every layer filled a whole state plane with zeros each round (Qwen4 MTP: 5 fills a layer, 145 kernels a round)
+        bool need_zero = false;
         for (int i = min; i <= max; ++i) {
+            need_zero = need_zero || cells[i].src < 0;
+        }
+        rs_z = -1;
+        for (int i = min; i <= max && need_zero; ++i) {
             if (refcounts[i] == 0) {
                 rs_z = i;
                 break;
