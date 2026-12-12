@@ -3575,6 +3575,9 @@ static std::vector<const void *> g_hread;           // bases of the buffers mark
 static std::atomic<uint32_t>     g_hpend_gen{0};    // bumped on every change, before g_hpend_n
 static std::atomic<size_t>       g_hpend_n{0};
 }  // namespace (reopened below)
+
+// the sparse gate's stored overlap (llama-dsplit-fork.cpp): hotmaps/<section>.ini beside the program
+std::string llama_moe_shipped_hot_path_fork(const std::string & section) { return shipped_hot_path(section); }
 static bool other_join(int link);   // below, outside the namespace: the other contexts' (draft) last graphs done (pool_move_begin joins them); false: none to join
 LLAMA_API void llama_moe_host_pending_fork(const void * base, bool pending) {
     std::lock_guard<std::mutex> lk(g_hpend_mtx);
