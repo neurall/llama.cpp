@@ -67,6 +67,12 @@ static size_t tm_unit_fork(ggml_type t) { return ggml_is_quantized(t) ? std::lcm
 bool llama_moe_cache_kv_any_host_fork();   // llama-moecache-fork.cpp: a layer's KV lies in host memory (the RAM tier): its attention may run off the card, on kernels with whole masks
 void llama_moe_cache_mask_tail_fork();     // llama-moecache-fork.cpp: masks cover the pass's own cells: a pass's lend no longer grows with the cells (need_at_cells)
 bool llama_rel_fa_bias_opt_fork();         // llama-graph.cpp: --moe ink-fa-bias=1, a relative bias goes to flash attention as its indexed bias
+const char * moe_opt(const char * key);     // llama-moestate-fork.cpp
+// fork: --moe ring-low=0: the ring as before (a pass's cells in order from cell 0, cells out of the window kept until they are taken again)
+static bool kv_ring_low_fork() {
+    static const bool on = [] { const char * e = moe_opt("ring-low"); return !e || atoi(e) != 0; }();
+    return on;
+}
 // fork: --moe attn-split: the attention of some layer runs on several cards now (the dense split stays out, llm_graph_context::ds_plan)
 static std::atomic<bool> g_kv_parts_on_fork { false };
 void llama_kv_parts_on_set_fork(bool on) { g_kv_parts_on_fork.store(on); }
@@ -1503,6 +1509,21 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
             return { };
         }
 
+        // fork, kv-tail ring: a pass longer than the window puts its last window in the lowest free cells (llama_kv_ring_place_fork)
+        if (kv_tail_on && !cont && n_stream == 1 && n_seqs == 1 && n_swa > 0 && swa_type == LLAMA_SWA_TYPE_STANDARD && n_tokens > n_swa && !g_kv_restoring && kv_ring_low_fork()) {
+            std::vector<bool> usable(csize);
+            for (uint32_t idx = 0; idx < csize; ++idx) {
+                usable[idx] = cells.is_empty(idx) || (cells.seq_count(idx) == 1 &&
+                        llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(idx), cells.seq_pos_max(cells.seq_get(idx)) + 1));
+            }
+            uint32_t h_body = 0, h_tail = 0;
+            if (llama_kv_ring_place_fork(usable, n_tokens, n_swa, h_body, h_tail)) {
+                for (uint32_t i = 0; i < n_tokens - n_swa; ++i) { res.idxs[s].push_back(h_body + i); }
+                for (uint32_t i = 0; i < n_swa; ++i)            { res.idxs[s].push_back(h_tail + i); }
+                continue;
+            }
+        }
+
         uint32_t n_tested = 0;
 
         // for continuous slots, we test that all tokens in the ubatch fit, starting from the current head
@@ -1609,6 +1630,19 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
     }
 
     return res;
+}
+
+void llama_kv_cache::ring_trim_fork() {
+    if (other || !kv_tail_on || n_swa == 0 || swa_type == LLAMA_SWA_TYPE_NONE || v_cells.size() != 1 || !kv_ring_low_fork()) {
+        return;
+    }
+    auto & cells = v_cells[0];
+    for (uint32_t idx = 0, e = cells.used_max_p1(); idx < e; ++idx) {
+        if (!cells.is_empty(idx) && cells.seq_count(idx) == 1 &&
+                llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(idx), cells.seq_pos_max(cells.seq_get(idx)) + 1)) {
+            cells.rm(idx);
+        }
+    }
 }
 
 void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & ubatch) {
@@ -1784,7 +1818,7 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
 
     // pad the n_kv value so that the graph remains constant across batches and can be reused
     // note: this also helps some backends with performance (f.ex https://github.com/ggml-org/llama.cpp/pull/16812#issuecomment-3455112220)
-    const uint32_t n_pad = 256;
+    const uint32_t n_pad = n_pad_cells;
 
     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
         const auto & cells = v_cells[sinfo.strm[s]];
@@ -2542,6 +2576,42 @@ uint32_t llama_kv_cache::kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) cons
     }
     llama_moe_cache_mask_tail_fork();
     return k0;
+}
+
+// fork: host-memory KV is excluded: its attention may run off the card on kernels that take whole masks, and each block's view would be a copy of its own
+bool llama_kv_cache::ubatch_run_fork(const slot_info & sinfo, const llama_ubatch & ubatch, llama_kv_run_fork & run) const {
+    run = llama_kv_run_fork();
+    if (v_cells.size() != 1 || kv_rev || llama_moe_cache_kv_any_host_fork() || ubatch.n_pos != 1 || ubatch.n_tokens == 0 || sinfo.n_stream() != 1 || sinfo.idxs[0].size() != ubatch.n_tokens) {
+        return false;
+    }
+    const auto & cells = v_cells[0];
+    const auto & idxs  = sinfo.idxs[0];
+    const uint32_t n = ubatch.n_tokens;
+    uint32_t n1 = n;   // the first token of the second run
+    for (uint32_t i = 1; i < n; ++i) {
+        if (ubatch.pos[i] != ubatch.pos[0] + (llama_pos) i) {
+            return false;
+        }
+        if (idxs[i] != idxs[i - 1] + 1) {
+            if (n1 != n) {
+                return false;   // a third run
+            }
+            n1 = i;
+        }
+    }
+    const uint32_t h = idxs[0], h2 = n1 < n ? idxs[n1] : 0;
+    const auto own = [&](uint32_t c) { return (c >= h && c < h + n1) || (n1 < n && c >= h2 && c < h2 + (n - n1)); };
+    bool older = true;
+    uint32_t out_max_p1 = 0;
+    for (uint32_t c = 0, e = cells.used_max_p1(); c < e; ++c) {
+        if (own(c) || cells.is_empty(c)) {
+            continue;
+        }
+        out_max_p1 = c + 1;
+        older = older && cells.pos_get(c) < ubatch.pos[0];
+    }
+    run.h = h; run.n1 = n1; run.h2 = h2; run.out_max_p1 = out_max_p1; run.older = older;
+    return true;
 }
 
 void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn, uint32_t k0) const {
@@ -4074,6 +4144,11 @@ void llama_kv_cache_context::set_input_attn_mask(const llm_attn_mask & attn_mask
 
 uint32_t llama_kv_cache_context::get_kq_mask_k0() const {
     return sinfos.empty() ? 0 : kv->kq_mask_k0(sinfos[i_cur], get_n_kv());
+}
+
+bool llama_kv_cache_context::get_ubatch_run_fork(const llama_ubatch & ubatch, llama_kv_run_fork & run) const {
+    run = llama_kv_run_fork();
+    return !sinfos.empty() && kv->ubatch_run_fork(sinfos[i_cur], ubatch, run);
 }
 
 void llama_kv_cache_context::set_input_attn_mask_f32(float * data, int64_t n_kv, int64_t n_stream, const llama_ubatch * ubatch,

@@ -974,6 +974,18 @@ int llama_server(int argc, char ** argv) {
         SRV_WRN("-c %d ignored: this build sizes the context itself (up to the model's maximum, as the memory allows)\n", params.n_ctx);
         params.n_ctx = 0;
     }
+    // fork: -ub is ignored as -c is: the micro-batch is chosen per prompt (equal passes up to what the pool can lend); an -ub from an old guide (512, 2048)
+    // only cut prompt speed (user 2026-12-11: "we dont want users to hinder their perf with obsolete switches from old llama guides"). -ubold N: the old clamp.
+    if (params.ubatch_user) {
+        SRV_WRN("-ub %d ignored: this build sizes each prompt pass itself; to clamp it use -ubold %d\n", params.n_ubatch, params.n_ubatch);
+        params.ubatch_user = false;
+        params.n_ubatch    = common_params().n_ubatch;
+    }
+    if (params.ubatch_old > 0) {
+        SRV_WRN("-ubold %d: the automatic micro-batch is clamped to %d tokens as the old -ub did\n", params.ubatch_old, params.ubatch_old);
+        params.ubatch_user = true;
+        params.n_ubatch    = params.ubatch_old;
+    }
     if (params.ctx_old > 0) {   // -cold N: the old -c, for tests and replays
         SRV_WRN("-cold %d: a fixed context of %d tokens as the old -c did (the automatic one is not used)\n", params.ctx_old, params.ctx_old);
         params.n_ctx = params.ctx_old;

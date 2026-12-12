@@ -1664,6 +1664,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_CTX_CAP"));
     add_opt(common_arg(
+        {"-ubold", "--ubatch-old"}, "N",
+        "fork: the old -ub: a clamp of N tokens on the automatic micro-batch (the largest prompt pass); never raises it. -ub itself is ignored by the server: the pass size is chosen per prompt, and old guides' -ub 512 only cut prompt speed",
+        [](common_params & params, int value) {
+            params.ubatch_old = value > 0 ? value : 0;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"-cold", "--ctx-old"}, "N",
         "fork: the old -c: a fixed context of N tokens, set by hand (-c itself is ignored; the automatic context does better in most runs, this is for tests and replays)",
         [](common_params & params, int value) {
@@ -1698,7 +1705,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_BATCH"));
     add_opt(common_arg(
         {"-ub", "--ubatch-size"}, "N",
-        string_format("physical maximum batch size (default: %d)", params.n_ubatch),
+        string_format("physical maximum batch size (default: %d; llama-server ignores it and sizes each prompt pass itself: use -ubold N to clamp it)", params.n_ubatch),
         [](common_params & params, int value) {
             params.n_ubatch = value;
             params.ubatch_user = true;

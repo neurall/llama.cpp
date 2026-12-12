@@ -500,6 +500,7 @@ struct common_params {
     int32_t n_batch               =  2048; // logical batch size for prompt processing (must be >=32 to use BLAS)
     int32_t n_ubatch              =   512; // physical batch size for prompt processing (must be >=32 to use BLAS)
     bool    ubatch_user           = false; // -ub given by the user (auto mode keeps it)
+    int32_t ubatch_old            =     0; // fork -ubold: the old -ub, a clamp on the automatic micro-batch (the server ignores -ub itself)
     int32_t n_moe_cache_slots     = -2;   // GPU cache slots per host-resident MoE expert layer (0 = disabled, -1 = auto size, -2 = on when a MoE model does not fit VRAM)
     int32_t n_moe_cache_inserts   = 2;    // max expert uploads per layer per decode step
     int32_t n_moe_cache_window    = 64;   // tokens of recent expert usage the cache scores by

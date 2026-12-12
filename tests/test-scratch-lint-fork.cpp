@@ -25,7 +25,7 @@ int main(int argc, char ** argv) {
         { "mmvq.cu",                "mirror: ggml_cuda_mm_scratch_fork / ggml_cuda_mmvq_q8_take_fork in ggml-cuda.cu" },
         { "mmf.cu",                 "mirror: ggml_cuda_mm_scratch_fork in ggml-cuda.cu" },
         { "mmq.cuh",                "mirror: ggml_cuda_mmq_scratch_fork (mmq.cu)" },
-        { "fattn-common.cuh",       "mirror: plan mode (ggml_cuda_fattn_plan_fork)" },
+        { "fattn-common.cu",        "mirror: plan mode (ggml_cuda_fattn_plan_fork); launch_fattn_impl moved here from fattn-common.cuh" },
         { "allreduce.cu",           "tensor-parallel all-reduce: no lend (see ggml_backend_cuda_nodes_scratch_fork)" },
         { "conv2d.cu",              "vision op: no lend" },
         { "conv3d.cu",              "vision op: no lend" },
