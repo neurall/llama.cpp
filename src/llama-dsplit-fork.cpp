@@ -1344,7 +1344,9 @@ static std::vector<int32_t> g_sparse_min_card;   // under g_plan_mu: one entry p
 static int32_t g_sparse_min = 0;
 int32_t llama_dsplit_sparse_min_fork() {
     static const bool on = [] { const char * e = llama_moe_get_opt("sparse-gate"); return !e || atoi(e) != 0; }();
-    return on ? g_sparse_min : 0;
+    // --moe sparse-min=N: the gather from N cells, whatever the load-time bench measured (dev: the gather on real selections)
+    static const int32_t forced = [] { const char * e = llama_moe_get_opt("sparse-min"); return e ? atoi(e) : 0; }();
+    return forced > 0 ? forced : on ? g_sparse_min : 0;
 }
 static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int64_t hsk, int64_t hsv, int64_t nh, int64_t nkv, bool mla) {
     const auto & hp = model.hparams;
