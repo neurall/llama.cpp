@@ -6104,9 +6104,10 @@ struct test_hc_mix_fork : public test_case {
 // (K_up 256), gated hc_pre; the inject rows read later (here: sigmoid, concatenated to the output). CUDA fuses it at 1 to 4 tokens (hcmix-fork.cu, hcf_try2)
 struct test_hc_mix_inject_fork : public test_case {
     const int64_t n_embd, n_hc, n_tokens;
-    test_hc_mix_inject_fork(int64_t n_embd = 2048, int64_t n_hc = 4, int64_t n_tokens = 1) : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens) {}
+    const bool norm;   // the stream norm in front (rms_norm, mul by the [n_embd, n_hc] gamma), as build_hc_mix: fused into the down kernel
+    test_hc_mix_inject_fork(int64_t n_embd = 2048, int64_t n_hc = 4, int64_t n_tokens = 1, bool norm = false) : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens), norm(norm) {}
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "HC_MIX_INJECT_FORK"; }
-    std::string vars() override { return VARS_TO_STR3(n_embd, n_hc, n_tokens); }
+    std::string vars() override { return VARS_TO_STR4(n_embd, n_hc, n_tokens, norm); }
     bool run_whole_graph() override { return true; }
     double max_nmse_err() override { return 1e-3; }   // the reference quantizes the activations too: unfused CUDA 5.0-6.1e-4 against it
     ggml_tensor * build_graph(ggml_context * ctx) override {
@@ -6114,6 +6115,10 @@ struct test_hc_mix_inject_fork : public test_case {
         ggml_tensor * xs   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, n_hc, n_tokens);
         ggml_tensor * w_dn = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, K, R);
         ggml_tensor * w_up = ggml_new_tensor_2d(ctx, GGML_TYPE_Q6_K, n_lo, K);
+        if (norm) {
+            ggml_tensor * g = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_hc);
+            xs = ggml_mul(ctx, ggml_rms_norm(ctx, xs, 1e-6f), g);
+        }
         ggml_tensor * dn   = ggml_scale(ctx, ggml_mul_mat(ctx, w_dn, ggml_reshape_2d(ctx, xs, K, n_tokens)), 1.0f / (float) n_hc);
         ggml_tensor * lo   = ggml_view_2d(ctx, dn, n_lo, n_tokens, dn->nb[1], 0);
         ggml_tensor * inj  = ggml_view_2d(ctx, dn, n_hc, n_tokens, dn->nb[1], ggml_row_size(dn->type, n_lo));
@@ -13867,6 +13872,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     for (int64_t nt : { 1, 2, 3, 8 }) { test_cases.emplace_back(new test_hc_mix_fork(640, 4, nt)); }
     for (int64_t nt : { 1, 2, 3, 4, 5 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt)); }
+    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true)); }
     test_cases.emplace_back(new test_hc_mix_inject_fork(128, 4, 2));
     test_cases.emplace_back(new test_dsv4_hc_pre(1, 4, 1));
     test_cases.emplace_back(new test_dsv4_hc_pre(31, 4, 17));
