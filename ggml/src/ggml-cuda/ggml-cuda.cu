@@ -7628,8 +7628,37 @@ static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_ev
     }
 }
 
+// fork: views (view, reshape, permute, transpose) that read only leaves or other such views compute nothing and wait on nothing: moved to the front of the
+// graph, so they no longer sit inside the patterns the fusers match. The KV cache's per-layer tensors are views of a pooled buffer, so each store had a
+// VIEW node (cache_k_lN) between its data and its SET_ROWS: rope + set_rows, the Hadamard rotation chains and the value stores never fused (MiMo decode).
+static void ggml_cuda_hoist_leaf_views_fork(ggml_cgraph * cgraph) {
+    std::unordered_set<const ggml_tensor *> in_graph, hoisted;
+    for (int i = 0; i < cgraph->n_nodes; ++i) { in_graph.insert(cgraph->nodes[i]); }
+    std::vector<ggml_tensor *> front, rest;
+    front.reserve(cgraph->n_nodes); rest.reserve(cgraph->n_nodes);
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        ggml_tensor * t = cgraph->nodes[i];
+        bool leafy = t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE;
+        for (int s = 0; s < GGML_MAX_SRC && leafy; ++s) {
+            leafy = !t->src[s] || !in_graph.count(t->src[s]) || hoisted.count(t->src[s]);
+        }
+        if (leafy) { hoisted.insert(t); front.push_back(t); } else { rest.push_back(t); }
+    }
+    if (front.empty()) {
+        return;
+    }
+    int k = 0;
+    for (ggml_tensor * t : front) { cgraph->nodes[k++] = t; }
+    for (ggml_tensor * t : rest)  { cgraph->nodes[k++] = t; }
+}
+
 static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+
+    static const bool hoist = !getenv("GGML_CUDA_HOIST_VIEWS") || atoi(getenv("GGML_CUDA_HOIST_VIEWS")) != 0;
+    if (hoist) {
+        ggml_cuda_hoist_leaf_views_fork(cgraph);
+    }
 
     if (!ggml_cuda_fusion_disabled()) {
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
