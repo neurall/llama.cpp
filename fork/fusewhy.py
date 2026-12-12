@@ -71,6 +71,8 @@ def main(argv):
     logs = [p for p in glob.glob(os.path.join(Q5, "*.server.log")) if os.path.getmtime(p) >= t0 and
             (not a.build or a.build in os.path.basename(p)) and (not a.model or a.model in os.path.basename(p))]
     total = collections.Counter()
+    hot = collections.Counter()                     # lone nodes by op kind (shape dropped), summed over models: the hot ops no fusion covers
+    hot_models = collections.defaultdict(set)
     seen = 0
     for p in sorted(logs):
         gs = [g for g in parse_log(p) if 0 < tokens_of(g[2]) <= a.max_tokens]
@@ -97,6 +99,13 @@ def main(argv):
         print("   lone-op runs:    " + "; ".join(f"{c} x {w}" for w, c in rc.most_common(a.top)))
         for w, c in rc.items():
             total[w] += c
+        for w, c in lc.items():
+            hot[w.split(" [")[0]] += c
+            hot_models[w.split(" [")[0]].add(model_of(p))
+    if hot:
+        print("== hot lone ops over all models (decode graph nodes that ran alone, by op kind; models)")
+        for w, c in hot.most_common(a.top * 2):
+            print(f"  {c:6d}  {w:28s} {len(hot_models[w])} model(s)")
     if a.patterns and total:
         print("== lone-op runs over all models (sum of counts): the reusable fusions")
         for w, c in total.most_common(a.top * 3):
