@@ -14927,8 +14927,12 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         if (held) { extra = nblk[back] - was[back]; }
                     }
                     if (!held) {
-                        extra = (int32_t) (left / pl.cls[order[0]].B);
-                        nblk[order[0]] += extra;
+                        // the class with the most layers: the first of the order, the last under --moe staging=0 (the order above). A model with a one-layer
+                        // class there (Qwen4's MTP layer 40 beside 19 trunk layers on CUDA1) gave that layer 6922 blocks and the trunk 5017: the graph's lend
+                        // evicted trunk experts and the prompt streamed them again (16k prompt 4467 against 5412 i/s without the draft, 2026-12-12)
+                        const size_t most = pp_no_staging() ? order.back() : order[0];
+                        extra = (int32_t) (left / pl.cls[most].B);
+                        nblk[most] += extra;
                     }
                 }
                 // --moe pool-floor=1: every class can hold one whole layer's experts, paid by the class with the most layers. The prompt chain refuses a pass a class cannot hold
@@ -14940,7 +14944,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // lend where the staged layout lends 3356: passes of 1216 tokens instead of 5056, Qwen3.8 12k prompt 158 t/s against 867 staged)
                 static const bool pool_floor = [] { const char * e = moe_opt("pool-floor"); return e && atoi(e) != 0; }();
                 if (pool_floor && !order.empty()) {
-                    const size_t  big = order[0];
+                    const size_t  big = pp_no_staging() ? order.back() : order[0];   // the class with the most layers (the order above)
                     const int32_t big_E = (int32_t) layer_t0(*ll[pl.cls[big].members[0]])->ne[2];
                     for (size_t c : order) {
                         const int32_t E = (int32_t) layer_t0(*ll[pl.cls[c].members[0]])->ne[2];
