@@ -3176,6 +3176,7 @@ struct test_rope_set_rows : public test_case {
     const bool truncate;
     const ggml_type type_a; // type of the rope input
     const int hdmd;         // fork: the Hadamard rotation size between rope and set_rows (test_hdmd_rotate), 0: none
+    const int part;         // fork: 0 rope (+ rotation) + set_rows; 1 rope + rotation, f32 out (the query); 2 rotation + set_rows, no rope (the value)
     const int n_ctx{512};
 
     std::string vars() override {
@@ -3186,6 +3187,9 @@ struct test_rope_set_rows : public test_case {
         if (hdmd > 0) {
             s += "," + VAR_TO_STR(hdmd);
         }
+        if (part != 0) {
+            s += "," + VAR_TO_STR(part);
+        }
         return s;
     }
 
@@ -3195,6 +3199,9 @@ struct test_rope_set_rows : public test_case {
     }
 
     double max_nmse_err() override {
+        if (part == 1) {
+            return 1e-6;   // f32 out: CPU and CUDA rope differ in the last bit, the rotation sums hdmd of them
+        }
         if (type == GGML_TYPE_TBQ3_0) {
             return 1e-3;   // a 3-bit level or the block's scale pick flipped by the last-bit rope difference; a wrong row costs ~1
         }
@@ -3223,8 +3230,8 @@ struct test_rope_set_rows : public test_case {
             std::array<int64_t, 4> ne_a,
             int mode,
             int n_dims = 128, bool yarn = false, bool truncate = true,
-            ggml_type type_a = GGML_TYPE_F32, int hdmd = 0)
-        : type(type), type_idx(type_idx), ne_a(ne_a), mode(mode), n_dims(n_dims), yarn(yarn), truncate(truncate), type_a(type_a), hdmd(hdmd) {}
+            ggml_type type_a = GGML_TYPE_F32, int hdmd = 0, int part = 0)
+        : type(type), type_idx(type_idx), ne_a(ne_a), mode(mode), n_dims(n_dims), yarn(yarn), truncate(truncate), type_a(type_a), hdmd(hdmd), part(part) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * a = ggml_new_tensor_4d(ctx, type_a, ne_a[0], ne_a[1], ne_a[2], 1);
@@ -3266,7 +3273,14 @@ struct test_rope_set_rows : public test_case {
             rope = ggml_rope(ctx, a, pos, n_dims, mode);
         }
         ggml_rope_set_truncate(rope, truncate);
+        if (part == 2) {
+            rope = a;
+        }
         rope = test_hdmd_rotate(ctx, rope, hdmd);
+        if (part == 1) {
+            ggml_set_name(rope, "out");
+            return rope;
+        }
 
         ggml_tensor * view = ggml_view_2d(ctx, rope, ne_a[0] * ne_a[1], ne_a[2], rope->nb[2], 0);
 
@@ -14265,6 +14279,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_F8_E4M3, GGML_TYPE_I64, { 256, 4, 8, 1 }, mode, 64, true, false));
         test_cases.emplace_back(new test_rms_norm_mul_rope({ 256, 4, 8, 1 }, 1e-6f, false, true, true, mode, true, true, GGML_TYPE_F8_E4M3, true, false));
     }
+    // fork: the query of a quantized cache: rope + Hadamard rotation, f32 out (one fused kernel), partial and whole rotary dims, 1-4 tokens and a prompt
+    for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX}) {
+        for (int ne2 : {1, 2, 4, 512}) {
+            test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_F32, GGML_TYPE_I64, { 192, 64, ne2, 1 }, mode, 64, false, true, GGML_TYPE_F32, 64, 1));
+            test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_F32, GGML_TYPE_I64, { 128, 8, ne2, 1 }, mode, 128, true, false, GGML_TYPE_F32, 128, 1));
+        }
+    }
     // fork: with the Hadamard rotation of a quantized cache between rope and set_rows (rope.cu rope_hadamard_row): rotation sizes 64..512 as
     // llama-kv-cache.cpp picks them (the largest power of 2 dividing the head), decode and prompt; plus the RMS_NORM + MUL chain (QK-norm models)
     for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX}) {
@@ -14278,6 +14299,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                 }
                 test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 256, 2, ne2, 1 }, mode, 256, true, false, GGML_TYPE_F32, 256));
                 test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { 512, 1, ne2, 1 }, mode, 64, false, true, GGML_TYPE_F32, 512));
+                // the value: rotation + set_rows, no rope (MiMo's head of 128 under a 64 rotation, a 192 head)
+                for (int hs : {128, 192}) {
+                    if (tbq3_rows_ok_fork(type, hs)) {
+                        test_cases.emplace_back(new test_rope_set_rows(type, GGML_TYPE_I64, { hs, 8, ne2, 1 }, mode, hs, false, true, GGML_TYPE_F32, 64, 2));
+                    }
+                }
                 test_cases.emplace_back(new test_rms_norm_mul_rope({ 128, 8, ne2, 1 }, 1e-6f, false, true, true, mode, true, true, type,
                                                                    false, true, GGML_TYPE_F32, 0, "contiguous", GGML_OP_NONE, 128));
                 test_cases.emplace_back(new test_rms_norm_mul_rope({ 256, 4, ne2, 1 }, 1e-6f, false, true, true, mode, true, true, type,

@@ -710,6 +710,42 @@ static int ggml_cuda_fuse_rope_hdmd_n_rot(const ggml_tensor * rope, const ggml_t
     return ggml_cuda_should_fuse_rope_set_rows(rope, view, set_rows) ? n_rot : 0;
 }
 
+// fork: the query of a quantized cache: ROPE + RESHAPE + MUL_MAT(Hadamard) + RESHAPE, rotated rope rows written as f32 into the MUL_MAT (rope.cu,
+// ggml_cuda_op_rope_hdmd_f32_fork). Returns the rotation size, 0 when it does not fuse.
+static int ggml_cuda_fuse_rope_hdmd_q_fork(const ggml_tensor * rope, const ggml_tensor * rs1, const ggml_tensor * mm, const ggml_tensor * rs2) {
+    if (rope->op != GGML_OP_ROPE || rs1->op != GGML_OP_RESHAPE || mm->op != GGML_OP_MUL_MAT || rs2->op != GGML_OP_RESHAPE ||
+        rs1->src[0] != rope || mm->src[1] != rs1 || rs2->src[0] != mm || !ggml_cuda_op_mul_mat_use_fwht(mm)) {
+        return 0;
+    }
+    const int n_rot = (int) mm->src[0]->ne[0];
+    const int mode  = ((const int32_t *) rope->op_params)[2];
+    if (n_rot < 64 || n_rot > 512 || (n_rot & (n_rot - 1)) != 0 || rope->ne[0] % n_rot != 0 || rope->ne[0] > 4096 || !ggml_is_contiguous(rope) ||
+        !ggml_is_contiguous(mm) || rope->type != GGML_TYPE_F32 || rope->src[0]->type != GGML_TYPE_F32 || rope->src[0]->ne[3] != 1 ||
+        (mode != GGML_ROPE_TYPE_NORMAL && mode != GGML_ROPE_TYPE_NEOX)) {
+        return 0;
+    }
+    return n_rot;
+}
+
+// fork: the value of a quantized cache: MUL_MAT(Hadamard) + RESHAPE + VIEW + SET_ROWS, no rope (rope.cu, ggml_cuda_op_hdmd_set_rows_fork). Returns the rotation size.
+static int ggml_cuda_fuse_hdmd_set_rows_v_fork(const ggml_tensor * mm, const ggml_tensor * rs2, const ggml_tensor * view, const ggml_tensor * set_rows) {
+    if (mm->op != GGML_OP_MUL_MAT || rs2->op != GGML_OP_RESHAPE || view->op != GGML_OP_VIEW || set_rows->op != GGML_OP_SET_ROWS ||
+        rs2->src[0] != mm || view->src[0] != rs2 || set_rows->src[0] != view || !ggml_cuda_op_mul_mat_use_fwht(mm)) {
+        return 0;
+    }
+    if (set_rows->type != GGML_TYPE_Q8_0 && set_rows->type != GGML_TYPE_Q4_0 && set_rows->type != GGML_TYPE_TBQ3_0) {
+        return 0;
+    }
+    const int n_rot = (int) mm->src[0]->ne[0];
+    const int qk    = set_rows->type == GGML_TYPE_TBQ3_0 ? QK_TBQ3_0 : QK8_0;
+    if (n_rot < 64 || n_rot > 512 || (n_rot & (n_rot - 1)) != 0 || rs2->ne[0] % n_rot != 0 || rs2->ne[0] % qk != 0 || rs2->ne[0] > 4096 || rs2->ne[3] != 1 ||
+        mm->src[1]->type != GGML_TYPE_F32 || !ggml_is_contiguous(mm->src[1]) || set_rows->src[1]->type != GGML_TYPE_I64 ||
+        !ggml_is_contiguous(view) || view->ne[0] != rs2->ne[0] * rs2->ne[1]) {
+        return 0;
+    }
+    return n_rot;
+}
+
 static bool ggml_cuda_should_fuse_rms_norm_mul_rope(const ggml_tensor * rms_norm,
                                                     const ggml_tensor * mul,
                                                     const ggml_tensor * rope) {
@@ -1474,6 +1510,22 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
         const ggml_tensor * const * n = cgraph->nodes + node_idx;
         if (ggml_cuda_fuse_rope_hdmd_n_rot(n[0], n[1], n[2], n[3], n[4], n[5])) {
             int out_nodes[] = { node_idx + 5 };
+            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+        }
+        return false;
+    }
+    if (is_equal({ GGML_OP_ROPE, GGML_OP_RESHAPE, GGML_OP_MUL_MAT, GGML_OP_RESHAPE }, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 3 })) {
+        const ggml_tensor * const * n = cgraph->nodes + node_idx;
+        if (ggml_cuda_fuse_rope_hdmd_q_fork(n[0], n[1], n[2], n[3])) {
+            int out_nodes[] = { node_idx + 3 };
+            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+        }
+        return false;
+    }
+    if (is_equal({ GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_VIEW, GGML_OP_SET_ROWS }, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 3 })) {
+        const ggml_tensor * const * n = cgraph->nodes + node_idx;
+        if (ggml_cuda_fuse_hdmd_set_rows_v_fork(n[0], n[1], n[2], n[3])) {
+            int out_nodes[] = { node_idx + 3 };
             return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
         }
         return false;
@@ -3325,6 +3377,19 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         ggml_cuda_fuse_rope_hdmd_log_fork(n[5]);
         ggml_cuda_op_rope_fused(*cuda_ctx, n[0], n[5], ggml_cuda_fuse_rope_hdmd_n_rot(n[0], n[1], n[2], n[3], n[4], n[5]));
         return 5;
+    }
+
+    // fork: the query (rope + rotation, f32 out) and the value (rotation + store) of a quantized cache, the same rope kernel
+    if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_ROPE, GGML_OP_RESHAPE, GGML_OP_MUL_MAT, GGML_OP_RESHAPE }, {})) {
+        ggml_tensor * const * n = cgraph->nodes + i;
+        ggml_cuda_op_rope_hdmd_f32_fork(*cuda_ctx, n[0], n[2], ggml_cuda_fuse_rope_hdmd_q_fork(n[0], n[1], n[2], n[3]));
+        return 3;
+    }
+    if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_VIEW, GGML_OP_SET_ROWS }, {})) {
+        ggml_tensor * const * n = cgraph->nodes + i;
+        ggml_cuda_op_hdmd_set_rows_fork(*cuda_ctx, (const float *) n[0]->src[1]->data, n[1]->ne[0], n[1]->ne[1], n[1]->ne[2], n[3],
+                                        ggml_cuda_fuse_hdmd_set_rows_v_fork(n[0], n[1], n[2], n[3]));
+        return 3;
     }
 
     //RoPE + view + set-rows
