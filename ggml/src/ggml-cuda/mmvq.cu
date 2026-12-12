@@ -680,7 +680,8 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
         switch (ncols_dst) {
             case 1:
                 if (small_k) {
-                    return nwarps;
+                    // GENERIC: a block cut down to the warps K keeps busy (Ampere) still takes the table's warps in rows
+                    return table_id == MMVQ_PARAMETERS_GENERIC && nwarps < calc_nwarps(type, ncols_dst, MMVQ_PARAMETERS_GENERIC) ? calc_nwarps(type, ncols_dst, MMVQ_PARAMETERS_GENERIC) : nwarps;
                 }
                 if (table_id == MMVQ_PARAMETERS_GB10) {
                     return type == GGML_TYPE_IQ2_S || type == GGML_TYPE_IQ3_S ? 2 : 1;
@@ -1558,6 +1559,14 @@ static void mul_mat_vec_q_switch_ncols_dst(
                             }
                         };
                         int nw = (int) dims.second.y;
+                        if constexpr (c_small_k) {
+                            // Ampere, one K loop trip: the warps whose threads get no K slot only add zeros, dropping them keeps every
+                            // sum bit for bit and the rows per block (q6_K 8192x256 45 -> 29 us, q4_K experts 512 -> 2048 59 -> 40 us)
+                            const int slots = blocks_per_row_x * (qi / vdr);
+                            if (is_ampere && slots <= nw * warp_size) {
+                                while (nw > 1 && (nw / 2) * warp_size >= slots) { nw /= 2; }
+                            }
+                        }
 #if defined(GGML_USE_HIP)
                         if constexpr (!c_small_k) {
                             const int64_t fus = fusion.shared_up ? 2 : (fusion.gate || fusion.x_bias || fusion.gate_bias || fusion.x_scale || fusion.gate_scale || fusion.epi.n_st) ? 1 : 0;
