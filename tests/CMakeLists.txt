@@ -269,6 +269,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-fetchlist-fork.cpp)        # the predictor's ordered fetch list (src/llama-moe-fetchlist-fork.h)
     llama_build_and_test(test-moestate-route-fork.cpp)    # the state file split: heat keys in a shared file, the rest per hardware (src/llama-moestate-route-fork.h)
     llama_build_and_test(test-kvtier-fork.cpp)
+    llama_build_and_test(test-sparsegate-fork.cpp)      # the sparse attention gate from the probe and the measured lists (src/llama-sparsegate-fork.h)
     llama_build_and_test(test-tbq-fork.cpp)            # TBQ3_0 3-bit KV format (ggml/src/ggml-tbq-fork.h): error against a uniform grid, cells, int8 levels
     llama_build_and_test(test-fork-off.cpp)
     # the CUDA scratch the expert pool lends a graph, against what the real op takes (needs a CUDA card, skipped without one)
