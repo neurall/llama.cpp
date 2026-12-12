@@ -33,6 +33,7 @@ One row per model and machine: our best valid run against the official stock bin
 | DeepSeek 4.1 Flash IQ2_XXS | TR | 14k/1k | 91.7 → 733.6 (8.0x) | 4.91¶ → 40.06 (**8.2x**) | b18123 | b12426 | [44374](fork/outputs/44374.txt), [29435s](fork/outputs/29435s.txt) |
 | Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2714.9 (**6.1x**) | 50.42 → 79.86 (1.6x) | b15862, b17509 | b12499 | [30944](fork/outputs/30944.txt), [40134](fork/outputs/40134.txt), [30903s](fork/outputs/30903s.txt) |
 | Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
+| Qwen4 35B-A3B IQ4_XS | 4060L | 14k/1k | 410.3 → 1803.9 (**4.4x**) | 34.72 → 53.46 (1.5x) | b17942 | b13029 | [42632](fork/outputs/42632.txt), [42524s](fork/outputs/42524s.txt), [42589s](fork/outputs/42589s.txt) |
 | ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | b17365 | stock + PR‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
 | Qwen3.8 Flash Next IQ3_S | TR | 14k/1k | 754.5 → 2631.2 (**3.5x**) | 58.22 → 57.05 (1.0x) | b15781 | b12499 | [30408](fork/outputs/30408.txt), [30905s](fork/outputs/30905s.txt) |
 | Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1055.9 (**3.2x**) | 28.2 → 39.37 (1.4x) | b16923 | b12804 | [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
