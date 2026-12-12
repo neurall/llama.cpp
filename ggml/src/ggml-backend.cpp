@@ -5480,6 +5480,22 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         void wait() { if (on) { const int64_t tw0 = ggml_time_us(); g_bell_thread->wait(); g_sched_tb_fork += ggml_time_us() - tw0; g_bell_cancel_fork.store(0); on = false; } }
         ~bell_pending_t() { wait(); }   // every way out of the loop, the failed launches' returns included
     } bell_pending;
+    // fork: the pipeline (n_copies > 1): every card's user inputs are queued on its stream before any split, so on a later card they run behind that card's
+    // previous graph, not behind its wait for this graph's activations from the card before. The next graph's input writes wait for these uploads
+    // (ggml_backend_sched_inputs_settle_fork); queued at the split they waited for the first card to finish this graph, and the host fed that card nothing
+    // meanwhile: Qwen4 16k two cards, passes of 4096, ~190 ms a pass with the first card idle (CUPTI, 2026-12-12)
+    if (sched->n_copies > 1) {
+        std::vector<ggml_backend_t> d2h_up;
+        for (int j = 0; j < sched->n_splits; j++) {
+            struct ggml_backend_sched_split * sp = &splits[j];
+            if (ggml_backend_dev_type(ggml_backend_get_device(sched->backends[sp->backend_id])) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
+            for (int i = 0; i < sp->n_inputs; i++) {
+                struct ggml_tensor * in = sp->inputs[i];
+                if (ggml_backend_sched_is_user_input(in) && sched->hv_tensor_used[hash_id(in)]) { ggml_backend_sched_copy_input(sched, sp, in, d2h_up); }
+            }
+        }
+        ggml_backend_sched_in_record(sched);   // the event behind these uploads (bug-log 29)
+    }
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
         struct ggml_backend_sched_split * split = &splits[split_id];
         int split_backend_id = split->backend_id;
