@@ -6087,7 +6087,7 @@ struct test_hc_mix_fork : public test_case {
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "HC_MIX_FORK"; }
     std::string vars() override { return VARS_TO_STR3(n_embd, n_hc, n_tokens); }
     bool run_whole_graph() override { return true; }
-    double max_nmse_err() override { return 5e-4; }
+    double max_nmse_err() override { return 1e-3; }   // fused reads f32 activations, the reference q8: 5.3-7.5e-4 in 1-2 of 10 runs (12-12)
     ggml_tensor * build_graph(ggml_context * ctx) override {
         const int64_t K = n_embd * n_hc, R = 320;
         ggml_tensor * xs   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, n_hc, n_tokens);
