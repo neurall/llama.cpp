@@ -6102,17 +6102,22 @@ struct test_hc_mix_fork : public test_case {
 
 // fork: the shared-expert gate of the Qwen family: base + x * sigmoid(w . v), w an F32 [K, 1] matrix (CUDA: one kernel, gated-add-fork.cu)
 struct test_gated_add_fork : public test_case {
-    const int64_t K, N, n_tokens;
-    test_gated_add_fork(int64_t K = 2048, int64_t N = 2048, int64_t n_tokens = 1) : K(K), N(N), n_tokens(n_tokens) {}
+    const int64_t K, N, n_tokens, G;
+    const ggml_unary_op op;
+    const bool with_add;
+    test_gated_add_fork(int64_t K = 2048, int64_t N = 2048, int64_t n_tokens = 1, int64_t G = 1, ggml_unary_op op = GGML_UNARY_OP_SIGMOID, bool with_add = true)
+        : K(K), N(N), n_tokens(n_tokens), G(G), op(op), with_add(with_add) {}
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "GATED_ADD_FORK"; }
-    std::string vars() override { return VARS_TO_STR3(K, N, n_tokens); }
+    std::string vars() override { return VARS_TO_STR6(K, N, n_tokens, G, op, with_add); }
     bool run_whole_graph() override { return true; }
     ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * w    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 1);
+        ggml_tensor * w    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, G);
         ggml_tensor * v    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, n_tokens);
         ggml_tensor * x    = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, n_tokens);
+        ggml_tensor * p    = ggml_mul(ctx, x, ggml_unary(ctx, ggml_mul_mat(ctx, w, v), op));
+        if (!with_add) { return p; }
         ggml_tensor * base = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, n_tokens);
-        return ggml_add(ctx, base, ggml_mul(ctx, x, ggml_sigmoid(ctx, ggml_mul_mat(ctx, w, v))));
+        return ggml_add(ctx, base, p);
     }
 };
 
@@ -13891,6 +13896,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true)); }
     for (int64_t nt : { 1, 2, 3, 4, 8 }) { test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt)); }
     test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
+    for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_GELU, GGML_UNARY_OP_TANH, GGML_UNARY_OP_RELU, GGML_UNARY_OP_SOFTPLUS }) {
+        test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 1, op, true));
+    }
+    test_cases.emplace_back(new test_gated_add_fork(512, 1024, 3, 4, GGML_UNARY_OP_SIGMOID, true));
+    test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 8, GGML_UNARY_OP_SILU, false));
+    test_cases.emplace_back(new test_gated_add_fork(512, 1000, 1, 1, GGML_UNARY_OP_SIGMOID, false));
     test_cases.emplace_back(new test_hc_mix_inject_fork(128, 4, 2));
     test_cases.emplace_back(new test_dsv4_hc_pre(1, 4, 1));
     test_cases.emplace_back(new test_dsv4_hc_pre(31, 4, 17));

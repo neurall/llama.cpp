@@ -1,4 +1,5 @@
-// fork: a gated residual add in one kernel: out = base + x * sigmoid(w . v), with w . v an F32 matvec of one output row (a scalar gate per token).
+// fork: a gated residual add in one kernel: out = base + x * f(w . v), with w . v an F32 matvec of 1 to 8 output rows (gates tiled over x's rows),
+// f one of sigmoid, silu, gelu, tanh, relu, exp, softplus; without the add the chain ends at the product.
 // The Qwen family's shared-expert gate (qwen4exp, Qwen3.8, Qwen3-Next: ffn_gate_inp_shexp [n_embd, 1], sigmoid, mul into the shared expert's output, add to
 // the routed experts' sum) ran as 4 kernels: mmvf [1, nt], sigmoid, mul, add (fuse-why, Qwen4 MTP decode 2026-12-12: 21 such runs a card a graph).
 // Matched at the MUL_MAT; any other shape keeps the graph's kernels. GGML_CUDA_GATED_ADD=0 turns it off.
@@ -7,28 +8,53 @@
 
 #include <cstdlib>
 
-// grid (ceil(N / 256), nt), block 256: each block computes its token's gate (K floats, L2) and writes 256 outputs
-static __global__ void gated_add_f32(const float * __restrict__ w, const float * __restrict__ v, int64_t v_nb1, int K,
+constexpr int GA_MAX_G = 8;   // gate rows: the MUL tiles them over x's rows (ggml broadcast), row r reads gate r % G
+
+static __device__ __forceinline__ float ga_unary(int op, float v) {
+    switch (op) {
+        case GGML_UNARY_OP_SIGMOID: return 1.0f / (1.0f + expf(-v));
+        case GGML_UNARY_OP_SILU:    return v / (1.0f + expf(-v));
+        case GGML_UNARY_OP_GELU:    return 0.5f * v * (1.0f + tanhf(0.7978845608f * v * (1.0f + 0.044715f * v * v)));
+        case GGML_UNARY_OP_TANH:    return tanhf(v);
+        case GGML_UNARY_OP_RELU:    return fmaxf(v, 0.0f);
+        case GGML_UNARY_OP_EXP:     return expf(v);
+        default:                    return v > 20.0f ? v : log1pf(expf(v));   // GGML_UNARY_OP_SOFTPLUS
+    }
+}
+
+static bool ga_unary_ok(ggml_unary_op op) {
+    return op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_SILU || op == GGML_UNARY_OP_GELU || op == GGML_UNARY_OP_TANH ||
+           op == GGML_UNARY_OP_RELU || op == GGML_UNARY_OP_EXP || op == GGML_UNARY_OP_SOFTPLUS;
+}
+
+// grid (ceil(N / 256), nt), block 256: each block computes its token's G gates (G x K floats, L2) and writes 256 outputs; base null: no add
+static __global__ void gated_add_f32(const float * __restrict__ w, int64_t w_nb1, int G, int op, const float * __restrict__ v, int64_t v_nb1, int K,
                                      const float * __restrict__ x, int64_t x_nb1, const float * __restrict__ base, int64_t b_nb1,
                                      float * __restrict__ dst, int64_t d_nb1, int N) {
     const int t = blockIdx.y;
     const float * vt = (const float *) ((const char *) v + t * v_nb1);
-    float s = 0.0f;
-    for (int k = threadIdx.x; k < K; k += blockDim.x) { s += w[k] * vt[k]; }
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) { s += ggml_cuda_shfl_xor(s, o, 32); }
-    __shared__ float red[32];
+    __shared__ float red[32][GA_MAX_G];
+    __shared__ float gate[GA_MAX_G];
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-    if (lane == 0) { red[warp] = s; }
+    for (int gi = 0; gi < G; ++gi) {
+        const float * wg = (const float *) ((const char *) w + gi * w_nb1);
+        float s = 0.0f;
+        for (int k = threadIdx.x; k < K; k += blockDim.x) { s += wg[k] * vt[k]; }
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) { s += ggml_cuda_shfl_xor(s, o, 32); }
+        if (lane == 0) { red[warp][gi] = s; }
+    }
     __syncthreads();
-    s = 0.0f;
-    for (int k = 0; k < (int) blockDim.x / 32; ++k) { s += red[k]; }
-    const float g = 1.0f / (1.0f + expf(-s));
+    if (threadIdx.x < G) {
+        float s = 0.0f;
+        for (int k = 0; k < (int) blockDim.x / 32; ++k) { s += red[k][threadIdx.x]; }
+        gate[threadIdx.x] = ga_unary(op, s);
+    }
+    __syncthreads();
     const int r = blockIdx.x * blockDim.x + threadIdx.x;
     if (r < N) {
-        const float xv = ((const float *) ((const char *) x + t * x_nb1))[r];
-        const float bv = ((const float *) ((const char *) base + t * b_nb1))[r];
-        ((float *) ((char *) dst + t * d_nb1))[r] = bv + xv * g;
+        const float xv = ((const float *) ((const char *) x + t * x_nb1))[r] * gate[r % G];
+        ((float *) ((char *) dst + t * d_nb1))[r] = base ? ((const float *) ((const char *) base + t * b_nb1))[r] + xv : xv;
     }
 }
 
@@ -40,50 +66,57 @@ static bool ga_rows_ok(const ggml_tensor * t, int64_t N, int64_t nt) {   // [N, 
 int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
     static const bool on = !getenv("GGML_CUDA_GATED_ADD") || atoi(getenv("GGML_CUDA_GATED_ADD")) != 0;
     const ggml_tensor * mm = cgraph->nodes[i];
-    if (!on || mm->op != GGML_OP_MUL_MAT || mm->src[0]->type != GGML_TYPE_F32 || mm->src[1]->type != GGML_TYPE_F32 || mm->ne[0] != 1 ||
+    if (!on || mm->op != GGML_OP_MUL_MAT || mm->src[0]->type != GGML_TYPE_F32 || mm->src[1]->type != GGML_TYPE_F32 || mm->ne[0] < 1 || mm->ne[0] > GA_MAX_G ||
         mm->ne[2] != 1 || mm->ne[3] != 1 || !ggml_is_contiguous(mm->src[0]) || mm->src[1]->nb[0] != sizeof(float) || ggml_get_src_scale(mm, 0)) {
         return 0;
     }
-    const int64_t nt = mm->ne[1], K = mm->src[0]->ne[0];
-    int idx[3];
-    for (int k = 0, j = i + 1; k < 3; ++j) {
-        if (j >= cgraph->n_nodes) { return 0; }
+    const int64_t nt = mm->ne[1], K = mm->src[0]->ne[0], G = mm->ne[0];
+    int idx[3] = { -1, -1, -1 };
+    for (int k = 0, j = i + 1; k < 3 && j < cgraph->n_nodes; ++j) {
         if (ggml_cuda_is_view_or_noop(cgraph->nodes[j])) { continue; }
         idx[k++] = j;
     }
+    if (idx[1] < 0) { return 0; }
     const ggml_tensor * sg  = cgraph->nodes[idx[0]];
     const ggml_tensor * mul = cgraph->nodes[idx[1]];
-    const ggml_tensor * add = cgraph->nodes[idx[2]];
-    if (sg->op != GGML_OP_UNARY || ggml_get_unary_op(sg) != GGML_UNARY_OP_SIGMOID || sg->src[0] != mm || mul->op != GGML_OP_MUL || add->op != GGML_OP_ADD) {
+    if (sg->op != GGML_OP_UNARY || !ga_unary_ok(ggml_get_unary_op(sg)) || sg->src[0] != mm || mul->op != GGML_OP_MUL) {
         return 0;
     }
-    const ggml_tensor * x    = mul->src[0] == sg ? mul->src[1] : mul->src[1] == sg ? mul->src[0] : nullptr;
-    const ggml_tensor * base = add->src[0] == mul ? add->src[1] : add->src[1] == mul ? add->src[0] : nullptr;
-    if (!x || !base || x == sg || base == mul) {
+    const ggml_tensor * x = mul->src[0] == sg ? mul->src[1] : mul->src[1] == sg ? mul->src[0] : nullptr;
+    if (!x || x == sg) {
         return 0;
     }
+    // the add after it is taken when it reads the product (else the chain ends at the product, which is then written)
+    const ggml_tensor * add  = idx[2] >= 0 ? cgraph->nodes[idx[2]] : nullptr;
+    const ggml_tensor * base = add && add->op == GGML_OP_ADD ? (add->src[0] == mul ? add->src[1] : add->src[1] == mul ? add->src[0] : nullptr) : nullptr;
+    if (!base || base == mul || ggml_node_get_use_count(cgraph, idx[1]) != 1 || (mul->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+        add = nullptr; base = nullptr;
+    }
+    const ggml_tensor * out = add ? add : mul;
+    const int last = add ? idx[2] : idx[1];
     const int64_t N = x->ne[0];
-    if (mm->src[1]->ne[1] != nt || mm->src[1]->ne[0] != K || !ga_rows_ok(x, N, nt) || !ga_rows_ok(base, N, nt) || !ga_rows_ok(mul, N, nt) ||
-        !ga_rows_ok(add, N, nt) || N > INT32_MAX || K > INT32_MAX) {
+    if (mm->src[1]->ne[1] != nt || mm->src[1]->ne[0] != K || !ga_rows_ok(x, N, nt) || (base && !ga_rows_ok(base, N, nt)) || !ga_rows_ok(mul, N, nt) ||
+        !ga_rows_ok(out, N, nt) || N > INT32_MAX || K > INT32_MAX || N % G != 0 || sg->ne[0] != G) {
         return 0;
     }
-    // the gate, its sigmoid and the product are not written: one reader each, not outputs
-    for (const int j : { i, idx[0], idx[1] }) {
+    // the gate and its activation are not written (the product neither when the add is taken): one reader each, not outputs
+    for (const int j : { i, idx[0] }) {
         if ((cgraph->nodes[j]->flags & GGML_TENSOR_FLAG_OUTPUT) || ggml_node_get_use_count(cgraph, j) != 1) { return 0; }
     }
     // the views skipped between them must not be views of the unwritten nodes read later
-    for (int j = i + 1; j < idx[2]; ++j) {
+    for (int j = i + 1; j < last; ++j) {
         const ggml_tensor * t = cgraph->nodes[j];
-        if (j != idx[0] && j != idx[1] && t->view_src && (t->view_src == mm || t->view_src == sg || t->view_src == mul)) { return 0; }
+        if (j != idx[0] && j != idx[1] && t->view_src && (t->view_src == mm || t->view_src == sg || (add && t->view_src == mul))) { return 0; }
     }
     static bool said = false;
     if (!said) {
         said = true;
-        GGML_LOG_WARN("gated add fuse: %s K=%lld N=%lld tokens=%lld: 1 kernel for 4\n", mm->name, (long long) K, (long long) N, (long long) nt);
+        GGML_LOG_WARN("gated add fuse: %s K=%lld N=%lld gates=%lld %s tokens=%lld: 1 kernel for %d\n", mm->name, (long long) K, (long long) N, (long long) G,
+                      ggml_unary_op_name(ggml_get_unary_op(sg)), (long long) nt, add ? 4 : 3);
     }
     gated_add_f32<<<dim3((unsigned) ((N + 255) / 256), (unsigned) nt), 256, 0, ctx.stream()>>>(
-        (const float *) mm->src[0]->data, (const float *) mm->src[1]->data, mm->src[1]->nb[1], (int) K,
-        (const float *) x->data, x->nb[1], (const float *) base->data, base->nb[1], (float *) add->data, add->nb[1], (int) N);
+        (const float *) mm->src[0]->data, mm->src[0]->nb[1], (int) G, (int) ggml_get_unary_op(sg), (const float *) mm->src[1]->data, mm->src[1]->nb[1], (int) K,
+        (const float *) x->data, x->nb[1], base ? (const float *) base->data : nullptr, base ? base->nb[1] : 0, (float *) out->data, out->nb[1], (int) N);
     CUDA_CHECK(cudaGetLastError());
-    return idx[2] - i;
+    return last - i;
 }
