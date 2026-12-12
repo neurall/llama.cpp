@@ -236,6 +236,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-spare-fork.cpp)   # the prompt cache's spare buffer: when to prepare one, when a save takes it (tools/server/server-spare-fork.h), no GPU
     llama_build_and_test(test-gpu-fork.cpp LINK llama)
     llama_build_and_test(test-split-fork.cpp)
+    llama_build_and_test(test-layerinp-fork.cpp)   # the layer-input buffer's touched rows the RAM pool is asked for (src/llama-layerinp-fork.h), no GPU
     llama_build_and_test(test-rls-fork.cpp)   # the planner's estimator (src/llama-rls-fork.h)
     llama_build_and_test(test-bugreplay-fork.cpp)   # the known bad splits, passes and paths of fork/docs/bug-log.md replayed (a known failure stays printed), no GPU
     llama_build_and_test(test-planner-replay-fork.cpp)   # the planner's replay gate (built-in GLM 12k medians; fork/planner_events.py for the logs)

@@ -81,6 +81,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-ext.h"
 #include "llama-sampler.h"
 #include "llama-graphcheck-fork.h"
+#include "llama-layerinp-fork.h"
 #include "llama.h"
 
 bool llama_split_ctl_poll_fork(int64_t n_expert, int64_t n_embd);   // fork: llama-graph.cpp, the share controller of the expert split
@@ -7904,7 +7905,13 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     const bool   layer_inp_lazy   = cparams.embeddings_layer_inp_last > 0 && embd_layer_inp_float_count > 0;
     const size_t layer_inp_pinned = layer_inp_lazy ? 0 : embd_layer_inp_float_count;
     if (layer_inp_lazy && embd_layer_inp_lazy_n < embd_layer_inp_float_count) {
+        // the RAM pool's account holds it (bug-log 63, one rule with the state rows: lm_host_ask_fork): the pool gives the touched rows' bytes first,
+        // the lent mark keeps the whole mapping inside the account; untouched pages are never committed (Linux overcommit, Windows lazy commit)
+        const size_t touched = llama_layer_inp_touched_floats_fork(embd_layer_inp_float_count, (uint32_t) n_batch, cparams.n_ubatch,
+                                                                   cparams.embeddings_layer_inp_last);
+        if (cparams.moe_cache) { lm_host_ask_fork(touched * sizeof(float), "layer inputs", sched.get()); } else { ggml_pheap_lent_fork(true); }
         embd_layer_inp_lazy.reset(new float[embd_layer_inp_float_count]);
+        ggml_pheap_lent_fork(false);   // the mark covered this buffer only
         embd_layer_inp_lazy_n = embd_layer_inp_float_count;
     }
 
