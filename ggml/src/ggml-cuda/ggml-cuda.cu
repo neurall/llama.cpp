@@ -489,6 +489,19 @@ static void ggml_cuda_probe_child() {
 static ggml_cuda_device_info ggml_cuda_init() {
     // fork: ggml-base and this backend must agree on the tbq3_0 block (QK_TBQ3_FORK, cmake GGML_TBQ3_QK), else the blocks are read at the wrong size
     GGML_ASSERT(ggml_blck_size(GGML_TYPE_TBQ3_0) == QK_TBQ3_0 && ggml_type_size(GGML_TYPE_TBQ3_0) == sizeof(block_tbq3_0));
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    // fork: the driver's launch queues at their largest (read once, before the driver starts; a value the user set stays). A prompt pass that is no CUDA
+    // graph (its shape changes with the cells) queues ~4000 launches a card; past the default queue the host blocked in cuLaunchKernel until the card
+    // drained, so under the micro-batch pipeline the next pass reached the first card late: Qwen4 16k two cards, passes of 4096, 5598 / 6639 -> 6357 / 7525
+    // prompt t/s (requests 1 / 2, 2026-12-12)
+    if (getenv("CUDA_SCALE_LAUNCH_QUEUES") == nullptr) {
+#ifdef _WIN32
+        _putenv_s("CUDA_SCALE_LAUNCH_QUEUES", "4x");
+#else
+        setenv("CUDA_SCALE_LAUNCH_QUEUES", "4x", 0);
+#endif
+    }
+#endif
     ggml_cuda_probe_child();
     ggml_cuda_device_info info = {};
 
