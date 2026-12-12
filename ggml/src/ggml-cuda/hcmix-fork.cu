@@ -411,7 +411,7 @@ static int hcf_try2(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph,
     }
     const ggml_tensor * xs = pre->src[0];
     const int n_embd = (int) xs->ne[0], hc = (int) xs->ne[1];
-    if (xs->ne[2] != nt || ggml_get_op_params_i32(pre, 1) == 0 || !ggml_is_contiguous(xs) || !ggml_is_contiguous(pre) || pre->ne[1] != nt ||
+    if (xs->type != GGML_TYPE_F32 || pre->type != GGML_TYPE_F32 || xs->ne[2] != nt || ggml_get_op_params_i32(pre, 1) == 0 || !ggml_is_contiguous(xs) || !ggml_is_contiguous(pre) || pre->ne[1] != nt ||
         (int64_t) n_embd * hc != up->ne[0] || (int64_t) n_embd * hc != K || up->src[0]->nb[1] != sizeof(block_q6_K) || down->src[0]->nb[1] != (size_t) (K / 32) * 34) {
         return 0;
     }
