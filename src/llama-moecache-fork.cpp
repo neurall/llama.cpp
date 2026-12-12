@@ -3347,6 +3347,8 @@ static std::string shipped_hot_path(const std::string & section) {
     return llama_hotship_path_fork(dir, moe_opt("hot-ship"), section);   // --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h)
 }
 
+std::string llama_moe_shipped_hot_path_fork(const std::string & section) { return shipped_hot_path(section); }   // the sparse gate's stored overlap (llama-dsplit-fork.cpp)
+
 // the counts of every cache layer from a shipped map, false when the file is missing or any layer's count differs from the model's experts
 static bool shipped_hot_counts(const std::string & path, const moe_cache * mc, std::vector<std::vector<uint64_t>> & counts) {
     std::ifstream in(path);
