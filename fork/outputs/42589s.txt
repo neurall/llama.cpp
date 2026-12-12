@@ -1,0 +1,44 @@
+run 42589 | stock-b13029-official | 14k-1k | Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | decode 34.72 o/s | prompt 343.1 i/s | 1024 tokens | args: -c 28672 | power ? W | 2026-12-06 16:48:55
+
+The user wants a code review of the provided source file. It's a large file (json-schema-to-grammar.cpp) plus the beginning of arg.cpp. Let me do a thorough code review focusing on correctness, bugs, style, maintainability, performance, and security.
+
+Let me analyze the code carefully.
+
+### `build_repetition`
+
+```cpp
+static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+    auto has_max = max_items != std::numeric_limits<int>::max();
+
+    if (max_items == 0) {
+        return "";
+    }
+    if (min_items == 0 && max_items == 1) {
+        return item_rule + "?";
+    }
+    ...
+```
+
+Issues:
+- No validation that min_items <= max_items, or that they're non-negative. Negative min_items would produce weird output. Callers guard with `arr.min_items` from schema; if schema has negative min_items (e.g., -1 meaning unspecified?), it would produce `{ -1, ...}`. Actually in the array case: `build_repetition(item_rule_name, arr.min_items, max_items, ...)` where max_items is clamped if < 0 but min_items is not clamped. So a negative min_items would produce invalid grammar. Should clamp.
+- The separator recursion: `build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items)`. If min_items == 1 and no max, then min_items-1 = 0, has_max false → `item_rule "*"` wrapped... wait: result = `"(sep item)*"`, then since min_items != 0, no `?`. So `(" ," item)*` — that's wrong! For min_items=1 with separator, we need `item (sep item)*`, but here it produces `(sep item)*` which allows an empty array. Let me check: min_items=1, max_items=INT_MAX, separator=", ". has_max = false. min_items==0? no. So skip. separator_rule not empty. result = item_rule + " " + build_repetition("(, item)", 0, INT_MAX) = `item (, item)*`. Then min_items != 0 so no `?`. Result: `item ("," item)*`. OK that's right. I mis-read: result = item_rule + " " + ... So it's `item (sep item)*`. Good.
+
+  For min_items=0: result = `item (sep item)*` then wrapped `(item (sep item)* )?`. Fine.
+
+  For min_items=2, max=5: `item (sep item){1,4}`. Correct.
+
+  Edge: min_items=1, max_items=1: handled earlier by `min_items == 0 && max_items == 1`? No — min_items==1, max==1 → not caught. Then separator path: result = `item (sep item){0}`? Let's compute: build_repetition(sep item, 0, 0) → max_items==0 → returns "". So result = `item ` with trailing space. Hmm, `item_rule + " " + ""` = "item " with trailing space. That's a trailing space in the grammar which is probably harmless but sloppy. Actually wait, min_items==1, max_items==1: has_max true. min_items==0? no. So result = item + " " + build_repetition("(...)", 0, 0) = item + " " + "" = "item ". Trailing whitespace. Minor.
+
+  Also min_items=0, max_items=0 handled by first check returning "".
+
+- `has_max ? max_items - 1 : max_items` — if max_items == INT_MAX, has_max false, passes INT_MAX. Fine.
+
+- Potential issue: when max_items is INT_MAX and min_items>0, produces `{min,}` which is fine.
+
+### `build_min_max_int`
+
+This is a complex function. Let me look for bugs.
+
+- `decimals_left` default 16, `top_level` default true.
+- `std::function<void(const std::string_view &, const std::string_view &)> uniform_range` — recursive lambda via std::function; fine but note it's declared with `std::function` requiring `<functional>` include — the file includes `<algorithm>`, `<limits>`, `<map>`, `<regex>`, `<sstream>`, `<string>`, `<unordered_map>`, `<unordered_set>`, `<vector>` but uses `std::function`, `std::string_view`,
+---
