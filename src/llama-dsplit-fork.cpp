@@ -36,6 +36,7 @@
 
 #include <chrono>
 #include <algorithm>
+#include <fstream>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -1353,6 +1354,8 @@ static int64_t g_sparse_nsel = 0;                     // the selection of a list
 static double g_sparse_overlap = 0.0;                 // the lists' mean cells over the selection, 0: not measured
 static uint64_t g_sparse_seen[2] = {};                // the backend's counts (cells, lists) at the last pick
 static std::atomic<int32_t> g_sparse_min{0};
+static std::string g_sparse_section;                 // the model's state section: its hot map's (run.py -gh carries the line with the map), under g_sparse_mu
+std::string llama_moe_shipped_hot_path_fork(const std::string & section);   // llama-moecache-fork.cpp: hotmaps/<section>.ini beside the program
 using sparse_lists_fn_t = void (*)(unsigned long long *);
 static std::atomic<sparse_lists_fn_t> g_sparse_lists_fn{nullptr};
 
@@ -1404,7 +1407,7 @@ int32_t llama_dsplit_sparse_min_fork() {
             g_sparse_seen[1] = v[1];
             if (ov > 0.0) {
                 g_sparse_overlap = ov;
-                llama_dsplit_state_set_fork("sparse.overlap", format("%.4f", ov));
+                if (!g_sparse_section.empty()) { moe_state_set(g_sparse_section, { { "sparse.overlap", format("%.4f", ov) } }); }   // beside the hot map: the next start picks from it
                 sparse_gate_pick("this pass");
             }
         }
@@ -1477,9 +1480,25 @@ static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d,
     for (int k = 0; k < kn; ++k) { p.C[k] = C[k]; p.td[k] = td[k]; p.ts[k] = ts[k]; p.lp[k] = lp[k]; }
     g_sparse_probe.push_back(p);
     g_sparse_nsel = nsel_last;
+    // the overlap a pass of this model measured before: the line beside its hot map (the state section; a -gh map carries it into a clean state), else the
+    // program's shipped map of the model (hotmaps/<section>.ini), else none (the probe's own lists until this process's first prompt pass)
     const char * source = g_sparse_overlap > 0.0 ? "measured in this process" : "none yet";
+    g_sparse_section = moe_state_section(model);
     std::string sv;
-    if (g_sparse_overlap <= 0.0 && llama_dsplit_state_get_fork("sparse.overlap", sv) && !sv.empty()) { g_sparse_overlap = atof(sv.c_str()); source = "stored"; }
+    if (g_sparse_overlap <= 0.0 && moe_state_get(g_sparse_section, "sparse.overlap", sv) && atof(sv.c_str()) > 0.0) {
+        g_sparse_overlap = atof(sv.c_str());
+        source = "the model's hot map (state section)";
+    }
+    if (g_sparse_overlap <= 0.0) {
+        const std::string path = llama_moe_shipped_hot_path_fork(g_sparse_section);
+        std::ifstream in(path);
+        for (std::string line; in && std::getline(in, line); ) {
+            if (line.compare(0, 14, "sparse.overlap") == 0 && line.find('=') != std::string::npos) {
+                g_sparse_overlap = std::max(0.0, atof(line.c_str() + line.find('=') + 1));
+                source = g_sparse_overlap > 0.0 ? "the shipped hot map" : source;
+            }
+        }
+    }
     sparse_lists_read(d, g_sparse_seen);   // the passes count from here: the probe's lists are no prompt's
     BENCH_LOG("split planner: sparse attention probe on %s (selection %lld cells, %lld query heads, K %lld V %lld%s, %lld tokens): %d lengths, the probe's lists %.0f cells "
                    "at the last\n", ggml_backend_dev_name(d), (long long) nsel_last, (long long) nh, (long long) hsk, (long long) hsv, mla ? ", MLA" : "",
