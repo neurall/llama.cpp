@@ -2437,6 +2437,8 @@ struct ggml_backend_sched {
     // fork (bug-log 29): the host ranges of the inputs this scheduler uploaded async (host memory the caller writes: positions, the layer-major state rows, masks,
     // a CPU split's outputs). The caller's next set of inputs asks the hazard map about exactly these (ggml_backend_sched_inputs_settle_fork). NULL until the first
     std::vector<std::pair<const void *, size_t>> * in_host;
+    bool     replan_nosync;                                  // fork: this graph was placed by a re-plan without a drain (bug-log 65): its input copies may sit on bytes the cards' previous graph still uses
+    int      prev_copy;                                      // fork: the copy index of the graph before (its last split's event on a card is that card's tail of it)
     uint32_t ev_waited;                                      // fork: bit b = this graph has host-waited for events[b][cur_copy] (pipeline): the user inputs of b's later splits go in without a wait (ggml_backend_sched_first_wait)
     // fork: the fence ledger (ggml-fence-ledger-fork.h): this scheduler's placement per backend (ggml_backend_sched_set_external_buffer) and the event behind
     // its last graph there; fl_claimed: the backends this graph claimed (their fence is recorded at its end)
@@ -3449,6 +3451,7 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
         if (ggml_gallocr_plan_load_fork(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids) &&
             ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) {
             g_sched_realloc_fork[3]++;
+            sched->replan_nosync = sched->n_copies > 1;   // another layout without a drain, as a re-plan (bug-log 65): the first input writes wait for the graph before
             return true;
         }
 #ifndef NDEBUG
@@ -3477,12 +3480,14 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
         // is queued on that card's stream (user inputs too, see ggml_backend_sched_copy_input; a cross-card copy waits for its destination's stream), so the
         // tensors may move; only freeing memory a card still runs on needs the drain. Each prompt pass of a new length was a new shape: the sync held the
         // cards in step, request 1 of Qwen4 16k on two cards ran ~5000 t/s a pass against ~7000 once the shapes had stored plans (2026-12-12).
-        if (sched->n_copies > 1) {
+        static const bool replan_nosync = !(getenv("GGML_SCHED_REPLAN_NOSYNC") && atoi(getenv("GGML_SCHED_REPLAN_NOSYNC")) == 0);   // 0: drain first (bug-log 65 bisect)
+        if (sched->n_copies > 1 && replan_nosync) {
             ggml_gallocr_hold_grow_fork(1);
             const bool ok = ggml_gallocr_reserve_n(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids);
             ggml_gallocr_hold_grow_fork(0);
             if (ok) {
                 g_sched_realloc_fork[0]++;
+                sched->replan_nosync = true;
                 ggml_gallocr_plan_store_fork(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids);
                 if (ggml_gallocr_alloc_graph(sched->galloc, &sched->graph)) { return true; }
             }
@@ -3876,8 +3881,12 @@ static size_t ggml_backend_sched_expert_pad(ggml_backend_sched_t sched, int back
 static void ggml_backend_sched_first_wait(ggml_backend_sched_t sched, int backend_id) {
     if (sched->n_copies <= 1 || (sched->ev_waited >> backend_id & 1)) { return; }
     sched->ev_waited |= 1u << backend_id;
-    if (sched->events[backend_id][sched->cur_copy] != NULL) {
-        SYNC_TIMED(1, ggml_backend_event_synchronize(sched->events[backend_id][sched->cur_copy]));
+    int w[2];
+    const int n = ggml_backend_sched_first_wait_copies_fork(sched->n_copies, sched->cur_copy, sched->prev_copy, sched->replan_nosync, w);
+    for (int k = 0; k < n; k++) {
+        if (sched->events[backend_id][w[k]] != NULL) {
+            SYNC_TIMED(1, ggml_backend_event_synchronize(sched->events[backend_id][w[k]]));
+        }
     }
 }
 
@@ -6532,6 +6541,8 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
     GGML_ASSERT((int)sched->hash_set.size >= graph->n_nodes + graph->n_leafs);
     GGML_ASSERT(!sched->is_alloc);
 
+    sched->prev_copy = sched->cur_copy;
+    sched->replan_nosync = false;
     sched->cur_copy = sched->next_copy;
     sched->next_copy = (sched->next_copy + 1) % sched->n_copies;
 
