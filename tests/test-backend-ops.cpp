@@ -44,6 +44,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 #include <unordered_map>
 
@@ -16223,6 +16224,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // qwen4-35b-a3b decode shapes (one token, few K blocks per row): the matvec's rows per block and warps follow K
+    for (auto [type_a, m, k] : std::vector<std::tuple<ggml_type, int64_t, int64_t>>{
+            {GGML_TYPE_Q5_K, 12288, 2048}, {GGML_TYPE_Q6_K, 8192, 256}, {GGML_TYPE_Q8_0, 8192, 2048}, {GGML_TYPE_Q8_0, 260, 8192},
+            {GGML_TYPE_Q8_0, 2048, 512}, {GGML_TYPE_Q4_K, 1000, 512}, {GGML_TYPE_IQ4_XS, 1000, 2048}}) {
+        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, 1, k, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048));
+    test_cases.emplace_back(new test_mul_mat_id_fusion(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048, 1));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
+
     // skipped slots (negative ids)
     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_MXFP4}) {
         for (int n_used : {1, 2, 4}) {
@@ -18421,6 +18432,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
             }
         }
     }
+
+    // qwen4-35b-a3b decode (one token): the matvec shapes of its layers, {type, m (rows), k}
+    for (auto [type_a, m, k] : std::vector<std::tuple<ggml_type, int64_t, int64_t>>{
+            {GGML_TYPE_Q5_K, 12288, 2048}, {GGML_TYPE_Q6_K, 8192, 256}, {GGML_TYPE_Q8_0, 8192, 2048}, {GGML_TYPE_Q8_0, 2048, 4096},
+            {GGML_TYPE_Q8_0, 260, 8192}, {GGML_TYPE_Q8_0, 512, 2048}, {GGML_TYPE_Q8_0, 2048, 512}}) {
+        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, 1, k, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048));
+    test_cases.emplace_back(new test_mul_mat_id_fusion(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048, 1));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
 
 
     // gpt-oss-20b
