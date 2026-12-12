@@ -1,5 +1,7 @@
 #if defined(__linux__)
+#ifdef __linux__
 #include <execinfo.h>
+#endif
 #endif
 #include "../ggml-evlog-fork.h"
 #include "ggml-fork.h"   // fork API
@@ -6046,10 +6048,12 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
     const int64_t sync_t0 = sync_bt_ms > 0 ? ggml_time_us() : 0;
     CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
     if (sync_bt_ms > 0 && ggml_time_us() - sync_t0 >= (int64_t) sync_bt_ms * 1000) {
+        fprintf(stderr, "GGML_SYNC_BT: CUDA%d waited %.1f ms\n", cuda_ctx->device, (ggml_time_us() - sync_t0) / 1000.0);
+#ifdef __linux__
         void * bt[24];
         const int nbt = backtrace(bt, 24);
-        fprintf(stderr, "GGML_SYNC_BT: CUDA%d waited %.1f ms\n", cuda_ctx->device, (ggml_time_us() - sync_t0) / 1000.0);
         backtrace_symbols_fd(bt, nbt, 2);
+#endif
     }
     if (g_xstage_n_retired.load(std::memory_order_relaxed) > 0) { ggml_cuda_xstage_reap(cuda_ctx->device); }
 
