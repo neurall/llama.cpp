@@ -1078,8 +1078,6 @@ static __global__ void flash_attn_mask_to_KV_max(
 
 void ggml_cuda_flash_attn_ext_compact_mask(
         const ggml_tensor * mask, int32_t * indices, int32_t * counts, int32_t n_queries, int32_t ncols1, int32_t n_kv_max, cudaStream_t stream);
-void ggml_cuda_flash_attn_ext_count_lists_fork(const ggml_tensor * mask, int32_t * counts, int32_t n_queries, int32_t n_kv_max, cudaStream_t stream);   // fork (fattn.cu)
-void ggml_cuda_flash_attn_ext_lists_add_fork(const int32_t * counts, int n_lists, cudaStream_t stream);   // fork (fattn.cu)
 
 template<int D, int ncols1, int ncols2> // D == head size
 __launch_bounds__(D, 1)
