@@ -6501,7 +6501,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // path: every pass uploaded the host expert weights again, also with every expert on the card (Inkling 2 Mini, 1k chunks in one pass: 1098 t/s without
         // the cache, 2026-12-11). --moe out-prompt=0: such a call runs as a decode call (the old rule)
         static const bool out_prompt = [] { const char * e = moe_opt("out-prompt"); return !e || atoi(e) != 0; }();
-        return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && !cparams.embeddings)) && !cparams.ctx_other;
+        // A verify call of a draft window (a few tokens, all with logits) is no such call (call_is_pass): it took the prompt path, its planner and
+        // log lines, 10-20 ms a call against 7 ms for a token (Qwen4 16k, two cards, n-gram drafts, 2026-12-12: 85 against 136 o/s)
+        return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && pass_call && !cparams.embeddings)) && !cparams.ctx_other;
     }());
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_decide_fork(n_tokens_all, n_ubatch_lim); }
     g_decode_n_tokens = n_tokens_all;
