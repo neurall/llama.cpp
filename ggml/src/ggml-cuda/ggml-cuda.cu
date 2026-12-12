@@ -1,3 +1,6 @@
+#if defined(__linux__)
+#include <execinfo.h>
+#endif
 #include "../ggml-evlog-fork.h"
 #include "ggml-fork.h"   // fork API
 #if defined(__linux__)
@@ -6038,7 +6041,16 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
     ggml_cuda_set_device(cuda_ctx->device);   // fork (bug-log 54): this card's stream; code before can leave another card current (test-cuda-device-fork)
 
+    // dev (GGML_SYNC_BT=ms): the callers of every wait of that many ms or more, to stderr (which host wait keeps two cards from overlapping)
+    static const int sync_bt_ms = getenv("GGML_SYNC_BT") ? atoi(getenv("GGML_SYNC_BT")) : 0;
+    const int64_t sync_t0 = sync_bt_ms > 0 ? ggml_time_us() : 0;
     CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+    if (sync_bt_ms > 0 && ggml_time_us() - sync_t0 >= (int64_t) sync_bt_ms * 1000) {
+        void * bt[24];
+        const int nbt = backtrace(bt, 24);
+        fprintf(stderr, "GGML_SYNC_BT: CUDA%d waited %.1f ms\n", cuda_ctx->device, (ggml_time_us() - sync_t0) / 1000.0);
+        backtrace_symbols_fd(bt, nbt, 2);
+    }
     if (g_xstage_n_retired.load(std::memory_order_relaxed) > 0) { ggml_cuda_xstage_reap(cuda_ctx->device); }
 
     GGML_UNUSED(backend);
