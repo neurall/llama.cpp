@@ -23,7 +23,7 @@ def parse_log(path):
             t = m.group(1)
             g = re.match(r"device (\d+) graph of (\d+) nodes", t)
             if g:
-                cur = {"fused": [], "lone": [], "runs": []}
+                cur = {"fused": [], "lone": [], "runs": [], "ctx": {}}
                 graphs.append((int(g.group(1)), int(g.group(2)), cur))
                 sec = None
                 continue
@@ -35,6 +35,9 @@ def parse_log(path):
                 sec = "lone"
             elif t.startswith("runs of lone"):
                 sec = "runs"
+            elif t.strip().startswith("next to "):   # a lone kind's first node and the nodes after it (op(name)/uses type)
+                k, _, c = t.strip()[len("next to "):].partition(": ")
+                cur["ctx"][k] = c
             else:
                 r = re.match(r"\s*(\d+) x (.*)$", t)
                 if r and sec:
@@ -43,13 +46,13 @@ def parse_log(path):
 
 
 def tokens_of(g):
-    """the token count of a graph: the most common last shape dim among its entries ([a,b,c] -> c), as decode graphs carry 1-4"""
+    """the token count of a graph: the most common ne1 of its matvecs and norms ([n_out, tokens, 1]); other ops put heads or rows there"""
     c = collections.Counter()
     for sec in ("fused", "lone"):
         for n, w in g[sec]:
             s = re.search(r"\[(\d+),(\d+),(\d+)\]", w)
-            if s:
-                c[int(s.group(3))] += n
+            if s and int(s.group(3)) == 1 and re.match(r"(MUL_MAT|RMS_NORM)[+ ]", w):
+                c[int(s.group(2))] += n
     return c.most_common(1)[0][0] if c else 0
 
 
@@ -65,6 +68,8 @@ def main(argv):
     ap.add_argument("--since", default=time.strftime("%Y-%m-%d"), help="logs changed since this day (default today)")
     ap.add_argument("--top", type=int, default=12)
     ap.add_argument("--max-tokens", type=int, default=4, help="decode graphs: at most this many tokens")
+    ap.add_argument("--tokens", type=int, default=0, help="the decode graph's token count (default: 1 for a cell without a draft, the largest up to --max-tokens with one)")
+    ap.add_argument("--ctx", action="store_true", help="per lone kind, its first node and the nodes after it (the order or shape a fuser missed)")
     ap.add_argument("--patterns", action="store_true", help="the lone-op runs summed over all models (the reusable fusions to write)")
     a = ap.parse_args(argv)
     t0 = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
@@ -75,19 +80,21 @@ def main(argv):
     hot_models = collections.defaultdict(set)
     seen = 0
     for p in sorted(logs):
-        gs = [g for g in parse_log(p) if 0 < tokens_of(g[2]) <= a.max_tokens]
+        gs = [(dev, n, g, tokens_of(g)) for dev, n, g in parse_log(p) if 0 < tokens_of(g) <= a.max_tokens]
         if not gs:
             continue
-        # per card, its largest decode graph (the full layer stack on that card)
+        # the token count decode runs at: 1 without a draft; with one, the verify call's (the largest); per card its largest graph of that count
+        drafted = "draft" in model_of(p) and "nodraft" not in model_of(p)
+        nt = a.tokens or (max(t for *_, t in gs) if drafted else min(t for *_, t in gs))
         best = {}
-        for dev, n, g in gs:
-            if dev not in best or n > best[dev][0]:
+        for dev, n, g, t in gs:
+            if t == nt and (dev not in best or n > best[dev][0]):
                 best[dev] = (n, g)
         seen += 1
         nodes = sum(n for n, _ in best.values())
         lone = sum(c for _, g in best.values() for c, _ in g["lone"])
         fused = sum(c for _, g in best.values() for c, _ in g["fused"])
-        print(f"== {model_of(p)}: decode graph {nodes} nodes on {len(best)} card(s), fused groups {fused}, lone nodes {lone} "
+        print(f"== {model_of(p)}: decode graph of {nt} token(s), {nodes} nodes on {len(best)} card(s), fused groups {fused}, lone nodes {lone} "
               f"({100.0 * lone / max(nodes, 1):.0f}% of nodes)")
         lc, rc = collections.Counter(), collections.Counter()
         for _, g in best.values():
@@ -97,6 +104,11 @@ def main(argv):
                 rc[w] += c
         print("   lone nodes:      " + "; ".join(f"{c} x {w}" for w, c in lc.most_common(a.top)))
         print("   lone-op runs:    " + "; ".join(f"{c} x {w}" for w, c in rc.most_common(a.top)))
+        if a.ctx:
+            for w, _ in lc.most_common(a.top):
+                c = next((g["ctx"][w] for _, g in best.values() if w in g["ctx"]), None)
+                if c:
+                    print(f"   next to {w}: {c}")
         for w, c in rc.items():
             total[w] += c
         for w, c in lc.items():
