@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <sstream>
 
+extern "C" bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: the RAM pool's door for a kept host allocation
+extern "C" void ggml_pheap_lent_fork(bool on);            // ggml-malloc-track-fork.cpp
+
 std::vector<llama_ubatch_span> llama_ubatch_get_spans(const llama_ubatch & ubatch) {
     std::vector<llama_ubatch_span> res;
     if (ubatch.span == nullptr) {
@@ -998,9 +1001,13 @@ llama_ubatch llama_batch_allocr::ubatch_add(const std::vector<int32_t> & idxs, u
     const int64_t n_state_all = has_state ? (int64_t) n_tokens*n_embd_state : 0;
     const int64_t n_pos_all   =             (int64_t) n_tokens*n_pos_per_embd;
 
+    // fork: the ubatch's embedding rows are asked of the RAM pool's door when they grow (bug-log 63: 7.6 MiB of a draft's layer inputs outside the account)
+    const size_t embd_grow = ((size_t) n_embd_all > udata->embd.capacity() ? (size_t) n_embd_all : 0) + ((size_t) n_state_all > udata->embd_state.capacity() ? (size_t) n_state_all : 0);
+    const bool   embd_asked = embd_grow && ggml_backend_host_ask_fork(embd_grow * sizeof(float));
     udata->token     .resize(n_tokens);
     udata->embd      .resize(n_embd_all);
     udata->embd_state.resize(n_state_all);
+    if (embd_asked) { ggml_pheap_lent_fork(false); }
     udata->embd_row  .resize(has_row ? n_tokens : 0);
     udata->embd_state_row.resize(has_srow ? n_tokens : 0);
     udata->pos       .resize(n_pos_all);
