@@ -3899,7 +3899,11 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         // before setting new inputs). Measured (nsys + NVTX, OLMoE split over two cards): the drain before inp_pos held the scheduler thread 247 ms of a 396 ms pass.
         // GGML_SCHED_DRAIN=1 keeps the drain.
         static const bool drain_in = getenv("GGML_SCHED_DRAIN") && atoi(getenv("GGML_SCHED_DRAIN")) == 1;
-        if (!drain_in && sched->events[split_backend_id][sched->cur_copy] == NULL && input->buffer && ggml_backend_buffer_is_host(input->buffer) &&
+        // fork: with the pipeline (events, n_copies > 1) too. The stock synchronous copy below writes the copy index's slot from the host, outside the card's
+        // stream order; that is safe only while every graph keeps one layout. A stored plan (ggml_gallocr_plan_load_fork) places a graph of a new shape without a
+        // sync, so the slot can hold tensors of the graph the card still runs: Qwen4 16k two cards, --moe pipe-stock=1, request 2 (2026-12-12): NaN logits or an
+        // illegal address on CUDA1 at pass 2 (GGML_GALLOC_PLANS=0 passes). Queued on the card's stream, the write lands behind that graph.
+        if (!drain_in && input->buffer && ggml_backend_buffer_is_host(input->buffer) &&
                 split_backend->iface.set_tensor_async != NULL && ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy) &&
                 ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
             NVTX_PUSH("ASYNC user input %s -> %s", input->name, ggml_backend_name(split_backend));
