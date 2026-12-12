@@ -1559,13 +1559,15 @@ static void mul_mat_vec_q_switch_ncols_dst(
                             }
                         };
                         int nw = (int) dims.second.y;
-                        if constexpr (c_small_k) {
-                            // Ampere, one K loop trip: the warps whose threads get no K slot only add zeros, dropping them keeps every
-                            // sum bit for bit and the rows per block (q6_K 8192x256 45 -> 29 us, q4_K experts 512 -> 2048 59 -> 40 us)
-                            const int slots = blocks_per_row_x * (qi / vdr);
-                            if (is_ampere && slots <= nw * warp_size) {
-                                while (nw > 1 && (nw / 2) * warp_size >= slots) { nw /= 2; }
-                            }
+                        // Ampere, one K loop trip: the warps whose threads get no K slot only add zeros, dropping them keeps every
+                        // sum bit for bit and the rows per block (q6_K 8192x256 45 -> 29 us, q4_K experts 512 -> 2048 59 -> 40 us)
+                        const int table_nw = nw;
+                        const int slots = blocks_per_row_x * (qi / vdr);
+                        int min_nw = table_nw;   // the fewest warps that keep the sums: all the table's warps when a row takes several trips
+                        if (c_small_k && is_ampere && slots <= table_nw * warp_size) {
+                            min_nw = 1;
+                            while (min_nw * warp_size < slots) { min_nw *= 2; }
+                            nw = min_nw;
                         }
 #if defined(GGML_USE_HIP)
                         if constexpr (!c_small_k) {
@@ -1577,6 +1579,10 @@ static void mul_mat_vec_q_switch_ncols_dst(
                         if (!has_ids && nchannels_dst == 1 && nsamples_dst == 1) { nw = mmvq_loaded_nwarps(device, type, ncols_x, nrows_x, nw); }
 #endif // defined(GGML_USE_HIP)
                         if (g_mmvq_force_nw > 0) { nw = g_mmvq_force_nw; }
+                        if (c_small_k && is_ampere) {
+                            // the load-time tuner's pick too: a row of several trips keeps the table's warps, a row of one trip at least min_nw
+                            nw = min_nw < table_nw ? std::max(nw, min_nw) : table_nw;
+                        }
                         run(nw);
                         return;
                     }
