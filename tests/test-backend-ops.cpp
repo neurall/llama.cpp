@@ -18067,6 +18067,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         test_cases.emplace_back(new test_dsv4_hc_post(2560, n_tokens, true));       // synthetic, Qwen4-Exp kernel without the gate chain
     }
     test_cases.emplace_back(new test_dsv4_hc_post(2048, 16380, true, true, false)); // Qwen4-35B-A3B, one 16k prompt pass (ubatch 16384)
+    // the hc mix matmuls of the same pass: down (260 rows, K 8192) and up (8192 rows, K 256)
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 260, 16380, 8192, {1, 1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32, 8192, 16380, 256, {1, 1}, {1, 1}));
 
     // Qwen3.8-Flash-Next pooled indexer prefill.
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F32));
