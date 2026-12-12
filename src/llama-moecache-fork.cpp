@@ -7558,8 +7558,8 @@ static void kv_move_bytes(moe_cache::alias_pool & ap, size_t from, size_t to, si
 }
 
 static std::string g_alias_err;   // why the last llama_moe_cache_alias_fork refused its graph (empty: it did not)
-static std::atomic<bool> g_lend_ahead { false };   // the context runs the micro-batch pipeline: lends are taken ahead (compute alias)
-void llama_moe_cache_lend_ahead_fork(bool on) { g_lend_ahead.store(on, std::memory_order_relaxed); }
+static std::atomic<int> g_lend_ahead { 0 };   // the context runs the micro-batch pipeline: lends are taken ahead (compute alias); bits: 1 the size's largest lend, 2 the call's estimate, 4 the per-cell extrapolation
+void llama_moe_cache_lend_ahead_fork(bool on) { static const char * o = moe_opt("lend-ahead"); g_lend_ahead.store(on ? (o ? atoi(o) : 7) : 0, std::memory_order_relaxed); }   // --moe lend-ahead=N: the terms taken (0 off; bug-log 65)
 static std::atomic<size_t> g_refuse_need { 0 }, g_refuse_room { 0 };   // the last refused lend: what the graph needed, what the pool could lend beside the KV
 // the last refused lend's need and room (bytes), once: the dense split's pass loop shrinks the refused pass by room / need and runs it again (0: none refused)
 bool llama_moe_cache_refusal_fork(size_t * need, size_t * room) {
@@ -9813,15 +9813,15 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         // the micro-batch pipeline (llama_moe_cache_lend_ahead_fork): a pass of this size borrows at once the most a pass of its size has borrowed. A prompt's
         // passes grow with the cells before them, so every pass lent a few blocks more and waited for the pass before on every card (the tables change): the
         // cards never overlapped (Qwen4 16k, two cards, 2026-12-12: 8 passes of 2048 tokens, each 105-115 ms of wait in a 390 ms pass).
-        if (g_lend_ahead.load(std::memory_order_relaxed) && n_tokens >= 64) {
-            if (const auto it = ap.need_tok.find(n_tokens); it != ap.need_tok.end() && !ap.need_est.count(n_tokens)) { need_b = std::max(need_b, it->second + stage); }
+        if (const int la = g_lend_ahead.load(std::memory_order_relaxed); la && n_tokens >= 64) {
+            if (const auto it = ap.need_tok.find(n_tokens); (la & 1) && it != ap.need_tok.end() && !ap.need_est.count(n_tokens)) { need_b = std::max(need_b, it->second + stage); }
             // and at once what the call's last pass will need (its cells grow pass by pass, and each larger lend drained both cards again: request 1 of Qwen4 16k,
             // 105-108 ms in each of passes 2-8, 2026-12-12), estimated when the call began
             if (ap.ahead.first == (uint32_t) n_tokens) {
-                need_b = std::max(need_b, ap.ahead.second + stage);
+                if (la & 2) { need_b = std::max(need_b, ap.ahead.second + stage); }
                 size_t cells_at = 0;
                 for (auto & r : ap.kvt) { if (!r.fixed) { cells_at = std::max(cells_at, r.rows ? r.rows() : 0); } }
-                if (ap.ahead_prev.second > 0 && cells_at > ap.ahead_prev.first && stage_off > ap.ahead_prev.second && ap.ahead_cells > cells_at) {
+                if ((la & 4) && ap.ahead_prev.second > 0 && cells_at > ap.ahead_prev.first && stage_off > ap.ahead_prev.second && ap.ahead_cells > cells_at) {
                     const double per_cell = (double) (stage_off - ap.ahead_prev.second) / (double) (cells_at - ap.ahead_prev.first);
                     need_b = std::max(need_b, stage_off + (size_t) (per_cell * (double) (ap.ahead_cells - cells_at)) + stage);
                 }
