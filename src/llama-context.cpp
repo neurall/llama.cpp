@@ -5387,6 +5387,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     // needs a new graph
     const bool ctl_changed = ubatch.n_tokens >= 32 && llama_split_ctl_poll_fork((int64_t) model.hparams.n_expert, (int64_t) model.hparams.n_embd);
     const int64_t t_graph0 = ggml_time_us(); g_st_m[2] = ggml_time_us();
+    const int64_t bld0[3] = { g_lm_bld_us[0], g_lm_bld_us[1], g_lm_bld_us[2] };   // this pass's build_graph us, alloc_graph us, attempts (the step line below)
     bool graph_rebuilt = false;
     int llama_lm_window_key_fork();
     static int lm_key_built = INT32_MIN;   // fork (layer-major): a graph of another layer window is no reuse
@@ -5638,8 +5639,9 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
     if (cparams.moe_cache) { llama_moe_cache_verify_fork(sched.get(), (int32_t) ubatch.n_tokens); }   // --moe verify: the cached experts against the host's copy
 g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }
     if (ubatch.n_tokens >= 4096) {   // one line a big pass: the host time before its compute, by step (a draft's prompt pass started 0.39 s later than without, 2026-12-12)
-        LLAMA_LOG_WARN("%s: pass of %u tokens: host %.1f ms before compute: apply+tail %.1f, decide %.1f, build+alloc %.1f, fill %.1f, inputs %.1f, freeze %.1f, verify %.1f ms\n", __func__,
+        LLAMA_LOG_WARN("%s: pass of %u tokens: host %.1f ms before compute: apply+tail %.1f, decide %.1f, build+alloc %.1f (build %.1f, alloc %.1f, %lld attempts), fill %.1f, inputs %.1f, freeze %.1f, verify %.1f ms\n", __func__,
                 ubatch.n_tokens, (g_st_m[7] - g_st_m[0]) / 1e3, (g_st_m[1] - g_st_m[0]) / 1e3, (g_st_m[2] - g_st_m[1]) / 1e3, (g_st_m[3] - g_st_m[2]) / 1e3,
+                (g_lm_bld_us[0] - bld0[0]) / 1e3, (g_lm_bld_us[1] - bld0[1]) / 1e3, (long long) (g_lm_bld_us[2] - bld0[2]),
                 (g_st_m[4] - g_st_m[3]) / 1e3, (g_st_m[5] - g_st_m[4]) / 1e3, (g_st_m[6] - g_st_m[5]) / 1e3, (g_st_m[7] - g_st_m[6]) / 1e3);
     }
     { int llama_lm_phase_fork(); const int ph = llama_lm_phase_fork(); if (ph > 0 && g_st_m[5] - g_st_m[4] > 1000000) { int lo = 0, hi = 0; void llama_lm_window_fork(int, int &, int &); llama_lm_window_fork(1 << 20, lo, hi);
