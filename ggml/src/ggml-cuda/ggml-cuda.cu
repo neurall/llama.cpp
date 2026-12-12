@@ -24,6 +24,7 @@
 #include "ggml-streams-fork.h"
 #include "ggml-op-slots-fork.h"
 #include "ggml-cuda/q8reuse-fork.h"
+#include "ggml-cuda/fuse-why-fork.h"
 extern "C" { GGML_API void ggml_gallocr_set_spread_fork(int n_nodes, size_t max_node_bytes, bool host_too); }   // ggml-alloc.c (fork, declared here: no header edit)
 static constexpr int    Q8R_LANES = 8, Q8R_SLOTS = 8;   // a lane per stream of the plan (GGML_STREAMS_MAX, ggml-streams-fork.h)
 static constexpr size_t Q8R_SLOT_BYTES = 16384;
@@ -7076,6 +7077,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 g_q8r_buf[cuda_ctx->device] = q8r_alloc.alloc((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES);
                 g_q8r[cuda_ctx->device].reset();
             }
+            const bool fuse_why_on = ggml_cuda_fuse_why_fork::on();   // fork, dev (fuse-why-fork.h)
+            ggml_cuda_fuse_why_fork fuse_why;
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
                 g_cuda_oom_node = node;
@@ -7179,6 +7182,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 
                 if (nodes_fused[i]) {
                     // the node was handled by a fusion together with a future consumer
+                    if (fuse_why_on) { ++fuse_why.fused[std::string(ggml_op_desc(node)) + " (with a later consumer) " + ggml_cuda_fuse_why_fork::shape(node)]; }
                     sp_after(i, 0, nodes_fused, fused_was);
                     continue;
                 }
@@ -7188,6 +7192,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 }
 
                 if (nodes_to_skip != 0) {
+                    if (fuse_why_on) { fuse_why.group(cgraph, i, std::min(i + nodes_to_skip, cgraph->n_nodes - 1)); }
                     for (int k = 1; k <= nodes_to_skip && i + k < cgraph->n_nodes; ++k) { ggml_cuda_q8_written_fork(cuda_ctx->device, cgraph->nodes[i + k]); }
                     ggml_cuda_q8_revive_fork();   // a slot the fused kernel filled stays valid
                     sp_after(i, nodes_to_skip, nodes_fused, fused_was);
@@ -7221,6 +7226,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 // fork diagnostics: GGML_NVTX=2 puts an NVTX range around every node, so Nsight Systems shows which op holds the host thread inside a launch
                 static const bool nvtx_nodes = getenv("GGML_NVTX") && atoi(getenv("GGML_NVTX")) == 2;
                 if (nvtx_nodes) { char nb[128]; snprintf(nb, sizeof nb, "NODE %s %s", ggml_op_desc(node), node->name); nvtxRangePushA(nb); }
+                if (fuse_why_on) { fuse_why.lone(node); }
                 bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
                 if (nvtx_nodes) { nvtxRangePop(); }
                 if (check_node) { ggml_cuda_scratch_check_end_fork(cuda_ctx->device, cgraph, (int) i, 1, check_saved); }
@@ -7235,6 +7241,15 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                }
             }
             sp_join();
+            if (fuse_why_on) {   // once per graph size on a device (a graph of the same size is the same graph: the first 24 sizes)
+                static std::mutex mtx;
+                static std::set<std::pair<int, int>> said;
+                std::lock_guard<std::mutex> lock(mtx);
+                if (said.size() < 24 && said.insert({ cuda_ctx->device, cgraph->n_nodes }).second) {
+                    GGML_LOG_WARN("fuse why: device %d graph of %d nodes\n", cuda_ctx->device, cgraph->n_nodes);
+                    for (const std::string & l : fuse_why.report(40)) { GGML_LOG_WARN("fuse why: %s\n", l.c_str()); }
+                }
+            }
             if (rec_on) {
                 rec_new.n_nodes = cgraph->n_nodes;
                 std::lock_guard<std::mutex> lock(g_cuda_stream_rec_mtx);

@@ -1,0 +1,73 @@
+// fork, dev: GGML_CUDA_FUSE_WHY=1: what the fusers did with a graph, printed once per graph size on a device: the fused groups (their ops), the nodes that
+// ran alone (op and shape), and the runs of two or more lone small ops in a row (what a fuser could still take). Any token count: a draft's verify
+// call of 2 tokens shows the fusions its one-token graph has and it lost. Pure bookkeeping, no CUDA: the node loop of the graph compute feeds it.
+#pragma once
+
+#include "ggml.h"
+#include "ggml-impl.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+struct ggml_cuda_fuse_why_fork {
+    std::map<std::string, int> fused, alone, runs;
+    std::string run;
+    int         run_n = 0;
+
+    static bool on() {
+        static const bool v = getenv("GGML_CUDA_FUSE_WHY") && atoi(getenv("GGML_CUDA_FUSE_WHY")) != 0;
+        return v;
+    }
+    static std::string shape(const ggml_tensor * t) {
+        char b[64];
+        snprintf(b, sizeof b, "[%lld,%lld,%lld]", (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2] * t->ne[3]);
+        return b;
+    }
+    static bool heavy(ggml_op op) {   // a matmul or attention ends a run of small ops
+        return op == GGML_OP_MUL_MAT || op == GGML_OP_MUL_MAT_ID || op == GGML_OP_FLASH_ATTN_EXT;
+    }
+    void end_run() {
+        if (run_n >= 2) { ++runs[run]; }
+        run.clear();
+        run_n = 0;
+    }
+    // nodes first..last ran as one fused group
+    void group(const ggml_cgraph * g, int first, int last) {
+        end_run();
+        std::string k;
+        for (int i = first; i <= last; ++i) { k += std::string(i == first ? "" : "+") + ggml_op_desc(g->nodes[i]); }
+        ++fused[k + " " + shape(g->nodes[last])];
+    }
+    // the node ran alone
+    void lone(const ggml_tensor * t) {
+        ++alone[std::string(ggml_op_desc(t)) + (heavy(t->op) ? std::string(" ") + ggml_type_name(t->src[0]->type) : "") + " " + shape(t)];
+        if (heavy(t->op)) {
+            end_run();
+            return;
+        }
+        run += std::string(run_n ? " " : "") + ggml_op_desc(t);
+        ++run_n;
+    }
+    // the lines of the report, biggest counts first (top of each kind)
+    std::vector<std::string> report(int top) {
+        end_run();
+        std::vector<std::string> out;
+        const auto dump = [&](const char * what, const std::map<std::string, int> & m) {
+            std::vector<std::pair<int, std::string>> v;
+            int total = 0;
+            for (const auto & kv : m) { v.push_back({ kv.second, kv.first }); total += kv.second; }
+            std::sort(v.begin(), v.end(), [](const auto & a, const auto & b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
+            out.push_back(std::string(what) + ": " + std::to_string(total) + " in " + std::to_string(m.size()) + " kinds");
+            for (int i = 0; i < (int) v.size() && i < top; ++i) { out.push_back("  " + std::to_string(v[i].first) + " x " + v[i].second); }
+        };
+        dump("fused groups", fused);
+        dump("lone nodes", alone);
+        dump("runs of lone small ops", runs);
+        return out;
+    }
+};
