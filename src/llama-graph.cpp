@@ -7329,7 +7329,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
         }
         return false;
     };
-    if (llama_kv_parts_on_fork()) { return refuse("the attention runs in parts on several cards (--moe attn-split)"); }   // its KV heads are on them (llama_kv_cache)
+    if (const char * w = llama_dsplit_ctx_refusal_fork(cparams.n_rs_seq, loras->size(), llama_kv_parts_on_fork())) { return refuse(w); }   // the planner's rule too (llama-splitplan-fork.h)
     ds_r.clear();
     ds_cut.clear();
     ds_mark = nullptr;
@@ -7355,10 +7355,6 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     }
     if (lm_split && !llama_dsplit_ready_fork(model)) { return refuse("layer-major split: the dense copies are not on the cards"); }
     if (ubatch.n_seqs != 1)    { return refuse("the pass holds more than one sequence"); }
-    if (cparams.n_rs_seq != 0) { return refuse("the context keeps recurrent state per sequence"); }
-    if (!loras->empty()) {
-        return refuse("an adapter is loaded");   // it is looked up by the weight tensor: the copies on the other cards would run without it
-    }
     // the cards of the split (llama-dsplit-fork.cpp, g_cards): every GPU whose copies have memory, the slowest link first and the expert card (the fastest
     // link) last; any number of cards, any links and compute. Each takes one range of the tokens, sized by the live balance (equal time per card).
     std::vector<ggml_backend_dev_t> cards;

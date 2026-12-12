@@ -3553,6 +3553,11 @@ double llama_dsplit_kernel_share_fork(long * gen) {
     return t1 > t0 && k > 0 ? std::min(1.0, (double) k / (double) (t1 - t0)) : 0.0;
 }
 
+// the context of the pass being decided, set by it before every decision (llama_context::process_ubatch): what llama_dsplit_ctx_refusal_fork needs of it
+static std::atomic<uint32_t> g_ctx_rs_seq{0};
+static std::atomic<size_t>   g_ctx_loras{0};
+bool llama_kv_parts_on_fork();   // llama-kv-cache.cpp
+void llama_dsplit_ctx_set_fork(uint32_t n_rs_seq, size_t n_loras) { g_ctx_rs_seq.store(n_rs_seq, std::memory_order_relaxed); g_ctx_loras.store(n_loras, std::memory_order_relaxed); }
 bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
     const int64_t t_lk0 = ggml_time_us();
     std::lock_guard<std::mutex> lk(g_mu);
@@ -3608,6 +3613,9 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         } else if (!dsplit_opt_auto()) {
             choice = 1;   // forced on (the graph builder still applies dense-split-min)
             why = "forced: dense-split=1";
+        } else if (const char * w = llama_dsplit_ctx_refusal_fork(g_ctx_rs_seq.load(std::memory_order_relaxed), g_ctx_loras.load(std::memory_order_relaxed), llama_kv_parts_on_fork())) {
+            choice = 0;   // this context's graph takes no ranges: no split to weigh, no fill, no call taken from its one-card path
+            why = w;
         } else if (dsplit_split_model_on() && (choice = dsf_plan(model, n_tokens, g_plan_why)) >= 0) {
             // the learned plan (one predictor per path, one pick): the only preference; what follows are facts (a path the user forced, the graph did not fit)
             (void) llama_dsplit_plan_get_fork(model, n_tokens);   // the balance's shares (not a decision input)

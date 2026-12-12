@@ -309,6 +309,17 @@ static inline dsxn_out dsxn_plan(const dsxn_in & in) {
 // layer copied when its layer came up (Qwen3.8 IQ3_S 2442 tokens, 2 x 3090, 2026-11-14: 50 GB at 15.9 GB/s, 3.0 s against the chain's 2.45). Staged: any call.
 static inline bool llama_dsplit_may_take_call_fork(bool no_staging, bool stream_call) { return !no_staging || stream_call; }
 
+// Why a context's graph cannot take token ranges, nullptr when it can: one rule for the planner's pick (llama_dsplit_decide_fork) and the graph builder
+// (ds_plan), so the planner considers the split only where it is possible (user 2026-12-05). They were the builder's alone: Qwen4 16k with the MTP draft
+// (2026-12-12, bug-log 60) keeps recurrent state per sequence for the draft's rollback; the planner chose the split, filled the copies and streamed 8.29 GB
+// of experts to the expert card for a graph built without ranges, 3.6-3.8 s a pass against 2.6 s on one card. tests/test-split-fork.cpp
+static inline const char * llama_dsplit_ctx_refusal_fork(uint32_t n_rs_seq, size_t n_loras, bool kv_parts) {
+    if (kv_parts)      { return "the attention runs in parts on several cards (--moe attn-split)"; }   // its KV heads are on them (llama_kv_cache)
+    if (n_rs_seq != 0) { return "the context keeps recurrent state per sequence"; }
+    if (n_loras > 0)   { return "an adapter is loaded"; }   // it is looked up by the weight tensor: the copies on the other cards would run without it
+    return nullptr;
+}
+
 // Do the cards take turns at whole layers' experts (the zero-wait shares start at factor 1, the chains end together)? Only with --moe staging=0 and every layer on
 // its home card (moe_split_mode 1: --moe moe-split=home). Unset (-1) or expert (0): the expert card computes every expert, as staged (factor 0.75). Qwen3.8 IQ4_XS
 // 12k, 2 x 3090, 2026-11-14: staging=0 alone gave the helper 49% of the tokens (staged 41%), pass 5452 ms against 4903 on the same build.
