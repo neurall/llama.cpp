@@ -2115,10 +2115,20 @@ GGML_API void ggml_rampool_rows_add_fork(const void * key, size_t rs) {
 
 // a call recalls rows (sorted, distinct): the ones in RAM are copied to dst + k*rs and hit[k] = 1; returns the hits. The capacity follows the call's size.
 GGML_API size_t ggml_rampool_rows_get_fork(const void * key, const int32_t * rows, size_t n, uint8_t * dst, uint8_t * hit) {
+    // the entry table's growth is asked of the pool's door before the table's lock (the ask shrinks the pool under its own lock), and this call's
+    // allocations carry the mark (bug-log 63: a growth of 14.5 MiB lived outside the pool's account)
+    size_t grow = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_rows_mu);
+        if (rp_rows * t = rows_find(key); t && t->ents.size() + n > t->ents.capacity()) { grow = std::max(2 * t->ents.capacity(), t->ents.size() + n); }
+    }
+    const bool asked = grow && ggml_backend_host_ask_fork(grow * sizeof(rp_row_ent));
+    struct lent_end { bool on; ~lent_end() { if (on) { ggml_pheap_lent_fork(false); } } } lent_guard{asked};
     std::lock_guard<std::mutex> lk(g_rows_mu);
     rp_rows * t = rows_find(key);
     memset(hit, 0, n);
     if (t == nullptr) { return 0; }
+    if (grow > t->ents.capacity()) { t->ents.reserve(grow); }
     t->cap_slots = std::max<uint64_t>(t->cap_slots, (uint64_t) hist10::N * n);
     t->cap_ents  = 2 * t->cap_slots;
     const uint32_t clock = t->clock;

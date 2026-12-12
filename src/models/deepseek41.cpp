@@ -21,6 +21,9 @@ int  llama_lm_phase_fork();                                    // fork: which ha
 #include <stdexcept>
 #include <string>
 
+extern "C" bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: the RAM pool's door for a kept host allocation
+extern "C" void ggml_pheap_lent_fork(bool on);            // ggml-malloc-track-fork.cpp
+
 // ref: deepseek-ai/DeepSeek-V4.1-Flash-1017 inference/model.py, engram.py
 // LLAMA_DSV41_SPARSE=0 disables the sparse attention path (see build_attention41)
 
@@ -361,7 +364,11 @@ void llm_graph_input_dsv41::set_input(const llama_ubatch * ubatch) {
                     GGML_ASSERT((int64_t) u.size() <= tab->ne[1]);
                     const size_t rs = ggml_row_size(tab->type, tab->ne[0]);
                     static thread_local std::vector<uint8_t> tmp;   // kept per thread: no fresh pages every token
-                    if (tmp.size() < u.size()*rs) { tmp.resize(u.size()*rs); }
+                    if (tmp.size() < u.size()*rs) {   // asked of the RAM pool's door (bug-log 63: 2.5 MiB outside the account)
+                        const bool asked = ggml_backend_host_ask_fork(u.size()*rs);
+                        tmp.resize(u.size()*rs);
+                        if (asked) { ggml_pheap_lent_fork(false); }
+                    }
                     llama_rowread_fill_rows_fork(engram_lates[e].t, engram_lates[e].part, u.data(), u.size(), tmp.data());
                     ggml_backend_tensor_set(tab, tmp.data(), 0, u.size()*rs);
                 }
