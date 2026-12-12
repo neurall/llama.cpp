@@ -632,12 +632,17 @@ ggml_tensor * llama_model_inkling2::graph::attn_core(int il, ggml_tensor * const
     ggml_tensor * rel_pos = is_swa ? inp->self_rel_pos_swa : inp->self_rel_pos;
 
 
-    ggml_tensor * sinks = build_lora_mm(layer.attn_sink_proj, inputs[0]);
+    ggml_tensor * sinks = ggml_reshape_3d(ctx0, build_lora_mm(layer.attn_sink_proj, inputs[0]), 1, n_head, n_tokens);
+
+    // Rcur and the sinks first, so that the PAD, MUL_MAT and SUB below are consecutive and backends can fuse them (upstream #33726)
+    ggml_build_forward_expand(gf, Rcur);
+    ggml_build_forward_expand(gf, sinks);
 
     ggml_tensor * table = ggml_mul_mat(ctx0, ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0), Rcur);
 
     // the sink logit t is per query: exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))), with a zero sink
-    table = ggml_sub(ctx0, table, ggml_reshape_3d(ctx0, sinks, 1, n_head, n_tokens));
+    table = ggml_sub(ctx0, table, sinks);
+    ggml_build_forward_expand(gf, table);
 
     // fork: the bias is gathered by distance inside build_attn, one block of queries at a time
 
