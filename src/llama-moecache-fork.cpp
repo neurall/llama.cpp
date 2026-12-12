@@ -9858,7 +9858,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 ap.refused_b = ap.refused_b ? std::min(ap.refused_b, need_b) : need_b;
                 break;   // not return: cards before this one may have lent blocks in this call, and the flush and sync below must still cover them
             }
-            ggml_backend_sched_synchronize(sched);   // the previous graph may still read the rows
+            { const int64_t w0 = ggml_time_us(); ggml_backend_sched_synchronize(sched); if (ggml_time_us() - w0 > 20000) { LLAMA_LOG_WARN("moe-cache: alias wait (zone move) %.1f ms, %d tokens\n", (ggml_time_us() - w0) / 1000.0, n_tokens); } }   // the previous graph may still read the rows
             size_t h = ap.kv_h;
             const size_t room = (ap.floor_end - lr - kvz_fixed_at(ap, (size_t) -1)) / std::max<size_t>(1, ap.kv_row);
             h = std::min(h, std::max(room, cells));
@@ -10003,7 +10003,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         const int64_t s0 = ggml_time_us();
         // the previous graph may still read those blocks and the tables that point into them: it finishes first, then the tables change (flushed before
         // the sync, a still-running previous graph saw the evicted experts as uncached in its later layers and dropped them from that token)
-        ggml_backend_sched_synchronize(sched);
+        { const int64_t w0 = ggml_time_us(); ggml_backend_sched_synchronize(sched); if (ggml_time_us() - w0 > 20000) { LLAMA_LOG_WARN("moe-cache: alias wait (lend changed) %.1f ms, %d tokens\n", (ggml_time_us() - w0) / 1000.0, n_tokens); } }
         flush_tables();   // this graph's inputs are written next
         for (const auto & f : pfills) { pool_fill(*f.ap, f.lo, f.hi, f.v); }   // --moe poison
         g_ac.sync_us += ggml_time_us() - s0; g_ac.sync_n++;
