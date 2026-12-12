@@ -6108,7 +6108,7 @@ struct test_hc_mix_inject_fork : public test_case {
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "HC_MIX_INJECT_FORK"; }
     std::string vars() override { return VARS_TO_STR3(n_embd, n_hc, n_tokens); }
     bool run_whole_graph() override { return true; }
-    double max_nmse_err() override { return 5e-4; }
+    double max_nmse_err() override { return 1e-3; }   // the reference quantizes the activations too: unfused CUDA 5.0-6.1e-4 against it
     ggml_tensor * build_graph(ggml_context * ctx) override {
         const int64_t K = n_embd * n_hc, n_lo = 256, R = n_lo + n_hc;
         ggml_tensor * xs   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, n_hc, n_tokens);
