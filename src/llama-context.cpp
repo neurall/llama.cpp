@@ -1743,6 +1743,11 @@ static const void * g_pool_front_owner = nullptr;            // the target whose
 static size_t pool_front_locked(ggml_backend_dev_t dev) { auto it = g_pool_front.find(dev); return it == g_pool_front.end() ? 0 : it->second; }
 static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mutex> lk(g_draft_need_mtx); return pool_front_locked(dev); }
 
+// fork: the target park places a scheduler (a new one, or one kept over a soft drop) at the offset in force, not at the worst case of a pass that splits.
+// The worst case moved the pool's graph start, moe_mirror_offsets moved it back before the graph was placed: the lend epoch went up behind the build
+// record and every other parked scheduler was marked stale, so each change of call size built its graph twice and captured it once (Qwen4 16k two cards
+// + MTP, 2026-12-12: the 2-row rounds behind a change 20, 19, 16-27 ms against 10.3 steady; the window policy measured 26.6 ms and stopped drafting)
+static bool g_alias_keep_off = false;
 void llama_context::apply_moe_alias() {
     // prefetch overlap: --prefetch-experts-slots / --moe pf-slots; unset (-1) = the expert tensors of one layer (up, gate and down; 2 when gate and up are
     // one tensor): the next layer's uploads run while this one computes. They are only filled when expert weights are host-resident and a prompt batch computes
@@ -1758,12 +1763,14 @@ void llama_context::apply_moe_alias() {
         ggml_backend_sched_set_prefetch_experts_slots(sched.get(), n);
     }
     // a new scheduler reserves its worst case: a pass that splits (behind the dense split's copies, --moe mirror-pool) when the split may be used
-    moe_alias_off.assign(moe_alias_bufs.size(), 0);
+    const bool keep_off = g_alias_keep_off && moe_alias_off.size() == moe_alias_bufs.size();
+    if (!keep_off) { moe_alias_off.assign(moe_alias_bufs.size(), 0); }
     for (size_t i = 0; i < moe_alias_bufs.size(); ++i) {
         const auto & ab = moe_alias_bufs[i];
-        const size_t off = std::min(ab.capacity, llama_moe_cache_draft_area_fork(ab.dev, 0, nullptr) + llama_dsplit_mirror_offset_fork(model, ab.dev, true));
+        const size_t off = keep_off ? moe_alias_off[i]
+                                    : std::min(ab.capacity, llama_moe_cache_draft_area_fork(ab.dev, 0, nullptr) + llama_dsplit_mirror_offset_fork(model, ab.dev, true));
         moe_alias_off[i] = off;
-        llama_moe_cache_alias_offset_fork(ab.dev, off);
+        if (!keep_off) { llama_moe_cache_alias_offset_fork(ab.dev, off); }
         for (auto & be : backends) {
             if (ggml_backend_get_device(be.get()) == ab.dev) {
                 ggml_backend_sched_set_external_buffer(sched.get(), be.get(), ab.buf, off, ab.capacity - off);
@@ -4961,12 +4968,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
                                                    sched_params_cur.parallel, sched_params_cur.op_offload));
                 ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
                 ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
-                apply_moe_alias();
+                g_alias_keep_off = true; apply_moe_alias(); g_alias_keep_off = false;
                 active = false;
                 llama_moe_cache_park_count_fork(key, ggml_time_us() - t_sn);   // hot path counter: schedulers the park built this request (log letter h)
             } else if (s.stale) {   // kept over a soft drop (tgt_park_drop): its graph is gone, its place may have moved
                 ggml_backend_sched_reset(sched.get());
-                apply_moe_alias();
+                g_alias_keep_off = true; apply_moe_alias(); g_alias_keep_off = false;
                 active = false;
             }
             s.stale = false;
