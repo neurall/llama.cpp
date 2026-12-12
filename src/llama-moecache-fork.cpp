@@ -514,6 +514,11 @@ struct moe_cache {
         std::map<int32_t, size_t> need_cells;   // the cells in use when that most was measured (the graph's inputs grow with them: need_at_cells)
         std::set<int32_t>     need_est;         // the sizes of need_tok that are start-up estimates (measure-only reserves), not graphs that ran: a lend replaces them
         std::pair<uint32_t, size_t> ahead { 0, 0 };   // the pipeline: the lend a pass of .first tokens needs at the call's last cells (llama_moe_cache_call_lend_fork)
+        // the call's end in cells, and the pass before of that size in this call (cells, the graph's bytes): the slope between two passes times the cells
+        // left is lent at once (the estimate above came from sizes measured before a draft's area moved the graphs' start: Qwen4 16k + MTP, request 1,
+        // the KV zone moved 5-15 MiB at each of 7 passes, 185 ms of wait each, 4496 against 6890 prompt t/s for request 2, 2026-12-12)
+        size_t ahead_cells = 0;
+        std::pair<size_t, size_t> ahead_prev { 0, 0 };
         // split graphs that ran, by layout (0: the helpers compute no experts, 1: some): the most a graph of n tokens borrowed and the cells it ran at. The pass
         // cap fits the layout that runs next; one line through both (need_tok keeps the larger per size) gave CUDA1 a fixed part of 1.8 GB and a cap of 64
         std::map<int32_t, std::pair<size_t, size_t>> need_lay[2];
@@ -9068,6 +9073,8 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
         if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) { est = need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells); }
         else { double a = 0.0, b = 0.0; if (ppx_lend_line(need_pts(ap, cells), a, b)) { est = (size_t) (a + b * (double) n_pass); } }
         mc->alias[i].ahead = { n_pass, est };
+        mc->alias[i].ahead_cells = cells;
+        mc->alias[i].ahead_prev  = { 0, 0 };
         keep[i] = ppx_call_lend_keep(ap.want_b, est, ap.dec_need);
         any = any || kv_lend_round(ap, keep[i]) < kv_lend_round(ap, ap.want_b);
     }
@@ -9810,7 +9817,16 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             if (const auto it = ap.need_tok.find(n_tokens); it != ap.need_tok.end() && !ap.need_est.count(n_tokens)) { need_b = std::max(need_b, it->second + stage); }
             // and at once what the call's last pass will need (its cells grow pass by pass, and each larger lend drained both cards again: request 1 of Qwen4 16k,
             // 105-108 ms in each of passes 2-8, 2026-12-12), estimated when the call began
-            if (ap.ahead.first == (uint32_t) n_tokens) { need_b = std::max(need_b, ap.ahead.second + stage); }
+            if (ap.ahead.first == (uint32_t) n_tokens) {
+                need_b = std::max(need_b, ap.ahead.second + stage);
+                size_t cells_at = 0;
+                for (auto & r : ap.kvt) { if (!r.fixed) { cells_at = std::max(cells_at, r.rows ? r.rows() : 0); } }
+                if (ap.ahead_prev.second > 0 && cells_at > ap.ahead_prev.first && stage_off > ap.ahead_prev.second && ap.ahead_cells > cells_at) {
+                    const double per_cell = (double) (stage_off - ap.ahead_prev.second) / (double) (cells_at - ap.ahead_prev.first);
+                    need_b = std::max(need_b, stage_off + (size_t) (per_cell * (double) (ap.ahead_cells - cells_at)) + stage);
+                }
+                ap.ahead_prev = { cells_at, stage_off };
+            }
         }
         if (!ap.need_tok.empty() || !ap.kvt.empty()) {   // remembered per graph size: the next graph of this size gets its lend before it is built (prepare)
             size_t cells_now = 0;
