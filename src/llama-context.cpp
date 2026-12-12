@@ -276,6 +276,8 @@ void llama_moe_last_pass_fork(bool last);   // llama-moecache-fork.cpp: the ubat
 uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint32_t ceil);
 uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil, int stages);   // stages: the cards the micro-batch pipeline spans (1: none)
 void llama_moe_decision_fork(const char * name, const char * value, const char * why);
+static std::map<const void *, uint32_t> g_pipe_cells;   // fork: per context, the most cells a call may end at and run its passes overlapped (the room check below the reserve)
+static bool g_pipe_sync_call = false;                  // fork: this call ends past them: each pass synchronizes as without the pipeline
 static std::map<const void *, uint32_t> g_pipe_pass_cap;   // fork: per context, the largest prompt pass the pools lend beside the experts and the whole context's KV while its micro-batch pipeline runs (absent: none set; a destroyed context's entry stays, 4 bytes)
 static std::set<const void *> g_pipe_wait_ctx;   // fork: contexts on the expert cache path whose micro-batch pipeline is decided at the cache's start (llama-pipe-fork.h)
 void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why, uint32_t * max_pass = nullptr);   // llama-moecache-fork.cpp
@@ -4973,7 +4975,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     // Under the micro-batch pipeline a pass is no sample and gets no synchronize: it waited for the pass before on every card, so the cards never overlapped
     // (Qwen3.6 12k, two cards, --moe pipe-stock=1, 2026-11-26: passes of 2304 tokens at one card's 6.9k t/s against the stock split's 11.8k)
     if (!fork_resident && g_decode_pass && ubatch.n_tokens > 1 && llama_dsplit_pass_open_fork()) {
-        if (cparams.pipeline_parallel) {
+        if (cparams.pipeline_parallel && !g_pipe_sync_call) {
             llama_dsplit_pass_abandon_fork();
         } else {
             lm_sync();
@@ -6045,7 +6047,28 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             std::string why;
             // the pipeline runs the stock tuner's passes (it starts at 2048 and doubles to the ceiling it is given: the largest pass every pool lends, below)
             uint32_t max_pass = 0;
-            llama_moe_cache_pipe_inputs_fork(cparams.n_ctx, std::min<uint32_t>(2048, cparams.n_ubatch), &pi.experts, &pi.at_home, &pi.cards_short, &why, &max_pass);
+            const uint32_t pass0 = std::min<uint32_t>(2048, cparams.n_ubatch);
+            llama_moe_cache_pipe_inputs_fork(cparams.n_ctx, pass0, &pi.experts, &pi.at_home, &pi.cards_short, &why, &max_pass);
+            // the most cells every card holds beside its experts with a pass (bisection, steps of 256): the pipeline runs every call that ends within them, a
+            // longer call syncs after each pass (llama_pipe_call_cells). The whole context as the only bound left it off without -c: Qwen4's 1M cells did not
+            // fit, its 16k prompts did (5476 against 7931 prompt t/s with the pipeline, two cards, 2026-12-12)
+            uint32_t cells = cparams.n_ctx;
+            if (pi.cards_short > 0) {
+                uint32_t lo = 0, hi = cparams.n_ctx;
+                while (hi - lo > 256) {
+                    const uint32_t mid = (lo + hi) / 2 / 256 * 256;
+                    if (mid <= lo) { break; }
+                    int64_t e = 0, h = 0; int sh = 0;
+                    llama_moe_cache_pipe_inputs_fork(mid, pass0, &e, &h, &sh, nullptr, nullptr);
+                    (sh == 0 ? lo : hi) = mid;
+                }
+                if (lo >= 2 * pass0) {
+                    cells = lo; why.clear(); max_pass = 0;
+                    llama_moe_cache_pipe_inputs_fork(cells, pass0, &pi.experts, &pi.at_home, &pi.cards_short, &why, &max_pass);
+                    why = format("calls that end within %u cells (of %u): ", cells, cparams.n_ctx) + why;
+                }
+            }
+            g_pipe_cells[this] = cells;
             g_pipe_pass_cap[this] = max_pass;
             const std::string off = llama_pipe_why_off(pi);
             if (!off.empty()) {   // no room for the whole context beside the experts: the cache would evict and stream under passes in flight
@@ -6507,6 +6530,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return std::max<int>(1, (int) devs.size());
     }();
     const uint32_t pipe_cap = [&] { const auto it = g_pipe_pass_cap.find(this); return it == g_pipe_pass_cap.end() ? 0u : it->second; }();
+    if (cparams.pipeline_parallel && memory && n_tokens_all > 1) {   // a call past the cells the pipeline has room for: its passes run one after the other (g_pipe_cells)
+        const auto it = g_pipe_cells.find(this);
+        const uint64_t end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + (uint64_t) n_tokens_all;
+        const bool sync_now = it != g_pipe_cells.end() && end > it->second;
+        if (sync_now && !g_pipe_sync_call) { LLAMA_LOG_WARN("%s: a call to %llu cells, past the %u the pipeline holds beside the experts: its passes run one after the other\n", __func__, (unsigned long long) end, it->second); }
+        g_pipe_sync_call = sync_now;
+    }
     // fork: the fewest-passes ceiling is what every card's pool can lend the last pass of the call (it ends at the most cells), the dense split's copies
     // included (pp_cap_to_pool counts mirror_b), not the pinned-mask budget alone: Qwen4 128k 12-05, ceiling 16384 gave 3 passes of 15296, the kv-tail refused
     // them (graph 5744 MiB over a 5552 MiB floor), "failed to prepare attention ubatches", and the call fell back to 11456 (layer-major forced: 718-token pieces)
