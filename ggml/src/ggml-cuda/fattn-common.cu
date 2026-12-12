@@ -1,3 +1,4 @@
+#include <vector>
 // fork: the host side of launch_fattn (fattn-common.cuh), out of the header: it was compiled into every FA template instance, so an edit here
 // rebuilt all of them (92% of the HIP compile time on W10). The template kernels it launches come in lk, taken where launch_fattn is instantiated.
 #include "fattn-common.cuh"
@@ -106,6 +107,18 @@ void launch_fattn_impl(
         } else {
             KV_max.alloc(size_t(n_kv_max)*n_lists + n_lists);
             ggml_cuda_flash_attn_ext_compact_mask(mask, KV_max.ptr, KV_max.ptr + size_t(n_kv_max)*n_lists, Q->ne[1], ncols1, n_kv_max, main_stream);
+            static const bool log_lists = getenv("GGML_CUDA_FA_SPARSE_LOG") != nullptr;   // dev: how many cells the lists of a call hold (a sync per call)
+            cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+            if (log_lists) { CUDA_CHECK(cudaStreamIsCapturing(main_stream, &capturing)); }
+            if (log_lists && capturing == cudaStreamCaptureStatusNone) {
+                std::vector<int32_t> cnt(n_lists);
+                CUDA_CHECK(cudaMemcpyAsync(cnt.data(), KV_max.ptr + size_t(n_kv_max)*n_lists, n_lists*sizeof(int32_t), cudaMemcpyDeviceToHost, main_stream));
+                CUDA_CHECK(cudaStreamSynchronize(main_stream));
+                double sum = 0.0; int32_t mx = 0;
+                for (int32_t c : cnt) { sum += c; mx = std::max(mx, c); }
+                GGML_LOG_WARN("fa sparse lists: %zu lists of %d queries, %lld cells, top-k %d: mean %.0f cells (%.2f x top-k), max %d\n", n_lists, ncols1,
+                        (long long) K->ne[1], n_kv_max_query, sum / n_lists, sum / n_lists / n_kv_max_query, mx);
+            }
         }
     }
 
