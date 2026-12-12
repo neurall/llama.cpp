@@ -10882,6 +10882,7 @@ def run_list(name, argv):
     if o.day and not o.power: o.power = "220/280"
     if o.no_pool is not None: os.environ["RUN_KEEP_POOL"] = "1"   # -nm: the cells never unmount the pool either (pool_sanity); a model bigger than the pool loads without it, the pool stays for the next ones
     if o.dbg: os.environ["RUN_DBG"] = "1"   # the cells and servers of the list see it
+    os.environ.setdefault("GGML_CUDA_FUSE_WHY", "1")   # every server logs its fused groups and lone ops once per graph size (cheap since 12-12); read with run.py fusewhy
     if getattr(o, "evlog", None): os.environ["GGML_EVLOG"] = o.evlog   # dev event log, only the categories asked for (ggml-evlog-fork.h); servers inherit it, records go to /dev/shm/evlog-<pid>.tsv and GET /evlog
     if getattr(o, "evlog", None) and not o.dry:   # every live server log into stats.db each 60 s, the whole log at each run's end (evlog.archive)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.flusher()
@@ -14799,6 +14800,8 @@ def _shared_state():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["evlog"]:   # its own argparse (evlog.py): options go through untouched
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.main(sys.argv[2:]); sys.exit(0)
+    if sys.argv[1:2] == ["fusewhy"]:   # the unfused gaps per model from the servers' fuse-why log (fusewhy.py)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fusewhy; fusewhy.main(sys.argv[2:]); sys.exit(0)
     _shared_state()
     import atexit
     atexit.register(_sync_runs_db)

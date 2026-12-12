@@ -1,0 +1,105 @@
+"""run.py fusewhy: the unfused gaps per model, from the servers' fuse-why log (GGML_CUDA_FUSE_WHY=1, on in every run).
+
+Each server log holds, per graph size and card, the fused groups, the nodes that ran alone, and the runs of lone small ops. The decode graph of a model is
+the largest graph whose token count is at most --max-tokens (from the shapes). Ranked per model: lone nodes and lone-op runs by count, the gaps the
+autofuser has left.
+
+  python3 run.py fusewhy [--build B] [--model M] [--since YYYY-MM-DD] [--top N] [--patterns]
+"""
+import argparse, collections, glob, os, re, time
+
+Q5 = "/p/bw/data/q5h"
+LINE = re.compile(r"fuse why: (.*)$")
+
+
+def parse_log(path):
+    """[(device, n_nodes, {'fused': [(n, what)], 'lone': [...], 'runs': [...]})]"""
+    graphs, cur, sec = [], None, None
+    with open(path, errors="replace") as f:
+        for l in f:
+            m = LINE.search(l)
+            if not m:
+                continue
+            t = m.group(1)
+            g = re.match(r"device (\d+) graph of (\d+) nodes", t)
+            if g:
+                cur = {"fused": [], "lone": [], "runs": []}
+                graphs.append((int(g.group(1)), int(g.group(2)), cur))
+                sec = None
+                continue
+            if cur is None:
+                continue
+            if t.startswith("fused groups"):
+                sec = "fused"
+            elif t.startswith("lone nodes"):
+                sec = "lone"
+            elif t.startswith("runs of lone"):
+                sec = "runs"
+            else:
+                r = re.match(r"\s*(\d+) x (.*)$", t)
+                if r and sec:
+                    cur[sec].append((int(r.group(1)), r.group(2).strip()))
+    return graphs
+
+
+def tokens_of(g):
+    """the token count of a graph: the most common last shape dim among its entries ([a,b,c] -> c), as decode graphs carry 1-4"""
+    c = collections.Counter()
+    for sec in ("fused", "lone"):
+        for n, w in g[sec]:
+            s = re.search(r"\[(\d+),(\d+),(\d+)\]", w)
+            if s:
+                c[int(s.group(3))] += n
+    return c.most_common(1)[0][0] if c else 0
+
+
+def model_of(log):
+    b = os.path.basename(log)
+    return b[: -len(".server.log")]
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="run.py fusewhy")
+    ap.add_argument("--build", default=None, help="substring of the log name (the build)")
+    ap.add_argument("--model", default=None, help="substring of the log name (the cell / model)")
+    ap.add_argument("--since", default=time.strftime("%Y-%m-%d"), help="logs changed since this day (default today)")
+    ap.add_argument("--top", type=int, default=12)
+    ap.add_argument("--max-tokens", type=int, default=4, help="decode graphs: at most this many tokens")
+    ap.add_argument("--patterns", action="store_true", help="the lone-op runs summed over all models (the reusable fusions to write)")
+    a = ap.parse_args(argv)
+    t0 = time.mktime(time.strptime(a.since, "%Y-%m-%d"))
+    logs = [p for p in glob.glob(os.path.join(Q5, "*.server.log")) if os.path.getmtime(p) >= t0 and
+            (not a.build or a.build in os.path.basename(p)) and (not a.model or a.model in os.path.basename(p))]
+    total = collections.Counter()
+    seen = 0
+    for p in sorted(logs):
+        gs = [g for g in parse_log(p) if 0 < tokens_of(g[2]) <= a.max_tokens]
+        if not gs:
+            continue
+        # per card, its largest decode graph (the full layer stack on that card)
+        best = {}
+        for dev, n, g in gs:
+            if dev not in best or n > best[dev][0]:
+                best[dev] = (n, g)
+        seen += 1
+        nodes = sum(n for n, _ in best.values())
+        lone = sum(c for _, g in best.values() for c, _ in g["lone"])
+        fused = sum(c for _, g in best.values() for c, _ in g["fused"])
+        print(f"== {model_of(p)}: decode graph {nodes} nodes on {len(best)} card(s), fused groups {fused}, lone nodes {lone} "
+              f"({100.0 * lone / max(nodes, 1):.0f}% of nodes)")
+        lc, rc = collections.Counter(), collections.Counter()
+        for _, g in best.values():
+            for c, w in g["lone"]:
+                lc[w] += c
+            for c, w in g["runs"]:
+                rc[w] += c
+        print("   lone nodes:      " + "; ".join(f"{c} x {w}" for w, c in lc.most_common(a.top)))
+        print("   lone-op runs:    " + "; ".join(f"{c} x {w}" for w, c in rc.most_common(a.top)))
+        for w, c in rc.items():
+            total[w] += c
+    if a.patterns and total:
+        print("== lone-op runs over all models (sum of counts): the reusable fusions")
+        for w, c in total.most_common(a.top * 3):
+            print(f"  {c:6d}  {w}")
+    if not seen:
+        print("no decode graph in the fuse-why logs (GGML_CUDA_FUSE_WHY=1 runs, builds with the log)")
