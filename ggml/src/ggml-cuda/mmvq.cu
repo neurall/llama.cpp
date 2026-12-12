@@ -1434,7 +1434,9 @@ static void mul_mat_vec_q_switch_ncols_dst(
     const mmvq_parameter_table_id table_id  = get_device_table_id(cc);
 
     const bool has_ids = ids != nullptr;
-    const bool is_ampere = GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE && cc < GGML_CUDA_CC_ADA_LOVELACE && table_id == MMVQ_PARAMETERS_GENERIC;
+    // GGML_CUDA_MMVQ_AMPERE=0: the table's layout on Ampere too (the A/B arm of the small-K rows and warps below)
+    static const bool ampere_on = !getenv("GGML_CUDA_MMVQ_AMPERE") || atoi(getenv("GGML_CUDA_MMVQ_AMPERE")) != 0;
+    const bool is_ampere = ampere_on && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE && cc < GGML_CUDA_CC_ADA_LOVELACE && table_id == MMVQ_PARAMETERS_GENERIC;
 
     // How the K loop divides up at the baseline block width, both decisions below use these.
     constexpr int qk                    = ggml_cuda_type_traits<type>::qk;
