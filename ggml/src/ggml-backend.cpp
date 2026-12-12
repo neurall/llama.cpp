@@ -6072,6 +6072,11 @@ ggml_backend_sched_t ggml_backend_sched_new(
 
     // initialize hash table
     // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
+    // fork: the hash set and the three per-slot arrays below are asked of the RAM pool as one (bug-log 63: 32 + 96 + 16 + 4 MiB of a scheduler made
+    // inside a request were plain mallocs the pool heap could not serve, outside the pool's account: INV pool-owner)
+    const size_t hs_slots = ggml_hash_size(graph_size);
+    const bool   hs_asked = host_ask(hs_slots * (sizeof(struct ggml_tensor *) + sizeof(int) + sizeof(bool) + 1   // keys, ids, used, the set's bits
+                                                 + (size_t) n_backends * (parallel ? GGML_SCHED_MAX_COPIES : 1) * sizeof(struct ggml_tensor *)), false, nullptr);
     sched->hash_set    = ggml_hash_set_new(graph_size);
     sched->hv_tensor_backend_ids = (int *) malloc(sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
     sched->hv_tensor_copies      = (ggml_tensor **) malloc(sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct ggml_tensor *));
@@ -6080,6 +6085,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
     memset(sched->hv_tensor_backend_ids, -1, sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
     memset(sched->hv_tensor_copies,       0, sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct ggml_tensor *));
     memset(sched->hv_tensor_used,         0, sched->hash_set.size * sizeof(sched->hv_tensor_used[0]));
+    if (hs_asked) { ggml_pheap_lent_fork(false); }   // the mark covered these arrays only
 
     // At most one split per node is the proof-safe bound, but it costs ~21 KB per node (30 inputs x 2 tensors per split, plus the id arrays): at the 575k-node graph
     // of a 14336-token micro-batch that is 12 GB, committed at once. Linux overcommits it unseen; Windows refuses ("GGML_ASSERT(ctx->mem_buffer != NULL)" in ggml_init
@@ -6186,7 +6192,10 @@ extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n) {
     }
 #endif
 #if defined(__linux__)
-    if (n >= ((size_t) 16 << 20)) {   // small buffers: the heap
+    // a mapping from the pool's block size on (what the outside ledger counts: three node arrays of 13.8 MiB of one scheduler stayed on the heap, bug-log 63);
+    // no pool: from 16 MiB
+    const size_t lazy_min = ggml_rampool_block_min_fork() ? ggml_rampool_block_min_fork() : ((size_t) 16 << 20);
+    if (n >= lazy_min) {   // small buffers: the heap
         const bool asked = host_ask(n, false, nullptr);   // the pool gives what the RAM over the floor does not cover; the mapping counts as lent
         void * p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (asked) { ggml_pheap_lent_fork(false); }
