@@ -3,6 +3,10 @@
 // rebuilt all of them (92% of the HIP compile time on W10). The template kernels it launches come in lk, taken where launch_fattn is instantiated.
 #include "fattn-common.cuh"
 
+// fork (fattn.cu), declared here and not in fattn-common.cuh: a line in that header recompiles all FA template instances
+void ggml_cuda_flash_attn_ext_count_lists_fork(const ggml_tensor * mask, int32_t * counts, int32_t n_queries, int32_t n_kv_max, cudaStream_t stream);   // fork (fattn.cu)
+void ggml_cuda_flash_attn_ext_lists_add_fork(const int32_t * counts, int n_lists, cudaStream_t stream);   // fork (fattn.cu)
+
 void launch_fattn_impl(
     ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel, const fattn_launch_kernels & lk,
     const int nwarps, const size_t nbytes_shared,
