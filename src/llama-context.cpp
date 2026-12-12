@@ -1358,18 +1358,23 @@ struct tgt_park_slot {
     ggml_backend_sched_ptr sched;
     bool active = false;                   // its graph is allocated in its scheduler and may be reused
     void * st = nullptr;                   // the expert cache's state of its graph while parked (empty while current: the globals hold it)
+    bool stale = false;                    // kept over a soft drop: reset and placed again when it comes back (process_ubatch)
 };
 struct tgt_park { int cur = -1, cur_o = 0; std::map<int, tgt_park_slot> slots; };
 static std::map<const void *, tgt_park> g_tgt_park;   // per context; a context's calls come from one thread
 // every parked graph and scheduler goes (the current one's scheduler is the context's own; a change of it, a buffer placement or a memory change makes the
 // others stale). all: the context goes too.
-static void tgt_park_drop(const void * ctx, bool all) {
+// soft (a memory update, a moved offset, a reset of the context's scheduler: once or more a request): the parked schedulers stay, as the context's own does
+// through the same events; each is reset and placed again when its size comes back. Built anew they cost a draft request 5-8 schedulers, 219-353 ms, most of it
+// the prompt pass's (Qwen4 16k with the MTP draft: 303-374 ms before the pass against 13-29 without a draft, 2026-12-12).
+static void tgt_park_drop(const void * ctx, bool all, bool soft = false) {
     auto it = g_tgt_park.find(ctx);
     if (it == g_tgt_park.end()) { return; }
     for (auto & [k, s] : it->second.slots) {
         llama_moe_cache_graph_forget_fork(&s);
         if (k == it->second.cur && !all) { continue; }
-        s.active = false; s.sched.reset();
+        s.active = false;
+        if (soft && !all) { s.stale = s.sched != nullptr; } else { s.sched.reset(); s.stale = false; }
         llama_moe_cache_tgt_state_free_fork(s.st); s.st = nullptr;
     }
     if (all) { g_tgt_park.erase(it); }
@@ -1929,7 +1934,7 @@ void llama_context::moe_mirror_offsets() {
             continue;
         }
         moe_alias_off[i] = off;
-        tgt_park_drop(this, false);   // the parked schedulers sit at the old offset
+        tgt_park_drop(this, false, true);   // the parked schedulers sit at the old offset: placed again when they come back
         llama_moe_cache_alias_offset_fork(ab.dev, off);
         for (auto & be : backends) {
             if (ggml_backend_get_device(be.get()) == ab.dev) {
@@ -3123,7 +3128,7 @@ bool llama_context::memory_update(bool optimize) {
 
         // reset the previous graph results to make sure that they won't be reused
         // TODO: make mctx->apply() report if a graph reserve is needed, then reset graph results only if the memory module reset the scheduler
-        draft_park_drop(this, false); tgt_park_drop(this, false);
+        draft_park_drop(this, false); tgt_park_drop(this, false, true);
         for (auto & res : gf_res_prev) {
             res->reset();
         }
@@ -4938,7 +4943,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
                 apply_moe_alias();
                 active = false;
                 llama_moe_cache_park_count_fork(key, ggml_time_us() - t_sn);   // hot path counter: schedulers the park built this request (log letter h)
+            } else if (s.stale) {   // kept over a soft drop (tgt_park_drop): its graph is gone, its place may have moved
+                ggml_backend_sched_reset(sched.get());
+                apply_moe_alias();
+                active = false;
             }
+            s.stale = false;
             gf_res_prev_active = active ? gf_res_prev[o].get() : nullptr;
             p.cur = key; p.cur_o = o;
         }
@@ -8264,7 +8274,7 @@ ggml_cgraph * llama_context::graph_reserve(
     ggml_backend_sched_reset(sched.get());
 
     // when the scheduler is reset, we cannot reuse old graphs, so we reset the previous graph results
-    draft_park_drop(this, false); tgt_park_drop(this, false);
+    draft_park_drop(this, false); tgt_park_drop(this, false, true);
     for (auto & res : gf_res_prev) {
         res->reset();
     }
