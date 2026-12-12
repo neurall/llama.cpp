@@ -4377,7 +4377,8 @@ struct test_depth_mix_fork : public test_case {
 // fork: one-token short conv step (concat of past and the new column, state store, ssm_conv), as Inkling 2 convolve builds it
 struct test_conv_step : public test_case {
     const int64_t K, C, S;   // conv width, channels, seqs
-    const int tail;          // 0: conv alone; 1: residual add + scale after it; 2: one-token dynamic taps, residual, scale (Inkling 2 frame)
+    const int tail;          // 0: conv alone; 1: residual add + scale after it; 2: one-token dynamic taps, residual, scale (Inkling 2 frame);
+                             // 3: another state's scale + copy between the store and the conv (GLM 3.5's order), residual add + scale after it
 
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "CONV_STEP"; }
     bool run_whole_graph() override { return true; }
@@ -4409,7 +4410,14 @@ struct test_conv_step : public test_case {
             }
             res = ggml_reshape_2d(ctx, ggml_scale(ctx, ggml_add(ctx, frame(cur), acc), 0.3f), C, S);
         }
-        ggml_tensor * out = ggml_concat(ctx, ggml_reshape_2d(ctx, st, (K - 1)*C, S), res, 0);
+        ggml_tensor * stored = ggml_reshape_2d(ctx, st, (K - 1)*C, S);
+        if (tail == 3) {   // visited after the store and before the conv: the conv step must run ahead of it
+            ggml_tensor * other  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, (K - 1)*C, S);
+            ggml_tensor * cell2  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, (K - 1)*C, S);
+            stored = ggml_concat(ctx, stored, ggml_cpy(ctx, ggml_scale(ctx, other, 2.0f), cell2), 0);
+            res = ggml_scale(ctx, ggml_add(ctx, cur, res), 0.3f);
+        }
+        ggml_tensor * out = ggml_concat(ctx, stored, res, 0);
         ggml_set_name(out, "out");
         return out;
     }
@@ -13921,6 +13929,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_gated_add_fork(512, 1024, 3, 4, GGML_UNARY_OP_SIGMOID, true));
     test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 8, GGML_UNARY_OP_SILU, false));
     test_cases.emplace_back(new test_gated_add_fork(512, 1000, 1, 1, GGML_UNARY_OP_SIGMOID, false));
+    for (ggml_type tw : { GGML_TYPE_F16, GGML_TYPE_BF16 }) {
+        for (int64_t nt : { 1, 2 }) { test_cases.emplace_back(new test_gated_add_fork(2560, 2560, nt, 1, GGML_UNARY_OP_SIGMOID, true, tw)); }
+    }
     test_cases.emplace_back(new test_hc_mix_inject_fork(128, 4, 2));
     test_cases.emplace_back(new test_dsv4_hc_pre(1, 4, 1));
     test_cases.emplace_back(new test_dsv4_hc_pre(31, 4, 17));
@@ -15131,7 +15142,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         test_cases.emplace_back(new test_conv_step(4, 2048, S));
     }
     test_cases.emplace_back(new test_conv_step(3, 100, 2));
-    for (int tail : {1, 2}) {
+    for (int tail : {1, 2, 3}) {
         for (int64_t S : {1, 3}) {
             test_cases.emplace_back(new test_conv_step(4, 2048, S, tail));
         }
