@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -22,6 +23,19 @@ struct ggml_cuda_fuse_why_fork {
     static bool on() {
         static const bool v = getenv("GGML_CUDA_FUSE_WHY") && atoi(getenv("GGML_CUDA_FUSE_WHY")) != 0;
         return v;
+    }
+    // the graph sizes already reported (a graph of the same size on a device is the same graph): collect only for a new one, the first 24, so the log
+    // can stay on in every timed run (the per-node map inserts ran on every evaluation before)
+    static std::mutex & said_mtx() { static std::mutex m; return m; }
+    static std::set<std::pair<int, int>> & said() { static std::set<std::pair<int, int>> s; return s; }
+    static bool wanted(int device, int n_nodes) {
+        if (!on()) { return false; }
+        std::lock_guard<std::mutex> lock(said_mtx());
+        return said().size() < 24 && !said().count({ device, n_nodes });
+    }
+    static bool claim(int device, int n_nodes) {
+        std::lock_guard<std::mutex> lock(said_mtx());
+        return said().size() < 24 && said().insert({ device, n_nodes }).second;
     }
     static std::string shape(const ggml_tensor * t) {
         char b[64];
