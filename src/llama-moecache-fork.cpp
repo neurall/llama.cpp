@@ -19,6 +19,7 @@
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-loader.cpp
 #include "llama-moecache-fork.h"
+#include "llama-nextlayer-pred-fork.h"   // pred_requant
 #include "llama-kvrot-fork.h"   // fork: the KV rotation rules (kv_cv_rot)
 #include "llama-cacheskip-fork.h"
 #include "llama-hotship-fork.h"
@@ -4952,21 +4953,6 @@ void pred_save(const moe_cache * mc) {
     } else {
         std::filesystem::remove(tmp, ec);
     }
-}
-
-// Q8_0 prediction copy <- fp16 master (at start and after loading saved weights; the graph re-quantizes after updates)
-void pred_requant(llama_moe_cache_layer_fork & pub) {
-    if (!pub.pred_q || !pub.pred_all) {
-        return;
-    }
-    const int64_t n_per_row = pub.pred_all->ne[0], nrows = pub.pred_all->ne[1];
-    std::vector<ggml_fp16_t> h(n_per_row * nrows);
-    ggml_backend_tensor_get(pub.pred_all, h.data(), 0, h.size()*sizeof(ggml_fp16_t));
-    std::vector<float> f(h.size());
-    ggml_fp16_to_fp32_row(h.data(), f.data(), (int64_t) f.size());
-    std::vector<uint8_t> q(ggml_nbytes(pub.pred_q));
-    ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), q.data(), 0, nrows, n_per_row, nullptr);
-    ggml_backend_tensor_set(pub.pred_q, q.data(), 0, q.size());
 }
 
 bool pred_load(const moe_cache * mc) {
