@@ -1,0 +1,29 @@
+run 46013 | stock-b13171-official | pf16k | Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | decode 113.69 o/s | prompt 4851.0 i/s | 1024 tokens | args: -np 1 -fitt 2048 | power 280+280 W | 2026-12-12 11:12:05
+
+<think>The user wants a code review of these two source files. Let me analyze carefully and provide a thorough review covering correctness bugs, style, maintainability, etc.
+
+Let me go through the code carefully.
+
+### common/json-schema-to-grammar.cpp
+
+1. `build_repetition`:
+```cpp
+static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+    auto has_max = max_items != std::numeric_limits<int>::max();
+    if (max_items == 0) return "";
+    if (min_items == 0 && max_items == 1) return item_rule + "?";
+    ...
+```
+- `max_items == 0` returns "" — but if min_items > 0 and max_items == 0, that's contradictory input; silently returning empty is questionable. Also for arrays with min_items>0, max_items==0 is invalid schema.
+- The separator branch: `build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items)`. If min_items == 1 and no max, then min_items-1 = 0, max = INT_MAX → produces `(sep item)*` wrapped... wait min_items==1 so not wrapped in `()?`. So result = `item (sep item)*` — correct. If min_items == 0, max_items == 1: handled earlier by `item_rule + "?"` — but with separator that's fine. If min_items==0 and max_items==2: recursion with min 0, max 1 → `(sep item)?` then wrapped: `((sep item)?)?` — that's wrong! It allows zero occurrences of the separator-item, which is fine, but it also allows... hmm, actually `((sep item)?)?` matches empty or one sep-item. That's actually equivalent to `(sep item)?`. Redundant but not incorrect. Hmm, but wait: min_items=0, max_items=3 → recursion min 0 max 2 → recursion min 0 max 1 → `(sep item)?` → wrapped `((sep item)?)?` → then outer wrap again. Nested optional groups. Works but generates redundant grammar. Actually there's a subtle bug: with min_items = 0 and max_items = 2, the correct grammar is `item? (sep item)?`. The generated is `((sep item)?)?` which is equivalent. OK.
+
+Actually a real issue: when min_items == 0 and max_items == 1 with separator, returns `item_rule + "?"` — fine.
+
+Another: `min_items == 1 && !has_max` → `item_rule + "+"`. But what if min_items > 1 and !has_max? Then falls to `item_rule + "{" + min + ",}"`. Does the grammar support `{n,}`? In llama.cpp grammar, `{n,}` is supported I believe. Yes, `{2,}` is supported.
+
+- `has_max` computed but `max_items == 0` check happens after; fine.
+
+2. `build_min_max_int` — this is a big complex function. Issues:
+   - `decimals_left = 16` default parameter, `top_level = true`. The recursion for negative numbers passes `top_level = true` which seems intentional.
+   - `std::function<void(const std::string_view &, const std::string_view &)> uniform_range` — recursive lambda via std::function; fine but note it's declared with `std::function` and used recursively — OK. But `<functional>` is not included explicitly (it's used via `std::function` in several places) — relies on transitive includes. Should include `<functional>`.
+   - `digit_range(from[i], to[i] - 1)` — if `to[i] - 1 < from[i]`, produces an invalid range like `[5-4]`. Let's check: in the branch `if (from_sub == sub_zeros) { digit_range(from[i], to[i] - 1); ...}`. Hmm, when is from_sub == sub_zeros? from_sub = from.substr(i+1) which has length sub_len = from.length()-i-1. sub_zeros = "0"*sub_len. So from's remaining digits are all zeros. Then to[i] > from[i] (since we're in the branch where i < both lengths and from[i] != to[i]... actually the while loop stopped because from[i] != to[i]). Since from < to lexicographically and prefix equal, to[i] > from[i]. So to[i]-1 >= from[i]. OK. But if to[i] - 1

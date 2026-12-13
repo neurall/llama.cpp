@@ -1,0 +1,108 @@
+run 38222 | cuda_chunk_fallback | tetrisc | olmoe-Q4_0.gguf | decode 386.02 o/s | prompt 166.4 i/s | 1024 tokens | args: -np 1 | power 200+100 W | 2026-11-29 21:17:08
+
+
+---
+Creating a Tetris game from scratch in HTML and JavaScript involves both the frontend (the part the user interacts with) and the backend (the part that handles the game logic). Below is a simplified version of how you could start a Tetris game using HTML, CSS, and JavaScript. This example will focus on the frontend, keeping the complexity manageable.
+
+### HTML
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tetris Game</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div id="gameArea"></div>
+    <script src="script.js"></script>
+</body>
+</html>
+```
+
+### CSS (styles.css)
+
+```css
+body {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    background-color: #f0f0f0;
+    font-family: Arial, sans-serif;
+}
+
+#gameArea {
+    width: 400px;
+    height: 400px;
+    border: 1px solid #ccc;
+    position: relative;
+    overflow: hidden;
+}
+```
+
+### JavaScript (script.js)
+
+```javascript
+const gameArea = document.getElementById('gameArea');
+const tetrominoes = [
+    ['_', '_', '_', '_', '|'],
+    ['_', '|', '_', '_', '_'],
+    ['_', '|', '_', '_', '_'],
+    ['_', '_', '_', '_', '_']
+];
+
+let currentShape = 0;
+
+function drawTetromino(ctx, x, y) {
+    const shape = tetrominoes[currentShape];
+    ctx.fillStyle = '#000';
+    ctx.fillRect(x, y, shape.length, shape[0]);
+    ctx.fillStyle = '#fff';
+}
+
+function moveTetromino(ctx, x, y) {
+    const shape = tetrominoes[currentShape];
+    const newX = x + shape[0] - Math.floor(parseFloat(document.getElementById('tetromino').getAttribute('x')));
+    const newY = y + shape[1] - Math.floor(parseFloat(document.getElementById('tetromino').getAttribute('y')));
+
+    if (newX >= 0 && newX <= gameArea.width && newY >= 0 && newY <= gameArea.height) {
+        gameArea.style.left = `${newX}px`;
+        gameArea.style.top = `${newY}px`;
+    } else {
+        // Clear the current shape
+        gameArea.innerHTML = '';
+        currentShape++;
+        if (currentShape > tetrominoes.length - 1) {
+            currentShape = 0;
+        }
+    }
+}
+
+function gameLoop() {
+    requestAnimationFrame(gameLoop);
+
+    const ctx = gameArea.getContext('2d');
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, gameArea.width, gameArea.height);
+
+    drawTetromino(ctx, Math.floor(gameArea.width / 4), Math.floor(gameArea.height / 4));
+
+    moveTetromino(ctx, Math.floor(gameArea.width / 4), Math.floor(gameArea.height / 4));
+}
+
+gameLoop();
+```
+
+### Explanation:
+
+- **HTML**: Sets up the basic structure with a `div` for the game area and a script tag for the JavaScript.
+- **CSS**: Styles the game area, making it centered and filling the entire viewport.
+- **JavaScript**:
+  - `drawTetromino` function: Draws the current tetromino shape on the canvas.
+  - `moveTetromino` function: Moves the tetromino based on user input, ensuring it doesn't go outside the game area.
+  - `gameLoop` function: Animates the game by continuously drawing the current tetromino and moving it.
+
+This is a very basic version of a Tetris game. It lacks features like scoring, gravity, and falling pieces, but it provides a foundation to build upon. For a fully-featured game

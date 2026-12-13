@@ -1,0 +1,136 @@
+run 38224 | stock-b12845-official | tetrisc | olmoe-Q4_0.gguf | decode 161.89 o/s | prompt 139.7 i/s | 1004 tokens | args: -np 1 | power 200+100 W | 2026-11-29 21:18:08
+
+
+---
+Creating a Tetris game from scratch in HTML and JavaScript involves both the frontend (the part the user interacts with) and the backend (the part that handles the game logic). Below is a simplified, minimalist HTML Tetris game that you can start with. This example will focus on the frontend, using HTML, CSS, and JavaScript to create the game board and pieces.
+
+### HTML (index.html)
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tetris Game</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div id="game-board"></div>
+    <script src="script.js"></script>
+</body>
+</html>
+```
+
+### CSS (styles.css)
+
+```css
+body {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    background-color: #f0f0f0;
+    font-family: Arial, sans-serif;
+}
+
+#game-board {
+    width: 400px;
+    height: 400px;
+    border: 1px solid #ccc;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Tetromino shapes */
+.tetromino {
+    width: 60px;
+    height: 60px;
+}
+
+.tetromino-I {
+    background-position: -120px 0;
+}
+
+.tetromino-J {
+    background-position: 0 -120px;
+}
+
+.tetromino-O {
+    background-position: 120px 0;
+}
+
+.tetromino-S {
+    background-position: 0 240px;
+}
+
+.tetromino-T {
+    background-position: 240px 0;
+}
+
+.tetromino-L {
+    background-position: 120px 120px;
+}
+
+.tetromino-Z {
+    background-position: -60px -60px;
+}
+```
+
+### JavaScript (script.js)
+
+```javascript
+const gameBoard = document.getElementById('game-board');
+
+const tetrominoes = [
+    'I', 'J', 'O', 'S', 'T', 'L', 'Z',
+];
+
+let currentTetromino = null;
+let currentRotation = 0;
+
+function drawTetromino(tetromino, rotation) {
+    const tetrominoElement = document.createElement('div');
+    tetrominoElement.className = `tetromino ${tetromino}`;
+    gameBoard.appendChild(tetrominoElement);
+
+    const rotationPosition = `-${60 * rotation}px 0`;
+    tetrominoElement.style.backgroundPosition = rotationPosition;
+}
+
+function updateTetromino(tetromino) {
+    const tetrominoElement = document.getElementById(tetromino);
+    tetrominoElement.style.transform = `rotate(${currentRotation}deg)`;
+}
+
+function moveTetromino(direction) {
+    const tetrominoElement = currentTetromino;
+    const newX = parseInt(tetrominoElement.style.left.split('px')[0], 10);
+    const newY = parseInt(tetrominoElement.style.top.split('px')[0], 10);
+
+    switch (direction) {
+        case 'right':
+            newX += tetromino.width;
+            break;
+        case 'left':
+            newX -= tetromino.width;
+            break;
+        case 'down':
+            newY += tetromino.height;
+            break;
+        case 'up':
+            newY -= tetromino.height;
+            break;
+    }
+
+    updateTetromino(tetromino);
+    gameBoard.style.left = `${newX}px`;
+    gameBoard.style.top = `${newY}px`;
+}
+
+function gameLoop() {
+    requestAnimationFrame(gameLoop);
+
+    drawTet
