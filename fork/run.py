@@ -3958,7 +3958,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             args = list(extra_args) if BARE else dev + ((["--moe-expert-cache", "0"] if test == "pf12k-stock" and not build.startswith("stock") else []) if test == "pf12k-stock" or plain or build.startswith("stock") else ["--cpu-moe", "-nr", "--moe-expert-cache", "-1"]) + list(extra_args)
             if BARE and OVR.get("ctx") and int(OVR["ctx"]) > 0 and "-c" not in args:
                 args += ["-c", str(OVR["ctx"])]   # --ctx N in bare mode (see above)
-            # no -c for stock either (user 2026-12-10 "del -c try again"): -c 16384 refused the 16758-token Inkling canary (HTTP 400); stock's own default fits it
+            # stock gets -c (user 2026-12-13: ours auto without -c, stock needs it: his auto context cut to 4096); run_cell adds it from the prompt test, a canary needs its real token count with room (12-10: nominal 12k + 25% gave -c 16384 and refused the 16758-token Inkling canary)
             if BARE and (plain or build.startswith("stock")) and "-np" not in args and "--parallel" not in args:
                 args += ["-np", "1"]    # stock's auto slots (4) split -c: 16384 / 4 = 4096 per slot, the same HTTP 400 ("exceeds the available context size (4096 tokens)", 2026-10-19)
             _pf_big = test == "pf128k" or (_pfn and int(_pfn.group(1)) > 12)   # pf40k, pf64k ...: the first N thousand tokens of the 128k source
