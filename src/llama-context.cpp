@@ -81,6 +81,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-ext.h"
 #include "llama-sampler.h"
 #include "llama-graphcheck-fork.h"
+#include "llama-layerinp-fork.h"
 #include "llama.h"
 
 bool llama_split_ctl_poll_fork(int64_t n_expert, int64_t n_embd);   // fork: llama-graph.cpp, the share controller of the expert split
@@ -275,6 +276,8 @@ void llama_moe_last_pass_fork(bool last);   // llama-moecache-fork.cpp: the ubat
 uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint32_t ceil);
 uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil, int stages);   // stages: the cards the micro-batch pipeline spans (1: none)
 void llama_moe_decision_fork(const char * name, const char * value, const char * why);
+static std::map<const void *, uint32_t> g_pipe_cells;   // fork: per context, the most cells a call may end at and run its passes overlapped (the room check below the reserve)
+static bool g_pipe_sync_call = false;                  // fork: this call ends past them: each pass synchronizes as without the pipeline
 static std::map<const void *, uint32_t> g_pipe_pass_cap;   // fork: per context, the largest prompt pass the pools lend beside the experts and the whole context's KV while its micro-batch pipeline runs (absent: none set; a destroyed context's entry stays, 4 bytes)
 static std::set<const void *> g_pipe_wait_ctx;   // fork: contexts on the expert cache path whose micro-batch pipeline is decided at the cache's start (llama-pipe-fork.h)
 void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why, uint32_t * max_pass = nullptr);   // llama-moecache-fork.cpp
@@ -1358,18 +1361,23 @@ struct tgt_park_slot {
     ggml_backend_sched_ptr sched;
     bool active = false;                   // its graph is allocated in its scheduler and may be reused
     void * st = nullptr;                   // the expert cache's state of its graph while parked (empty while current: the globals hold it)
+    bool stale = false;                    // kept over a soft drop: reset and placed again when it comes back (process_ubatch)
 };
 struct tgt_park { int cur = -1, cur_o = 0; std::map<int, tgt_park_slot> slots; };
 static std::map<const void *, tgt_park> g_tgt_park;   // per context; a context's calls come from one thread
 // every parked graph and scheduler goes (the current one's scheduler is the context's own; a change of it, a buffer placement or a memory change makes the
 // others stale). all: the context goes too.
-static void tgt_park_drop(const void * ctx, bool all) {
+// soft (a memory update, a moved offset, a reset of the context's scheduler: once or more a request): the parked schedulers stay, as the context's own does
+// through the same events; each is reset and placed again when its size comes back. Built anew they cost a draft request 5-8 schedulers, 219-353 ms, most of it
+// the prompt pass's (Qwen4 16k with the MTP draft: 303-374 ms before the pass against 13-29 without a draft, 2026-12-12).
+static void tgt_park_drop(const void * ctx, bool all, bool soft = false) {
     auto it = g_tgt_park.find(ctx);
     if (it == g_tgt_park.end()) { return; }
     for (auto & [k, s] : it->second.slots) {
         llama_moe_cache_graph_forget_fork(&s);
         if (k == it->second.cur && !all) { continue; }
-        s.active = false; s.sched.reset();
+        s.active = false;
+        if (soft && !all) { s.stale = s.sched != nullptr; } else { s.sched.reset(); s.stale = false; }
         llama_moe_cache_tgt_state_free_fork(s.st); s.st = nullptr;
     }
     if (all) { g_tgt_park.erase(it); }
@@ -1735,6 +1743,11 @@ static const void * g_pool_front_owner = nullptr;            // the target whose
 static size_t pool_front_locked(ggml_backend_dev_t dev) { auto it = g_pool_front.find(dev); return it == g_pool_front.end() ? 0 : it->second; }
 static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mutex> lk(g_draft_need_mtx); return pool_front_locked(dev); }
 
+// fork: the target park places a scheduler (a new one, or one kept over a soft drop) at the offset in force, not at the worst case of a pass that splits.
+// The worst case moved the pool's graph start, moe_mirror_offsets moved it back before the graph was placed: the lend epoch went up behind the build
+// record and every other parked scheduler was marked stale, so each change of call size built its graph twice and captured it once (Qwen4 16k two cards
+// + MTP, 2026-12-12: the 2-row rounds behind a change 20, 19, 16-27 ms against 10.3 steady; the window policy measured 26.6 ms and stopped drafting)
+static bool g_alias_keep_off = false;
 void llama_context::apply_moe_alias() {
     // prefetch overlap: --prefetch-experts-slots / --moe pf-slots; unset (-1) = the expert tensors of one layer (up, gate and down; 2 when gate and up are
     // one tensor): the next layer's uploads run while this one computes. They are only filled when expert weights are host-resident and a prompt batch computes
@@ -1750,12 +1763,14 @@ void llama_context::apply_moe_alias() {
         ggml_backend_sched_set_prefetch_experts_slots(sched.get(), n);
     }
     // a new scheduler reserves its worst case: a pass that splits (behind the dense split's copies, --moe mirror-pool) when the split may be used
-    moe_alias_off.assign(moe_alias_bufs.size(), 0);
+    const bool keep_off = g_alias_keep_off && moe_alias_off.size() == moe_alias_bufs.size();
+    if (!keep_off) { moe_alias_off.assign(moe_alias_bufs.size(), 0); }
     for (size_t i = 0; i < moe_alias_bufs.size(); ++i) {
         const auto & ab = moe_alias_bufs[i];
-        const size_t off = std::min(ab.capacity, llama_moe_cache_draft_area_fork(ab.dev, 0, nullptr) + llama_dsplit_mirror_offset_fork(model, ab.dev, true));
+        const size_t off = keep_off ? moe_alias_off[i]
+                                    : std::min(ab.capacity, llama_moe_cache_draft_area_fork(ab.dev, 0, nullptr) + llama_dsplit_mirror_offset_fork(model, ab.dev, true));
         moe_alias_off[i] = off;
-        llama_moe_cache_alias_offset_fork(ab.dev, off);
+        if (!keep_off) { llama_moe_cache_alias_offset_fork(ab.dev, off); }
         for (auto & be : backends) {
             if (ggml_backend_get_device(be.get()) == ab.dev) {
                 ggml_backend_sched_set_external_buffer(sched.get(), be.get(), ab.buf, off, ab.capacity - off);
@@ -1929,7 +1944,7 @@ void llama_context::moe_mirror_offsets() {
             continue;
         }
         moe_alias_off[i] = off;
-        tgt_park_drop(this, false);   // the parked schedulers sit at the old offset
+        tgt_park_drop(this, false, true);   // the parked schedulers sit at the old offset: placed again when they come back
         llama_moe_cache_alias_offset_fork(ab.dev, off);
         for (auto & be : backends) {
             if (ggml_backend_get_device(be.get()) == ab.dev) {
@@ -2970,7 +2985,9 @@ void llama_context::synchronize() {
         return;
     }
 
-    ggml_backend_sched_synchronize(sched.get());
+    { extern int64_t g_st_sync_us; static const bool st = getenv("LLAMA_STEP_TIME") != nullptr; const int64_t t0 = st ? ggml_time_us() : 0;
+      ggml_backend_sched_synchronize(sched.get());
+      if (st) { g_st_sync_us += ggml_time_us() - t0; } }   // dev: GPU wait between decode calls, kept apart from the host's own work
 
     // FIXME: if multiple single tokens are evaluated without a synchronization,
     // the stats will be added to the prompt evaluation stats
@@ -3123,7 +3140,7 @@ bool llama_context::memory_update(bool optimize) {
 
         // reset the previous graph results to make sure that they won't be reused
         // TODO: make mctx->apply() report if a graph reserve is needed, then reset graph results only if the memory module reset the scheduler
-        draft_park_drop(this, false); tgt_park_drop(this, false);
+        draft_park_drop(this, false); tgt_park_drop(this, false, true);
         for (auto & res : gf_res_prev) {
             res->reset();
         }
@@ -3263,8 +3280,22 @@ llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, 
 LLAMA_API llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok) {
     std::lock_guard<std::mutex> lk(g_mtp_fold_mtx);
     const auto it = g_mtp_fold_rows.find(ctx);
-    if (it == g_mtp_fold_rows.end()) { return -1; }
-    for (const auto & r : it->second) { if (r.pos == pos) { return r.pick == tok ? r.draft : -1; } }
+    static int n_said = 0;   // why a round got no draft (each such round runs one row): the first 24 cases
+    auto say = [&](const char * why, int32_t pick) {
+        if (n_said++ < 24) {
+            std::string have;
+            if (it != g_mtp_fold_rows.end()) { for (const auto & r : it->second) { have += format(" %d:%d>%d", (int) r.pos, r.pick, r.draft); } }
+            LLAMA_LOG_WARN("%s: no draft at pos %d behind token %d: %s (pick %d; rows pos:pick>draft%s)\n", __func__, (int) pos, tok, why, pick, have.c_str());
+        }
+    };
+    if (it == g_mtp_fold_rows.end()) { say("no rows", -1); return -1; }
+    for (const auto & r : it->second) {
+        if (r.pos == pos) {
+            if (r.pick != tok) { say("the sampled token is not the card's pick", r.pick); return -1; }
+            return r.draft;
+        }
+    }
+    say("no row at that position", -1);
     return -1;
 }
 
@@ -4909,9 +4940,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         const int o   = n_outputs > 0;
         const int key = ((int) ubatch.n_tokens <= llama_bell_max_tok_fork(this) ? (int) ubatch.n_tokens : 0) * 2 + o;
         auto & p = g_tgt_park[this];
-        if (p.cur < 0) {   // the first call: the context's own scheduler and graph become this shape's
-            p.slots[key].res = std::make_unique<llm_graph_result>(gf_res_prev[o]->get_max_nodes());
-            p.cur = key; p.cur_o = o;
+        if (p.cur < 0) {   // the first call: the context's own scheduler and graph become the prompt passes' (key 0: a call above the bell's sizes, no logits; all a call's passes but its last)
+            // It is the one reserved for the largest pass (sched_reserve); a prompt pass on a scheduler the park built grew its buffers at every pass and
+            // drained the cards each time (ggml_backend_sched_alloc_graph): request 2 of Qwen4 16k with drafts ran its passes one card at a time, 3700
+            // against 8100 prompt t/s (two cards, 2026-12-12). The verify call that starts the park gets a scheduler of its own below
+            const int k_prompt = 0;
+            p.slots[k_prompt].res = std::make_unique<llm_graph_result>(gf_res_prev[0]->get_max_nodes());
+            p.cur = k_prompt; p.cur_o = 0;
         }
         if (p.cur != key) {
             {   // park the current one: its graph, scheduler and cache state go to its slot, the slot's spare comes back
@@ -4935,10 +4970,15 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
                                                    sched_params_cur.parallel, sched_params_cur.op_offload));
                 ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
                 ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
-                apply_moe_alias();
+                g_alias_keep_off = true; apply_moe_alias(); g_alias_keep_off = false;
                 active = false;
                 llama_moe_cache_park_count_fork(key, ggml_time_us() - t_sn);   // hot path counter: schedulers the park built this request (log letter h)
+            } else if (s.stale) {   // kept over a soft drop (tgt_park_drop): its graph is gone, its place may have moved
+                ggml_backend_sched_reset(sched.get());
+                g_alias_keep_off = true; apply_moe_alias(); g_alias_keep_off = false;
+                active = false;
             }
+            s.stale = false;
             gf_res_prev_active = active ? gf_res_prev[o].get() : nullptr;
             p.cur = key; p.cur_o = o;
         }
@@ -4962,7 +5002,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     // Under the micro-batch pipeline a pass is no sample and gets no synchronize: it waited for the pass before on every card, so the cards never overlapped
     // (Qwen3.6 12k, two cards, --moe pipe-stock=1, 2026-11-26: passes of 2304 tokens at one card's 6.9k t/s against the stock split's 11.8k)
     if (!fork_resident && g_decode_pass && ubatch.n_tokens > 1 && llama_dsplit_pass_open_fork()) {
-        if (cparams.pipeline_parallel) {
+        if (cparams.pipeline_parallel && !g_pipe_sync_call) {
             llama_dsplit_pass_abandon_fork();
         } else {
             lm_sync();
@@ -4971,6 +5011,8 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     }
     if (!fork_resident) { llama_dsplit_note_pass_fork(g_decode_pass && ubatch.n_tokens > 1 && ubatch.pos ? (int64_t) ubatch.pos[0] : -1); }   // a decode call of a few tokens (a draft window's verify) is no pass of the split
     // fork: --moe dense-split: the configuration of this pass (one card or split over the cards), chosen before the graph is built; a changed choice rebuilds
+    { void llama_moe_cache_lend_ahead_fork(bool); llama_moe_cache_lend_ahead_fork(cparams.pipeline_parallel && !cparams.ctx_other); }   // llama-moecache-fork.cpp (no header edit)
+    { void llama_dsplit_ctx_set_fork(uint32_t, size_t); llama_dsplit_ctx_set_fork(cparams.n_rs_seq, loras ? loras->size() : 0); }   // the split is weighed only for a context that can take ranges
     const bool ds_changed = [&] { st_piece sp(3); return !fork_resident && llama_dsplit_decide_fork(model, ubatch.n_tokens); }();   // the per-pass split decision (and its log line) is part of what the exit skips
     // fork: the share controller of the expert split (llama-graph.cpp) moves the cards' expert counts from the measurement of an earlier pass; a changed count
     // needs a new graph
@@ -5203,6 +5245,11 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
     }
     if (cparams.moe_cache) { llama_moe_cache_verify_fork(sched.get(), (int32_t) ubatch.n_tokens); }   // --moe verify: the cached experts against the host's copy
 g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((double) (g_st_m[7] - t_graph0)); }
+    if (ubatch.n_tokens >= 4096) {   // one line a big pass: the host time before its compute, by step (a draft's prompt pass started 0.39 s later than without, 2026-12-12)
+        LLAMA_LOG_WARN("%s: pass of %u tokens: host %.1f ms before compute: apply+tail %.1f, decide %.1f, build+alloc %.1f, fill %.1f, inputs %.1f, freeze %.1f, verify %.1f ms\n", __func__,
+                ubatch.n_tokens, (g_st_m[7] - g_st_m[0]) / 1e3, (g_st_m[1] - g_st_m[0]) / 1e3, (g_st_m[2] - g_st_m[1]) / 1e3, (g_st_m[3] - g_st_m[2]) / 1e3,
+                (g_st_m[4] - g_st_m[3]) / 1e3, (g_st_m[5] - g_st_m[4]) / 1e3, (g_st_m[6] - g_st_m[5]) / 1e3, (g_st_m[7] - g_st_m[6]) / 1e3);
+    }
     { int llama_lm_phase_fork(); const int ph = llama_lm_phase_fork(); if (ph > 0 && g_st_m[5] - g_st_m[4] > 1000000) { int lo = 0, hi = 0; void llama_lm_window_fork(int, int &, int &); llama_lm_window_fork(1 << 20, lo, hi);
         LLAMA_LOG_WARN("%s: layer-major: inputs of a %u-token %s graph of layer %d took %.2f s\n", __func__, ubatch.n_tokens, ph == 1 ? "attention" : "FFN", lo, (g_st_m[5] - g_st_m[4]) / 1e6); } }
     { int llama_lm_phase_fork(); const int ph = llama_lm_phase_fork(); if (ph >= 0 && ph < 3) { g_lm_prep_us[ph] += g_st_m[7] - g_st_m[0]; g_lm_ub_n[ph]++; for (int q = 0; q < 7; ++q) { g_lm_step_us[ph][q] += std::max<int64_t>(0, g_st_m[q + 1] - g_st_m[q]); } } }   // layer-major: graph build, alloc and inputs per half
@@ -5600,7 +5647,9 @@ static int fork_cuda_last_oom(int * device, size_t * bytes, double * fit) {   //
 
 // dev, LLAMA_STEP_TIME: host timestamps of a decode call (entry, the graph handed to the scheduler, back from it)
 static int64_t g_st_entry = 0, g_st_submit = 0, g_st_back = 0, g_st_ret = 0;
-static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0;
+static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0, g_st_s_tail = 0, g_st_gap_sync = 0, g_st_s_gsync = 0;
+int64_t g_st_sync_us = 0;   // dev: time in synchronize() since the last decode call
+static bool g_st_one = false, g_st_one_prev = false;   // dev: this call and the one before were 1-token decode calls (only those are counted)
 // fork (layer-major FFN half): the super-chunk of a call
 // the sub-chunk of the FFN half this call uses (lm-half-fork.h reads it when the graph is built)
 static std::atomic<int64_t> g_lm_sub_call{2048};
@@ -5804,7 +5853,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     GGML_EV_SCOPE(GGML_EV_DECODE, "llama_decode", (int64_t) batch_inp.tokens.size());   // dev event log: one span a decode call, tokens in a0
     { size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched); if (cparams.moe_cache) { llama_moe_cache_bell_room_fork(sched.get()); } }   // bells short of memory: the RAM pool gives room, graphs drained first (bug-log 37)
     static const bool st_on_d = getenv("LLAMA_STEP_TIME") != nullptr;
-    if (st_on_d) { g_st_entry = ggml_time_us(); g_st_submit = 0; }
+    if (st_on_d) { g_st_entry = ggml_time_us(); g_st_submit = 0; g_st_one_prev = g_st_one; g_st_one = batch_inp.tokens.size() == 1; g_st_gap_sync = g_st_sync_us; g_st_sync_us = 0; }
     moe_decoded = true;
     // fork (--moe split-pass, default 1; 2 = equal passes, 0 = the old pass, A/B; dense split forced; user 2026-10-24): a prompt pass of the dense split was cut by the ONE-card limit, so
     // with two cards each computed about half of what its buffers hold, for every upload of the experts. Here a call is run pass by pass, each pass sized
@@ -6027,7 +6076,28 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             std::string why;
             // the pipeline runs the stock tuner's passes (it starts at 2048 and doubles to the ceiling it is given: the largest pass every pool lends, below)
             uint32_t max_pass = 0;
-            llama_moe_cache_pipe_inputs_fork(cparams.n_ctx, std::min<uint32_t>(2048, cparams.n_ubatch), &pi.experts, &pi.at_home, &pi.cards_short, &why, &max_pass);
+            const uint32_t pass0 = std::min<uint32_t>(2048, cparams.n_ubatch);
+            llama_moe_cache_pipe_inputs_fork(cparams.n_ctx, pass0, &pi.experts, &pi.at_home, &pi.cards_short, &why, &max_pass);
+            // the most cells every card holds beside its experts with a pass (bisection, steps of 256): the pipeline runs every call that ends within them, a
+            // longer call syncs after each pass (llama_pipe_call_cells). The whole context as the only bound left it off without -c: Qwen4's 1M cells did not
+            // fit, its 16k prompts did (5476 against 7931 prompt t/s with the pipeline, two cards, 2026-12-12)
+            uint32_t cells = cparams.n_ctx;
+            if (pi.cards_short > 0) {
+                uint32_t lo = 0, hi = cparams.n_ctx;
+                while (hi - lo > 256) {
+                    const uint32_t mid = (lo + hi) / 2 / 256 * 256;
+                    if (mid <= lo) { break; }
+                    int64_t e = 0, h = 0; int sh = 0;
+                    llama_moe_cache_pipe_inputs_fork(mid, pass0, &e, &h, &sh, nullptr, nullptr);
+                    (sh == 0 ? lo : hi) = mid;
+                }
+                if (lo >= 2 * pass0) {
+                    cells = lo; why.clear(); max_pass = 0;
+                    llama_moe_cache_pipe_inputs_fork(cells, pass0, &pi.experts, &pi.at_home, &pi.cards_short, &why, &max_pass);
+                    why = format("calls that end within %u cells (of %u): ", cells, cparams.n_ctx) + why;
+                }
+            }
+            g_pipe_cells[this] = cells;
             g_pipe_pass_cap[this] = max_pass;
             const std::string off = llama_pipe_why_off(pi);
             if (!off.empty()) {   // no room for the whole context beside the experts: the cache would evict and stream under passes in flight
@@ -6460,7 +6530,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // path: every pass uploaded the host expert weights again, also with every expert on the card (Inkling 2 Mini, 1k chunks in one pass: 1098 t/s without
         // the cache, 2026-12-11). --moe out-prompt=0: such a call runs as a decode call (the old rule)
         static const bool out_prompt = [] { const char * e = moe_opt("out-prompt"); return !e || atoi(e) != 0; }();
-        return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && !cparams.embeddings)) && !cparams.ctx_other;
+        // A verify call of a draft window (a few tokens, all with logits) is no such call (call_is_pass): it took the prompt path, its planner and
+        // log lines, 10-20 ms a call against 7 ms for a token (Qwen4 16k, two cards, n-gram drafts, 2026-12-12: 85 against 136 o/s)
+        return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && pass_call && !cparams.embeddings)) && !cparams.ctx_other;
     }());
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_decide_fork(n_tokens_all, n_ubatch_lim); }
     g_decode_n_tokens = n_tokens_all;
@@ -6489,6 +6561,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return std::max<int>(1, (int) devs.size());
     }();
     const uint32_t pipe_cap = [&] { const auto it = g_pipe_pass_cap.find(this); return it == g_pipe_pass_cap.end() ? 0u : it->second; }();
+    if (cparams.pipeline_parallel && memory && n_tokens_all > 1) {   // a call past the cells the pipeline has room for: its passes run one after the other (g_pipe_cells)
+        const auto it = g_pipe_cells.find(this);
+        const uint64_t end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + (uint64_t) n_tokens_all;
+        const bool sync_now = it != g_pipe_cells.end() && end > it->second;
+        if (sync_now && !g_pipe_sync_call) { LLAMA_LOG_WARN("%s: a call to %llu cells, past the %u the pipeline holds beside the experts: its passes run one after the other\n", __func__, (unsigned long long) end, it->second); }
+        g_pipe_sync_call = sync_now;
+    }
     // fork: the fewest-passes ceiling is what every card's pool can lend the last pass of the call (it ends at the most cells), the dense split's copies
     // included (pp_cap_to_pool counts mirror_b), not the pinned-mask budget alone: Qwen4 128k 12-05, ceiling 16384 gave 3 passes of 15296, the kv-tail refused
     // them (graph 5744 MiB over a 5552 MiB floor), "failed to prepare attention ubatches", and the call fell back to 11456 (layer-major forced: 718-token pieces)
@@ -6505,6 +6584,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t k = (uint32_t) ((n_tokens_all + lm_chunk_opt - 1) / lm_chunk_opt);
         n_ubatch_call = (uint32_t) ((n_tokens_all + k - 1) / k);
     }
+    // default (no --moe layer-major): -2, the FFN halves (lm-experts) when the call takes more than one pass and its experts are not all in RAM: each pass
+    // would read the drive part again, layer by layer reads it once (W10 4060 8 GB, 31 GiB RAM, Qwen3.8 14k: 120-135 i/s in passes, 305-320 layer by layer);
+    // experts all in RAM: passes, as before (PC1)
     const int lm_size_opt = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? -2 : strcmp(x, "auto") == 0 ? -1 : strcmp(x, "plan") == 0 ? -2 : atoi(x); }();
     const bool lm_size_set = llama_moe_get_opt("layer-major") != nullptr;   // per call: /moe-opts may switch it between requests (cut runs)
     // DeepSeek V4.1: off unless --moe layer-major is given (user 2026-12-04): layer-major's true PPL still parts from token-major on 2 of 4 prompts after c21261ab23
@@ -7800,22 +7882,22 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             static int64_t s_sync = 0, s_step = 0, s_out = 0, n = 0, t_last = 0;
             const int64_t t_c = ggml_time_us();
             s_sync += t_b - t_a; s_step += t_c - t_b; s_out += t_last > 0 ? t_a - t_last : 0; t_last = t_c;
-            if (g_st_ret > 0 && g_st_submit > 0) {
-                g_st_s_gap += g_st_entry - g_st_ret; g_st_s_prep += g_st_submit - g_st_entry; g_st_s_sub += g_st_back - g_st_submit; g_st_n++;
+            if (g_st_ret > 0 && g_st_submit > 0 && g_st_one && g_st_one_prev) {
+                g_st_s_gap += g_st_entry - g_st_ret; g_st_s_prep += g_st_submit - g_st_entry; g_st_s_sub += g_st_back - g_st_submit; g_st_n++; g_st_s_tail += t_a - g_st_back; g_st_s_gsync += g_st_gap_sync;
                 int64_t prev = g_st_entry;
                 for (int k = 0; k < 8; ++k) { if (g_st_m[k] >= prev) { g_st_ms[k] += g_st_m[k] - prev; prev = g_st_m[k]; } }
             }
             g_st_ret = t_c;
             if (g_st_n == 256) {
-                LLAMA_LOG_WARN("decode host: between calls %.0f us, entry to graph handed over %.0f us, scheduler launch call %.0f us (a call)\n",
-                               g_st_s_gap / 256.0, g_st_s_prep / 256.0, g_st_s_sub / 256.0);
+                LLAMA_LOG_WARN("decode host (1-token calls): between calls %.0f us (of it GPU wait in synchronize %.0f), entry to graph handed over %.0f us, scheduler launch call %.0f us, launch to cache step %.0f us (a call)\n",
+                               g_st_s_gap / 256.0, g_st_s_gsync / 256.0, g_st_s_prep / 256.0, g_st_s_sub / 256.0, g_st_s_tail / 256.0);
                 LLAMA_LOG_WARN("decode host sections (us a call): to process_ubatch %.0f, apply+kv tail %.0f, graph params+split %.0f, reuse/build %.0f, mirror fill %.0f, set_inputs %.0f, idx check %.0f, freeze+verify %.0f\n",
                                g_st_ms[0] / 256.0, g_st_ms[1] / 256.0, g_st_ms[2] / 256.0, g_st_ms[3] / 256.0, g_st_ms[4] / 256.0, g_st_ms[5] / 256.0, g_st_ms[6] / 256.0, g_st_ms[7] / 256.0);
                 LLAMA_LOG_WARN("decode host pieces (us a call): %s %.0f, %s %.0f, %s %.0f, %s %.0f, %s %.0f, %s %.0f\n", g_st_pn[0], g_st_pu[0] / 256.0, g_st_pn[1], g_st_pu[1] / 256.0,
                                g_st_pn[2], g_st_pu[2] / 256.0, g_st_pn[3], g_st_pu[3] / 256.0, g_st_pn[4], g_st_pu[4] / 256.0, g_st_pn[5], g_st_pu[5] / 256.0);
                 for (auto & v : g_st_pu) { v = 0; }
                 for (auto & v : g_st_ms) { v = 0; }
-                g_st_s_gap = g_st_s_prep = g_st_s_sub = g_st_n = 0;
+                g_st_s_gap = g_st_s_prep = g_st_s_sub = g_st_n = g_st_s_tail = g_st_s_gsync = 0;
             }
             if (++n % 256 == 0) {
                 LLAMA_LOG_WARN("step time: %lld calls, sync wait %.0f us, cache step %.0f us, decode() up to the wait %.0f us a call\n", (long long) n,
@@ -7885,7 +7967,13 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     const bool   layer_inp_lazy   = cparams.embeddings_layer_inp_last > 0 && embd_layer_inp_float_count > 0;
     const size_t layer_inp_pinned = layer_inp_lazy ? 0 : embd_layer_inp_float_count;
     if (layer_inp_lazy && embd_layer_inp_lazy_n < embd_layer_inp_float_count) {
+        // the RAM pool's account holds it (bug-log 63, one rule with the state rows: lm_host_ask_fork): the pool gives the touched rows' bytes first,
+        // the lent mark keeps the whole mapping inside the account; untouched pages are never committed (Linux overcommit, Windows lazy commit)
+        const size_t touched = llama_layer_inp_touched_floats_fork(embd_layer_inp_float_count, (uint32_t) n_batch, cparams.n_ubatch,
+                                                                   cparams.embeddings_layer_inp_last);
+        if (cparams.moe_cache) { lm_host_ask_fork(touched * sizeof(float), "layer inputs", sched.get()); } else { ggml_pheap_lent_fork(true); }
         embd_layer_inp_lazy.reset(new float[embd_layer_inp_float_count]);
+        ggml_pheap_lent_fork(false);   // the mark covered this buffer only
         embd_layer_inp_lazy_n = embd_layer_inp_float_count;
     }
 
@@ -8256,7 +8344,7 @@ ggml_cgraph * llama_context::graph_reserve(
     ggml_backend_sched_reset(sched.get());
 
     // when the scheduler is reset, we cannot reuse old graphs, so we reset the previous graph results
-    draft_park_drop(this, false); tgt_park_drop(this, false);
+    draft_park_drop(this, false); tgt_park_drop(this, false, true);
     for (auto & res : gf_res_prev) {
         res->reset();
     }

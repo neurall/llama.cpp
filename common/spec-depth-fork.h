@@ -273,7 +273,7 @@ struct spec_window_fork {
     int     seen[T_MAX + 1] = {};                       // [t] rounds run at t rows (measured from the STEADY-th in a row on)
     double  tested[T_MAX + 1] = {}, taken[T_MAX + 1] = {};   // [k] rounds that offered draft k with the drafts before it accepted / and accepted it
     int     cur_t = 0;                                  // rows of the window running now (0: none)
-    // a proposal that says how long its match with the text's end was (the suffix lookup, common/spec-suffix-fork.h) is weighed by matches of about that
+    // a proposal that says how long its match with the text's end was (the nprev lookup, common/spec-nprev-fork.h) is weighed by matches of about that
     // length: a 3-token match and a 40-token one hold very differently, one acceptance for both verified too much of the first and too little of the second
     static constexpr int NB = 4;                        // match lengths by doubling: up to 3, 4-7, 8-15, 16 and more
     static int bucket(int match) { return match >= 16 ? 3 : match >= 8 ? 2 : match >= 4 ? 1 : 0; }
@@ -393,6 +393,9 @@ struct spec_window_fork {
             }
             const double r = tokens(j, match) / c;
             if (r > r_best) { r_best = r; b = j; }
+        }
+        if (b == 0 && n_prop > 0 && !why[0]) {   // drafting does not pay by what was measured: say the numbers it was weighed by
+            snprintf(why, sizeof(why), "spec window: 0 drafts of %d: 1 row %.0f us, 2 rows %.0f us, draft 1 holds %.2f", n_prop, cost_est(1), cost_est(2), q(1));
         }
         return b;
     }

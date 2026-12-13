@@ -302,24 +302,28 @@ bool ggml_cuda_ew_after_fork(const ggml_cgraph * cgraph, int i_src, int i_from, 
 }
 
 // fork: the chain after matvec node i as its epilogue (ggml_cuda_ew_epi, run by mmvq as it writes each row): ggml_cuda_ew_after_fork's run whose last
-// node is the matvec's rows [rows,1,1,1] and fits the epilogue's step and operand counts. A run of one node counts here (the launch is the kernel saved).
+// node is the matvec's [rows, columns] and fits the epilogue's step and operand counts. A run of one node counts here (the launch is the kernel saved).
+// Columns: one, or the few of a draft's verify call (the caller's limit); an operand holds one column for all or one per matvec column.
 bool ggml_cuda_ew_epi_build_fork(const ggml_cgraph * cgraph, int i, ggml_cuda_ew_epi & E, int & end) {
     const ggml_tensor * mm = cgraph->nodes[i];
-    const int64_t R = mm->ne[0];
-    if (ggml_nelements(mm) != R) {
+    const int64_t R = mm->ne[0], C = mm->ne[1];
+    if (ggml_nelements(mm) != R * C) {
         return false;
     }
     ewc_prog P;
-    if (!ggml_cuda_ew_after_fork(cgraph, i, i, P, end) || P.n_st > ggml_cuda_ew_epi::MAX_ST || P.ne[0] != R) {
+    if (!ggml_cuda_ew_after_fork(cgraph, i, i, P, end) || P.n_st > ggml_cuda_ew_epi::MAX_ST || P.ne[0] != R || P.ne[1] != C || P.nb[1] > INT32_MAX) {
         return false;
     }
     E = ggml_cuda_ew_epi{};
     for (int o = 0; o < EWC_MAX_OPD; ++o) {
         if (o >= 1 && !P.opd[o].p && !P.opd[o].nb[0]) { break; }   // past the used operands (a src operand has p == nullptr but its strides set)
-        if (o >= ggml_cuda_ew_epi::MAX_OPD || P.opd[o].nb[0] > INT32_MAX) { return false; }
+        if (o >= ggml_cuda_ew_epi::MAX_OPD || P.opd[o].nb[0] > INT32_MAX || P.opd[o].nb[1] > INT32_MAX) { return false; }
+        if (P.opd[o].p && (P.opd[o].ne[1] != 1 && P.opd[o].ne[1] != C)) { return false; }   // one column for all, or the matvec's
+        if (P.opd[o].p && (P.opd[o].ne[2] != 1 || P.opd[o].ne[3] != 1)) { return false; }
         E.o[o].p = P.opd[o].p;
         E.o[o].ne0 = P.opd[o].ne[0];
         E.o[o].nb0 = (int) P.opd[o].nb[0];
+        E.o[o].nb1 = P.opd[o].ne[1] == 1 ? 0 : (int) P.opd[o].nb[1];
     }
     for (int s = 0; s < P.n_st; ++s) {
         E.st[s].op = P.st[s].op; E.st[s].a = P.st[s].a; E.st[s].b = P.st[s].b; E.st[s].p0 = P.st[s].p0; E.st[s].p1 = P.st[s].p1;
@@ -327,5 +331,6 @@ bool ggml_cuda_ew_epi_build_fork(const ggml_cgraph * cgraph, int i, ggml_cuda_ew
     E.n_st = P.n_st;
     E.dst = P.dst;
     E.dst_nb0 = (int) P.nb[0];
+    E.dst_nb1 = (int) P.nb[1];
     return true;
 }

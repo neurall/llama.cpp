@@ -1,4 +1,5 @@
 #include "llama-kv-cache-kpool.h"
+#include "ggml-fork.h"
 
 #include "llama-impl.h"
 #include "llama-batch.h"
@@ -447,12 +448,23 @@ ggml_tensor * llama_kv_cache_kpool_context::kpool_access::gather_key_gate(ggml_t
     return ggml_get_rows(ctx, key_gate, idxs);
 }
 
+ggml_tensor * llama_kv_cache_kpool_context::kpool_access::store_key_gate(ggml_tensor * values, ggml_tensor * idxs) const {
+    GGML_ASSERT(values->ne[0] == key_gate->ne[0]);
+    return ggml_set_rows(ctx, key_gate, values, idxs);
+}
+
 ggml_tensor * llama_kv_cache_kpool_context::kpool_access::scatter_pooled(ggml_tensor * values, ggml_tensor * idxs) const {
     return ggml_set_rows(ctx, pooled, values, idxs);
 }
 
 ggml_tensor * llama_kv_cache_kpool_context::kpool_access::gather_pooled(ggml_tensor * idxs) const {
     return ggml_get_rows(ctx, pooled, idxs);
+}
+
+ggml_tensor * llama_kv_cache_kpool_context::kpool_access::index_pooled(ggml_tensor * q, ggml_tensor * weights, ggml_tensor * mask, ggml_tensor * idxs,
+                                                                        ggml_tensor * written) const {
+    GGML_ASSERT(written->data == pooled->data || written->view_src == pooled->view_src);
+    return ggml_lightning_indexer_rows(ctx, q, written, weights, mask, idxs);
 }
 
 llama_kv_cache_kpool_context::kpool_access llama_kv_cache_kpool_context::get_kpool_access(

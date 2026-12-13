@@ -187,5 +187,41 @@ int main() {
         assert(ggml_stream_graph_may_split(GGML_STREAMS_NODE_MAX) && !ggml_stream_graph_may_split(GGML_STREAMS_NODE_MAX + 1));
         printf("ok: side-stream scratch only for graphs the plan may split\n");
     }
+    {   // guard (topk_bell, 2026-12-13): a fusion that runs later nodes inside an earlier launch (the router kernel writes the picks' copy and the
+        // count-only bell: one unit with their writes and summed cost) moves no fork. Qwen4 no-draft trace: the shared expert's gate matvec started
+        // 4.1 us before the router kernel with and without it, its down matvec 41.4 against 41.6 us after; the "later side stream" read from the summed
+        // kernel times was the two streams overlapping more (648 us a token), the token itself was 0.8% shorter.
+        // buffers: 1 layer input, 2 logits, 3 picks, 4 weights, 5 picks' copy, 6 blocks, 7 GLU, 8 down, 9 routed sum, 10 shared GLU, 11 shared down, 12 out
+        std::vector<ggml_stream_unit> a = {
+            unit(0, false, 40, 1, {}),          // the layer input (hc mix)
+            unit(1, false, 25, 2, {1}),         // router matvec
+            unit(2, false, 34, 3, {2}),         // router top-k: picks (and weights, below)
+            unit(3, false,  7, 5, {3}),         // CONT of the picks
+            unit(4, false,  9, 6, {5}),         // count-only bell
+            unit(5, false, 85, 7, {1, 3}),      // expert gate/up
+            unit(6, false, 45, 8, {7, 6}),      // expert down
+            unit(7, false, 14, 9, {8, 4}),      // weighted sum
+            unit(8, true,  45, 10, {1}),        // shared expert gate/up
+            unit(9, true,  20, 11, {10}),       // shared expert down
+            unit(10, false, 20, 12, {9, 11}),   // join
+        };
+        a[2].writes.push_back({ 400, 500 });
+        std::vector<ggml_stream_unit> b = a;    // the same layer with CONT and bell inside the router launch
+        b[2].cost += a[3].cost + a[4].cost;
+        b[2].writes.insert(b[2].writes.end(), { a[3].writes[0], a[4].writes[0] });
+        b.erase(b.begin() + 3, b.begin() + 5);
+        const std::vector<uint8_t> ca(a.size(), 0), cb(b.size(), 0);
+        for (int k = 2; k <= GGML_STREAMS_MAX; ++k) {
+            const ggml_stream_plan pa = ggml_stream_plan_pick(a, ca, sw, k), pb = ggml_stream_plan_pick(b, cb, sw, k);
+            assert(ggml_stream_plan_check(a, ca, pa) && ggml_stream_plan_check(b, cb, pb));
+            assert(pa.stream[8] == 1 && pb.stream[6] == 1 && pa.stream[9] == 1 && pb.stream[7] == 1);     // the shared expert beside the routed chain, both
+            assert(waits_for(pa, 8) == 0 && waits_for(pb, 6) == 0);                                        // forked behind the layer input, both
+            assert(waits_for(pa, 9) == -1 && waits_for(pb, 7) == -1);
+            assert(waits_for(pa, 10) == 9 && waits_for(pb, 8) == 7);                                       // the join waits for the shared down, both
+            assert(pa.n_side == 2 && pb.n_side == 2 && pa.n_streams == pb.n_streams);
+            assert(pb.t_plan <= pa.t_plan && pb.t_serial == pa.t_serial);                                  // the estimate does not grow
+        }
+        printf("ok: a launch that takes later nodes in (router + picks' copy + bell) leaves the shared expert's fork where it was\n");
+    }
     return 0;
 }

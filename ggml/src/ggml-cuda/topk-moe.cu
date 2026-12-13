@@ -2,11 +2,14 @@
 #include "ggml-cuda/common.cuh"
 #include "ggml.h"
 #include "topk-moe.cuh"
+#include "../ggml-bell-fork.h"
 
 #include <cmath>
 #include <initializer_list>
 
 // Kernel config struct - passed by value to CUDA kernel
+struct topk_moe_config;
+thread_local topk_moe_config * g_topk_bell_fork = nullptr;
 struct topk_moe_config {
     bool  use_sigmoid;
     bool  use_sqrt_softplus;
@@ -15,6 +18,12 @@ struct topk_moe_config {
     int   n_groups;
     int   n_group_used;
     float norm_bias;
+    // fork: the count-only MoE bell after the router (every expert of the layer in its slots): the picks' copy (the CONT the bell reads), each pick's
+    // block (table[id], the bell's output) and the picks for the host's counts, written here: two launches less a MoE layer (fusion.cu finds the nodes)
+    const int32_t * bell_table = nullptr;
+    int32_t *       bell_cont  = nullptr;
+    int32_t *       bell_slots = nullptr;
+    ggml_bell *     bell       = nullptr;
 };
 
 // Warp-local softmax used for both the pre-top-k logits and the post-top-k delayed path.
@@ -266,10 +275,12 @@ __global__ void topk_moe_cuda(const float *         logits,
     float wt_sum = 0.f;
 
     float output_weights[experts_per_thread];
+    int   picks[experts_per_thread];   // fork: pick k in lane k % warp_size, as output_weights
 
 #pragma unroll
     for (int i = 0; i < experts_per_thread; i++) {
         output_weights[i] = 0.f;
+        picks[i]          = 0;
     }
 
     ggml_cuda_pdl_lc();
@@ -332,6 +343,7 @@ __global__ void topk_moe_cuda(const float *         logits,
 
         if ((k & (warp_size - 1)) == threadIdx.x) {
             output_weights[k / warp_size] = max_val;
+            picks[k / warp_size]          = max_expert;   // fork: for the bell below
         }
 
         if ((max_expert & (warp_size - 1)) == threadIdx.x) {
@@ -339,6 +351,25 @@ __global__ void topk_moe_cuda(const float *         logits,
             if (config.with_norm) {
                 wt_sum += max_val;
             }
+        }
+    }
+
+    // fork: count-only bell (as k_moe_bell with count_only). After the pick loop, each pick from its own lane: the table loads and the stores into the bell
+    // (host memory over the link) of all picks are in flight together. Inside the loop they ran one pick after another, behind each pick's reduce:
+    // +7.9 us a call on Qwen4, +5.7 us on OLMoE at 100 W (traces 2026-12-13), against ~3 us for the same stores in k_moe_bell
+    if (config.bell) {
+#pragma unroll
+        for (int i = 0; i < experts_per_thread; i++) {
+            const int k = i * warp_size + threadIdx.x;
+            if (k < n_expert_used) {
+                const int p = row * n_expert_used + k;
+                config.bell_cont[p]  = picks[i];
+                config.bell_slots[p] = config.bell_table[picks[i]];
+                config.bell->ids[p]  = picks[i];
+            }
+        }
+        if (row == 0 && threadIdx.x == 0) {
+            config.bell->n_tok = n_rows;
         }
     }
 
@@ -489,6 +520,14 @@ void ggml_cuda_op_topk_moe(ggml_backend_cuda_context &     ctx,
     config.n_groups          = args.n_groups;
     config.n_group_used      = args.n_group_used;
     config.norm_bias         = norm_bias;
+    {   // fork: a count-only bell set by fusion.cu for this call only (ggml_cuda_topk_moe_bell_set_fork)
+        extern thread_local topk_moe_config * g_topk_bell_fork;
+        if (g_topk_bell_fork) {
+            config.bell_table = g_topk_bell_fork->bell_table; config.bell_cont = g_topk_bell_fork->bell_cont;
+            config.bell_slots = g_topk_bell_fork->bell_slots; config.bell = g_topk_bell_fork->bell;
+            g_topk_bell_fork = nullptr;
+        }
+    }
 
     if (bias) {
         launch_topk_moe_cuda<true>(ctx, logits_d, weights_d, ids_d, bias_d, n_rows, n_experts, n_expert_used, clamp_val,
@@ -548,4 +587,11 @@ bool ggml_cuda_should_use_topk_moe(const ggml_tensor * gating_op,
     }
 
     return true;
+}
+
+// fork: the next ggml_cuda_op_topk_moe on this thread also writes a count-only bell (fusion.cu checked the nodes; no header edit)
+void ggml_cuda_topk_moe_bell_set_fork(const int32_t * table, int32_t * cont, int32_t * slots, void * bell) {
+    static thread_local topk_moe_config c;
+    c.bell_table = table; c.bell_cont = cont; c.bell_slots = slots; c.bell = (ggml_bell *) bell;
+    g_topk_bell_fork = &c;
 }

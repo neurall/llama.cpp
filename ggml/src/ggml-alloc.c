@@ -579,6 +579,10 @@ struct ggml_gallocr {
     uint64_t plan_clock;
 };
 
+// fork: a plan made for a graph of one shape (its ops, types, shapes, views, flags, op params and the backend of each tensor), kept so a graph of that shape
+// is placed again without planning: layer-major prompts alternate attention halves (two layer types) and FFN halves, every switch re-planned and the scheduler
+// synchronised all backends first (PC1 Qwen3.8 15.5k: 337 allocations a call, 15.3 s, 45 ms each). This keeps the
+// plans and checks the buffers still hold them
 #define GALLOC_PLANS_MAX 16
 struct galloc_plan {
     uint64_t sig, used;
@@ -1168,6 +1172,11 @@ static void ggml_gallocr_alloc_graph_impl(ggml_gallocr_t galloc, struct ggml_cgr
     }
 }
 
+// fork: ggml_gallocr_hold_grow_fork(1): a reserve that would free a buffer to grow it returns false instead, and ggml_gallocr_grow_refused_fork says so
+static int g_galloc_hold_grow = 0, g_galloc_grow_refused = 0;
+void ggml_gallocr_hold_grow_fork(int on) { g_galloc_hold_grow = on; g_galloc_grow_refused = 0; }
+int  ggml_gallocr_grow_refused_fork(void) { return g_galloc_grow_refused; }
+
 static bool ggml_gallocr_reserve_n_impl(
         ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids, bool no_alloc) {
     for (int i = 0; i < galloc->n_buffers; i++) { galloc->peak[i] = SIZE_MAX; }   // fork: the plan is rewritten below
@@ -1254,6 +1263,17 @@ static bool ggml_gallocr_reserve_n_impl(
             galloc->leaf_allocs[i].leaf.buffer_id = hn->buffer_id;
             galloc->leaf_allocs[i].leaf.addr = hn->addr;
             galloc->leaf_allocs[i].leaf.size_max = ggml_backend_buft_get_alloc_size(galloc->bufts[hn->buffer_id], leaf);
+        }
+    }
+
+    // fork: the pipeline's re-plan without a sync (ggml_backend_sched_alloc_splits): a graph of a new shape may move its tensors within the buffers, since every
+    // write into a card's graph memory is queued on that card's stream, but it may not free a buffer the cards still run on. Refused here, before any free.
+    if (g_galloc_hold_grow) {
+        for (int i = 0; i < galloc->n_buffers; i++) {
+            if (galloc->buffers[i] == NULL || galloc->ext_buf[i] != NULL) { continue; }   // nothing freed: a new buffer, or the lend rewrapped
+            for (int c = 0; c < galloc->buf_tallocs[i]->n_chunks; c++) {
+                if (ggml_dyn_tallocr_max_size(galloc->buf_tallocs[i], c) > ggml_vbuffer_chunk_size(galloc->buffers[i], c)) { g_galloc_grow_refused = 1; return false; }
+            }
         }
     }
 

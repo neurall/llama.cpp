@@ -12,3 +12,15 @@ static inline bool ggml_sched_cs_split_name(const char * name) { return strncmp(
 static inline bool ggml_sched_split_moe(bool mul_mat_id, bool cs_pass, bool expert_range, const char * name) {
     return (mul_mat_id && (cs_pass || expert_range)) || ggml_sched_cs_split_name(name) || strncmp(name, "ffn_moe_cs_rel-", 15) == 0;
 }
+
+// fork (bug-log 65): which graphs a card's first blocking input write of this graph waits for. The copy index's last user (n_copies back) always; after a re-plan
+// without a drain also the graph just before (another copy index): the new plan may lay this graph's inputs over its memory, and a blocking copy (a tensor the
+// CPU computed: the token and per-layer embeddings) is written at once on CUDA's per-thread stream, outside the card's stream order. Pure: tests/test-pass-fork.cpp.
+static inline int ggml_backend_sched_first_wait_copies_fork(int n_copies, int cur_copy, int prev_copy, bool replan_nosync, int out[2]) {
+    if (n_copies <= 1) { return 0; }
+    int n = 0;
+    out[n++] = cur_copy;
+    if (replan_nosync && prev_copy != cur_copy && prev_copy >= 0 && prev_copy < n_copies) { out[n++] = prev_copy; }
+    return n;
+}
+

@@ -12,11 +12,40 @@ static __global__ void argmax_f32(const float * __restrict__ x, int32_t * __rest
     int   argmax = -1;
     const float * rowx = x + row * ncols;
 
-    for (int32_t col = threadIdx.x; col < ncols; col += blockDim.x) {
-        const float val = rowx[col];
+    const auto take = [&](const float val, const int col) {
         if (val > maxval || (argmax < 0 && val == maxval)) {
             maxval = val;
             argmax = col;
+        }
+    };
+    // fork: one block reads the whole row, so a vocabulary row (248k logits, 1 MB) was bound by one load in flight per
+    // thread: 80 us a call on the decode's critical path. Four 16-byte loads in flight per thread; columns stay in
+    // increasing order per thread, so the first maximum still wins.
+    if (ncols % 4 == 0 && (reinterpret_cast<uintptr_t>(rowx) % 16) == 0) {
+        const float4 * rowv = reinterpret_cast<const float4 *>(rowx);
+        const int64_t nv = ncols / 4;
+        constexpr int unroll = 4;
+        int64_t i = threadIdx.x;
+        for (; i + (unroll - 1) * blockDim.x < nv; i += unroll * blockDim.x) {
+            float4 v[unroll];
+#pragma unroll
+            for (int u = 0; u < unroll; ++u) {
+                v[u] = rowv[i + u * blockDim.x];
+            }
+#pragma unroll
+            for (int u = 0; u < unroll; ++u) {
+                const int c = 4 * (int) (i + u * blockDim.x);
+                take(v[u].x, c); take(v[u].y, c + 1); take(v[u].z, c + 2); take(v[u].w, c + 3);
+            }
+        }
+        for (; i < nv; i += blockDim.x) {
+            const float4 v = rowv[i];
+            const int c = 4 * (int) i;
+            take(v.x, c); take(v.y, c + 1); take(v.z, c + 2); take(v.w, c + 3);
+        }
+    } else {
+        for (int32_t col = threadIdx.x; col < ncols; col += blockDim.x) {
+            take(rowx[col], col);
         }
     }
 

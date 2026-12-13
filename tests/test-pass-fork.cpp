@@ -570,6 +570,29 @@ static void test_ssd_rate() {
     report("no time or no bytes: 0", ppx_ssd_rate_gbs(0, 3, 1e6) == 0.0 && ppx_ssd_rate_gbs(1e9, 3, 0) == 0.0);
 }
 
+// bug-log 65 class "blocking input write over a running graph": a pipelined card's first blocking input write of a graph waits for the copy index's last user,
+// and after a layout change without a drain (re-plan, stored plan of another shape) also for the graph just before, whose memory the new layout may reuse
+static void test_first_wait_copies() {
+    int w[2];
+    bool ok = ggml_backend_sched_first_wait_copies_fork(1, 0, 0, true, w) == 0;                       // no pipeline: the stock drain elsewhere
+    ok = ok && ggml_backend_sched_first_wait_copies_fork(2, 1, 0, false, w) == 1 && w[0] == 1;          // same layout: only the copy index
+    ok = ok && ggml_backend_sched_first_wait_copies_fork(2, 1, 0, true, w) == 2 && w[0] == 1 && w[1] == 0;   // new layout: the graph before too
+    ok = ok && ggml_backend_sched_first_wait_copies_fork(4, 3, 2, true, w) == 2 && w[1] == 2;
+    ok = ok && ggml_backend_sched_first_wait_copies_fork(2, 0, 0, true, w) == 1;                        // the first graph: no graph before
+    ok = ok && ggml_backend_sched_first_wait_copies_fork(2, 1, -1, true, w) == 1;
+    // every layout change without a drain waits for every graph that may still run on the card: with n_copies graphs in flight at most, the two newest
+    for (int nc = 2; nc <= 4 && ok; ++nc) {
+        for (int cur = 0; cur < nc && ok; ++cur) {
+            const int prev = (cur + nc - 1) % nc;
+            const int n = ggml_backend_sched_first_wait_copies_fork(nc, cur, prev, true, w);
+            bool has_cur = false, has_prev = false;
+            for (int k = 0; k < n; ++k) { has_cur |= w[k] == cur; has_prev |= w[k] == prev; }
+            ok = has_cur && has_prev;
+        }
+    }
+    if (!ok) { printf("FAIL test_first_wait_copies\n"); n_failed++; } else { printf("ok   test_first_wait_copies\n"); }
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -589,6 +612,7 @@ int main(int argc, char ** argv) {
     test_no_zone_floor();
     test_call_lend_keep();
     test_ssd_rate();
+    test_first_wait_copies();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

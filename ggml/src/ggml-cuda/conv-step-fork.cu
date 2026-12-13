@@ -11,6 +11,7 @@
 #include "ggml-impl.h"
 
 #include <cstdlib>
+#include <vector>
 
 namespace {
 
@@ -67,11 +68,21 @@ static bool cs_is_view(const ggml_tensor * t) {
 
 namespace {
 
+constexpr int CS_MAX_BETWEEN = 16;   // unrelated nodes the step may run ahead of (another state's copies in GLM 3.5's graph)
+
 struct cs_match {
     const ggml_tensor * x = nullptr, * past = nullptr, * nw = nullptr, * cpy = nullptr, * conv = nullptr, * cell = nullptr, * w = nullptr;
     int last = -1, i_conv = -1;
     int64_t C = 0, S = 0, off = 0;
+    int i_cpy = -1, n_between = 0;
+    int between[CS_MAX_BETWEEN] = {};   // the non-view nodes between the concat and the last of cpy / conv that are not part of the step
 };
+
+static bool cs_overlap(const ggml_tensor * a, const ggml_tensor * b) {
+    if (!a || !b || !a->data || !b->data) { return false; }
+    const char * a0 = (const char *) a->data, * b0 = (const char *) b->data;
+    return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
+}
 
 static bool cs_on() {
     static const bool on = !getenv("GGML_CUDA_CONV_STEP") || atoi(getenv("GGML_CUDA_CONV_STEP")) != 0;
@@ -95,17 +106,18 @@ static bool cs_match_at(const ggml_cgraph * cgraph, int i, cs_match & m) {
             x->ne[3] != 1 || x->nb[0] != sizeof(float) || !ggml_is_contiguous(x)) {
         return false;
     }
-    // the next two non-view nodes: the state store cpy and the ssm_conv, in either order
+    // the state store cpy and the ssm_conv, in either order; other nodes in between are kept when they touch none of the step's tensors (checked below)
     const ggml_tensor * cpy = nullptr, * conv = nullptr;
-    int last = -1, i_conv = -1;
+    int last = -1, i_conv = -1, i_cpy = -1, n_between = 0;
+    int between[CS_MAX_BETWEEN];
     for (int j = i + 1; j < cgraph->n_nodes && (!cpy || !conv); ++j) {
         const ggml_tensor * t = cgraph->nodes[j];
         if (cs_is_view(t)) { continue; }
-        if (t->op == GGML_OP_CPY && !cpy && t->src[0]->view_src == x) { cpy = t; last = j; continue; }
+        if (t->op == GGML_OP_CPY && !cpy && t->src[0]->view_src == x) { cpy = t; last = j; i_cpy = j; continue; }
         if (t->op == GGML_OP_SSM_CONV && !conv && t->src[0] == x) { conv = t; last = j; i_conv = j; continue; }
-        return false;
-    }
-    if (!cpy || !conv) {
+        if (n_between == CS_MAX_BETWEEN) { return false; }
+        between[n_between++] = j;
+    }    if (!cpy || !conv) {
         return false;
     }
     // the store: the last n_cols columns of x, as [n_cols, C, S] contiguous rows into f32 cells [n_cols*C, S]
@@ -121,12 +133,21 @@ static bool cs_match_at(const ggml_cgraph * cgraph, int i, cs_match & m) {
     if (w->type != GGML_TYPE_F32 || w->ne[0] != n_conv || w->ne[1] != C || w->nb[0] != sizeof(float) || conv->type != GGML_TYPE_F32 || conv->ne[1] != 1) {
         return false;
     }
-    // nodes between that are not the three or views stop it (nothing else may run in between)
-    for (int j = i + 1; j < last; ++j) {
-        const ggml_tensor * t = cgraph->nodes[j];
-        if (t != cpy && t != conv && !cs_is_view(t)) { return false; }
+    // a node between now runs after the step's later nodes: it must not read what they write (the conv output; the cell when the store came after
+    // it), nor write what they read or write (x, the weights, the conv output; the cell when the store came after it). The concat at i ran first
+    // in the graph's order too. Views between are views of such nodes or of the step's tensors, checked through their sources.
+    int k = 0;
+    for (; k < n_between; ++k) {
+        const ggml_tensor * t = cgraph->nodes[between[k]];
+        const bool cpy_later = i_cpy > between[k];
+        bool ok = !cs_overlap(t, x) && !cs_overlap(t, w) && !cs_overlap(t, conv) && !(cpy_later && cs_overlap(t, cell));
+        for (int s = 0; s < GGML_MAX_SRC && ok; ++s) {
+            ok = !cs_overlap(t->src[s], conv) && !(cpy_later && cs_overlap(t->src[s], cell));
+        }
+        if (!ok) { return false; }
     }
-    m = { x, past, nw, cpy, conv, cell, w, last, i_conv, C, S, off };
+    m = { x, past, nw, cpy, conv, cell, w, last, i_conv, C, S, off, i_cpy, n_between };
+    for (k = 0; k < n_between; ++k) { m.between[k] = between[k]; }
     return true;
 }
 
@@ -152,7 +173,20 @@ int ggml_cuda_conv_step_keep_fork(const ggml_cgraph * cgraph, int i, const ggml_
 }
 
 // returns the nodes to skip after i (0: no fusion)
-int ggml_cuda_try_fuse_conv_step_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
+// the nodes to skip after i: all up to end when nothing else sits in between; else the step's nodes (cpy, conv, the epilogue run) marked done, 0
+static int cs_done(const cs_match & m, int i, int end, std::vector<bool> & nodes_fused) {
+    if (m.n_between == 0) {
+        return end - i;
+    }
+    nodes_fused[i] = true;
+    nodes_fused[m.i_cpy] = true;
+    nodes_fused[m.i_conv] = true;
+    for (int j = m.last + 1; j <= end; ++j) { nodes_fused[j] = true; }
+    return 0;
+}
+
+// with nodes between that are not part of the step: the step's nodes are marked in nodes_fused (the node loop skips them later) and 0 is returned
+int ggml_cuda_try_fuse_conv_step_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i, std::vector<bool> & nodes_fused) {
     cs_match m;
     if (!cs_on() || !cs_match_at(cgraph, i, m)) {
         return 0;
@@ -189,11 +223,17 @@ int ggml_cuda_try_fuse_conv_step_fork(ggml_backend_cuda_context & ctx, const ggm
         // the new column may be the output itself (an in-place residual add): thread (c, s) reads its element, then writes it
         const bool nw_own = nw->data == out->data && nw->nb[1] == sizeof(float) && out->nb[0] == sizeof(float) && ggml_nelements(out) == C*S &&
                             (S == 1 || nw->nb[2] == C*sizeof(float));
-        if (apart(x) && apart(cell) && apart(past) && (apart(nw) || nw_own)) {
+        bool epi_apart = true;   // nodes between run after the epilogue now: they must not touch its output
+        for (int k = 0; k < m.n_between && epi_apart; ++k) {
+            const ggml_tensor * t = cgraph->nodes[m.between[k]];
+            epi_apart = !cs_overlap(t, out);
+            for (int s = 0; s < GGML_MAX_SRC && epi_apart; ++s) { epi_apart = !cs_overlap(t->src[s], out); }
+        }
+        if (apart(x) && apart(cell) && apart(past) && (apart(nw) || nw_own) && epi_apart) {
             cs_kernel_epi<<<grid, 128, 0, ctx.stream()>>>(A, P);
-            return end - i;
+            return cs_done(m, i, end, nodes_fused);
         }
     }
     cs_kernel<<<grid, 128, 0, ctx.stream()>>>(A);
-    return m.last - i;
+    return cs_done(m, i, m.last, nodes_fused);
 }

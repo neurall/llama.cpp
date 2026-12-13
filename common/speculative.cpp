@@ -1,7 +1,7 @@
 #include "speculative.h"
 #include "llama-fork.h"   // fork API
 #include "spec-depth-fork.h"
-#include "spec-suffix-fork.h"
+#include "spec-nprev-fork.h"
 
 #include "common.h"
 #include "ggml.h"
@@ -2299,6 +2299,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 c.reserve((size_t) (this->params.n_max + 1) * n_embd);
             }
         }
+        // fork 2026-11-28: the default cap (3) became the bell's room: a verify call of depth + 1 tokens rings each layer once up to
+        // llama_bell_max_tok_fork tokens (Qwen3.8 10 picks: 6, depth 5); the server's depth tuner measures which depth is fastest within it.
+        // shortcut: an explicit --spec-draft-n-max equal to the default counts as unset.
         if (!chain_heads && !fold) {
             // and within the outputs the target context was created for (spec_depth_cap_fork): the server sizes them for the deepest bell
             // (common_speculative_n_max), another caller may not have
@@ -2991,10 +2994,12 @@ static bool common_speculative_is_lookup_fork(common_speculative_type t) {
 struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     common_params_speculative_ngram_mod params;
 
-    // fork: --moe spec-suffix=1: the proposal comes from the longest earlier copy of the text's end (common/spec-suffix-fork.h), n_match its shortest
+    // fork: --moe spec-nprev=1: the proposal comes from the longest earlier copy of the text's end (common/spec-nprev-fork.h), n_match its shortest
     // match, in place of the n-gram map
-    const bool suffix = [] { const char * o = llama_moe_get_opt("spec-suffix"); return o && std::atoi(o) > 0; }();
-    std::vector<spec_suffix_fork> sfx;
+    const bool longest = [] { const char * o = llama_moe_get_opt("spec-nprev"); return o && std::atoi(o) > 0; }();
+    // --moe spec-nprev=2: every copy found votes for what followed it, weighed by the acceptance its match length earned (spec_nprev_fork::vote)
+    const bool vote = [] { const char * o = llama_moe_get_opt("spec-nprev"); return o && std::atoi(o) >= 2; }();
+    std::vector<spec_nprev_fork> lookup;
 
     // shared across all sequences
     common_ngram_mod mod;
@@ -3036,10 +3041,10 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         }
 
         sinfos.resize(n_seq);
-        sfx.resize(n_seq);
-        for (auto & x : sfx) { x.configure(this->params.n_match, 64); }
+        lookup.resize(n_seq);
+        for (auto & x : lookup) { x.configure(this->params.n_match, 64); x.vote = vote; }
         if (g_spec_match_fork.size() < n_seq) { g_spec_match_fork.resize(n_seq, 0); }
-        if (suffix) { SPC_WRN("ngram-mod: proposals from the longest earlier copy of the text's end (match of %d tokens or more)\n", sfx.empty() ? 0 : sfx[0].min_match); }
+        if (longest) { SPC_WRN("ngram-mod: proposals from the longest earlier copy of the text's end (match of %d tokens or more)\n", lookup.empty() ? 0 : lookup[0].min_match); }
     }
 
     void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
@@ -3048,8 +3053,8 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         sinfo.i_last = 0;
         sinfo.n_draft_last = 0;
 
-        if (suffix) {
-            sfx[seq_id].sync(prompt.data(), prompt.size());
+        if (longest) {
+            lookup[seq_id].sync(prompt.data(), prompt.size());
             return;
         }
 
@@ -3086,8 +3091,8 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         sinfo.n_draft_last = 0;
         g_spec_match_fork[seq_id] = 0;
 
-        if (suffix) {
-            auto & x = sfx[seq_id];
+        if (longest) {
+            auto & x = lookup[seq_id];
             x.sync(prompt.data(), prompt.size());
             int match = 0;
             result.resize(std::max(0, (int) params.n_max));
@@ -3163,7 +3168,11 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     }
 
     void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
-        if (is_other || suffix) {   // fork: the suffix index is the text itself, nothing to reset
+        if (is_other) {
+            return;
+        }
+        if (longest) {   // fork: the nprev index is the text itself, nothing to reset; the vote learns its trust from the verify
+            lookup[seq_id].observe((int) sinfos[seq_id].n_draft_last, n_accepted);
             return;
         }
 

@@ -2,6 +2,7 @@
 
 #include "llama-arch.h"
 #include "llama-kvpad-fork.h"   // llama_kv_run_fork
+#include "llama-nextlayer-pred-fork.h"   // moe_pred_src
 #include "llama-batch.h"
 #include "llama-hparams.h"
 #include "llama-adapter.h"
@@ -1248,20 +1249,9 @@ struct llm_graph_context {
 
     ggml_backend_t backend_cpu; // TODO: needed by build_attn_mha, figure out a way to remove?
 
-    // MoE expert cache router predictor: predictions made at an earlier layer, keyed by target layer;
-    // trained (in the graph) once the target layer's router logits exist
-    struct moe_pred_src {
-        ggml_tensor *  w;                 // stacked [n_embd, n_expert * K]
-        ggml_tensor *  q;                 // its Q8_0 prediction copy (nullptr: predict from w)
-        ggml_tensor *  x;                 // the source layer's MoE input [n_embd, n_tokens]
-        ggml_tensor *  pred;              // stacked prediction [n_expert * K, n_tokens]
-        ggml_tensor *  mu;
-        ggml_backend_t backend;
-        int            K;
-        std::vector<ggml_tensor *> real;  // the target layers' router logits, collected in order
-    };
-    mutable std::map<int, moe_pred_src> moe_pred_srcs;                      // source layer ->
-    mutable std::map<int, std::vector<int>> moe_pred_todo;                  // target layer -> source layers
+    // fork: the MoE expert cache's next-layer router predictor, per graph (llama-nextlayer-pred-fork.h)
+    mutable llama_nextlayer_pred_srcs_fork moe_pred_srcs;   // source layer ->
+    mutable llama_nextlayer_pred_todo_fork moe_pred_todo;   // target layer -> source layers
     // LLAMA_MOE_DEFER: layer L's deferred host experts (weighted sum), added to the next MoE layer's output
     mutable ggml_tensor * moe_defer_pending = nullptr;
 

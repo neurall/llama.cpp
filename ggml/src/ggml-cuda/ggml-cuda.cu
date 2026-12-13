@@ -1,3 +1,8 @@
+#if defined(__linux__)
+#ifdef __linux__
+#include <execinfo.h>
+#endif
+#endif
 #include "../ggml-evlog-fork.h"
 #include "ggml-fork.h"   // fork API
 #if defined(__linux__)
@@ -19,9 +24,12 @@
 #include "ggml-streams-fork.h"
 #include "ggml-op-slots-fork.h"
 #include "ggml-cuda/q8reuse-fork.h"
+#include "ggml-cuda/fuse-why-fork.h"
 extern "C" { GGML_API void ggml_gallocr_set_spread_fork(int n_nodes, size_t max_node_bytes, bool host_too); }   // ggml-alloc.c (fork, declared here: no header edit)
 static constexpr int    Q8R_LANES = 8, Q8R_SLOTS = 8;   // a lane per stream of the plan (GGML_STREAMS_MAX, ggml-streams-fork.h)
 static constexpr size_t Q8R_SLOT_BYTES = 16384;
+static constexpr size_t Q8R_CNT = 4096;   // a lane's counters for kernels that write a q8_1 copy beside their output (q8_tail_fork), after the slots
+static constexpr size_t Q8R_BUF_BYTES = (size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES + (size_t) Q8R_LANES * Q8R_CNT * sizeof(unsigned);
 static bool ggml_cuda_q8_reuse_on() { static const bool on = !getenv("GGML_CUDA_Q8_REUSE") || atoi(getenv("GGML_CUDA_Q8_REUSE")) != 0; return on; }   // on unless GGML_CUDA_Q8_REUSE=0 (2026-11-19: with the hc fuse +2 t/s Qwen3.8 decode)
 #include "ggml-cuda/graph.cuh"
 #include "ggml-cuda/acc.cuh"
@@ -484,6 +492,19 @@ static void ggml_cuda_probe_child() {
 static ggml_cuda_device_info ggml_cuda_init() {
     // fork: ggml-base and this backend must agree on the tbq3_0 block (QK_TBQ3_FORK, cmake GGML_TBQ3_QK), else the blocks are read at the wrong size
     GGML_ASSERT(ggml_blck_size(GGML_TYPE_TBQ3_0) == QK_TBQ3_0 && ggml_type_size(GGML_TYPE_TBQ3_0) == sizeof(block_tbq3_0));
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    // fork: the driver's launch queues at their largest (read once, before the driver starts; a value the user set stays). A prompt pass that is no CUDA
+    // graph (its shape changes with the cells) queues ~4000 launches a card; past the default queue the host blocked in cuLaunchKernel until the card
+    // drained, so under the micro-batch pipeline the next pass reached the first card late: Qwen4 16k two cards, passes of 4096, 5598 / 6639 -> 6357 / 7525
+    // prompt t/s (requests 1 / 2, 2026-12-12)
+    if (getenv("CUDA_SCALE_LAUNCH_QUEUES") == nullptr) {
+#ifdef _WIN32
+        _putenv_s("CUDA_SCALE_LAUNCH_QUEUES", "4x");
+#else
+        setenv("CUDA_SCALE_LAUNCH_QUEUES", "4x", 0);
+#endif
+    }
+#endif
     ggml_cuda_probe_child();
     ggml_cuda_device_info info = {};
 
@@ -5090,7 +5111,7 @@ static size_t ggml_backend_cuda_nodes_scratch_fork(int device, const ggml_tensor
     bool has_mm = false;
     for (int i = 0; i < n && !has_mm; ++i) { has_mm = nodes[i]->op == GGML_OP_MUL_MAT || nodes[i]->op == GGML_OP_MUL_MAT_ID; }
     if (has_mm && ggml_cuda_q8_reuse_on()) {
-        need += GGML_PAD((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES, 256);   // the q8 reuse slots stay taken under every node of the graph
+        need += GGML_PAD(Q8R_BUF_BYTES, 256);   // the q8 reuse slots stay taken under every node of the graph
     }
     if (n > 1) {   // the side streams' pieces stay at the top of the region until the streams are joined (ggml_cuda_pool_scratch_side), in a graph the plan may split
         need += ggml_stream_side_room(ggml_cuda_streams_fork(), side, ggml_cuda_stream_node_max_fork(nodes, n));
@@ -6038,7 +6059,18 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
     ggml_cuda_set_device(cuda_ctx->device);   // fork (bug-log 54): this card's stream; code before can leave another card current (test-cuda-device-fork)
 
+    // dev (GGML_SYNC_BT=ms): the callers of every wait of that many ms or more, to stderr (which host wait keeps two cards from overlapping)
+    static const int sync_bt_ms = getenv("GGML_SYNC_BT") ? atoi(getenv("GGML_SYNC_BT")) : 0;
+    const int64_t sync_t0 = sync_bt_ms > 0 ? ggml_time_us() : 0;
     CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+    if (sync_bt_ms > 0 && ggml_time_us() - sync_t0 >= (int64_t) sync_bt_ms * 1000) {
+        fprintf(stderr, "GGML_SYNC_BT: CUDA%d waited %.1f ms\n", cuda_ctx->device, (ggml_time_us() - sync_t0) / 1000.0);
+#ifdef __linux__
+        void * bt[24];
+        const int nbt = backtrace(bt, 24);
+        backtrace_symbols_fd(bt, nbt, 2);
+#endif
+    }
     if (g_xstage_n_retired.load(std::memory_order_relaxed) > 0) { ggml_cuda_xstage_reap(cuda_ctx->device); }
 
     GGML_UNUSED(backend);
@@ -6668,7 +6700,7 @@ static void ggml_cuda_scratch_check_end_fork(int device, const ggml_cgraph * cgr
     // the q8 reuse slots are taken at the graph's start and sit under every node: a node without a product is computed without them (bug-log 53:
     // every such node read "took 1048576, computed 0" and hid the real mismatches)
     if (!has_mm && g_q8r_buf[device] != nullptr) {
-        computed += GGML_PAD((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES, 256);
+        computed += GGML_PAD(Q8R_BUF_BYTES, 256);
     }
     if (took == computed) {
         return;
@@ -6750,6 +6782,21 @@ void * ggml_cuda_q8_reuse_fork(int device, int lane, const void * src, const int
         if (n_all % 20000 == 0) { GGML_LOG_WARN("q8 reuse: %llu of %llu matvec inputs reused\n", (unsigned long long) n_hit, (unsigned long long) n_all); }
     }
     return g_q8r_buf[device] + ((size_t) lane * Q8R_SLOTS + slot) * Q8R_SLOT_BYTES;
+}
+
+// a lane's zeroed counters (n of them) for a kernel that writes a q8_1 copy beside its output; zeroed once a graph, each kernel leaves them zero
+static uint32_t g_q8r_cnt_zeroed[GGML_CUDA_MAX_DEVICES] = {};
+unsigned * ggml_cuda_q8_cnt_fork(ggml_backend_cuda_context & ctx, size_t n) {
+    const int device = ctx.device, lane = ctx.curr_stream_no;
+    if (g_q8r_buf[device] == nullptr || n > Q8R_CNT || lane < 0 || lane >= Q8R_LANES) {
+        return nullptr;
+    }
+    unsigned * cnt = (unsigned *) (g_q8r_buf[device] + (size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES) + (size_t) lane * Q8R_CNT;
+    if (!(g_q8r_cnt_zeroed[device] >> lane & 1u)) {
+        CUDA_CHECK(cudaMemsetAsync(cnt, 0, Q8R_CNT * sizeof(unsigned), ctx.stream()));
+        g_q8r_cnt_zeroed[device] |= 1u << lane;
+    }
+    return cnt;
 }
 
 void ggml_cuda_q8_written_fork(int device, const ggml_tensor * t) {
@@ -7044,9 +7091,12 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             bool q8r_mm = false;
             for (int k = 0; k < cgraph->n_nodes && !q8r_mm; ++k) { q8r_mm = cgraph->nodes[k]->op == GGML_OP_MUL_MAT || cgraph->nodes[k]->op == GGML_OP_MUL_MAT_ID; }
             if (q8r_mm && ggml_cuda_q8_reuse_on()) {   // the same test as the scratch mirror (ggml_backend_cuda_nodes_scratch_fork), so the region holds it
-                g_q8r_buf[cuda_ctx->device] = q8r_alloc.alloc((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES);
+                g_q8r_buf[cuda_ctx->device] = q8r_alloc.alloc(Q8R_BUF_BYTES);
                 g_q8r[cuda_ctx->device].reset();
+                g_q8r_cnt_zeroed[cuda_ctx->device] = 0;
             }
+            const bool fuse_why_on = ggml_cuda_fuse_why_fork::wanted(cuda_ctx->device, cgraph);   // fork, dev (fuse-why-fork.h): a new graph size only
+            ggml_cuda_fuse_why_fork fuse_why;
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
                 g_cuda_oom_node = node;
@@ -7150,6 +7200,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 
                 if (nodes_fused[i]) {
                     // the node was handled by a fusion together with a future consumer
+                    if (fuse_why_on) { ++fuse_why.fused[std::string(ggml_op_desc(node)) + " (with a later consumer) " + ggml_cuda_fuse_why_fork::shape(node)]; }
                     sp_after(i, 0, nodes_fused, fused_was);
                     continue;
                 }
@@ -7159,6 +7210,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 }
 
                 if (nodes_to_skip != 0) {
+                    if (fuse_why_on) { fuse_why.group(cgraph, i, std::min(i + nodes_to_skip, cgraph->n_nodes - 1)); }
                     for (int k = 1; k <= nodes_to_skip && i + k < cgraph->n_nodes; ++k) { ggml_cuda_q8_written_fork(cuda_ctx->device, cgraph->nodes[i + k]); }
                     ggml_cuda_q8_revive_fork();   // a slot the fused kernel filled stays valid
                     sp_after(i, nodes_to_skip, nodes_fused, fused_was);
@@ -7192,6 +7244,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 // fork diagnostics: GGML_NVTX=2 puts an NVTX range around every node, so Nsight Systems shows which op holds the host thread inside a launch
                 static const bool nvtx_nodes = getenv("GGML_NVTX") && atoi(getenv("GGML_NVTX")) == 2;
                 if (nvtx_nodes) { char nb[128]; snprintf(nb, sizeof nb, "NODE %s %s", ggml_op_desc(node), node->name); nvtxRangePushA(nb); }
+                if (fuse_why_on) { fuse_why.lone(cgraph, i); }
                 bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
                 if (nvtx_nodes) { nvtxRangePop(); }
                 if (check_node) { ggml_cuda_scratch_check_end_fork(cuda_ctx->device, cgraph, (int) i, 1, check_saved); }
@@ -7206,6 +7259,12 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                }
             }
             sp_join();
+            if (fuse_why_on) {   // once per graph size on a device (a graph of the same size is the same graph: the first 24 sizes)
+                if (ggml_cuda_fuse_why_fork::claim(cuda_ctx->device, cgraph)) {
+                    GGML_LOG_WARN("fuse why: device %d graph of %d nodes\n", cuda_ctx->device, cgraph->n_nodes);
+                    for (const std::string & l : fuse_why.report(40)) { GGML_LOG_WARN("fuse why: %s\n", l.c_str()); }
+                }
+            }
             if (rec_on) {
                 rec_new.n_nodes = cgraph->n_nodes;
                 std::lock_guard<std::mutex> lock(g_cuda_stream_rec_mtx);
@@ -7587,8 +7646,37 @@ static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_ev
     }
 }
 
+// fork: views (view, reshape, permute, transpose) that read only leaves or other such views compute nothing and wait on nothing: moved to the front of the
+// graph, so they no longer sit inside the patterns the fusers match. The KV cache's per-layer tensors are views of a pooled buffer, so each store had a
+// VIEW node (cache_k_lN) between its data and its SET_ROWS: rope + set_rows, the Hadamard rotation chains and the value stores never fused (MiMo decode).
+static void ggml_cuda_hoist_leaf_views_fork(ggml_cgraph * cgraph) {
+    std::unordered_set<const ggml_tensor *> in_graph, hoisted;
+    for (int i = 0; i < cgraph->n_nodes; ++i) { in_graph.insert(cgraph->nodes[i]); }
+    std::vector<ggml_tensor *> front, rest;
+    front.reserve(cgraph->n_nodes); rest.reserve(cgraph->n_nodes);
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        ggml_tensor * t = cgraph->nodes[i];
+        bool leafy = t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE;
+        for (int s = 0; s < GGML_MAX_SRC && leafy; ++s) {
+            leafy = !t->src[s] || !in_graph.count(t->src[s]) || hoisted.count(t->src[s]);
+        }
+        if (leafy) { hoisted.insert(t); front.push_back(t); } else { rest.push_back(t); }
+    }
+    if (front.empty()) {
+        return;
+    }
+    int k = 0;
+    for (ggml_tensor * t : front) { cgraph->nodes[k++] = t; }
+    for (ggml_tensor * t : rest)  { cgraph->nodes[k++] = t; }
+}
+
 static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+
+    static const bool hoist = !getenv("GGML_CUDA_HOIST_VIEWS") || atoi(getenv("GGML_CUDA_HOIST_VIEWS")) != 0;
+    if (hoist) {
+        ggml_cuda_hoist_leaf_views_fork(cgraph);
+    }
 
     if (!ggml_cuda_fusion_disabled()) {
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.

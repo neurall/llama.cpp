@@ -206,7 +206,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-hotship-fork.cpp)         # where the shipped hot map is read: beside the program, or --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h), no GPU
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
     llama_build_and_test(test-spec-window-fork.cpp)     # the lookup draft's verify window per round (common/spec-depth-fork.h, spec_window_fork), a simulated slot, no GPU
-    llama_build_and_test(test-spec-suffix-fork.cpp)     # the suffix lookup draft (common/spec-suffix-fork.h) against a search of the whole history, no GPU
+    llama_build_and_test(test-spec-nprev-fork.cpp)     # the nprev lookup draft (common/spec-nprev-fork.h) against a search of the whole history, no GPU
     if (NOT GGML_BACKEND_DL)   # it computes a graph with the CPU backend directly (ggml_graph_compute_with_ctx): not linkable when the CPU backends load at run time
     llama_build_and_test(test-msa-gather-fork.cpp)       # the MSA decode gather reads cells by their own stride (src/llama-msa-gather-fork.h), CPU only
     endif()
@@ -236,6 +236,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-spare-fork.cpp)   # the prompt cache's spare buffer: when to prepare one, when a save takes it (tools/server/server-spare-fork.h), no GPU
     llama_build_and_test(test-gpu-fork.cpp LINK llama)
     llama_build_and_test(test-split-fork.cpp)
+    llama_build_and_test(test-layerinp-fork.cpp)   # the layer-input buffer's touched rows the RAM pool is asked for (src/llama-layerinp-fork.h), no GPU
     llama_build_and_test(test-rls-fork.cpp)   # the planner's estimator (src/llama-rls-fork.h)
     llama_build_and_test(test-bugreplay-fork.cpp)   # the known bad splits, passes and paths of fork/docs/bug-log.md replayed (a known failure stays printed), no GPU
     llama_build_and_test(test-planner-replay-fork.cpp)   # the planner's replay gate (built-in GLM 12k medians; fork/planner_events.py for the logs)
@@ -269,6 +270,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-fetchlist-fork.cpp)        # the predictor's ordered fetch list (src/llama-moe-fetchlist-fork.h)
     llama_build_and_test(test-moestate-route-fork.cpp)    # the state file split: heat keys in a shared file, the rest per hardware (src/llama-moestate-route-fork.h)
     llama_build_and_test(test-kvtier-fork.cpp)
+    llama_build_and_test(test-hcmix-pick-fork.cpp)
     llama_build_and_test(test-sparsegate-fork.cpp)      # the sparse attention gate from the probe and the measured lists (src/llama-sparsegate-fork.h)
     llama_build_and_test(test-tbq-fork.cpp)            # TBQ3_0 3-bit KV format (ggml/src/ggml-tbq-fork.h): error against a uniform grid, cells, int8 levels
     llama_build_and_test(test-fork-off.cpp)

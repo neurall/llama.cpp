@@ -381,12 +381,14 @@ static __global__ void rope_vision(const T *            x,
 
 // fork: values per block of the fused quantized cache: 32 for q8_0 / q4_0, QK_TBQ3_0 for tbq3_0
 template <typename B>
-static constexpr int rope_quant_qk = std::is_same_v<B, block_tbq3_0> ? QK_TBQ3_0 : QK8_0;
+static constexpr int rope_quant_qk = std::is_same_v<B, float> ? 1 : std::is_same_v<B, block_tbq3_0> ? QK_TBQ3_0 : QK8_0;   // float: a plain f32 row (the query)
 
 // fork: the q8_0 / q4_0 / tbq3_0 block set-rows.cu writes (cpy-utils.cuh), the same function so a fused write is the unfused one bit for bit
 template <typename B>
 static __device__ __forceinline__ void rope_quantize_block(const float * x, B * y) {
-    if constexpr (std::is_same_v<B, block_q8_0>) {
+    if constexpr (std::is_same_v<B, float>) {
+        *y = *x;
+    } else if constexpr (std::is_same_v<B, block_q8_0>) {
         quantize_f32_q8_0_block(x, y);
     } else if constexpr (std::is_same_v<B, block_q4_0>) {
         quantize_f32_q4_0_block(x, y);
@@ -469,7 +471,7 @@ static __global__ void rope_set_rows_quant(const float *        x,
     rope_hadamard_row(s_row, ne00, n_rot, rot_scale, threadIdx.x, blockDim.x);
 
     constexpr int qk = rope_quant_qk<B>;
-    B * d = dst + row_indices[i2]*set_rows_stride + (int64_t) i1*(ne00/qk);
+    B * d = dst + (row_indices ? row_indices[i2] : i2)*set_rows_stride + (int64_t) i1*(ne00/qk);   // no row indices: token i2's row (a contiguous f32 out)
     for (int ib = threadIdx.x; ib < ne00/qk; ib += blockDim.x) {
         rope_quantize_block(s_row + ib*qk, d + ib);
     }
@@ -680,7 +682,8 @@ template <bool forward>
 void ggml_cuda_op_rope_impl(ggml_backend_cuda_context & ctx,
                             ggml_tensor *               dst,
                             const ggml_tensor *         set_rows = nullptr,
-                            const int                   n_rot    = 0) {   // fork: the Hadamard rotation between rope and set_rows (fused)
+                            const int                   n_rot    = 0,     // fork: the Hadamard rotation between rope and set_rows (fused)
+                            ggml_tensor *               rot_out  = nullptr) {   // fork: rope + rotation into this f32 tensor (no set_rows)
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * src2 = dst->src[2];
@@ -772,7 +775,11 @@ void ggml_cuda_op_rope_impl(ggml_backend_cuda_context & ctx,
     ggml_rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow, ggml_rope_get_truncate(dst), corr_dims.v);
 
     // compute
-    if (dst_type == GGML_TYPE_Q8_0 || dst_type == GGML_TYPE_Q4_0 || dst_type == GGML_TYPE_TBQ3_0) {   // fork: fused into a quantized cache (ggml_cuda_should_fuse_rope_set_rows)
+    if (rot_out != nullptr) {   // fork: rope + the Hadamard rotation of a quantized cache, f32 out (the query: ggml_cuda_fuse_rope_hdmd_q_fork)
+        GGML_ASSERT(set_rows == nullptr && n_rot > 0 && src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && !is_mrope && !is_vision && src0->ne[3] == 1);
+        rope_set_rows_quant_cuda((const float *) src0_d, (float *) rot_out->data, ne00, ne01, s01, s02, n_dims, n_offs, nr, pos, freq_scale, freq_base,
+                                 ext_factor, attn_factor, corr_dims, freq_factors, nullptr, ne00*ne01, is_neox, n_rot, stream);
+    } else if (dst_type == GGML_TYPE_Q8_0 || dst_type == GGML_TYPE_Q4_0 || dst_type == GGML_TYPE_TBQ3_0) {   // fork: fused into a quantized cache (ggml_cuda_should_fuse_rope_set_rows)
         GGML_ASSERT(set_rows != nullptr && src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && !is_mrope && !is_vision);
         if (dst_type == GGML_TYPE_Q8_0) {
             rope_set_rows_quant_cuda((const float *) src0_d, (block_q8_0 *) dst_d, ne00, ne01, s01, s02, n_dims, n_offs, nr, pos, freq_scale, freq_base,
@@ -915,6 +922,29 @@ void ggml_cuda_op_rope_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst) 
 
 void ggml_cuda_op_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rope, ggml_tensor * set_rows, int n_rot) {
     ggml_cuda_op_rope_impl<true>(ctx, rope, set_rows, n_rot);
+}
+
+// fork: ROPE + RESHAPE + MUL_MAT(Hadamard) + RESHAPE (the query of a quantized cache): the rotated rope rows into out (the MUL_MAT)
+void ggml_cuda_op_rope_hdmd_f32_fork(ggml_backend_cuda_context & ctx, ggml_tensor * rope, ggml_tensor * out, int n_rot) {
+    ggml_cuda_op_rope_impl<true>(ctx, rope, nullptr, n_rot, out);
+}
+
+// fork: MUL_MAT(Hadamard) + RESHAPE + VIEW + SET_ROWS (the value of a quantized cache, no rope): x [ne00, ne01, tokens] contiguous f32, rotated and
+// quantized into the cache rows, the rope kernel's staging with no rotary dims
+void ggml_cuda_op_hdmd_set_rows_fork(ggml_backend_cuda_context & ctx, const float * x, int64_t ne00, int64_t ne01, int64_t ne02, const ggml_tensor * set_rows, int n_rot) {
+    const int64_t * row_indices = (const int64_t *) set_rows->src[1]->data;
+    const int64_t   stride      = set_rows->nb[1] / ggml_type_size(set_rows->type);
+    const rope_corr_dims corr_dims = {};
+    const int nr = (int) (ne01*ne02);
+#define HDMD_V(B) rope_set_rows_quant_cuda(x, (B *) set_rows->data, (int) ne00, (int) ne01, (int) ne00, (int) (ne00*ne01), 0, 0, nr, nullptr, 1.0f, 1.0f, \
+                                           0.0f, 1.0f, corr_dims, nullptr, row_indices, stride, false, n_rot, ctx.stream())
+    switch (set_rows->type) {
+        case GGML_TYPE_Q8_0:   HDMD_V(block_q8_0);   break;
+        case GGML_TYPE_Q4_0:   HDMD_V(block_q4_0);   break;
+        case GGML_TYPE_TBQ3_0: HDMD_V(block_tbq3_0); break;
+        default: GGML_ABORT("hdmd set_rows: q8_0, q4_0 or tbq3_0");
+    }
+#undef HDMD_V
 }
 
 // fused RMS_NORM + MUL + ROPE (+ VIEW + SET_ROWS)

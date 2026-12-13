@@ -1588,6 +1588,8 @@ struct ggml_cuda_mm_fusion_args_host {
     const ggml_tensor * shared_gate = nullptr;
     ggml_tensor * shared_dst = nullptr;
     const ggml_cuda_ew_epi * epi = nullptr;   // fork
+    void * q8_out = nullptr;      // fork: the GLU output's q8_1 copy, written beside it for the matvec that reads it (ggml_cuda_q8_producer_slot_fork)
+    unsigned * q8_cnt = nullptr;  // fork: zeroed counters, one a 32-row group a channel (ggml_cuda_q8_cnt_fork)
 };
 struct ggml_cuda_mm_fusion_args_device {
     const void * x_bias = nullptr;
@@ -1601,6 +1603,8 @@ struct ggml_cuda_mm_fusion_args_device {
     const void * shared_gate = nullptr;
     float * shared_dst = nullptr;
     uint32_t shared_stride_col_dst = 0;
+    void * q8_out = nullptr;       // fork: see the host struct
+    unsigned * q8_cnt = nullptr;
 };
 struct ggml_cuda_kernel_launch_params {
     dim3 block_nums;

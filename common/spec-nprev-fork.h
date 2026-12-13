@@ -1,0 +1,213 @@
+// fork: a lookup draft from the longest earlier copy of the text's end (no model, no card). Every three tokens in a row of the history (the prompt, then
+// the reply) are indexed with the WAYS newest places they ended at. A proposal takes the places where the last three tokens ended before, counts how many
+// tokens back each agrees with the end of the text, and proposes what followed the longest one (the newest of equals). It also says how long that match
+// was: a long match holds far more often than a short one, so the verify window is sized by it (spec_window_fork, common/spec-depth-fork.h).
+// Against the n-gram map (ngram-mod): that one keeps one follower per n-gram and no match length, so the last writer of a short n-gram decides the draft
+// and a 3-token match weighs as much as a 40-token one.
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+struct spec_nprev_fork {
+    static constexpr int WAYS = 4;    // places kept per three tokens, newest first
+    static constexpr int WAYS6 = 16;  // places kept per six tokens: cold reads the WAYS newest, hot all of them (a copy far back in the prompt whose six
+                                      // tokens came again in short pieces since)
+    static constexpr int N_CAND = 1 + WAYS6 + WAYS;   // copies a proposal weighs at most: the cursor and both indexes
+
+    int                  min_match = 3;    // shorter matches propose nothing (three tokens is what the index holds)
+    int                  max_match = 64;   // tokens a match is counted back at most
+    std::vector<int32_t> hist;
+
+    template <int W> struct slot_t {
+        uint64_t key = 0;        // 0: empty
+        uint32_t pos[W] = {};
+        uint8_t  n = 0;
+    };
+    using slot  = slot_t<WAYS>;
+    using slot6 = slot_t<WAYS6>;
+    std::vector<slot> table;    // places where three tokens in a row ended
+    std::vector<slot6> table6;   // places where six tokens in a row ended: in code, three-token runs (indentation, braces) repeat so often that their
+                                // WAYS places fill with short recent copies and miss the long one; six tokens find it first
+    size_t            mask = 0;
+    bool              vote = false;      // --moe spec-nprev=2: every copy votes for what followed it, weighed by the trust its match length earned
+    double            trust[5] = { 0.45, 0.55, 0.70, 0.80, 0.90 };   // [match length 3, 4-5, 6-11, 12-23, 24+]: share of drafted tokens accepted (learned)
+    double            floor_p = 0.35;    // a draft goes on while the chance all its tokens are accepted stays above this
+    int               last_bucket = -1;  // the bucket of the last vote's draft: observe() teaches it
+    double            heat = 0.0;        // the vote's recent accepted share (fast average): cold (< HOT) counts only copies of 6+ tokens from the cursor and
+                                         // the six-token index; hot (a quoted stretch, e.g. code the reply copies) adds 3-token copies from the three-token index
+    static constexpr double HOT = 0.4;
+    bool              cursor_on = true;   // the copy the last proposal followed is tried first, moved on by the tokens since
+    size_t            cur_end = 0, cur_at = 0;   // that copy's end, and the history's end then (0: none)
+
+    void configure(int n_min, int n_max) {
+        min_match = std::max(3, n_min);
+        max_match = std::max(min_match, n_max);
+    }
+    void reset() { hist.clear(); table.clear(); table6.clear(); mask = 0; cur_at = 0; }
+
+    // the history becomes these tokens: what it shares with them stays indexed, the rest is dropped and added
+    void sync(const int32_t * tok, size_t n) {
+        size_t same = 0;
+        const size_t lim = std::min(n, hist.size());
+        while (same < lim && hist[same] == tok[same]) { ++same; }
+        if (same < hist.size()) {   // a cut (another request, an edited prompt): the kept part is indexed again, so no slot holds a place of the dropped part
+            hist.resize(same);
+            cur_at = 0;
+            build();
+        }
+        for (size_t i = same; i < n; ++i) { push(tok[i]); }
+    }
+
+    static int bucket(int len) { return len < 4 ? 0 : len < 6 ? 1 : len < 12 ? 2 : len < 24 ? 3 : 4; }
+
+    // a verify of the last vote's draft: n_drafted offered, n_accepted taken. Accepted tokens are successes, the first refused one a failure
+    void observe(int n_drafted, int n_accepted) {
+        if (last_bucket < 0 || n_drafted <= 0) { return; }
+        const int tried = std::min(n_drafted, n_accepted + 1);
+        const double rate = (double) n_accepted / tried;
+        trust[last_bucket] += 0.05 * (rate - trust[last_bucket]);
+        heat += 0.25 * (rate - heat);
+        last_bucket = -1;
+    }
+
+    // up to max_k tokens that followed the longest earlier copy of the history's end with id_last after it (the token sampled last, not in the history
+    // yet); returns how many, 0: no match of min_match tokens. match: tokens the copy agrees with
+    int propose(int32_t id_last, int max_k, int32_t * out, int * match) {
+        if (match) { *match = 0; }
+        if (max_k <= 0 || hist.size() < 3 || table.empty()) { return 0; }
+        hist.push_back(id_last);   // only the end being matched: not indexed, taken off again
+        const size_t cur = hist.size() - 1;
+        int    best_len = 0;
+        size_t best_end = 0;
+        size_t cand_p[N_CAND]; int cand_len[N_CAND]; int n_cand = 0;   // every distinct copy found (the vote reads them all)
+        const auto eval = [&](size_t p) {
+            if (p >= cur) { return; }
+            for (int c = 0; c < n_cand; ++c) { if (cand_p[c] == p) { return; } }
+            int len = 0;
+            while (len < max_match && len <= (int) p && hist[p - len] == hist[cur - len]) { ++len; }
+            if (len >= (vote && heat < HOT ? std::max(min_match, 6) : min_match)) { cand_p[n_cand] = p; cand_len[n_cand] = len; ++n_cand; }
+            if (len > best_len) { best_len = len; best_end = p; }   // first found keeps equals: the cursor, then the newest
+        };
+        if (cursor_on && cur_at > 0 && cur > cur_at && cur - cur_at <= 256) { eval(cur_end + (cur - cur_at)); }
+        if (cur >= 5 && (vote || best_len < max_match)) {
+            if (const slot6 * s6 = find(table6, key6_at(cur))) {
+                const int n_read = vote && heat >= HOT ? s6->n : std::min<int>(s6->n, WAYS);
+                for (int w = 0; w < n_read; ++w) { eval(s6->pos[w]); }
+            }
+        }
+        if ((vote && heat >= HOT) || (!vote && best_len < max_match)) {
+            if (const slot * s = find(table, key_at(cur))) { for (int w = 0; w < s->n; ++w) { eval(s->pos[w]); } }
+        }
+        int k = 0;
+        if (vote && n_cand > 0) {
+            k = propose_vote(cur, cand_p, cand_len, n_cand, max_k, out, match);
+            hist.pop_back();
+            return k;
+        }
+        if (best_len >= min_match) {
+            // what followed may run into the end itself (a text that repeats with a short period): reading up to cur is right
+            for (size_t q = best_end + 1; q <= cur && k < max_k; ++q) { out[k++] = hist[q]; }
+            if (match) { *match = best_len; }
+            cur_end = best_end; cur_at = cur;
+        }
+        hist.pop_back();
+        return k;
+    }
+
+  private:
+    // the vote: at each draft place every copy still alive offers what followed it, weighed by trust[its bucket]; the heaviest token is drafted and copies
+    // that offered another die. The draft stops when the chance all its tokens hold (the product of trust x the winner's share of the live weight) falls
+    // below floor_p, or a copy runs into the end
+    int propose_vote(size_t cur, const size_t * cp, const int * cl, int n, int max_k, int32_t * out, int * match) {
+        bool   alive[N_CAND];
+        double wt[N_CAND];
+        int max_len = 0;
+        for (int c = 0; c < n; ++c) { max_len = std::max(max_len, cl[c]); }
+        // a longer match is stronger evidence: each token short of the longest divides a copy's vote by 8; equally long copies add up
+        for (int c = 0; c < n; ++c) { alive[c] = true; wt[c] = trust[bucket(cl[c])] / (double) (1ull << std::min(60, 3 * (max_len - cl[c]))); }
+        double chance = 1.0;
+        int k = 0, lead_len = 0;
+        for (; k < max_k; ++k) {
+            int32_t tok[N_CAND]; double w[N_CAND]; int lens[N_CAND]; int nt = 0; double w_all = 0.0;
+            for (int c = 0; c < n; ++c) {
+                if (!alive[c]) { continue; }
+                const size_t q = cp[c] + 1 + k;
+                if (q > cur) { alive[c] = false; continue; }
+                w_all += wt[c];
+                int j = 0;
+                while (j < nt && tok[j] != hist[q]) { ++j; }
+                if (j == nt) { tok[nt] = hist[q]; w[nt] = 0.0; lens[nt] = 0; ++nt; }
+                w[j] += wt[c]; lens[j] = std::max(lens[j], cl[c]);
+            }
+            if (nt == 0) { break; }
+            int b = 0;
+            for (int j = 1; j < nt; ++j) { if (w[j] > w[b] || (w[j] == w[b] && lens[j] > lens[b])) { b = j; } }
+            const double p = trust[bucket(lens[b])] * (w[b] / w_all);
+            if (chance * p < floor_p) { break; }
+            chance *= p;
+            out[k] = tok[b];
+            if (k == 0) { lead_len = lens[b]; }
+            for (int c = 0; c < n; ++c) { if (alive[c] && hist[cp[c] + 1 + k] != tok[b]) { alive[c] = false; } }
+        }
+        if (k > 0) {
+            last_bucket = bucket(lead_len);
+            if (match) { *match = lead_len; }
+            for (int c = 0; c < n; ++c) { if (alive[c] || c == 0) { cur_end = cp[c]; cur_at = cur; break; } }
+        }
+        return k;
+    }
+
+    static uint64_t mix(uint64_t x) {
+        x ^= x >> 31; x *= 0x7fb5d329728ea185ull;
+        x ^= x >> 27; x *= 0x81dadef4bc2dd44dull;
+        return x ^ (x >> 33);
+    }
+    uint64_t key_at(size_t end) const {
+        const uint64_t a = (uint32_t) hist[end - 2], b = (uint32_t) hist[end - 1], c = (uint32_t) hist[end];
+        return mix(mix(a << 32 | b) + c) | 1ull;   // never 0; two different triples under one key are told apart when the match is counted
+    }
+    uint64_t key6_at(size_t end) const {
+        uint64_t h = 0x517cc1b727220a95ull;
+        for (int i = 5; i >= 0; --i) { h = mix(h ^ ((uint64_t) (uint32_t) hist[end - i] + 0x9e3779b97f4a7c15ull)); }
+        return h | 1ull;
+    }
+    template <class S> const S * find(const std::vector<S> & tab, uint64_t key) const {
+        for (size_t i = key & mask;; i = (i + 1) & mask) {
+            const S & s = tab[i];
+            if (s.key == key || s.key == 0) { return s.key == key ? &s : nullptr; }
+        }
+    }
+    void index(size_t end) {
+        put(table, key_at(end), end);
+        if (end >= 5) { put(table6, key6_at(end), end); }
+    }
+    template <class S> void put(std::vector<S> & tab, uint64_t key, size_t end) {
+        constexpr int W = (int) (sizeof(S::pos) / sizeof(uint32_t));
+        size_t i = key & mask;
+        while (tab[i].key != 0 && tab[i].key != key) { i = (i + 1) & mask; }
+        S & s = tab[i];
+        s.key = key;
+        for (int w = W - 1; w > 0; --w) { s.pos[w] = s.pos[w - 1]; }
+        s.pos[0] = (uint32_t) end;
+        if (s.n < W) { ++s.n; }
+    }
+    void push(int32_t t) {
+        hist.push_back(t);
+        if (hist.size() * 2 > table.size()) {   // at most half full: the table doubles and the history is indexed again
+            build();
+        } else if (hist.size() >= 3) {
+            index(hist.size() - 1);
+        }
+    }
+    void build() {
+        size_t cap = 1024;
+        while (cap < hist.size() * 4) { cap <<= 1; }
+        table.assign(cap, slot{});
+        table6.assign(cap, slot6{});
+        mask = cap - 1;
+        for (size_t e = 2; e < hist.size(); ++e) { index(e); }
+    }
+};

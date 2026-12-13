@@ -19,6 +19,7 @@
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-loader.cpp
 #include "llama-moecache-fork.h"
+#include "llama-nextlayer-pred-fork.h"   // pred_requant
 #include "llama-kvrot-fork.h"   // fork: the KV rotation rules (kv_cv_rot)
 #include "llama-cacheskip-fork.h"
 #include "llama-hotship-fork.h"
@@ -513,6 +514,12 @@ struct moe_cache {
         std::map<int32_t, uint32_t> need_out;   // the output rows (logits) that pass held when its size was measured (need_for_call)
         std::map<int32_t, size_t> need_cells;   // the cells in use when that most was measured (the graph's inputs grow with them: need_at_cells)
         std::set<int32_t>     need_est;         // the sizes of need_tok that are start-up estimates (measure-only reserves), not graphs that ran: a lend replaces them
+        std::pair<uint32_t, size_t> ahead { 0, 0 };   // the pipeline: the lend a pass of .first tokens needs at the call's last cells (llama_moe_cache_call_lend_fork)
+        // the call's end in cells, and the pass before of that size in this call (cells, the graph's bytes): the slope between two passes times the cells
+        // left is lent at once (the estimate above came from sizes measured before a draft's area moved the graphs' start: Qwen4 16k + MTP, request 1,
+        // the KV zone moved 5-15 MiB at each of 7 passes, 185 ms of wait each, 4496 against 6890 prompt t/s for request 2, 2026-12-12)
+        size_t ahead_cells = 0;
+        std::pair<size_t, size_t> ahead_prev { 0, 0 };
         // split graphs that ran, by layout (0: the helpers compute no experts, 1: some): the most a graph of n tokens borrowed and the cells it ran at. The pass
         // cap fits the layout that runs next; one line through both (need_tok keeps the larger per size) gave CUDA1 a fixed part of 1.8 GB and a cap of 64
         std::map<int32_t, std::pair<size_t, size_t>> need_lay[2];
@@ -3329,6 +3336,10 @@ static bool pv2_sync(moe_cache * mc, bool locked, size_t * n_ev = nullptr, bool 
     return true;
 }
 
+// the release's own hot map of a model: hotmaps/<state section>.ini beside the program (run.py packs one per model it measured, the test prompts'
+// settled maps merged), lines "hot.<layer> = c0 c1 ..." like the state file's. A first start without a learned profile used to fill the cache from no counts
+// and learn the hot experts during its first answers (Qwen3.8 IQ3_S one card, 2026-11-20: 75.6-79.0 t/s against 81.1-81.4 from a map; a shipped expert
+// profile per model starts at 81.6). "" when the program's folder is unknown.
 static std::string shipped_hot_path(const std::string & section) {
     std::string dir;
 #ifdef _WIN32
@@ -4946,21 +4957,6 @@ void pred_save(const moe_cache * mc) {
     } else {
         std::filesystem::remove(tmp, ec);
     }
-}
-
-// Q8_0 prediction copy <- fp16 master (at start and after loading saved weights; the graph re-quantizes after updates)
-void pred_requant(llama_moe_cache_layer_fork & pub) {
-    if (!pub.pred_q || !pub.pred_all) {
-        return;
-    }
-    const int64_t n_per_row = pub.pred_all->ne[0], nrows = pub.pred_all->ne[1];
-    std::vector<ggml_fp16_t> h(n_per_row * nrows);
-    ggml_backend_tensor_get(pub.pred_all, h.data(), 0, h.size()*sizeof(ggml_fp16_t));
-    std::vector<float> f(h.size());
-    ggml_fp16_to_fp32_row(h.data(), f.data(), (int64_t) f.size());
-    std::vector<uint8_t> q(ggml_nbytes(pub.pred_q));
-    ggml_quantize_chunk(GGML_TYPE_Q8_0, f.data(), q.data(), 0, nrows, n_per_row, nullptr);
-    ggml_backend_tensor_set(pub.pred_q, q.data(), 0, q.size());
 }
 
 bool pred_load(const moe_cache * mc) {
@@ -7552,6 +7548,8 @@ static void kv_move_bytes(moe_cache::alias_pool & ap, size_t from, size_t to, si
 }
 
 static std::string g_alias_err;   // why the last llama_moe_cache_alias_fork refused its graph (empty: it did not)
+static std::atomic<int> g_lend_ahead { 0 };   // the context runs the micro-batch pipeline: lends are taken ahead (compute alias); bits: 1 the size's largest lend, 2 the call's estimate, 4 the per-cell extrapolation
+void llama_moe_cache_lend_ahead_fork(bool on) { static const char * o = moe_opt("lend-ahead"); g_lend_ahead.store(on ? (o ? atoi(o) : 7) : 0, std::memory_order_relaxed); }   // --moe lend-ahead=N: the terms taken (0 off; bug-log 65)
 static std::atomic<size_t> g_refuse_need { 0 }, g_refuse_room { 0 };   // the last refused lend: what the graph needed, what the pool could lend beside the KV
 // the last refused lend's need and room (bytes), once: the dense split's pass loop shrinks the refused pass by room / need and runs it again (0: none refused)
 bool llama_moe_cache_refusal_fork(size_t * need, size_t * room) {
@@ -9064,6 +9062,9 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
         size_t est = 0;
         if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) { est = need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells); }
         else { double a = 0.0, b = 0.0; if (ppx_lend_line(need_pts(ap, cells), a, b)) { est = (size_t) (a + b * (double) n_pass); } }
+        mc->alias[i].ahead = { n_pass, est };
+        mc->alias[i].ahead_cells = cells;
+        mc->alias[i].ahead_prev  = { 0, 0 };
         keep[i] = ppx_call_lend_keep(ap.want_b, est, ap.dec_need);
         any = any || kv_lend_round(ap, keep[i]) < kv_lend_round(ap, ap.want_b);
     }
@@ -9798,7 +9799,25 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 ap.graph_tok_n = (uint32_t) n_tokens;
             }
         }
-        const size_t need_b = stage_off + stage;   // the bytes this graph borrows from the start of the buffer: its tensors, the CUDA scratch, the staging slots
+        size_t need_b = stage_off + stage;   // the bytes this graph borrows from the start of the buffer: its tensors, the CUDA scratch, the staging slots
+        // the micro-batch pipeline (llama_moe_cache_lend_ahead_fork): a pass of this size borrows at once the most a pass of its size has borrowed. A prompt's
+        // passes grow with the cells before them, so every pass lent a few blocks more and waited for the pass before on every card (the tables change): the
+        // cards never overlapped (Qwen4 16k, two cards, 2026-12-12: 8 passes of 2048 tokens, each 105-115 ms of wait in a 390 ms pass).
+        if (const int la = g_lend_ahead.load(std::memory_order_relaxed); la && n_tokens >= 64) {
+            if (const auto it = ap.need_tok.find(n_tokens); (la & 1) && it != ap.need_tok.end() && !ap.need_est.count(n_tokens)) { need_b = std::max(need_b, it->second + stage); }
+            // and at once what the call's last pass will need (its cells grow pass by pass, and each larger lend drained both cards again: request 1 of Qwen4 16k,
+            // 105-108 ms in each of passes 2-8, 2026-12-12), estimated when the call began
+            if (ap.ahead.first == (uint32_t) n_tokens) {
+                if (la & 2) { need_b = std::max(need_b, ap.ahead.second + stage); }
+                size_t cells_at = 0;
+                for (auto & r : ap.kvt) { if (!r.fixed) { cells_at = std::max(cells_at, r.rows ? r.rows() : 0); } }
+                if ((la & 4) && ap.ahead_prev.second > 0 && cells_at > ap.ahead_prev.first && stage_off > ap.ahead_prev.second && ap.ahead_cells > cells_at) {
+                    const double per_cell = (double) (stage_off - ap.ahead_prev.second) / (double) (cells_at - ap.ahead_prev.first);
+                    need_b = std::max(need_b, stage_off + (size_t) (per_cell * (double) (ap.ahead_cells - cells_at)) + stage);
+                }
+                ap.ahead_prev = { cells_at, stage_off };
+            }
+        }
         if (!ap.need_tok.empty() || !ap.kvt.empty()) {   // remembered per graph size: the next graph of this size gets its lend before it is built (prepare)
             size_t cells_now = 0;
             for (auto & r : ap.kvt) { if (!r.fixed) { cells_now = std::max(cells_now, r.rows ? r.rows() : 0); } }
@@ -9854,7 +9873,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 ap.refused_b = ap.refused_b ? std::min(ap.refused_b, need_b) : need_b;
                 break;   // not return: cards before this one may have lent blocks in this call, and the flush and sync below must still cover them
             }
-            ggml_backend_sched_synchronize(sched);   // the previous graph may still read the rows
+            { const int64_t w0 = ggml_time_us(); ggml_backend_sched_synchronize(sched); if (ggml_time_us() - w0 > 20000) { LLAMA_LOG_WARN("moe-cache: alias wait (zone move) %.1f ms, %d tokens\n", (ggml_time_us() - w0) / 1000.0, n_tokens); } }   // the previous graph may still read the rows
             size_t h = ap.kv_h;
             const size_t room = (ap.floor_end - lr - kvz_fixed_at(ap, (size_t) -1)) / std::max<size_t>(1, ap.kv_row);
             h = std::min(h, std::max(room, cells));
@@ -9999,7 +10018,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         const int64_t s0 = ggml_time_us();
         // the previous graph may still read those blocks and the tables that point into them: it finishes first, then the tables change (flushed before
         // the sync, a still-running previous graph saw the evicted experts as uncached in its later layers and dropped them from that token)
-        ggml_backend_sched_synchronize(sched);
+        { const int64_t w0 = ggml_time_us(); ggml_backend_sched_synchronize(sched); if (ggml_time_us() - w0 > 20000) { LLAMA_LOG_WARN("moe-cache: alias wait (lend changed) %.1f ms, %d tokens\n", (ggml_time_us() - w0) / 1000.0, n_tokens); } }
         flush_tables();   // this graph's inputs are written next
         for (const auto & f : pfills) { pool_fill(*f.ap, f.lo, f.hi, f.v); }   // --moe poison
         g_ac.sync_us += ggml_time_us() - s0; g_ac.sync_n++;
@@ -10225,6 +10244,11 @@ static size_t pv2_fill_free(moe_cache * mc, bool wait, bool ini_only) {
     return jobs.size();
 }
 
+// The MTP draft's layer (an own-head MTP, the target's layer n_layer) runs once for every token the answer makes: each of its experts a draft step misses runs on
+// the CPU (Qwen4 at W10's 8 GiB: a round that drafts nothing cost 30+ ms with the draft on against 20 ms without). The MTP layer's experts stay
+// resident (512 experts in 708 MB, lent to the prompt and copied back after it): while a draft is on (an area in the pool) and the answer runs,
+// every expert of that layer stays (pinned() honours hold) and the decode-start refill brings the missing ones first; a prompt graph lets them go again.
+// --moe mtp-hold=0: the A/B arm (cached as any layer)
 static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
     static const bool on = [] { const char * e = moe_opt("mtp-hold"); return !e || atoi(e) != 0; }();
     if (!on || mc->nextn_il0 == INT32_MAX) { return; }
@@ -13384,6 +13408,14 @@ void llama_moe_cache_vram_oom_fork(int cuda_device, size_t bytes) {
     }
 }
 
+// ---- fused gate_up experts as two tensors (Inkling 2: ffn_gate_up_exps) ----
+// The cache holds an expert as three slices (up, gate, down) of tensors whose per-expert stride is nb[2]: its copies, uploads, RAM-pool reads and slot sizes
+// all use it. A fused gate_up tensor keeps gate and up rows in one slab per expert, so its layers were never cached ("no host-resident expert layers found -
+// disabled": on an 8 GB RTX 4060 Inkling 2 Mini's experts ran on the CPU, 12k prompt 32 t/s, 2026-11-26). Its host copy is de-interleaved
+// in place once, before the cache takes the layer (gate_up_deinterleave_fork): both halves are then contiguous tensors with the usual stride, given to the cache
+// and to the graph (llama_gate_up_split_fork, build_moe_ffn) as views; the expert's scale serves both. The fused tensor is not read again by anything (its rows
+// moved). Weights in host memory this process wrote are split in place; file-mapped ones (CPU_Mapped: a write would fault or copy the page) into a pinned copy
+// of their own; not repacked ones (the views carry no repack layout). They have no file location, so the cache copies them from RAM, never from the file (whose layout stays fused).
 #include "llama-gate-up-split-fork.h"
 #include "llama-moe-loop-fork.h"
 static std::mutex g_split_mtx;

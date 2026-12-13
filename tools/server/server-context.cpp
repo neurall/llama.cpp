@@ -4246,6 +4246,8 @@ private:
 
                         const bool spec_reject = slot.use_spec_rejection();
 
+                        const int n_max_model = slot.spec_window_on() && slot.ctx_dft ? slot.spec_win_mtp.best(n_draft_max) : -1;
+                        if (slot.spec_win_mtp.why[0]) { SLT_INF(slot, "%s (model draft, before drafting)\n", slot.spec_win_mtp.why); slot.spec_win_mtp.why[0] = 0; }
                         common_speculative_get_draft_params(spec.get(), slot.id) = {
                             /* .drafting = */ true,
                             /* .n_max    = */ n_draft_max,
@@ -4256,7 +4258,7 @@ private:
                             /* .result_q = */ spec_reject ? &slot.spec_draft_q : nullptr,
                             /* .temp     = */ slot.task->params.sampling.temp,
                             /* .seed     = */ slot.task->params.sampling.seed,
-                            /* .n_max_model = */ slot.spec_window_on() && slot.ctx_dft ? slot.spec_win_mtp.best(n_draft_max) : -1,
+                            /* .n_max_model = */ n_max_model,
                             /* .drafted_by  = */ -1,
                         };
 

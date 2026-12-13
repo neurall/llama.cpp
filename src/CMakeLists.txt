@@ -47,6 +47,7 @@ set(LLAMA_CORE_SOURCES
     llama-moestate-fork.cpp
     llama-devpick-fork.cpp
     llama-rowread-fork.cpp
+    llama-nextlayer-pred-fork.cpp
     llama-quant.cpp
     llama-sampler.cpp
     llama-vocab.cpp
