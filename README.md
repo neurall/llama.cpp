@@ -36,7 +36,7 @@ One row per model and machine: our best valid run against the official stock bin
 | Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | 1.3927 → 1.3927 | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
 | Qwen4 35B-A3B IQ4_XS | 4060L | 14k/1k | 410.3 → 1803.9 (**4.4x**) | 34.72 → 53.46 (1.5x) | - → 1.525 | b17942 | b13029 | [42632](fork/outputs/42632.txt), [42524s](fork/outputs/42524s.txt), [42589s](fork/outputs/42589s.txt) |
 | Inkling 2 Mini IQ4_XS | TR | tetris/1k | 43.9 → 109.0 (2.5x) | 22.47◊ → 91.86 (**4.1x**) | 1.4605 → 1.4588 | b16796 | b12670 | [34066](fork/outputs/34066.txt), [34076s](fork/outputs/34076s.txt) |
-| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | - → 1.5987 | b17365 | stock + PR‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
+| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | - → 1.5987 | b17365 | b12220 + PR #31925‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
 | Qwen3.8 Flash Next IQ3_S | TR | 14k/1k | 754.5 → 2664.8 (**3.5x**) | 58.22 → 81.08 (1.4x) | 1.3927 → 1.3927 | b15998 | b12499 | [31590](fork/outputs/31590.txt), [30905s](fork/outputs/30905s.txt) |
 | Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1055.9 (**3.2x**) | 28.2 → 39.37 (1.4x) | - → 1.9983 | b16923 | b12804 | [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
 | Qwen3.6 35B-A3B 2-bit | 4060L | 12k/1k | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | 1.523 → 1.5205 | b17210 | b12833 | [37331](fork/outputs/37331.txt), [37351s](fork/outputs/37351s.txt) |
