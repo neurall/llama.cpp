@@ -1,0 +1,71 @@
+run 45118 | stock-b13146-official | pf12k | Ling-3.2-flash-abliterated-Mix-189G.gguf | decode 5.29 o/s | prompt 36.6 i/s | 1024 tokens | args: -np 1 -np 1 -c 20480 | power 100+100 W | 2026-12-11 01:19:51
+
+# Code Review: `common/json-schema-to-grammar.cpp` and `common/arg.cpp`
+
+---
+
+## Part 1: `common/json-schema-to-grammar.cpp`
+
+### 1. Missing `<functional>` Include
+**Severity: Medium**
+
+The file uses `std::function` extensively (in `build_min_max_int`, `_visit_pattern`, `_not_strings`, `_build_object_rule`, etc.) but does not include `<functional>`. It currently compiles only because other headers transitively include it.
+
+```cpp
+// Add to includes:
+#include <functional>
+```
+
+---
+
+### 2. `build_min_max_int` — `decimals_left` Can Go Negative
+**Severity: Medium**
+
+`decimals_left` is decremented via `less_decimals = std::max(decimals_left - 1, 1)` in some paths, but in others it's passed directly to recursive calls (e.g., `build_min_max_int(..., decimals_left, ...)`). In deeply recursive paths, `decimals_left` could reach 0 or negative values, and then `more_digits(0, decimals_left - 1)` would produce malformed repetition syntax like `[0-9]{0,-1}`.
+
+**Recommendation:** Add a guard at the top of the function:
+```cpp
+decimals_left = std::max(decimals_left, 1);
+```
+
+---
+
+### 3. `build_min_max_int` — `top_level` Parameter Is Misleading
+**Severity: Low**
+
+The `top_level` parameter is passed as `true` in some recursive calls (e.g., the negative range handling at line ~82) and `false` in others. The name suggests it means "is this the outermost call," but it's actually used to control whether negative-number alternatives are emitted. Consider renaming to something like `allow_negatives` or `is_top_level_alternative`.
+
+---
+
+### 4. `build_min_max_int` — Potential Integer Overflow in Negation
+**Severity: Low**
+
+When `min_value == std::numeric_limits<int64_t>::min()`, the expression `-min_value` is undefined behavior for signed integers. This can occur in the `has_min && has_max` branch when `min_value < 0`:
+```cpp
+build_min_max_int(0, -min_value, out, decimals_left, /* top_level= */ true);
+```
+If `min_value` is `INT64_MIN`, then `-min_value` overflows. The sentinel check `min_value != std::numeric_limits<int64_t>::min()` prevents this in some paths, but the `has_min && has_max` branch with `min_value < 0` does not guard against `min_value == INT64_MIN` before negating.
+
+---
+
+### 5. `build_repetition` — Incorrect Separator Repetition for `min_items > 1`
+**Severity: Medium**
+
+When a separator is provided and `min_items > 1`, the recursive call uses `min_items - 1` but the separator is placed *before* the item in the recursive pattern:
+```cpp
+auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, ...);
+```
+This means for `min_items=3, max_items=3`, it generates: `item (sep item) (sep item)` which is correct. However, when `min_items=0` and `max_items=0`, the function returns `""` early, but the outer call already emitted `item_rule + " "`. This could produce a dangling item rule. Actually, looking more carefully, `max_items == 0` returns `""` at the top, so the outer call would be `item_rule + " " + ""` which is `"item_rule "`. This is a bug when `max_items=0` with a separator.
+
+**Recommendation:** Add an early return for `max_items == 0` before the separator logic:
+```cpp
+if (max_items == 0) {
+    return "";
+}
+```
+This already exists at the top, but the issue is that the separator path is only reached when `max_items != 0`, so this may be fine. However, the `min_items == 0` wrapping logic after the recursive call could produce `(item (sep item)*)?` which is correct. **Verdict: likely correct but hard to verify without tests.**
+
+---
+
+### 6. `_add_rule` — Name Collision Resolution Is Fragile
+**Severity: Low**

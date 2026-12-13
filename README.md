@@ -22,6 +22,7 @@ One row per model and machine: our best valid run against the official stock bin
 | Kimi K3.1 Pro IQ1_S | TR | 13k/1k | 1.5 → 67.9 (**45x**) | 0.31 → 2.41 (7.8x) | - | b15843 | b12426 | [31918](fork/outputs/31918.txt), [29437s](fork/outputs/29437s.txt) |
 | MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | 1.8758 → 1.8758 | b14965 | b11829 | [24369](fork/outputs/24369.txt), [18221s](fork/outputs/18221s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | 1.567 → 1.5662 | b14939 | b11887 | [24094](fork/outputs/24094.txt), [19818s](fork/outputs/19818s.txt) |
+| Ling 3.2 Flash 189G | TR | 12k/1k | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | - | b18571 | b13146 | [45432](fork/outputs/45432.txt), [45118s](fork/outputs/45118s.txt), [45125s](fork/outputs/45125s.txt) |
 | MiMo 2.6 Flash 3-bit | 5090 | 12k/1k | 141.3 → 3016.3 (**21.3x**) | 6.83 → 36.13 (5.3x) | 1.8758 → 1.8758 | b13348 | b11799 | [14701](fork/outputs/14701.txt), [14700s](fork/outputs/14700s.txt) |
 | MiMo 2.6 Flash 3-bit | TR | 8k/1k | 50.6 → 1074.7 (**21.2x**) | 13.96 → 30.42 (2.2x) | 1.8758 → 1.8758 | b13845, b13869 | b11829 | [15992](fork/outputs/15992.txt), [15999](fork/outputs/15999.txt), [15996s](fork/outputs/15996s.txt) |
 | GLM 5.3 Flash 3-bit | R7 | 16k/1k† | 41.7 → 869.6 (**20.9x**) | 12.53 → 19.56 (1.6x†) | 1.7626 → 1.7578 | b14939 | b11887 | [24065](fork/outputs/24065.txt), [19572s](fork/outputs/19572s.txt) |

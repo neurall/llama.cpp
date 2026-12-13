@@ -1,0 +1,64 @@
+run 45432 | rel_ling_hotship | pf12k | Ling-3.2-flash-abliterated-Mix-189G.gguf | decode 19.17 o/s | prompt 781.9 i/s | 1024 tokens | args: -np 1 -np 1 -c 20480 --moe spec-auto=0 | power 280+280 W | 2026-12-11 15:13:21
+
+# Code Review: `common/json-schema-to-grammar.cpp` and `common/arg.cpp`
+
+---
+
+## Part 1: `common/json-schema-to-grammar.cpp`
+
+### 1. Missing `<functional>` Include
+**Severity: Medium (Portability)**
+
+The file uses `std::function` extensively (in `build_min_max_int`, `_visit_pattern`, `_not_strings`, `_build_object_rule`, etc.) but does not include `<functional>`. It currently compiles only because other headers transitively include it.
+
+```cpp
+// Add to includes:
+#include <functional>
+```
+
+---
+
+### 2. `build_repetition` — Incorrect handling of `min_items > 1` with separator
+**Severity: High (Correctness)**
+
+When `min_items > 1` and a separator is provided, the recursive call uses `min_items - 1`, which correctly requires `min_items - 1` separator+item pairs. However, when `min_items == 0` and `max_items == 0`, the function returns `""` at the top, but the recursive call with `max_items - 1` could produce a non-empty string before the outer `if (min_items == 0)` wraps it in `(...)?`. This is fine for `max_items == 0` since it's caught early. But consider `min_items=0, max_items=1` with separator: the function does NOT take the `item_rule + "?"` shortcut (because separator is non-empty), and instead recurses with `min_items=0, max_items=0`, which returns `""`, then wraps in `(...)?`. The result is `(item_rule (sep item_rule)?)?` — wait, actually it recurses with `min_items=0, max_items=0` which returns `""`, so result = `item_rule ` + `""` = `item_rule `, then wrapped as `(item_rule )?`. This has a trailing space and is semantically `item_rule?` which is correct but produces messy output.
+
+**Recommendation:** Add an early return for `min_items == 0 && max_items == 1` even when separator is present:
+```cpp
+if (min_items == 0 && max_items == 1) {
+    return item_rule + "?";
+}
+```
+(Move this check before the separator check.)
+
+---
+
+### 3. `build_min_max_int` — Unused `top_level` parameter in recursive calls
+**Severity: Low (Code Quality)**
+
+In the `has_min && has_max` branch, recursive calls pass `/* top_level= */ true` even when already inside a sub-expression. This is intentional per the logic, but the parameter name and default value (`top_level = true`) are misleading since the initial call from `visit()` doesn't pass `top_level`, meaning it defaults to `true`. This is correct but fragile.
+
+---
+
+### 4. `build_min_max_int` — Potential infinite recursion / stack overflow
+**Severity: Medium (Robustness)**
+
+The function recurses in several places. The `decimals_left` parameter is decremented (`less_decimals = std::max(decimals_left - 1, 1)`) but `decimals_left` floors at 1, meaning `less_decimals` can equal `decimals_left` (when `decimals_left == 1`). In the `has_min` / `min_value <= 9` branch, the recursive call passes `less_decimals`, which could be 1, and then the next recursion also gets 1. However, the recursion is bounded by the structure of the number (each recursion handles fewer digits), so this is likely safe in practice. Still, a depth guard would improve robustness.
+
+---
+
+### 5. `build_min_max_int` — `has_min && has_max` with `min_value == max_value == 0`
+**Severity: Low (Edge Case)**
+
+When `min_value == 0 && max_value == 0`, the code falls through to `uniform_range("0", "0")`. In `uniform_range`, `i` advances to 1 (both strings are "0", length 1), then `i < from.length()` is false, so nothing more is emitted. The output is `"0"` which is correct.
+
+---
+
+### 6. `_pattern_to_rule` — Quantifiers applied to alternation without grouping
+**Severity: High (Correctness)**
+
+In the `'*'`, `'+'`, `'?'` handling:
+```cpp
+seq.back() = std::make_pair(to_rule(seq.back()) + c, false);
+```
+If `seq.back()` is
