@@ -3195,6 +3195,10 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             nodes_fused[i] = true;
             return 0;
         }
+        extern int ggml_cuda_try_pool_mean_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+        if (const int n = ggml_cuda_try_pool_mean_fork(*cuda_ctx, cgraph, i)) {   // fork: gathered rows averaged per pool (glu-q8-fork.cu)
+            return n;
+        }
         extern int ggml_cuda_try_get_rows_q8_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
         if (ggml_cuda_try_get_rows_q8_fork(*cuda_ctx, cgraph, i) < 0) {   // an embedding row read by a matvec
             nodes_fused[i] = true;

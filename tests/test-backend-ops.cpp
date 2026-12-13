@@ -6323,6 +6323,42 @@ struct test_wr_gated_add_fork : public test_case {
     }
 };
 
+// fork: the pool mean of gathered rows (indexer raw keys): get_rows, kp slices summed, scaled (CUDA: one kernel)
+struct test_pool_mean_fork : public test_case {
+    const int64_t D, kp, n_new, n_cells;
+    const ggml_type type;
+    test_pool_mean_fork(int64_t D = 128, int64_t kp = 4, int64_t n_new = 1, int64_t n_cells = 512, ggml_type type = GGML_TYPE_F16)
+        : D(D), kp(kp), n_new(n_new), n_cells(n_cells), type(type) {}
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "POOL_MEAN_FORK"; }
+    std::string vars() override { return VARS_TO_STR5(D, kp, n_new, n_cells, type); }
+    bool run_whole_graph() override { return true; }
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type == GGML_TYPE_I32) {
+                std::vector<int32_t> v(ggml_nelements(t));
+                for (size_t i = 0; i < v.size(); ++i) { v[i] = (int32_t) ((i*13 + 7) % n_cells); }
+                ggml_backend_tensor_set(t, v.data(), 0, ggml_nbytes(t));
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * store = ggml_new_tensor_2d(ctx, type, 2*D, n_cells);
+        ggml_tensor * table = ggml_view_2d(ctx, store, D, n_cells, store->nb[1], 0);
+        ggml_tensor * ids   = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, kp*n_new);
+        ggml_tensor * rows  = ggml_reshape_3d(ctx, ggml_get_rows(ctx, table, ids), D, kp, n_new);
+        ggml_tensor * acc = nullptr;
+        for (int64_t i = 0; i < kp; ++i) {
+            ggml_tensor * slice = ggml_view_2d(ctx, rows, D, n_new, rows->nb[2], i*rows->nb[1]);
+            acc = acc ? ggml_add(ctx, acc, slice) : ggml_cont(ctx, slice);
+        }
+        ggml_tensor * out = ggml_scale(ctx, acc, 1.0f/(float) kp);
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 // fork: the Qwen4 form of the mix: one Q8_0 matmul for the down and inject rows (the last n_hc rows), scale, the down rows through silu and a Q6_K up
 // (K_up 256), gated hc_pre; the inject rows read later (here: sigmoid, concatenated to the output). CUDA fuses it at 1 to 4 tokens (hcmix-fork.cu, hcf_try2)
 struct test_hc_mix_inject_fork : public test_case {
@@ -14170,6 +14206,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true));
     for (int nt : {1, 2, 5}) {   // fork: weighted sum deferred into the gated add (Qwen4: 8 experts of 2048)
         test_cases.emplace_back(new test_wr_gated_add_fork(2048, 2048, 8, nt));
+    }
+    for (int64_t n_new : {1, 3}) {   // fork: indexer pool mean (Qwen4: 128 x 4)
+        test_cases.emplace_back(new test_pool_mean_fork(128, 4, n_new, 512, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_pool_mean_fork(128, 4, n_new, 512, GGML_TYPE_F32));
     }
     for (int64_t nt : { 1, 2, 3, 4, 8 }) { test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt)); }
     test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
