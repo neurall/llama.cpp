@@ -5431,26 +5431,37 @@ def stock_fitc(test):
 assert stock_fitc("pf8k1k") == 10752 and stock_fitc("pf16k") == 17920 and stock_fitc("tetris") is None
 
 
-def ssd_read_gbs(path, nbytes=1 << 30):
-    """the disk's current sequential read speed in GB/s, measured at a cell's start (user 2026-12-13: "each run shall measure and store ssd max readspeed on start"):
-    1 GiB read with O_DIRECT (the page cache cannot serve it) from the middle of the largest shard of the model; None when the path is no file or the disk refuses
-    direct reads. A full or hot SSD reads slower, so a prompt time that streams experts from it moves with this number."""
+def ssd_read_gbs(path, nbytes=512 << 20):
+    """the sequential read speeds in GB/s of the disks the model's files sit on, measured at a cell's start (user 2026-12-13: "each run shall measure and store ssd
+    max readspeed on start", "must be measured on model files themself"): per distinct disk (st_dev of the shards, symlinks resolved) 512 MiB read with O_DIRECT
+    (the page cache cannot serve it) from the middle of that disk's largest shard; the list in shard order of first appearance, [] when nothing could be read. A
+    full or hot SSD reads slower, so a prompt time that streams experts from it moves with these numbers."""
     import mmap
+    out = []
     try:
         d = os.path.dirname(path); base = os.path.basename(path)
-        shards = [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".gguf") and f.split("-0000")[0] == base.split("-0000")[0]] or [path]
-        f = max(shards, key=os.path.getsize); size = os.path.getsize(f)
-        n = min(nbytes, size // 2) // (4 << 20) * (4 << 20)
-        if n < (4 << 20): return None
-        buf = mmap.mmap(-1, 4 << 20); fd = os.open(f, os.O_RDONLY | os.O_DIRECT)
-        try:
-            off = (size // 2 - n // 2) // (4 << 20) * (4 << 20); t0 = time.time()
-            for i in range(0, n, 4 << 20): os.preadv(fd, [buf], off + i)
-            return n / (time.time() - t0) / 1e9
-        finally:
-            os.close(fd); buf.close()
+        shards = [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".gguf") and f.split("-0000")[0] == base.split("-0000")[0]] or [path]
+        by_dev = {}
+        for f in shards:
+            rf = os.path.realpath(f); dev = os.stat(rf).st_dev; sz = os.path.getsize(rf)
+            if dev not in by_dev or sz > by_dev[dev][1]: by_dev[dev] = (rf, sz)
+        for rf, size in by_dev.values():
+            n = min(nbytes, size // 2) // (4 << 20) * (4 << 20)
+            if n < (4 << 20): continue
+            buf = mmap.mmap(-1, 4 << 20)
+            try:
+                fd = os.open(rf, os.O_RDONLY | os.O_DIRECT)
+                try:
+                    off = (size // 2 - n // 2) // (4 << 20) * (4 << 20); t0 = time.time()
+                    for k in range(0, n, 4 << 20): os.preadv(fd, [buf], off + k)
+                    out.append(n / (time.time() - t0) / 1e9)
+                finally:
+                    os.close(fd)
+            finally:
+                buf.close()
     except (OSError, ValueError):
-        return None
+        pass
+    return out
 
 
 def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
@@ -5460,7 +5471,7 @@ def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
     BARE = bare
     if MODEL and not os.environ.get("PERF_SSD") and not hw:   # local cells: the model's disk, once per cell, before the server starts (nothing else of this cell runs yet)
         _g = ssd_read_gbs(MODEL)
-        if _g: os.environ["PERF_SSD"] = f"{_g:.2f}"
+        if _g: os.environ["PERF_SSD"] = "/".join(f"{x:.2f}" for x in _g)
     xargs = argv_of(args) if args else ()
     hw = hw or os.environ.get("PERF_HW") or {"1": "pc1", "2": "pc2", "nb": "pc3"}.get(os.uname().nodename, os.uname().nodename)
     fitt_user = "-fitt" in xargs or "--fit-target" in xargs
