@@ -23,14 +23,18 @@ struct spec_nprev_fork {
         uint32_t pos[WAYS] = {};
         uint8_t  n = 0;
     };
-    std::vector<slot> table;
+    std::vector<slot> table;    // places where three tokens in a row ended
+    std::vector<slot> table6;   // places where six tokens in a row ended: in code, three-token runs (indentation, braces) repeat so often that their
+                                // WAYS places fill with short recent copies and miss the long one; six tokens find it first
     size_t            mask = 0;
+    bool              cursor_on = true;   // the copy the last proposal followed is tried first, moved on by the tokens since
+    size_t            cur_end = 0, cur_at = 0;   // that copy's end, and the history's end then (0: none)
 
     void configure(int n_min, int n_max) {
         min_match = std::max(3, n_min);
         max_match = std::max(min_match, n_max);
     }
-    void reset() { hist.clear(); table.clear(); mask = 0; }
+    void reset() { hist.clear(); table.clear(); table6.clear(); mask = 0; cur_at = 0; }
 
     // the history becomes these tokens: what it shares with them stays indexed, the rest is dropped and added
     void sync(const int32_t * tok, size_t n) {
@@ -39,6 +43,7 @@ struct spec_nprev_fork {
         while (same < lim && hist[same] == tok[same]) { ++same; }
         if (same < hist.size()) {   // a cut (another request, an edited prompt): the kept part is indexed again, so no slot holds a place of the dropped part
             hist.resize(same);
+            cur_at = 0;
             build();
         }
         for (size_t i = same; i < n; ++i) { push(tok[i]); }
@@ -53,19 +58,25 @@ struct spec_nprev_fork {
         const size_t cur = hist.size() - 1;
         int    best_len = 0;
         size_t best_end = 0;
-        if (const slot * s = find(key_at(cur))) {
-            for (int w = 0; w < s->n; ++w) {
-                const size_t p = s->pos[w];
-                int len = 0;
-                while (len < max_match && len <= (int) p && hist[p - len] == hist[cur - len]) { ++len; }
-                if (len > best_len) { best_len = len; best_end = p; }   // newest first: equals keep the newer
-            }
+        const auto eval = [&](size_t p) {
+            if (p >= cur) { return; }
+            int len = 0;
+            while (len < max_match && len <= (int) p && hist[p - len] == hist[cur - len]) { ++len; }
+            if (len > best_len) { best_len = len; best_end = p; }   // first found keeps equals: the cursor, then the newest
+        };
+        if (cursor_on && cur_at > 0 && cur > cur_at && cur - cur_at <= 256) { eval(cur_end + (cur - cur_at)); }
+        if (cur >= 5 && best_len < max_match) {
+            if (const slot * s6 = find(table6, key6_at(cur))) { for (int w = 0; w < s6->n; ++w) { eval(s6->pos[w]); } }
+        }
+        if (best_len < max_match) {
+            if (const slot * s = find(table, key_at(cur))) { for (int w = 0; w < s->n; ++w) { eval(s->pos[w]); } }
         }
         int k = 0;
         if (best_len >= min_match) {
             // what followed may run into the end itself (a text that repeats with a short period): reading up to cur is right
             for (size_t q = best_end + 1; q <= cur && k < max_k; ++q) { out[k++] = hist[q]; }
             if (match) { *match = best_len; }
+            cur_end = best_end; cur_at = cur;
         }
         hist.pop_back();
         return k;
@@ -81,17 +92,25 @@ struct spec_nprev_fork {
         const uint64_t a = (uint32_t) hist[end - 2], b = (uint32_t) hist[end - 1], c = (uint32_t) hist[end];
         return mix(mix(a << 32 | b) + c) | 1ull;   // never 0; two different triples under one key are told apart when the match is counted
     }
-    slot * find(uint64_t key) {
+    uint64_t key6_at(size_t end) const {
+        uint64_t h = 0x517cc1b727220a95ull;
+        for (int i = 5; i >= 0; --i) { h = mix(h ^ ((uint64_t) (uint32_t) hist[end - i] + 0x9e3779b97f4a7c15ull)); }
+        return h | 1ull;
+    }
+    const slot * find(const std::vector<slot> & tab, uint64_t key) const {
         for (size_t i = key & mask;; i = (i + 1) & mask) {
-            slot & s = table[i];
+            const slot & s = tab[i];
             if (s.key == key || s.key == 0) { return s.key == key ? &s : nullptr; }
         }
     }
     void index(size_t end) {
-        const uint64_t key = key_at(end);
+        put(table, key_at(end), end);
+        if (end >= 5) { put(table6, key6_at(end), end); }
+    }
+    void put(std::vector<slot> & tab, uint64_t key, size_t end) {
         size_t i = key & mask;
-        while (table[i].key != 0 && table[i].key != key) { i = (i + 1) & mask; }
-        slot & s = table[i];
+        while (tab[i].key != 0 && tab[i].key != key) { i = (i + 1) & mask; }
+        slot & s = tab[i];
         s.key = key;
         for (int w = WAYS - 1; w > 0; --w) { s.pos[w] = s.pos[w - 1]; }
         s.pos[0] = (uint32_t) end;
@@ -109,6 +128,7 @@ struct spec_nprev_fork {
         size_t cap = 1024;
         while (cap < hist.size() * 4) { cap <<= 1; }
         table.assign(cap, slot{});
+        table6.assign(cap, slot{});
         mask = cap - 1;
         for (size_t e = 2; e < hist.size(); ++e) { index(e); }
     }

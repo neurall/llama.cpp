@@ -5,19 +5,27 @@
 #include <random>
 static int unbuf = (setvbuf(stdout, nullptr, _IONBF, 0), 0);
 
-// the same rule by a search of the whole history: of the WAYS newest earlier places the last three tokens ended at, the longest match, the newest of equals
+// the same rule by a search of the whole history: the WAYS newest earlier places the last six tokens ended at, then the WAYS newest the last three ended
+// at; the longest match, the first found of equals (the cursor is off here, it has its own case)
 static int brute(const std::vector<int32_t> & h0, int32_t id_last, int min_match, int max_match, int max_k, int32_t * out, int * match) {
     std::vector<int32_t> h = h0; h.push_back(id_last);
     const size_t cur = h.size() - 1;
     *match = 0;
     if (h0.size() < 3) { return 0; }
-    int best_len = 0, ways = 0; size_t best_end = 0;
-    for (size_t p = cur; p-- > 2 && ways < spec_nprev_fork::WAYS;) {
-        if (h[p] != h[cur] || h[p - 1] != h[cur - 1] || h[p - 2] != h[cur - 2]) { continue; }
-        ++ways;
+    int best_len = 0; size_t best_end = 0;
+    const auto eval = [&](size_t p) {
         int len = 0;
         while (len < max_match && len <= (int) p && h[p - len] == h[cur - len]) { ++len; }
         if (len > best_len) { best_len = len; best_end = p; }
+    };
+    for (int n : { 6, 3 }) {
+        if (cur < (size_t) n - 1) { continue; }
+        int ways = 0;
+        for (size_t p = cur; p-- > (size_t) n - 1 && ways < spec_nprev_fork::WAYS;) {
+            bool same = true;
+            for (int i = 0; i < n && same; ++i) { same = h[p - i] == h[cur - i]; }
+            if (same) { ++ways; eval(p); }
+        }
     }
     if (best_len < min_match) { return 0; }
     int k = 0;
@@ -74,11 +82,30 @@ int main() {
         printf("after a cut: %d tokens (%d ...), match %d\n", k, out[0], m);
         assert(k == 4 && out[0] == 5 && m == 4);
     }
+    {   // more than WAYS newer places match six tokens of the end but not seven: the indexes miss the long copy, the cursor of the copy the last
+        // proposal followed still finds it
+        std::vector<int32_t> t;
+        for (int i = 1; i <= 20; ++i) { t.push_back(i); }
+        for (int d = 0; d < 5; ++d) { for (int x : { 100 + d, 2, 3, 4, 5, 6, 7, 90 + d }) { t.push_back(x); } }
+        t.push_back(1); t.push_back(2);
+        for (bool cursor : { false, true }) {
+            spec_nprev_fork s; s.cursor_on = cursor;
+            std::vector<int32_t> u = t;
+            s.sync(u.data(), u.size());
+            int k = s.propose(3, 1, out, &m);
+            assert(k == 1 && out[0] == 4 && m == 3);   // only the start has 1 2 3
+            for (int x : { 3, 4, 5, 6 }) { u.push_back(x); }
+            s.sync(u.data(), u.size());
+            k = s.propose(7, 1, out, &m);
+            printf("cursor %s: follower %d, match %d\n", cursor ? "on" : "off", out[0], m);
+            assert(cursor ? (k == 1 && out[0] == 8 && m == 7) : (k == 1 && out[0] == 94 && m == 6));
+        }
+    }
     // random texts of few distinct tokens (many repeats), grown token by token with cuts now and then: every proposal equals the search of the whole history
     std::mt19937 rng(7);
     long n_prop = 0, n_tok = 0;
     for (int alpha : { 3, 8, 40 }) {
-        spec_nprev_fork s; s.configure(3, 12);
+        spec_nprev_fork s; s.configure(3, 12); s.cursor_on = false;
         std::vector<int32_t> t;
         for (int i = 0; i < 6000; ++i) {
             if (i % 997 == 996) { t.resize(t.size() / 2); }
