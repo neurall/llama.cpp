@@ -10891,7 +10891,7 @@ def run_list(name, argv):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.flusher()
     if "kern" in (getattr(o, "evlog", None) or "").split(","):   # every kernel + copy of any CUDA engine (ours, stock, strata) by CUPTI injection, /dev/shm/evk-<pid>.tsv
         so = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "libevkern.so")
-        if not os.path.exists(so):   # built once on the box (CUPTI from the pip nvidia cu13 wheel)
+        if not os.path.exists(so) or os.path.getmtime(so) < max(os.path.getmtime(f) for f in glob.glob(so.replace("libevkern.so", "evkern*"))):   # built on the box (CUPTI from the pip nvidia cu13 wheel), again when evkern.cpp or its header is newer
             cu = glob.glob(os.path.expanduser("~/v/lib/python3*/site-packages/nvidia/cu13"))[0]
             subprocess.run(["g++", "-O2", "-shared", "-fPIC", "-o", so, so.replace("libevkern.so", "evkern.cpp"), f"-I{cu}/include", "-I/usr/local/cuda/include", f"-L{cu}/lib", "-l:libcupti.so.13", f"-Wl,-rpath,{cu}/lib"], check=True)
         os.environ["CUDA_INJECTION64_PATH"] = so

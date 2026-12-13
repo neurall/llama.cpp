@@ -8,6 +8,7 @@
 // EVKERN_API=0 leaves them out.
 // build: g++ -O2 -shared -fPIC -o libevkern.so evkern.cpp -I$CUPTI/include -L$CUPTI/lib -l:libcupti.so.13 -Wl,-rpath,$CUPTI/lib
 #include <cupti.h>
+#include "evkern-slots.h"
 #include <cxxabi.h>
 #include <atomic>
 #include <cstdio>
@@ -75,7 +76,12 @@ static void CUPTIAPI on_api(void *, CUpti_CallbackDomain, CUpti_CallbackId cbid,
     if (t_buf->v.size() >= 4096) api_flush(*t_buf);
 }
 
-static void CUPTIAPI buf_req(uint8_t ** buf, size_t * size, size_t * maxrec) { *size = 8 << 20; *buf = (uint8_t *) aligned_alloc(8, *size); *maxrec = 0; }
+// shortcut: 8 slots (64 MiB of .bss, touched only when used), then malloc; raise the count if "evkern: slots out" prints
+static slot_pool<8, 8 << 20> g_slots;
+static void CUPTIAPI buf_req(uint8_t ** buf, size_t * size, size_t * maxrec) {
+    *size = 8 << 20; *maxrec = 0; *buf = g_slots.get();
+    if (!*buf) { fprintf(stderr, "evkern: slots out, malloc a buffer (counted by the engine's INV pool-owner check)\n"); *buf = (uint8_t *) aligned_alloc(8, *size); }
+}
 
 static void CUPTIAPI buf_done(CUcontext, uint32_t, uint8_t * buf, size_t, size_t valid) {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -89,12 +95,16 @@ static void CUPTIAPI buf_done(CUcontext, uint32_t, uint8_t * buf, size_t, size_t
             auto * c = (CUpti_ActivityMemcpy6 *) r;
             fprintf(g_fp, "%llu\t%llu\tmemcpy\t%s\t%u\t%llu\t%u\n", (unsigned long long) c->start, (unsigned long long) c->end, copy_kind(c->copyKind), c->streamId,
                     (unsigned long long) c->bytes, c->deviceId);
+        } else if (r->kind == CUPTI_ACTIVITY_KIND_MEMSET) {   // memsets were invisible in the per-token numbers (each is a graph node and a gap, 2026-12-12)
+            auto * m = (CUpti_ActivityMemset4 *) r;
+            fprintf(g_fp, "%llu\t%llu\tmemset\tset\t%u\t%llu\t%u\n", (unsigned long long) m->start, (unsigned long long) m->end, m->streamId,
+                    (unsigned long long) m->bytes, m->deviceId);
         }
     }
     size_t dropped = 0; cuptiActivityGetNumDroppedRecords(nullptr, 0, &dropped);
     if (dropped) fprintf(g_fp, "# dropped %zu records\n", dropped);
     fflush(g_fp);
-    free(buf);
+    if (!g_slots.put(buf)) { free(buf); }
 }
 
 extern "C" int InitializeInjection(void) {
@@ -106,6 +116,7 @@ extern "C" int InitializeInjection(void) {
     cuptiActivityRegisterCallbacks(buf_req, buf_done);
     cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
     cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMCPY);
+    cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMSET);
     if (!getenv("EVKERN_API") || strcmp(getenv("EVKERN_API"), "0") != 0) {
         CUpti_SubscriberHandle sub; cuptiSubscribe(&sub, on_api, nullptr); cuptiEnableDomain(1, sub, CUPTI_CB_DOMAIN_DRIVER_API);
     }
