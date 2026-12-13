@@ -6,6 +6,9 @@
 #include "common.cuh"
 #include "convert.cuh"   // ggml_cuda_cast (f16 / bf16 gate weights)
 #include "ggml-impl.h"
+#include "vecdotq.cuh"   // get_int_b2 / get_int_b4, ggml_cuda_dp4a (the folded down matvec)
+#include "quantize.cuh"
+#include "fusion-fork.cuh"   // ggml_cuda_q8_reuse_fork
 
 #include <cstdlib>
 
@@ -33,6 +36,9 @@ static bool ga_unary_ok(ggml_unary_op op) {
 struct ga_wr_fork { const float * ex = nullptr; const float * exs = nullptr; const float * exw = nullptr; int n_exp = 0; const void * dst = nullptr; };
 static thread_local ga_wr_fork g_ga_wr;
 static thread_local bool g_ga_dry = false;   // match only: the reduction's look-ahead asks whether the chain at a node fuses
+// what the last dry match found (the folded down matvec reads it: its product must be the chain's x)
+struct ga_info_fork { const ggml_tensor * mm = nullptr, * sg = nullptr, * x = nullptr, * base = nullptr, * out = nullptr; int last = 0; int64_t G = 0, K = 0, N = 0, nt = 0; };
+static thread_local ga_info_fork g_ga_info;
 
 void ggml_cuda_gated_add_defer_wr_fork(const float * ex, const float * exs, const float * exw, int n_exp, const void * dst) {
     g_ga_wr = { ex, exs, exw, n_exp, dst };
@@ -130,6 +136,7 @@ int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggm
         if (j != idx[0] && j != idx[1] && t->view_src && (t->view_src == mm || t->view_src == sg || (add && t->view_src == mul))) { return 0; }
     }
     if (g_ga_dry) {
+        g_ga_info = { mm, sg, x, base, out, last, G, K, N, nt };
         return last - i;
     }
     ga_wr_fork wr;
@@ -165,4 +172,113 @@ int ggml_cuda_gated_add_probe_fork(ggml_backend_cuda_context & ctx, const ggml_c
     if (n <= 0) { return -1; }
     const ggml_tensor * add = cgraph->nodes[k + n];
     return add->op == GGML_OP_ADD && (add->src[0] == base || add->src[1] == base) ? k + n : -1;
+}
+
+// fork: the shared expert's down matvec (Q8_0 weights [512, N] times the q8_1 copy of its SwiGLU output, one token) folded into the gated add kernel:
+// out = base + (down . act) * f(w . v). The down matvec was a launch of its own (~10 us a layer, Qwen4 decode, one launch beside the gate matvec's chain);
+// here a block of 128 threads computes the gate (as above) and 8 rows of the down matvec (16 lanes a row, a lane a 32-value block), and writes the sum.
+// Matched at the down matvec: its only reader is the chain's MUL, the nodes between are views, the chain fuses as above. GGML_CUDA_GATED_ADD_DOWN=0 turns it off.
+constexpr int GAD_NB = 16;   // q8_0 blocks a row: K = 512
+
+template <typename W>
+static __global__ void gated_add_down_q8_0(const block_q8_0 * __restrict__ dw, int64_t dw_nb1_blocks, const block_q8_1 * __restrict__ y,
+                                           const W * __restrict__ w, int64_t w_nb1, int G, int op, const float * __restrict__ v, int K,
+                                           const float * __restrict__ base, float * __restrict__ dst, int N, const ga_wr_fork wr) {
+    __shared__ float red[4][GA_MAX_G];
+    __shared__ float gate[GA_MAX_G];
+    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    for (int gi = 0; gi < G; ++gi) {
+        const W * wg = (const W *) ((const char *) w + gi * w_nb1);
+        float s = 0.0f;
+        for (int k = threadIdx.x; k < K; k += blockDim.x) { s += ggml_cuda_cast<float>(wg[k]) * v[k]; }
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) { s += ggml_cuda_shfl_xor(s, o, 32); }
+        if (lane == 0) { red[warp][gi] = s; }
+    }
+    __syncthreads();
+    if (threadIdx.x < G) {
+        float s = 0.0f;
+        for (int k = 0; k < 4; ++k) { s += red[k][threadIdx.x]; }
+        gate[threadIdx.x] = ga_unary(op, s);
+    }
+    // the down matvec: row r, lane l of 16 takes block l
+    const int r = blockIdx.x * 8 + warp * 2 + lane / 16;
+    const int b = lane % 16;
+    float sum = 0.0f;
+    if (r < N) {
+        const block_q8_0 * wb = dw + (int64_t) r * dw_nb1_blocks + b;
+        const block_q8_1 * yb = y + b;
+        int sumi = 0;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) { sumi = ggml_cuda_dp4a(get_int_b2(wb->qs, i), get_int_b4(yb->qs, i), sumi); }
+        sum = (float) wb->d * (float) __low2half(yb->ds) * (float) sumi;
+    }
+#pragma unroll
+    for (int o = 8; o > 0; o >>= 1) { sum += ggml_cuda_shfl_xor(sum, o, 32); }
+    __syncthreads();
+    if (r < N && b == 0) {
+        float bs = 0.0f;
+        if (wr.ex) {
+            for (int e = 0; e < wr.n_exp; ++e) { bs += (wr.ex[(int64_t) e * N + r] * (wr.exs ? wr.exs[e] : 1.0f)) * wr.exw[e]; }
+        } else if (base) {
+            bs = base[r];
+        }
+        dst[r] = bs + sum * gate[r % G];
+    }
+}
+
+// returns the nodes to skip after i (0: no match); i is the down matvec
+int ggml_cuda_try_fuse_gated_add_down_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i, bool no_events) {
+    static const bool on = !getenv("GGML_CUDA_GATED_ADD_DOWN") || atoi(getenv("GGML_CUDA_GATED_ADD_DOWN")) != 0;
+    const ggml_tensor * D = cgraph->nodes[i];
+    if (!on || !no_events || D->op != GGML_OP_MUL_MAT || D->src[0]->type != GGML_TYPE_Q8_0 || D->src[1]->type != GGML_TYPE_F32 || ggml_get_src_scale(D, 0) ||
+        D->ne[1] != 1 || D->ne[2] != 1 || D->ne[3] != 1 || D->src[0]->ne[0] != 32 * GAD_NB || D->src[0]->ne[2] != 1 || D->src[0]->ne[3] != 1 ||
+        !ggml_is_contiguous(D->src[1]) || D->src[1]->ne[0] != 32 * GAD_NB || D->src[1]->ne[1] != 1 || D->src[1]->ne[2] != 1 || D->src[1]->ne[3] != 1 ||
+        D->src[0]->nb[0] != sizeof(block_q8_0) || D->src[0]->nb[1] % sizeof(block_q8_0) != 0 || D->ne[0] % 8 != 0 ||
+        (D->flags & GGML_TENSOR_FLAG_OUTPUT) || ggml_node_get_use_count(cgraph, i) != 1) {
+        return 0;
+    }
+    int j = i + 1;
+    while (j < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[j])) { ++j; }
+    if (j >= cgraph->n_nodes || cgraph->nodes[j]->op != GGML_OP_MUL_MAT) { return 0; }
+    g_ga_dry = true;
+    const int n = ggml_cuda_try_fuse_gated_add_fork(ctx, cgraph, j);
+    g_ga_dry = false;
+    const ga_info_fork f = g_ga_info;
+    const ggml_tensor * mm = cgraph->nodes[j];
+    if (n <= 0 || f.mm != mm || f.x != D || f.nt != 1 || f.N != D->ne[0] || f.K > INT32_MAX || f.base == nullptr) { return 0; }
+    if (mm->src[0]->type != GGML_TYPE_F32 && mm->src[0]->type != GGML_TYPE_F16 && mm->src[0]->type != GGML_TYPE_BF16) { return 0; }
+    ga_wr_fork wr;
+    if (g_ga_wr.dst && f.base->data == g_ga_wr.dst) { wr = g_ga_wr; g_ga_wr = ga_wr_fork(); }
+    cudaStream_t stream = ctx.stream();
+    // the q8_1 copy of the SwiGLU output: in the reuse slot the gate/up kernel wrote it to, else quantized here (the key mmvq.cu builds for this input)
+    const ggml_tensor * act = D->src[1];
+    const int64_t ne10 = act->ne[0], ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
+    const size_t q8_bytes = ne10_padded * sizeof(block_q8_1) / QK8_1;
+    const int64_t s11 = act->nb[1] / sizeof(float);
+    const int64_t q8_ne[4] = { ne10, 1, 1, 1 };
+    const int64_t q8_s[3]  = { s11, s11, s11 };
+    bool hit = false;
+    ggml_cuda_pool_alloc<char> tmp(ctx.pool());
+    char * q8 = (char *) ggml_cuda_q8_reuse_fork(ctx.device, ctx.curr_stream_no, act->data, q8_ne, q8_s, ggml_nbytes(act), q8_bytes, &hit);
+    if (q8 == nullptr) { q8 = tmp.alloc(q8_bytes); }
+    if (!hit) { quantize_row_q8_1_cuda((const float *) act->data, act->type, q8, ne10, s11, s11, s11, ne10_padded, 1, 1, 1, stream); }
+    static bool said = false;
+    if (!said) {
+        said = true;
+        GGML_LOG_WARN("gated add + down fold: %s (Q8_0 K=%lld N=%lld) with %s: 1 kernel for %d\n", D->name, (long long) ne10, (long long) D->ne[0], mm->name, f.last - i + 1);
+    }
+    const dim3 grid((unsigned) (D->ne[0] / 8), 1);
+    const auto launch = [&](auto kernel, const auto * w) {
+        kernel<<<grid, 128, 0, stream>>>((const block_q8_0 *) D->src[0]->data, (int64_t) (D->src[0]->nb[1] / sizeof(block_q8_0)), (const block_q8_1 *) q8,
+            w, mm->src[0]->nb[1], (int) f.G, (int) ggml_get_unary_op(f.sg), (const float *) mm->src[1]->data, (int) f.K,
+            (const float *) f.base->data, (float *) f.out->data, (int) D->ne[0], wr);
+    };
+    switch (mm->src[0]->type) {
+        case GGML_TYPE_F16:  launch(gated_add_down_q8_0<half>,        (const half *)        mm->src[0]->data); break;
+        case GGML_TYPE_BF16: launch(gated_add_down_q8_0<nv_bfloat16>, (const nv_bfloat16 *) mm->src[0]->data); break;
+        default:             launch(gated_add_down_q8_0<float>,       (const float *)       mm->src[0]->data); break;
+    }
+    CUDA_CHECK(cudaGetLastError());
+    return f.last - i;
 }

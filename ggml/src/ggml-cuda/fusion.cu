@@ -3282,6 +3282,12 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             return n;
         }
     }
+    if (node->op == GGML_OP_MUL_MAT) {   // fork: the shared expert's down matvec folded into the gated add kernel (gated-add-fork.cu)
+        extern int ggml_cuda_try_fuse_gated_add_down_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i, bool no_events);
+        if (const int n = ggml_cuda_try_fuse_gated_add_down_fork(*cuda_ctx, cgraph, i, cuda_ctx->stream_context().concurrent_events.empty())) {
+            return n;
+        }
+    }
     if (node->op == GGML_OP_MUL_MAT) {   // fork: gate matvec of one row, sigmoid, mul, add in one kernel (gated-add-fork.cu)
         extern int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
         if (const int n = ggml_cuda_try_fuse_gated_add_fork(*cuda_ctx, cgraph, i)) {
