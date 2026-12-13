@@ -4780,7 +4780,10 @@ def pc1_lists_going():
         except OSError: continue
         argv = [x.decode(errors="replace") for x in argv if x]
         i = next((k for k, x in enumerate(argv) if x.endswith("run.py")), None)
-        if i is not None and i + 1 < len(argv) and argv[i + 1] in ("run", "jobs", "build"): out.append(int(d))
+        if i is None or i + 1 >= len(argv) or argv[i + 1] not in ("run", "jobs", "build"): continue
+        # a build on another machine only polls from here (user 2026-12-13 "so run judge on pc1" while the W10 release build ran)
+        if argv[i + 1] == "build" and any(x == "--machine" and k + 1 < len(argv) and argv[k + 1] not in ("pc1", "local") for k, x in enumerate(argv)): continue
+        out.append(int(d))
     return out
 
 
