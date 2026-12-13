@@ -1994,12 +1994,11 @@ def strip_ctx_ours(build, args, quiet=False, keep_c=None, gone_out=None):
     """our builds size their context themselves: any -c / --ctx-size in their arguments is dropped (user, many times, last 2026-11-30: "our runs shall not
     have any -c", "and for other forks dont set it either"). args: a list or a string, returned in the same form; the dropped words are printed"""
     if CTX_OK_BUILDS and str(build).startswith(CTX_OK_BUILDS): return args
-    keep_c = (str(build).startswith("stock") and os.environ.get("PERF_STOCK_C") == "1") if keep_c is None else keep_c   # -so (user 2026-12-02 "give stock -c for those cells"): --fit cut big models' context to 4096 and stock refused the 12k prompt
+    keep_c = str(build).startswith("stock") if keep_c is None else keep_c   # ours: auto, no -c (user 2026-11-30); stock: his auto context does not work (--fit cut it to 4096 and refused 8k+ prompts, 162 rows since 10-11), so stock keeps -c (user 2026-12-13 "remove -c on ours, we needed -c back on stock")
     w = shlex.split(args) if isinstance(args, str) else list(args)
     out, gone, i = [], [], 0
     while i < len(w):
         if keep_c and w[i] in ("-c", "--ctx-size") and i + 1 < len(w): out += w[i:i + 2]; i += 2; continue
-        if str(build).startswith("stock") and w[i] in ("-fitc", "--fit-ctx") and i + 1 < len(w): out += w[i:i + 2]; i += 2; continue   # stock's --fit floor from the prompt test (stock_fitc): without it stock cut the context to 4096 and refused every 8k+ prompt (2026-12-13, mimo/qni4/glm stock cells HTTP 400)
         if w[i] in AUTO_FLAGS and i + 1 < len(w): gone += w[i:i + 2]; i += 2; continue
         if w[i].split("=", 1)[0] in AUTO_FLAGS and "=" in w[i]: gone.append(w[i]); i += 1; continue
         out.append(w[i]); i += 1
@@ -2009,7 +2008,7 @@ def strip_ctx_ours(build, args, quiet=False, keep_c=None, gone_out=None):
 assert strip_ctx_ours("rel_x", "-np 1 -c 59392 --moe a=1", quiet=True) == "-np 1 --moe a=1"
 assert strip_ctx_ours("stock-b1", "-c 4096 -np 1", quiet=True, keep_c=False) == "-np 1"   # keep_c explicit: a -so run's PERF_STOCK_C reaches every child run.py (2026-12-02: these asserts failed there and every stock cell died at start)
 assert strip_ctx_ours("stock-b1", "-b 512 -c 14336 -np 1", quiet=True, keep_c=True) == "-c 14336 -np 1"
-assert strip_ctx_ours("stock-b1", "-np 1 -fitc 9728", quiet=True, keep_c=False) == "-np 1 -fitc 9728" and strip_ctx_ours("rel_x", "-np 1 -fitc 9728", quiet=True) == "-np 1"   # stock keeps -fitc, ours size their own context
+assert strip_ctx_ours("stock-b1", "-np 1 -c 9728", quiet=True) == "-np 1 -c 9728" and strip_ctx_ours("rel_x", "-np 1 -c 9728", quiet=True) == "-np 1"   # stock keeps -c, ours size their own context (final command line, after the strip)
 assert strip_ctx_ours("adamant-x", "-c 4096 -np 1", quiet=True, keep_c=False) == "-np 1"
 assert strip_ctx_ours("stock-b1", "-ngl 99 --fit off -fitt 512 --ctx-size=8192 -np 1", quiet=True, keep_c=False) == "-np 1"
 assert strip_ctx_ours("rel_x", "-t 8 -ub 4096 -b 8192 --n-cpu-moe 30 -np 1 --moe a=1", quiet=True) == "-np 1 --moe a=1"
@@ -5440,10 +5439,10 @@ def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
     xargs = argv_of(args) if args else ()
     hw = hw or os.environ.get("PERF_HW") or {"1": "pc1", "2": "pc2", "nb": "pc3"}.get(os.uname().nodename, os.uname().nodename)
     fitt_user = "-fitt" in xargs or "--fit-target" in xargs
-    fc = stock_fitc(test) if build.startswith("stock") and "-fitc" not in xargs and "--fit-ctx" not in xargs else None
-    if fc:   # --fit never cuts the context below -fitc: upstream's 4096 refused every big model's 8k+ prompt (user 2026-12-13 "this happened so many times ... fix it for stock cells")
-        xargs = list(xargs) + ["-fitc", str(fc)]
-        args = (args + " " if args else "") + f"-fitc {fc}"
+    fc = stock_fitc(test) if build.startswith("stock") and not {"-c", "--ctx-size", "-fitc", "--fit-ctx"} & set(xargs) else None
+    if fc:   # stock gets -c (his auto context cut big models to 4096 and refused every 8k+ prompt; ours size their own, user 2026-12-13 "remove -c on ours as i explained we have auto, then we needed -c back to stock")
+        xargs = list(xargs) + ["-c", str(fc)]
+        args = (args + " " if args else "") + f"-c {fc}"
     if build.startswith("stock") and not fitt_user:   # the tested value of this model and machine, else upstream's default
         known = stock_fitt_get(hw)
         if known:
