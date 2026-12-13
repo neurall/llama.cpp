@@ -1,0 +1,31 @@
+run 47293 | autofuser | pf16k | Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | decode 181.83 o/s | prompt 6846.5 i/s | 1024 tokens | args: -np 1 --spec-type draft-mtp | power 280+280 W | 2026-12-13 15:07:38
+
+<think>The user wants a code review of the provided source file(s). The file is truncated at the end (arg.cpp cut off mid-line). I should do a thorough code review focusing on correctness, bugs, style, maintainability, security, performance.
+
+Let me analyze carefully.
+
+### common/json-schema-to-grammar.cpp
+
+1. `build_repetition`:
+```cpp
+static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+    auto has_max = max_items != std::numeric_limits<int>::max();
+    if (max_items == 0) return "";
+    if (min_items == 0 && max_items == 1) return item_rule + "?";
+    ...
+```
+Potential issues:
+- If `min_items > max_items` (invalid schema), produces `{min,max}` with min>max which is an invalid/unsatisfiable grammar. No validation.
+- Negative min_items or max_items not validated (callers guard with `< 0` checks in some places, but `arr.min_items` could be negative? In KIND_ARRAY they check `arr.max_items < 0` but not min_items).
+- In the separator branch: `build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items)`. If min_items == 1 and no max, then min=0, max=INT_MAX → returns `(...)*` wrapped in `(...)?`. OK. But if min_items == 1 and max_items == 1: has_max true, so min=0, max=0 → returns "" then wrapped: `(")?` — wait: result = item_rule + " " + build_repetition(..., 0, 0) = item_rule + " " + "" = "item_rule " with trailing space, then min_items==0? no, min_items==1 so no wrap. Result: `"item_rule "` — trailing space. Hmm, that's a subtle bug: trailing whitespace in grammar. Actually in GBNF trailing space might be harmless-ish but it's sloppy. Actually wait, more importantly: for min_items=1, max_items=1 with separator, the correct grammar is just item_rule. The generated is `item_rule ` (with trailing space) — probably fine in GBNF but wasteful.
+
+Actually let's check: `item_rule + " " + build_repetition(...)` where inner returns "" → "item_rule ". Yes trailing space.
+
+- Also `max_items - 1` when max_items == 1 gives 0, fine. But if max_items == 0 handled earlier.
+
+- The `has_max` computation: `max_items != std::numeric_limits<int>::max()`. Callers convert `< 0` to INT_MAX. Fine but fragile: a schema with max_items == INT_MAX exactly would be treated as unbounded.
+
+2. `build_min_max_int`: This is a big function. Issues:
+- `decimals_left` parameter default 16, `top_level` default true. Recursive calls pass `top_level=true` in the negative branch which seems suspicious: `build_min_max_int(-max_value, -min_value, out, decimals_left, /* top_level= */ true)` — for negative ranges, the inner call is not top-level (it's inside parens after "-"), yet passes true. Let's think: in the `has_min && has_max` branch with both negative, they emit `"-" (` then recurse with top_level=true. Since the recursion has both min and max set, top_level is unused in that branch (top_level only used in the has_min-only and has_max-only branches). Actually top_level is used in `has_min` branch and `has_max` branch. In the both-set branch it's ignored. So passing true is harmless but misleading. Hmm, but wait — in the `min_value < 0` (mixed sign) branch: `build_min_max_int(0, -min_value, out, decimals_left, true)` — again both set, so ignored. OK.
+
+- `has_max` branch: `if (max_value >= 0) { if (top_level) { out << "\"-\" [1-9] " ...` — this generates negative numbers with arbitrary digits, which is wrong for a max-only constraint? Actually for max_value >= 0 with no min, negatives are unbounded below, so any negative number is allowed. `"-" [1-9] [0-9]{0,less_decimals}` — hmm, that limits decimals to `less_decimals` = decimals_left-1 = 15, but integral part is unbounded. That's inconsistent but it's an approximation.
