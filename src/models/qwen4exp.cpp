@@ -1619,12 +1619,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
         ggml_tensor * slice = ggml_view_2d(ctx0, rows, idx_dim, n_new, rows->nb[2], i*rows->nb[1]);
         pooled_new = pooled_new ? ggml_add(ctx0, pooled_new, slice) : ggml_cont(ctx0, slice);
     }
-    pooled_new = ggml_scale(ctx0, pooled_new, 1.0f/(float) kpool);
+    // the rope's shape before the norm and a view (not a reshape) after it: norm, mul, rope, view and the store below run as one kernel (a reshape
+    // between them broke the backend's rms_norm+mul+rope+set_rows match: 3 lone kernels an attention layer, 2026-12-13 fuse-why)
+    pooled_new = ggml_scale(ctx0, ggml_reshape_3d(ctx0, pooled_new, idx_dim, 1, n_new), 1.0f/(float) kpool);
     pooled_new = build_norm(pooled_new, model.layers[il].index_k_norm, nullptr, LLM_NORM_RMS, il);
-
-    pooled_new = ggml_reshape_3d(ctx0, pooled_new, idx_dim, 1, n_new);
     pooled_new = build_rope(pooled_new, inp_kpool->new_pool_pos, il);
-    pooled_new = ggml_reshape_2d(ctx0, pooled_new, idx_dim, n_new);
+    pooled_new = ggml_view_2d(ctx0, pooled_new, idx_dim, n_new, pooled_new->nb[2], 0);
     cb(pooled_new, "indexer_pool_k_new", il);
 
     // scatter the fresh pooled keys into their rep rows, then gather all n_pool of them by cell:
