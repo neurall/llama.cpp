@@ -35,6 +35,8 @@ if (MUSAToolkit_FOUND)
     file(GLOB   GGML_SOURCES_MUSA "../ggml-cuda/*.cu")
     file(GLOB   SRCS "../ggml-cuda/template-instances/mmq*.cu")
     list(APPEND GGML_SOURCES_MUSA ${SRCS})
+    file(GLOB   SRCS "../ggml-cuda/template-instances/mmvq-instance-*.cu")
+    list(APPEND GGML_SOURCES_MUSA ${SRCS})
 
     if (GGML_MUSA_MUDNN_COPY)
         file(GLOB   SRCS "../ggml-musa/*.cu")
