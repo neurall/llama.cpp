@@ -1,5 +1,6 @@
 #include "fusion.cuh"
 #include "fusion-fork.cuh"
+#include <set>
 #include "ew-epi-fork.cuh"   // ggml_cuda_ew_epi (the matvec epilogue chain)
 #include "graph.cuh"
 #include "binbcast.cuh"
@@ -2757,8 +2758,9 @@ static int ggml_cuda_try_fuse_ssm_conv_state(ggml_backend_cuda_context * cuda_ct
         return 0;
     }
 
-    // a thread reads the window of its channel before it stores, so the store may be the state itself
-    if (state->data != store->data || state->nb[1] != n_conv*sizeof(float) || state->nb[2] != store->nb[1]) {
+    // a thread reads the window of its channel before it stores, so the store may be the state itself; or the state is a copy of the cell
+    // (qwen4exp reads it with GET_ROWS): then it must not overlap the store
+    if (state->nb[1] != n_conv*sizeof(float) || (state->data == store->data ? state->nb[2] != store->nb[1] : ggml_cuda_tensors_overlap(state, store))) {
         return 0;
     }
     for (const ggml_tensor * src : { state, x, w }) {
@@ -2802,43 +2804,80 @@ static int ggml_cuda_node_idx(const ggml_cgraph * cgraph, const ggml_tensor * t,
     return -1;
 }
 
-// move the nodes `moved` (sorted) to right before node `end`, the other nodes keep their order
-// state is what the moved nodes write in place (or null): no node in between may read or write it
-static bool ggml_cuda_gather_nodes(ggml_cgraph * cgraph, const std::vector<int> & moved, int end, const ggml_tensor * state) {
-    const int start = moved.front();
 
-    std::vector<ggml_tensor *> run, kept;
-    size_t k = 0;
-    for (int j = start; j < end; ++j) {
-        if (k < moved.size() && moved[k] == j) {
-            run.push_back(cgraph->nodes[j]);
-            ++k;
-        } else {
-            kept.push_back(cgraph->nodes[j]);
-        }
+// fork: put a fuser's members right before node `anchor`, in the order `want` gives, whatever order the model built them in (a member may sit before
+// or after the anchor, within `win` nodes). The nodes in between keep their order: those that read a member (directly, through a view, or through
+// another such node) go after the members, the others before. Refused (graph unchanged) when a member reads a node that must stay after it, or when
+// the move would put a read and a write of `state` (written in place by a member) in the other order. Returns the anchor's new index, -1 if refused.
+// Rule (user 2026-12-12): a fuser that misses because of the op order is made to accept any order; every gather goes through here.
+static int ggml_cuda_gather_dataflow_fork(ggml_cgraph * cgraph, const std::vector<ggml_tensor *> & want, int anchor, const ggml_tensor * state, int win = 128) {
+    // GGML_CUDA_FUSE_ANY_ORDER=0: no reordering (the fusers then fire only where the model built their order): the before arm of the time pair
+    static const bool on = !getenv("GGML_CUDA_FUSE_ANY_ORDER") || atoi(getenv("GGML_CUDA_FUSE_ANY_ORDER")) != 0;
+    const int n = cgraph->n_nodes;
+    if (!on) {
+        int j = 0;   // the old rule: the members already in order, ending right before the anchor
+        for (size_t q = 0; q < want.size(); ++q) { j = anchor - (int) want.size() + (int) q; if (j < 0 || cgraph->nodes[j] != want[q]) { return -1; } }
+        return anchor;
     }
-    if (k != moved.size()) {
+    int lo = anchor, hi = anchor;
+    std::vector<int> at;
+    for (ggml_tensor * t : want) {
+        const int idx = ggml_cuda_node_idx(cgraph, t, anchor - win, std::min(n, anchor + win + 1));
+        if (idx < 0 || std::find(at.begin(), at.end(), idx) != at.end()) {
+            return -1;
+        }
+        at.push_back(idx);
+        lo = std::min(lo, idx);
+        hi = std::max(hi, idx);
+    }
+    std::set<const ggml_tensor *> mem(want.begin(), want.end());
+    std::set<const ggml_tensor *> after;   // members and everything in [lo, hi] that reads them
+    const auto reads = [](const ggml_tensor * t, const std::set<const ggml_tensor *> & s) {
+        if (t->view_src && s.count(t->view_src)) { return true; }
+        for (int k = 0; k < GGML_MAX_SRC; ++k) {
+            const ggml_tensor * src = t->src[k];
+            if (src && (s.count(src) || (src->view_src && s.count(src->view_src)))) { return true; }
+        }
         return false;
-    }
-
-    const auto is_moved = [&](const ggml_tensor * t) {
-        return t && std::find(run.begin(), run.end(), t) != run.end();
     };
-    for (const ggml_tensor * t : kept) {
-        if (is_moved(t->view_src) || (state && ggml_cuda_view_root(t) == state)) {
+    after = mem;
+    std::vector<ggml_tensor *> before_v, after_v;
+    for (int j = lo; j <= hi; ++j) {
+        ggml_tensor * t = cgraph->nodes[j];
+        if (mem.count(t)) { continue; }
+        if (j == anchor || reads(t, after)) { after.insert(t); after_v.push_back(t); } else { before_v.push_back(t); }
+    }
+    // a member may read only nodes placed before it: the before group, earlier members, or nodes outside [lo, hi]
+    std::set<const ggml_tensor *> placed(before_v.begin(), before_v.end());
+    for (ggml_tensor * t : want) {
+        std::set<const ggml_tensor *> bad(after.begin(), after.end());
+        for (const ggml_tensor * p : placed) { bad.erase(p); }
+        bad.erase(t);
+        for (const ggml_tensor * m : want) { if (m == t) { break; } bad.erase(m); }
+        if (reads(t, bad)) { return -1; }
+        placed.insert(t);
+    }
+    // the in-place state: every other node that touches it keeps its side of the members' writes
+    if (state) {
+        int w = INT32_MAX;
+        for (size_t q = 0; q < want.size(); ++q) { if (ggml_cuda_view_root(want[q]) == state) { w = std::min(w, at[q]); } }
+        const auto touches = [&](const ggml_tensor * t) {
+            if (ggml_cuda_view_root(t) == state) { return true; }
+            for (int k = 0; k < GGML_MAX_SRC; ++k) { if (t->src[k] && ggml_cuda_view_root(t->src[k]) == state) { return true; } }
             return false;
-        }
-        for (int s = 0; s < GGML_MAX_SRC; ++s) {
-            const ggml_tensor * src = t->src[s];
-            if (src && (is_moved(src) || is_moved(src->view_src) || (state && ggml_cuda_view_root(src) == state))) {
-                return false;
-            }
+        };
+        for (int j = lo; j <= hi; ++j) {
+            const ggml_tensor * t = cgraph->nodes[j];
+            if (!mem.count(t) && touches(t) && (j < w) != !after.count(t)) { return -1; }
         }
     }
-
-    std::copy(kept.begin(), kept.end(), cgraph->nodes + start);
-    std::copy(run.begin(), run.end(), cgraph->nodes + start + kept.size());
-    return true;
+    ggml_tensor * const anchor_node = cgraph->nodes[anchor];
+    int o = lo;
+    for (ggml_tensor * t : before_v) { cgraph->nodes[o++] = t; }
+    for (ggml_tensor * t : want)     { cgraph->nodes[o++] = t; }
+    for (ggml_tensor * t : after_v)  { cgraph->nodes[o++] = t; }
+    GGML_ASSERT(o == hi + 1);
+    return ggml_cuda_node_idx(cgraph, anchor_node, lo, hi + 1);
 }
 
 // gather the nodes of ggml_cuda_try_fuse_ssm_conv_hist or ggml_cuda_try_fuse_ssm_conv_state that end at the SILU at
@@ -2878,9 +2917,10 @@ static void ggml_cuda_gather_ssm_conv_state(ggml_cgraph * cgraph, int silu_idx, 
         return;
     }
 
-    // the store: CPY(VIEW(cat), VIEW(state))
+    // the store: CPY(VIEW(cat), VIEW(state)), before or after the conv (qwen4exp issues it at the end of the layer: CONCAT and CPY ran alone in all
+    // 13 delta-net layers a card, Qwen4 decode fuse-why 2026-12-12)
     const ggml_tensor * cpy = nullptr;
-    for (int j = cat_idx + 1; j < end && cpy == nullptr; ++j) {
+    for (int j = cat_idx + 1; j < std::min(cgraph->n_nodes, silu_idx + 128) && cpy == nullptr; ++j) {
         const ggml_tensor * t = cgraph->nodes[j];
         if (t->op == GGML_OP_CPY && t->src[0]->op == GGML_OP_VIEW && t->src[0]->src[0] == cat) {
             cpy = t;
@@ -2896,16 +2936,9 @@ static void ggml_cuda_gather_ssm_conv_state(ggml_cgraph * cgraph, int silu_idx, 
         run.insert(run.begin(), win);
         run.insert(run.begin() + 3, cpy->src[1]->src[0]);
     }
-    std::vector<int> moved;
-    for (const ggml_tensor * t : run) {
-        const int idx = ggml_cuda_node_idx(cgraph, t, moved.empty() ? lo : moved.back() + 1, end);
-        if (idx < 0) {
-            return;
-        }
-        moved.push_back(idx);
-    }
-
-    if (ggml_cuda_gather_nodes(cgraph, moved, end, ggml_cuda_view_root(cpy->src[1]))) {
+    std::vector<ggml_tensor *> want;
+    for (const ggml_tensor * t : run) { want.push_back(const_cast<ggml_tensor *>(t)); }
+    if (ggml_cuda_gather_dataflow_fork(cgraph, want, end, ggml_cuda_view_root(cpy->src[1])) >= 0) {
         params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(x), silu);
     }
 }
@@ -3066,16 +3099,11 @@ static void ggml_cuda_gather_gdn_prologue(ggml_cgraph * cgraph, int gdn_idx, ggm
     const ggml_tensor * mul = gate->src[0];
     const ggml_tensor * add = mul->src[0]->src[0];
 
-    std::vector<int> moved;
-    for (const ggml_tensor * t : std::initializer_list<const ggml_tensor *>{ q->src[0], q, k->src[0], k, add, mul->src[0], mul, gate, beta }) {
-        const int idx = ggml_cuda_node_idx(cgraph, t, moved.empty() ? gdn_idx - 128 : moved.back() + 1, gdn_idx);
-        if (idx < 0) {
-            return;
-        }
-        moved.push_back(idx);
-    }
-
-    if (ggml_cuda_gather_nodes(cgraph, moved, gdn_idx, nullptr)) {
+    // any build order (qwen4exp builds beta and the gate before the q / k norms; the ordered search missed them and the prologue never fused there,
+    // Qwen4 decode fuse-why 2026-12-12: SIGMOID ADD SOFTPLUS MUL alone in all 13 delta-net layers a card): the shared gather puts them in this order
+    const std::vector<ggml_tensor *> want = { q->src[0], const_cast<ggml_tensor *>(q), k->src[0], const_cast<ggml_tensor *>(k), const_cast<ggml_tensor *>(add),
+                                              mul->src[0], const_cast<ggml_tensor *>(mul), const_cast<ggml_tensor *>(gate), const_cast<ggml_tensor *>(beta) };
+    if (ggml_cuda_gather_dataflow_fork(cgraph, want, gdn_idx, nullptr) >= 0) {
         for (ggml_tensor * t : { q->src[0]->src[0], k->src[0]->src[0], add->src[0], beta->src[0] }) {
             params->add_alloc_dep(params->user_data, t, gdn);
         }
@@ -4103,6 +4131,19 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 nodes_fused[i] = true;
                 return 0;
             }
+        }
+    }
+
+    // fork: this move and the later independent moves of a window (GET_ROWS / CPY / CONT / FILL) in one launch (multimove-fork.cu): the recurrent state
+    // block of a layer. Members past i are marked; the stream note takes them from g_mm_multi_far
+    if ((node->op == GGML_OP_GET_ROWS || node->op == GGML_OP_CPY || node->op == GGML_OP_CONT || node->op == GGML_OP_FILL) &&
+            cuda_ctx->stream_context().concurrent_events.empty()) {
+        extern int ggml_cuda_try_fuse_multimove_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i, std::vector<bool> & nodes_fused, std::vector<int> & far);
+        const size_t far0 = g_mm_multi_far.size();
+        if (ggml_cuda_try_fuse_multimove_fork(*cuda_ctx, cgraph, i, nodes_fused, g_mm_multi_far)) {
+            for (size_t q = far0; q < g_mm_multi_far.size(); ++q) { ggml_cuda_q8_written_fork(cuda_ctx->device, cgraph->nodes[g_mm_multi_far[q]]); }
+            nodes_fused[i] = true;   // ran here; the loop notes it and goes on
+            return 0;
         }
     }
 

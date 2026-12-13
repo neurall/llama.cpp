@@ -950,16 +950,27 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                         for (size_t r = 0; r < NR; ++r) {
                             ds_skip();
                             ggml_tensor * in  = ggml_concat(ctx0, tail, ggml_transpose(ctx0, qkv[r]), 0);
-                            ggml_tensor * win = ggml_cont(ctx0, ggml_view_3d(ctx0, in, k_conv - 1, channels, 1, in->nb[1], in->nb[2], (size_t) n_of(r) * in->nb[0]));
+                            ggml_tensor * wv  = ggml_view_3d(ctx0, in, k_conv - 1, channels, 1, in->nb[1], in->nb[2], (size_t) n_of(r) * in->nb[0]);
                             conv_in[r] = in;
                             ds_pin(ds_r[r].b);
                             if (r + 1 == NR) {
-                                put(late, ggml_cpy(ctx0, win, ggml_view_2d(ctx0, conv_all, (k_conv - 1) * channels, 1, conv_all->nb[1], row_off(conv_all))));
+                                // the store copies the strided view itself (no CONT): CPY(VIEW(concat), VIEW(state)) is the conv state fuser's pattern
+                                // (a CONT in between left CONCAT and CPY alone in every delta-net layer, Qwen4 decode fuse-why 2026-12-12)
+                                put(late, ggml_cpy(ctx0, wv, ggml_view_2d(ctx0, conv_all, (k_conv - 1) * channels, 1, conv_all->nb[1], row_off(conv_all))));
                                 ds_skip();   // the write runs where the memory is
                             } else {
-                                tail = win;
+                                tail = ggml_cont(ctx0, wv);
                             }
                         }
+                    }
+                    // the convs before the state read: CONCAT, the store, SSM_CONV, SILU in a row is the conv state fuser's pattern (the state read in between
+                    // left CONCAT and CPY alone in every delta-net layer, Qwen4 decode fuse-why 2026-12-13)
+                    std::vector<ggml_tensor *> convs(NR);
+                    for (size_t r = 0; r < NR; ++r) {
+                        ds_skip();
+                        convs[r] = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv_in[r], L[r].ssm_conv1d));
+                        ggml_build_forward_expand(gf, convs[r]);
+                        ds_pin(ds_r[r].b);
                     }
                     ds_skip();
                     ggml_tensor * state = ggml_reshape_4d(ctx0, build_rs(inp_rs, ssm_all, hparams.n_embd_s(), 1, llama_rs_inplace_getter_fork(inp_rs, ubatch, cparams.n_rs_seq)), head_v_dim, head_v_dim, num_v_heads, 1);
@@ -967,7 +978,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     for (size_t r = 0; r < NR; ++r) {
                         const int64_t nr = n_of(r);
                         ds_skip();
-                        ggml_tensor * conv = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv_in[r], L[r].ssm_conv1d));
+                        ggml_tensor * conv = convs[r];
                         const size_t nb1 = ggml_row_size(conv->type, channels);
                         ggml_tensor * qc = ggml_view_4d(ctx0, conv, head_k_dim, num_k_heads, nr, 1, ggml_row_size(conv->type, head_k_dim), nb1, nb1 * nr, 0);
                         ggml_tensor * kc = ggml_view_4d(ctx0, conv, head_k_dim, num_k_heads, nr, 1, ggml_row_size(conv->type, head_k_dim), nb1, nb1 * nr,
@@ -1552,6 +1563,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_norm_gated(
         int           layer) {
     // the one numerical difference from Qwen3.5's GDN: sigmoid output gate, not silu
     ggml_tensor * normalized = build_norm(input, weights, nullptr, LLM_NORM_RMS, layer);
+    // the gate in rows of all heads of a token: z is a view into the qkvz rows (heads packed, a qkvz row a token), which the fused sigmoid*mul
+    // (one row stride) takes as [heads * head_dim, tokens]; 4D it has two strides and ran as SIGMOID and MUL alone (Qwen4 decode fuse-why 2026-12-13)
+    const size_t es = ggml_element_size(gate);
+    if (gate->nb[0] == es && gate->nb[1] == gate->ne[0] * es && gate->nb[3] == gate->nb[2] * gate->ne[2] && ggml_is_contiguous(normalized)) {
+        const int64_t w = gate->ne[0] * gate->ne[1], n = gate->ne[2] * gate->ne[3];
+        ggml_tensor * g2 = ggml_view_2d(ctx0, gate, w, n, gate->nb[2], 0);
+        return ggml_mul(ctx0, ggml_reshape_2d(ctx0, normalized, w, n), ggml_sigmoid(ctx0, g2));
+    }
     ggml_tensor * gated = ggml_sigmoid(ctx0, gate);
 
     return ggml_mul(ctx0, normalized, gated);
