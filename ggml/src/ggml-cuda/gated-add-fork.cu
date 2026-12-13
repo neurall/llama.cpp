@@ -181,22 +181,47 @@ int ggml_cuda_gated_add_probe_fork(ggml_backend_cuda_context & ctx, const ggml_c
 // Matched at the down matvec: its only reader is the chain's MUL, the nodes between are views, the chain fuses as above. GGML_CUDA_GATED_ADD_DOWN=0 turns it off.
 constexpr int GAD_NB = 16;   // q8_0 blocks a row: K = 512
 
+// A block of 256 threads takes GAD_ROWS rows: the gate matvec is computed once a block, so 32 blocks for N = 2048 (8 rows a block made 256 blocks
+// that each read the whole gate row: Qwen4 one card 143.8 against 148.4 o/s without the fold, 2026-12-13). The down sums come first (their loads
+// in flight while the gate is summed), 16 lanes a row, GAD_ROWS / 16 rows a thread.
+constexpr int GAD_ROWS = 64;
+constexpr int GAD_THREADS = 256;
+
 template <typename W>
-static __global__ void gated_add_down_q8_0(const block_q8_0 * __restrict__ dw, int64_t dw_nb1_blocks, const block_q8_1 * __restrict__ y, int64_t y_row_blocks,
+static __global__ void __launch_bounds__(GAD_THREADS) gated_add_down_q8_0(const block_q8_0 * __restrict__ dw, int64_t dw_nb1_blocks, const block_q8_1 * __restrict__ y, int64_t y_row_blocks,
                                            const W * __restrict__ w, int64_t w_nb1, int G, int op, const float * __restrict__ v, int64_t v_nb1, int K,
                                            const float * __restrict__ base, int64_t b_nb1, float * __restrict__ dst, int64_t d_nb1, int N, const ga_wr_fork wr) {
+    constexpr int NW = GAD_THREADS / 32, PASSES = GAD_ROWS / (GAD_THREADS / 16);
     const int t = blockIdx.y;
     v    = (const float *) ((const char *) v + t * v_nb1);
     y   += t * y_row_blocks;
     base = (const float *) ((const char *) base + t * b_nb1);
     dst  = (float *) ((char *) dst + t * d_nb1);
-    __shared__ float red[4][GA_MAX_G];
+    __shared__ float red[NW][GA_MAX_G];
     __shared__ float gate[GA_MAX_G];
     const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    // the down matvec: pass p, row r, lane l of 16 takes block l
+    const int b = lane % 16;
+    float sum[PASSES];
+#pragma unroll
+    for (int p = 0; p < PASSES; ++p) {
+        const int r = blockIdx.x * GAD_ROWS + p * (GAD_THREADS / 16) + warp * 2 + lane / 16;
+        sum[p] = 0.0f;
+        if (r < N) {
+            const block_q8_0 * wb = dw + (int64_t) r * dw_nb1_blocks + b;
+            const block_q8_1 * yb = y + b;
+            int sumi = 0;
+#pragma unroll
+            for (int i = 0; i < 8; ++i) { sumi = ggml_cuda_dp4a(get_int_b2(wb->qs, i), get_int_b4(yb->qs, i), sumi); }
+            sum[p] = (float) wb->d * (float) __low2half(yb->ds) * (float) sumi;
+        }
+#pragma unroll
+        for (int o = 8; o > 0; o >>= 1) { sum[p] += ggml_cuda_shfl_xor(sum[p], o, 32); }
+    }
     for (int gi = 0; gi < G; ++gi) {
         const W * wg = (const W *) ((const char *) w + gi * w_nb1);
         float s = 0.0f;
-        for (int k = threadIdx.x; k < K; k += blockDim.x) { s += ggml_cuda_cast<float>(wg[k]) * v[k]; }
+        for (int k = threadIdx.x; k < K; k += GAD_THREADS) { s += ggml_cuda_cast<float>(wg[k]) * v[k]; }
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) { s += ggml_cuda_shfl_xor(s, o, 32); }
         if (lane == 0) { red[warp][gi] = s; }
@@ -204,25 +229,15 @@ static __global__ void gated_add_down_q8_0(const block_q8_0 * __restrict__ dw, i
     __syncthreads();
     if (threadIdx.x < G) {
         float s = 0.0f;
-        for (int k = 0; k < 4; ++k) { s += red[k][threadIdx.x]; }
+        for (int k = 0; k < NW; ++k) { s += red[k][threadIdx.x]; }
         gate[threadIdx.x] = ga_unary(op, s);
     }
-    // the down matvec: row r, lane l of 16 takes block l
-    const int r = blockIdx.x * 8 + warp * 2 + lane / 16;
-    const int b = lane % 16;
-    float sum = 0.0f;
-    if (r < N) {
-        const block_q8_0 * wb = dw + (int64_t) r * dw_nb1_blocks + b;
-        const block_q8_1 * yb = y + b;
-        int sumi = 0;
-#pragma unroll
-        for (int i = 0; i < 8; ++i) { sumi = ggml_cuda_dp4a(get_int_b2(wb->qs, i), get_int_b4(yb->qs, i), sumi); }
-        sum = (float) wb->d * (float) __low2half(yb->ds) * (float) sumi;
-    }
-#pragma unroll
-    for (int o = 8; o > 0; o >>= 1) { sum += ggml_cuda_shfl_xor(sum, o, 32); }
     __syncthreads();
-    if (r < N && b == 0) {
+    if (b != 0) { return; }
+#pragma unroll
+    for (int p = 0; p < PASSES; ++p) {
+        const int r = blockIdx.x * GAD_ROWS + p * (GAD_THREADS / 16) + warp * 2 + lane / 16;
+        if (r >= N) { continue; }
         float bs = 0.0f;
         if (wr.ex) {
             for (int e = 0; e < wr.n_exp; ++e) {
@@ -232,7 +247,7 @@ static __global__ void gated_add_down_q8_0(const block_q8_0 * __restrict__ dw, i
         } else if (base) {
             bs = base[r];
         }
-        dst[r] = bs + sum * gate[r % G];
+        dst[r] = bs + sum[p] * gate[r % G];
     }
 }
 
@@ -257,10 +272,9 @@ int ggml_cuda_try_fuse_gated_add_down_fork(ggml_backend_cuda_context & ctx, cons
     const ggml_tensor * mm = cgraph->nodes[j];
     if (n <= 0 || f.mm != mm || f.x != D || f.nt != D->ne[1] || f.N != D->ne[0] || f.K > INT32_MAX || f.base == nullptr) { return 0; }
     if (mm->src[0]->type != GGML_TYPE_F32 && mm->src[0]->type != GGML_TYPE_F16 && mm->src[0]->type != GGML_TYPE_BF16) { return 0; }
-    ga_wr_fork wr;
-    if (g_ga_wr.dst && f.base->data == g_ga_wr.dst) { wr = g_ga_wr; g_ga_wr = ga_wr_fork(); }
     cudaStream_t stream = ctx.stream();
-    // the q8_1 copy of the SwiGLU output: in the reuse slot the gate/up kernel wrote it to, else quantized here (the key mmvq.cu builds for this input)
+    // the q8_1 copy of the SwiGLU output: in the reuse slot the gate/up kernel wrote it to, else quantized into that slot here (the key mmvq.cu builds
+    // for this input). No slot (reuse off): no fold, the plain path runs (no pool memory taken here)
     const ggml_tensor * act = D->src[1];
     const int64_t ne10 = act->ne[0], ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
     const size_t q8_bytes = act->ne[1] * ne10_padded * sizeof(block_q8_1) / QK8_1;
@@ -268,18 +282,19 @@ int ggml_cuda_try_fuse_gated_add_down_fork(ggml_backend_cuda_context & ctx, cons
     const int64_t q8_ne[4] = { ne10, nt, 1, 1 };
     const int64_t q8_s[3]  = { s11, s11*nt, s11*nt };
     bool hit = false;
-    ggml_cuda_pool_alloc<char> tmp(ctx.pool());
     char * q8 = (char *) ggml_cuda_q8_reuse_fork(ctx.device, ctx.curr_stream_no, act->data, q8_ne, q8_s, ggml_nbytes(act), q8_bytes, &hit);
-    if (q8 == nullptr) { q8 = tmp.alloc(q8_bytes); }
+    if (q8 == nullptr) { return 0; }
+    ga_wr_fork wr;
+    if (g_ga_wr.dst && f.base->data == g_ga_wr.dst) { wr = g_ga_wr; g_ga_wr = ga_wr_fork(); }
     if (!hit) { quantize_row_q8_1_cuda((const float *) act->data, act->type, q8, ne10, s11, s11*nt, s11*nt, ne10_padded, nt, 1, 1, stream); }
     static bool said = false;
     if (!said) {
         said = true;
         GGML_LOG_WARN("gated add + down fold: %s (Q8_0 K=%lld N=%lld) with %s: 1 kernel for %d\n", D->name, (long long) ne10, (long long) D->ne[0], mm->name, f.last - i + 1);
     }
-    const dim3 grid((unsigned) (D->ne[0] / 8), (unsigned) nt);
+    const dim3 grid((unsigned) ((D->ne[0] + GAD_ROWS - 1) / GAD_ROWS), (unsigned) nt);
     const auto launch = [&](auto kernel, const auto * w) {
-        kernel<<<grid, 128, 0, stream>>>((const block_q8_0 *) D->src[0]->data, (int64_t) (D->src[0]->nb[1] / sizeof(block_q8_0)), (const block_q8_1 *) q8,
+        kernel<<<grid, GAD_THREADS, 0, stream>>>((const block_q8_0 *) D->src[0]->data, (int64_t) (D->src[0]->nb[1] / sizeof(block_q8_0)), (const block_q8_1 *) q8,
             (int64_t) (ne10_padded / QK8_1), w, mm->src[0]->nb[1], (int) f.G, (int) ggml_get_unary_op(f.sg), (const float *) mm->src[1]->data, mm->src[1]->nb[1],
             (int) f.K, (const float *) f.base->data, f.base->nb[1], (float *) f.out->data, f.out->nb[1], (int) D->ne[0], wr);
     };
