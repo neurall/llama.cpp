@@ -1,0 +1,24 @@
+run 31590 | room_sampler_fix | pf14k | Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf | decode 81.08 t/s | prompt 2664.8 t/s | 1024 tokens | args: -np 1 | power 280+280 W | 2026-11-20 00:13:03
+
+<think>
+We need answer user's request: "Do a code review of the following source file." They provided two files? Actually content includes // file: common/json-schema-to-grammar.cpp then // file: common/arg.cpp. They say source file singular but pasted two files concatenated. Need review code. Need likely provide findings, issues, suggestions. Need analyze deeply. Need maybe mention both files. Need identify bugs, style, correctness, security, performance, maintainability. Need be thorough.
+
+Let's inspect code.
+
+File 1: json-schema-to-grammar.cpp.
+
+Includes. using json = common_json.
+
+build_repetition:
+- max_items int, min_items int. has_max = max_items != INT_MAX.
+- if max_items == 0 return ""; if min_items ==0 && max_items==1 return item_rule + "?".
+- if separator empty: if min=1 && !has_max return +; if min=0 && !has_max return *; return {min,max}.
+Potential issue: if min_items > max_items? Not validated. Could produce invalid grammar. If max_items == 0 and min_items >0? returns empty, maybe wrong. If min_items negative? Not handled. If max_items negative? has_max true? max_items != INT_MAX, then max_items==0 false, min=0 max=1 false, separator empty returns {min, negative} invalid. In array case max_items <0 converted to INT_MAX. But build_repetition could be called with negative max from string length? max_len = str.max_length <0 ? INT_MAX : max_length. min_length maybe negative? likely not. Could validate.
+- separator_rule nonempty: result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items ==0 ?0:min_items-1, has_max ? max_items-1 : max_items); if min_items==0 result = "(" + result + ")?".
+Potential bug: if max_items == 0 handled earlier. If max_items == 1 and min_items ==0? returns item_rule? Wait earlier min=0 max=1 returns item_rule + "?" before separator. Good. If min=1 max=1 with separator: result = item + " " + build_repetition(...,0,0). build_repetition with max=0 returns ""? Then result = item + " " + "" => trailing space. Then min=0? no. Grammar may have trailing space. For min=1 max=1, should just item_rule. For min=1 max=2: result item + " " + build_repetition(sep item,0,1) -> item + " " + (sep item)? good. For min=0 max=2: result item + " " + build_repetition(sep item,0,1) then wrap ? -> (item + " " + (sep item)?)? good. But for max=1 min=0 early returns item? Actually item_rule + "?" good. For min=1 max=1 trailing space issue. Also if max_items=INT_MAX and min_items=0? early? min=0 max=1 no. separator nonempty: has_max false, max_items passed max_items (INT_MAX) to inner? Wait has_max ? max_items -1 : max_items. If no max, inner max = max_items (INT_MAX). But if outer max unbounded, inner should unbounded. OK. If has_max true and max_items=1, inner max=0. build_repetition returns "" causing trailing space as above. If max_items=0 handled. If min_items=0 max_items=1 early. If min_items=1 max_items=1 trailing. Could fix special case min==max==1 return item_rule.
+- If min_items=0 max_items=0 returns empty. For array with max 0 maybe should produce empty array? But caller wraps brackets, empty rule inside? "\"[\" space  space \"]\"" maybe invalid? Actually if max_items=0, build_repetition returns "", then array rule "\"[\" space  space \"]\"" with double space? Grammar maybe okay? But should be "\"[\" space \"]\"". Not critical.
+
+build_min_max_int:
+- recursive, decimals_left default 16. top_level true.
+- digit_range lambda: if from==to out << from else from-to. But if from > to? Could produce invalid range e.g. digit_range(from[i], to[i]-1) when from[i] > to[i]-1? Need check. uniform_range assumes from <= to lexically same length. But if from[i] > to[i]? Should not if from <= to and same length? At first differing digit, from[i] < to[i]. So from[i] <= to[i]-1. OK.
+- more_digits: out << "[
