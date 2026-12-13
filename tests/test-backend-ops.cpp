@@ -4509,6 +4509,32 @@ struct test_gated_norm_q8 : public test_case {
     }
 };
 
+// fork: attention output gate: attention rows times sigmoid/silu of a strided gate view, read by a quantized matvec (the gate mul writes its q8_1)
+struct test_unary_mul_q8 : public test_case {
+    const ggml_type type;
+    const int64_t E, N, T;
+    const bool silu;
+
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "UNARY_MUL_Q8"; }
+    bool run_whole_graph() override { return true; }
+    std::string vars() override { return VARS_TO_STR5(type, E, N, T, silu); }
+    double max_nmse_err() override { return 5e-4; }
+
+    test_unary_mul_q8(ggml_type type = GGML_TYPE_Q8_0, int64_t E = 4096, int64_t N = 64, int64_t T = 1, bool silu = false)
+        : type(type), E(E), N(N), T(T), silu(silu) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * cur = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, E, T);
+        ggml_tensor * qg  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2*E, T);
+        ggml_tensor * a   = ggml_new_tensor_2d(ctx, type, E, N);
+        ggml_tensor * g   = ggml_view_2d(ctx, qg, E, T, qg->nb[1], E*sizeof(float));
+        ggml_tensor * h   = ggml_mul(ctx, cur, silu ? ggml_silu(ctx, g) : ggml_sigmoid(ctx, g));
+        ggml_tensor * out = ggml_mul_mat(ctx, a, h);
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 // fork: a GLU read by a quantized matvec (CUDA writes the matvec's q8_1 input in the GLU kernel, glu-q8-fork.cu)
 struct test_glu_q8 : public test_case {
     const ggml_type type;
@@ -15316,6 +15342,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
     test_cases.emplace_back(new test_norm_q8(GGML_TYPE_Q8_0, 4096 + 256, 64, 2));
+    for (int T : {1, 2, 5, 8}) {   // fork: attention output gate writes the out matvec's q8_1
+        test_cases.emplace_back(new test_unary_mul_q8(GGML_TYPE_Q8_0, 4096, 512, T, false));
+        test_cases.emplace_back(new test_unary_mul_q8(GGML_TYPE_Q4_K, 2048, 256, T, true));
+    }
     for (int T : {1, 2, 5, 8}) {   // fork: gated norm writes the out matvec's q8_1 (Qwen4/Qwen3.x-Next linear-attention output)
         test_cases.emplace_back(new test_gated_norm_q8(GGML_TYPE_Q8_0, 128, 32, 512, T, false));
         test_cases.emplace_back(new test_gated_norm_q8(GGML_TYPE_Q4_K, 128, 16, 256, T, true));

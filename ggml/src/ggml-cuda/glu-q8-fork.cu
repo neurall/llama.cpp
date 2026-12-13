@@ -15,7 +15,7 @@ static __global__ void glu_q8_fork(const float * __restrict__ x, const float * _
     const int64_t j0 = (i / n) * o0 + (i % n);
     const int64_t j1 = (i / n) * o1 + (i % n);
     const float a = x[j0];
-    const float v = (OP == 0 ? ggml_cuda_op_silu_single(a) : ggml_cuda_op_gelu_single(a)) * g[j1];
+    const float v = (OP == 0 ? ggml_cuda_op_silu_single(a) : OP == 1 ? ggml_cuda_op_gelu_single(a) : 1.0f/(1.0f + expf(-a))) * g[j1];
     dst[i] = v;
     q8_store_warp_fork(v, q8 + i / QK8_1, threadIdx.x % 32);
 }
@@ -63,6 +63,39 @@ int ggml_cuda_try_glu_q8_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph
     CUDA_CHECK(cudaGetLastError());
     g_q8r_revive.device = -1;   // one node, nothing skipped after it: the claim stands (a stale revive would re-claim it after later writes)
     return -1;
+}
+
+// node i: UNARY (silu, sigmoid) whose output only the MUL at i + 1 reads (the caller checked the pair fuses), the MUL read by a later quantized matvec:
+// one kernel writes the MUL's f32 output and the matvec's q8_1 (attention output gate). Returns 1 (the MUL is done too) or 0. GGML_CUDA_UNARY_MUL_Q8=0: off.
+int ggml_cuda_try_unary_mul_q8_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
+    static const bool on = !getenv("GGML_CUDA_UNARY_MUL_Q8") || atoi(getenv("GGML_CUDA_UNARY_MUL_Q8")) != 0;
+    const ggml_tensor * u = cgraph->nodes[i], * mul = cgraph->nodes[i + 1];
+    const int uop = ggml_get_unary_op(u);
+    if (!on || (uop != GGML_UNARY_OP_SILU && uop != GGML_UNARY_OP_SIGMOID)) {
+        return 0;
+    }
+    const ggml_tensor * x = u->src[0], * g = mul->src[0] == u ? mul->src[1] : mul->src[0];
+    const int64_t nc = mul->ne[0];
+    if (x->type != GGML_TYPE_F32 || g->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32 || !ggml_is_contiguous(mul) ||
+            !ggml_is_contiguous_1(x) || x->nb[0] != sizeof(float) || !ggml_is_contiguous_1(g) || g->nb[0] != sizeof(float) ||
+            !ggml_are_same_shape(x, g) || !ggml_are_same_shape(x, mul) || x->ne[0] != nc || nc % MATRIX_ROW_PADDING != 0) {
+        return 0;
+    }
+    int ne_pad = 0;
+    void * slot = ggml_cuda_q8_producer_slot_fork(ctx, cgraph, i, i + 1, mul, &ne_pad, false);
+    if (slot == nullptr) {
+        return 0;
+    }
+    GGML_ASSERT(ne_pad == nc);
+    const int64_t k = ggml_nelements(mul), o0 = x->nb[1] / sizeof(float), o1 = g->nb[1] / sizeof(float);
+    const int nb = (int) ((k + 255) / 256);
+    if (uop == GGML_UNARY_OP_SILU) {
+        glu_q8_fork<0><<<nb, 256, 0, ctx.stream()>>>((const float *) x->data, (const float *) g->data, (float *) mul->data, k, nc, o0, o1, (block_q8_1 *) slot);
+    } else {
+        glu_q8_fork<2><<<nb, 256, 0, ctx.stream()>>>((const float *) x->data, (const float *) g->data, (float *) mul->data, k, nc, o0, o1, (block_q8_1 *) slot);
+    }
+    CUDA_CHECK(cudaGetLastError());
+    return 1;   // the node loop marks the MUL written (drops the claim), then revives it (ggml_cuda_q8_revive_fork)
 }
 
 // fork: get_rows (an embedding row, f16 or f32) read by a later quantized matvec also writes that matvec's q8_1 input. Grid (rows, ne00 / 256).
