@@ -5415,6 +5415,15 @@ def argv_of(s):
     except ValueError: return (s or "").split()
 
 
+def stock_fitc(test):
+    """the smallest context --fit may give stock for a prompt test pfNk[Mk]: N+1 thousand tokens of prompt (the label rounds down) plus M thousand out plus 512; None for other tests"""
+    m = re.fullmatch(r"pf(\d+)k(?:(\d+)k)?", test or "")
+    return ((int(m.group(1)) + 1) + int(m.group(2) or 0)) * 1024 + 512 if m else None
+
+
+assert stock_fitc("pf8k1k") == 10752 and stock_fitc("pf16k") == 17920 and stock_fitc("tetris") is None
+
+
 def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
     """One measured run, preceded by a discarded run with the same build and settings: model switches, a previous pinned load
     (drops the page cache) and cache/tuner warm-up all showed 5-12% swings on the first run."""
@@ -5423,6 +5432,10 @@ def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
     xargs = argv_of(args) if args else ()
     hw = hw or os.environ.get("PERF_HW") or {"1": "pc1", "2": "pc2", "nb": "pc3"}.get(os.uname().nodename, os.uname().nodename)
     fitt_user = "-fitt" in xargs or "--fit-target" in xargs
+    fc = stock_fitc(test) if build.startswith("stock") and "-fitc" not in xargs and "--fit-ctx" not in xargs else None
+    if fc:   # --fit never cuts the context below -fitc: upstream's 4096 refused every big model's 8k+ prompt (user 2026-12-13 "this happened so many times ... fix it for stock cells")
+        xargs = list(xargs) + ["-fitc", str(fc)]
+        args = (args + " " if args else "") + f"-fitc {fc}"
     if build.startswith("stock") and not fitt_user:   # the tested value of this model and machine, else upstream's default
         known = stock_fitt_get(hw)
         if known:
