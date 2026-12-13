@@ -2430,6 +2430,7 @@ struct ggml_backend_sched {
     int cur_copy;
     int next_copy;
     ggml_backend_event_t events[GGML_SCHED_MAX_BACKENDS][GGML_SCHED_MAX_COPIES];
+    ggml_backend_event_t h2d_ev[GGML_SCHED_MAX_BACKENDS];    // fork: per backend, the point of its stream right behind the last upload from the CPU's graph memory (h2d_pending): a CPU split waits for it, not for the whole card
     ggml_backend_event_t tail_ev[GGML_SCHED_MAX_BACKENDS];   // fork: per backend, marks the tail of its stream for a device-side wait before a cross-card input copy (see ggml_backend_sched_copy_input)
     uint32_t xcopy_touched;                                  // fork: bit b = a copy between two GPUs was just queued with backend b as its source or destination (read and cleared by the split loop)
     uint32_t xcopy_src;                                      // fork: the same, source cards only (the stamp behind a card's hand-off, see ggml_sched_chain_stat)
@@ -2439,6 +2440,7 @@ struct ggml_backend_sched {
     std::vector<std::pair<const void *, size_t>> * in_host;
     bool     replan_nosync;                                  // fork: this graph was placed by a re-plan without a drain (bug-log 65): its input copies may sit on bytes the cards' previous graph still uses
     int      prev_copy;                                      // fork: the copy index of the graph before (its last split's event on a card is that card's tail of it)
+    uint32_t prev_waited;                                    // fork: bit b = this graph has host-waited for card b's previous graph (a blocking write after a re-plan without a drain)
     uint32_t ev_waited;                                      // fork: bit b = this graph has host-waited for events[b][cur_copy] (pipeline): the user inputs of b's later splits go in without a wait (ggml_backend_sched_first_wait)
     // fork: the fence ledger (ggml-fence-ledger-fork.h): this scheduler's placement per backend (ggml_backend_sched_set_external_buffer) and the event behind
     // its last graph there; fl_claimed: the backends this graph claimed (their fence is recorded at its end)
@@ -3878,16 +3880,26 @@ static size_t ggml_backend_sched_expert_pad(ggml_backend_sched_t sched, int back
 // copies a user input waited for this graph's own earlier splits on the card wherever that split was not the card's first: the host followed the card split
 // by split and the cards never overlapped (cache path, Qwen3.6 on two cards: inp_pos at the first full-attention layer, out_ids at the last layer; 18 waits
 // of ~490 ms in one 12k request, nsys 2026-11-26). Called before a split's input copies and before the copy-ahead of the next split.
-static void ggml_backend_sched_first_wait(ggml_backend_sched_t sched, int backend_id) {
-    if (sched->n_copies <= 1 || (sched->ev_waited >> backend_id & 1)) { return; }
-    sched->ev_waited |= 1u << backend_id;
+// blocking_write: the caller writes the card's memory from the host outside its stream order (a synchronous copy); after a re-plan without a drain that
+// write also waits for the graph before (bug-log 65). Writes queued on the card's stream need only the copy index's event (stream order does the rest).
+static void ggml_backend_sched_first_wait(ggml_backend_sched_t sched, int backend_id, bool blocking_write = false) {
+    if (sched->n_copies <= 1) { return; }
     int w[2];
-    const int n = ggml_backend_sched_first_wait_copies_fork(sched->n_copies, sched->cur_copy, sched->prev_copy, sched->replan_nosync, w);
+    const int n = ggml_backend_sched_first_wait_copies_fork(sched->n_copies, sched->cur_copy, sched->prev_copy, sched->replan_nosync && blocking_write, w);
     for (int k = 0; k < n; k++) {
+        uint32_t & done = k == 0 ? sched->ev_waited : sched->prev_waited;
+        if (done >> backend_id & 1) { continue; }
+        done |= 1u << backend_id;
         if (sched->events[backend_id][w[k]] != NULL) {
             SYNC_TIMED(1, ggml_backend_event_synchronize(sched->events[backend_id][w[k]]));
         }
     }
+}
+
+// the uploads from the CPU's graph memory queued on card b have read their source: the event right behind the last one (h2d_ev), else the whole card.
+// Under the pipeline the card still runs the graph before: a whole-card drain waited for all of it and for this graph's splits queued since.
+static void ggml_backend_sched_h2d_done(ggml_backend_sched_t sched, int b) {
+    if (sched->h2d_ev[b] != NULL) { ggml_backend_event_synchronize(sched->h2d_ev[b]); } else { ggml_backend_synchronize(sched->backends[b]); }
 }
 
 static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input, std::vector<ggml_backend_t> & d2h_pending) {
@@ -3943,7 +3955,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         }
         // inputs from the user must be copied immediately to prevent the user overwriting the data before the copy is done
         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
-            ggml_backend_sched_first_wait(sched, split_backend_id);   // once per graph and card, at its first split (the split loop): no wait for this graph's own splits
+            ggml_backend_sched_first_wait(sched, split_backend_id, true);   // once per graph and card, at its first split (the split loop): no wait for this graph's own splits
         } else {
             SYNC_TIMED_NAMED(1, ggml_backend_synchronize(split_backend), input->name, ggml_backend_name(input_backend), ggml_backend_name(split_backend));
         }
@@ -3993,7 +4005,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
     // chain had ended, and the card then idled for the copy and the next launch, once per layer: Qwen3.8 IQ3_S decode on 2 x 3090, GGML_SCHED_PROF=1, 2.67 ms of a
     // 15.1 ms graph in "wait before GPU". GGML_SCHED_H2D_ASYNC=0 keeps the drain.
     static const bool h2d_async = !(getenv("GGML_SCHED_H2D_ASYNC") && atoi(getenv("GGML_SCHED_H2D_ASYNC")) == 0);
-    if (h2d_async && !ggml_backend_sched_is_host_weight(input) && sched->events[split_backend_id][sched->cur_copy] == NULL &&
+    if (h2d_async && !ggml_backend_sched_is_host_weight(input) &&
             split_backend->iface.set_tensor_async != NULL && input->buffer && ggml_backend_buffer_is_host(input->buffer) &&
             ggml_backend_dev_type(ggml_backend_get_device(input_backend)) == GGML_BACKEND_DEVICE_TYPE_CPU &&
             ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU &&
@@ -4003,6 +4015,12 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
         ggml_backend_sched_up_end(split_backend, ue);
         sched->h2d_pending |= 1u << split_backend_id;
+        if (sched->h2d_ev[split_backend_id] == NULL) {
+            ggml_backend_dev_props props;
+            ggml_backend_dev_get_props(ggml_backend_get_device(split_backend), &props);
+            if (props.caps.events) { sched->h2d_ev[split_backend_id] = ggml_backend_event_new(ggml_backend_get_device(split_backend)); }
+        }
+        if (sched->h2d_ev[split_backend_id] != NULL) { ggml_backend_event_record(sched->h2d_ev[split_backend_id], split_backend); }
         ggml_backend_sched_in_mark(sched, input);   // bug-log 29: the caller's next input writes wait for it too (one door for every async upload from host memory)
         return;
     }
@@ -4109,7 +4127,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
     if (!ggml_backend_cpy_tensor_async_hz(input_backend, split_backend, input, input_cpy)) {
         SYNC_TIMED_NAMED(2, ggml_backend_synchronize(input_backend), input->name, ggml_backend_name(input_backend), ggml_backend_name(split_backend));
         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
-            ggml_backend_sched_first_wait(sched, split_backend_id);   // the copy index is free once per graph (the card's first split), as for a user input
+            ggml_backend_sched_first_wait(sched, split_backend_id, true);   // the copy index is free once per graph (the card's first split), as for a user input
         } else {
             SYNC_TIMED_NAMED(2, ggml_backend_synchronize(split_backend), input->name, ggml_backend_name(input_backend), ggml_backend_name(split_backend));
         }
@@ -4701,6 +4719,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     g_sched_gpu_ran_fork = 0;
     struct ggml_backend_sched_split * splits = sched->splits;
     g_in_done.clear();   // a new graph: its user inputs are copied again, once per card (ggml_backend_sched_copy_input)
+    sched->prev_waited = 0;
     sched->ev_waited = 0;   // a new graph: each card's first split waits for its copy index's event again (ggml_backend_sched_first_wait)
 
     int prev_backend_id = -1;
@@ -5594,7 +5613,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             if (!(sched->h2d_pending >> b & 1)) { continue; }
             for (int i = 0; i < split->n_inputs; i++) {
                 const int ib = tensor_backend_id(split->inputs[i]);
-                if (ib >= 0 && ib != b && ib != split_backend_id) { SYNC_TIMED(5, ggml_backend_synchronize(sched->backends[b])); break; }
+                if (ib >= 0 && ib != b && ib != split_backend_id) { SYNC_TIMED(5, ggml_backend_sched_h2d_done(sched, b)); break; }
             }
         }
 
@@ -5636,7 +5655,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         ggml_backend_sched_in_record(sched);   // fork (bug-log 29): the event behind this split's user-input uploads
         if (h2d_wait) {   // the cards this split read nothing from; one it read from is idle here already
             for (int b = 0; b < sched->n_backends; b++) {
-                if (sched->h2d_pending >> b & 1) { SYNC_TIMED(5, ggml_backend_synchronize(sched->backends[b])); }
+                if (sched->h2d_pending >> b & 1) { SYNC_TIMED(5, ggml_backend_sched_h2d_done(sched, b)); }
             }
             sched->h2d_pending = 0;
         }
@@ -6296,6 +6315,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     for (int b = 0; b < sched->n_backends; b++) {
         for (int c = 0; c < sched->n_copies; c++) {
             ggml_backend_event_free(sched->events[b][c]);
+        }
+        if (sched->h2d_ev[b]) {
+            ggml_backend_event_free(sched->h2d_ev[b]);
         }
         if (sched->tail_ev[b]) {
             ggml_backend_event_free(sched->tail_ev[b]);
