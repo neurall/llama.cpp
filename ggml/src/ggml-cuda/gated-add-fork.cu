@@ -253,7 +253,8 @@ static __global__ void __launch_bounds__(GAD_THREADS) gated_add_down_q8_0(const 
 
 // returns the nodes to skip after i (0: no match); i is the down matvec
 int ggml_cuda_try_fuse_gated_add_down_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i, bool no_events) {
-    static const bool on = !getenv("GGML_CUDA_GATED_ADD_DOWN") || atoi(getenv("GGML_CUDA_GATED_ADD_DOWN")) != 0;
+    // off by default: Qwen4 16k decode one card 144 vs 146 o/s with it off (gated_down_fold64, 2026-12-13); GGML_CUDA_GATED_ADD_DOWN=1 turns it on
+    static const bool on = getenv("GGML_CUDA_GATED_ADD_DOWN") && atoi(getenv("GGML_CUDA_GATED_ADD_DOWN")) != 0;
     const ggml_tensor * D = cgraph->nodes[i];
     if (!on || !no_events || D->op != GGML_OP_MUL_MAT || D->src[0]->type != GGML_TYPE_Q8_0 || D->src[1]->type != GGML_TYPE_F32 || ggml_get_src_scale(D, 0) ||
         D->ne[1] < 1 || D->ne[1] > 4 || D->ne[2] != 1 || D->ne[3] != 1 || D->src[0]->ne[0] != 32 * GAD_NB || D->src[0]->ne[2] != 1 || D->src[0]->ne[3] != 1 ||
