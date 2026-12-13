@@ -50,6 +50,8 @@ typedef uint64_t ggml_cuda_thread_mask_t;
 #define cublasStatus_t hipblasStatus_t
 #define cublasOperation_t hipblasOperation_t
 #define cudaDevAttrCooperativeLaunch hipDeviceAttributeCooperativeLaunch
+#define cudaDevAttrGlobalMemoryBusWidth hipDeviceAttributeMemoryBusWidth
+#define cudaDevAttrMemoryClockRate hipDeviceAttributeMemoryClockRate
 #define cudaDeviceCanAccessPeer hipDeviceCanAccessPeer
 #define cudaDeviceDisablePeerAccess hipDeviceDisablePeerAccess
 #define cudaDeviceEnablePeerAccess hipDeviceEnablePeerAccess
@@ -394,3 +396,9 @@ static __device__ __forceinline__ T ggml_hip_swizzle(T x) {
     value.i = __builtin_amdgcn_ds_swizzle(value.i, swizzle_mask);
     return value.t;
 }
+
+// the fork's q8 tail (q8-store-fork.cuh) reads rows other blocks wrote after a __threadfence with __ldcg (L2, past the non-coherent L1);
+// HIP has __ldcg only for half types: an agent-scope atomic load reaches the same coherent level. Its warp vote passes a 32-bit full mask
+// to __shfl_sync, which HIP rejects (64-bit masks): all lanes take part there, so the maskless __shfl is the same.
+static __device__ __forceinline__ float __ldcg(const float * p) { return __hip_atomic_load(p, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT); }
+#define __shfl_sync(mask, var, ...) __shfl(var, __VA_ARGS__)
