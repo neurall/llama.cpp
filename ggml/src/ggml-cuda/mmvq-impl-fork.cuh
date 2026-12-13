@@ -899,6 +899,10 @@ static __device__ __forceinline__ float * mmvq_moe_grp_vals_fork() {
 // Grid: (ceil(nrows_x / c_rows_per_block), nchannels_dst)
 // Block: (warp_size, ncols_dst) - each warp handles one token independently.
 // No shared memory reduction needed since each warp works alone.
+// fork (c_grp, mul_mat_vec_q_moe_grp): one token, grid (nrows_x / 32, nchannels_dst), block (warp_size, 32 / c_rows_per_block): each warp takes
+// c_rows_per_block rows of the block's 32-row group, so the block holds one whole q8_1 block of the output and quantizes it itself. The last-block form
+// (q8_tail_fork: fence, counter, fence, reload) cost ~9 us a call at 100 W, what the quantize kernel it replaces costs (Qwen4 no-draft trace, 2026-12-13:
+// q8_0 gate matvec 35.8 -> 44.9 us with it, this kernel at one token 84.7 against 75.4 us for the plain one). Same sums, same q8_1 bytes.
 template <ggml_type type, int c_rows_per_block, bool has_fusion, bool has_shared, bool c_grp>
 static __device__ __forceinline__ void mul_mat_vec_q_moe_body(
         const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion,
@@ -1107,6 +1111,20 @@ static __global__ void mul_mat_vec_q_moe(
         stride_row_x, stride_col_y, stride_col_dst, stride_channel_x, stride_channel_y, stride_channel_dst, ncols_dst, ids_stride);
 }
 
+// fork: one token, one block a 32-row group (see mul_mat_vec_q_moe_body); its own kernel, so the multi-token kernels keep their code and names
+template <ggml_type type, int c_rows_per_block, bool has_shared = false>
+__launch_bounds__((QK8_1 / c_rows_per_block)*ggml_cuda_get_physical_warp_size(), 1)
+static __global__ void mul_mat_vec_q_moe_grp(
+        const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion,
+        float * dst_ptr,
+        const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t nrows_x,
+        const uint32_t stride_row_x, const uint32_t stride_col_y, uint32_t stride_col_dst,
+        const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
+        const uint32_t ncols_dst, const uint32_t ids_stride) {
+    mul_mat_vec_q_moe_body<type, c_rows_per_block, true, has_shared, true>(vx_ptr, vy_ptr, ids_ptr, fusion, dst_ptr, ncols_x, nchannels_y, nrows_x,
+        stride_row_x, stride_col_y, stride_col_dst, stride_channel_x, stride_channel_y, stride_channel_dst, ncols_dst, ids_stride);
+}
+
 #if defined(GGML_USE_HIP)
 // The nwarps tables are tuned on a few big cards (W7900, RDNA4); an APU or an older card with other caches and clocks can be 1.4x off either way
 // (Radeon 780M q8_0 8192x2048: 8 warps 605 us, 4 warps 422; q2_0 down: 8 warps 123, 4 warps 295). So every (device, type, shape) times
@@ -1300,6 +1318,27 @@ static void mul_mat_vec_q_moe_launch(
                             fusion.x_scale != nullptr || fusion.gate_scale != nullptr || fusion.epi.n_st != 0 ||
                             fusion.q8_out != nullptr;   // fork: a q8_1 copy needs the fused kernel
 
+    // fork: one token with a q8_1 copy: one block a 32-row group, it quantizes its own group (mul_mat_vec_q_moe_grp)
+    if (ncols_dst == 1 && fusion.q8_out != nullptr && nrows_x % QK8_1 == 0 && warp_size == QK8_1) {
+        const dim3 grp_nums(nrows_x / QK8_1, block_nums.y);
+        const dim3 grp_dims(warp_size, QK8_1 / rows_per_block);
+        const ggml_cuda_kernel_launch_params grp_params = ggml_cuda_kernel_launch_params(grp_nums, grp_dims, 0, stream);
+        if (fusion.shared_up) {
+            ggml_cuda_kernel_launch(mul_mat_vec_q_moe_grp<type, rows_per_block, true>, grp_params,
+                vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
+                stride_row_x, stride_col_y, stride_col_dst,
+                stride_channel_x, stride_channel_y, stride_channel_dst,
+                ncols_dst, ids_stride);
+        } else {
+            ggml_cuda_kernel_launch(mul_mat_vec_q_moe_grp<type, rows_per_block, false>, grp_params,
+                vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
+                stride_row_x, stride_col_y, stride_col_dst,
+                stride_channel_x, stride_channel_y, stride_channel_dst,
+                ncols_dst, ids_stride);
+        }
+        return;
+    }
+
     if (has_fusion && fusion.shared_up) {
         ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, true, true>, launch_params,
             vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
@@ -1420,7 +1459,7 @@ void mul_mat_vec_q_switch_ncols_dst(
         return idle * 8 <= iters_wide * 2;
     };
 
-    if (has_ids && ncols_dst > 1) {
+    if (has_ids && (ncols_dst > 1 || fusion.q8_out != nullptr)) {   // fork: one token too when the GLU writes the down's q8_1 (its one-token form quantizes in the block)
         // Multi-token MUL_MAT_ID path - dedicated MoE kernel
         mul_mat_vec_q_moe_launch<type>(
             vx, vy, ids, fusion, dst, ncols_x, nchannels_y_fd, nrows_x,

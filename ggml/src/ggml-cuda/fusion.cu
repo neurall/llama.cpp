@@ -24,6 +24,7 @@
 
 #include <cstring>
 #include <initializer_list>
+#include "../ggml-bell-fork.h"   // GGML_BELL_MAX_PICKS (the topk bell)
 #include "ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 
 
@@ -3489,7 +3490,61 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 if (ggml_can_fuse_subgraph(cgraph, i, ops.size(), ops.data(), out_nodes, 2) &&
                         ggml_cuda_should_use_topk_moe(node, logits, weights, ids) &&
                         ggml_cuda_check_fusion_memory_ranges(cgraph, i, ops.size(), out_nodes, 2, logits_may_alias)) {
+                    // fork: the count-only MoE bell after the router (CONT of the picks, MOE_BELL count-only) written by the router kernel.
+                    // GGML_CUDA_TOPK_BELL=0 turns it off
+                    static const bool bell_on = !getenv("GGML_CUDA_TOPK_BELL") || atoi(getenv("GGML_CUDA_TOPK_BELL")) != 0;
+                    int ci = -1, bi = -1;
+                    void * bdev = nullptr;
+                    if (bell_on && cuda_ctx->stream_context().concurrent_events.empty()) {
+                        const int end = i + (int) ops.size();
+                        for (int j = end; j < cgraph->n_nodes && j < end + 16 && ci < 0; ++j) {
+                            const ggml_tensor * t = cgraph->nodes[j];
+                            if (t->op == GGML_OP_CONT && t->src[0] == ids && t->type == GGML_TYPE_I32 && ggml_is_contiguous(t) &&
+                                    ggml_nelements(t) == ids->ne[0] * ids->ne[1] && ids->ne[2] == 1 && ids->ne[3] == 1) { ci = j; }
+                        }
+                        const auto reaches = [&](const ggml_tensor * t, const ggml_tensor * c) {
+                            while (t && t != c && t->view_src && ggml_cuda_is_view_or_noop(t)) { t = t->src[0]; }
+                            return t == c;
+                        };
+                        for (int j = ci + 1; ci >= 0 && j < cgraph->n_nodes && j <= ci + 8 && bi < 0; ++j) {
+                            const ggml_tensor * t = cgraph->nodes[j];
+                            if (t->op == GGML_OP_MOE_BELL && t->op_params[GGML_FORK_SLOT_BELL_COUNT_ONLY] == 1 && reaches(t->src[0], cgraph->nodes[ci]) &&
+                                    t->src[1]->type == GGML_TYPE_I32 && ggml_is_contiguous(t) && ggml_nelements(t) == ggml_nelements(cgraph->nodes[ci]) &&
+                                    ggml_nelements(t) <= GGML_BELL_MAX_PICKS) { bi = j; }
+                        }
+                        if (bi >= 0) {   // nothing between the router and the bell may touch the copy or the slots (written early now)
+                            extern void * ggml_cuda_bell_dev_fork(const ggml_tensor * op);   // moe-bell.cu
+                            bdev = ggml_cuda_bell_dev_fork(cgraph->nodes[bi]);
+                            const ggml_tensor * c = cgraph->nodes[ci], * b = cgraph->nodes[bi];
+                            for (int k = end; k < bi && bdev; ++k) {
+                                const ggml_tensor * t = cgraph->nodes[k];
+                                if (k == ci || ggml_cuda_is_view_or_noop(t) || nodes_fused[k]) { continue; }
+                                bool hit = ggml_cuda_tensors_overlap(t, c) || ggml_cuda_tensors_overlap(t, b);
+                                for (int s2 = 0; s2 < GGML_MAX_SRC && !hit; ++s2) {
+                                    hit = t->src[s2] && (ggml_cuda_tensors_overlap(t->src[s2], c) || ggml_cuda_tensors_overlap(t->src[s2], b));
+                                }
+                                if (hit) { bdev = nullptr; }
+                            }
+                        }
+                    }
+                    if (bdev) {
+                        extern void ggml_cuda_topk_moe_bell_set_fork(const int32_t * table, int32_t * cont, int32_t * slots, void * bell);   // topk-moe.cu
+                        ggml_cuda_topk_moe_bell_set_fork((const int32_t *) cgraph->nodes[bi]->src[1]->data, (int32_t *) cgraph->nodes[ci]->data,
+                                                         (int32_t *) cgraph->nodes[bi]->data, bdev);
+                        static std::atomic<int> said{0};
+                        if (said.fetch_add(1) < 2) {
+                            GGML_LOG_WARN("CUDA%d topk bell: the count-only bell %s and its picks' copy run in the router kernel (%d nodes on)\n", cuda_ctx->device,
+                                          cgraph->nodes[bi]->name, bi - i);
+                        }
+                    }
                     ggml_cuda_op_topk_moe(*cuda_ctx, logits, weights, ids, denom, scale, bias, args);
+                    if (bdev) {
+                        for (int k : { ci, bi }) {
+                            nodes_fused[k] = true;
+                            g_mm_multi_far.push_back(k);
+                            ggml_cuda_q8_written_fork(cuda_ctx->device, cgraph->nodes[k]);
+                        }
+                    }
                     return ops.size() - 1;
                 }
             } else if (!args.norm && !args.prob_bias) {

@@ -539,11 +539,13 @@ static void ggml_cuda_mul_mat_vec_q_impl(
         ne03,              ne3,           s03, s13,              s3,               ids_stride, stream);
 }
 
-// fork: the gate/up matvec of a MUL_MAT_ID can write its GLU output's q8_1 copy: the multi-token MoE kernel (one warp a token, warp of 32), whole
+// fork: the gate/up matvec of a MUL_MAT_ID can write its GLU output's q8_1 copy: the MoE kernel (one warp a token, warp of 32; one token too), whole
 // 32-row groups, and rows that need no padding for the reader (MATRIX_ROW_PADDING)
 bool ggml_cuda_mmvq_moe_q8_tail_ok_fork(const ggml_tensor * src0, const ggml_tensor * dst, const ggml_tensor * ids, const ggml_cuda_mm_fusion_args_host * fusion) {
     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
-    return ids && fusion && fusion->gate && dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && dst->ne[2] > 1 &&
+    // GGML_CUDA_MOE1_Q8=0: not at one token (the plain kernel and the down's quantize kernel)
+    static const bool one_tok = !getenv("GGML_CUDA_MOE1_Q8") || atoi(getenv("GGML_CUDA_MOE1_Q8")) != 0;
+    return ids && fusion && fusion->gate && dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && dst->ne[2] >= (one_tok ? 1 : 2) &&
            dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc) && dst->ne[0] % MATRIX_ROW_PADDING == 0 && ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size == 32;
 }
 

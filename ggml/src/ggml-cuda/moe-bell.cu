@@ -57,6 +57,7 @@ static bell_entry bell_find(const ggml_tensor * op) {
     return it == g_bells.end() ? bell_entry() : it->second;
 }
 static ggml_bell * bell_dev(const ggml_tensor * op) { return (ggml_bell *) bell_find(op).dev; }
+void * ggml_cuda_bell_dev_fork(const ggml_tensor * op) { return bell_find(op).dev; }   // fork: the top-k router kernel writes a count-only bell (fusion.cu)
 
 bool ggml_cuda_moe_bell_supported(const ggml_tensor * op) {
     const ggml_tensor * ids = op->op == GGML_OP_MOE_BELL ? op->src[0] : op->src[1];
