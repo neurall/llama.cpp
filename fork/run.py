@@ -1736,7 +1736,7 @@ NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 30
 
 
 NIGHT_FLAG = "/p/bw/data/night-now"
-NIGHT_START_H = 22   # user 2026-12-10 20:55 "night after 10 pm" (was 20 from 2026-11-28, 22 before)
+NIGHT_START_H = 23   # user 2026-12-13 "delay night mode to 23:00" (was 22 from 2026-12-10, 20 from 2026-11-28)
 NIGHT_END_H = 9   # user 2026-11-27 "full dayly power enabled from 9am globally" (was 10, before that 07:00)
 
 
