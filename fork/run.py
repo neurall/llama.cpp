@@ -6640,10 +6640,11 @@ def cmd_bench(a):
     n = a.n or (3 if a.test.startswith("fix") else 2)
     hot_settle_all = hot_global() and os.environ.get("RUN_HOT_SETTLE") == "1"   # run --hot-settle: a cell repeats until its hot map is settled
     n_base = n
+    dense_paths = {fcfg.model(k) for k, v in fcfg.models_ini().items() if v.get("dense") == "1"}   # models.ini dense = 1: no experts, so no hot map can settle; the cell is not repeated to learn one
     for model in [fcfg.model(x) for x in a.models.split(",")]:   # an alias of models.ini (q36) or a path
         MODEL = model
         # -gh on a (model, test) whose map is not settled: the cell learns it first (user 2026-12-13: Ling32 16k was timed on a map still learning, a false -6% prompt regression)
-        hot_settle = hot_settle_all or bool(hot_global() and a.machine == "pc1" and a.test and not __import__("hotglobal").is_settled(model, a.test))
+        hot_settle = hot_settle_all or bool(hot_global() and a.machine == "pc1" and a.test and model not in dense_paths and not __import__("hotglobal").is_settled(model, a.test))
         n = settle_reps(n_base, int(os.environ.get("RUN_HOT_SETTLE_MAX", "8")), hot_settle)
         if hot_settle and not hot_settle_all: print(f"hot map {a.test}: not settled, this cell runs up to {n} times to learn it", flush=True)
         if not m:
