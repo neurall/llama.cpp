@@ -5415,6 +5415,12 @@ def argv_of(s):
     except ValueError: return (s or "").split()
 
 
+def settle_reps(n_base, settle_max, settling):
+    """repetitions of a cell: the asked n, or at least settle_max while its hot map is being learned (the cell stops early once the map settles)"""
+    return max(n_base, settle_max) if settling else n_base
+assert settle_reps(2, 8, True) == 8 and settle_reps(2, 8, False) == 2 and settle_reps(12, 8, True) == 12
+
+
 def stock_fitc(test):
     """the smallest context --fit may give stock for a prompt test pfNk[Mk]: N+1 thousand tokens of prompt (the label rounds down) plus M thousand out plus 512; None for other tests"""
     m = re.fullmatch(r"pf(\d+)k(?:(\d+)k)?", test or "")
@@ -6595,10 +6601,14 @@ def cmd_bench(a):
     stock_variants = dict(kv.partition("=")[::2] for kv in a.stock_variant)
     global REP
     n = a.n or (3 if a.test.startswith("fix") else 2)
-    hot_settle = hot_global() and os.environ.get("RUN_HOT_SETTLE") == "1"   # run --hot-settle: a cell repeats until its hot map is settled
-    if hot_settle: n = max(n, int(os.environ.get("RUN_HOT_SETTLE_MAX", "8")))
+    hot_settle_all = hot_global() and os.environ.get("RUN_HOT_SETTLE") == "1"   # run --hot-settle: a cell repeats until its hot map is settled
+    n_base = n
     for model in [fcfg.model(x) for x in a.models.split(",")]:   # an alias of models.ini (q36) or a path
         MODEL = model
+        # -gh on a (model, test) whose map is not settled: the cell learns it first (user 2026-12-13: Ling32 16k was timed on a map still learning, a false -6% prompt regression)
+        hot_settle = hot_settle_all or bool(hot_global() and a.machine == "pc1" and a.test and not __import__("hotglobal").is_settled(model, a.test))
+        n = settle_reps(n_base, int(os.environ.get("RUN_HOT_SETTLE_MAX", "8")), hot_settle)
+        if hot_settle and not hot_settle_all: print(f"hot map {a.test}: not settled, this cell runs up to {n} times to learn it", flush=True)
         if not m:
             prep_model()
         cells = [(build, name, (stock_variants.get(name, variants[names[0]] if name == "default" and len(names) == 1 and not stock_variants else "") if build.startswith("stock") else variants[name]))   # a stock cell takes the cell's one --variant text too (run -a "-ub 17600 -b 17600" was dropped: the server ran with the defaults)
@@ -6611,6 +6621,7 @@ def cmd_bench(a):
                 OVR["pidx"] = pp
                 CAMPAIGN = camp + ("-cold" if i == 0 else "-hot" if i == 1 else "-hot2")
             for build, name, vargs in (cells if i % 2 == 0 else cells[::-1]):
+                if build.startswith("stock") and i >= n_base: continue   # the extra settle repetitions are ours only
                 if build.startswith("stock") and a.test in ("game4c", "edit4c") and not a.redo_stock and os.environ.get("PERF_BOX") != "off" and not getattr(a, "par", None):   # a stock cell that is already measured (same build, model and chat test, >= 4 valid runs) is not repeated
                     have = [r for r in csv_load("run-history.csv") if r["build"] == build and r["test"] == a.test and os.path.basename(r["model"] or "") == os.path.basename(model) and r["ok"] != "0" and num(r, "tps") is not None]
                     if len(have) >= 4:
