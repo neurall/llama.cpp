@@ -12,19 +12,24 @@
 #include <vector>
 
 struct spec_nprev_fork {
-    static constexpr int WAYS = 4;   // places kept per three tokens, newest first
+    static constexpr int WAYS = 4;    // places kept per three tokens, newest first
+    static constexpr int WAYS6 = 16;  // places kept per six tokens: cold reads the WAYS newest, hot all of them (a copy far back in the prompt whose six
+                                      // tokens came again in short pieces since)
+    static constexpr int N_CAND = 1 + WAYS6 + WAYS;   // copies a proposal weighs at most: the cursor and both indexes
 
     int                  min_match = 3;    // shorter matches propose nothing (three tokens is what the index holds)
     int                  max_match = 64;   // tokens a match is counted back at most
     std::vector<int32_t> hist;
 
-    struct slot {
+    template <int W> struct slot_t {
         uint64_t key = 0;        // 0: empty
-        uint32_t pos[WAYS] = {};
+        uint32_t pos[W] = {};
         uint8_t  n = 0;
     };
+    using slot  = slot_t<WAYS>;
+    using slot6 = slot_t<WAYS6>;
     std::vector<slot> table;    // places where three tokens in a row ended
-    std::vector<slot> table6;   // places where six tokens in a row ended: in code, three-token runs (indentation, braces) repeat so often that their
+    std::vector<slot6> table6;   // places where six tokens in a row ended: in code, three-token runs (indentation, braces) repeat so often that their
                                 // WAYS places fill with short recent copies and miss the long one; six tokens find it first
     size_t            mask = 0;
     bool              vote = false;      // --moe spec-nprev=2: every copy votes for what followed it, weighed by the trust its match length earned
@@ -77,7 +82,7 @@ struct spec_nprev_fork {
         const size_t cur = hist.size() - 1;
         int    best_len = 0;
         size_t best_end = 0;
-        size_t cand_p[1 + 2*WAYS]; int cand_len[1 + 2*WAYS]; int n_cand = 0;   // every distinct copy found (the vote reads them all)
+        size_t cand_p[N_CAND]; int cand_len[N_CAND]; int n_cand = 0;   // every distinct copy found (the vote reads them all)
         const auto eval = [&](size_t p) {
             if (p >= cur) { return; }
             for (int c = 0; c < n_cand; ++c) { if (cand_p[c] == p) { return; } }
@@ -88,7 +93,10 @@ struct spec_nprev_fork {
         };
         if (cursor_on && cur_at > 0 && cur > cur_at && cur - cur_at <= 256) { eval(cur_end + (cur - cur_at)); }
         if (cur >= 5 && (vote || best_len < max_match)) {
-            if (const slot * s6 = find(table6, key6_at(cur))) { for (int w = 0; w < s6->n; ++w) { eval(s6->pos[w]); } }
+            if (const slot6 * s6 = find(table6, key6_at(cur))) {
+                const int n_read = vote && heat >= HOT ? s6->n : std::min<int>(s6->n, WAYS);
+                for (int w = 0; w < n_read; ++w) { eval(s6->pos[w]); }
+            }
         }
         if ((vote && heat >= HOT) || (!vote && best_len < max_match)) {
             if (const slot * s = find(table, key_at(cur))) { for (int w = 0; w < s->n; ++w) { eval(s->pos[w]); } }
@@ -114,13 +122,16 @@ struct spec_nprev_fork {
     // that offered another die. The draft stops when the chance all its tokens hold (the product of trust x the winner's share of the live weight) falls
     // below floor_p, or a copy runs into the end
     int propose_vote(size_t cur, const size_t * cp, const int * cl, int n, int max_k, int32_t * out, int * match) {
-        bool   alive[1 + 2*WAYS];
-        double wt[1 + 2*WAYS];
-        for (int c = 0; c < n; ++c) { alive[c] = true; wt[c] = trust[bucket(cl[c])]; }
+        bool   alive[N_CAND];
+        double wt[N_CAND];
+        int max_len = 0;
+        for (int c = 0; c < n; ++c) { max_len = std::max(max_len, cl[c]); }
+        // a longer match is stronger evidence: each token short of the longest divides a copy's vote by 8; equally long copies add up
+        for (int c = 0; c < n; ++c) { alive[c] = true; wt[c] = trust[bucket(cl[c])] / (double) (1ull << std::min(60, 3 * (max_len - cl[c]))); }
         double chance = 1.0;
         int k = 0, lead_len = 0;
         for (; k < max_k; ++k) {
-            int32_t tok[1 + 2*WAYS]; double w[1 + 2*WAYS]; int lens[1 + 2*WAYS]; int nt = 0; double w_all = 0.0;
+            int32_t tok[N_CAND]; double w[N_CAND]; int lens[N_CAND]; int nt = 0; double w_all = 0.0;
             for (int c = 0; c < n; ++c) {
                 if (!alive[c]) { continue; }
                 const size_t q = cp[c] + 1 + k;
@@ -163,9 +174,9 @@ struct spec_nprev_fork {
         for (int i = 5; i >= 0; --i) { h = mix(h ^ ((uint64_t) (uint32_t) hist[end - i] + 0x9e3779b97f4a7c15ull)); }
         return h | 1ull;
     }
-    const slot * find(const std::vector<slot> & tab, uint64_t key) const {
+    template <class S> const S * find(const std::vector<S> & tab, uint64_t key) const {
         for (size_t i = key & mask;; i = (i + 1) & mask) {
-            const slot & s = tab[i];
+            const S & s = tab[i];
             if (s.key == key || s.key == 0) { return s.key == key ? &s : nullptr; }
         }
     }
@@ -173,14 +184,15 @@ struct spec_nprev_fork {
         put(table, key_at(end), end);
         if (end >= 5) { put(table6, key6_at(end), end); }
     }
-    void put(std::vector<slot> & tab, uint64_t key, size_t end) {
+    template <class S> void put(std::vector<S> & tab, uint64_t key, size_t end) {
+        constexpr int W = (int) (sizeof(S::pos) / sizeof(uint32_t));
         size_t i = key & mask;
         while (tab[i].key != 0 && tab[i].key != key) { i = (i + 1) & mask; }
-        slot & s = tab[i];
+        S & s = tab[i];
         s.key = key;
-        for (int w = WAYS - 1; w > 0; --w) { s.pos[w] = s.pos[w - 1]; }
+        for (int w = W - 1; w > 0; --w) { s.pos[w] = s.pos[w - 1]; }
         s.pos[0] = (uint32_t) end;
-        if (s.n < WAYS) { ++s.n; }
+        if (s.n < W) { ++s.n; }
     }
     void push(int32_t t) {
         hist.push_back(t);
@@ -194,7 +206,7 @@ struct spec_nprev_fork {
         size_t cap = 1024;
         while (cap < hist.size() * 4) { cap <<= 1; }
         table.assign(cap, slot{});
-        table6.assign(cap, slot{});
+        table6.assign(cap, slot6{});
         mask = cap - 1;
         for (size_t e = 2; e < hist.size(); ++e) { index(e); }
     }

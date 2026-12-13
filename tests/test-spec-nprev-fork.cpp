@@ -129,9 +129,25 @@ int main() {
         w.sync(v.data(), v.size());
         k = w.propose(3, 1, out, &m);
         printf("vote hot, three short against one longer: %d (match %d)\n", out[0], m);
-        assert(k == 1 && out[0] == 60 && m == 3);
-        w.floor_p = 0.35;
-        assert(w.propose(3, 1, out, &m) == 0);   // contested short vote: 0.45 x 0.71 < 0.35, no draft
+        assert(k == 1 && out[0] == 4 && m == 5);   // two tokens longer: each short copy weighs 1/64
+        std::vector<int32_t> v2 = { 7, 1, 2, 3, 60, 8, 1, 2, 3, 61, 8, 1, 2, 3, 62, 8, 9, 1, 2 };
+        spec_nprev_fork x; x.vote = true; x.heat = 1.0;
+        x.sync(v2.data(), v2.size());
+        assert(x.propose(3, 1, out, &m) == 0);   // three equal short copies that disagree: 0.45 x 1/3 < 0.35, no draft
+    }
+    {   // reach: a 7-token copy at the start, then its last six tokens come again 6 times with other neighbours. Cold reads the 4 newest places of the
+        // six tokens (all short); hot reads all 16 and finds the start
+        std::vector<int32_t> t = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        for (int d = 0; d < 6; ++d) { for (int x : { 300 + d, 2, 3, 4, 5, 6, 7, 400 + d }) { t.push_back(x); } }
+        t.push_back(1); t.push_back(2); t.push_back(3); t.push_back(4); t.push_back(5); t.push_back(6);
+        for (double h : { 0.0, 1.0 }) {
+            spec_nprev_fork s; s.vote = true; s.heat = h; s.cursor_on = false;
+            s.sync(t.data(), t.size());
+            const int k = s.propose(7, 1, out, &m);
+            printf("reach, %s: %d tokens (%d), match %d\n", h > 0 ? "hot" : "cold", k, k ? out[0] : -1, m);
+            if (h > 0) { assert(k == 1 && out[0] == 8 && m == 7); }
+            else       { assert(k == 0 || out[0] != 8); }
+        }
     }
     // random texts of few distinct tokens (many repeats), grown token by token with cuts now and then: every proposal equals the search of the whole history
     std::mt19937 rng(7);
