@@ -1795,6 +1795,8 @@ void common_spec_auto(common_params & params) {
             return;
         }
     }
+    // an MTP head loaded with -md (one layer, shares the target's embeddings: Qwen3.8 shared 1.9 GB) is kept like built-in MTP:
+    // measured 1 GPU, Qwen3.8 IQ4_XS 3.7x free VRAM, MTP 104-109 o/s vs 69 without; the depth tuner measures from 0
     if (dft.n_start == 0 && !dft.n_max_user && params.speculative.has_dft() && !mtp_head && !g_spec_auto_picked) {   // fork: a measured pick (common_spec_auto_pick_fork) is not dropped by the size guess
         // measured (GLM-5.3-Flash, 2.3x VRAM, separate -md draft with MoE experts): the draft's VRAM
         // costs the expert cache more than drafting gains, even at depth 0; --spec-draft-n-max N

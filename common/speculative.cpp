@@ -2299,6 +2299,9 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 c.reserve((size_t) (this->params.n_max + 1) * n_embd);
             }
         }
+        // fork 2026-11-28: the default cap (3) became the bell's room: a verify call of depth + 1 tokens rings each layer once up to
+        // llama_bell_max_tok_fork tokens (Qwen3.8 10 picks: 6, depth 5); the server's depth tuner measures which depth is fastest within it.
+        // shortcut: an explicit --spec-draft-n-max equal to the default counts as unset.
         if (!chain_heads && !fold) {
             // and within the outputs the target context was created for (spec_depth_cap_fork): the server sizes them for the deepest bell
             // (common_speculative_n_max), another caller may not have
