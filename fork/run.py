@@ -6967,7 +6967,7 @@ def _rel_prune(keep=int(os.environ.get("KEEP_BUILDS", "2"))):
 
 
 def build_jobs():
-    """Compile jobs (a release build divides them by its 8 GPU targets: nvcc runs one thread a target) for a dev build: every CPU, held to MemAvailable / 3 GiB (a CUDA kernel file's nvcc takes up to ~3 GiB; was a fixed -j 8)."""
+    """Compile jobs (nvcc runs one thread a GPU target and at most CPUs / targets of them at once: tools/ccache-host/wrap.sh) for a dev build: every CPU, held to MemAvailable / 3 GiB (a CUDA kernel file's nvcc takes up to ~3 GiB; was a fixed -j 8)."""
     try:
         avail = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable:")) / 2**20
     except Exception:
@@ -7462,7 +7462,7 @@ def cmd_build(a):
              + ("" if a.release else dev_cuda_archs_flag()) + (f"-DGGML_CUDA_FA_QUANTS='{a.fa_quants.replace(',', ';')}' " if getattr(a, "fa_quants", None) and not a.release else "-UGGML_CUDA_FA_QUANTS ") +   # -U: a reduced list from an earlier --fa-quants must not stay in the cache
              f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF "
              "-DCMAKE_EXE_LINKER_FLAGS=\"$SLD -pthread\" -DCMAKE_SHARED_LINKER_FLAGS=\"$SLD\" -DCMAKE_MODULE_LINKER_FLAGS=\"$SLD\" && "
-             + (f"cmake --build {B} -j {max(2, build_jobs() // 8)}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity test-backend-ops " + " ".join(dict.fromkeys(a.targets + gate_tests))))   # test-backend-ops: built for hand runs, not run here (GPU, many minutes)
+             + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity test-backend-ops " + " ".join(dict.fromkeys(a.targets + gate_tests))))   # test-backend-ops: built for hand runs, not run here (GPU, many minutes)
     lk = queue_lock(wait=True)   # no build while a benchmark runs (a build takes the CPU the measurements use)
     iid = _image("llama-rel-el8", keep=a.release)
     idf = os.path.join(B, ".image-id")   # a build dir keeps the absolute toolkit paths of the image that configured it (CUDA 13.2 paths broke a 13.4 release build, 2026-10-22): another image, or a dir from before this check, is configured afresh; the objects come back from ccache
