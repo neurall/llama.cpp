@@ -3248,7 +3248,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         }
     }
 
-    if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM) {   // fork: the hyper-connection mix in two kernels, from its stream norm when that feeds it (hcmix-fork.cu)
+    if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_RMS_NORM || (node->op == GGML_OP_UNARY && ggml_get_unary_op(node) == GGML_UNARY_OP_SIGMOID)) {   // fork: the hyper-connection mix in two kernels, from its stream norm (and the gated hc_post before it) when that feeds it (hcmix-fork.cu)
         extern int ggml_cuda_try_fuse_hc_mix_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
         if (const int n = ggml_cuda_try_fuse_hc_mix_fork(*cuda_ctx, cgraph, i)) {
             return n;

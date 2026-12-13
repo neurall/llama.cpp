@@ -6365,15 +6365,22 @@ struct test_hc_mix_inject_fork : public test_case {
     const int64_t n_embd, n_hc, n_tokens;
     const bool norm;   // the stream norm in front (rms_norm, mul by the [n_embd, n_hc] gamma), as build_hc_mix: fused into the down kernel
     const bool mm;     // a quantized matvec reads the mix (the layer's input): the fused kernel writes its q8_1 copy (producer writes q8)
-    test_hc_mix_inject_fork(int64_t n_embd = 2048, int64_t n_hc = 4, int64_t n_tokens = 1, bool norm = false, bool mm = false)
-        : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens), norm(norm), mm(mm) {}
+    const bool post;   // the gated hc_post in front of the norm (qwen4exp build_hc_combine: 2*sigmoid(inject) weights, identity comb): fused into the down kernel
+    test_hc_mix_inject_fork(int64_t n_embd = 2048, int64_t n_hc = 4, int64_t n_tokens = 1, bool norm = false, bool mm = false, bool post = false)
+        : n_embd(n_embd), n_hc(n_hc), n_tokens(n_tokens), norm(norm), mm(mm), post(post) {}
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "HC_MIX_INJECT_FORK"; }
-    std::string vars() override { return VARS_TO_STR5(n_embd, n_hc, n_tokens, norm, mm); }
+    std::string vars() override { return VARS_TO_STR6(n_embd, n_hc, n_tokens, norm, mm, post); }
     bool run_whole_graph() override { return true; }
     double max_nmse_err() override { return 1e-3; }   // the reference quantizes the activations too: unfused CUDA 5.0-6.1e-4 against it
     ggml_tensor * build_graph(ggml_context * ctx) override {
         const int64_t K = n_embd * n_hc, n_lo = 256, R = n_lo + n_hc;
         ggml_tensor * xs   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, n_hc, n_tokens);
+        ggml_tensor * hp   = nullptr;
+        if (post) {   // xs = block_out * 2*sigmoid(inject) + residual, every stream its own weight; the post's output is read again (the next layer's residual)
+            ggml_tensor * bo  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_tokens);
+            ggml_tensor * inj = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_hc, n_tokens);
+            hp = xs = ggml_dsv4_hc_post(ctx, bo, xs, ggml_scale(ctx, ggml_sigmoid(ctx, inj), 2.0f), nullptr);
+        }
         ggml_tensor * w_dn = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, K, R);
         ggml_tensor * w_up = ggml_new_tensor_2d(ctx, GGML_TYPE_Q6_K, n_lo, K);
         if (norm) {
@@ -6390,7 +6397,9 @@ struct test_hc_mix_inject_fork : public test_case {
             ggml_tensor * w_nx = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, n_embd, 96);
             out = ggml_concat(ctx, out, ggml_mul_mat(ctx, w_nx, out), 0);
         }
-        return ggml_concat(ctx, out, ggml_sigmoid(ctx, ggml_cont(ctx, inj)), 0);
+        out = ggml_concat(ctx, out, ggml_sigmoid(ctx, ggml_cont(ctx, inj)), 0);
+        if (hp) { out = ggml_concat(ctx, out, ggml_reshape_2d(ctx, hp, n_embd * n_hc, n_tokens), 0); }
+        return out;
     }
 };
 
@@ -14204,6 +14213,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true)); }
     for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, false, true)); }
     test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true));
+    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true, false, true)); }
+    test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true, true));
     for (int nt : {1, 2, 5}) {   // fork: weighted sum deferred into the gated add (Qwen4: 8 experts of 2048)
         test_cases.emplace_back(new test_wr_gated_add_fork(2048, 2048, 8, nt));
     }
@@ -18471,6 +18482,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 // Test cases for performance evaluation: should be representative of real-world use cases
 static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     std::vector<std::unique_ptr<test_case>> test_cases;
+    // fork: the hc mix (christmas tree kernel) at the Qwen4 verify shape, fused vs GGML_CUDA_HC_FUSE=0
+    // fork (fusegate, bug-log 67): every fuser at the token counts it fires on, the plain decode's 1 token included (only 2 was timed: the 1-token
+    // hc mix lost 7% of Qwen4 decode unseen). tools/fusegate.py times each case with its switch on and off
+    for (int64_t nt : { 1, 2 }) {
+        for (bool pst : { false, true }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true, true, pst)); }
+        test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt));
+        for (ggml_type t : { GGML_TYPE_IQ4_XS, GGML_TYPE_Q4_K }) { test_cases.emplace_back(new test_moe_glu_down(t, nt, 512)); }
+    }
+    for (int64_t nt : { 1, 2 }) { test_cases.emplace_back(new test_hc_mix_fork(640, 4, nt)); }
 
     test_cases.emplace_back(new test_timestep_embedding());
     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));
