@@ -7188,7 +7188,8 @@ def cmd_publish(a):
     arch = [f for f in arch if ("-hip-" in f and ("-vulkan-" in f) != a.no_vulkan) or f.startswith("cudart-")]   # CPU+CUDA-only archives of a build are never published
     if getattr(a, "win_later", False):   # the Windows vulkan-hip zip is still building: the CPU+CUDA zip goes out now, `gh release upload` adds the full one (user 2026-12-11 "i said ship now")
         arch += sorted(f for f in os.listdir(REL_OUT) if f.startswith("llama-release-b") and re.search(rf"-{h}[0-9a-f]*-bin-win-cuda-[0-9.]+-x64\.zip$", f))
-    if not any("-ubuntu-" in f and f.startswith("llama-") for f in arch) or not any("-win-" in f and f.startswith("llama-") for f in arch):
+    # --win-later with no Windows zip yet: Linux goes out alone, both Windows zips are uploaded when the W10 build ends (user 2026-12-13 "release just linux we upload win later")
+    if not any("-ubuntu-" in f and f.startswith("llama-") for f in arch) or (not any("-win-" in f and f.startswith("llama-") for f in arch) and not getattr(a, "win_later", False)):
         sys.exit(f"publish: {h} needs both (vulkan-)hip archives (Linux: build --release, Windows: build --release --machine pc3) in {REL_OUT}; found {arch}")
     arch += [f for f in os.listdir(REL_OUT) if f.startswith("cudart-llama-bin-win-") and any("-bin-win-cuda-" in x for x in arch)]   # the shared Windows CUDA runtime has no hash in its name: without it every Windows release ran on the CPU (b14965 and before)
     b = re.search(r"llama-release-b(\d+)-", arch[0]).group(1); tag = f"release-b{b}-{h}-{a.name}"
