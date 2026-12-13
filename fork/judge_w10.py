@@ -164,7 +164,9 @@ SINCE_HOURS = 48   # rows older than this are not read; 0 = all history. Set by 
 
 def queue(con, done, readme):
     """rows to read in order: those of the last 3 days newest first, then the key rows, then the rest newest first"""
-    rows = [r for r in con.execute("select rowid, ts, build, test, model from runs where coalesce(ok, '1') != '0' and cast(out_chars as int) >= ? order by rowid desc", (MIN_CHARS,)) if r[0] not in done]
+    # failed rows of today too: publish counts every answer of the day (runcheck.unread), so the judge reads what publish asks for (user 2026-12-13 "let judge read answers first")
+    rows = [r for r in con.execute("select rowid, ts, build, test, model from runs where (coalesce(ok, '1') != '0' or ts >= ?) and cast(out_chars as int) >= ? order by rowid desc",
+                                   (time.strftime("%F 00:00:00"), MIN_CHARS)) if r[0] not in done]
     if SINCE_HOURS: rows = [r for r in rows if r[1] >= time.strftime("%F %T", time.localtime(time.time() - SINCE_HOURS * 3600))]
     recent = time.strftime("%F", time.localtime(time.time() - 3 * 86400))
     key = key_rows(con, readme)
