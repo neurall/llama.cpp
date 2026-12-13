@@ -48,6 +48,20 @@ One row per model and machine: our best valid run against the official stock bin
 **Machines:** **TR** = Threadripper PRO 3975WX (32 cores), 256 GB DDR4-3200 in 8 channels, 2x RTX 3090 (both PCIe 4.0 x16); **R7** = Ryzen 7 3700X, 128 GB DDR4-3200, 2x RTX 3090 (x16 + x4); **5090** = a rented server with one RTX 5090 (PCIe 5.0 x16); **4060L** = laptop, Ryzen 9 8945HS (8 cores), 32 GB RAM, RTX 4060 Laptop 8 GB, Windows 10.
 ◊ stock answered with an empty text there (5 characters), so its decode rate is over a few tokens. † stock was asked for 64 tokens there, so that decode gain is for information. ‡ stock has no ERNIE 5.5 support yet: stock b12220 plus upstream PR #31925 and our model loader. Models that fit in VRAM, and dense models, run at stock speed and are left out. Older tables, the per-feature gains and perplexity: [fork/docs/perf-history.md](fork/docs/perf-history.md), [fork/docs/features.md](fork/docs/features.md). § stock stopped after 601 of 1024 tokens, so its decode rate is over 601 tokens.
 
+## Autofuser (b18684)
+
+Similar to PyTorch's `torch.compile`, the autofuser is universal: it speeds up decode of old, new and not yet known model architectures without a hand-made fused kernel for each new one. Shared CUDA fusers match the decode graph by pattern, in any node order, and run each chain they find as one kernel (q8 reuse, gated add with the shared expert's down matvec folded in, shared expert inside the routed MoE kernel, router, hyper-connection mix, data moves). Each one can be turned off with its `GGML_CUDA_<NAME>=0` switch.
+
+Qwen4 35B-A3B IQ4_XS, TR, 16k-token prompt, 1024 tokens out, same session, two runs each (o/s = output tokens per second, i/s = prompt tokens per second):
+
+| Qwen4 decode | b18607 (o/s) | b18684 (o/s) | gain |
+|---|---|---|---|
+| one GPU, no draft | 135.3 / 135.4 | 147.0 / 148.0 | **+9%** |
+| two GPUs, no draft | 136.7 / 135.0 | 149.9 / 149.9 | **+10%** |
+| two GPUs, MTP draft | 137.8 / 144.3 | 176.4 / 181.8 | **+27%** |
+
+Prompt on two GPUs: 4782-5465 i/s on b18607, 7110-8162 i/s on b18684. All fusers off against all on, same build, one GPU: 128 against 148 o/s.
+
 ## Where it wins
 
 - **Wins:** MoE models that do not fit in VRAM. The less of the model fits, the bigger the gain, down to models larger than RAM (Kimi K3.1, DeepSeek), which run partly from the SSD.
