@@ -8677,12 +8677,15 @@ struct test_mul_mat_id_shared : public test_case {
     const ggml_type type;
     const int64_t n;
     const bool skip; // set some ids to a negative value
+    const ggml_type type_sh; // fork: the shared expert's type (GGML_TYPE_COUNT: the routed type), Qwen4 has IQ4_XS routed and Q8_0 shared
+    const bool down;         // fork: a down after both, so the routed GLU writes the down's q8_1 copy (the one-token kernel that quantizes its group)
     ggml_tensor * routed = nullptr;
     ggml_tensor * shared = nullptr;
 
-    test_mul_mat_id_shared(ggml_type type, int64_t n, bool skip = false) : type(type), n(n), skip(skip) {}
+    test_mul_mat_id_shared(ggml_type type, int64_t n, bool skip = false, ggml_type type_sh = GGML_TYPE_COUNT, bool down = false)
+        : type(type), n(n), skip(skip), type_sh(type_sh == GGML_TYPE_COUNT ? type : type_sh), down(down) {}
 
-    std::string vars() override { return VARS_TO_STR3(type, n, skip); }
+    std::string vars() override { return VARS_TO_STR5(type, n, skip, type_sh, down); }
     std::string op_desc(ggml_tensor *) override { return "MUL_MAT_ID_SHARED"; }
     bool run_whole_graph() override { return true; }
     double max_nmse_err() override { return 5e-4; }
@@ -8695,10 +8698,15 @@ struct test_mul_mat_id_shared : public test_case {
         ggml_set_name(ids, "ids");
         ggml_tensor * up = ggml_new_tensor_3d(ctx, type, 512, 128, 8);
         ggml_tensor * gate = ggml_new_tensor_3d(ctx, type, 512, 128, 8);
-        ggml_tensor * shared_up = ggml_new_tensor_2d(ctx, type, 512, 128);
-        ggml_tensor * shared_gate = ggml_new_tensor_2d(ctx, type, 512, 128);
+        ggml_tensor * shared_up = ggml_new_tensor_2d(ctx, type_sh, 512, 128);
+        ggml_tensor * shared_gate = ggml_new_tensor_2d(ctx, type_sh, 512, 128);
         routed = ggml_swiglu_split(ctx, ggml_mul_mat_id(ctx, gate, input_ids, ids), ggml_mul_mat_id(ctx, up, input_ids, ids));
         shared = ggml_swiglu_split(ctx, ggml_mul_mat(ctx, shared_gate, input), ggml_mul_mat(ctx, shared_up, input));
+        if (down) {
+            ggml_tensor * down_w = ggml_new_tensor_3d(ctx, type_sh, 128, 512, 8);   // K 128: a type of 32-wide blocks (the caller passes Q8_0)
+            ggml_tensor * shared_down = ggml_new_tensor_2d(ctx, type_sh, 128, 512);
+            return ggml_add(ctx, ggml_mul_mat_id(ctx, down_w, routed, ids), ggml_reshape_3d(ctx, ggml_mul_mat(ctx, shared_down, shared), 512, 1, n));
+        }
         return ggml_add(ctx, routed, ggml_reshape_3d(ctx, shared, 128, 1, n));
     }
 
@@ -16694,6 +16702,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         for (int64_t n : { 1, 2, 3, 4, 8, 9 }) {
             test_cases.emplace_back(new test_mul_mat_id_shared(type, n));
             test_cases.emplace_back(new test_mul_mat_id_shared(type, n, true));
+        }
+    }
+    // fork: routed and shared expert of different types in one launch (mul_mat_vec_q_moe_mix)
+    for (ggml_type type : { GGML_TYPE_IQ4_XS, GGML_TYPE_Q4_K }) {
+        for (int64_t n : { 1, 2, 4 }) {
+            for (bool skip : { false, true }) {
+                for (bool down : { false, true }) {
+                    test_cases.emplace_back(new test_mul_mat_id_shared(type, n, skip, GGML_TYPE_Q8_0, down));
+                }
+            }
         }
     }
 

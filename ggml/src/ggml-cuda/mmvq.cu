@@ -397,11 +397,13 @@ static void ggml_cuda_mul_mat_vec_q_impl(
             GGML_ASSERT(ids && fusion->gate && fusion->shared_gate && fusion->shared_dst);
             GGML_ASSERT(!fusion->x_bias && !fusion->gate_bias && !fusion->x_scale && !fusion->gate_scale);
             GGML_ASSERT(ne11 == 1 && ne03 == 1 && ne13 == 1);
-            GGML_ASSERT(fusion->shared_up->type == src0->type && fusion->shared_gate->type == src0->type);
-            GGML_ASSERT(ggml_are_same_shape(fusion->shared_up, fusion->shared_gate));
+            // fork: a shared expert of another type (Q8_0 only, mul_mat_vec_q_moe_mix) reads with its own row stride
+            GGML_ASSERT(fusion->shared_gate->type == fusion->shared_up->type &&
+                        (fusion->shared_up->type == src0->type || fusion->shared_up->type == GGML_TYPE_Q8_0));
+            GGML_ASSERT(ggml_are_same_shape(fusion->shared_up, fusion->shared_gate) && ggml_are_same_stride(fusion->shared_up, fusion->shared_gate));
             GGML_ASSERT(ggml_is_contiguous(fusion->shared_up) && ggml_is_contiguous(fusion->shared_gate));
             GGML_ASSERT(fusion->shared_up->ne[0] == ne00 && fusion->shared_up->ne[1] == ne01);
-            GGML_ASSERT(fusion->shared_up->nb[1] == nb01 && ggml_is_matrix(fusion->shared_up));
+            GGML_ASSERT((fusion->shared_up->type != src0->type || fusion->shared_up->nb[1] == nb01) && ggml_is_matrix(fusion->shared_up));
             GGML_ASSERT(fusion->shared_dst->type == GGML_TYPE_F32 && ggml_is_contiguous(fusion->shared_dst));
             GGML_ASSERT(fusion->shared_dst->ne[0] == ne0 && fusion->shared_dst->ne[1] == ne2);
             fusion_local.shared_up   = fusion->shared_up->data;
@@ -531,6 +533,14 @@ static void ggml_cuda_mul_mat_vec_q_impl(
     const int64_t stride_channel_y   = ids ? s11  : s12;
 
     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
+
+    if (fusion && fusion->shared_up && fusion->shared_up->type != src0->type) {   // fork: a shared expert of another type (mmvq-mix-fork.cu)
+        extern void ggml_cuda_mmvq_moe_mix_fork(ggml_type, const void *, const void *, const int32_t *, const ggml_cuda_mm_fusion_args_device &, float *,
+            int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, cudaStream_t);
+        ggml_cuda_mmvq_moe_mix_fork(src0->type, src0->data, src1_q8, ids_d, fusion_local, dst_d, ne00, ne01, s01, stride_col_y, stride_col_dst,
+            nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst, ncols_dst, ids_stride, stream);
+        return;
+    }
 
     mul_mat_vec_q_switch_type(
         src0->data, src0->type, src1_q8, ids_d, fusion_local, dst_d, ne00,

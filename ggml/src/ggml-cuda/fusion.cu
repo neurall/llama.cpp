@@ -605,11 +605,15 @@ static bool ggml_cuda_match_shared_expert(const ggml_cgraph * graph, int routed_
     const ggml_tensor * input = up->src[1];
     const ggml_tensor * weight = up->src[0];
     const ggml_tensor * shared_weight = shared_up->src[0];
+    static const bool mix_off = getenv("GGML_CUDA_SHARED_MIX") && atoi(getenv("GGML_CUDA_SHARED_MIX")) == 0;
+    extern bool ggml_cuda_moe_mix_supported_fork(ggml_type routed, ggml_type shared);   // mmvq-mix-fork.cu
     if (input->op != GGML_OP_RESHAPE || input->src[0] != shared_up->src[1] ||
             input->ne[1] != 1 || input->ne[3] != 1 || !ggml_is_contiguous(input) ||
             !ggml_is_contiguous(shared_up->src[1]) || !ggml_is_matrix(shared_up->src[1]) ||
-            weight->type != shared_weight->type || weight->ne[0] != shared_weight->ne[0] ||
-            weight->ne[1] != shared_weight->ne[1] || weight->nb[1] != shared_weight->nb[1] || weight->ne[3] != 1 ||
+            // fork: a Q8_0 shared expert beside other routed types runs in the same launch (mul_mat_vec_q_moe_mix; Qwen4: IQ4_XS routed)
+            (weight->type != shared_weight->type && (mix_off || !ggml_cuda_moe_mix_supported_fork(weight->type, shared_weight->type))) ||
+            weight->ne[0] != shared_weight->ne[0] ||
+            weight->ne[1] != shared_weight->ne[1] || (weight->type == shared_weight->type && weight->nb[1] != shared_weight->nb[1]) || weight->ne[3] != 1 ||
             !ggml_is_matrix(shared_weight) || !ggml_is_contiguous(shared_weight) ||
             !ggml_is_contiguous(shared_gate->src[0]) || !ggml_is_contiguous(routed) || !ggml_is_contiguous(shared)) {
         return false;
