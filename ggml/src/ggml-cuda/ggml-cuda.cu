@@ -28,6 +28,8 @@
 extern "C" { GGML_API void ggml_gallocr_set_spread_fork(int n_nodes, size_t max_node_bytes, bool host_too); }   // ggml-alloc.c (fork, declared here: no header edit)
 static constexpr int    Q8R_LANES = 8, Q8R_SLOTS = 8;   // a lane per stream of the plan (GGML_STREAMS_MAX, ggml-streams-fork.h)
 static constexpr size_t Q8R_SLOT_BYTES = 16384;
+static constexpr size_t Q8R_CNT = 4096;   // a lane's counters for kernels that write a q8_1 copy beside their output (q8_tail_fork), after the slots
+static constexpr size_t Q8R_BUF_BYTES = (size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES + (size_t) Q8R_LANES * Q8R_CNT * sizeof(unsigned);
 static bool ggml_cuda_q8_reuse_on() { static const bool on = !getenv("GGML_CUDA_Q8_REUSE") || atoi(getenv("GGML_CUDA_Q8_REUSE")) != 0; return on; }   // on unless GGML_CUDA_Q8_REUSE=0 (2026-11-19: with the hc fuse +2 t/s Qwen3.8 decode)
 #include "ggml-cuda/graph.cuh"
 #include "ggml-cuda/acc.cuh"
@@ -5109,7 +5111,7 @@ static size_t ggml_backend_cuda_nodes_scratch_fork(int device, const ggml_tensor
     bool has_mm = false;
     for (int i = 0; i < n && !has_mm; ++i) { has_mm = nodes[i]->op == GGML_OP_MUL_MAT || nodes[i]->op == GGML_OP_MUL_MAT_ID; }
     if (has_mm && ggml_cuda_q8_reuse_on()) {
-        need += GGML_PAD((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES, 256);   // the q8 reuse slots stay taken under every node of the graph
+        need += GGML_PAD(Q8R_BUF_BYTES, 256);   // the q8 reuse slots stay taken under every node of the graph
     }
     if (n > 1) {   // the side streams' pieces stay at the top of the region until the streams are joined (ggml_cuda_pool_scratch_side), in a graph the plan may split
         need += ggml_stream_side_room(ggml_cuda_streams_fork(), side, ggml_cuda_stream_node_max_fork(nodes, n));
@@ -6698,7 +6700,7 @@ static void ggml_cuda_scratch_check_end_fork(int device, const ggml_cgraph * cgr
     // the q8 reuse slots are taken at the graph's start and sit under every node: a node without a product is computed without them (bug-log 53:
     // every such node read "took 1048576, computed 0" and hid the real mismatches)
     if (!has_mm && g_q8r_buf[device] != nullptr) {
-        computed += GGML_PAD((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES, 256);
+        computed += GGML_PAD(Q8R_BUF_BYTES, 256);
     }
     if (took == computed) {
         return;
@@ -6780,6 +6782,21 @@ void * ggml_cuda_q8_reuse_fork(int device, int lane, const void * src, const int
         if (n_all % 20000 == 0) { GGML_LOG_WARN("q8 reuse: %llu of %llu matvec inputs reused\n", (unsigned long long) n_hit, (unsigned long long) n_all); }
     }
     return g_q8r_buf[device] + ((size_t) lane * Q8R_SLOTS + slot) * Q8R_SLOT_BYTES;
+}
+
+// a lane's zeroed counters (n of them) for a kernel that writes a q8_1 copy beside its output; zeroed once a graph, each kernel leaves them zero
+static uint32_t g_q8r_cnt_zeroed[GGML_CUDA_MAX_DEVICES] = {};
+unsigned * ggml_cuda_q8_cnt_fork(ggml_backend_cuda_context & ctx, size_t n) {
+    const int device = ctx.device, lane = ctx.curr_stream_no;
+    if (g_q8r_buf[device] == nullptr || n > Q8R_CNT || lane < 0 || lane >= Q8R_LANES) {
+        return nullptr;
+    }
+    unsigned * cnt = (unsigned *) (g_q8r_buf[device] + (size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES) + (size_t) lane * Q8R_CNT;
+    if (!(g_q8r_cnt_zeroed[device] >> lane & 1u)) {
+        CUDA_CHECK(cudaMemsetAsync(cnt, 0, Q8R_CNT * sizeof(unsigned), ctx.stream()));
+        g_q8r_cnt_zeroed[device] |= 1u << lane;
+    }
+    return cnt;
 }
 
 void ggml_cuda_q8_written_fork(int device, const ggml_tensor * t) {
@@ -7074,8 +7091,9 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             bool q8r_mm = false;
             for (int k = 0; k < cgraph->n_nodes && !q8r_mm; ++k) { q8r_mm = cgraph->nodes[k]->op == GGML_OP_MUL_MAT || cgraph->nodes[k]->op == GGML_OP_MUL_MAT_ID; }
             if (q8r_mm && ggml_cuda_q8_reuse_on()) {   // the same test as the scratch mirror (ggml_backend_cuda_nodes_scratch_fork), so the region holds it
-                g_q8r_buf[cuda_ctx->device] = q8r_alloc.alloc((size_t) Q8R_LANES * Q8R_SLOTS * Q8R_SLOT_BYTES);
+                g_q8r_buf[cuda_ctx->device] = q8r_alloc.alloc(Q8R_BUF_BYTES);
                 g_q8r[cuda_ctx->device].reset();
+                g_q8r_cnt_zeroed[cuda_ctx->device] = 0;
             }
             const bool fuse_why_on = ggml_cuda_fuse_why_fork::wanted(cuda_ctx->device, cgraph);   // fork, dev (fuse-why-fork.h): a new graph size only
             ggml_cuda_fuse_why_fork fuse_why;

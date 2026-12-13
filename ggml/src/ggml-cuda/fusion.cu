@@ -211,11 +211,13 @@ void ggml_cuda_rms_norm_q8_fork(const float * x, int64_t s_x, const float * w, f
 
 // fork: producer writes q8 (any producer kernel): the q8_1 slot of `out` that a later quantized matvec reading it (the output or a reshape of it)
 // looks up in the reuse cache (q8reuse-fork.h), claimed for the producer to fill beside its f32 output; nodes first..last are the producer's.
-// nullptr: no such matvec, or no slot. *ne_pad: the padded row length the slot holds (rows past ne0 are zeros).
-void * ggml_cuda_q8_producer_slot_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int first, int last, const ggml_tensor * out, int * ne_pad_out) {
+// nullptr: no such matvec, or no slot. *ne_pad: the padded row length the slot holds (rows past ne0 are zeros). ids_reader: an expert matvec (MUL_MAT_ID) may be
+// the reader (the producer writes whole rows of every chosen expert)
+void * ggml_cuda_q8_producer_slot_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int first, int last, const ggml_tensor * out, int * ne_pad_out,
+                                       bool ids_reader) {
     const int device = ctx.device;
     const int64_t ne0 = out->ne[0], rows = ggml_nrows(out);
-    if (g_q8r_buf[device] == nullptr || out->type != GGML_TYPE_F32 || !ggml_is_contiguous(out) || rows > MMVQ_MAX_BATCH_SIZE) {
+    if (g_q8r_buf[device] == nullptr || out->type != GGML_TYPE_F32 || !ggml_is_contiguous(out)) {
         return nullptr;
     }
     const int i = first;
@@ -226,7 +228,10 @@ void * ggml_cuda_q8_producer_slot_fork(ggml_backend_cuda_context & ctx, const gg
         const ggml_tensor * t = cgraph->nodes[k];
         const ggml_tensor * b = t->src[1];
         mm = t->op == GGML_OP_MUL_MAT && b && b->data == out->data && ggml_nbytes(b) == ggml_nbytes(out) && ggml_is_contiguous(b) && ggml_is_quantized(t->src[0]->type) &&
-             ggml_nrows(b) <= MMVQ_MAX_BATCH_SIZE && (b->ne[0] == ne0 || (ne0 % MATRIX_ROW_PADDING == 0 && b->ne[0] % MATRIX_ROW_PADDING == 0));
+             rows <= MMVQ_MAX_BATCH_SIZE && ggml_nrows(b) <= MMVQ_MAX_BATCH_SIZE && (b->ne[0] == ne0 || (ne0 % MATRIX_ROW_PADDING == 0 && b->ne[0] % MATRIX_ROW_PADDING == 0));
+        // an expert matvec (MUL_MAT_ID) reads its few tokens' rows of all chosen experts as flat rows too (mmvq.cu keys them alike); the slot's size bounds the rows
+        mm = mm || (ids_reader && t->op == GGML_OP_MUL_MAT_ID && b && b->data == out->data && ggml_nbytes(b) == ggml_nbytes(out) && ggml_is_contiguous(b) &&
+                    ggml_is_quantized(t->src[0]->type) && b->ne[0] == ne0 && b->ne[2] <= MMVQ_MAX_BATCH_SIZE);
         if (mm) {   // the hc mix fusion (hcmix-fork.cu) takes a one-row Q8_0 matvec followed by scale and silu and reads f32: no q8_1 copy wanted
             int n1 = k + 1;
             while (n1 < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[n1])) { ++n1; }
@@ -281,10 +286,43 @@ void * ggml_cuda_q8_producer_slot_fork(ggml_backend_cuda_context & ctx, const gg
     return slot;
 }
 
+unsigned * ggml_cuda_q8_cnt_fork(ggml_backend_cuda_context & ctx, size_t n);   // ggml-cuda.cu
+
+// fork: the expert gate/up matvec (MUL_MAT_ID, fused GLU) of nodes first..last also writes the GLU output's q8_1 copy, so the expert down matvec reading it runs
+// without its quantize kernel (one launch less a MoE layer). Only where the multi-token MoE kernel runs (ggml_cuda_mmvq_moe_q8_tail_ok_fork): a slot claimed and not
+// written would be read as the down's input. GGML_CUDA_MOE_Q8_TAIL=0 turns it off.
+static void ggml_cuda_moe_q8_tail_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int first, int last, const ggml_tensor * up, const ggml_tensor * glu,
+                                       ggml_cuda_mm_fusion_args_host & f) {
+    static const bool on = !getenv("GGML_CUDA_MOE_Q8_TAIL") || atoi(getenv("GGML_CUDA_MOE_Q8_TAIL")) != 0;
+    // dense (MUL_MAT, the shared-expert or dense FFN): the few-column kernel writes whole 32-row groups of every column, its counters one a group
+    // (mmvq.cu, q8_out without ids). GGML_CUDA_DENSE_GLU_Q8=0 turns the dense form off
+    extern int ggml_cuda_mmvq_gate_max_cols_fork();   // mmvq.cu
+    static const bool dense_on = !getenv("GGML_CUDA_DENSE_GLU_Q8") || atoi(getenv("GGML_CUDA_DENSE_GLU_Q8")) != 0;
+    const bool dense = up->op == GGML_OP_MUL_MAT && up->src[2] == nullptr;
+    if (!on || (dense ? !dense_on || glu->ne[1] > ggml_cuda_mmvq_gate_max_cols_fork() || glu->ne[2] != 1 || glu->ne[3] != 1 || glu->ne[0] % MATRIX_ROW_PADDING != 0 ||
+                         glu->type != GGML_TYPE_F32 || !ggml_is_contiguous(glu) || f.epi || f.shared_up
+                       : up->op != GGML_OP_MUL_MAT_ID || !ggml_cuda_mmvq_moe_q8_tail_ok_fork(up->src[0], glu, up->src[2], &f))) {
+        return;
+    }
+    unsigned * cnt = ggml_cuda_q8_cnt_fork(ctx, (size_t) (dense ? 1 : glu->ne[1]) * (glu->ne[0] / QK8_1));
+    if (cnt == nullptr) {
+        return;
+    }
+    int ne_pad = 0;
+    void * slot = ggml_cuda_q8_producer_slot_fork(ctx, cgraph, first, last, glu, &ne_pad, !dense);
+    if (slot == nullptr) {
+        return;
+    }
+    GGML_ASSERT(ne_pad == glu->ne[0]);
+    f.q8_out = slot;
+    f.q8_cnt = cnt;
+}
+
 // rms_norm, then optionally mul by a one-row f32 weight, read by a later quantized matvec: one kernel writes the f32 output and the matvec's q8_1 slot.
 // GGML_CUDA_NORM_Q8=0 turns it off. Returns the nodes to skip after i.
 static int ggml_cuda_try_fuse_norm_q8_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
-    static const bool on = getenv("GGML_CUDA_NORM_Q8") && atoi(getenv("GGML_CUDA_NORM_Q8")) != 0;   // off by default: lost every measured on/off pair (2026-11-25)
+    // on by default again (2026-12-12, q8 producers batch: the quantize launch it saves is ~7% of decode kernel time); it lost the 11-25 pairs, re-paired now
+    static const bool on = !getenv("GGML_CUDA_NORM_Q8") || atoi(getenv("GGML_CUDA_NORM_Q8")) != 0;
     const ggml_tensor * rms = cgraph->nodes[i];
     const int device = ctx.device;
     if (!on || rms->op != GGML_OP_RMS_NORM || g_q8r_buf[device] == nullptr || rms->type != GGML_TYPE_F32 || rms->src[0]->type != GGML_TYPE_F32) {
@@ -311,7 +349,7 @@ static int ggml_cuda_try_fuse_norm_q8_fork(ggml_backend_cuda_context & ctx, cons
         }
     }
     int ne_pad_i = 0;
-    void * slot = ggml_cuda_q8_producer_slot_fork(ctx, cgraph, i, last, out, &ne_pad_i);
+    void * slot = ggml_cuda_q8_producer_slot_fork(ctx, cgraph, i, last, out, &ne_pad_i, false);
     if (slot == nullptr) {
         return 0;
     }
@@ -3120,6 +3158,18 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             return n;
         }
     }
+    {   // fork, any model: a GLU also writes the q8_1 copy its matvec reads (glu-q8-fork.cu)
+        extern int ggml_cuda_try_glu_q8_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+        if (ggml_cuda_try_glu_q8_fork(*cuda_ctx, cgraph, i) < 0) {
+            nodes_fused[i] = true;
+            return 0;
+        }
+        extern int ggml_cuda_try_get_rows_q8_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+        if (ggml_cuda_try_get_rows_q8_fork(*cuda_ctx, cgraph, i) < 0) {   // an embedding row read by a matvec
+            nodes_fused[i] = true;
+            return 0;
+        }
+    }
     {   // fork, any model: rms_norm (+ weight mul) also writes the q8_1 copy its matvecs read (norm-q8-fork.cu)
         if (const int n = ggml_cuda_try_fuse_norm_q8_fork(*cuda_ctx, cgraph, i)) {
             if (n < 0) {   // the norm alone ran: done, nothing skipped
@@ -3271,6 +3321,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             fusion.shared_up = shared->src[1]->src[0];
             fusion.shared_gate = shared->src[0]->src[0];
             fusion.shared_dst = shared;
+            ggml_cuda_moe_q8_tail_fork(*cuda_ctx, cgraph, i, i + 5, up, routed, fusion);
             ggml_cuda_mul_mat_vec_q(*cuda_ctx, up->src[0], up->src[1], up->src[2], routed, &fusion);
             return 5;
         }
@@ -3601,6 +3652,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 fusion_data.gate_scale = ggml_get_src_scale(gate_n, 0);
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
+                ggml_cuda_moe_q8_tail_fork(*cuda_ctx, cgraph, i, i + 4, up_n, glu, fusion_data);
 
                 ggml_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
                 fused_mul_mat_vec = true;
@@ -3644,6 +3696,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 fusion_data.gate_scale = ggml_get_src_scale(gate, 0);
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
+                ggml_cuda_moe_q8_tail_fork(*cuda_ctx, cgraph, i, i + 2, up, glu, fusion_data);
 
                 ggml_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
                 fused_mul_mat_vec = true;
@@ -3906,6 +3959,28 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             fusion.epi = &epi;
             ggml_cuda_mul_mat_vec_q(*cuda_ctx, node->src[0], node->src[1], nullptr, node, &fusion);
             return end - i;
+        }
+    }
+
+    // fork: a dense decode matvec whose output a later quantized matvec reads also writes that matvec's q8_1 input (mmvq q8 tail: the last block of
+    // each 32-row group quantizes it), so the reader runs without its quantize kernel. GGML_CUDA_MMVQ_Q8=0 turns it off
+    if (node->op == GGML_OP_MUL_MAT && node->ne[2] == 1 && node->ne[3] == 1 && ggml_is_quantized(node->src[0]->type) && !node->src[2] &&
+            node->type == GGML_TYPE_F32 && ggml_is_contiguous(node) && node->ne[0] % MATRIX_ROW_PADDING == 0) {
+        static const bool q8_on = !getenv("GGML_CUDA_MMVQ_Q8") || atoi(getenv("GGML_CUDA_MMVQ_Q8")) != 0;
+        if (q8_on && ggml_cuda_should_fuse_mul_mat_vec_q_gate(node)) {
+            unsigned * cnt = ggml_cuda_q8_cnt_fork(*cuda_ctx, (size_t) node->ne[0] / QK8_1);
+            int ne_pad = 0;
+            void * slot = cnt ? ggml_cuda_q8_producer_slot_fork(*cuda_ctx, cgraph, i, i, node, &ne_pad, false) : nullptr;
+            if (slot) {
+                GGML_ASSERT(ne_pad == node->ne[0]);
+                ggml_cuda_mm_fusion_args_host fusion{};
+                fusion.q8_out = slot;
+                fusion.q8_cnt = cnt;
+                ggml_cuda_mul_mat_vec_q(*cuda_ctx, node->src[0], node->src[1], nullptr, node, &fusion);
+                g_q8r_revive.device = -1;   // one node, nothing skipped after it: the claim stands
+                nodes_fused[i] = true;
+                return 0;
+            }
         }
     }
 

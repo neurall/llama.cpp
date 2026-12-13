@@ -7,6 +7,7 @@
 #include "unary.cuh"
 #include "vecdotq.cuh"
 #include "ew-epi-fork.cuh"
+#include "q8-store-fork.cuh"
 
 #include <cstdint>
 #include <type_traits>
@@ -873,6 +874,12 @@ static __global__ void mul_mat_vec_q(
             }
         }
     }
+    if constexpr (has_fusion && !has_epi && !has_multi) {   // fork: dense matvec read by a later quantized matvec writes its q8_1 input (warp 0 of the block is here)
+        if (fusion.q8_out != nullptr && !ids) {
+            q8_tail_warp_fork(dst - row0, stride_col_dst, row0, min(rows_per_cuda_block, int(stride_col_dst) - row0), ncols_dst,
+                              (block_q8_1 *) fusion.q8_out, int64_t(stride_col_dst / QK8_1), fusion.q8_cnt);
+        }
+    }
 
     if constexpr (!has_fusion) {
         GGML_UNUSED_VARS(use_gate, use_bias, use_gate_bias, use_scale, use_gate_scale, active_glu, glu_limit, gate_bias, x_bias, x_scale, gate_scale, tmp_gate);
@@ -882,13 +889,18 @@ static __global__ void mul_mat_vec_q(
     }
 }
 
+// fork: the 32 results of a one-token block that holds a whole 32-row group (mul_mat_vec_q_moe_grp)
+static __device__ __forceinline__ float * mmvq_moe_grp_vals_fork() {
+    __shared__ float v[QK8_1];
+    return v;
+}
+
 // Dedicated MoE multi-token kernel.
 // Grid: (ceil(nrows_x / c_rows_per_block), nchannels_dst)
 // Block: (warp_size, ncols_dst) - each warp handles one token independently.
 // No shared memory reduction needed since each warp works alone.
-template <ggml_type type, int c_rows_per_block, bool has_fusion = false, bool has_shared = false>
-__launch_bounds__(get_mmvq_mmid_max_batch_for_device<type>()*ggml_cuda_get_physical_warp_size(), 1)
-static __global__ void mul_mat_vec_q_moe(
+template <ggml_type type, int c_rows_per_block, bool has_fusion, bool has_shared, bool c_grp>
+static __device__ __forceinline__ void mul_mat_vec_q_moe_body(
         const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion,
         float * dst_ptr,
         const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t nrows_x,
@@ -937,8 +949,8 @@ static __global__ void mul_mat_vec_q_moe(
         }
     }
 
-    const uint32_t token_idx   = threadIdx.y;
-    const int      row0        = c_rows_per_block*blockIdx.x;
+    const uint32_t token_idx   = c_grp ? 0 : threadIdx.y;
+    const int      row0        = c_rows_per_block*(c_grp ? blockIdx.x*blockDim.y + threadIdx.y : blockIdx.x);
     const int      blocks_per_row_x = ncols_x / qk;
     constexpr int  blocks_per_iter  = vdr * warp_size / qi;
 
@@ -950,13 +962,28 @@ static __global__ void mul_mat_vec_q_moe(
 
     ggml_cuda_pdl_sync();
     const int32_t id = shared_expert ? 0 : ids[channel_dst + token_idx * ids_stride];
+    // fork: the q8_1 copy of this channel's rows, written by the last block of each 32-row group (every thread of the block takes part)
+    bool q8_tail = false;
+    if constexpr (has_fusion) {
+        q8_tail = fusion.q8_out != nullptr && !shared_expert;
+    }
+    [[maybe_unused]] float * grp_vals = nullptr;
+    if constexpr (c_grp && has_fusion) {
+        grp_vals = mmvq_moe_grp_vals_fork();
+    }
     if (id < 0) {
         // a negative id skips the expert, its rows of the result are zero
         if (threadIdx.x < c_rows_per_block && (c_rows_per_block == 1 || uint32_t(row0 + threadIdx.x) < nrows_x)) {
             dst[channel_dst*stride_channel_dst + token_idx*stride_col_dst + row0 + threadIdx.x] = 0.0f;
+            if constexpr (c_grp && has_fusion) {
+                if (q8_tail) { grp_vals[row0 % QK8_1 + threadIdx.x] = 0.0f; }
+            }
         }
-        return;
+        if (!q8_tail) {
+            return;
+        }
     }
+    if (id >= 0) {
     const uint32_t channel_x = id;
     const uint32_t channel_y = fastmodulo(channel_dst, nchannels_y);
 
@@ -1039,13 +1066,45 @@ static __global__ void mul_mat_vec_q_moe(
             }
         }
         dst[channel_dst*stride_channel_dst + token_idx*stride_col_dst + row0 + threadIdx.x] = result;
+        if constexpr (c_grp && has_fusion) {
+            if (q8_tail) { grp_vals[row0 % QK8_1 + threadIdx.x] = result; }
+        }
+    }
+    }   // id >= 0
+
+    if constexpr (has_fusion) {
+        if (q8_tail) {   // rows of this channel: token t at dst + t*stride_col_dst; the reader's q8_1 rows: channel + t*channels
+            const int nb = nrows_x / QK8_1;
+            if constexpr (c_grp) {   // the block's own group (blockIdx.x), every warp's rows are in grp_vals: warp 0 quantizes them
+                __syncthreads();
+                if (threadIdx.y == 0) {
+                    q8_store_warp_fork(grp_vals[threadIdx.x], (block_q8_1 *) fusion.q8_out + channel_dst*nb + blockIdx.x, threadIdx.x);
+                }
+            } else {
+                q8_tail_fork(dst + channel_dst*stride_channel_dst, stride_col_dst, row0, min(c_rows_per_block, int(nrows_x) - row0), ncols_dst,
+                             (block_q8_1 *) fusion.q8_out + channel_dst*nb, int64_t(gridDim.y - has_shared)*nb, fusion.q8_cnt + channel_dst*nb);
+            }
+        }
     }
 
     if constexpr (!has_fusion) {
-        GGML_UNUSED_VARS(use_gate, tmp_gate, vgate, x_bias, gate_bias, active_glu, glu_limit, x_scale, gate_scale);
+        GGML_UNUSED_VARS(use_gate, vgate, x_bias, gate_bias, active_glu, glu_limit, x_scale, gate_scale);
     } else if constexpr (type != GGML_TYPE_NVFP4) {
         GGML_UNUSED_VARS(x_scale, gate_scale);
     }
+}
+
+template <ggml_type type, int c_rows_per_block, bool has_fusion = false, bool has_shared = false>
+__launch_bounds__(get_mmvq_mmid_max_batch_for_device<type>()*ggml_cuda_get_physical_warp_size(), 1)
+static __global__ void mul_mat_vec_q_moe(
+        const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion,
+        float * dst_ptr,
+        const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t nrows_x,
+        const uint32_t stride_row_x, const uint32_t stride_col_y, uint32_t stride_col_dst,
+        const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
+        const uint32_t ncols_dst, const uint32_t ids_stride) {
+    mul_mat_vec_q_moe_body<type, c_rows_per_block, has_fusion, has_shared, false>(vx_ptr, vy_ptr, ids_ptr, fusion, dst_ptr, ncols_x, nchannels_y, nrows_x,
+        stride_row_x, stride_col_y, stride_col_dst, stride_channel_x, stride_channel_y, stride_channel_dst, ncols_dst, ids_stride);
 }
 
 #if defined(GGML_USE_HIP)
@@ -1152,7 +1211,8 @@ static void mul_mat_vec_q_switch_fusion(
         const uint32_t ids_stride, cudaStream_t stream) {
 
     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr ||
-                            fusion.x_scale != nullptr || fusion.gate_scale != nullptr || fusion.epi.n_st != 0;
+                            fusion.x_scale != nullptr || fusion.gate_scale != nullptr || fusion.epi.n_st != 0 ||
+                            fusion.q8_out != nullptr;   // fork: a q8_1 copy needs the fused kernel
     if constexpr (c_ncols_dst == 1) {
         if (fusion.multi.n) {   // fork: the grid holds every matrix's blocks, at the rows per block of the kernel that runs
             GGML_ASSERT(!has_fusion && !ids && fusion.multi.n <= ggml_cuda_mm_multi_fork::MAX);
@@ -1237,7 +1297,8 @@ static void mul_mat_vec_q_moe_launch(
     const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
 
     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr ||
-                            fusion.x_scale != nullptr || fusion.gate_scale != nullptr || fusion.epi.n_st != 0;
+                            fusion.x_scale != nullptr || fusion.gate_scale != nullptr || fusion.epi.n_st != 0 ||
+                            fusion.q8_out != nullptr;   // fork: a q8_1 copy needs the fused kernel
 
     if (has_fusion && fusion.shared_up) {
         ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, true, true>, launch_params,

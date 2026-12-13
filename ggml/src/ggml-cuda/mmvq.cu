@@ -440,6 +440,13 @@ static void ggml_cuda_mul_mat_vec_q_impl(
         }
         fusion_local.glu_op = fusion->glu_op;
         fusion_local.glu_limit = fusion->glu_limit;
+        if (fusion->q8_out) {   // fork: the multi-token MoE kernel (ggml_cuda_mmvq_moe_q8_tail_ok_fork) or a dense few-column matvec (whole 32-row groups)
+            GGML_ASSERT(fusion->q8_cnt && (ids ? ggml_cuda_mmvq_moe_q8_tail_ok_fork(src0, dst, ids, fusion)
+                                               : (!fusion->epi && !fusion->shared_up && ne1 <= MMVQ_GATE_MAX_COLS && ne2 == 1 && ne3 == 1 && ne01 % QK8_1 == 0 &&
+                                                  ggml_is_contiguous(dst))));
+            fusion_local.q8_out = fusion->q8_out;
+            fusion_local.q8_cnt = fusion->q8_cnt;
+        }
         if (fusion->epi) {   // fork: a few columns, one channel, no ids (ggml_cuda_ew_epi_build_fork checks the chain)
             GGML_ASSERT(!ids && !fusion->shared_up && ne1 <= MMVQ_GATE_MAX_COLS && ne2 == 1 && ne3 == 1 && fusion->epi->n_st > 0);
             fusion_local.epi = *fusion->epi;
@@ -488,6 +495,18 @@ static void ggml_cuda_mul_mat_vec_q_impl(
         }
         if (!q8_hit) {
             quantize_row_q8_1_cuda(src1->data, src1->type, src1_q8, ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
+            static const int who = getenv("GGML_CUDA_Q8_WHO") ? atoi(getenv("GGML_CUDA_Q8_WHO")) : 0;   // dev: which op wrote each input that needs a quantize kernel
+            if (who > 0) {
+                static std::map<std::string, int> n_by; static int n_all = 0;
+                const ggml_tensor * p = src1;
+                while (p->view_src && (p->op == GGML_OP_VIEW || p->op == GGML_OP_RESHAPE || p->op == GGML_OP_PERMUTE || p->op == GGML_OP_TRANSPOSE)) { p = p->view_src; }
+                const std::string k = std::string(ggml_op_desc(p)) + (p->src[0] ? std::string("<") + ggml_op_desc(p->src[0]) : "") + " r" + std::to_string(ne11*ne12*ne13) + " " + ggml_type_name(src0->type);
+                ++n_by[k];
+                if (++n_all % who == 0) {
+                    for (const auto & e : n_by) { GGML_LOG_WARN("q8 who: %6d %s\n", e.second, e.first.c_str()); }
+                    n_by.clear();
+                }
+            }
         }
     }
 
@@ -518,6 +537,14 @@ static void ggml_cuda_mul_mat_vec_q_impl(
         nrows_launch,      ncols_dst,     s01, stride_col_y,     stride_col_dst,
         ne02, nchannels_y, nchannels_dst, s02, stride_channel_y, stride_channel_dst,
         ne03,              ne3,           s03, s13,              s3,               ids_stride, stream);
+}
+
+// fork: the gate/up matvec of a MUL_MAT_ID can write its GLU output's q8_1 copy: the multi-token MoE kernel (one warp a token, warp of 32), whole
+// 32-row groups, and rows that need no padding for the reader (MATRIX_ROW_PADDING)
+bool ggml_cuda_mmvq_moe_q8_tail_ok_fork(const ggml_tensor * src0, const ggml_tensor * dst, const ggml_tensor * ids, const ggml_cuda_mm_fusion_args_host * fusion) {
+    const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+    return ids && fusion && fusion->gate && dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && dst->ne[2] > 1 &&
+           dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc) && dst->ne[0] % MATRIX_ROW_PADDING == 0 && ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size == 32;
 }
 
 void ggml_cuda_mul_mat_vec_q(

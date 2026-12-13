@@ -336,7 +336,7 @@ static __global__ void hcf2_up_q6k(const uint8_t * __restrict__ w, int64_t row_b
     }
 }
 
-void * ggml_cuda_q8_producer_slot_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int first, int last, const ggml_tensor * out, int * ne_pad_out);   // fusion.cu
+void * ggml_cuda_q8_producer_slot_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int first, int last, const ggml_tensor * out, int * ne_pad_out, bool ids_reader);   // fusion.cu
 
 static bool hcf_is_view(ggml_op op) {
     return op == GGML_OP_VIEW || op == GGML_OP_RESHAPE || op == GGML_OP_PERMUTE || op == GGML_OP_TRANSPOSE;
@@ -547,7 +547,7 @@ static int hcf_try2(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph,
     unsigned * q8_cnt = done + 64;   // one counter a q8_1 block of pre (n_embd / 32 a token, K / 32 >= that)
     // producer writes q8: pre's q8_1 copy into the slot of the matvec that reads it next (the layer's input), so it runs without its quantize
     int q8_pad = 0;
-    void * q8 = (32 % D == 0 && n_embd % MATRIX_ROW_PADDING == 0) ? ggml_cuda_q8_producer_slot_fork(ctx, cgraph, first, idx[3], pre, &q8_pad) : nullptr;
+    void * q8 = (32 % D == 0 && n_embd % MATRIX_ROW_PADDING == 0) ? ggml_cuda_q8_producer_slot_fork(ctx, cgraph, first, idx[3], pre, &q8_pad, false) : nullptr;
     CUDA_CHECK(cudaMemsetAsync(done, 0, (64 + (q8 ? (size_t) n_embd / 32 * nt : 0)) * sizeof(float), ctx.stream()));   // a counter a row group (R <= HCF2_RMAX: at most 16), the q8 ones
     float sc, bi;
     memcpy(&sc, (const float *) scale->op_params + 0, sizeof(float));

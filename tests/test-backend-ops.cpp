@@ -4481,6 +4481,101 @@ struct test_norm_q8 : public test_case {
     }
 };
 
+// fork: a GLU read by a quantized matvec (CUDA writes the matvec's q8_1 input in the GLU kernel, glu-q8-fork.cu)
+struct test_glu_q8 : public test_case {
+    const ggml_type type;
+    const int64_t F, N, T;
+    const bool split;   // separate gate and up tensors; else one fused gate-up tensor
+    const ggml_glu_op op;
+    const int64_t K;    // > 0: gate and up are quantized matvecs of an input of K (the dense FFN: the gate/up matvec with its GLU writes the down's q8_1)
+
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "GLU_Q8"; }
+    bool run_whole_graph() override { return true; }
+    std::string vars() override { return VARS_TO_STR7(type, F, N, T, split, op, K); }
+    double max_nmse_err() override { return 5e-4; }
+
+    test_glu_q8(ggml_type type = GGML_TYPE_Q8_0, int64_t F = 512, int64_t N = 64, int64_t T = 1, bool split = true, ggml_glu_op op = GGML_GLU_OP_SWIGLU, int64_t K = 0)
+        : type(type), F(F), N(N), T(T), split(split), op(op), K(K) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor_2d(ctx, type, F, N);
+        ggml_tensor * h;
+        if (K > 0) {
+            ggml_tensor * x  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, T);
+            ggml_tensor * wg = ggml_new_tensor_2d(ctx, type, K, F);
+            ggml_tensor * wu = ggml_new_tensor_2d(ctx, type, K, F);
+            h = ggml_glu_split(ctx, ggml_mul_mat(ctx, wg, x), ggml_mul_mat(ctx, wu, x), op);
+        } else if (split) {
+            ggml_tensor * g = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, F, T);
+            ggml_tensor * u = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, F, T);
+            h = ggml_glu_split(ctx, g, u, op);
+        } else {
+            ggml_tensor * gu = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2*F, T);
+            h = ggml_glu(ctx, gu, op, false);
+        }
+        ggml_tensor * out = ggml_mul_mat(ctx, a, h);
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
+// fork: an embedding row (get_rows) read by a quantized matvec (CUDA writes the matvec's q8_1 input in the get_rows kernel, glu-q8-fork.cu)
+struct test_get_rows_q8 : public test_case {
+    const ggml_type wtype, etype;
+    const int64_t E, V, N, T;
+
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "GET_ROWS_Q8"; }
+    bool run_whole_graph() override { return true; }
+    std::string vars() override { return VARS_TO_STR6(wtype, etype, E, V, N, T); }
+    double max_nmse_err() override { return 5e-4; }
+
+    test_get_rows_q8(ggml_type wtype = GGML_TYPE_Q8_0, ggml_type etype = GGML_TYPE_F16, int64_t E = 512, int64_t V = 100, int64_t N = 64, int64_t T = 1)
+        : wtype(wtype), etype(etype), E(E), V(V), N(N), T(T) {}
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type == GGML_TYPE_I32) {
+                std::vector<int32_t> ids(T);
+                for (int64_t r = 0; r < T; ++r) { ids[r] = (int32_t) ((r * 37 + 11) % V); }
+                ggml_backend_tensor_set(t, ids.data(), 0, T * sizeof(int32_t));
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * tab = ggml_new_tensor_2d(ctx, etype, E, V);
+        ggml_tensor * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T);
+        ggml_tensor * a   = ggml_new_tensor_2d(ctx, wtype, E, N);
+        ggml_tensor * out = ggml_mul_mat(ctx, a, ggml_get_rows(ctx, tab, ids));
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
+// fork: a matvec read by a later quantized matvec (CUDA writes the reader's q8_1 input in the first matvec's write-out, mmvq q8 tail)
+struct test_mm_q8 : public test_case {
+    const ggml_type type;
+    const int64_t K, R, N, T;
+
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "MM_Q8"; }
+    bool run_whole_graph() override { return true; }
+    std::string vars() override { return VARS_TO_STR5(type, K, R, N, T); }
+    double max_nmse_err() override { return 5e-4; }
+
+    test_mm_q8(ggml_type type = GGML_TYPE_Q8_0, int64_t K = 512, int64_t R = 1024, int64_t N = 64, int64_t T = 1) : type(type), K(K), R(R), N(N), T(T) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor_2d(ctx, type, K, R);
+        ggml_tensor * b = ggml_new_tensor_2d(ctx, type, R, N);
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, T);
+        ggml_tensor * out = ggml_mul_mat(ctx, b, ggml_mul_mat(ctx, a, x));
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 // fork: a decode matvec and the elementwise chain after it (CUDA runs the chain in the matvec's write-out)
 struct test_mm_epi : public test_case {
     const ggml_type type;
@@ -8396,6 +8491,33 @@ struct test_mul_mat_id_shared : public test_case {
     void initialize_tensors(ggml_context * ctx) override {
         init_mul_mat_id_tensors(ctx, 8, skip);
     }
+};
+
+// the routed MoE FFN of a decode step: gate/up/GLU (one fused matvec) then the down MUL_MAT_ID reading the GLU output. The fused gate/up kernel
+// may write the down's q8_1 input beside its f32 output (fork: q8 tail), so the down runs without its quantize; the result must match either way.
+struct test_moe_glu_down : public test_case {
+    const ggml_type type;
+    const int64_t n;      // tokens
+    const int64_t n_ff;   // expert hidden size
+    const bool skip;      // some ids negative
+    test_moe_glu_down(ggml_type type, int64_t n, int64_t n_ff, bool skip = false) : type(type), n(n), n_ff(n_ff), skip(skip) {}
+    std::string vars() override { return VARS_TO_STR4(type, n, n_ff, skip); }
+    std::string op_desc(ggml_tensor *) override { return "MOE_GLU_DOWN"; }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int64_t n_embd = 512, n_exp = 8, n_used = 3;
+        ggml_tensor * input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n);
+        ggml_tensor * input_ids = ggml_reshape_3d(ctx, input, n_embd, 1, n);
+        ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n);
+        ggml_set_name(ids, "ids");
+        ggml_tensor * up   = ggml_new_tensor_3d(ctx, type, n_embd, n_ff, n_exp);
+        ggml_tensor * gate = ggml_new_tensor_3d(ctx, type, n_embd, n_ff, n_exp);
+        ggml_tensor * down = ggml_new_tensor_3d(ctx, type, n_ff, n_embd, n_exp);
+        ggml_tensor * glu  = ggml_swiglu_split(ctx, ggml_mul_mat_id(ctx, gate, input_ids, ids), ggml_mul_mat_id(ctx, up, input_ids, ids));
+        return ggml_mul_mat_id(ctx, down, glu, ids);
+    }
+    void initialize_tensors(ggml_context * ctx) override { init_mul_mat_id_tensors(ctx, 8, skip); }
 };
 
 // MUL_MAT_ID over a classless expert pool: the experts sit at unit offsets of one buffer, read through a view whose expert stride nb[2] is one unit
@@ -15167,6 +15289,31 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
     test_cases.emplace_back(new test_norm_q8(GGML_TYPE_Q8_0, 4096 + 256, 64, 2));
     for (ggml_type t : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS}) {
+        for (int64_t T : {1, 3}) {
+            for (bool split : {true, false}) {
+                test_cases.emplace_back(new test_glu_q8(t, 1536, 256, T, split, GGML_GLU_OP_SWIGLU));
+            }
+        }
+    }
+    test_cases.emplace_back(new test_glu_q8(GGML_TYPE_Q8_0, 1536, 256, 2, true, GGML_GLU_OP_GEGLU));
+    test_cases.emplace_back(new test_glu_q8(GGML_TYPE_Q8_0, 1056, 64, 1, true, GGML_GLU_OP_SWIGLU));   // row a multiple of the q8_0 block, not of 512: not taken
+    for (int64_t T : { 1, 2, 3, 4, 5 }) {   // dense FFN (Qwen4 shared expert: K 2048, F 512): the gate/up matvec's GLU writes the down's q8_1; 5 columns: not taken
+        test_cases.emplace_back(new test_glu_q8(GGML_TYPE_Q8_0, 512, 2048, T, true, GGML_GLU_OP_SWIGLU, 2048));
+    }
+    test_cases.emplace_back(new test_glu_q8(GGML_TYPE_Q4_K, 1024, 512, 2, true, GGML_GLU_OP_GEGLU, 1024));
+    for (ggml_type t : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q6_K}) {
+        for (int64_t T : {1, 2, 4}) {
+            test_cases.emplace_back(new test_mm_q8(t, 1024, 2048, 256, T));
+        }
+    }
+    test_cases.emplace_back(new test_mm_q8(GGML_TYPE_Q8_0, 1024, 2048 + 32, 64, 1));   // rows not a multiple of 512: not taken
+    for (ggml_type et : {GGML_TYPE_F16, GGML_TYPE_F32}) {
+        for (int64_t T : {1, 3}) {
+            test_cases.emplace_back(new test_get_rows_q8(GGML_TYPE_Q8_0, et, 1024, 300, 128, T));
+            test_cases.emplace_back(new test_get_rows_q8(GGML_TYPE_Q4_K, et, 1024, 300, 128, T));
+        }
+    }
+    for (ggml_type t : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS}) {
         for (int form = 0; form < 4; ++form) {
             test_cases.emplace_back(new test_mm_epi(t, 2304, 1024, 1, form));
         }
@@ -15176,6 +15323,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q6_K }) {
         test_cases.emplace_back(new test_mm_multi(t, 2304, {3072, 1024, 1000}));
         test_cases.emplace_back(new test_mm_multi(t, 256, {64, 33, 48}));
+    }
+    for (ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS }) {
+        for (int64_t n : { 1, 2, 4 }) {
+            test_cases.emplace_back(new test_moe_glu_down(t, n, 512));
+            test_cases.emplace_back(new test_moe_glu_down(t, n, 512, true));
+        }
+        test_cases.emplace_back(new test_moe_glu_down(t, 2, 1024));
+        test_cases.emplace_back(new test_moe_glu_down(t, 1, 768));   // a hidden size off the 512 padding: no q8 tail
     }
     for (int64_t T : {1, 8}) {
         test_cases.emplace_back(new test_norm_q8(GGML_TYPE_Q4_K, 2304, 512, T, true));
