@@ -6300,29 +6300,30 @@ struct test_gated_add_fork : public test_case {
 // fork: the shared expert's down matvec (Q8_0 [512, N], one token) feeding the gated add (CUDA: the down matvec runs inside the gated add kernel, gated-add-fork.cu)
 struct test_gated_add_down_fork : public test_case {
     const int64_t K, N, KD, E;   // the gate's K, the output rows N, the down matvec's K (512: 16 q8_0 blocks), E experts' weighted sum deferred (0: a plain base)
-    test_gated_add_down_fork(int64_t K = 2048, int64_t N = 2048, int64_t KD = 512, int64_t E = 0) : K(K), N(N), KD(KD), E(E) {}
+    const int64_t T;             // tokens (2 to 4: a draft's verify call)
+    test_gated_add_down_fork(int64_t K = 2048, int64_t N = 2048, int64_t KD = 512, int64_t E = 0, int64_t T = 1) : K(K), N(N), KD(KD), E(E), T(T) {}
     std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "GATED_ADD_DOWN_FORK"; }
-    std::string vars() override { return VARS_TO_STR4(K, N, KD, E); }
+    std::string vars() override { return VARS_TO_STR5(K, N, KD, E, T); }
     double max_nmse_err() override { return 1e-4; }   // the CPU reference quantizes the activations to q8_0, the kernels to q8_1
     bool run_whole_graph() override { return true; }
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * dw  = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, KD, N);
-        ggml_tensor * act = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, KD, 1);
+        ggml_tensor * act = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, KD, T);
         ggml_tensor * x   = ggml_mul_mat(ctx, dw, act);
         ggml_tensor * w   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 1);
-        ggml_tensor * v   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 1);
+        ggml_tensor * v   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, T);
         ggml_tensor * p   = ggml_mul(ctx, x, ggml_sigmoid(ctx, ggml_mul_mat(ctx, w, v)));
         ggml_tensor * base = nullptr;
         if (E > 0) {
-            ggml_tensor * experts = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N, E, 1);
-            ggml_tensor * weights = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, E, 1);
+            ggml_tensor * experts = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N, E, T);
+            ggml_tensor * weights = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, E, T);
             ggml_tensor * weighted = ggml_mul(ctx, experts, weights);
             for (int64_t e = 0; e < E; ++e) {
-                ggml_tensor * ve = ggml_view_2d(ctx, weighted, N, 1, weighted->nb[2], e * weighted->nb[1]);
+                ggml_tensor * ve = ggml_view_2d(ctx, weighted, N, T, weighted->nb[2], e * weighted->nb[1]);
                 base = base ? ggml_add(ctx, base, ve) : ve;
             }
         } else {
-            base = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, 1);
+            base = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, T);
         }
         ggml_tensor * out = ggml_add(ctx, base, p);
         ggml_set_name(out, "out");
@@ -14317,6 +14318,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 8));
     test_cases.emplace_back(new test_gated_add_down_fork(2048, 1024, 512, 0));
     test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 256, 0));   // 8 blocks a row: not folded, the unfused path
+    for (int64_t T : { 2, 3, 4, 5 }) {   // a draft's verify call (5: not folded)
+        test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 0, T));
+        test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 8, T));
+    }
     for (int nt : {1, 2, 5}) {   // fork: weighted sum deferred into the gated add (Qwen4: 8 experts of 2048)
         test_cases.emplace_back(new test_wr_gated_add_fork(2048, 2048, 8, nt));
     }
