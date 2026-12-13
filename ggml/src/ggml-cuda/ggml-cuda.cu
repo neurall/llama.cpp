@@ -7674,7 +7674,15 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
     static const bool hoist = !getenv("GGML_CUDA_HOIST_VIEWS") || atoi(getenv("GGML_CUDA_HOIST_VIEWS")) != 0;
-    if (hoist) {
+    // a batched pass (a matmul over 128 or more tokens) is not reordered: the hoist cost Ling32 9% prompt speed on a 9216-token pass (bisect 2026-12-13), and the
+    // fusers it unblocks are decode patterns
+    bool batched = false;
+    for (int i = 0; i < cgraph->n_nodes && hoist && !batched; ++i) {
+        const ggml_tensor * t = cgraph->nodes[i];
+        batched = t->src[1] && ((t->op == GGML_OP_MUL_MAT && t->src[1]->ne[1] >= 128) ||
+                                (t->op == GGML_OP_MUL_MAT_ID && t->src[1]->ne[2] >= 128));
+    }
+    if (hoist && !batched) {
         ggml_cuda_hoist_leaf_views_fork(cgraph);
     }
 
