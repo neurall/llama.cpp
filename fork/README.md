@@ -27,3 +27,11 @@ Run everything through `python3 fork/run.py ...` from the repository root.
 | `data` | run history (`run-history.csv`, append only) behind the numbers in the README; no code |
 
 Older experiment branches are kept as `archive/<name>` tags only.
+
+## License
+
+Apache-2.0, see `LICENSE` in this directory:
+- everything in this `fork/` directory, except `fork/upstream/` (patches written for upstream llama.cpp, which stay MIT);
+- the next-layer router predictor, `src/llama-nextlayer-pred-fork.h` and `src/llama-nextlayer-pred-fork.cpp` (each carries an `SPDX-License-Identifier: Apache-2.0` header).
+
+Everything else in the repository is upstream llama.cpp with the fork's patches and stays MIT, see the repository root `LICENSE`.
