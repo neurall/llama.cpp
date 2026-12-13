@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <vector>
 
-struct spec_suffix_fork {
+struct spec_nprev_fork {
     static constexpr int WAYS = 4;   // places kept per three tokens, newest first
 
     int                  min_match = 3;    // shorter matches propose nothing (three tokens is what the index holds)
