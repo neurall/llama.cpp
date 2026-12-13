@@ -2985,7 +2985,9 @@ void llama_context::synchronize() {
         return;
     }
 
-    ggml_backend_sched_synchronize(sched.get());
+    { extern int64_t g_st_sync_us; static const bool st = getenv("LLAMA_STEP_TIME") != nullptr; const int64_t t0 = st ? ggml_time_us() : 0;
+      ggml_backend_sched_synchronize(sched.get());
+      if (st) { g_st_sync_us += ggml_time_us() - t0; } }   // dev: GPU wait between decode calls, kept apart from the host's own work
 
     // FIXME: if multiple single tokens are evaluated without a synchronization,
     // the stats will be added to the prompt evaluation stats
@@ -5645,7 +5647,9 @@ static int fork_cuda_last_oom(int * device, size_t * bytes, double * fit) {   //
 
 // dev, LLAMA_STEP_TIME: host timestamps of a decode call (entry, the graph handed to the scheduler, back from it)
 static int64_t g_st_entry = 0, g_st_submit = 0, g_st_back = 0, g_st_ret = 0;
-static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0;
+static int64_t g_st_s_gap = 0, g_st_s_prep = 0, g_st_s_sub = 0, g_st_n = 0, g_st_s_tail = 0, g_st_gap_sync = 0, g_st_s_gsync = 0;
+int64_t g_st_sync_us = 0;   // dev: time in synchronize() since the last decode call
+static bool g_st_one = false, g_st_one_prev = false;   // dev: this call and the one before were 1-token decode calls (only those are counted)
 // fork (layer-major FFN half): the super-chunk of a call
 // the sub-chunk of the FFN half this call uses (lm-half-fork.h reads it when the graph is built)
 static std::atomic<int64_t> g_lm_sub_call{2048};
@@ -5849,7 +5853,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     GGML_EV_SCOPE(GGML_EV_DECODE, "llama_decode", (int64_t) batch_inp.tokens.size());   // dev event log: one span a decode call, tokens in a0
     { size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched); if (cparams.moe_cache) { llama_moe_cache_bell_room_fork(sched.get()); } }   // bells short of memory: the RAM pool gives room, graphs drained first (bug-log 37)
     static const bool st_on_d = getenv("LLAMA_STEP_TIME") != nullptr;
-    if (st_on_d) { g_st_entry = ggml_time_us(); g_st_submit = 0; }
+    if (st_on_d) { g_st_entry = ggml_time_us(); g_st_submit = 0; g_st_one_prev = g_st_one; g_st_one = batch_inp.tokens.size() == 1; g_st_gap_sync = g_st_sync_us; g_st_sync_us = 0; }
     moe_decoded = true;
     // fork (--moe split-pass, default 1; 2 = equal passes, 0 = the old pass, A/B; dense split forced; user 2026-10-24): a prompt pass of the dense split was cut by the ONE-card limit, so
     // with two cards each computed about half of what its buffers hold, for every upload of the experts. Here a call is run pass by pass, each pass sized
@@ -7878,22 +7882,22 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             static int64_t s_sync = 0, s_step = 0, s_out = 0, n = 0, t_last = 0;
             const int64_t t_c = ggml_time_us();
             s_sync += t_b - t_a; s_step += t_c - t_b; s_out += t_last > 0 ? t_a - t_last : 0; t_last = t_c;
-            if (g_st_ret > 0 && g_st_submit > 0) {
-                g_st_s_gap += g_st_entry - g_st_ret; g_st_s_prep += g_st_submit - g_st_entry; g_st_s_sub += g_st_back - g_st_submit; g_st_n++;
+            if (g_st_ret > 0 && g_st_submit > 0 && g_st_one && g_st_one_prev) {
+                g_st_s_gap += g_st_entry - g_st_ret; g_st_s_prep += g_st_submit - g_st_entry; g_st_s_sub += g_st_back - g_st_submit; g_st_n++; g_st_s_tail += t_a - g_st_back; g_st_s_gsync += g_st_gap_sync;
                 int64_t prev = g_st_entry;
                 for (int k = 0; k < 8; ++k) { if (g_st_m[k] >= prev) { g_st_ms[k] += g_st_m[k] - prev; prev = g_st_m[k]; } }
             }
             g_st_ret = t_c;
             if (g_st_n == 256) {
-                LLAMA_LOG_WARN("decode host: between calls %.0f us, entry to graph handed over %.0f us, scheduler launch call %.0f us (a call)\n",
-                               g_st_s_gap / 256.0, g_st_s_prep / 256.0, g_st_s_sub / 256.0);
+                LLAMA_LOG_WARN("decode host (1-token calls): between calls %.0f us (of it GPU wait in synchronize %.0f), entry to graph handed over %.0f us, scheduler launch call %.0f us, launch to cache step %.0f us (a call)\n",
+                               g_st_s_gap / 256.0, g_st_s_gsync / 256.0, g_st_s_prep / 256.0, g_st_s_sub / 256.0, g_st_s_tail / 256.0);
                 LLAMA_LOG_WARN("decode host sections (us a call): to process_ubatch %.0f, apply+kv tail %.0f, graph params+split %.0f, reuse/build %.0f, mirror fill %.0f, set_inputs %.0f, idx check %.0f, freeze+verify %.0f\n",
                                g_st_ms[0] / 256.0, g_st_ms[1] / 256.0, g_st_ms[2] / 256.0, g_st_ms[3] / 256.0, g_st_ms[4] / 256.0, g_st_ms[5] / 256.0, g_st_ms[6] / 256.0, g_st_ms[7] / 256.0);
                 LLAMA_LOG_WARN("decode host pieces (us a call): %s %.0f, %s %.0f, %s %.0f, %s %.0f, %s %.0f, %s %.0f\n", g_st_pn[0], g_st_pu[0] / 256.0, g_st_pn[1], g_st_pu[1] / 256.0,
                                g_st_pn[2], g_st_pu[2] / 256.0, g_st_pn[3], g_st_pu[3] / 256.0, g_st_pn[4], g_st_pu[4] / 256.0, g_st_pn[5], g_st_pu[5] / 256.0);
                 for (auto & v : g_st_pu) { v = 0; }
                 for (auto & v : g_st_ms) { v = 0; }
-                g_st_s_gap = g_st_s_prep = g_st_s_sub = g_st_n = 0;
+                g_st_s_gap = g_st_s_prep = g_st_s_sub = g_st_n = g_st_s_tail = g_st_s_gsync = 0;
             }
             if (++n % 256 == 0) {
                 LLAMA_LOG_WARN("step time: %lld calls, sync wait %.0f us, cache step %.0f us, decode() up to the wait %.0f us a call\n", (long long) n,
