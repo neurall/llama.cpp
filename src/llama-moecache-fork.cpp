@@ -15387,6 +15387,19 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         size_t fe = 0;
                         ring_n = cs_forced();
                         if (ring_n <= 0) { for (int c : cs_cand) { if (cs_ring_floor(ap, c, fe)) { ring_n = c; } } }
+                        if (ring_n <= 0) {   // no candidate fits: say why before the assert (ds on 8 GB, 2026-12-13): per class and chunk count, the blocks the ring needs against the blocks it has
+                            for (int c : cs_cand) {
+                                size_t fe_c = 0; const bool ok = cs_ring_floor(ap, c, fe_c);
+                                std::string row;
+                                for (const auto & rc : ap.rcls) {
+                                    const int32_t hi = ppx_ring_hi(rc, ap.tail_end);
+                                    const int32_t lo = fe_c > rc.gbase ? (int32_t) ((fe_c - rc.gbase + rc.B - 1) / rc.B) : 0;
+                                    row += tr_fmt(" [E %d B %.2f MiB gn %d gbase %.0f hi %d lo %d need %d]", rc.E, rc.B / 1048576.0, rc.gn, rc.gbase / 1048576.0, hi, lo, (rc.E + c - 1) / c);
+                                }
+                                LLAMA_LOG_WARN("moe-cache: ring reserve for %d chunks on %s: %s, floor at %.0f MiB, tail_end %.0f MiB:%s\n", c, ggml_backend_buft_name(buft), ok ? "fits" : "no fit",
+                                        fe_c / 1048576.0, ap.tail_end / 1048576.0, row.c_str());
+                            }
+                        }
                         GGML_ASSERT(ring_n > 0 && cs_ring_floor(ap, ring_n, fe, &ring_why) && "moe-cache: the ring reserve holds less than one layer (or chunk) of a class");
                         poolx_bounds b0 = pool_map_bounds(ap);
                         b0.ring_n = ring_n; b0.floor_end = fe;
