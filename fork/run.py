@@ -7536,11 +7536,22 @@ def cmd_build(a):
     _skip = [x for x in os.environ.get("RUNPY_SKIP_TESTS", "").split(",") if x]
     for t in [x for x in gate_tests if x in _skip]: print(f"build {name}: unit test {t} SKIPPED (RUNPY_SKIP_TESTS)", flush=True)
     gate_tests = [x for x in gate_tests if x not in _skip]
-    for t in gate_tests:   # after libomp.so is in place (the binaries need it)
-        if not os.path.exists(os.path.join(binp, t)): continue
-        # from the directory the test was compiled in: its lints find the sources through __FILE__, which ccache (CCACHE_BASEDIR) made relative to it
-        tcwd = os.path.join(B, "tests") if os.path.isdir(os.path.join(B, "tests")) else W
-        r = subprocess.run([os.path.join(binp, t)], cwd=tcwd, capture_output=True, text=True, errors="replace")
+    # after libomp.so is in place (the binaries need it); from the directory the test was compiled in: its lints find the sources through __FILE__,
+    # which ccache (CCACHE_BASEDIR) made relative to it. All tests run side by side (one after another left the CPU at 14% for many minutes:
+    # user 2026-12-13 "waiting on 14% cpu use for hours is stupid"); a test red side by side runs again alone (GPU tests share the cards and
+    # test-bw-probe-fork times a copy), and only a test red alone stops the build
+    tcwd = os.path.join(B, "tests") if os.path.isdir(os.path.join(B, "tests")) else W
+    def _ut(t):
+        return t, subprocess.run([os.path.join(binp, t)], cwd=tcwd, capture_output=True, text=True, errors="replace")
+    _todo = [t for t in gate_tests if os.path.exists(os.path.join(binp, t))]
+    import concurrent.futures as _cf
+    with _cf.ThreadPoolExecutor(max_workers=max(1, os.cpu_count() or 8)) as _ex:
+        _res = dict(_ex.map(_ut, _todo))
+    for t in _todo:
+        r = _res[t]
+        if r.returncode != 0:
+            print(f"build {name}: unit test {t} red side by side (exit {r.returncode}), again alone", flush=True)
+            r = _ut(t)[1]
         if r.returncode != 0:
             bad = [l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l or "failed" in l][:12] or (r.stdout + r.stderr).splitlines()[-3:]   # no check failed: the loader's or the crash's own lines
             print(f"build {name}: FAILED, unit test {t} is red (exit {r.returncode}), no build is installed" + "".join("\n  " + l[:220] for l in bad), flush=True)
