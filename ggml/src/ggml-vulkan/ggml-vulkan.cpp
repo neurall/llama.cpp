@@ -4899,7 +4899,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested, const std::u
         const std::string name = "lightning_indexer_" + std::string(ggml_type_name(k_type)) + "_k_f32";
         const size_t li_len  = device->fp16 ? lightning_indexer_f32_len  : lightning_indexer_f32_fp32_len;
         const void * li_data = device->fp16 ? (const void *) lightning_indexer_f32_data : (const void *) lightning_indexer_f32_fp32_data;
-        ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_f32[k_type], name.c_str(), li_len, li_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type)}, 1, true);
+        ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_f32[k_type], name.c_str(), li_len, li_data, "main", 6, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type)}, 1, true);
     }
 
     {
@@ -13063,7 +13063,8 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
 
     ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
 
-    const uint32_t n_kv      = k->ne[2];
+    const ggml_tensor * rows = dst->src[4];   // fork: ggml_lightning_indexer_rows
+    const uint32_t n_kv      = rows ? rows->ne[0] : k->ne[2];
     const uint32_t n_heads   = q->ne[1];
     const uint32_t n_tokens  = q->ne[2];
     const uint32_t n_streams = q->ne[3];
@@ -13094,10 +13095,12 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
         w_nb1, w_nb3,
         m_nb1, m_nb3,
         d_nb1, d_nb3,
+        rows ? 1u : 0u,
     };
 
     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
-        {ggml_vk_tensor_subbuffer(ctx, q), ggml_vk_tensor_subbuffer(ctx, k), ggml_vk_tensor_subbuffer(ctx, w), ggml_vk_tensor_subbuffer(ctx, m), ggml_vk_tensor_subbuffer(ctx, dst)},
+        {ggml_vk_tensor_subbuffer(ctx, q), ggml_vk_tensor_subbuffer(ctx, k), ggml_vk_tensor_subbuffer(ctx, w), ggml_vk_tensor_subbuffer(ctx, m), ggml_vk_tensor_subbuffer(ctx, dst),
+         ggml_vk_tensor_subbuffer(ctx, rows ? rows : dst)},
         pc, {n_tiles_kv, n_tiles_t, n_streams});
 }
 

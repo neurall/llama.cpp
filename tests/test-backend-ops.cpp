@@ -12954,6 +12954,42 @@ struct test_diag : public test_case {
 };
 
 // GGML_OP_LIGHTNING_INDEXER
+// fork: the indexer over the rows a cell list names, read in place from a cache-like storage (raw key | pooled key per row) (ggml_lightning_indexer_rows)
+struct test_lightning_indexer_rows : public test_case {
+    const int64_t nh, n_cells, n_rows, nb;
+    const ggml_type type_K;
+
+    std::string vars() override { return VARS_TO_STR5(nh, n_cells, n_rows, nb, type_K); }
+    double max_nmse_err() override { return 1e-6; }
+
+    test_lightning_indexer_rows(int64_t nh = 32, int64_t n_cells = 4096, int64_t n_rows = 300, int64_t nb = 1, ggml_type type_K = GGML_TYPE_F16)
+        : nh(nh), n_cells(n_cells), n_rows(n_rows), nb(nb), type_K(type_K) {}
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type == GGML_TYPE_I32) {
+                std::vector<int32_t> v(ggml_nelements(t));
+                for (size_t i = 0; i < v.size(); ++i) { v[i] = (int32_t) ((i*37 + 5) % n_cells); }
+                ggml_backend_tensor_set(t, v.data(), 0, ggml_nbytes(t));
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * q     = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 128, nh, nb);
+        ggml_tensor * store = ggml_new_tensor_2d(ctx, type_K, 256, n_cells);
+        ggml_tensor * k     = ggml_view_2d(ctx, store, 128, n_cells, store->nb[1], ggml_row_size(type_K, 128));
+        ggml_tensor * w     = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, nh, nb);
+        ggml_tensor * m     = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, n_rows, nb);
+        ggml_tensor * rows  = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_rows);
+        ggml_tensor * out   = ggml_lightning_indexer_rows(ctx, q, k, w, m, rows);
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 struct test_lightning_indexer : public test_case {
     const int64_t hsk; // indexer K head size
     const int64_t nh; // num indexer heads
@@ -18415,6 +18451,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
 
     // Qwen3.8-Flash-Next pooled indexer prefill.
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F32));
+    for (int nb : {1, 2, 5}) {   // fork: rows form (Qwen4 indexer: 32 heads; GLM-5 next: 64)
+        test_cases.emplace_back(new test_lightning_indexer_rows(32, 4096, 300, nb, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_lightning_indexer_rows(64, 4096, 300, nb, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_lightning_indexer_rows(32, 4096, 300, nb, GGML_TYPE_Q8_0));
+    }
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_Q4_0));
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F8_E4M3));
     // SWIGLU at a 27B-class FFN width, fused [gate|up] vs split operands

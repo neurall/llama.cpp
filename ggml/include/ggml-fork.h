@@ -50,6 +50,16 @@ extern "C" {
     // down:  [n_embd, n_used, 1] F32, the card's expert rows    ids, slots: as given to and returned by ggml_moe_bell
     // res:   down, in place: the rows of the picks without a block come from the bell, once the host has written them. Every pick on the card: nothing is
     //        read and nobody is waited for
+    // fork: ggml_lightning_indexer over the rows of k [n_embd, n_rows] that rows (I32 [n]) names: out [n, tokens], one stream.
+    // The indexer reads the cache rows in place (no gather into an f32 copy; an f16 cache keeps the tensor-core kernel)
+    GGML_API struct ggml_tensor * ggml_lightning_indexer_rows(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * q,
+            struct ggml_tensor  * k,
+            struct ggml_tensor  * weights,
+            struct ggml_tensor  * mask,
+            struct ggml_tensor  * rows);
+
     GGML_API struct ggml_tensor * ggml_moe_rows(
             struct ggml_context * ctx,
             struct ggml_tensor  * down,

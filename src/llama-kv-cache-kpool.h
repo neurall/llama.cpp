@@ -110,6 +110,8 @@ public:
         ggml_tensor * gather_key_gate(ggml_tensor * idxs) const;
         ggml_tensor * scatter_pooled(ggml_tensor * values, ggml_tensor * idxs) const;
         ggml_tensor * gather_pooled(ggml_tensor * idxs) const;
+        // fork: the indexer over the pooled rows idxs names, read in place; written: the scatter_pooled result (orders the read after the write)
+        ggml_tensor * index_pooled(ggml_tensor * q, ggml_tensor * weights, ggml_tensor * mask, ggml_tensor * idxs, ggml_tensor * written) const;
 
     private:
         friend class llama_kv_cache_kpool_context;
