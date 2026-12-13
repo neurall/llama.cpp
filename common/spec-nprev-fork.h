@@ -27,6 +27,13 @@ struct spec_nprev_fork {
     std::vector<slot> table6;   // places where six tokens in a row ended: in code, three-token runs (indentation, braces) repeat so often that their
                                 // WAYS places fill with short recent copies and miss the long one; six tokens find it first
     size_t            mask = 0;
+    bool              vote = false;      // --moe spec-nprev=2: every copy votes for what followed it, weighed by the trust its match length earned
+    double            trust[5] = { 0.45, 0.55, 0.70, 0.80, 0.90 };   // [match length 3, 4-5, 6-11, 12-23, 24+]: share of drafted tokens accepted (learned)
+    double            floor_p = 0.35;    // a draft goes on while the chance all its tokens are accepted stays above this
+    int               last_bucket = -1;  // the bucket of the last vote's draft: observe() teaches it
+    double            heat = 0.0;        // the vote's recent accepted share (fast average): cold (< HOT) counts only copies of 6+ tokens from the cursor and
+                                         // the six-token index; hot (a quoted stretch, e.g. code the reply copies) adds 3-token copies from the three-token index
+    static constexpr double HOT = 0.4;
     bool              cursor_on = true;   // the copy the last proposal followed is tried first, moved on by the tokens since
     size_t            cur_end = 0, cur_at = 0;   // that copy's end, and the history's end then (0: none)
 
@@ -49,6 +56,18 @@ struct spec_nprev_fork {
         for (size_t i = same; i < n; ++i) { push(tok[i]); }
     }
 
+    static int bucket(int len) { return len < 4 ? 0 : len < 6 ? 1 : len < 12 ? 2 : len < 24 ? 3 : 4; }
+
+    // a verify of the last vote's draft: n_drafted offered, n_accepted taken. Accepted tokens are successes, the first refused one a failure
+    void observe(int n_drafted, int n_accepted) {
+        if (last_bucket < 0 || n_drafted <= 0) { return; }
+        const int tried = std::min(n_drafted, n_accepted + 1);
+        const double rate = (double) n_accepted / tried;
+        trust[last_bucket] += 0.05 * (rate - trust[last_bucket]);
+        heat += 0.25 * (rate - heat);
+        last_bucket = -1;
+    }
+
     // up to max_k tokens that followed the longest earlier copy of the history's end with id_last after it (the token sampled last, not in the history
     // yet); returns how many, 0: no match of min_match tokens. match: tokens the copy agrees with
     int propose(int32_t id_last, int max_k, int32_t * out, int * match) {
@@ -58,20 +77,28 @@ struct spec_nprev_fork {
         const size_t cur = hist.size() - 1;
         int    best_len = 0;
         size_t best_end = 0;
+        size_t cand_p[1 + 2*WAYS]; int cand_len[1 + 2*WAYS]; int n_cand = 0;   // every distinct copy found (the vote reads them all)
         const auto eval = [&](size_t p) {
             if (p >= cur) { return; }
+            for (int c = 0; c < n_cand; ++c) { if (cand_p[c] == p) { return; } }
             int len = 0;
             while (len < max_match && len <= (int) p && hist[p - len] == hist[cur - len]) { ++len; }
+            if (len >= (vote && heat < HOT ? std::max(min_match, 6) : min_match)) { cand_p[n_cand] = p; cand_len[n_cand] = len; ++n_cand; }
             if (len > best_len) { best_len = len; best_end = p; }   // first found keeps equals: the cursor, then the newest
         };
         if (cursor_on && cur_at > 0 && cur > cur_at && cur - cur_at <= 256) { eval(cur_end + (cur - cur_at)); }
-        if (cur >= 5 && best_len < max_match) {
+        if (cur >= 5 && (vote || best_len < max_match)) {
             if (const slot * s6 = find(table6, key6_at(cur))) { for (int w = 0; w < s6->n; ++w) { eval(s6->pos[w]); } }
         }
-        if (best_len < max_match) {
+        if ((vote && heat >= HOT) || (!vote && best_len < max_match)) {
             if (const slot * s = find(table, key_at(cur))) { for (int w = 0; w < s->n; ++w) { eval(s->pos[w]); } }
         }
         int k = 0;
+        if (vote && n_cand > 0) {
+            k = propose_vote(cur, cand_p, cand_len, n_cand, max_k, out, match);
+            hist.pop_back();
+            return k;
+        }
         if (best_len >= min_match) {
             // what followed may run into the end itself (a text that repeats with a short period): reading up to cur is right
             for (size_t q = best_end + 1; q <= cur && k < max_k; ++q) { out[k++] = hist[q]; }
@@ -83,6 +110,45 @@ struct spec_nprev_fork {
     }
 
   private:
+    // the vote: at each draft place every copy still alive offers what followed it, weighed by trust[its bucket]; the heaviest token is drafted and copies
+    // that offered another die. The draft stops when the chance all its tokens hold (the product of trust x the winner's share of the live weight) falls
+    // below floor_p, or a copy runs into the end
+    int propose_vote(size_t cur, const size_t * cp, const int * cl, int n, int max_k, int32_t * out, int * match) {
+        bool   alive[1 + 2*WAYS];
+        double wt[1 + 2*WAYS];
+        for (int c = 0; c < n; ++c) { alive[c] = true; wt[c] = trust[bucket(cl[c])]; }
+        double chance = 1.0;
+        int k = 0, lead_len = 0;
+        for (; k < max_k; ++k) {
+            int32_t tok[1 + 2*WAYS]; double w[1 + 2*WAYS]; int lens[1 + 2*WAYS]; int nt = 0; double w_all = 0.0;
+            for (int c = 0; c < n; ++c) {
+                if (!alive[c]) { continue; }
+                const size_t q = cp[c] + 1 + k;
+                if (q > cur) { alive[c] = false; continue; }
+                w_all += wt[c];
+                int j = 0;
+                while (j < nt && tok[j] != hist[q]) { ++j; }
+                if (j == nt) { tok[nt] = hist[q]; w[nt] = 0.0; lens[nt] = 0; ++nt; }
+                w[j] += wt[c]; lens[j] = std::max(lens[j], cl[c]);
+            }
+            if (nt == 0) { break; }
+            int b = 0;
+            for (int j = 1; j < nt; ++j) { if (w[j] > w[b] || (w[j] == w[b] && lens[j] > lens[b])) { b = j; } }
+            const double p = trust[bucket(lens[b])] * (w[b] / w_all);
+            if (chance * p < floor_p) { break; }
+            chance *= p;
+            out[k] = tok[b];
+            if (k == 0) { lead_len = lens[b]; }
+            for (int c = 0; c < n; ++c) { if (alive[c] && hist[cp[c] + 1 + k] != tok[b]) { alive[c] = false; } }
+        }
+        if (k > 0) {
+            last_bucket = bucket(lead_len);
+            if (match) { *match = lead_len; }
+            for (int c = 0; c < n; ++c) { if (alive[c] || c == 0) { cur_end = cp[c]; cur_at = cur; break; } }
+        }
+        return k;
+    }
+
     static uint64_t mix(uint64_t x) {
         x ^= x >> 31; x *= 0x7fb5d329728ea185ull;
         x ^= x >> 27; x *= 0x81dadef4bc2dd44dull;

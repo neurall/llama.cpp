@@ -101,6 +101,38 @@ int main() {
             assert(cursor ? (k == 1 && out[0] == 8 && m == 7) : (k == 1 && out[0] == 94 && m == 6));
         }
     }
+    {   // the vote: one short copy drafts one token (0.45, then 0.45^2 < 0.35); a long copy drafts on; three short copies outvote one longer one
+        spec_nprev_fork s; s.vote = true;
+        std::vector<int32_t> t = { 1, 2, 3, 40, 41, 42, 9, 9, 1, 2 };
+        s.sync(t.data(), t.size());
+        int k = s.propose(3, 4, out, &m);
+        printf("vote cold, one short copy: %d tokens\n", k);
+        assert(k == 0);   // cold: a 3-token copy is not trusted
+        s.heat = 1.0;
+        k = s.propose(3, 4, out, &m);
+        printf("vote, one short copy: %d tokens (%d), match %d\n", k, out[0], m);
+        assert(k == 1 && out[0] == 40 && m == 3);
+        for (int i = 0; i < 40; ++i) { s.propose(3, 1, out, &m); s.observe(1, 1); }   // its drafts were all taken: the trust of 3-token matches grows
+        k = s.propose(3, 4, out, &m);
+        printf("vote, after 40 accepted drafts: %d tokens, trust %.2f\n", k, s.trust[0]);
+        assert(k >= 3);
+        std::vector<int32_t> u;
+        for (int i = 0; i < 30; ++i) { u.push_back(200 + i); }
+        u.push_back(7); for (int i = 0; i < 29; ++i) { u.push_back(200 + i); }
+        spec_nprev_fork l; l.vote = true;   // cold: a 30-token copy counts
+        l.sync(u.data(), u.size());
+        k = l.propose(229, 8, out, &m);
+        printf("vote, long copy: %d tokens (%d ...), match %d\n", k, out[0], m);
+        assert(k == 8 && out[0] == 7 && out[1] == 200);   // trust 0.9 for a 30-token match: 0.9^8 = 0.43 stays above the floor
+        std::vector<int32_t> v = { 5, 6, 1, 2, 3, 4, 50, 8, 1, 2, 3, 60, 8, 1, 2, 3, 60, 8, 1, 2, 3, 60, 8, 5, 6, 1, 2 };
+        spec_nprev_fork w; w.vote = true; w.heat = 1.0; w.floor_p = 0.2;
+        w.sync(v.data(), v.size());
+        k = w.propose(3, 1, out, &m);
+        printf("vote hot, three short against one longer: %d (match %d)\n", out[0], m);
+        assert(k == 1 && out[0] == 60 && m == 3);
+        w.floor_p = 0.35;
+        assert(w.propose(3, 1, out, &m) == 0);   // contested short vote: 0.45 x 0.71 < 0.35, no draft
+    }
     // random texts of few distinct tokens (many repeats), grown token by token with cuts now and then: every proposal equals the search of the whole history
     std::mt19937 rng(7);
     long n_prop = 0, n_tok = 0;
