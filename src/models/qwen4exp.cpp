@@ -724,6 +724,29 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     const bool fold = llama_mtp_fold_on_fork(&model) && lm_phase == 0 && lm_lo == 0 && lm_hi == n_layer && ubatch.token && ubatch.n_seqs_unq == 1 &&
             cparams.ctx_type != LLAMA_CONTEXT_TYPE_MTP && model.layers[n_layer].nextn.eh_proj &&
             (fold_no == 0 || fold_no == n_tokens || (fold_no == 1 && ubatch.output && ubatch.output[n_tokens - 1]));
+    // fork: a prompt call's next-token rows are gathered here, in the graph's first CPU split beside the input embedding, and uploaded to the first layer's card
+    // there. Gathered at the MTP layer (the old place), the gather was a CPU split behind the last card's layers and its rows went up to that card at the tail
+    // of its stream: the next pass's host-input wait (inputs settle / h2d_pending) waited for that upload, so the next pass was queued only after this one had
+    // ended and the two cards of a layer split took the passes in turn (Qwen4 16k, 2 x 3090: 977 against 1542 t/s, main thread ~2 s a pass in
+    // cuEventSynchronize at the pass head, 2026-12-13). A verify call (fold_no == n_tokens) embeds the card's picks: that gather stays behind them.
+    // --moe mtp-fold-early=0: the old place.
+    // shortcut: built before ds_done is known; a dense-split pass skips the fold and this gather runs unused (16 MiB at 2048 tokens), gate it if fold + dense split ever run together.
+    llm_graph_input_mtp_fold_next * fold_in = nullptr;
+    ggml_tensor * fold_e = nullptr;
+    if (fold && fold_no != n_tokens && [] { const char * o = llama_moe_get_opt("mtp-fold-early"); return !(o && atoi(o) == 0); }()) {
+        auto fin = std::make_unique<llm_graph_input_mtp_fold_next>();
+        fin->next = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
+        ggml_set_input(fin->next);
+        fold_e = ggml_get_rows(ctx0, model.tok_embd, fin->next);
+        ggml_backend_t b0 = ds_backend(model.dev_layer(0));
+        if (b0 && ggml_backend_dev_type(model.dev_layer(0)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            fold_e = ggml_cont(ctx0, fold_e);   // its upload sits with the input embedding's at the start of the pass, not behind the last card
+            ggml_backend_sched_set_tensor_backend(sched, fold_e, b0);
+        }
+        ggml_build_forward_expand(gf, fold_e);
+        fold_in = fin.get();
+        res->add_input(std::move(fin));
+    }
 
     // the wide residual starts as hc identical copies of the embedding (a later layer-major group: the state rows)
     ggml_tensor * res_hc = lm_h ? ggml_reshape_3d(ctx0, lm_h, n_embd, hc, n_tokens) : ggml_repeat_4d(ctx0,
@@ -1304,9 +1327,13 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     if (fold && !ds_done) {
         const int il = n_layer;
         const auto & layer = model.layers[il];
-        auto fin = std::make_unique<llm_graph_input_mtp_fold_next>();
-        fin->next = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
-        ggml_set_input(fin->next);
+        std::unique_ptr<llm_graph_input_mtp_fold_next> fin;
+        if (!fold_in) {
+            fin = std::make_unique<llm_graph_input_mtp_fold_next>();
+            fin->next = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
+            ggml_set_input(fin->next);
+        }
+        ggml_tensor * next = fold_in ? fold_in->next : fin->next;
         ggml_tensor * e = nullptr;   // [n_embd, n_tokens]: each row's next token, embedded
         ggml_tensor * pick = nullptr;
         if (fold_no > 0) {
@@ -1317,9 +1344,9 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         }
         if (fold_no == n_tokens) {
             e = ggml_get_rows(ctx0, model.tok_embd, pick);
-            ggml_build_forward_expand(gf, fin->next);   // an input of the graph either way (set_input fills it)
+            ggml_build_forward_expand(gf, next);   // an input of the graph either way (set_input fills it)
         } else {
-            e = ggml_get_rows(ctx0, model.tok_embd, fin->next);
+            e = fold_e ? fold_e : ggml_get_rows(ctx0, model.tok_embd, next);
             if (fold_no == 1 && n_tokens > 1) {
                 ggml_tensor * head_rows = ggml_cont(ctx0, ggml_view_2d(ctx0, e, e->ne[0], n_tokens - 1, e->nb[1], 0));
                 e = ggml_concat(ctx0, head_rows, ggml_get_rows(ctx0, model.tok_embd, pick), 1);
@@ -1327,7 +1354,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                 e = ggml_get_rows(ctx0, model.tok_embd, pick);
             }
         }
-        res->add_input(std::move(fin));
+        if (fin) { res->add_input(std::move(fin)); }
         cb(e, "mtp_tok_embd", il);
 
         ggml_tensor * h_norm = build_norm(ggml_is_contiguous(fold_h) ? ggml_reshape_2d(ctx0, fold_h, n_embd * hc, n_tokens) : ggml_cont_2d(ctx0, fold_h, n_embd * hc, n_tokens),
