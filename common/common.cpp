@@ -3065,6 +3065,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
         if (params.n_ctx > 0) {
             params.n_batch = std::min<uint32_t>(params.n_batch, std::max<uint32_t>(params.n_ctx, ub));
         }
+        // fork (--moe layer-major): the call is the unit that streams each layer's experts once, so one call carries the whole prompt. Two calls of 6912 tokens
+        // (n_batch 2 x a 4096-token pass) uploaded the expert set twice for a 13.8k prompt (W10 4060 8 GB, Qwen3.8, 2026-12-02)
+        // unset: on where the context's default runs layer by layer (llama-context.cpp, lm_size -2: qwen4exp and mimo2 when the drives hold experts); a call
+        // of the whole prompt costs nothing there when the default keeps passes (the call is planned into equal passes)
         const char * lm_opt = llama_moe_get_opt("layer-major");
         const bool lm_dflt = lm_opt == nullptr && [&] {
             gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };

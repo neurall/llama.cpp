@@ -6580,6 +6580,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t k = (uint32_t) ((n_tokens_all + lm_chunk_opt - 1) / lm_chunk_opt);
         n_ubatch_call = (uint32_t) ((n_tokens_all + k - 1) / k);
     }
+    // default (no --moe layer-major): -2, the FFN halves (lm-experts) when the call takes more than one pass and its experts are not all in RAM: each pass
+    // would read the drive part again, layer by layer reads it once (W10 4060 8 GB, 31 GiB RAM, Qwen3.8 14k: 120-135 i/s in passes, 305-320 layer by layer);
+    // experts all in RAM: passes, as before (PC1)
     const int lm_size_opt = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? -2 : strcmp(x, "auto") == 0 ? -1 : strcmp(x, "plan") == 0 ? -2 : atoi(x); }();
     const bool lm_size_set = llama_moe_get_opt("layer-major") != nullptr;   // per call: /moe-opts may switch it between requests (cut runs)
     // DeepSeek V4.1: off unless --moe layer-major is given (user 2026-12-04): layer-major's true PPL still parts from token-major on 2 of 4 prompts after c21261ab23

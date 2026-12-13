@@ -661,6 +661,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
             ggml_build_forward_expand(gf, out);
             return;
         }
+        // the experts' intermediates per sub-chunk (lm-half-fork.h): the rows parked, the experts run once over all of them
         lm_ffn_half_fork(*this, n_embd * hc, [&](ggml_tensor * x, int64_t nt) {
             ggml_tensor * rh = ggml_reshape_3d(ctx0, x, n_embd, hc, nt);
             hc_mix m = build_hc_mix(rh, model.layers[il].hc_ffn_norm, model.layers[il].hc_ffn_down, model.layers[il].hc_ffn_up,

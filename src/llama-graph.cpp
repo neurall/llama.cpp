@@ -4445,6 +4445,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             return sc(mm(pt.pc->view_of(pt.pc->c, down_exps), pin(mc_act(gate_t, up_t))), down_exps_s);
         };
         std::vector<ggml_tensor *> partial(parts.size());
+        // fork: token pieces (--moe cs-pieces=0: off, the A/B). A one-card stream part's whole chain (up, gate, activation, down, weighting, sum) runs in token
+        // pieces, each piece's [n_ff | n_embd, n_expert_used, t] outputs freed before the next, and with every part on one card the parts' sums add up as each
+        // part ends, not at the layer's end. A pass then lends its hidden state and one piece's chain, not every part's chain over every token: Qwen3.8 on an
+        // 8 GB 4060 lent 0.32 MiB a token (one part's chain over all tokens ~0.12, the 8 parts' kept sums ~0.08, the hyper-connection state ~0.09), passes of
+        // 3520 tokens, 4 expert streams for a 13.8k prompt, where a layer-major prompt streams twice (2026-11-29). The pieces' down outputs are no larger
+        // than twice the layer's output (n_expert_used / 2 pieces); each piece reads the part's blocks again (VRAM reads, no uploads). The part's blocks are
+        // freed behind the last piece's matmuls (its cs_rel). Replaces --moe down-chunk=1 (the down matmul alone, a one-part layer only, 2026-11-23).
         static const bool cs_pieces_opt = [] { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; }();
         const bool cs_pieces = cs_pieces_opt && g_cs_pieces_rt_fork.load(std::memory_order_relaxed);   // off when the largest pass fits without them (fit_ub)
         const bool cs_prog = cs_pieces && moe_ranges.empty() && !mc_mix_b && !mix_on && parts.size() > 1 &&

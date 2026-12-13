@@ -579,6 +579,10 @@ struct ggml_gallocr {
     uint64_t plan_clock;
 };
 
+// fork: a plan made for a graph of one shape (its ops, types, shapes, views, flags, op params and the backend of each tensor), kept so a graph of that shape
+// is placed again without planning: layer-major prompts alternate attention halves (two layer types) and FFN halves, every switch re-planned and the scheduler
+// synchronised all backends first (PC1 Qwen3.8 15.5k: 337 allocations a call, 15.3 s, 45 ms each). This keeps the
+// plans and checks the buffers still hold them
 #define GALLOC_PLANS_MAX 16
 struct galloc_plan {
     uint64_t sig, used;

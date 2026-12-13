@@ -3336,6 +3336,10 @@ static bool pv2_sync(moe_cache * mc, bool locked, size_t * n_ev = nullptr, bool 
     return true;
 }
 
+// the release's own hot map of a model: hotmaps/<state section>.ini beside the program (run.py packs one per model it measured, the test prompts'
+// settled maps merged), lines "hot.<layer> = c0 c1 ..." like the state file's. A first start without a learned profile used to fill the cache from no counts
+// and learn the hot experts during its first answers (Qwen3.8 IQ3_S one card, 2026-11-20: 75.6-79.0 t/s against 81.1-81.4 from a map; a shipped expert
+// profile per model starts at 81.6). "" when the program's folder is unknown.
 static std::string shipped_hot_path(const std::string & section) {
     std::string dir;
 #ifdef _WIN32
@@ -10240,6 +10244,11 @@ static size_t pv2_fill_free(moe_cache * mc, bool wait, bool ini_only) {
     return jobs.size();
 }
 
+// The MTP draft's layer (an own-head MTP, the target's layer n_layer) runs once for every token the answer makes: each of its experts a draft step misses runs on
+// the CPU (Qwen4 at W10's 8 GiB: a round that drafts nothing cost 30+ ms with the draft on against 20 ms without). The MTP layer's experts stay
+// resident (512 experts in 708 MB, lent to the prompt and copied back after it): while a draft is on (an area in the pool) and the answer runs,
+// every expert of that layer stays (pinned() honours hold) and the decode-start refill brings the missing ones first; a prompt graph lets them go again.
+// --moe mtp-hold=0: the A/B arm (cached as any layer)
 static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
     static const bool on = [] { const char * e = moe_opt("mtp-hold"); return !e || atoi(e) != 0; }();
     if (!on || mc->nextn_il0 == INT32_MAX) { return; }
@@ -13399,6 +13408,14 @@ void llama_moe_cache_vram_oom_fork(int cuda_device, size_t bytes) {
     }
 }
 
+// ---- fused gate_up experts as two tensors (Inkling 2: ffn_gate_up_exps) ----
+// The cache holds an expert as three slices (up, gate, down) of tensors whose per-expert stride is nb[2]: its copies, uploads, RAM-pool reads and slot sizes
+// all use it. A fused gate_up tensor keeps gate and up rows in one slab per expert, so its layers were never cached ("no host-resident expert layers found -
+// disabled": on an 8 GB RTX 4060 Inkling 2 Mini's experts ran on the CPU, 12k prompt 32 t/s, 2026-11-26). Its host copy is de-interleaved
+// in place once, before the cache takes the layer (gate_up_deinterleave_fork): both halves are then contiguous tensors with the usual stride, given to the cache
+// and to the graph (llama_gate_up_split_fork, build_moe_ffn) as views; the expert's scale serves both. The fused tensor is not read again by anything (its rows
+// moved). Weights in host memory this process wrote are split in place; file-mapped ones (CPU_Mapped: a write would fault or copy the page) into a pinned copy
+// of their own; not repacked ones (the views carry no repack layout). They have no file location, so the cache copies them from RAM, never from the file (whose layout stays fused).
 #include "llama-gate-up-split-fork.h"
 #include "llama-moe-loop-fork.h"
 static std::mutex g_split_mtx;

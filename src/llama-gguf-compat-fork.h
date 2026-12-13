@@ -1,4 +1,8 @@
 #pragma once
+// fork: GGUF files written by another tool for an architecture we have: their arch name, keys and tensor names mapped to ours at load, in memory (the file
+// is never rewritten). User 2026-11-27: ERNIE 5.5 Flash in the converted layout (Lowkey-Loki/Ernie-5.5-Flash-Preview-Custom-IQ4_XS-GGUF, arch "ernie55")
+// against upstream PR 31925's converter ("ernie5_5"). Same model: the differences are names, where the MLA sizes are kept, the MLA marker in compress_ratios
+// (-2 there, 0 here) and the VHA head mix kept as its two factors U, V (ours: the product I + V U^T; src/models/ernie5-5.cpp runs the factors as they are).
 #include "gguf.h"
 
 #include <cstdint>

@@ -23,6 +23,11 @@ static inline int bell_pool_size(int n_allowed, int n_physical, int n_team, int 
 
 #include <vector>
 
+// The CPU each pool thread is pinned to, [0] the caller's (the bell thread); empty: nobody is pinned.
+// pin_set / pin_k: --moe bell-pin=K was given: K >= 0 puts the workers on CPUs K, K+1, ... and leaves the caller free (as before), K < 0 pins nobody.
+// Not given: with pin_default (Windows) a physical core each, the caller on the first, when there are that many cores (phys: the first CPU of each
+// core); otherwise nobody (Linux, PC1: pinning measured neutral). Windows moves unpinned spinning threads between cores and puts two on one core's
+// SMT pair; the pool pins the same way there (host on 0, workers on 2, 4, ...).
 static inline std::vector<int> bell_pool_cpus(int n_workers, bool pin_set, int pin_k, bool pin_default, const std::vector<int> & phys) {
     std::vector<int> cpus;
     if (pin_set) {
