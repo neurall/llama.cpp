@@ -207,7 +207,8 @@ static const int MM_MULTI_WIN = [] { const char * e = getenv("GGML_CUDA_MM_MULTI
 
 
 void ggml_cuda_rms_norm_q8_fork(const float * x, int64_t s_x, const float * w, float * dst, int64_t s_dst, void * q8,
-        int ne0, int ne_pad, int rows, float eps, cudaStream_t stream);   // norm-q8-fork.cu
+        int ne0, int ne_pad, int rows, float eps, cudaStream_t stream, const float * g = nullptr, int act = 0,
+        const int64_t * m = nullptr, const int64_t * gs = nullptr);   // norm-q8-fork.cu
 
 // fork: producer writes q8 (any producer kernel): the q8_1 slot of `out` that a later quantized matvec reading it (the output or a reshape of it)
 // looks up in the reuse cache (q8reuse-fork.h), claimed for the producer to fill beside its f32 output; nodes first..last are the producer's.
@@ -330,7 +331,7 @@ static int ggml_cuda_try_fuse_norm_q8_fork(ggml_backend_cuda_context & ctx, cons
     }
     const ggml_tensor * x = rms->src[0];
     const int64_t ne0 = rms->ne[0], rows = ggml_nrows(rms);
-    if (rows > MMVQ_MAX_BATCH_SIZE || x->nb[0] != sizeof(float) || !ggml_is_contiguous_rows(x) || !ggml_is_contiguous(rms) ||
+    if (x->nb[0] != sizeof(float) || !ggml_is_contiguous_rows(x) || !ggml_is_contiguous(rms) ||
             (rows > 1 && (x->nb[2] != x->nb[1]*x->ne[1] || x->nb[3] != x->nb[2]*x->ne[2]))) {
         return 0;
     }
@@ -348,16 +349,46 @@ static int ggml_cuda_try_fuse_norm_q8_fork(ggml_backend_cuda_context & ctx, cons
             out = mul; w = mul->src[1]; last = j;
         }
     }
+    // the gated norm: SIGMOID or SILU of a gate, then the mul of the norm (a reshape of it) by it; one kernel reads the gate (GGML_CUDA_GATED_NORM_Q8=0: off)
+    static const bool gated_on = !getenv("GGML_CUDA_GATED_NORM_Q8") || atoi(getenv("GGML_CUDA_GATED_NORM_Q8")) != 0;
+    const ggml_tensor * gate = nullptr;
+    int act = 0;
+    if (gated_on && last != i && ne0 % QK8_1 == 0) {
+        int k = last + 1;
+        while (k < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[k])) { ++k; }
+        const ggml_tensor * u = k < cgraph->n_nodes ? cgraph->nodes[k] : nullptr;
+        const int a = u && u->op == GGML_OP_UNARY ? (ggml_get_unary_op(u) == GGML_UNARY_OP_SIGMOID ? 1 : ggml_get_unary_op(u) == GGML_UNARY_OP_SILU ? 2 : 0) : 0;
+        int m = k + 1;
+        while (a && m < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[m])) { ++m; }
+        const ggml_tensor * gm = a && m < cgraph->n_nodes ? cgraph->nodes[m] : nullptr;
+        const ggml_tensor * g = a ? u->src[0] : nullptr;
+        if (gm && gm->op == GGML_OP_MUL && gm->src[1] == u && gm->src[0]->data == out->data && ggml_nelements(gm->src[0]) == ggml_nelements(out) &&
+                ggml_is_contiguous(gm->src[0]) && ggml_is_contiguous(gm) && gm->type == GGML_TYPE_F32 && ggml_are_same_shape(gm, u) && gm->ne[0] % MATRIX_ROW_PADDING == 0 &&
+                g->type == GGML_TYPE_F32 && g->nb[0] == sizeof(float) && ggml_are_same_shape(g, u) && gm->ne[0] % ne0 == 0 &&
+                g->nb[1] % sizeof(float) == 0 && g->nb[2] % sizeof(float) == 0 && g->nb[3] % sizeof(float) == 0 &&
+                ggml_node_get_use_count(cgraph, last) == 1 && ggml_node_get_use_count(cgraph, k) == 1 &&
+                !(out->flags & GGML_TENSOR_FLAG_OUTPUT) && !(u->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+            gate = gm; act = a; last = m;
+        }
+    }
+    const ggml_tensor * gsrc = gate ? gate->src[1]->src[0] : nullptr;
+    if (gate) { out = gate; }
+    if (ggml_nrows(out) > MMVQ_MAX_BATCH_SIZE) {
+        return 0;
+    }
     int ne_pad_i = 0;
     void * slot = ggml_cuda_q8_producer_slot_fork(ctx, cgraph, i, last, out, &ne_pad_i, false);
     if (slot == nullptr) {
         return 0;
     }
-    const int64_t ne_pad = ne_pad_i;
+    GGML_ASSERT(!gate || ne_pad_i == out->ne[0]);   // the norm's rows land as consecutive blocks: the matcher took only unpadded matvec rows
+    const int64_t ne_pad = gate ? ne0 : ne_pad_i;
     float eps;
     memcpy(&eps, rms->op_params, sizeof(float));
+    const int64_t gm_ne[3] = { out->ne[0], out->ne[1], out->ne[2] };
+    const int64_t g_s[3] = { gsrc ? (int64_t) (gsrc->nb[1]/sizeof(float)) : 0, gsrc ? (int64_t) (gsrc->nb[2]/sizeof(float)) : 0, gsrc ? (int64_t) (gsrc->nb[3]/sizeof(float)) : 0 };
     ggml_cuda_rms_norm_q8_fork((const float *) x->data, x->nb[1]/sizeof(float), w ? (const float *) w->data : nullptr, (float *) out->data, ne0, slot,
-            (int) ne0, (int) ne_pad, (int) rows, eps, ctx.stream());
+            (int) ne0, (int) ne_pad, (int) rows, eps, ctx.stream(), gsrc ? (const float *) gsrc->data : nullptr, act, gm_ne, g_s);
     if (last == i) {   // a bare norm: no written() calls follow, the claim stands
         g_q8r_revive.device = -1;
         return -1;
