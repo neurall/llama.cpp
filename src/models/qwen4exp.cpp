@@ -1588,8 +1588,6 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
         ggml_tensor *                           cur,
         ggml_tensor *                           inp_pos,
         int                                     il) {
-    const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
-
     const int64_t idx_dim = hparams.indexer_head_size;
     const int64_t n_idx_h = hparams.indexer_n_head;
     const int64_t kpool   = inp_kpool->kpool;
@@ -1602,12 +1600,11 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     ggml_tensor * k_raw = build_lora_mm(model.layers[il].index_k_proj, cur);
     cb(k_raw, "indexer_k_raw", il);
 
-    ggml_tensor * pzero  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, idx_dim, n_tokens), 0.0f);
-    ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, k_raw, pzero, 0), 2*idx_dim, 1, n_tokens);
-    ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, packed, inp_kpool->k_idxs, il));
-
     // the raw keys and the persistent pooled slots, see llama_kv_cache_kpool::stale
     auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il, idx_dim);
+    // the raw key into the raw half of its row in place: the pooled half is read only through pool_cells (rep rows the scatter below writes), so no zero
+    // pad (FILL + CONCAT + a full-row SET_ROWS were 3 kernels an attention layer)
+    ggml_build_forward_expand(gf, kpool_cache.store_key_gate(k_raw, inp_kpool->k_idxs));
 
     // pool only the blocks this ubatch completes or regroups
     ggml_tensor * rows = kpool_cache.gather_key_gate(inp_kpool->new_pool_flat);

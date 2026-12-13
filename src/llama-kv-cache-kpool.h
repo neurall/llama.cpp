@@ -108,6 +108,8 @@ public:
     class kpool_access {
     public:
         ggml_tensor * gather_key_gate(ggml_tensor * idxs) const;
+        // fork: the per-token part of the rows idxs names, written in place (the pooled part of those rows is left as it is: read only through pool_cells)
+        ggml_tensor * store_key_gate(ggml_tensor * values, ggml_tensor * idxs) const;
         ggml_tensor * scatter_pooled(ggml_tensor * values, ggml_tensor * idxs) const;
         ggml_tensor * gather_pooled(ggml_tensor * idxs) const;
         // fork: the indexer over the pooled rows idxs names, read in place; written: the scatter_pooled result (orders the read after the write)
