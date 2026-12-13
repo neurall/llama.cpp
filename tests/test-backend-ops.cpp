@@ -6297,6 +6297,32 @@ struct test_gated_add_fork : public test_case {
     }
 };
 
+// fork: the routed experts' weighted sum read only by the shared expert's gated add (CUDA: the gated add kernel computes the sum, the reduction does not run)
+struct test_wr_gated_add_fork : public test_case {
+    const int64_t K, N, E, n_tokens;
+    test_wr_gated_add_fork(int64_t K = 2048, int64_t N = 2048, int64_t E = 8, int64_t n_tokens = 1) : K(K), N(N), E(E), n_tokens(n_tokens) {}
+    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "WR_GATED_ADD_FORK"; }
+    std::string vars() override { return VARS_TO_STR4(K, N, E, n_tokens); }
+    double max_nmse_err() override { return 1e-6; }
+    bool run_whole_graph() override { return true; }
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * experts  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N, E, n_tokens);
+        ggml_tensor * weights  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, E, n_tokens);
+        ggml_tensor * weighted = ggml_mul(ctx, experts, weights);
+        ggml_tensor * moe = nullptr;
+        for (int64_t e = 0; e < E; ++e) {
+            ggml_tensor * v = ggml_view_2d(ctx, weighted, N, n_tokens, weighted->nb[2], e * weighted->nb[1]);
+            moe = moe ? ggml_add(ctx, moe, v) : v;
+        }
+        ggml_tensor * w = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 1);
+        ggml_tensor * v = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, n_tokens);
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, n_tokens);
+        ggml_tensor * out = ggml_add(ctx, moe, ggml_mul(ctx, x, ggml_sigmoid(ctx, ggml_mul_mat(ctx, w, v))));
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 // fork: the Qwen4 form of the mix: one Q8_0 matmul for the down and inject rows (the last n_hc rows), scale, the down rows through silu and a Q6_K up
 // (K_up 256), gated hc_pre; the inject rows read later (here: sigmoid, concatenated to the output). CUDA fuses it at 1 to 4 tokens (hcmix-fork.cu, hcf_try2)
 struct test_hc_mix_inject_fork : public test_case {
@@ -14142,6 +14168,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true)); }
     for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, false, true)); }
     test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true));
+    for (int nt : {1, 2, 5}) {   // fork: weighted sum deferred into the gated add (Qwen4: 8 experts of 2048)
+        test_cases.emplace_back(new test_wr_gated_add_fork(2048, 2048, 8, nt));
+    }
     for (int64_t nt : { 1, 2, 3, 4, 8 }) { test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt)); }
     test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
     for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_GELU, GGML_UNARY_OP_TANH, GGML_UNARY_OP_RELU, GGML_UNARY_OP_SOFTPLUS }) {

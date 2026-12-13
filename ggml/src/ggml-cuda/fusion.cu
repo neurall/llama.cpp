@@ -3363,6 +3363,34 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         if (ggml_cuda_match_moe_weighted_reduction(cgraph, i, match)) {
             const int output_idx = i + match.node_count - 1;
             if (ggml_cuda_check_fusion_memory_ranges(cgraph, i, match.node_count, &output_idx, 1)) {
+                // fork: the shared expert's gated add reading this sum a few nodes on computes it in its own kernel (gated-add-fork.cu), when nothing between
+                // writes over the experts' rows or weights and the sum has no other reader. GGML_CUDA_WR_GATED_ADD=0 turns it off
+                static const bool wr_on = !getenv("GGML_CUDA_WR_GATED_ADD") || atoi(getenv("GGML_CUDA_WR_GATED_ADD")) != 0;
+                extern int  ggml_cuda_gated_add_probe_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int k, const ggml_tensor * base);
+                extern void ggml_cuda_gated_add_defer_wr_fork(const float * ex, const float * exs, const float * exw, int n_exp, const void * dst);
+                const ggml_tensor * wdst = match.dst;
+                int add_at = -1;
+                if (wr_on && cuda_ctx->stream_context().concurrent_events.empty() && ggml_node_get_use_count(cgraph, output_idx) == 1 &&
+                        !(wdst->flags & GGML_TENSOR_FLAG_OUTPUT) && ggml_is_contiguous(match.experts) && ggml_is_contiguous(match.weights) &&
+                        match.experts->ne[2] * match.experts->ne[3] == wdst->ne[1] && ggml_nrows(wdst) == wdst->ne[1]) {
+                    for (int k = output_idx + 1; k < cgraph->n_nodes && k <= output_idx + 24 && add_at < 0; ++k) {
+                        if (cgraph->nodes[k]->op == GGML_OP_MUL_MAT) { add_at = ggml_cuda_gated_add_probe_fork(*cuda_ctx, cgraph, k, wdst); }
+                    }
+                    const auto over = [](const ggml_tensor * a, const ggml_tensor * b) {
+                        const char * a0 = (const char *) a->data, * b0 = (const char *) b->data;
+                        return b && a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
+                    };
+                    for (int k = output_idx + 1; add_at >= 0 && k < add_at; ++k) {   // the rows the deferred sum reads stay as they are until the add
+                        const ggml_tensor * t = cgraph->nodes[k];
+                        if (ggml_cuda_is_view_or_noop(t)) { continue; }
+                        if (over(t, match.experts) || over(t, match.weights) || (match.expert_scale && over(t, match.expert_scale)) || over(t, wdst)) { add_at = -1; }
+                    }
+                }
+                if (add_at >= 0) {
+                    ggml_cuda_gated_add_defer_wr_fork((const float *) match.experts->data, match.expert_scale ? (const float *) match.expert_scale->data : nullptr,
+                            (const float *) match.weights->data, (int) match.experts->ne[1], wdst->data);
+                    return match.node_count - 1;
+                }
                 ggml_cuda_op_moe_weighted_reduction(
                     *cuda_ctx, match.experts, match.expert_scale, match.weights, match.dst);
                 return match.node_count - 1;

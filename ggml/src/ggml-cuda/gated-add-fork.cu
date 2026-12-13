@@ -29,10 +29,19 @@ static bool ga_unary_ok(ggml_unary_op op) {
 }
 
 // grid (ceil(N / 256), nt), block 256: each block computes its token's G gates (G x K floats, L2) and writes 256 outputs; base null: no add
+// fork: the base as the routed experts' weighted sum (moe_weighted_reduction's math, deferred into this kernel): ex [N, n_exp, nt], exw/exs [n_exp, nt]
+struct ga_wr_fork { const float * ex = nullptr; const float * exs = nullptr; const float * exw = nullptr; int n_exp = 0; const void * dst = nullptr; };
+static thread_local ga_wr_fork g_ga_wr;
+static thread_local bool g_ga_dry = false;   // match only: the reduction's look-ahead asks whether the chain at a node fuses
+
+void ggml_cuda_gated_add_defer_wr_fork(const float * ex, const float * exs, const float * exw, int n_exp, const void * dst) {
+    g_ga_wr = { ex, exs, exw, n_exp, dst };
+}
+
 template <typename W>   // the gate weights: f32, f16 or bf16 (Qwen3.8's shared-expert gate is bf16)
 static __global__ void gated_add_f32(const W * __restrict__ w, int64_t w_nb1, int G, int op, const float * __restrict__ v, int64_t v_nb1, int K,
                                      const float * __restrict__ x, int64_t x_nb1, const float * __restrict__ base, int64_t b_nb1,
-                                     float * __restrict__ dst, int64_t d_nb1, int N) {
+                                     float * __restrict__ dst, int64_t d_nb1, int N, const ga_wr_fork wr) {
     const int t = blockIdx.y;
     const float * vt = (const float *) ((const char *) v + t * v_nb1);
     __shared__ float red[32][GA_MAX_G];
@@ -56,7 +65,16 @@ static __global__ void gated_add_f32(const W * __restrict__ w, int64_t w_nb1, in
     const int r = blockIdx.x * blockDim.x + threadIdx.x;
     if (r < N) {
         const float xv = ((const float *) ((const char *) x + t * x_nb1))[r] * gate[r % G];
-        ((float *) ((char *) dst + t * d_nb1))[r] = base ? ((const float *) ((const char *) base + t * b_nb1))[r] + xv : xv;
+        float b = 0.0f;
+        if (wr.ex) {
+            for (int e = 0; e < wr.n_exp; ++e) {
+                const int64_t row = (int64_t) t * wr.n_exp + e;
+                b += (wr.ex[row * N + r] * (wr.exs ? wr.exs[row] : 1.0f)) * wr.exw[row];
+            }
+        } else if (base) {
+            b = ((const float *) ((const char *) base + t * b_nb1))[r];
+        }
+        ((float *) ((char *) dst + t * d_nb1))[r] = b + xv;
     }
 }
 
@@ -111,6 +129,14 @@ int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggm
         const ggml_tensor * t = cgraph->nodes[j];
         if (j != idx[0] && j != idx[1] && t->view_src && (t->view_src == mm || t->view_src == sg || (add && t->view_src == mul))) { return 0; }
     }
+    if (g_ga_dry) {
+        return last - i;
+    }
+    ga_wr_fork wr;
+    if (g_ga_wr.dst && base && base->data == g_ga_wr.dst) {   // the deferred weighted sum: this kernel computes it, the reduction never ran
+        wr = g_ga_wr;
+        g_ga_wr = ga_wr_fork();
+    }
     static bool said = false;
     if (!said) {
         said = true;
@@ -120,7 +146,7 @@ int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggm
     const auto launch = [&](auto kernel, const auto * w) {
         kernel<<<dim3((unsigned) ((N + 255) / 256), (unsigned) nt), 256, 0, ctx.stream()>>>(
             w, mm->src[0]->nb[1], (int) G, (int) ggml_get_unary_op(sg), (const float *) mm->src[1]->data, mm->src[1]->nb[1], (int) K,
-            (const float *) x->data, x->nb[1], base ? (const float *) base->data : nullptr, base ? base->nb[1] : 0, (float *) out->data, out->nb[1], (int) N);
+            (const float *) x->data, x->nb[1], base ? (const float *) base->data : nullptr, base ? base->nb[1] : 0, (float *) out->data, out->nb[1], (int) N, wr);
     };
     switch (mm->src[0]->type) {
         case GGML_TYPE_F16:  launch(gated_add_f32<half>,          (const half *)          mm->src[0]->data); break;
@@ -129,4 +155,14 @@ int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggm
     }
     CUDA_CHECK(cudaGetLastError());
     return last - i;
+}
+
+// fork: would the gated add chain at node k fuse with its add reading base? Returns its add's node index or -1 (no launch)
+int ggml_cuda_gated_add_probe_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int k, const ggml_tensor * base) {
+    g_ga_dry = true;
+    const int n = ggml_cuda_try_fuse_gated_add_fork(ctx, cgraph, k);
+    g_ga_dry = false;
+    if (n <= 0) { return -1; }
+    const ggml_tensor * add = cgraph->nodes[k + n];
+    return add->op == GGML_OP_ADD && (add->src[0] == base || add->src[1] == base) ? k + n : -1;
 }
