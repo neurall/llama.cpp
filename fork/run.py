@@ -2703,7 +2703,7 @@ ANSWER_FILE = os.environ.get("PERF_ANSWER")   # a file: post() also writes the r
 WATCH_LOG = None   # server log of the running server: post() takes its growth as progress, the server is asked (/slots) only while the log is silent (decode writes nothing per token)
 
 
-OURS_SQL = " and build not like 'stock%' and build not like 'strata%'"   # our rows: not stock, not another engine (strata-*, the 3-way gainers2 runs of 2026-11-18)
+OURS_SQL = " and build not like 'stock%' and build not like 'strata%' and build not like 'adamant%'"   # our rows: not stock, not another engine (strata-*, the 3-way gainers2 runs of 2026-11-18)
 SAME_PL = " and pl = (select pl from runs where rowid=?)"   # a gain over stock only between rows of one power limit: a 280 W run of ours over a 100 W stock row showed x4.87 (2026-12-10)
 ONE_REQ = " and coalesce(args,'') not glob '*-np [2-9]*' and coalesce(args,'') not glob '*-np [1-9][0-9]*'"   # one request at a time only: a --par row is the aggregate of N answers (2026-10-16 probe: Qwen IQ3_S 101-131 t/s), no cell's best or reference
 HWF = [""]   # " and hw='pc2'" while a list runs: stock, earlier-build and reference rows of the machine that measured (pc2 numbers must not be divided by pc1 stock)
