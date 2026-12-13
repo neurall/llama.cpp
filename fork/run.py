@@ -4062,7 +4062,7 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
             if _ff:   # a best-prompt cell must feed exactly its stored length: a different one measures another prompt (a pass more or less)
                 raise SystemExit(f"PROMPT LENGTH MISMATCH: the cell asked for {_want} prompt tokens, the server counted {t['prompt_n']}: stop, fix the feed, run again")
             row = {"tps": t["predicted_per_second"], "pp_tps": t["prompt_per_second"], "n_gen": t["predicted_n"], "bestpp": bestpp_run(t),
-                   "note": (f"boxed: {PROCSTAT['boxed']} " if PROCSTAT.get("boxed") else "") + (f"bp2={os.environ.get('PERF_PNAME') or os.environ.get('PERF_PMARK')} " if os.environ.get("PERF_PNAME") or os.environ.get("PERF_PMARK") else "") + f"prompt_n={t['prompt_n']} prompt_s={t['prompt_ms']/1e3:.1f} {row_layout(logf)}".rstrip() + (f" first_pp={PROCSTAT['rep_first_pp']:.1f}" if PROCSTAT.get("rep_first_pp") else "") + (f" clamped={PROCSTAT['clamped']}" if PROCSTAT.get("clamped") else "") + (f" slotrun={os.environ['RUN_SLOT']}" if os.environ.get("RUN_SLOT") else "")}   # slotrun=: a --pcs row (siblings on the card), shown only with --pcs (runcheck.cut_suffix -slots)
+                   "note": (f"boxed: {PROCSTAT['boxed']} " if PROCSTAT.get("boxed") else "") + (f"bp2={os.environ.get('PERF_PNAME') or os.environ.get('PERF_PMARK')} " if os.environ.get("PERF_PNAME") or os.environ.get("PERF_PMARK") else "") + f"prompt_n={t['prompt_n']} prompt_s={t['prompt_ms']/1e3:.1f} {row_layout(logf)}".rstrip() + (f" first_pp={PROCSTAT['rep_first_pp']:.1f}" if PROCSTAT.get("rep_first_pp") else "") + (f" clamped={PROCSTAT['clamped']}" if PROCSTAT.get("clamped") else "") + (f" slotrun={os.environ['RUN_SLOT']}" if os.environ.get("RUN_SLOT") else "") + (f" ssd={os.environ['PERF_SSD']}GB/s" if os.environ.get("PERF_SSD") else "")}   # slotrun=: a --pcs row (siblings on the card), shown only with --pcs (runcheck.cut_suffix -slots)
             # the answer text into runs.db outputs (every prompt test, 2026-10-18: before that only the md5 of fix12k was kept, so no long-context answer was ever checked);
             # a chat answer keeps its reasoning part too (a thinking model can put everything there and leave the content empty)
             _m = ((res.get("choices") or [{}])[0].get("message") or {})
@@ -5431,11 +5431,36 @@ def stock_fitc(test):
 assert stock_fitc("pf8k1k") == 10752 and stock_fitc("pf16k") == 17920 and stock_fitc("tetris") is None
 
 
+def ssd_read_gbs(path, nbytes=1 << 30):
+    """the disk's current sequential read speed in GB/s, measured at a cell's start (user 2026-12-13: "each run shall measure and store ssd max readspeed on start"):
+    1 GiB read with O_DIRECT (the page cache cannot serve it) from the middle of the largest shard of the model; None when the path is no file or the disk refuses
+    direct reads. A full or hot SSD reads slower, so a prompt time that streams experts from it moves with this number."""
+    import mmap
+    try:
+        d = os.path.dirname(path); base = os.path.basename(path)
+        shards = [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".gguf") and f.split("-0000")[0] == base.split("-0000")[0]] or [path]
+        f = max(shards, key=os.path.getsize); size = os.path.getsize(f)
+        n = min(nbytes, size // 2) // (4 << 20) * (4 << 20)
+        if n < (4 << 20): return None
+        buf = mmap.mmap(-1, 4 << 20); fd = os.open(f, os.O_RDONLY | os.O_DIRECT)
+        try:
+            off = (size // 2 - n // 2) // (4 << 20) * (4 << 20); t0 = time.time()
+            for i in range(0, n, 4 << 20): os.preadv(fd, [buf], off + i)
+            return n / (time.time() - t0) / 1e9
+        finally:
+            os.close(fd); buf.close()
+    except (OSError, ValueError):
+        return None
+
+
 def run_cell(build, test, extra, plain, args, bare, note, hw=None, warm=True):
     """One measured run, preceded by a discarded run with the same build and settings: model switches, a previous pinned load
     (drops the page cache) and cache/tuner warm-up all showed 5-12% swings on the first run."""
     global BARE, IDX
     BARE = bare
+    if MODEL and not os.environ.get("PERF_SSD") and not hw:   # local cells: the model's disk, once per cell, before the server starts (nothing else of this cell runs yet)
+        _g = ssd_read_gbs(MODEL)
+        if _g: os.environ["PERF_SSD"] = f"{_g:.2f}"
     xargs = argv_of(args) if args else ()
     hw = hw or os.environ.get("PERF_HW") or {"1": "pc1", "2": "pc2", "nb": "pc3"}.get(os.uname().nodename, os.uname().nodename)
     fitt_user = "-fitt" in xargs or "--fit-target" in xargs
