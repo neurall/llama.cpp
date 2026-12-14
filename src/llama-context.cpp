@@ -4157,8 +4157,12 @@ void llama_context::layer_inp_dev_alloc() {
     layer_inp_dev_dev = model.dev_output();
     auto * buft = layer_inp_dev_dev ? ggml_backend_dev_buffer_type(layer_inp_dev_dev) : ggml_backend_cpu_buffer_type();
 
-    buf_layer_inp_dev.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_layer_inp_dev.get(), buft));
-    if (!buf_layer_inp_dev) {
+    // fork: no VRAM beside the block pool: with a pool the features sit at its start (h_nextn_front_fork); before the pool starts they take a buffer of
+    // their own, which goes back to the card when the pool is sized (decode: the pool start)
+    if (!(layer_inp_dev_dev && h_nextn_front_fork())) {
+        buf_layer_inp_dev.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_layer_inp_dev.get(), buft));
+    }
+    if (!buf_layer_inp_dev && layer_inp_dev->buffer == nullptr) {
         // e.g. a large n_batch that does not fit next to the model, keep the host copies
         LLAMA_LOG_WARN("%s: failed to allocate the layer input device buffer, using host copies\n", __func__);
         cparams.embeddings_layer_inp_dev = false;
@@ -4168,8 +4172,10 @@ void llama_context::layer_inp_dev_alloc() {
         return;
     }
 
-    LLAMA_LOG_INFO("%s: %10s layer input buffer size = %8.2f MiB (%d layers)\n", __func__,
-            ggml_backend_buffer_name(buf_layer_inp_dev.get()), ggml_backend_buffer_get_size(buf_layer_inp_dev.get())/1024.0/1024.0, (int) n_layer_inp);
+    if (buf_layer_inp_dev) {
+        LLAMA_LOG_INFO("%s: %10s layer input buffer size = %8.2f MiB (%d layers)\n", __func__,
+                ggml_backend_buffer_name(buf_layer_inp_dev.get()), ggml_backend_buffer_get_size(buf_layer_inp_dev.get())/1024.0/1024.0, (int) n_layer_inp);
+    }
 
     layer_inp_backend = layer_inp_dev_dev ? backend_from_dev(layer_inp_dev_dev) : nullptr;
     if (layer_inp_backend && !ev_layer_inp_written) {
@@ -4264,41 +4270,51 @@ bool llama_context::h_nextn_dev_alloc() {
 // (llama_moe_cache_draft_area_fork: lent blocks no release gives back, the target's graphs start behind the area); the draft's graphs go behind them at
 // its next reserve. false: no pool on the card, or no room for them there (the caller gives them a buffer of their own)
 bool llama_context::h_nextn_front_fork() {
-    if (!h_nextn_dev || !h_nextn_dev_dev || llama_moe_cache_alias_buffers_fork().empty()) { return false; }
-    const size_t bytes = ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(h_nextn_dev_dev), h_nextn_dev);
+    // the rows a draft reads from its target on the card: an MTP draft's h_nextn rows, else a DFlash/DSpark draft's target features (the layer inputs,
+    // user 2026-12-14 "optimize wasteful": the host copies of every prompt row cost 0.7 s in the pass and the catch-up gathered them on the host again)
+    ggml_tensor *       t    = h_nextn_dev;
+    ggml_backend_dev_t  dev  = h_nextn_dev_dev;
+    const char *        what = "the h_nextn rows";
+    if (t == nullptr && layer_inp_dev != nullptr) {
+        t    = layer_inp_dev;
+        dev  = layer_inp_dev_dev;
+        what = "the draft's target features (layer inputs)";
+    }
+    if (!t || !dev || llama_moe_cache_alias_buffers_fork().empty()) { return false; }
+    const size_t bytes = ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(dev), t);
     synchronize();
     size_t graph = 0;
     {
         std::lock_guard<std::mutex> lk(g_draft_need_mtx);
-        const size_t have = llama_moe_cache_draft_area_fork(h_nextn_dev_dev, 0, nullptr);
-        const size_t old  = g_pool_front.count(h_nextn_dev_dev) ? g_pool_front[h_nextn_dev_dev] : 0;
+        const size_t have = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
+        const size_t old  = g_pool_front.count(dev) ? g_pool_front[dev] : 0;
         graph = have > old ? have - old : 0;
     }
     ggml_backend_buffer_t buf = nullptr;
-    const size_t c = llama_moe_cache_draft_area_fork(h_nextn_dev_dev, bytes + graph, &buf);
+    const size_t c = llama_moe_cache_draft_area_fork(dev, bytes + graph, &buf);
     if (c < bytes + graph || !buf) {
-        LLAMA_LOG_WARN("%s: the pool on %s has no %.1f MiB at its start for the h_nextn rows: they take a buffer of their own\n", __func__,
-                ggml_backend_dev_name(h_nextn_dev_dev), bytes / 1048576.0);
+        LLAMA_LOG_WARN("%s: the pool on %s has no %.1f MiB at its start for %s: they take a buffer of their own\n", __func__,
+                ggml_backend_dev_name(dev), bytes / 1048576.0, what);
         return false;
     }
-    h_nextn_dev->buffer = nullptr;
-    h_nextn_dev->data   = nullptr;
-    if (ggml_backend_tensor_alloc(buf, h_nextn_dev, ggml_backend_buffer_get_base(buf)) != GGML_STATUS_SUCCESS) {
-        h_nextn_dev->buffer = nullptr;
-        h_nextn_dev->data   = nullptr;
+    t->buffer = nullptr;
+    t->data   = nullptr;
+    if (ggml_backend_tensor_alloc(buf, t, ggml_backend_buffer_get_base(buf)) != GGML_STATUS_SUCCESS) {
+        t->buffer = nullptr;
+        t->data   = nullptr;
         return false;
     }
     {
         std::lock_guard<std::mutex> lk(g_draft_need_mtx);
-        g_pool_front[h_nextn_dev_dev] = bytes;
+        g_pool_front[dev] = bytes;
         g_pool_front_owner = this;
     }
     {   // the draft's graphs move behind the rows: its next decode reserves again (draft_area_fork places them there)
         std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
         for (llama_context * o : g_live_ctx) { if (o != this && o->get_cparams().ctx_other == this) { o->sched_need_reserve = true; } }
     }
-    LLAMA_LOG_WARN("%s: the h_nextn rows (%lld rows of %lld floats, %.1f MiB) hold the start of the pool on %s, in front of the draft's graphs\n", __func__,
-            (long long) h_nextn_dev->ne[1], (long long) h_nextn_dev->ne[0], bytes / 1048576.0, ggml_backend_dev_name(h_nextn_dev_dev));
+    LLAMA_LOG_WARN("%s: %s (%lld rows of %lld floats, %.1f MiB) hold the start of the pool on %s, in front of the draft's graphs\n", __func__,
+            what, (long long) t->ne[1], (long long) t->ne[0], bytes / 1048576.0, ggml_backend_dev_name(dev));
     return true;
 }
 
@@ -6047,6 +6063,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             h_nextn_dev->buffer = nullptr;
             h_nextn_dev->data   = nullptr;
         }
+        // the same for a DFlash/DSpark draft's target features (layer inputs)
+        const bool f_rows_move = alias && !h_rows_move && buf_layer_inp_dev != nullptr && layer_inp_dev != nullptr;
+        if (f_rows_move) {
+            buf_layer_inp_dev.reset();
+            layer_inp_dev->buffer = nullptr;
+            layer_inp_dev->data   = nullptr;
+        }
         llama_moe_cache_init_fork(model, cparams.moe_cache_slots, cparams.moe_cache_inserts, cparams.prefetch_experts_slots < 0 ? 3 : cparams.prefetch_experts_slots, cparams.moe_cache_window,
                 cparams.moe_predict, cparams.moe_predict_train);
         if (cparams.moe_cache && !llama_moe_cache_active_fork() && model.hparams.n_expert > 0) {   // a dense model (rg-q27 regress cell, 2026-12-06): no experts, no cache, nothing left unread
@@ -6060,6 +6083,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (h_rows_move && !h_nextn_front_fork()) {   // no room at the pool's start: a buffer of their own again (said above)
             buf_h_nextn_dev.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_h_nextn_dev.get(), ggml_backend_dev_buffer_type(h_nextn_dev_dev)));
             GGML_ASSERT(buf_h_nextn_dev && "the h_nextn rows lost their buffer at the pool start");
+        }
+        if (f_rows_move && !h_nextn_front_fork()) {
+            buf_layer_inp_dev.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_layer_inp_dev.get(), ggml_backend_dev_buffer_type(layer_inp_dev_dev)));
+            GGML_ASSERT(buf_layer_inp_dev && "the draft's target features lost their buffer at the pool start");
         }
         // --moe mirror-pool: the dense split's copies get their places now that the pools exist (the start of each card's pool, or a buffer of their own);
         // the reserve below then sizes the worst case behind them

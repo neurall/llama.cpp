@@ -1232,9 +1232,10 @@ protected:
             const bool ascending = std::adjacent_find(target_layer_ids, target_layer_ids + target_layer_ids_n,
                     [](int32_t a, int32_t b) { return a >= b; }) == target_layer_ids + target_layer_ids_n;
 
-            // fork: never with the DSpark ring (n_keep > 0): the device buffer replaces the host copies the ring reads. Off by default,
-            // LLAMA_DFLASH_DEV=1 turns it on: its buffer (target layers x n_embd x n_batch on the target's card) is outside the fork's VRAM plan
-            use_dev_features = opt.dev_features && n_keep == 0 && ascending && env != nullptr && atoi(env) != 0;
+            // fork: never with the DSpark ring (n_keep > 0): the device buffer replaces the host copies the ring reads. On by default (2026-12-14,
+            // Inkling 16k: the host copies of every prompt row cost the pass 0.7 s and the catch-up gathered them on the host again); its buffer
+            // (target layers x n_embd x n_batch on the target's card) takes the start of the pool (h_nextn_front_fork). LLAMA_DFLASH_DEV=0 turns it off
+            use_dev_features = opt.dev_features && n_keep == 0 && ascending && (env == nullptr || atoi(env) != 0);
             if (use_dev_features) {
                 llama_set_embeddings_layer_inp_dev(ctx_tgt, true);
                 use_dev_features = llama_supports_embd_row(ctx_dft);
