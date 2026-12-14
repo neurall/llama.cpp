@@ -131,6 +131,10 @@ static int self_test() {
 
 int main(int argc, char ** argv) {
     if (argc < 2) { return self_test(); }
+    // --gate: the replay as a gate over a trace corpus (fork/tools/pptrace-collect.sh): exit 1 when any path's or part's median estimate / measured in a cell range
+    // with 5 or more passes lies outside [1/1.5, 1.5]. Pipeline passes are left out (their time is host time).
+    const bool gate = std::string(argv[1]) == "--gate";
+    if (gate) { ++argv; --argc; }
     struct agg { std::vector<double> r; };
     std::map<std::string, std::map<int, agg>> by;   // path ran -> cell bucket (log2 of cells) -> est / measured of that path
     std::printf("log\tcells\ttokens\tran\tpipeline\tmeasured_ms\test_ms\test/measured\tlearned_ms\tparts ms\tother estimates ms\n");
@@ -145,7 +149,7 @@ int main(int argc, char ** argv) {
             if (!rows.empty() && !rows.back().has_parts) { parse_parts(l, rows.back()); }
         }
         for (auto & r : rows) {
-            if (r.took_us <= 0) { continue; }
+            if (r.took_us <= 0 || (gate && r.pipeline)) { continue; }
             const auto e = estimates(r.m);
             const auto it = e.find(r.ran);
             const double est = it == e.end() ? NAN : it->second;
@@ -164,13 +168,17 @@ int main(int argc, char ** argv) {
         }
     }
     std::printf("\npath ran\tcells from\tpasses\tmedian est/measured\tworst\n");
+    int bad = 0;
     for (auto & [path, bk] : by) {
         for (auto & [b, g] : bk) {
             std::sort(g.r.begin(), g.r.end());
             const double med = g.r[g.r.size() / 2];
             const double worst = std::fabs(std::log(g.r.front())) > std::fabs(std::log(g.r.back())) ? g.r.front() : g.r.back();
-            std::printf("%s\t%d\t%zu\t%.2f\t%.2f\n", path.c_str(), 1 << b, g.r.size(), med, worst);
+            const bool off = g.r.size() >= 5 && (med > 1.5 || med < 1.0 / 1.5);
+            bad += off;
+            std::printf("%s\t%d\t%zu\t%.2f\t%.2f%s\n", path.c_str(), 1 << b, g.r.size(), med, worst, off ? "\tOFF" : "");
         }
     }
+    if (gate) { std::printf("\ngate: %d path/part ranges off by more than x1.5\n", bad); return bad ? 1 : 0; }
     return 0;
 }
