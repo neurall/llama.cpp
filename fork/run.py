@@ -7567,6 +7567,8 @@ def cmd_build(a):
     hc = "/p/bw/tools/ccache-host"   # the image's ccache 3.7.7 passes every .cu file through uncached ("unsupported source language"); the host's 4.9.1 with its own loader and libs caches nvcc
     if os.path.exists(hc + "/wrap.sh"):
         docker += ["-v", f"{hc}:/hostcc:ro", "-v", f"{hc}/wrap.sh:/usr/bin/ccache:ro"]
+    if os.environ.get("HF_UI_VERSION"):   # an old commit looks up its UI assets under its own build number, which has none: this names a version that has
+        docker += ["-e", "HF_UI_VERSION=" + os.environ["HF_UI_VERSION"]]
     docker += ["llama-rel-el8", "bash", "-c", inner]
     t0 = time.time()
     with open(log, "w") as lf:
