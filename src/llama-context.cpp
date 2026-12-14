@@ -4103,8 +4103,13 @@ bool llama_context::supports_embd_row() const {
         return false;
     }
 
-    // one of our backends must be able to read the buffer, e.g. not a draft on another GPU than the target output
-    ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(src->buffer);
+    // one of our backends must be able to read the buffer, e.g. not a draft on another GPU than the target output; the rows in the target's pass graphs
+    // (no buffer of their own): the target output card's buffer type
+    ggml_backend_buffer_type_t buft = src->buffer ? ggml_backend_buffer_get_type(src->buffer)
+        : cparams.ctx_other->layer_inp_dev_dev ? ggml_backend_dev_buffer_type(cparams.ctx_other->layer_inp_dev_dev) : nullptr;
+    if (buft == nullptr) {
+        return false;
+    }
     for (const auto & backend : backends) {
         if (ggml_backend_supports_buft(backend.get(), buft)) {
             return true;
@@ -4137,6 +4142,14 @@ LLAMA_API void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(voi
     g_layer_inp_pass_fork = { cb ? ctx : nullptr, cb, user };
 }
 static bool layer_inp_per_pass_on_fork(const llama_context * ctx) { return ctx != nullptr && g_layer_inp_pass_fork.ctx == ctx; }
+// step 2 of the per-pass hand-over: no features buffer at all. The target's layer inputs are outputs of the pass's own graph (its compute area, which the
+// pool lends per pass and takes back), layer_inp_dev is a tensor without memory whose src[] are those inputs, and the draft reads rows from them
+// (dflash.cpp). --moe draft-graph-rows=0: the buffer of one pass (step 1)
+static bool layer_inp_graph_rows_fork(const llama_context * ctx) {
+    static const bool on = [] { const char * o = llama_moe_get_opt("draft-graph-rows"); return o == nullptr || atoi(o) != 0; }();
+    return on && layer_inp_per_pass_on_fork(ctx);
+}
+bool llama_layer_inp_graph_rows_any_fork() { return g_layer_inp_pass_fork.ctx != nullptr && layer_inp_graph_rows_fork(g_layer_inp_pass_fork.ctx); }   // llama-graph.cpp
 bool llama_layer_inp_per_pass_any_fork() { return g_layer_inp_pass_fork.ctx != nullptr; }   // llama-graph.cpp: the rows of the features buffer are the pass's
 
 void llama_context::layer_inp_dev_alloc() {
@@ -4175,12 +4188,16 @@ void llama_context::layer_inp_dev_alloc() {
     layer_inp_dev_dev = model.dev_output();
     auto * buft = layer_inp_dev_dev ? ggml_backend_dev_buffer_type(layer_inp_dev_dev) : ggml_backend_cpu_buffer_type();
 
+    const bool graph_rows = layer_inp_dev_dev != nullptr && layer_inp_graph_rows_fork(this);
+    if (graph_rows) {
+        LLAMA_LOG_INFO("%s: the draft reads the target features from each pass's graph (no features buffer)\n", __func__);
+    }
     // fork: no VRAM beside the block pool: with a pool the features sit at its start (h_nextn_front_fork); before the pool starts they take a buffer of
     // their own, which goes back to the card when the pool is sized (decode: the pool start)
-    if (!(layer_inp_dev_dev && h_nextn_front_fork())) {
+    if (!graph_rows && !(layer_inp_dev_dev && h_nextn_front_fork())) {
         buf_layer_inp_dev.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_layer_inp_dev.get(), buft));
     }
-    if (!buf_layer_inp_dev && layer_inp_dev->buffer == nullptr) {
+    if (!graph_rows && !buf_layer_inp_dev && layer_inp_dev->buffer == nullptr) {
         // e.g. a large n_batch that does not fit next to the model, keep the host copies
         LLAMA_LOG_WARN("%s: failed to allocate the layer input device buffer, using host copies\n", __func__);
         cparams.embeddings_layer_inp_dev = false;
@@ -4293,7 +4310,7 @@ bool llama_context::h_nextn_front_fork() {
     ggml_tensor *       t    = h_nextn_dev;
     ggml_backend_dev_t  dev  = h_nextn_dev_dev;
     const char *        what = "the h_nextn rows";
-    if (t == nullptr && layer_inp_dev != nullptr) {
+    if (t == nullptr && layer_inp_dev != nullptr && !layer_inp_graph_rows_fork(this)) {
         t    = layer_inp_dev;
         dev  = layer_inp_dev_dev;
         what = "the draft's target features (layer inputs)";
@@ -5055,12 +5072,20 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     bool graph_rebuilt = false;
     int llama_lm_window_key_fork();
     static int lm_key_built = INT32_MIN;   // fork (layer-major): a graph of another layer window is no reuse
+    // fork: a draft graph that reads the target's features from the target's pass graph (layer_inp_graph_rows_fork) holds those graph tensors: a new
+    // target graph is no reuse
+    // (a rebuilt target graph may put its tensors at the same addresses: the target's graph builds are counted)
+    static uint64_t lip_target_gen = 0;
+    const ggml_tensor * lip = ubatch.embd_row && cparams.ctx_other ? cparams.ctx_other->get_layer_inp_dev() : nullptr;
+    const bool lip_read = lip && lip->buffer == nullptr && lip->src[0] != nullptr;
+    static std::map<const llama_context *, uint64_t> lip_built;
     const int lm_key = llama_lm_window_key_fork();
     const char * rebuild_why = nullptr;   // fork: LLAMA_GRAPH_WHY=1 logs each graph built again, its cause and its cost (the first condition that failed)
     bool reuse = [&] { st_piece sp(4);
         if (graph_reuse_disable)          { rebuild_why = "reuse off"; return false; }
         if (lm_key != lm_key_built)       { rebuild_why = "layer window"; return false; }
         if (gf_res_prev_active != res)    { rebuild_why = "no graph"; return false; }
+        if (lip_read && lip_built[this] != lip_target_gen + 1) { rebuild_why = "target pass graph"; return false; }
         if (!res->can_reuse(gparams))     { rebuild_why = "shape or inputs"; return false; }
         if (!llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache)) { rebuild_why = "pool epoch (kv, lend, residency, split)"; return false; }
         if (ds_changed)                   { rebuild_why = "dense split choice"; return false; }
@@ -5238,6 +5263,8 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         gf_res_prev_active = res;
         graph_rebuilt = true;
         lm_key_built = lm_key;
+        if (lip_read) { lip_built[this] = lip_target_gen + 1; }
+        if (this == g_layer_inp_pass_fork.ctx) { lip_target_gen++; }
     }
     if (graph_rebuilt) {   // fork: LLAMA_GRAPH_WHY=1: every graph built again, by context and cause, with its host cost (build + alloc) and the totals so far
         static const bool why_on = getenv("LLAMA_GRAPH_WHY") != nullptr;
@@ -6870,7 +6897,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (!said) { said = true; LLAMA_LOG_WARN("%s: the draft reads each pass's features: the call runs in passes, not layer-major groups\n", __func__); }
             lm_groups.clear();
         }
-        n_ubatch_call = std::min<uint32_t>(n_ubatch_call, (uint32_t) layer_inp_dev->ne[1]);
+        if (!layer_inp_graph_rows_fork(this)) {
+            n_ubatch_call = std::min<uint32_t>(n_ubatch_call, (uint32_t) layer_inp_dev->ne[1]);
+        }
     }
     // a looped model: one visit a group (the cache knows a group by its physical layer, lm_visit_phys_fork)
     if (!lm_groups.empty()) { const uint32_t Lv = model.hparams.n_layer(); if (Lv > 0 && model.lm_visit_phys_fork((int) Lv - 1) != (int) Lv - 1) { lm_groups = lm_fixed_groups(Lv, 1); } }
@@ -7797,7 +7826,20 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_tokens_prev  += ubatch.n_tokens;
         if (layer_inp_dev && ev_layer_inp_written && !lm_on && layer_inp_per_pass_on_fork(this)) {
             // the pass's features are written (in queue order): the draft takes them now; the next pass waits on the device until it has read them
-            GGML_ASSERT(ubatch.n_tokens <= layer_inp_dev->ne[1]);
+            if (layer_inp_graph_rows_fork(this)) {
+                // the rows are this pass's graph outputs: layer_inp_dev names them (src[], ascending layer order), the draft's graph reads them
+                int k = 0;
+                for (size_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
+                    if (!cparams.embeddings_layer_inp[il]) {
+                        continue;
+                    }
+                    GGML_ASSERT(k < GGML_MAX_SRC && res->get_layer_inp((int) il) != nullptr);
+                    layer_inp_dev->src[k++] = res->get_layer_inp((int) il);
+                }
+                layer_inp_dev->ne[1] = ubatch.n_tokens;
+            } else {
+                GGML_ASSERT(ubatch.n_tokens <= layer_inp_dev->ne[1]);
+            }
             ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
             g_layer_inp_pass_fork.cb(g_layer_inp_pass_fork.user, ubatch.pos, ubatch.seq_id[0][0], (int32_t) ubatch.n_tokens);
             if (ev_layer_inp_read_recorded) {
