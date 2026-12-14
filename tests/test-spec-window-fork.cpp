@@ -2,6 +2,7 @@
 // must reach the window with the most tokens per time, and drop drafts that do not pay
 #include "../common/spec-depth-fork.h"
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <string>
@@ -45,6 +46,26 @@ static double run_world(spec_window_fork & w, const double * cost_t, const doubl
         w.cls = tell ? c : 0;
         const int j = w.pick(5);
         int acc = 0; while (acc < j && u(rng) < q[acc + 1]) { ++acc; }
+        const double dt = cost_t[j + 1] * (1.0 + noise(rng)) + (w.seen[j + 1] == 0 ? 12000.0 : 0.0);
+        now += (int64_t) dt; n_gen += 1 + acc; t += dt; tok += 1 + acc;
+    }
+    return tok / (t / 1e3);
+}
+
+// drafts that carry the drafter's confidence: each draft's top-1 probability p is drawn per round (code: mostly high, prose: mostly low) and the draft
+// holds with chance p^1.5 (a confidence the tuner must calibrate, not trust). use_conf false: the tuner is not told the confidences
+static double run_conf(spec_window_fork & w, const double * cost_t, int rounds, unsigned seed, bool use_conf, int seg) {
+    std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0); std::normal_distribution<double> noise(0.0, 0.03);
+    int64_t now = 1000000; int n_gen = 0; double t = 0.0; int tok = 0;
+    w.begin();
+    for (int r = 0; r < rounds; ++r) {
+        w.round(now, n_gen);
+        const bool code = seg > 0 && (r / seg) % 2 == 1;
+        float p[5];
+        for (int k = 0; k < 5; ++k) { const double x = u(rng); p[k] = (float) (code ? 0.75 + 0.25 * x : 0.2 + 0.8 * x * x); }
+        if (use_conf) { w.set_conf(p, 5); }
+        const int j = w.pick(5);
+        int acc = 0; while (acc < j && u(rng) < std::pow(p[acc], 1.5)) { ++acc; }
         const double dt = cost_t[j + 1] * (1.0 + noise(rng)) + (w.seen[j + 1] == 0 ? 12000.0 : 0.0);
         now += (int64_t) dt; n_gen += 1 + acc; t += dt; tok += 1 + acc;
     }
@@ -280,6 +301,20 @@ int main() {
         assert(told >= blind);
         spec_window_fork w; run_world(w, cost_t, prose, 600, 70, code, 40, true);
         assert(w.ctested[1][1] > 0.0 && w.ctaken[1][1] / w.ctested[1][1] > w.ctaken[0][1] / w.ctested[0][1]);   // code drafts hold more often than prose ones
+    }
+    {   // the window weighed with each round's own draft confidences against one learned chance per position
+        const double cost_t[7] = { 0, 87400, 114300, 135000, 155100, 201000, 211000 };
+        double blind = 0, told = 0;
+        for (unsigned sd = 80; sd < 90; ++sd) {
+            spec_window_fork a; blind += run_conf(a, cost_t, 600, sd, false, 40);
+            spec_window_fork b; told  += run_conf(b, cost_t, 600, sd, true, 40);
+        }
+        printf("draft confidences, prose and code every 40 rounds: by position %.4f t/ms, by confidence %.4f t/ms (%+.1f%%)\n", blind / 10, told / 10, 100.0 * (told / blind - 1.0));
+        assert(told >= 1.03 * blind);
+        double b1 = 0, t1 = 0;   // one kind of text: never worse
+        for (unsigned sd = 90; sd < 100; ++sd) { spec_window_fork a; b1 += run_conf(a, cost_t, 600, sd, false, 0); spec_window_fork b; t1 += run_conf(b, cost_t, 600, sd, true, 0); }
+        printf("draft confidences, prose only: by position %.4f, by confidence %.4f t/ms\n", b1 / 10, t1 / 10);
+        assert(t1 >= 0.99 * b1);
     }
     return 0;
 }

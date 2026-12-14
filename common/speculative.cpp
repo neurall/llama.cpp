@@ -33,6 +33,7 @@ bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.
 #include <random>
 #include <thread>
 #include <cinttypes>
+static void spec_conf_push_fork(llama_seq_id s, float p);   // fork: below, beside g_spec_match_fork
 
 #define SPC_DBG(fmt, ...) LOG_DBG("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SPC_TRC(fmt, ...) LOG_TRC("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -454,6 +455,7 @@ struct common_speculative_impl_draft_simple : public common_speculative_impl {
                 auto & result = *dp.result;
 
                 result.push_back(id);
+                spec_conf_push_fork(seq_id, cur_p->data[0].p);   // fork: the draft's confidence of this token (common_speculative_last_conf_fork)
 
                 if (dp.result_q) {
                     dp.result_q->emplace_back(cur_p->data, cur_p->data + cur_p->size);
@@ -904,6 +906,7 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
                 auto & result = *dp.result;
 
                 result.push_back(id);
+                spec_conf_push_fork(seq_id, cur_p->data[0].p);   // fork: the draft's confidence of this token (common_speculative_last_conf_fork)
 
                 if (params.n_max <= (int) result.size()) {
                     drafting[seq_id] = false;
@@ -1728,6 +1731,7 @@ public:
                 common_sampler_accept(smpl, id, true);
 
                 result.push_back(id);
+                spec_conf_push_fork(seq_id, cur_p->data[0].p);   // fork: the draft's confidence of this token (common_speculative_last_conf_fork)
             }
 
             if (result.size() < (size_t) params.n_min) {
@@ -2113,6 +2117,7 @@ public:
                 common_sampler_accept(smpl, id, true);
 
                 result.push_back(id);
+                spec_conf_push_fork(seq_id, cur_p->data[0].p);   // fork: the draft's confidence of this token (common_speculative_last_conf_fork)
             }
 
             if (result.size() < (size_t) params.n_min) {
@@ -3019,6 +3024,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 auto & result = *dp.result;
 
                 result.push_back(id);
+                spec_conf_push_fork(seq_id, cur_p->data[0].p);   // fork: the draft's confidence of this token (common_speculative_last_conf_fork)
                 if (round_log) { round_p[seq_id].push_back(cur_p->data[0].p); }
 
                 if (dp.result_q) {
@@ -3235,6 +3241,12 @@ struct common_speculative_impl_ngram_map_k : public common_speculative_impl {
 
 // fork: tokens the last lookup proposal of a sequence agreed with the text's end (0: the drafter does not say). The server sizes the verify window by it
 static std::vector<int> g_spec_match_fork;
+// fork: the draft's own top-1 probability of each token of the last model draft of a sequence (empty: a lookup proposal or a drafter that does not say).
+// The server's window tuner learns how often a draft of each confidence holds, and cuts each round's window by it (spec_window_fork::conf)
+static std::vector<std::vector<float>> g_spec_conf_fork;
+static void spec_conf_push_fork(llama_seq_id s, float p) { if (s >= 0) { if ((size_t) s >= g_spec_conf_fork.size()) { g_spec_conf_fork.resize(s + 1); } g_spec_conf_fork[s].push_back(p); } }
+void spec_conf_clear_fork(llama_seq_id s) { if (s >= 0 && (size_t) s < g_spec_conf_fork.size()) { g_spec_conf_fork[s].clear(); } }
+const std::vector<float> & common_speculative_last_conf_fork(llama_seq_id s) { static const std::vector<float> none; return s >= 0 && (size_t) s < g_spec_conf_fork.size() ? g_spec_conf_fork[s] : none; }
 int common_speculative_last_match_fork(llama_seq_id seq_id) {
     return seq_id >= 0 && (size_t) seq_id < g_spec_match_fork.size() ? g_spec_match_fork[seq_id] : 0;
 }
@@ -4406,6 +4418,8 @@ void common_speculative_draft(common_speculative * spec) {
         if (n_drafting == 0) {
             return;
         }
+        void spec_conf_clear_fork(llama_seq_id s);
+        for (llama_seq_id s = 0; s < (llama_seq_id) dparams.size(); ++s) { if (dparams[s].drafting) { spec_conf_clear_fork(s); } }   // fork: this round's confidences only
     }
 
     for (auto & impl : spec->impls) {

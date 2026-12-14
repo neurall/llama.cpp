@@ -1145,6 +1145,12 @@ struct server_slot {
                                            (w->ctaken[1][k] + 1.0) / (w->ctested[1][k] + 2.0), w->ctested[1][k]);
                     }
                     if (!c.empty()) { SLT_WRN(*this, "spec window by class (%s):%s\n", w == &spec_win ? "lookup" : "model draft", c.c_str()); }
+                    std::string pc;   // how often a draft of each confidence held (the calibration the window is weighed with)
+                    static const char * const pl[spec_window_fork::NPB] = { "<0.3", "0.3-0.5", "0.5-0.7", "0.7-0.8", "0.8-0.9", "0.9-0.95", "0.95-0.98", ">=0.98" };
+                    for (int b = 0; b < spec_window_fork::NPB; ++b) {
+                        if (w->ptested[b] >= 0.5) { pc += string_format(" p %s: holds %.2f (weight %.1f);", pl[b], (w->ptaken[b] + 1.0) / (w->ptested[b] + 2.0), w->ptested[b]); }
+                    }
+                    if (!pc.empty()) { SLT_WRN(*this, "spec window by draft confidence (%s):%s\n", w == &spec_win ? "lookup" : "model draft", pc.c_str()); }
                 }
                 std::string m;   // drafts by the proposal's match length, when its drafter says it
                 static const char * const len[spec_window_fork::NB] = { "3", "4-7", "8-15", "16+" };
@@ -4662,6 +4668,11 @@ private:
                 auto & win = lookup ? slot.spec_win : slot.spec_win_mtp;
                 int common_speculative_last_match_fork(llama_seq_id seq_id);
                 const int match = by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD ? common_speculative_last_match_fork(slot.id) : 0;   // 0: the drafter does not say
+                if (!lookup) {   // fork: the model draft's own confidence of each drafted token: the window is weighed with this round's drafts (spec_window_fork::conf)
+                    const std::vector<float> & common_speculative_last_conf_fork(llama_seq_id s);
+                    const auto & cf = common_speculative_last_conf_fork(slot.id);
+                    win.set_conf(cf.data(), (int) std::min(cf.size(), draft.size()));
+                }
                 const size_t j = (size_t) win.pick((int) draft.size(), match);
                 if (win.why[0]) { SLT_INF(slot, "%s (%s)\n", win.why, lookup ? "lookup" : "model draft"); win.why[0] = 0; }
                 if (draft.size() > j) { draft.resize(j); }

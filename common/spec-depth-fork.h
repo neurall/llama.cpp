@@ -288,6 +288,16 @@ struct spec_window_fork {
     static constexpr int NC = 2;
     int     cls = 0, cur_c = 0;
     double  ctested[NC][T_MAX + 1] = {}, ctaken[NC][T_MAX + 1] = {};
+    // the draft's own confidence of each drafted token (its top-1 probability; user 2026-12-14: "let the tuner learn the threshold instead of the window
+    // size"): how often a draft of each confidence holds is learned, and each round's window is weighed with the chances of ITS drafts. A confident run
+    // of drafts (code, a copy, boilerplate) gets a long window, the first unsure draft ends it, round by round and position by position. The caller sets
+    // conf / n_conf before pick() (n_conf 0: the drafter does not say, the chance by position and class stands in)
+    static constexpr int NPB = 8;
+    static int pbucket(float p) { return p >= 0.98f ? 7 : p >= 0.95f ? 6 : p >= 0.9f ? 5 : p >= 0.8f ? 4 : p >= 0.7f ? 3 : p >= 0.5f ? 2 : p >= 0.3f ? 1 : 0; }
+    double  ptested[NPB] = {}, ptaken[NPB] = {};
+    float   conf[T_MAX] = {}, cur_conf[T_MAX] = {};
+    int     n_conf = 0, cur_nc = 0;
+    void set_conf(const float * p, int n) { n_conf = std::max(0, std::min(n, T_MAX)); for (int i = 0; i < n_conf; ++i) { conf[i] = p[i]; } }
     int64_t t0 = 0;
     int     n0 = 0;
     // a round's time counts from the STEADY-th round in a row of its size on: the rounds right after a size change carry the change (a graph built or taken
@@ -322,10 +332,12 @@ struct spec_window_fork {
                 if (k <= cur_t - 1 && acc >= k - 1) {
                     tested[k] += 1.0; taken[k] += acc >= k ? 1.0 : 0.0;
                     ctested[cur_c][k] += 1.0; ctaken[cur_c][k] += acc >= k ? 1.0 : 0.0;
+                    if (k - 1 < cur_nc) { const int pb = pbucket(cur_conf[k - 1]); ptested[pb] += 1.0; ptaken[pb] += acc >= k ? 1.0 : 0.0; }
                     if (cur_b >= 0) { mtested[cur_b] += 1.0; mtaken[cur_b] += acc >= k ? 1.0 : 0.0; }
                 }
             }
             for (int b = 0; b < NB; ++b) { mtested[b] *= DECAY; mtaken[b] *= DECAY; }
+            for (int b = 0; b < NPB; ++b) { ptested[b] *= DECAY; ptaken[b] *= DECAY; }
             const bool stall = cw[cur_t] >= 4.0 && dt > 5.0 * cost[cur_t] / cw[cur_t];   // another slot, a context shift: no round of this size
             // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
             // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
@@ -368,10 +380,15 @@ struct spec_window_fork {
         const int b = bucket(match);
         return mtested[b] >= 0.25 ? (mtaken[b] + 1.0) / (mtested[b] + 2.0) : -1.0;   // as measured(): a verified draft counts for about 90 rounds
     }
+    // the chance draft k of THIS round holds when the ones before it did: learned for its confidence once that bucket has about a round's weight
+    double q_conf(int k) const {
+        if (k - 1 < n_conf) { const int b = pbucket(conf[k - 1]); if (ptested[b] >= 1.0) { return (ptaken[b] + 1.0) / (ptested[b] + 2.0); } }
+        return q(k);
+    }
     double tokens(int j, int match = 0) const {
         const double qm = q_match(match);
         double t = 1.0, p = 1.0;
-        for (int k = 1; k <= j; ++k) { p *= qm >= 0.0 ? qm : q(k); t += p; }
+        for (int k = 1; k <= j; ++k) { p *= qm >= 0.0 ? qm : q_conf(k); t += p; }
         return t;
     }
     bool   measured(int t) const { return cw[t] >= 0.25; }   // a sample counts for about 90 rounds (0.985^92 = 0.25), then the size is measured again
@@ -395,7 +412,7 @@ struct spec_window_fork {
     // match: tokens the proposal's source agreed with the text's end (0: not known)
     int pick(int n_prop, int match = 0) {
         const int b = best(n_prop, match);
-        cur_t = b + 1; cur_c = cls; cur_b = b > 0 && match > 0 ? bucket(match) : -1;
+        cur_t = b + 1; cur_c = cls; cur_nc = n_conf; for (int i = 0; i < n_conf; ++i) { cur_conf[i] = conf[i]; } n_conf = 0; cur_b = b > 0 && match > 0 ? bucket(match) : -1;
         if (!measured(cur_t) && est_at[cur_t] <= 0.0) { est_at[cur_t] = std::max(0.0, cost_est(cur_t)); }   // the line's price, checked once the size is measured
         return b;
     }
