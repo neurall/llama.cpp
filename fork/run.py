@@ -11215,7 +11215,7 @@ def run_list(name, argv):
             print(col(33, "run: model files missing, these cells are skipped:\n  " + "\n  ".join(_miss)), flush=True)
             rows = [r for r in rows if not _gone(r)]
             if not rows: sys.exit("run: no cell left to run")
-        _srv = subprocess.run(["pgrep", "-a", "-x", "llama-server"], capture_output=True, text=True).stdout.strip()
+        _srv = "" if o.status or o.nrts is not None else subprocess.run(["pgrep", "-a", "-x", "llama-server"], capture_output=True, text=True).stdout.strip()   # --status/-nrts run nothing: a server of a running list is no stray
         if _srv: print(col(33, "run: a llama-server is already running (a stray test? the cells wait for it): " + "; ".join(l[:150] for l in _srv.splitlines())), flush=True)
     for r in rows:   # every stock cell is measured by the clock (PERF_BOX; user 2026-11-21: the default for any stock run, -s, -sc or the -nrt gap, was models bigger than 80% of RAM): the same request as ours, stopped when our prompt time and our answer time have passed
         if not str(r["_b"]).startswith("stock") or "PERF_BOX" in (r.get("extra") or ""): continue
