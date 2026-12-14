@@ -19042,7 +19042,7 @@ bool llama_moe_cache_pp_short_fork() {
     llama_moe_stats_log_fork("CHN", refused.c_str());
     // the pass has not run: the call is decided again among the other arms (Qwen3.8 200 tokens, both-splits 2026-11-08: the refused chain fell to the plain stream,
     // 1510 ms, while the mix was calculated at 302 ms and took 574 on the next request)
-    llama_moe_cache_pp_decide_fork(g_pp_last_n.load(std::memory_order_relaxed), g_pp_last_ub.load(std::memory_order_relaxed));
+    { const bool was = g_chk_in; g_chk_in = true; llama_moe_cache_pp_decide_fork(g_pp_last_n.load(std::memory_order_relaxed), g_pp_last_ub.load(std::memory_order_relaxed)); g_chk_in = was; }   // the same call: its trace and its option go on
     return true;
 }
 
@@ -23186,7 +23186,13 @@ static int g_chk_run = -1;                       // the path the passes run on (
 static void pp_check_pass_done(uint32_t n, double us, double cells);
 static int g_chk_pass = 0;                       // passes of this call so far (the decision resets it)
 static bool g_chk_in = false;                    // a decision made by the check itself (does not reset the count)
-static bool g_chk_on() { static const bool on = [] { const char * e = moe_opt("pp-check"); return e && atoi(e) != 0; }(); return on; }
+static int g_chk_level() { static const int v = [] { const char * e = moe_opt("pp-check"); return e ? atoi(e) : 0; }(); return v; }
+static bool g_chk_on() { return g_chk_level() == 1; }
+// --moe pp-check=2: every prompt call takes the next option in turn (the planner's own decision, then each path forced), so a run that sends each call size
+// once per option (run.py --grow-rep 6) measures every option at every size and cell count; the PPROT line names the option of the call
+static const char * const g_rot_opts[] = { nullptr, "stream", "chain", "dec", "mix", "lp" };
+static constexpr int g_rot_n = 6;
+static int g_rot_call = 0;
 // The planner's trace (user 2026-12-14: "every prompt grows as processed, just log estimators each n tokens like moe stats did"): after every pass, what each
 // path's estimator and learned arm say for a pass of this size at this pass's cells, beside what the pass took on the path that ran. One long prompt then
 // samples every estimator over the whole range of cells; fork/tools/estsweep.py and tests/test-estimate-replay-fork.cpp read the PPTRACE lines back.
@@ -23721,7 +23727,13 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     }
     // --moe pp-path=stream|mix|chain (test rows): every prompt call takes this path, whatever was measured. The planner picks by time, so a path may run once in a long request or
     // never: the prompt mix's first try came on the last call of the second request, and a bug on it looked like a bug of the second request (2026-11-02). fork/runs/paths.csv forces each one.
-    static const char * const force = moe_opt("pp-path");
+    static const char * const force_opt = moe_opt("pp-path");
+    const char * force = force_opt;
+    if (g_chk_level() == 2 && !force_opt) {   // --moe pp-check=2: this call's option in turn (a decision again within the call keeps it)
+        if (!g_chk_in) { ++g_rot_call; }
+        force = g_rot_opts[(g_rot_call - 1) % g_rot_n];
+        if (!g_chk_in) { LLAMA_LOG_WARN("moe-cache: PPROT call %u tokens at %llu cells: option %s\n", n_tokens, (unsigned long long) g_pp_cells, force ? force : "planner"); }
+    }
     // Upload or CPU is decided behind each layer's router, for every pass, from the real picks and misses x the known costs (llama_moe_cache_jit_fork, user 2026-11-02: "number of miss moes
     // multiplied by known cost"). Here, before any router ran, only the graph is chosen: the decode chain has a CPU side, the prompt chain and the stream have none. The odds of a miss say too little
     // for that alone: the uploads and the CPU work on the same misses side by side, so the decode chain's time is up x cpu / (up + cpu) (2026-11-02, GLM, MiMo, DeepSeek, cold and warm, 100-token
@@ -23951,7 +23963,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         dec = true; g_pp_dec = true; g_pp_mb = ub_max; why = "--moe staging=0: no layer has a layer's worth of blocks for the stream into the cache";
         mix = false; g_pp_mix_call = false;
     }
-    lp = pp_no_staging() && moe_split_mode() == 1 && !chain && !dec && !mix && m <= 0.0;   // the old rules weigh no layer parallel: only --moe moe-split=home runs it
+    lp = pp_no_staging() && (force ? strcmp(force, "lp") == 0 : moe_split_mode() == 1) && !chain && !dec && !mix && m <= 0.0;   // the old rules weigh no layer parallel: only --moe moe-split=home (or a forced lp) runs it
     g_pp_lp_call = lp;
     }
     if (mc->v2.on) {   // pool-v2: the prompt chain's uploads, the k arm, the mix and layer parallel are not on the heap: the decode chain or the stream into it
