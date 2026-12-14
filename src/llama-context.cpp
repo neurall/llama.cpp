@@ -3309,8 +3309,18 @@ void llama_context::sched_reserve() {
             __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
 }
 
+// fork: the context whose decode call is running on this thread (decode sets it after counting the call's tokens, an RAII guard restores the one before).
+// A synchronize inside the call waits for the GPU and books nothing: it booked the call as done at that moment, and the call's real end not at all.
+// Inkling 2 Mini + DSpark 16k: a sync 23 ms into the call taught the pass planner 16380 tokens in 23 ms (714846 t/s), 2026-12-14; the same class as the
+// sched_reserve sync before the count (decode, below)
+static thread_local const llama_context * g_call_ctx_fork = nullptr;
+
 void llama_context::synchronize() {
     if (!sched) {
+        return;
+    }
+    if (g_call_ctx_fork == this) {
+        ggml_backend_sched_synchronize(sched.get());
         return;
     }
 
@@ -6712,6 +6722,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         t_compute_start_us = ggml_time_us();
     }
     n_queued_tokens += n_tokens_all;
+    struct call_mark_t { const llama_context * prev; explicit call_mark_t(const llama_context * c) : prev(g_call_ctx_fork) { g_call_ctx_fork = c; } ~call_mark_t() { g_call_ctx_fork = prev; } } call_mark(this);   // fork: synchronize books nothing until the call returns
 
     output_swaps.clear();
     embd_batch_idxs.clear();
