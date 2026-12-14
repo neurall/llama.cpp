@@ -909,7 +909,7 @@ static inline pp_pick_out pp_pick(const double * mu, const double * var, const b
 // the largest pass the chains are calculated to win. Capped at 256 tokens (the 2026-10-31 forced sweep's crossover on MiMo and GLM) while no pass has
 // measured the compute: dec_max then rests on the calculated compute, a lower bound, and said thousands where a chain lost.
 static inline double pp_r1_crossover(double mb_auto, double dec_max, bool compute_measured) {
-    return std::max(mb_auto, std::min(dec_max, 256.0));   // R1FIX
+    return std::max(mb_auto, compute_measured ? dec_max : std::min(dec_max, 256.0));   // measured: the calculated crossover itself (OLMoE 1.5 GB at 2 GB/s: decode chain to 1024, the cap sent 512 to the stream, +28%)
 }
 // ---- the whole prompt-path decision of the learned planner, pure (user 2026-12-14: crossover unit tests with synthetic inputs, part of the unit tests) ----
 // llama_moe_cache_pp_decide_fork fills the inputs from the cache and its learned state and runs exactly this; tests/test-crossover-fork.cpp runs it over synthetic
