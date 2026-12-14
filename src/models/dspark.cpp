@@ -11,7 +11,7 @@ const char * llama_moe_get_opt(const char * key);   // llama-moestate-fork.cpp
 // 256 x 200058 Q8_0, 52 MiB) and ran a top-k, an argsort and an argmax over 200058 logits, one step after the other. The text cannot change
 // (the target verifies every draft); a draft is lost only where the bias lifts a token from outside the head's top K. 0: every token, as before.
 static int64_t dspark_cand_fork() {
-    static const int64_t k = [] { const char * o = llama_moe_get_opt("dspark-cand"); return o ? (int64_t) std::max(0, atoi(o)) : (int64_t) 256; }();
+    static const int64_t k = [] { const char * o = llama_moe_get_opt("dspark-cand"); return o ? (int64_t) std::max(0, atoi(o)) : (int64_t) 0; }();   // 0: whole vocabulary; 256 measured lower acceptance (W10 0.82 to 0.77, 45.8 to 44.5 o/s, 2026-12-14)
     return k;
 }
 
