@@ -65,6 +65,8 @@ double llama_dsplit_plan_helper_f_fork(int il, int64_t n_tokens);
 // --moe dense-split=auto: which configuration a prompt pass of n_tokens runs in, chosen from measured pass times (see llama-dsplit-fork.cpp).
 // Called before the graph of a pass is built; returns true when the choice differs from the one the last graph was built with (the graph must be rebuilt).
 bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens);
+// --moe ds-check=2: the choice every pass of the current prompt call takes (-1: the planner's), set per call by the context
+void llama_dsplit_rot_set_fork(int choice);
 // the choice for the graph being built: -1 not managed (option off, no copies, a pass under 64 tokens), 0 one card, 1 split over the cards (dense and experts)
 int  llama_dsplit_cur_fork();
 // the graphs reserved at context creation are sized for the split (the larger graph) whenever the split may be used

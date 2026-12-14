@@ -6601,6 +6601,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             LLAMA_LOG_WARN("moe-cache: LMROT call %lld tokens: option %s\n", (long long) n_tokens_all, lm_size == -2 ? "planner" : lm_size == 0 ? "passes" : "layer");
         }
     }
+    {   // --moe ds-check=2: every prompt call takes the next dense split choice in turn (planner, split, one card), DSROT names it
+        static const bool ds_rot = [] { const char * e = llama_moe_get_opt("ds-check"); return e && atoi(e) == 2; }();
+        static int ds_rot_call = 0;
+        if (ds_rot && n_tokens_all >= 64) {
+            const int r = pp_ds_rot_option(ds_rot_call);
+            llama_dsplit_rot_set_fork(r);
+            LLAMA_LOG_WARN("moe-cache: DSROT call %lld tokens: option %s\n", (long long) n_tokens_all, r == -1 ? "planner" : r == 1 ? "split" : "one");
+        }
+    }
     std::vector<lm_group> lm_groups;
     double lm_est_total_us = 0.0;   // the estimator's layer-major time of the call (the default rule), the re-planning's reference (lm_next_pick)
     // GLM5-Next: a shared-indexer layer reads the picks of the full-indexer layer before it, carried across groups (lm-half-fork.h). Opt-in until its output

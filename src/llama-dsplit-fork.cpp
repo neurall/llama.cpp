@@ -3576,6 +3576,9 @@ static std::atomic<uint32_t> g_ctx_rs_seq{0};
 static std::atomic<size_t>   g_ctx_loras{0};
 bool llama_kv_parts_on_fork();   // llama-kv-cache.cpp
 void llama_dsplit_ctx_set_fork(uint32_t n_rs_seq, size_t n_loras) { g_ctx_rs_seq.store(n_rs_seq, std::memory_order_relaxed); g_ctx_loras.store(n_loras, std::memory_order_relaxed); }
+static std::atomic<int> g_ds_rot{-1};
+void llama_dsplit_rot_set_fork(int choice) { g_ds_rot.store(choice, std::memory_order_relaxed); }
+
 bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
     const int64_t t_lk0 = ggml_time_us();
     std::lock_guard<std::mutex> lk(g_mu);
@@ -3625,7 +3628,11 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
             std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
             dsplit_calib_load(model);
         }
-        if (dsplit_opt_one()) {
+        if (const int r = g_ds_rot.load(std::memory_order_relaxed); r >= 0 &&
+                   !llama_dsplit_ctx_refusal_fork(g_ctx_rs_seq.load(std::memory_order_relaxed), g_ctx_loras.load(std::memory_order_relaxed), llama_kv_parts_on_fork())) {
+            choice = r;   // --moe ds-check=2: this call's option in turn
+            why = r == 1 ? "ds-check=2 rotation: split" : "ds-check=2 rotation: one card";
+        } else if (dsplit_opt_one()) {
             choice = 0;   // forced to one card (tests)
             why = "forced: dense-split=one";
         } else if (!dsplit_opt_auto()) {

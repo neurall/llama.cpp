@@ -946,6 +946,8 @@ static inline double pp_compute_sample(double c_new, bool ssd_read, double fit_u
 }
 // --moe lm-check=2: the layer-major mode of the next prompt call that takes more than one pass, in turn: the planner's (-2), passes (0), layer by layer (1)
 static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2, 0, 1 }; return opts[call++ % 3]; }
+// --moe ds-check=2: the dense split choice of the next prompt call, in turn: the planner's (-1), the split (1), one card (0)
+static inline int pp_ds_rot_option(int & call) { static const int opts[] = { -1, 1, 0 }; return opts[call++ % 3]; }
 
 // ---- the whole prompt-path decision of the learned planner, pure (user 2026-12-14: crossover unit tests with synthetic inputs, part of the unit tests) ----
 // llama_moe_cache_pp_decide_fork fills the inputs from the cache and its learned state and runs exactly this; tests/test-pp-decide-fork.cpp runs it over synthetic

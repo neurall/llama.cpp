@@ -170,6 +170,9 @@ int main() {
         int lc = 0; std::string lm;
         for (int i = 0; i < 4; ++i) { lm += std::to_string(pp_lm_rot_option(lc)) + " "; }
         check("layer-major rotation: planner, passes, layer", lm == "-2 0 1 -2 ");
+        int dc = 0; std::string ds;
+        for (int i = 0; i < 4; ++i) { ds += std::to_string(pp_ds_rot_option(dc)) + " "; }
+        check("dense split rotation: planner, split, one card", ds == "-1 1 0 -1 ");
     }
     {   // compute learned from a call that read the SSD: may lower the fit, never raise it (Qwen3.6 8 GB RAM: 2219 us "measured" against 151 in RAM)
         check("ssd call: capped at the fit", pp_compute_sample(2219.0, true, 151.0, 511.0) == 151.0);
