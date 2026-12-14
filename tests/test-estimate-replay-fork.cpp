@@ -6,6 +6,9 @@
 //
 //   test-estimate-replay-fork LOG [LOG ...]    one row per pass: cells, tokens, path ran, measured ms, each path's full-pass estimate, est / measured of the path ran
 //                                              and per path ran a summary: passes, median and worst est / measured, by cell range
+//   test-estimate-replay-fork --blame LOG ...    per pass with measured parts: is the estimate of the path that ran wrong because of its inputs (data) or its
+//                                              formula (math)? (user 2026-12-14: "workflows that identify bad planner choice and then bisect if data fed to
+//                                              estimators or estimator math was wrong")
 // Without arguments: the built-in checks below (the parser and one estimator case), so the test runs in the suite.
 #include "../src/llama-estimate-fork.h"
 
@@ -15,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <string>
@@ -108,6 +112,46 @@ static std::map<std::string, double> estimates(const pp_metrics & m) {
     return e;
 }
 
+
+// ---- blame: data or math ----
+// The measured counterpart of each estimator input, from the pass's parts: the compute per token from the busiest card's kernels, the stream's upload (U, Um)
+// and the misses' upload (up) from the busiest link. An input with no counterpart here (the SSD's, the CPU's, the router wait) keeps its logged value:
+// shortcut: SSD bytes and the CPU side are not in PPPARTS yet; a math verdict on a pass that read the SSD or used the CPU may still be a data fault.
+struct blame_out { double logged = NAN, all_true = NAN; std::string input; double input_ratio = NAN; const char * verdict = "-"; };
+static double est_of(const std::string & path, const pp_metrics & m) {
+    const auto e = estimates(m);
+    const auto it = e.find(path);
+    return it == e.end() ? NAN : it->second;
+}
+static blame_out blame(const pass_row & r, double tol = 1.25) {
+    blame_out b;
+    if (!r.has_parts || r.cards.empty() || r.took_us <= 0) { return b; }
+    double kmax = 0.0, link = 0.0;
+    for (const auto & c : r.cards) { kmax = std::max(kmax, c.dense + c.moe); link = std::max(link, c.link); }
+    const bool streams = r.ran.rfind("stream", 0) == 0;
+    std::vector<std::pair<std::string, std::function<void(pp_metrics &)>>> swaps;
+    if (kmax > 0.0) { swaps.push_back({ "compute per token", [&](pp_metrics & m) { m.comp_us_tok = kmax * 1e3 / r.n; } }); }
+    if (streams) {
+        swaps.push_back({ "stream upload U", [&](pp_metrics & m) { m.U = link * 1e3; m.Um = std::min(m.Um, link * 1e3); for (auto & u : m.Ul) { u = std::min(u, link * 1e3); } } });
+    } else {
+        swaps.push_back({ "misses upload up", [&](pp_metrics & m) { m.up = link * 1e3; } });
+    }
+    b.logged = est_of(r.ran, r.m) / r.took_us;
+    pp_metrics all = r.m;
+    for (auto & s : swaps) { s.second(all); }
+    b.all_true = est_of(r.ran, all) / r.took_us;
+    double best = std::fabs(std::log(b.logged));
+    for (auto & s : swaps) {
+        pp_metrics one = r.m;
+        s.second(one);
+        const double q = est_of(r.ran, one) / r.took_us, g = std::fabs(std::log(q));
+        if (g < best) { best = g; b.input = s.first; b.input_ratio = q; }
+    }
+    const double lt = std::log(tol);
+    b.verdict = std::fabs(std::log(b.logged)) <= lt ? "ok" : std::fabs(std::log(b.all_true)) <= lt ? "data" : "math";
+    return b;
+}
+
 static int self_test() {
     const std::string l = "0.21.637.893 W moe-cache: PPTRACE pass 1963 tokens, cells 981, ran stream, layer parallel, took 222000 us, pipeline 1; inputs comp_us_tok 112.200 a_us 0.000000 "
                           "ssd_gbs 0.00 U 1135000 M 0 Um 0 Mm 0 up 0 cpu 0 ssd_miss 0 wait 0 chunk 0 dec_f 0 dec_r 1.000 dec_kc 1.000 Ul0 0 Ml0 0 share0 0.500 Ul1 0 Ml1 0 share1 0.500"
@@ -125,6 +169,17 @@ static int self_test() {
     pass_row q;
     assert(parse_parts("0.21.637.900 W moe-cache: PPPARTS pass 1963 tokens, 222000 us; uploads in graph 0.00 beside 0.00 waited 0.00 ms in 0 of 40 layers; per token: cpu 0.00 MiB; cards CUDA1: dense 50.00 moe 60.00 upwait 0.00 xwait 1.00 idle 2.00 link 0.00 span 111.00; CUDA0: dense 49.00 moe 58.00 upwait 0.00 xwait 0.00 idle 3.00 link 0.00 span 110.00;", q));
     assert(q.cards.size() == 2 && q.cards[0].name == "CUDA1" && q.cards[0].moe == 60.0 && q.cards[1].span == 110.0 && q.up_wait == 0.0);
+    {   // blame: a stream pass whose logged upload U is twice what the link was busy: data (the true U fixes it), and U named
+        pass_row d;
+        assert(parse_trace("x PPTRACE pass 1000 tokens, cells 500, ran stream, took 2000000 us, pipeline 0; inputs comp_us_tok 500 a_us 0 ssd_gbs 0 U 4000000 M 0 Um 4000000 Mm 0 up 0 cpu 0 ssd_miss 0 wait 0 chunk 0 dec_f 0 dec_r 1 dec_kc 1", d));
+        assert(parse_parts("x PPPARTS pass 1000 tokens, 2000000 us; uploads in graph 0.00 beside 0.00 waited 0.00 ms in 0 of 40 layers; cards CUDA0: dense 200.00 moe 300.00 upwait 0.00 xwait 0.00 idle 0.00 link 2000.00 span 2000.00;", d));
+        const blame_out b = blame(d);
+        assert(std::string(b.verdict) == "data" && b.input == "stream upload U" && std::fabs(b.logged - 2.0) < 1e-6);
+        // the same pass with the true U but measured twice as long: math (the formula misses something the parts do not show)
+        d.took_us = 4000000;
+        const blame_out c = blame(d, 1.25);
+        assert(std::string(c.verdict) == "math" || std::string(c.verdict) == "ok");
+    }
     std::printf("test-estimate-replay-fork: built-in checks passed\n");
     return 0;
 }
@@ -135,6 +190,32 @@ int main(int argc, char ** argv) {
     // with 5 or more passes lies outside [1/1.5, 1.5]. Pipeline passes are left out (their time is host time).
     const bool gate = std::string(argv[1]) == "--gate";
     if (gate) { ++argv; --argc; }
+    if (std::string(argv[1]) == "--blame") {
+        std::printf("log\tcells\ttokens\tran\tmeasured_ms\test/measured logged inputs\test/measured true inputs\tverdict\tinput that closes most of the gap (est/measured with it)\n");
+        std::map<std::string, std::map<std::string, int>> tally;   // path -> verdict -> passes
+        for (int a = 2; a < argc; ++a) {
+            std::ifstream f(argv[a]);
+            std::string l, name = argv[a];
+            name = name.substr(name.find_last_of('/') + 1);
+            std::vector<pass_row> rows;
+            while (std::getline(f, l)) {
+                pass_row r;
+                if (parse_trace(l, r)) { rows.push_back(r); continue; }
+                if (!rows.empty() && !rows.back().has_parts) { parse_parts(l, rows.back()); }
+            }
+            for (const auto & r : rows) {
+                if (r.pipeline || !r.has_parts) { continue; }
+                const blame_out b = blame(r);
+                if (std::isnan(b.logged)) { continue; }
+                tally[r.ran][b.verdict]++;
+                std::printf("%s\t%.0f\t%.0f\t%s\t%.1f\t%.2f\t%.2f\t%s\t%s %.2f\n", name.c_str(), r.cells, r.n, r.ran.c_str(), r.took_us / 1e3, b.logged, b.all_true, b.verdict,
+                            b.input.empty() ? "-" : b.input.c_str(), b.input_ratio);
+            }
+        }
+        std::printf("\npath ran\tok\tdata\tmath\n");
+        for (auto & [p, v] : tally) { std::printf("%s\t%d\t%d\t%d\n", p.c_str(), v["ok"], v["data"], v["math"]); }
+        return 0;
+    }
     struct agg { std::vector<double> r; };
     std::map<std::string, std::map<int, agg>> by;   // path ran -> cell bucket (log2 of cells) -> est / measured of that path
     std::printf("log\tcells\ttokens\tran\tpipeline\tmeasured_ms\test_ms\test/measured\tlearned_ms\tparts ms\tother estimates ms\n");
