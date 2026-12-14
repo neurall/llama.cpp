@@ -4521,6 +4521,10 @@ struct layer_inp_pass_hook_fork {
     void * user = nullptr;
 };
 static layer_inp_pass_hook_fork g_layer_inp_pass_fork;
+// the draft reads leaf copies of the target's layer-input nodes (same shape, the same data): the nodes themselves would pull the target's whole graph into
+// the draft's (ggml_build_forward_expand follows src[]: GGML_ASSERT(cgraph->n_nodes < cgraph->size) in the draft's first catch-up, 2026-12-14)
+static ggml_context * g_layer_inp_leaf_ctx_fork = nullptr;
+static ggml_tensor *  g_layer_inp_leaf_fork[GGML_MAX_SRC] = {};
 
 LLAMA_API void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user) {
     g_layer_inp_pass_fork = { cb ? ctx : nullptr, cb, user };
@@ -8272,14 +8276,41 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (layer_inp_dev && ev_layer_inp_written && !lm_on && layer_inp_per_pass_on_fork(this)) {
             // the pass's features are written (in queue order): the draft takes them now; the next pass waits on the device until it has read them
             if (layer_inp_graph_rows_fork(this)) {
-                // the rows are this pass's graph outputs: layer_inp_dev names them (src[], ascending layer order), the draft's graph reads them
-                int k = 0;
+                // the rows are this pass's graph outputs: layer_inp_dev names them (src[], ascending layer order) through leaf copies, which the draft's
+                // graph reads
+                ggml_tensor * ts[GGML_MAX_SRC] = {};
+                int n_t = 0;
+                bool same = g_layer_inp_leaf_ctx_fork != nullptr;
                 for (size_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
                     if (!cparams.embeddings_layer_inp[il]) {
                         continue;
                     }
-                    GGML_ASSERT(k < GGML_MAX_SRC && res->get_layer_inp((int) il) != nullptr);
-                    layer_inp_dev->src[k++] = res->get_layer_inp((int) il);
+                    ggml_tensor * t = res->get_layer_inp((int) il);
+                    GGML_ASSERT(n_t < GGML_MAX_SRC && t != nullptr && t->buffer != nullptr && t->data != nullptr);
+                    const ggml_tensor * leaf = g_layer_inp_leaf_fork[n_t];
+                    same = same && leaf != nullptr && leaf->type == t->type && ggml_are_same_shape(leaf, t) && ggml_are_same_stride(leaf, t);
+                    ts[n_t++] = t;
+                }
+                if (!same) {
+                    // a new shape: new leaves (the draft builds its graph again: a new target graph was counted in process_ubatch)
+                    if (g_layer_inp_leaf_ctx_fork) { ggml_free(g_layer_inp_leaf_ctx_fork); }
+                    ggml_init_params ip = { ggml_tensor_overhead() * GGML_MAX_SRC, nullptr, true };
+                    g_layer_inp_leaf_ctx_fork = ggml_init(ip);
+                    std::fill(std::begin(g_layer_inp_leaf_fork), std::end(g_layer_inp_leaf_fork), nullptr);
+                    for (int k = 0; k < n_t; ++k) {
+                        ggml_tensor * leaf = ggml_new_tensor(g_layer_inp_leaf_ctx_fork, ts[k]->type, GGML_MAX_DIMS, ts[k]->ne);
+                        for (int d = 0; d < GGML_MAX_DIMS; ++d) { leaf->nb[d] = ts[k]->nb[d]; }
+                        ggml_set_name(leaf, "layer_inp_pass_leaf");
+                        g_layer_inp_leaf_fork[k] = leaf;
+                    }
+                }
+                for (int k = 0; k < GGML_MAX_SRC; ++k) {
+                    ggml_tensor * leaf = k < n_t ? g_layer_inp_leaf_fork[k] : nullptr;
+                    if (leaf) {
+                        leaf->buffer = ts[k]->buffer;   // the pass's lent graph area: the data's place may move between passes
+                        leaf->data   = ts[k]->data;
+                    }
+                    layer_inp_dev->src[k] = leaf;
                 }
                 layer_inp_dev->ne[1] = ubatch.n_tokens;
             } else {
