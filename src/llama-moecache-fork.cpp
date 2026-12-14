@@ -1690,6 +1690,7 @@ static std::atomic<int64_t> g_pp_mb{0};          // this prompt call: the larges
 static bool              g_pp_mix_graph = false; // the graph being built has layers on the prompt mix (llama_moe_cache_pp_mix_fork)
 static std::atomic<bool> g_pp_cstream_call{false};   // this prompt call streams into the cache's own blocks (--moe pp-path=cstream): the graph reads every expert through the tables, no staging
 static bool g_pp_cs_reported = false;   // the call llama_moe_cache_prefill_report_fork reports streamed into the blocks (g_pp_cstream_call is reset when decode() returns, before the report)
+static std::atomic<bool> g_pp_call_forced{false};   // this prompt call's path is forced (--moe pp-path or the pp-check=2 rotation): the dense split leaves it
 static std::atomic<bool> g_pp_cs_split{false};   // this call's stream into the blocks runs under the dense split (llama_moe_cache_pp_yield_fork): said once per call
 static bool              g_pp_cstream_graph = false; // the graph being built has such layers (llama_moe_cache_pp_chain_fork returned 2)
 static bool              g_pp_cstream_built = false; // the same for the graph that runs: its experts go into blocks before it (llama_moe_cache_pp_freeze_fork)
@@ -23676,6 +23677,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     g_pp_lp_call = false;       // and on the expert card (--moe moe-split=home keeps layer parallel on, llama_moe_cache_cs_expert_dev_fork)
     g_pp_save_us = 0.0;
     g_pp_cs_reported = false;
+    g_pp_call_forced = false;   // set below once this call's option is known
     g_pp_last_n.store(n_tokens, std::memory_order_relaxed); g_pp_last_ub.store(ub_max, std::memory_order_relaxed);
     // no call learns with an earlier call's features: one that returns below unplanned learns nothing (the report needs phi[1] > 0). Left set, the 128-token call
     // after Inkling's 9344-token prompt pass (DSpark draft) was learned as a pass of 9344 ("INV phi: stream: features for 9344 tokens, the pass had 128")
@@ -23787,6 +23789,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         }
         force = rot_now;
     }
+    g_pp_call_forced = force != nullptr;
     if (force && g_cs_short.load(std::memory_order_relaxed) && pp_force_when_cs_short(force, true) != force) {
         static int said = 0;
         if (said++ < 4) { LLAMA_LOG_WARN("moe-cache: forced %s cannot stream into the blocks this call (the lend left too few): decode chain\n", force); }
@@ -24196,7 +24199,7 @@ uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, doub
 // the split is expected faster than this call's path: the call streams instead (no decode chain, no prompt chain, no predicted staging), so the split can run under it
 bool llama_moe_cache_pp_yield_fork(const char * why) {
     static const bool k_auto = moe_opt("pp-k") == nullptr, forced = moe_opt("pp-path") != nullptr;
-    if (forced || (!k_auto && ggml_backend_pred_get_fork() > 0.0)) { return false; }   // a path the user set keeps its passes
+    if (!pp_split_may_take(forced, g_pp_call_forced.load(std::memory_order_relaxed), !k_auto, ggml_backend_pred_get_fork())) { return false; }   // a path the user or the rotation set keeps its passes
     // --moe staging=0: the call's stream is the one into the cache's blocks and it runs on under the split (build_moe_ffn, range_cache), so the cache path stays on.
     // With it off the split's experts were plain graph inputs, copied when their layer came up: GLM 3.0 12k, 2 x 3090, the expert card waited 4.2 s of a 15.4 s
     // pass for them (760 prompt t/s against 1030 staged). Every pass of the call asks again (the cache path still takes its size): nothing left to change then.

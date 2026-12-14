@@ -195,6 +195,14 @@ int main() {
         check("cs short: the planner (no force) stays", pp_force_when_cs_short(nullptr, true) == nullptr);
         check("not short: a forced stream stays", strcmp(pp_force_when_cs_short("stream", false), "stream") == 0);
     }
+    {   // the dense split takes a call only when its path is the planner's own (GLM 3.0bit, 140 tokens: the rotation's "k1" ran dense, k never measured)
+        check("split may take: the planner's own path", pp_split_may_take(false, false, false, 0.0));
+        check("split may take: the planner's k pick (pp-k not set)", pp_split_may_take(false, false, false, 2.0));
+        check("split leaves: --moe pp-path", !pp_split_may_take(true, false, false, 0.0));
+        check("split leaves: the pp-check=2 rotation's option", !pp_split_may_take(false, true, false, 0.0));
+        check("split leaves: --moe pp-k with a multiplier", !pp_split_may_take(false, false, true, 1.0));
+        check("split may take: --moe pp-k=0", pp_split_may_take(false, false, true, 0.0));
+    }
     printf(g_fail ? "\npp_decide tests: %d failed\n" : "\npp_decide tests: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

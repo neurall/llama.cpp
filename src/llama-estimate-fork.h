@@ -949,6 +949,12 @@ static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2,
 // Does a prompt call stream into the cache's blocks (cstream)? Forced: --moe pp-path=cstream, or under staging=0 a forced stream, mix, layer parallel or k arm (their
 // own pick streams the same way, below). Forced layer parallel was missing: it ran without the stream into the blocks, so its graph was built as a plain stream
 // (OLMoE two cards 2026-12-14: 267 forced lp calls, none built as layer parallel). Not forced: staging=0 and neither chain.
+// The dense split may take a prompt call from its one-card path only when nobody forced that path: not --moe pp-path, not this call's
+// --moe pp-check=2 option (a rotated k arm ran as the split, so the k arms were never measured: GLM 3.0bit, 140 tokens, "k1" ran dense),
+// and not a predictor multiplier the user set with --moe pp-k.
+static inline bool pp_split_may_take(bool path_flag, bool call_forced, bool k_flag, double k_mult) {
+    return !(path_flag || call_forced || (k_flag && k_mult > 0.0));
+}
 static inline bool pp_call_streams_into_blocks(const char * force, bool no_staging, bool chain, bool dec) {
     if (force) {
         return strcmp(force, "cstream") == 0 ||
