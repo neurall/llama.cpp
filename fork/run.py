@@ -7529,6 +7529,7 @@ def cmd_build(a):
              "-DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=ON "
              + ("" if a.release else dev_cuda_archs_flag()) + (f"-DGGML_CUDA_FA_QUANTS='{a.fa_quants.replace(',', ';')}' " if getattr(a, "fa_quants", None) and not a.release else "-UGGML_CUDA_FA_QUANTS ") +   # -U: a reduced list from an earlier --fa-quants must not stay in the cache
              f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF "
+             + ("" if a.release else "-DLLAMA_USE_PREBUILT_UI=OFF ") +   # a dev build needs no UI: an old commit asks for prebuilt assets under its own build number, finds none and the build fails
              "-DCMAKE_EXE_LINKER_FLAGS=\"$SLD -pthread\" -DCMAKE_SHARED_LINKER_FLAGS=\"$SLD\" -DCMAKE_MODULE_LINKER_FLAGS=\"$SLD\" && "
              + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity test-backend-ops " + " ".join(dict.fromkeys(a.targets + gate_tests))))   # test-backend-ops: built for hand runs, not run here (GPU, many minutes)
     lk = queue_lock(wait=True)   # no build while a benchmark runs (a build takes the CPU the measurements use)
@@ -7567,8 +7568,6 @@ def cmd_build(a):
     hc = "/p/bw/tools/ccache-host"   # the image's ccache 3.7.7 passes every .cu file through uncached ("unsupported source language"); the host's 4.9.1 with its own loader and libs caches nvcc
     if os.path.exists(hc + "/wrap.sh"):
         docker += ["-v", f"{hc}:/hostcc:ro", "-v", f"{hc}/wrap.sh:/usr/bin/ccache:ro"]
-    if os.environ.get("HF_UI_VERSION"):   # an old commit looks up its UI assets under its own build number, which has none: this names a version that has
-        docker += ["-e", "HF_UI_VERSION=" + os.environ["HF_UI_VERSION"]]
     docker += ["llama-rel-el8", "bash", "-c", inner]
     t0 = time.time()
     with open(log, "w") as lf:
