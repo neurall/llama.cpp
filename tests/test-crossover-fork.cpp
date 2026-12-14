@@ -1,176 +1,372 @@
-// Crossover tests of the prompt planner (user 2026-12-14: "crossover unittests with synthetic inputs, part of the unit tests, calling the real planner and real
-// estimators"). Synthetic machines and models go through the real metrics builder (pp_metrics_for), every path is priced by the real estimators
-// (llama-estimate-fork.h), and the engine's own decision function (pp_decide, the one llama_moe_cache_pp_decide_fork runs) picks. Per profile the call size
-// doubles from 16 to 64k tokens; printed: each path's time, the estimators' best, the planner's pick, and where each changes (the crossovers).
-// Checked:
-//  - warm (every path known at this size, no spread): the pick is the estimators' best at every size, so the planner's crossovers are the estimators' own;
-//    the only rules allowed to differ are named in allowed() below;
-//  - the pinned cases of the no-fetch override and the pipeline (Qwen3.6 12k drop, 2026-12-07 / 12-14).
-// Cold picks (nothing known) are printed with their regret against the estimators' best: the R1 rules decide there.
-#include "../src/llama-estimate-fork.h"
+// The planner's crossover picks (fork/docs/planner-crossovers.md, fork/crosstest.py X2-X5) in closed loop, CPU only: a simulated server starts from a
+// cold state and runs requests; the engine's own pick code decides each one, the arm that ran learns as the engine learns, and the times are the
+// measured ones of real runs (sources by each case), with noise. The crossover audit of Qwen3.8 IQ4_XS (cold_split_first_tested, 2026-11-25) left
+// X2-X5 unverified: the planner never ran the other arm. Each check asks (a) after its trials the pick is within 5% of the faster arm, (b) the other
+// arm is tried, or, where by design it never is, every pick is the faster arm on the measured numbers, (c) no decision treats an untimed arm as known.
+// build: cmake --build <dir> --target test-crossover-fork;  run: ctest -R test-crossover-fork
+// standalone: g++ -std=c++17 -O2 tests/test-crossover-fork.cpp -o /tmp/test-crossover-fork && /tmp/test-crossover-fork
+#include "../src/llama-estimate-fork.h"   // pp_path_rules, pp_pick (X2, X3); llama-rls-fork.h with it (dsf_pick: X4)
+#include "../src/llama-splitplan-fork.h" // dsplit_xtrial_start, dsplit_xtrial_verdict (X5)
 
-#include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 
-static int g_fail = 0;
-static void check(const char * what, bool ok) { if (!ok) { printf("FAIL %s\n", what); g_fail++; } }
-
-static const char * pname(int p) {
-    static char buf[16];
-    switch (p) {
-        case PP_RING: return "stream"; case PP_MIX: return "mix"; case PP_CHAIN: return "chain"; case PP_DEC: return "dec"; case PP_LP: return "lp"; case PP_DENSE: return "dense";
-        default: snprintf(buf, sizeof(buf), "k%d", 1 << (p - PP_K)); return buf;
-    }
+static int n_failed = 0;
+static void check(const char * what, bool ok, double v) {
+    printf("  %-100s %s  (%.3f)\n", what, ok ? "OK" : "FAILED", v);
+    if (!ok) { n_failed++; }
 }
 
-struct profile {
+// X4: one card against the dense split (dsf_pick), priced as dsf_plan prices a request: the prompt pass and the rest of the request's cells (its
+// decode tokens) as a second pass of the horizon ("2 passes left, stake 2" in the logged plans), the one-card arm from the moe-cache's model of
+// the path (an RLS from its cold prior, as llama_moe_cache_pp_one_draw_fork hands it over), the split from its own RLS (the plan's modelled
+// split per token as its prior, dsf_plan), the passes measured at this size from the runs so far (g_buckets), the fill owed until the split's
+// first pass. Six requests of the same prompt from a cold state, 200 seeds of 3% noise (the repeat spread of a pass, RLS_S2_0's source).
+struct x4_case {
     const char * name;
-    pp_machine hw;
-    pp_model md;
-    bool no_staging = true;   // the engine's default (staging=0)
+    double T, T2, U;             // the prompt pass, the request's decode cells (the horizon's second pass), the expert upload (s)
+    double one_c, one_w;         // one card's pass: the first request (cold) and the later ones (s)
+    double spl_c, spl_w;         // the split's pass, the same (s)
+    double fill;                 // the fill the split owes before its first pass (s)
+    double bench_us, mc_us, split_us, ratio;   // the bench's one-card compute, the moe-cache's cold prior, the plan's split, per token (us); the plan's split/one ratio
+    char first;                  // the arm the logged plan picked on the first request
+    double log_one, log_split;   // the logged plan's first-request means of its first pass (s), 0: none logged
+    bool one_ran = false;        // one card ran once before (the logged first request): the six requests start from there
 };
 
-// one call: the candidates and their estimated times, as the engine builds them (llama_moe_cache_pp_decide_fork)
-struct call {
-    pp_decide_in in;
-    pp_sums sums{ (size_t) PP_KN, 1 };
-    double est[PP_PATHS] = {};
-};
-static void build(call & c, const profile & pf, double n) {
-    const size_t cards = std::max<size_t>(1, pf.hw.vram_gb.size());
-    c.sums = pp_sums((size_t) PP_KN, cards);
-    pp_metrics m = pp_metrics_for(pf.hw, pf.md, n, &c.sums);
-    m.chunk_us = 0.0;
-    const bool has_slower = cards > 1;
-    pp_decide_in & in = c.in;
-    in = pp_decide_in();
-    in.pm = m;
-    in.no_staging = pf.no_staging;
-    in.home_all = pp_home_holds_all(c.sums, has_slower);
-    in.cells = n;
-    auto put = [&](int p, double t) { in.cand[p] = true; c.est[p] = std::max(m.comp_us_tok * n, t); };
-    put(PP_RING, estimate_fullstream_time_per_token(m) * n);
-    if (pf.no_staging && has_slower) { put(PP_LP, estimate_layerparallel_time(m)); }
-    if (has_slower && n * pf.md.used >= pf.md.experts) { put(PP_MIX, estimate_mix_time_per_token(m) * n); }
-    put(PP_CHAIN, estimate_router_time_per_token(m) * n);
-    if (pf.hw.cpu_gbs > 0.0) { put(PP_DEC, estimate_decodechain_time(m)); }
-    for (int i = 0; pp_k_arms_apply(c.sums) && i < PP_KN && (double) pf.md.used * (1 << i) < pf.md.experts; ++i) { put(PP_K + i, estimate_predictor_time_per_token(m, i, 1.3) * n); }
-}
-static int best_of(const call & c, const bool * ok) {
-    int b = -1;
-    for (int p = 0; p < PP_PATHS; ++p) { if (c.in.cand[p] && (!ok || ok[p]) && (b < 0 || c.est[p] < c.est[b])) { b = p; } }
-    return b;
-}
-// a warm pick may differ from the estimators' best only by these named rules
-static const char * allowed(const pp_decide_in & in, const double * est, const pp_decide_out & o, int best) {
-    if (in.pm.n < PP_MIN_BATCH && (o.path == PP_CHAIN || o.path == PP_DEC)) { return "under the GPU's smallest expert batch: a chain"; }
-    if (in.no_staging && in.home_all && in.cand[PP_LP] && o.path == PP_LP) { return "every card holds its layers' experts: layer parallel, no copies"; }
-    if (o.path == PP_CHAIN && in.all_resident && in.no_fetch_override) { return "no-fetch override"; }
-    if (best >= 0 && est[o.path] <= est[best] * 1.0001) { return "tie"; }
-    return nullptr;
-}
-
-static void sweep(const profile & pf) {
-    printf("\n## %s\n%7s", pf.name, "tokens");
-    const int show[] = { PP_RING, PP_MIX, PP_CHAIN, PP_DEC, PP_LP, PP_K, PP_K + 1, PP_K + 2 };
-    for (int p : show) { printf(" %9s", pname(p)); }
-    printf("  %-7s %-7s %-7s %s\n", "best", "warm", "cold", "cold regret");
-    int prev_best = -1, prev_warm = -1, n_x = 0, n_xw = 0;
-    std::string xs;
-    // the chains' calculated crossover, as the engine's dec_max: the largest pass where a chain's estimate beats the stream's
-    double dmax = 0.0;
-    for (double n = 1; n <= 65536; n *= 2) {
-        call c; build(c, pf, n);
-        const double ch = std::min(c.in.cand[PP_CHAIN] ? c.est[PP_CHAIN] : 1e30, c.in.cand[PP_DEC] ? c.est[PP_DEC] : 1e30);
-        if (ch < c.est[PP_RING]) { dmax = n; }
-    }
-    for (double n = 16; n <= 65536; n *= 2) {
-        call c; build(c, pf, n);
-        const int best = best_of(c, nullptr);
-        // warm: every path known here, its mean its estimate, no spread, many calls of this size
-        pp_decide_in w = c.in;
-        for (int p = 0; p < PP_PATHS; ++p) { w.mu[p] = c.est[p]; w.var[p] = 0.0; w.kn[p] = w.cand[p]; w.runs[p] = w.cand[p] ? 5 : 0; }
-        w.R = 20.0; w.xo = 256.0; w.sw_in = true; w.sw_decides = true;
-        const pp_decide_out ow = pp_decide(w);
-        // cold: nothing ran, the spread as wide as the mean
-        pp_decide_in k = c.in;
-        for (int p = 0; p < PP_PATHS; ++p) { k.mu[p] = c.est[p]; k.var[p] = c.est[p] * c.est[p]; }
-        k.R = 1.0; k.xo = pp_r1_crossover(32.0, dmax, true);   // cold, but the compute measured (a pass ran at another size)
-        const pp_decide_out ok = pp_decide(k);
-        printf("%7.0f", n);
-        for (int p : show) { if (c.in.cand[p]) { printf(" %9.0f", c.est[p] / 1e3); } else { printf(" %9s", "-"); } }
-        printf("  %-7s %-7s %-7s %+.0f%%\n", pname(best), pname(ow.path), pname(ok.path), 100.0 * (c.est[ok.path] / c.est[best] - 1.0));
-        if (ow.path != best) {
-            const char * why = allowed(w, c.est, ow, best);
-            if (!why) {
-                char msg[256];
-                snprintf(msg, sizeof(msg), "%s at %.0f tokens: warm planner picked %s (%.0f ms), the estimators' best is %s (%.0f ms)", pf.name, n, pname(ow.path),
-                         c.est[ow.path] / 1e3, pname(best), c.est[best] / 1e3);
-                check(msg, false);
+static void x4_sims() {
+    // Qwen3.8 IQ4_XS on two 3090s. The plan's inputs from cold_split_first_tested-qni4.server.log (2026-11-25): upload 1.41 s, one card 2.32 +- 0.84 s
+    // at 13782 tokens (the bench cap: 168.3 us a token, +-36%), moe-cache stream prior 23455 ms (1600 us a token over the upload), split prior 139.9 us
+    // a token, ratio 0.83, fill 0.08 s owed; the split's passes 5.44 s cold, 5.01 s warm (rel_multissd4-qni4: 2750 t/s for the call). One card at
+    // 13782: 2113-2241 t/s cold, 2410-2460 warm (pv2_winmove_sync-pv2-qni4-on, poolv2_ff-pv2-qni4-on/off, one card alone, 2026-11-22).
+    // At 3536 (rel_multissd4-qni4-io, 2026-11-20): one card 2313 t/s, the split's pass 1991 t/s and its fill 0.12 s, streaming upload 1.40 s.
+    // Two Vulkan cards at 13782 (rel_tuners_take_turns-vk-qni4-i, 2026-11-18): request 1 ran one card (8.30 s a pass), request 2 the split on its
+    // prior (one x 0.89 = 7.35 s, upload 1.43 s, fill 0.08 s), which took 10.49 s a pass (1314 t/s): from there.
+    const x4_case cases[] = {
+        { "Qwen3.8 IQ4_XS 13782 (the split 11-13% faster)", 13782, 1024, 1.41, 13782 / 2125.0, 13782 / 2440.0, 5.44, 5.01, 0.18, 168.3, 1600, 139.9, 0.83, 'S', 2.32, 1.93 },
+        { "Qwen3.8 IQ4_XS 3536 (one card 16% faster)",        3536, 1024, 1.40, 3536 / 2313.0,  3536 / 2313.0,  3540 / 1991.0, 3540 / 1991.0, 0.12, 168.3, 1600, 139.9, 0.83, '1', 0, 0 },
+        { "Qwen3.8 IQ4_XS 13782 two Vulkan cards (one card 26% faster)", 13782, 1024, 1.43, 8.30, 8.30, 10.49, 10.49, 0.08, 0, 1600, 139.9, 0.89, 'S', 8.30, 7.35, true },
+    };
+    const double s = 1e6;
+    for (const auto & k : cases) {
+        int good = 0, other_ran = 0, b_ok = 0, bad_known = 0, first_ok = 0;
+        double p_one = 0, p_split = 0;   // request 1's means as priced (the same in every seed: nothing ran yet)
+        std::string seq1;
+        for (int seed = 1; seed <= 200; ++seed) {
+            std::mt19937 rng(seed); std::normal_distribution<double> g(0.0, 1.0);
+            dsf_rls one, split;
+            { const double th0[4] = { 0, k.mc_us, 0, 1 }, fl[4] = { 64 * k.mc_us, 0, 0, 0 }; rls_init(one, 4, th0, fl); }
+            { const double th0[4] = { 0, k.split_us, 1, 1 }, fl[4] = { 64 * k.split_us, 0, 0, 0 }; rls_init(split, 4, th0, fl); }
+            double sum1 = 0, sum2 = 0; int n1 = 0, n2 = 0; bool owed = k.fill > 0;
+            if (k.one_ran) { const double phi[4] = { 1, k.T, 0, k.U * s }; rls_update(one, phi, k.one_c * s); sum1 = k.one_c * s; n1 = 1; }
+            int lost = 0, lost_late = 0; bool ran[2] = {}, right = true;
+            std::string seq;
+            for (int r = 0; r < 6; ++r) {
+                std::vector<dsf_arm_pass> passes;
+                for (const double T : { k.T, k.T2 }) {
+                    const double phi[4] = { 1, T, 0, k.U * s };
+                    dsf_arm_pass q; q.T = T; q.U = k.U * s;
+                    q.mu1 = rls_pred(one, phi, &q.v1); q.kn1 = rls_known(one, q.mu1, q.v1); q.n1 = one.n;
+                    if (split.n > 0) { q.mu2 = rls_pred(split, phi, &q.v2); }
+                    if (T == k.T && n1 > 0) { q.m1 = sum1 / n1; q.nm1 = n1; }
+                    if (T == k.T && n2 > 0) { q.m2 = sum2 / n2; q.nm2 = n2; }
+                    passes.push_back(q);
+                }
+                dsf_call dc; dc.c_one_bench = k.bench_us; dc.ratio = dsf_prior_ratio(k.ratio, 1.0, false); dc.split_prior = split.n == 0; dc.split = &split; dc.seen_before = r + (k.one_ran ? 1 : 0);
+                if (owed) { dc.f_mu = k.fill * s; dc.f_v = k.fill * k.fill * s * s; }
+                const dsf_pick_out o = dsf_pick(passes, dc);
+                if (r == 0) { p_one = o.mu1_0 / s; p_split = o.mu2_0 / s; }
+                bad_known += (o.known1 && n1 == 0) || (o.known2 && n2 == 0);   // (c): an arm that never ran here is never known here
+                const double b1 = r == 0 ? k.one_c : k.one_w, b2 = (r == 0 ? k.spl_c : k.spl_w) + (owed ? k.fill : 0.0);
+                const bool slow = o.choice == 1 ? b2 > 1.05 * b1 : b1 > 1.05 * b2;
+                right = right && (o.choice == 1 ? b2 <= b1 : b1 <= b2);
+                lost += slow; lost_late += slow && r >= 2;
+                seq += o.choice ? 'S' : '1';
+                ran[o.choice] = true;
+                const double phi[4] = { 1, k.T, 0, k.U * s }, f = 1.0 + 0.03 * g(rng);
+                if (o.choice == 1) { const double t = (r == 0 ? k.spl_c : k.spl_w) * f; rls_update(split, phi, t * s); sum2 += t * s; n2++; owed = false; }
+                else               { const double t = b1 * f;                            rls_update(one, phi, t * s);   sum1 += t * s; n1++; }
             }
+            good += lost <= 1 && lost_late == 0;
+            other_ran += ran[0] && ran[1];
+            b_ok += (ran[0] && ran[1]) || right;
+            first_ok += seq[0] == k.first;
+            if (seed == 1) { seq1 = seq; }
         }
-        if (c.est[ok.path] > c.est[best] * 1.10) {   // cold with the compute measured: within 10% of the estimators' best
-            char msg[256];
-            snprintf(msg, sizeof(msg), "%s at %.0f tokens: cold planner picked %s (%.0f ms), the estimators' best is %s (%.0f ms), R1 crossover %.0f", pf.name, n, pname(ok.path),
-                     c.est[ok.path] / 1e3, pname(best), c.est[best] / 1e3, k.xo);
-            check(msg, false);
+        char what[300];
+        if (k.log_one > 0) {
+            snprintf(what, sizeof what, "X4 %s: request 1 priced as logged: one card %.2f s (log %.2f), split %.2f (log %.2f)", k.name, p_one, k.log_one, p_split, k.log_split);
+            check(what, std::fabs(p_one / k.log_one - 1) < 0.02 && std::fabs(p_split / k.log_split - 1) < 0.02, p_one);
         }
-        if (prev_best >= 0 && best != prev_best) { ++n_x; xs += std::string(xs.empty() ? "" : ", ") + pname(prev_best) + "->" + pname(best) + " at " + std::to_string((int) n); }
-        if (prev_warm >= 0 && ow.path != prev_warm && c.est[ow.path] < c.est[prev_warm] * 0.999) { ++n_xw; }   // a tie is no crossover
-        prev_best = best; prev_warm = ow.path;
+        snprintf(what, sizeof what, "X4 %s: first pick as logged (%c), seed 1 runs %s (1 one card, S split)", k.name, k.first, seq1.c_str());
+        check(what, first_ok == 200, first_ok);
+        snprintf(what, sizeof what, "X4 %s: (a) at most one losing request, none from the third, in 95%% of seeds", k.name);
+        check(what, good >= 190, good);
+        // (b): the other arm runs, or (one card never tried at 13782: stake 2 against one card at the split / 0.83, its mirror) every pick is the faster arm
+        snprintf(what, sizeof what, "X4 %s: (b) the other arm tried in %d of 200 seeds, else every pick the faster arm", k.name, other_ran);
+        check(what, b_ok == 200, b_ok);
+        snprintf(what, sizeof what, "X4 %s: (c) no pick takes an arm that never ran here as known", k.name);
+        check(what, bad_known == 0, bad_known);
     }
-    printf("crossovers: estimators %d (%s), warm planner %d\n", n_x, xs.empty() ? "none" : xs.c_str(), n_xw);
+}
+
+// X2 (the stream against the chains and the k arms) and X3 (the stream alone against the stream with the mix): the moe-cache planner's own rules and
+// pick (pp_path_rules, pp_pick: llama-estimate-fork.h, as llama_moe_cache_pp_decide_fork calls them). A reason that says "known here" names the pick
+// as the lowest mean among the paths that ran here at comparable features (rls_known): a path that never ran that way is no such pick.
+static bool claims_known(const char * why) { return std::strstr(why, "known here") != nullptr; }
+
+// Two plans as logged, every path's mean and spread from the plan line ("plan: prompt call of N tokens ...", ms).
+static void x23_replays() {
+    double mu[PP_PATHS], var[PP_PATHS];
+    bool ok[PP_PATHS], kn[PP_PATHS], known[PP_PATHS], tonly[PP_PATHS];
+    int runs[PP_PATHS];
+    auto clear = [&] { for (int p = 0; p < PP_PATHS; ++p) { mu[p] = var[p] = 0.0; ok[p] = kn[p] = false; runs[p] = 0; } };
+    auto arm = [&](int p, double m_ms, double sd_ms) { ok[p] = true; mu[p] = m_ms * 1e3; var[p] = sd_ms * sd_ms * 1e6; };
+    // Qwen3.8 IQ4_XS on two 3090s, the first prompt call (cold_split_first_tested-qni4.server.log, 2026-11-25): 13782 tokens, nothing ran yet (n=0 on
+    // every path), R1's crossover 256 (max-batch 51, the chain's calculated 763 capped at 256). Logged: "picked stream, layer parallel", the reason
+    // "lowest mean among the paths known here" - none was: the mix's 22639 ms was the lowest mean, but a trial only past PP_MIX_COLD.
+    for (const bool sw : { false, true }) {
+        clear();
+        arm(PP_RING, 23455, 22120); arm(PP_MIX, 22639, 22082); arm(PP_CHAIN, 22760, 22086); arm(PP_DEC, 44773, 31727);
+        arm(PP_K, 23865, 22151); for (int i = 1; i <= 5; ++i) { arm(PP_K + i, 23876, 22152); }
+        arm(PP_LP, 22640, 22082);
+        pp_path_rules(13782, 256, sw, false, mu, runs, kn, ok, known, tonly);
+        const pp_pick_out o = pp_pick(mu, var, ok, known, tonly, 1, nullptr);
+        char what[300];
+        snprintf(what, sizeof what, "X2/X3 replay Qwen3.8 IQ4_XS 13782 cold (router switch %s): layer parallel as logged, no trial", sw ? "on" : "off");
+        check(what, o.pick == PP_LP && !o.trial, o.pick);
+        snprintf(what, sizeof what, "X2/X3 replay Qwen3.8 IQ4_XS 13782 cold (router switch %s): (c) no path known here, the reason says none is: \"%s\"", sw ? "on" : "off", o.why);
+        check(what, !claims_known(o.why), 0);
+    }
+    // Qwen3.6 on two cards, 1280 tokens after the dense split ran this size (split_variant_measured-qwen36-2cards-expertcache-on.server.log): the prompt
+    // chain n=1, the rest n=0, the split's passes per variant all 0 (not run yet). Logged: "stream variant stream, not the drawn stream, mix", then the
+    // reason "lowest mean among the paths known here": the split variant rule took it, no mean and no known path.
+    {
+        clear();
+        arm(PP_RING, 3726, 3576); arm(PP_MIX, 3565, 3572); arm(PP_CHAIN, 3750, 2768); arm(PP_DEC, 7129, 5054);
+        arm(PP_K, 3766, 3579); arm(PP_K + 1, 3771, 3579); arm(PP_K + 2, 3773, 3579); arm(PP_K + 3, 3774, 3579); arm(PP_K + 4, 3775, 3579);
+        arm(PP_LP, 3565, 3572);
+        runs[PP_CHAIN] = 1;
+        const double took[3] = { 0.0, 0.0, 0.0 };
+        pp_path_rules(1280, 58, false, false, mu, runs, kn, ok, known, tonly);
+        const pp_pick_out o = pp_pick(mu, var, ok, known, tonly, 1, took);
+        // since the split's variant pick weighs estimates (an untried variant only where its estimate is not above the best measured one, the lowest
+        // first when none ran): the mix (3565 ms, lowest with layer parallel, first in order), the drawn path itself, no trial
+        check("X3 replay Qwen3.6 1280 after a dense split: the untried variant with the lowest estimate (the mix), no trial", o.pick == PP_MIX && !o.trial, o.pick);
+        char what[300];
+        snprintf(what, sizeof what, "X3 replay Qwen3.6 1280 after a dense split: (c) the reason names the split's variant rule, no mean: \"%s\"", o.why);
+        check(what, !claims_known(o.why) && std::strstr(o.why, "lowest mean") == nullptr, 0);
+    }
+}
+
+// In closed loop: requests of one size from a cold state on one card with a slower second card (the mix's), the dense split not taking the call.
+// Each path's model is an RLS built as pp_rls builds it: th0 = (0, compute per token, 1, 1) over phi = (1, n, n x a x cells, the path's calculated
+// upload), the attention feature left 0; the compute is the logged guess (1600 us a token) until a pass measured it (105 us a token, the same log),
+// and a never-run path is built again when it moved; a never-run mix or k arm takes the stream's posterior once the stream ran (pp_rls); the paths
+// that never ran are priced by the last prior's miss at this size (rls_prior_cal, the same compute only); the path that ran learns its time (3% noise).
+// The calculated uploads per pass are the 13782-token plan's (stream 1405 ms, mix 589, prompt chain 710, decode chain 22722, k x1 1815, k x2-x32 1826).
+struct x23_case {
+    const char * name;
+    double n, cold, warm;   // the stream's pass, the first request and the later ones (s)
+    double r_mix, r_k;      // the mix's and the k arms' pass over the stream's
+    bool mix_tried;         // (b): the mix must be tried (it is faster, or within 5%: a run settles it)
+};
+
+static void x23_sims() {
+    const double c_guess = 1600.0, c_meas = 105.0, s = 1e6;
+    double Up[PP_PATHS] = {};
+    Up[PP_RING] = 1405e3; Up[PP_MIX] = 589e3; Up[PP_CHAIN] = 710e3; Up[PP_DEC] = 22722e3; Up[PP_K] = 1815e3;
+    for (int i = 1; i <= 5; ++i) { Up[PP_K + i] = 1826e3; }
+    bool cand[PP_PATHS] = {};
+    for (const int p : { (int) PP_RING, (int) PP_MIX, (int) PP_CHAIN, (int) PP_DEC }) { cand[p] = true; }
+    for (int i = 0; i <= 5; ++i) { cand[PP_K + i] = true; }
+    // Qwen3.8 IQ4_XS one card at 13782: 6.49 s cold, 5.65 s warm (pv2_winmove_sync-pv2-qni4-on and poolv2_ff, one card alone, 2026-11-22); the k arms
+    // 14% slower (planner-crossovers.md, qni4 forced cells: stream -> k -14%, loses all six); the mix 2% faster at 16k (stream -> mix: wins 16k cold and
+    // warm). At 3536: one card 2313 t/s (rel_multissd4-qni4-io). The mix 18% faster there (Qwen3.8 IQ3 1.5-4.5k: +18-47%, the engine's PP_MIX_COLD
+    // rows) or 1.88x slower at 13782 (MiMo 12k: 495 against 933 t/s): the same model's times with another model's mix ratio, the two sides of X3.
+    const x23_case cases[] = {
+        { "Qwen3.8 IQ4_XS 13782: k 14% slower, the mix 2% faster", 13782, 6.49, 5.65, 0.98, 1.14, true },
+        { "Qwen3.8 IQ4_XS 13782: the mix 1.88x slower (MiMo 12k's ratio)", 13782, 6.49, 5.65, 1.88, 1.14, false },
+        { "Qwen3.8 IQ4_XS 3536: the mix 18% faster (Qwen3.8 IQ3's ratio)", 3536, 3536 / 2313.0, 3536 / 2313.0, 1 / 1.18, 1.14, true },
+    };
+    const int NR = 12;
+    for (const auto & k : cases) {
+        int late_ok = 0, bad_why = 0, mix_ran = 0, k_ran = 0, chain_ran = 0, worst_lost = 0, one_lost = 0, worst_k = 0;
+        std::string seq1;
+        for (int seed = 1; seed <= 200; ++seed) {
+            std::mt19937 rng(seed); std::normal_distribution<double> g(0.0, 1.0);
+            dsf_rls arm[PP_PATHS];
+            double built[PP_PATHS] = {}, c = c_guess, cal = 0.0, cal_c = 0.0;
+            bool c_measured = false, ran[PP_PATHS] = {};
+            int lost = 0, lost_late = 0, lost_k = 0;
+            std::string seq;
+            for (int r = 0; r < NR; ++r) {
+                double mu[PP_PATHS] = {}, var[PP_PATHS] = {}, cal_on[PP_PATHS] = {};
+                bool ok[PP_PATHS] = {}, kn[PP_PATHS] = {}, known[PP_PATHS], tonly[PP_PATHS];
+                int runs[PP_PATHS] = {};
+                for (int p = 0; p < PP_PATHS; ++p) {
+                    if (!cand[p]) { continue; }
+                    if (arm[p].k == 0 || (arm[p].n == 0 && c != built[p])) {
+                        const double th0[4] = { 0.0, c, 1.0, 1.0 }, fl[4] = { 64.0 * c, 0.0, 0.0, 0.0 };
+                        rls_init(arm[p], 4, th0, fl); built[p] = c;
+                    }
+                    if ((p == PP_MIX || p >= PP_K) && arm[p].n == 0 && arm[PP_RING].n > 0) { arm[p] = arm[PP_RING]; arm[p].n = 0; arm[p].nis = 1.0; }
+                    const double phi[4] = { 1.0, k.n, 0.0, Up[p] };
+                    mu[p] = std::max(c_measured ? c * k.n : 0.0, rls_pred(arm[p], phi, &var[p]));
+                    ok[p] = true;
+                }
+                int ns[PP_PATHS];
+                for (int p = 0; p < PP_PATHS; ++p) { ns[p] = cand[p] ? arm[p].n : 1; }
+                rls_prior_cal(mu, var, ns, PP_PATHS, cal, built, cal_c);
+                for (int p = 0; p < PP_PATHS; ++p) {
+                    cal_on[p] = ns[p] == 0 ? (cal > 0.0 && built[p] == cal_c ? cal : 1.0) : 0.0;
+                    kn[p] = rls_known(arm[p], mu[p], var[p]); runs[p] = arm[p].n;
+                }
+                pp_path_rules(k.n, 256, false, false, mu, runs, kn, ok, known, tonly);
+                const pp_pick_out o = pp_pick(mu, var, ok, known, tonly, r + 1, nullptr);
+                bad_why += claims_known(o.why) && !known[o.pick];
+                const double base = r == 0 ? k.cold : k.warm;
+                auto t_of = [&](int p) { return base * (p == PP_MIX ? k.r_mix : p >= PP_K ? k.r_k : p == PP_RING ? 1.0 : 2.66); };   // the chains: the decode chain's 266%
+                double best = t_of(PP_RING);
+                for (int p = 0; p < PP_PATHS; ++p) { if (cand[p] && p != PP_CHAIN) { best = std::min(best, t_of(p)); } }   // the prompt chain: not measured on this model
+                const int pk = o.pick;
+                const bool slow = pk < 0 || t_of(pk) > 1.05 * best;
+                lost += slow; lost_late += slow && r >= NR - 4; lost_k += slow && pk >= PP_K && pk < PP_K + PP_KN;
+                seq += pk == PP_RING ? 'S' : pk == PP_MIX ? 'M' : pk == PP_CHAIN ? 'C' : pk == PP_DEC ? 'D' : pk >= PP_K ? (char) ('0' + pk - PP_K) : '?';
+                if (pk < 0) { continue; }
+                ran[pk] = true;
+                const double took = t_of(pk) * (1.0 + 0.03 * g(rng)) * s, phi[4] = { 1.0, k.n, 0.0, Up[pk] };
+                if (cal_on[pk] > 0.0 && mu[pk] > 0.0) { cal = took / (mu[pk] / cal_on[pk]); cal_c = built[pk]; }   // it ran on its prior: the prior's miss prices the never-run arms
+                rls_update(arm[pk], phi, took);
+                c = c_meas; c_measured = true;   // a pass measured the compute
+            }
+            late_ok += lost_late == 0;
+            mix_ran += ran[PP_MIX]; chain_ran += ran[PP_CHAIN] || ran[PP_DEC];
+            bool any_k = false;
+            for (int i = 0; i < PP_KN; ++i) { any_k = any_k || ran[PP_K + i]; }
+            k_ran += any_k;
+            worst_lost = std::max(worst_lost, lost); one_lost += lost <= 1; worst_k = std::max(worst_k, lost_k);
+            if (seed == 1) { seq1 = seq; }
+        }
+        char what[300];
+        snprintf(what, sizeof what, "X2/X3 %s: (a) the last 4 of %d requests within 5%% of the best path, in 95%% of seeds (seed 1 runs %s; S stream, M mix, 0-5 k x1-x32)", k.name, NR, seq1.c_str());
+        check(what, late_ok >= 190, late_ok);
+        // the k arms take the stream's posterior and its spread (the cold first pass in it), so a k arm that never ran stays a wide unknown: each is tried
+        // once the calls of this size so far make its stake pay, k x1 first. The doc's X2 target: at most one trial per size band per process.
+        snprintf(what, sizeof what, "X2/X3 %s: at most one request lost (a slower path's trial) in 95%% of seeds; the most in a seed %d", k.name, worst_lost);
+        check(what, one_lost >= 190, one_lost);
+        // the k arms are one ladder (the stream with 2^i x a token's picks staged): a rung that lost says the next is no better bet, so in no seed more
+        // than one request goes to a slower k arm (the doc's X2 target: at most one trial per size band per process)
+        snprintf(what, sizeof what, "X2 %s: in every seed at most one request lost to a k arm", k.name);
+        check(what, worst_k <= 1, worst_k);
+        if (k.mix_tried) {
+            snprintf(what, sizeof what, "X3 %s: (b) the never-run mix tried in every seed", k.name);
+            check(what, mix_ran == 200, mix_ran);
+        }
+        snprintf(what, sizeof what, "X2 %s: (b) the chains past the crossover never run (R1: no trial there); a k arm ran in %d of 200 seeds", k.name, k_ran);
+        check(what, chain_ran == 0, chain_ran);
+        snprintf(what, sizeof what, "X2/X3 %s: (c) no reason calls a pick known here that is not", k.name);
+        check(what, bad_why == 0, bad_why);
+    }
+}
+
+// X5: the dense split alone against the dense split with experts on the helper, the paired trial of dsplit_expert_trial_impl (its phases as there: 2 the
+// dense split alone, 1 a share on trial, 5 the pair's reference pass, 3 settled) with its own start and verdict (dsplit_xtrial_start, dsplit_xtrial_verdict).
+// Qwen3.8 IQ4_XS on two 3090s, 13782 tokens (cold_split_first_tested-qni4.server.log, 2026-11-25): the dense split alone 353.1 us/token, the helper idle
+// 3065 ms of the 4866 ms pass, all experts would add 2563 ms, start 50% (its even share); the experts pass at 50% took 343.1 (2.8% faster), and the
+// request ended before the pair's reference pass: no verdict, X5 unverified. The grid's experts at 16k: 10% faster (planner-crossovers.md, SE +10%).
+// A pass's time over the helper's share f: linear to the even share, past it the helper is the long pole (GLM 3.0 12k: 16.9 s at 100% against 12.6 s
+// at 50%, x1.34); its idle falls to 0 at the even share. 1% noise a pass. The other side, no slower pair measured on this model: the same plan with
+// the experts passes slower. Only the start and the verdict are the engine's code: the phase and wait steps below copy dsplit_expert_trial_impl's, so a
+// bug in the engine's own steps would not fail here (shortcut: extract its per-pass step, state in and out, when those steps change).
+struct x5_case { const char * name; double v0, gain; };   // the dense split alone (us/token); the experts pass at the even share: v0 x (1 - gain)
+
+static void x5_sims() {
+    const double T = 13782, xw0 = 3065, extra = 2563, ev = 0.5;
+    {   // (c) on the verdict alone: an experts pass never timed (0) is never judged faster
+        const dsplit_xverdict vd = dsplit_xtrial_verdict(0.0, 353.1, { 0.5 }, { 0.3 }, [] { return std::vector<double>{ 0.5, 0.5 }; });
+        check("X5 (c) an experts pass that was never timed is not judged faster", !vd.better && !vd.more, vd.f[0]);
+    }
+    const x5_case cases[] = {
+        { "Qwen3.8 IQ4_XS 13782 as logged (the experts 2.8% faster)", 353.1, 1 - 343.1 / 353.1 },
+        { "Qwen3.8 IQ4_XS 16k (the experts 10% faster)",               353.1, 0.10 },
+        { "Qwen3.8 IQ4_XS 13782, the experts 10% slower (the other side)", 353.1, -0.10 },
+    };
+    const int NP = 40;
+    for (const auto & k : cases) {
+        auto v_of = [&](double f) { const double ve = k.v0 * (1 - k.gain); return f <= ev ? k.v0 + (ve - k.v0) * f / ev : ve * (1 + 0.68 * (f - ev) / (1 - ev)); };
+        const double best = std::min(k.v0, v_of(ev));
+        int late_ok = 0, early_verdict = 0, bad_pair = 0, started = 0;
+        std::string seq1;
+        for (int seed = 1; seed <= 200; ++seed) {
+            std::mt19937 rng(seed); std::normal_distribution<double> g(0.0, 1.0);
+            int phase = 2, wait = 1, first_verdict = -1;
+            double ref_v = 0.0, exp_v = 0.0, f = 0.0, late = 0.0, last_v = 0.0, last_fh = 0.0;
+            std::vector<double> exp_f, exp_idle;
+            bool tried = false;
+            std::string seq;
+            for (int p = 0; p < NP; ++p) {
+                const double fh = f, v = v_of(fh) * (1 + 0.01 * g(rng)), span = T * v / 1e3;
+                const double idle = fh > 0 ? 0.63 * std::max(0.0, 1 - fh / ev) : xw0 / (T * k.v0 / 1e3);
+                if (p >= NP - 16) { late += v_of(fh) / 16; }
+                seq += fh <= 0 ? '0' : fh >= ev - 1e-9 ? 'E' : 'e';
+                if (fh <= 0 && phase == 5) {   // the pair's reference pass: the verdict on the experts pass before it
+                    ref_v = v;
+                    bad_pair += !(last_fh > 0 && exp_v == last_v && exp_v > 0);   // (c): both passes of the pair timed, the experts pass right before
+                    const dsplit_xverdict vd = dsplit_xtrial_verdict(exp_v, ref_v, exp_f, exp_idle, [&] { return std::vector<double>{ ev, 1 - ev }; });
+                    phase = vd.phase; if (vd.wait >= 0) { wait = vd.wait; }
+                    f = vd.f[0];
+                    if (first_verdict < 0) { first_verdict = p; }
+                } else if (fh <= 0) {          // the dense split alone
+                    ref_v = ref_v > 0 && phase == 2 ? 0.5 * (ref_v + v) : v;
+                    phase = 2;
+                    if (--wait <= 0) {
+                        if (idle * span < 0.05 * span) { wait = 8; }
+                        else {
+                            bool capped = false;
+                            const double st = dsplit_xtrial_start(idle * span, extra, ev, &capped);
+                            if (st < 0.02) { wait = 8; } else { f = st; phase = 1; tried = true; }
+                        }
+                    }
+                } else if (!(phase == 3 && --wait > 0)) {   // an experts pass: judged at the reference pass after it (settled shares: every 8th)
+                    exp_v = v; exp_f = { fh }; exp_idle = { idle };
+                    f = 0.0; phase = 5;
+                }
+                last_v = v; last_fh = fh;
+            }
+            late_ok += late <= 1.05 * best;
+            started += tried;
+            early_verdict += first_verdict >= 0 && first_verdict <= 3;
+            if (seed == 1) { seq1 = seq; }
+        }
+        char what[300];
+        snprintf(what, sizeof what, "X5 %s: (a) the last 16 of %d passes within 5%% of the best share, in 95%% of seeds (seed 1: %s; 0 alone, e/E experts under/at the even share)", k.name, NP, seq1.c_str());
+        check(what, late_ok >= 190, late_ok);
+        snprintf(what, sizeof what, "X5 %s: (b) the helper idles 63%%: the experts tried and judged by the fourth pass in every seed", k.name);
+        check(what, started == 200 && early_verdict == 200, early_verdict);
+        snprintf(what, sizeof what, "X5 %s: (c) every verdict on a pair with both passes timed", k.name);
+        check(what, bad_pair == 0, bad_pair);
+    }
+}
+
+// pp_call_teaches: a call under PP_MIN_BATCH (a chain by rule) teaches no arm, the prompt chain included (rc3c Qwen4 8 GB: the 4-token call after a 13k prompt
+// priced the next 13k prompt on the prompt chain at 4.2 s, it took 10.8 s). The old rule (n1 >= PP_MIN_BATCH || path == PP_CHAIN) let the chain learn from it.
+static void teach_rule() {
+    check("a 4-token call teaches nothing", !pp_call_teaches(4.0), 4);
+    check("a 2-token start call teaches nothing", !pp_call_teaches(2.0), 2);
+    check("a 32-token pass teaches", pp_call_teaches(32.0), 32);
+    check("a 1963-token pass teaches", pp_call_teaches(1963.0), 1963);
 }
 
 int main() {
-    // PC1-like: two 3090s (links 26 and 6.4 GB/s), 101 GB pinned RAM, SSD 6 GB/s, CPU 40 GB/s over expert weights
-    auto pc1 = [](double v0, double v1, double comp) {
-        pp_machine h; h.ssd_gbs = 6.0; h.cpu_gbs = 40.0; h.ram_gb = 101.0; h.link_gbs = { 26.0, 6.4 }; h.vram_gb = { v0, v1 }; h.comp_us_tok = { comp, comp };
-        h.router_wait_us_layer = 300.0; return h;
-    };
-    std::vector<profile> pfs;
-    { profile p{ "Kimi K3.1-like, PC1 two cards (most experts in RAM and on the SSD)", pc1(18, 18, 6000), {} };
-      p.md.layers = 61; p.md.experts = 384; p.md.used = 8; p.md.expert_bytes = 22e6; p.md.heat_skew = 0.6; pfs.push_back(p); }
-    { profile p{ "Qwen3.6-like, PC1 two cards (every expert resident)", pc1(18, 18, 120), {} };
-      p.md.layers = 40; p.md.experts = 256; p.md.used = 8; p.md.expert_bytes = 1.6e6; pfs.push_back(p); }
-    { profile p{ "DeepSeek-like, one 8 GB laptop card (link 12 GB/s, 28 GB RAM, SSD 3 GB/s)", {}, {} };
-      p.hw.ssd_gbs = 3.0; p.hw.cpu_gbs = 30.0; p.hw.ram_gb = 28.0; p.hw.link_gbs = { 12.0 }; p.hw.vram_gb = { 6.0 }; p.hw.comp_us_tok = { 4000 }; p.hw.router_wait_us_layer = 300.0;
-      p.md.layers = 60; p.md.experts = 256; p.md.used = 8; p.md.expert_bytes = 8.6e6; p.md.heat_skew = 0.6; pfs.push_back(p); }
-    { profile p{ "OLMoE-like, 1.5 GB card, link 2 GB/s (emulated)", {}, {} };
-      p.hw.ssd_gbs = 6.0; p.hw.cpu_gbs = 40.0; p.hw.ram_gb = 8.0; p.hw.link_gbs = { 2.0 }; p.hw.vram_gb = { 1.5 }; p.hw.comp_us_tok = { 150 }; p.hw.router_wait_us_layer = 100.0;
-      p.md.layers = 16; p.md.experts = 64; p.md.used = 8; p.md.expert_bytes = 3.4e6; p.md.heat_skew = 0.4; pfs.push_back(p); }
-    for (const auto & p : pfs) { sweep(p); }
-
-    // pinned: every expert resident on two cards. The pipeline leaves only layer parallel, the no-fetch override must keep it (Qwen3.6 12k drop: the override
-    // forced the prompt chain over the pipeline's layer parallel, 8918 -> 7980 i/s, 2026-12-14)
-    {
-        call c; build(c, pfs[1], 12288);
-        pp_decide_in in = c.in;
-        for (int p = 0; p < PP_PATHS; ++p) { in.mu[p] = c.est[p]; in.kn[p] = in.cand[p]; in.runs[p] = in.cand[p] ? 5 : 0; }
-        in.R = 20; in.sw_in = in.sw_decides = true; in.pipe_on = true; in.all_resident = true;
-        check("all resident, pipeline on: layer parallel", pp_decide(in).path == PP_LP);
-        in.pipe_on = false;
-        check("all resident, two cards: layer parallel (each card its own layers, nothing copied)", pp_decide(in).path == PP_LP);
-    }
-    // pinned: the overrides on their own
-    {
-        const char * why = "";
-        check("pool-v2 takes the prompt chain to the stream", pp_after_overrides(PP_CHAIN, true, false, true, &why) == PP_RING);
-        check("pool-v2 keeps the decode chain", pp_after_overrides(PP_DEC, true, false, true, &why) == PP_DEC);
-        check("all resident: the stream becomes one batched graph", pp_after_overrides(PP_RING, false, true, true, &why) == PP_CHAIN);
-        check("all resident: layer parallel stays", pp_after_overrides(PP_LP, false, true, true, &why) == PP_LP);
-        check("--moe pp-nofetch=0: the stream stays", pp_after_overrides(PP_RING, false, true, false, &why) == PP_RING);
-    }
-    {   // the rotation (--moe pp-check=2): one card never gets the mix or layer parallel (a forced layer parallel crashed one-card servers), two cards get all six
-        int call = 0; std::string one, two;
-        for (int i = 0; i < 8; ++i) { const char * o = pp_rot_option(call, false); one += o ? o : "planner"; one += " "; }
-        call = 0;
-        for (int i = 0; i < 6; ++i) { const char * o = pp_rot_option(call, true); two += o ? o : "planner"; two += " "; }
-        check("rotation on one card: planner, stream, chain, dec, again", one == "planner stream chain dec planner stream chain dec ");
-        check("rotation on two cards: all six options", two == "planner stream chain dec mix lp ");
-    }
-    printf(g_fail ? "\ncrossover tests: %d failed\n" : "\ncrossover tests: all passed\n", g_fail);
-    return g_fail ? 1 : 0;
+    teach_rule();
+    x23_replays();
+    x23_sims();
+    x4_sims();
+    x5_sims();
+    printf("%s\n", n_failed ? "FAILED" : "all passed");
+    return n_failed ? 1 : 0;
 }

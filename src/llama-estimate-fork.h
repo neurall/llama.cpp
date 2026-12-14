@@ -924,7 +924,7 @@ static inline const char * pp_rot_option(int & call, bool has_slower) {
     return nullptr;
 }
 // ---- the whole prompt-path decision of the learned planner, pure (user 2026-12-14: crossover unit tests with synthetic inputs, part of the unit tests) ----
-// llama_moe_cache_pp_decide_fork fills the inputs from the cache and its learned state and runs exactly this; tests/test-crossover-fork.cpp runs it over synthetic
+// llama_moe_cache_pp_decide_fork fills the inputs from the cache and its learned state and runs exactly this; tests/test-pp-decide-fork.cpp runs it over synthetic
 // machines and models and checks every pick against the estimators and every switch against the crossover. Order: the candidates, the planner's rules
 // (pp_path_rules), the staging=0 strike-outs, the pool's refusals, the pipeline, the router/stream switch, the pick (pp_pick), then the two overrides that
 // replace the picked path: pool-v2 (no prompt chain, mix, layer parallel or k arm on its heap) and the no-fetch override (every expert resident: one batched graph).

@@ -1,0 +1,176 @@
+// Crossover tests of the prompt planner (user 2026-12-14: "crossover unittests with synthetic inputs, part of the unit tests, calling the real planner and real
+// estimators"). Synthetic machines and models go through the real metrics builder (pp_metrics_for), every path is priced by the real estimators
+// (llama-estimate-fork.h), and the engine's own decision function (pp_decide, the one llama_moe_cache_pp_decide_fork runs) picks. Per profile the call size
+// doubles from 16 to 64k tokens; printed: each path's time, the estimators' best, the planner's pick, and where each changes (the crossovers).
+// Checked:
+//  - warm (every path known at this size, no spread): the pick is the estimators' best at every size, so the planner's crossovers are the estimators' own;
+//    the only rules allowed to differ are named in allowed() below;
+//  - the pinned cases of the no-fetch override and the pipeline (Qwen3.6 12k drop, 2026-12-07 / 12-14).
+// Cold picks (nothing known) are printed with their regret against the estimators' best: the R1 rules decide there.
+#include "../src/llama-estimate-fork.h"
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+static int g_fail = 0;
+static void check(const char * what, bool ok) { if (!ok) { printf("FAIL %s\n", what); g_fail++; } }
+
+static const char * pname(int p) {
+    static char buf[16];
+    switch (p) {
+        case PP_RING: return "stream"; case PP_MIX: return "mix"; case PP_CHAIN: return "chain"; case PP_DEC: return "dec"; case PP_LP: return "lp"; case PP_DENSE: return "dense";
+        default: snprintf(buf, sizeof(buf), "k%d", 1 << (p - PP_K)); return buf;
+    }
+}
+
+struct profile {
+    const char * name;
+    pp_machine hw;
+    pp_model md;
+    bool no_staging = true;   // the engine's default (staging=0)
+};
+
+// one call: the candidates and their estimated times, as the engine builds them (llama_moe_cache_pp_decide_fork)
+struct call {
+    pp_decide_in in;
+    pp_sums sums{ (size_t) PP_KN, 1 };
+    double est[PP_PATHS] = {};
+};
+static void build(call & c, const profile & pf, double n) {
+    const size_t cards = std::max<size_t>(1, pf.hw.vram_gb.size());
+    c.sums = pp_sums((size_t) PP_KN, cards);
+    pp_metrics m = pp_metrics_for(pf.hw, pf.md, n, &c.sums);
+    m.chunk_us = 0.0;
+    const bool has_slower = cards > 1;
+    pp_decide_in & in = c.in;
+    in = pp_decide_in();
+    in.pm = m;
+    in.no_staging = pf.no_staging;
+    in.home_all = pp_home_holds_all(c.sums, has_slower);
+    in.cells = n;
+    auto put = [&](int p, double t) { in.cand[p] = true; c.est[p] = std::max(m.comp_us_tok * n, t); };
+    put(PP_RING, estimate_fullstream_time_per_token(m) * n);
+    if (pf.no_staging && has_slower) { put(PP_LP, estimate_layerparallel_time(m)); }
+    if (has_slower && n * pf.md.used >= pf.md.experts) { put(PP_MIX, estimate_mix_time_per_token(m) * n); }
+    put(PP_CHAIN, estimate_router_time_per_token(m) * n);
+    if (pf.hw.cpu_gbs > 0.0) { put(PP_DEC, estimate_decodechain_time(m)); }
+    for (int i = 0; pp_k_arms_apply(c.sums) && i < PP_KN && (double) pf.md.used * (1 << i) < pf.md.experts; ++i) { put(PP_K + i, estimate_predictor_time_per_token(m, i, 1.3) * n); }
+}
+static int best_of(const call & c, const bool * ok) {
+    int b = -1;
+    for (int p = 0; p < PP_PATHS; ++p) { if (c.in.cand[p] && (!ok || ok[p]) && (b < 0 || c.est[p] < c.est[b])) { b = p; } }
+    return b;
+}
+// a warm pick may differ from the estimators' best only by these named rules
+static const char * allowed(const pp_decide_in & in, const double * est, const pp_decide_out & o, int best) {
+    if (in.pm.n < PP_MIN_BATCH && (o.path == PP_CHAIN || o.path == PP_DEC)) { return "under the GPU's smallest expert batch: a chain"; }
+    if (in.no_staging && in.home_all && in.cand[PP_LP] && o.path == PP_LP) { return "every card holds its layers' experts: layer parallel, no copies"; }
+    if (o.path == PP_CHAIN && in.all_resident && in.no_fetch_override) { return "no-fetch override"; }
+    if (best >= 0 && est[o.path] <= est[best] * 1.0001) { return "tie"; }
+    return nullptr;
+}
+
+static void sweep(const profile & pf) {
+    printf("\n## %s\n%7s", pf.name, "tokens");
+    const int show[] = { PP_RING, PP_MIX, PP_CHAIN, PP_DEC, PP_LP, PP_K, PP_K + 1, PP_K + 2 };
+    for (int p : show) { printf(" %9s", pname(p)); }
+    printf("  %-7s %-7s %-7s %s\n", "best", "warm", "cold", "cold regret");
+    int prev_best = -1, prev_warm = -1, n_x = 0, n_xw = 0;
+    std::string xs;
+    // the chains' calculated crossover, as the engine's dec_max: the largest pass where a chain's estimate beats the stream's
+    double dmax = 0.0;
+    for (double n = 1; n <= 65536; n *= 2) {
+        call c; build(c, pf, n);
+        const double ch = std::min(c.in.cand[PP_CHAIN] ? c.est[PP_CHAIN] : 1e30, c.in.cand[PP_DEC] ? c.est[PP_DEC] : 1e30);
+        if (ch < c.est[PP_RING]) { dmax = n; }
+    }
+    for (double n = 16; n <= 65536; n *= 2) {
+        call c; build(c, pf, n);
+        const int best = best_of(c, nullptr);
+        // warm: every path known here, its mean its estimate, no spread, many calls of this size
+        pp_decide_in w = c.in;
+        for (int p = 0; p < PP_PATHS; ++p) { w.mu[p] = c.est[p]; w.var[p] = 0.0; w.kn[p] = w.cand[p]; w.runs[p] = w.cand[p] ? 5 : 0; }
+        w.R = 20.0; w.xo = 256.0; w.sw_in = true; w.sw_decides = true;
+        const pp_decide_out ow = pp_decide(w);
+        // cold: nothing ran, the spread as wide as the mean
+        pp_decide_in k = c.in;
+        for (int p = 0; p < PP_PATHS; ++p) { k.mu[p] = c.est[p]; k.var[p] = c.est[p] * c.est[p]; }
+        k.R = 1.0; k.xo = pp_r1_crossover(32.0, dmax, true);   // cold, but the compute measured (a pass ran at another size)
+        const pp_decide_out ok = pp_decide(k);
+        printf("%7.0f", n);
+        for (int p : show) { if (c.in.cand[p]) { printf(" %9.0f", c.est[p] / 1e3); } else { printf(" %9s", "-"); } }
+        printf("  %-7s %-7s %-7s %+.0f%%\n", pname(best), pname(ow.path), pname(ok.path), 100.0 * (c.est[ok.path] / c.est[best] - 1.0));
+        if (ow.path != best) {
+            const char * why = allowed(w, c.est, ow, best);
+            if (!why) {
+                char msg[256];
+                snprintf(msg, sizeof(msg), "%s at %.0f tokens: warm planner picked %s (%.0f ms), the estimators' best is %s (%.0f ms)", pf.name, n, pname(ow.path),
+                         c.est[ow.path] / 1e3, pname(best), c.est[best] / 1e3);
+                check(msg, false);
+            }
+        }
+        if (c.est[ok.path] > c.est[best] * 1.10) {   // cold with the compute measured: within 10% of the estimators' best
+            char msg[256];
+            snprintf(msg, sizeof(msg), "%s at %.0f tokens: cold planner picked %s (%.0f ms), the estimators' best is %s (%.0f ms), R1 crossover %.0f", pf.name, n, pname(ok.path),
+                     c.est[ok.path] / 1e3, pname(best), c.est[best] / 1e3, k.xo);
+            check(msg, false);
+        }
+        if (prev_best >= 0 && best != prev_best) { ++n_x; xs += std::string(xs.empty() ? "" : ", ") + pname(prev_best) + "->" + pname(best) + " at " + std::to_string((int) n); }
+        if (prev_warm >= 0 && ow.path != prev_warm && c.est[ow.path] < c.est[prev_warm] * 0.999) { ++n_xw; }   // a tie is no crossover
+        prev_best = best; prev_warm = ow.path;
+    }
+    printf("crossovers: estimators %d (%s), warm planner %d\n", n_x, xs.empty() ? "none" : xs.c_str(), n_xw);
+}
+
+int main() {
+    // PC1-like: two 3090s (links 26 and 6.4 GB/s), 101 GB pinned RAM, SSD 6 GB/s, CPU 40 GB/s over expert weights
+    auto pc1 = [](double v0, double v1, double comp) {
+        pp_machine h; h.ssd_gbs = 6.0; h.cpu_gbs = 40.0; h.ram_gb = 101.0; h.link_gbs = { 26.0, 6.4 }; h.vram_gb = { v0, v1 }; h.comp_us_tok = { comp, comp };
+        h.router_wait_us_layer = 300.0; return h;
+    };
+    std::vector<profile> pfs;
+    { profile p{ "Kimi K3.1-like, PC1 two cards (most experts in RAM and on the SSD)", pc1(18, 18, 6000), {} };
+      p.md.layers = 61; p.md.experts = 384; p.md.used = 8; p.md.expert_bytes = 22e6; p.md.heat_skew = 0.6; pfs.push_back(p); }
+    { profile p{ "Qwen3.6-like, PC1 two cards (every expert resident)", pc1(18, 18, 120), {} };
+      p.md.layers = 40; p.md.experts = 256; p.md.used = 8; p.md.expert_bytes = 1.6e6; pfs.push_back(p); }
+    { profile p{ "DeepSeek-like, one 8 GB laptop card (link 12 GB/s, 28 GB RAM, SSD 3 GB/s)", {}, {} };
+      p.hw.ssd_gbs = 3.0; p.hw.cpu_gbs = 30.0; p.hw.ram_gb = 28.0; p.hw.link_gbs = { 12.0 }; p.hw.vram_gb = { 6.0 }; p.hw.comp_us_tok = { 4000 }; p.hw.router_wait_us_layer = 300.0;
+      p.md.layers = 60; p.md.experts = 256; p.md.used = 8; p.md.expert_bytes = 8.6e6; p.md.heat_skew = 0.6; pfs.push_back(p); }
+    { profile p{ "OLMoE-like, 1.5 GB card, link 2 GB/s (emulated)", {}, {} };
+      p.hw.ssd_gbs = 6.0; p.hw.cpu_gbs = 40.0; p.hw.ram_gb = 8.0; p.hw.link_gbs = { 2.0 }; p.hw.vram_gb = { 1.5 }; p.hw.comp_us_tok = { 150 }; p.hw.router_wait_us_layer = 100.0;
+      p.md.layers = 16; p.md.experts = 64; p.md.used = 8; p.md.expert_bytes = 3.4e6; p.md.heat_skew = 0.4; pfs.push_back(p); }
+    for (const auto & p : pfs) { sweep(p); }
+
+    // pinned: every expert resident on two cards. The pipeline leaves only layer parallel, the no-fetch override must keep it (Qwen3.6 12k drop: the override
+    // forced the prompt chain over the pipeline's layer parallel, 8918 -> 7980 i/s, 2026-12-14)
+    {
+        call c; build(c, pfs[1], 12288);
+        pp_decide_in in = c.in;
+        for (int p = 0; p < PP_PATHS; ++p) { in.mu[p] = c.est[p]; in.kn[p] = in.cand[p]; in.runs[p] = in.cand[p] ? 5 : 0; }
+        in.R = 20; in.sw_in = in.sw_decides = true; in.pipe_on = true; in.all_resident = true;
+        check("all resident, pipeline on: layer parallel", pp_decide(in).path == PP_LP);
+        in.pipe_on = false;
+        check("all resident, two cards: layer parallel (each card its own layers, nothing copied)", pp_decide(in).path == PP_LP);
+    }
+    // pinned: the overrides on their own
+    {
+        const char * why = "";
+        check("pool-v2 takes the prompt chain to the stream", pp_after_overrides(PP_CHAIN, true, false, true, &why) == PP_RING);
+        check("pool-v2 keeps the decode chain", pp_after_overrides(PP_DEC, true, false, true, &why) == PP_DEC);
+        check("all resident: the stream becomes one batched graph", pp_after_overrides(PP_RING, false, true, true, &why) == PP_CHAIN);
+        check("all resident: layer parallel stays", pp_after_overrides(PP_LP, false, true, true, &why) == PP_LP);
+        check("--moe pp-nofetch=0: the stream stays", pp_after_overrides(PP_RING, false, true, false, &why) == PP_RING);
+    }
+    {   // the rotation (--moe pp-check=2): one card never gets the mix or layer parallel (a forced layer parallel crashed one-card servers), two cards get all six
+        int call = 0; std::string one, two;
+        for (int i = 0; i < 8; ++i) { const char * o = pp_rot_option(call, false); one += o ? o : "planner"; one += " "; }
+        call = 0;
+        for (int i = 0; i < 6; ++i) { const char * o = pp_rot_option(call, true); two += o ? o : "planner"; two += " "; }
+        check("rotation on one card: planner, stream, chain, dec, again", one == "planner stream chain dec planner stream chain dec ");
+        check("rotation on two cards: all six options", two == "planner stream chain dec mix lp ");
+    }
+    printf(g_fail ? "\npp_decide tests: %d failed\n" : "\npp_decide tests: all passed\n", g_fail);
+    return g_fail ? 1 : 0;
+}

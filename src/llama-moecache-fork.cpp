@@ -23886,7 +23886,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     for (const auto & l : mc->layers) { all_sl.push_back(l.expert_slot); }
     static const bool nofetch_opt = [] { const char * e = moe_opt("pp-nofetch"); return !e || atoi(e) != 0; }();   // --moe pp-nofetch=0: no no-fetch override
     const bool all_res = moe_all_resident_fork(all_sl);
-    {   // the decision itself is pure (pp_decide, llama-estimate-fork.h): tests/test-crossover-fork.cpp runs the same function on synthetic machines
+    {   // the decision itself is pure (pp_decide, llama-estimate-fork.h): tests/test-pp-decide-fork.cpp runs the same function on synthetic machines
         pp_decide_in di;
         di.pm = pm;
         for (int p = 0; p < PP_PATHS; ++p) {
