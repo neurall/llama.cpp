@@ -7073,9 +7073,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_cells_fork((uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all); }
     // a prompt call (several tokens, at most one with logits) never computes cache misses on the CPU, and it decides per call how far its cache path pays (the pass planner below asks)
+    // a nested draft call (inside the target's pass hook) leaves the target's prompt call on: setting it off ended the target's call after its first pass
+    // (stream flag cleared, ring back to its smallest, misses computed on the CPU: W10 Inkling 12k passes 2-4 at 64 t/s against 634 for pass 1)
     struct prompt_call_guard {
-        explicit prompt_call_guard(bool on) { llama_moe_cache_prompt_call_fork(on); }
-        ~prompt_call_guard() { llama_moe_cache_prompt_call_fork(false); }
+        bool mine;
+        prompt_call_guard(bool on, bool nested) : mine(!nested) { if (mine) { llama_moe_cache_prompt_call_fork(on); } }
+        ~prompt_call_guard() { if (mine) { llama_moe_cache_prompt_call_fork(false); } }
     } prompt_guard([&] {
         size_t n_out = 0;
         for (const auto & t : batch_inp.tokens) { n_out += t.output ? 1 : 0; }
@@ -7087,7 +7090,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // A verify call of a draft window (a few tokens, all with logits) is no such call (call_is_pass): it took the prompt path, its planner and
         // log lines, 10-20 ms a call against 7 ms for a token (Qwen4 16k, two cards, n-gram drafts, 2026-12-12: 85 against 136 o/s)
         return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && pass_call && !cparams.embeddings)) && !cparams.ctx_other;
-    }());
+    }(), nested);
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_decide_fork(n_tokens_all, n_ubatch_lim); }
     if (!nested) { g_decode_n_tokens = n_tokens_all; }
     // fork: the dense split sizes its ranges against the one-card limit (no card gets more than it, ds_plan); a pass of a call sized pass by pass
