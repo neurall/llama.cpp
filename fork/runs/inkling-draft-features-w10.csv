@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+inkling-12k,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
+inkling-12k-draft-features-on-card,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+inkling-12k-draft-features-host-copies,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,--env LLAMA_DFLASH_DEV=0

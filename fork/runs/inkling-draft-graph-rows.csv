@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+inkling-16k,ink2m,2,pfbest1k,1024,,
+inkling-16k-draft-features-from-pass-graph,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+inkling-16k-draft-features-buffer-of-one-pass,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe draft-graph-rows=0,
+inkling-16k-draft-features-host-copies,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,--env LLAMA_DFLASH_DEV=0

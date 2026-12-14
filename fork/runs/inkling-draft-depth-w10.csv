@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+inkling-12k-draft-features-from-pass-graph-window-auto,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe spec-log=1,
+inkling-12k-draft-features-from-pass-graph-depth-2,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe tgt-park=0 --moe spec-depth=2 --moe spec-log=1,
+inkling-12k-draft-features-from-pass-graph-depth-3,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe tgt-park=0 --moe spec-depth=3 --moe spec-log=1,
+inkling-12k-draft-features-from-pass-graph-depth-4,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe tgt-park=0 --moe spec-depth=4 --moe spec-log=1,
+inkling-12k-draft-features-from-pass-graph-depth-5,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe tgt-park=0 --moe spec-depth=5 --moe spec-log=1,

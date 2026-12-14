@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+inkling-16k-dense-split-forced,ink2m,2,pfbest1k,1024,--moe dense-split=1,
+inkling-16k-dense-split-forced-draft-features-from-pass-graph,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe dense-split=1,
+inkling-16k-dense-split-forced-draft-features-buffer-of-one-pass,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe dense-split=1 --moe draft-graph-rows=0,
+inkling-16k-dense-split-forced-draft-features-host-copies,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe dense-split=1,--env LLAMA_DFLASH_DEV=0

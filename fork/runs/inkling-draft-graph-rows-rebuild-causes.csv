@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+inkling-16k-draft-features-from-pass-graph-rebuild-causes,ink2m,4,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,--env LLAMA_GRAPH_WHY=1

@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+inkling-16k-draft-features-from-pass-graph-kernel-trace,ink2m,1,pfbest1k,256,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,"--wrap ""nsys profile --trace=cuda --sample=none --cpuctxsw=none --cuda-graph-trace=node -o /home/o/.claude/jobs/44ecfe4e/tmp/ink_draft_nsys --force-overwrite=true"""

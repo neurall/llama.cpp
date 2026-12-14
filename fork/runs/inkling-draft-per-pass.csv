@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+inkling-16k,ink2m,2,pfbest1k,1024,,
+inkling-16k-draft-features-pass-by-pass,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+inkling-16k-draft-features-after-the-call,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe draft-per-pass=0,

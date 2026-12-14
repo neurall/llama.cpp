@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+inkling-16k,ink2m,2,pfbest1k,1024,,
+inkling-16k-draft,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+inkling-16k-draft-last-512-prompt-rows,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe draft-prompt-rows=512,
+inkling-16k-draft-last-2048-prompt-rows,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe draft-prompt-rows=2048,
+inkling-16k-draft-catch-up-calls-of-2048-rows,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe draft-ubatch=2048,
+inkling-16k-draft-catch-up-calls-of-16384-rows,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe draft-ubatch=16384,
+inkling-16k-draft-features-read-on-card,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,--env LLAMA_DFLASH_DEV=1

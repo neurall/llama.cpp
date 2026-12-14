@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+inkling-12k,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
+inkling-12k-draft,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+inkling-12k-draft-last-512-prompt-rows,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe draft-prompt-rows=512,
+inkling-12k-draft-last-2048-prompt-rows,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe draft-prompt-rows=2048,

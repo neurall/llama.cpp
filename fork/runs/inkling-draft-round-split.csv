@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+inkling-16k-draft-features-from-pass-graph-round-split,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe spec-log=1,
+inkling-16k-draft-features-host-copies-round-split,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark --moe spec-log=1,--env LLAMA_DFLASH_DEV=0
