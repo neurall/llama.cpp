@@ -56,6 +56,10 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include <windows.h>
 #endif
 
+// fork (common/speculative.cpp, no header edits): a draft's side work beside the target's verify decode (--moe draft-overlap)
+void common_speculative_overlap_start_fork(common_speculative * spec);
+void common_speculative_overlap_join_fork(common_speculative * spec);
+
 LLAMA_API void llama_kv_fit_out_fork(uint32_t n_out);   // fork: llama-context.cpp (no header edit), the answer tokens of the next llama_kv_fit_select
 
 LLAMA_API void llama_dsplit_request_cells_fork(int64_t n);   // llama-dsplit-fork.cpp (no header edit)
@@ -5191,11 +5195,13 @@ private:
         int ret = 0;
         g_spec_rt.mark(spec_round_time_fork::BATCH);
         queue_tasks.yield_to_queue([&]() {
+            common_speculative_overlap_start_fork(spec.get());   // fork, --moe draft-overlap: the draft's side work runs beside this decode
             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
             g_spec_rt.mark(spec_round_time_fork::VERIFY);
             if (ret == 0 && has_output) {
                 llama_synchronize(ctx_tgt);
             }
+            common_speculative_overlap_join_fork(spec.get());
             g_spec_rt.mark(spec_round_time_fork::SYNC);
         });
         g_spec_rt.mark(spec_round_time_fork::YIELD);
