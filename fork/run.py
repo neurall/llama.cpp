@@ -9356,17 +9356,22 @@ def best_prev(model, test, build, asked=0):
 OURS_REF_PLAIN = " and coalesce(args,'') not like '%sim-vram%' and coalesce(args,'') not like '%sim-ram%' and coalesce(args,'') not like '%--fork off%'"   # a stock cell's reference is a full-machine run of ours: not a simulated small card, not our stock-like baseline
 
 
-def run_cards(args, gpu_log):
-    """cards a run could use: the devices of -dev/--device when given (the process still sees, and gpu_log still logs, both cards), else the cards gpu_log
-    logged (one util_avg= per card; CUDA_VISIBLE_DEVICES hides the others from the logger too); 0 when unknown. par_gpus is the planner's pick, not the restriction"""
+def run_cards(args, gpu_log, env=""):
+    """cards a run could use: CUDA_VISIBLE_DEVICES set before the command (runs.env JSON, or `--env CUDA_VISIBLE_DEVICES=1` in runs.repro: rows of it often logged
+    no gpu_log), else the devices of -dev/--device (the process still sees, and gpu_log still logs, both cards), else the cards gpu_log logged (one util_avg= per
+    card); 0 when unknown. par_gpus is the planner's pick, not the restriction"""
+    v = re.search(r"CUDA_VISIBLE_DEVICES\"?\s*[:=]\s*\"?([\d,]+)", env or "")
+    if v: return len([d for d in v[1].split(",") if d])
     m = re.search(r"(?:^|\s)(?:-dev|--device)\s+(\S+)", args or "")
     if m: return len([d for d in m[1].split(",") if d and d.lower() != "none"])
     return (gpu_log or "").count("util_avg=")
 
 
 assert run_cards("-np 1 -dev CUDA0 -c 4096", "gpu0: util_avg=1% | gpu1: util_avg=2%") == 1 and run_cards("-dev CUDA0,CUDA1", "") == 2 and run_cards("-np 1 -devd CUDA1", "gpu0: util_avg=1% | gpu1: util_avg=2%") == 2 \
-    and run_cards("--moe sim-vram=8192,sim-ram=31744", "gpu0: util_avg=91% | cpu: x") == 1 and run_cards(None, None) == 0
-CARDS_SQL = "run_cards(args, gpu_log)"   # an SQL function registered on the connection by pair_sql
+    and run_cards("--moe sim-vram=8192,sim-ram=31744", "gpu0: util_avg=91% | cpu: x") == 1 and run_cards(None, None) == 0 \
+    and run_cards("", "", '{"CUDA_DEVICE_ORDER":"PCI_BUS_ID","CUDA_VISIBLE_DEVICES":"1","X":"0"}') == 1 and run_cards("", "", "run.py cell --env CUDA_VISIBLE_DEVICES=0,1 t") == 2 \
+    and run_cards("", "gpu0: util_avg=1% | gpu1: util_avg=2%", "run.py cell --env CUDA_VISIBLE_DEVICES=0 t") == 1
+CARDS_SQL = "run_cards(args, gpu_log, coalesce(env,'') || ' ' || coalesce(repro,''))"   # an SQL function registered on the connection by pair_sql
 
 
 def pair_sql(c, rowid=None, model=None, test=None, build=None):
@@ -9374,7 +9379,7 @@ def pair_sql(c, rowid=None, model=None, test=None, build=None):
     cards used (gpu_log; a row that logged none passes). Every pairing (ours vs stock, vs best, older gainers) goes through it (user 2026-12-14: "not only pl but pl
     model and hw and gpucnt as some runs were restricted to 1 gpu"); the model is matched by each query itself. "" when the reference row is unknown"""
     try:
-        c.create_function("run_cards", 2, run_cards, deterministic=True)   # CARDS_SQL in this query and in the caller's, on the same connection
+        c.create_function("run_cards", 3, run_cards, deterministic=True)   # CARDS_SQL in this query and in the caller's, on the same connection
         r = c.execute(f"select hw, pl, {CARDS_SQL} from runs where rowid=?", (rowid,)).fetchone() if rowid else \
             c.execute(f"select hw, pl, {CARDS_SQL} from runs where model=? and test=? and build=? order by ts desc limit 1", (os.path.basename(model or ""), ALIASES.get(test, test), build)).fetchone() if build else None
     except Exception: return ""
@@ -9385,11 +9390,12 @@ def pair_sql(c, rowid=None, model=None, test=None, build=None):
 
 def _pair_sql_check():
     import sqlite3
-    c = sqlite3.connect(":memory:"); c.execute("create table runs(model, test, build, ts, hw, pl, gpu_log, args)")
+    c = sqlite3.connect(":memory:"); c.execute("create table runs(model, test, build, ts, hw, pl, gpu_log, args, env, repro)")
     two, one = "gpu0: util_avg=50% | gpu1: util_avg=51% | cpu: x", "gpu0: util_avg=91% | cpu: x"
     rows = [("ref", "pc1", "280+280", two, ""), ("same", "pc1", "280+280", two, "-np 1"), ("night", "pc1", "100+100", two, ""), ("onecard", "pc1", "280+280", one, ""),
             ("dev0", "pc1", "280+280", two, "-np 1 -dev CUDA0"), ("w10", "pc3", "280+280", two, ""), ("nolog", "pc1", "280+280", "", "")]
-    for b, hw, pl, g, a in rows: c.execute("insert into runs values('m', 't', ?, '2026-12-14', ?, ?, ?, ?)", (b, hw, pl, g, a))
+    for b, hw, pl, g, a in rows: c.execute("insert into runs values('m', 't', ?, '2026-12-14', ?, ?, ?, ?, '', '')", (b, hw, pl, g, a))
+    c.execute("""insert into runs values('m', 't', 'envone', '2026-12-14', 'pc1', '280+280', '', '', '{"CUDA_VISIBLE_DEVICES":"1"}', '')""")
     keep = {b for (b,) in c.execute("select build from runs where 1" + pair_sql(c, 1))}
     assert keep == {"ref", "same", "nolog"}, keep
     assert pair_sql(c, None) == "" and pair_sql(c, 999) == ""
