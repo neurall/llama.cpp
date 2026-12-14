@@ -1780,6 +1780,9 @@ static void ggml_backend_sched_card_roll(void) {   // under g_chain_mu
     g_card_gen++;
 }
 // The last complete measurement summed per card (returns the number of cards, 0 when there is none) and its generation.
+static std::atomic<bool> g_card_all{false};
+extern "C" { GGML_API void ggml_backend_sched_card_stats_all(bool on); }
+void ggml_backend_sched_card_stats_all(bool on) { g_card_all.store(on, std::memory_order_relaxed); }
 int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, long * gen) {
     std::lock_guard<std::mutex> lk(g_chain_mu);
     ggml_backend_sched_card_roll();
@@ -5397,10 +5400,14 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // A pass that streams into the cache's blocks (--moe staging=0) has no chain stamps: its expert splits start at the table read, not at a MUL_MAT_ID with an id
     // range. Without card stamps the dense split's balance saw no pass at all: no balance line, the token shares stayed where they started (GLM 3.0 12k, 2026-11-12)
     bool cs_pass = false;
+    // every multi-split pass of a prompt call while the caller asks for it (--moe pp-parts-all=1, ggml_backend_sched_card_stats_all): the planner's estimate
+    // replay needs each pass's kernel times, also of the stream from RAM and of passes with every expert on the card
+    // shortcut: those stamps reach the dense split's balance as well; a diagnostic switch for the planner lists, not for timed A/Bs
+    const bool all_pass = g_card_all.load(std::memory_order_relaxed) && ch_set < 0 && g_stamp_fn != NULL && !sched->callback_eval && sched->n_splits > 1;
     if (ch_set < 0 && g_stamp_fn != NULL && !sched->callback_eval && sched->n_splits > 1) {
         for (int j = 0; j < sched->n_splits && !cs_pass; j++) { cs_pass = splits[j].graph.n_nodes > 0 && ggml_sched_cs_split(splits[j].graph.nodes[0]); }
     }
-    if (card_stats && (ch_set >= 0 || cs_pass) && sched->n_splits <= GGML_SCHED_MAX_CARD_STAMPS && sched->n_backends <= GGML_SCHED_CARD_MAX_BE) {
+    if (card_stats && (ch_set >= 0 || cs_pass || all_pass) && sched->n_splits <= GGML_SCHED_MAX_CARD_STAMPS && sched->n_backends <= GGML_SCHED_CARD_MAX_BE) {
         std::lock_guard<std::mutex> lk(g_chain_mu);
         ggml_backend_sched_card_roll();
         if (g_card_live < 0) {

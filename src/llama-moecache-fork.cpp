@@ -21932,8 +21932,13 @@ static void pv2_early_refill(moe_cache * mc, int k) {   // cache lock held, sche
 void llama_moe_last_pass_fork(bool last) { g_last_pass.store(last, std::memory_order_relaxed); }
 
 bool llama_moe_cache_answer_step_fork() { return g_cache != nullptr && !g_prompt_call.load(std::memory_order_relaxed); }   // an expert cache is up and no prompt call runs
+extern "C" { GGML_API void ggml_backend_sched_card_stats_all(bool on); }
 void llama_moe_cache_prompt_call_fork(bool on) {
     if (on) { g_optime_call_t0 = ggml_time_us(); }
+    {   // --moe pp-parts-all=1: card stamps on every pass of a prompt call, for the estimate replay (ggml_backend_sched_card_stats_all; the planner lists only)
+        static const bool all = [] { const char * e = moe_opt("pp-parts-all"); return e && atoi(e) != 0; }();
+        if (all) { ggml_backend_sched_card_stats_all(on); }
+    }
     if (!on && g_cache) { cs_end(g_cache); }
     if (!on && g_cache && g_prompt_call.load(std::memory_order_relaxed)) { g_resdump_arm.store(1); }
     if (!on && g_cache && g_cache->v2.on && g_prompt_call.load(std::memory_order_relaxed)) {   // pool-v2: the switch to decode
