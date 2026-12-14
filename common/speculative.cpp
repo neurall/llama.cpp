@@ -4055,10 +4055,12 @@ common_speculative_init_result::common_speculative_init_result(
         // rows (8 bytes a vocab entry a token) stay within the draft's own weight size, at least 64 (a draft block batch); prompt features
         // go in chunks of n_ubatch (process()).
         {
-            const uint32_t ub = common_speculative_draft_ubatch(model_dft, cparams.n_ubatch);
+            const uint32_t ub = common_speculative_draft_ubatch(model_dft, cparams.n_ubatch, /* catch_up_rows = */ true);
             if (ub < cparams.n_ubatch) {
-                LOG_INF("%s: draft ubatch %u (target %u): vocab-wide rows %.1f MiB a token, draft weights %.0f MiB\n", __func__, ub, cparams.n_ubatch,
-                        llama_vocab_n_tokens(llama_model_get_vocab(model_dft)) * 8 / 1048576.0, llama_model_size(model_dft) / 1048576.0);
+                LOG_INF("%s: draft ubatch %u (target %u, draft weights %.0f MiB): %s\n", __func__, ub, cparams.n_ubatch, llama_model_size(model_dft) / 1048576.0,
+                        ub != common_speculative_draft_ubatch(model_dft, cparams.n_ubatch)
+                            ? "sized by its prompt catch-up rows, which make no logits"
+                            : "sized by vocab-wide rows");
                 cparams.n_ubatch = ub;
             }
         }
