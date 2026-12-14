@@ -30,6 +30,7 @@ bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.
 #include <iomanip>
 #include <map>
 #include <random>
+#include <thread>
 #include <cinttypes>
 
 #define SPC_DBG(fmt, ...) LOG_DBG("spec %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -226,6 +227,10 @@ struct common_speculative_impl {
     virtual void draft(common_speculative_draft_params_vec & dparams) = 0;
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
+
+    // fork, --moe draft-overlap=1: draft work that runs beside the target's verify decode (started right before it, joined right after it)
+    virtual void overlap_start() {}
+    virtual void overlap_join() {}
 
     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
@@ -1048,6 +1053,31 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     // inject target features from the target's device buffer instead of host copies (env LLAMA_DFLASH_DEV=0 disables)
     bool use_dev_features = false;
 
+    // fork, --moe draft-overlap=1 (user 2026-12-14: "draft cpu overlapped"): the lagged block. The draft runs one round behind, on its own thread,
+    // while the target verifies: overlap_start() (right before the verify decode) injects the rows of the rounds before into the draft's
+    // cache and drafts the whole block from the newest known anchor; draft() of the next round verifies the block's guesses after the tokens
+    // the verify confirmed, when they match them (else the round runs without a draft). The target never waits for the draft: a draft on the
+    // CPU (-ngld 0) costs no VRAM and no time beside the verify. Only for a draft without the Markov head (it needs the target's state of
+    // the token right before the block, known only after the verify) and with the prompt ring (its rows carry the answer steps here).
+    bool                     lagged = false;
+    std::thread              lag_th;
+    bool                     lag_pending      = false;   // draft() asked for a block from (lag_anchor at lag_pos0)
+    llama_seq_id             lag_seq          = 0;
+    llama_token              lag_anchor       = -1;
+    llama_pos                lag_pos0         = -1;
+    std::vector<llama_token> lag_block;                  // the guesses of the last block: lag_block[j] is the token at lag_block_pos0 + 1 + j
+    llama_token              lag_block_anchor = -1;
+    llama_pos                lag_block_pos0   = -1;
+    std::vector<float>       lag_feat;                   // the ring rows the thread injects (a copy: process() fills the ring meanwhile)
+    std::vector<llama_pos>   lag_pos;
+    int64_t                  lag_rounds = 0, lag_hits = 0;
+
+    void overlap_join() override {
+        if (lag_th.joinable()) {
+            lag_th.join();
+        }
+    }
+
     // when positive, use SWA Bounded Replay
     // ref: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/main/DeepSeek_V41_Tech_Report.pdf
     int32_t swa_bound = 0;
@@ -1240,6 +1270,7 @@ protected:
 
 public:
     ~common_speculative_impl_draft_dflash() override {
+        overlap_join();
         auto * ctx_dft = this->params.ctx_dft;
         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) backend_chains.size(); ++seq_id) {
             if (backend_chains[seq_id] == nullptr) {
@@ -1357,6 +1388,22 @@ public:
                         }
                     }
                     for (int32_t i = std::max(0, n_rows - n_keep); i < n_rows; ++i) {
+                        ring_push(seq_id, layers.data(), beg + i, batch_in.tokens[beg + i].pos[0]);
+                    }
+                    continue;
+                }
+                if (lagged) {
+                    // the lagged block: an answer step waits in the ring too, the next overlap_start() injects it beside a verify
+                    ring_drop_from(seq_id, p0);
+                    if (layers.empty()) {
+                        for (uint32_t k = 0; k < target_layer_ids_n; ++k) {
+                            layers.push_back(llama_get_embeddings_layer_inp(this->params.ctx_tgt, (uint32_t) target_layer_ids[k]));
+                            if (!layers.back()) {
+                                GGML_ABORT("DFlash: target layer %d input not extracted.", target_layer_ids[k]);
+                            }
+                        }
+                    }
+                    for (int32_t i = 0; i < n_rows; ++i) {
                         ring_push(seq_id, layers.data(), beg + i, batch_in.tokens[beg + i].pos[0]);
                     }
                     continue;
@@ -1676,6 +1723,15 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
         LOG_INF("%s: - sample_from_anchor=%s, has_markov_context=%s\n", __func__,
                 sample_from_anchor ? "true" : "false", has_markov_context ? "true" : "false");
 
+        if (const char * o = llama_moe_get_opt("draft-overlap"); o && std::atoi(o) > 0) {
+            lagged = !has_markov_context && n_keep > 0 && n_seq == 1;
+            if (lagged) {
+                LOG_INF("%s: - --moe draft-overlap: the draft runs one round behind on its own thread, beside the target's verify\n", __func__);
+            } else {
+                LOG_WRN("%s: --moe draft-overlap needs a draft without the Markov head, with the prompt ring, one sequence: not used here\n", __func__);
+            }
+        }
+
         // anchor-first DSpark yields a full block_size draft tokens
         // the context state is read back from h_nextn at every injected row
         // the markov context head returns its draft tokens in h_nextn, so its block logits are not sampled
@@ -1727,8 +1783,110 @@ public:
         common_speculative_impl_draft_dflash::begin(seq_id, prompt);
     }
 
+    // the lagged block (lagged): right before the verify decode, on the main thread: the ring rows go to a copy, the thread injects them and
+    // drafts the whole block from the anchor draft() named
+    void overlap_start() override {
+        if (!lagged || !lag_pending) {
+            return;
+        }
+        lag_pending = false;
+        overlap_join();
+        auto & r = kept[lag_seq];
+        ring_drop_from(lag_seq, lag_pos0);   // rows at or after the anchor are not context yet (a rejected draft's row)
+        lag_feat.resize((size_t) r.n * n_embd_enc);
+        lag_pos.resize(r.n);
+        for (int32_t i = 0; i < r.n; ++i) {
+            const int32_t at = (r.head + i) % n_keep;
+            std::memcpy(lag_feat.data() + (size_t) i * n_embd_enc, r.feat.data() + (size_t) at * n_embd_enc, (size_t) n_embd_enc * sizeof(float));
+            lag_pos[i] = r.pos[at];
+        }
+        r.n    = 0;
+        r.head = 0;
+        lag_block.clear();
+        lag_block_anchor = lag_anchor;
+        lag_block_pos0   = lag_pos0;
+        lag_th = std::thread([this]() { lag_run(lag_seq, lag_anchor, lag_pos0); });
+    }
+
+    // the thread: the cache ends right before the copied rows (or the anchor), the rows go in, then one decode of the block
+    // [anchor, mask x (block_size - 1)] at pos0; its guesses go to lag_block, its rows leave the cache again
+    void lag_run(llama_seq_id seq_id, llama_token anchor, llama_pos pos0) {
+        auto * ctx_dft = params.ctx_dft;
+        llama_memory_t mem = llama_get_memory(ctx_dft);
+        const int32_t n = (int32_t) lag_pos.size();
+        const llama_pos p_from = n > 0 ? lag_pos[0] : pos0;
+        const llama_pos p_end  = llama_memory_seq_pos_max(mem, seq_id);
+        if (p_end >= p_from) {
+            if (!llama_memory_seq_rm(mem, seq_id, p_from, -1)) {
+                llama_memory_seq_rm(mem, seq_id, -1, -1);
+            }
+        } else if (p_end >= 0 && p_end + 1 < p_from) {
+            llama_memory_seq_rm(mem, seq_id, -1, -1);
+        }
+        if (n > 0 && !inject(seq_id, lag_feat.data(), lag_pos.data(), n)) {
+            return;
+        }
+        const int32_t n_tok = block_size;   // the anchor and block_size - 1 masks
+        if ((uint64_t) pos0 + n_tok > llama_n_ctx_seq(ctx_dft)) {
+            return;
+        }
+        batch.clear();
+        for (int32_t i = 0; i < n_tok; ++i) {
+            batch.add(i == 0 ? anchor : mask_token_id, pos0 + i, seq_id, true);
+        }
+        if (llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+            llama_memory_seq_rm(mem, seq_id, pos0, -1);
+            return;
+        }
+        auto * smpl = smpls[seq_id].get();
+        common_sampler_reset(smpl);
+        // anchor-first: row i guesses the token at pos0 + 1 + i; else mask row i (from 1) guesses position pos0 + i
+        for (int32_t i = sample_from_anchor ? 0 : 1; i < n_tok; ++i) {
+            common_sampler_sample(smpl, ctx_dft, i, true);
+            const llama_token id = common_sampler_get_candidates(smpl, true)->data[0].id;
+            common_sampler_accept(smpl, id, true);
+            lag_block.push_back(id);
+        }
+        llama_memory_seq_rm(mem, seq_id, pos0, -1);   // the block's rows are no context
+    }
+
     void draft(common_speculative_draft_params_vec & dparams) override {
         auto & ctx_dft = params.ctx_dft;
+
+        if (lagged) {
+            overlap_join();
+            for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+                auto & dp = dparams[seq_id];
+                if (!dp.drafting) {
+                    continue;
+                }
+                // the tokens confirmed after the last block's anchor (positions P + 1 .. pos0 - 1 in the prompt, then id_last at pos0) against its
+                // guesses: when all of them match, the guesses after them are this round's draft
+                const llama_pos P = lag_block_pos0;
+                const int64_t   m = P >= 0 ? (int64_t) dp.pos0 - P : -1;
+                bool ok = m >= 1 && m < (int64_t) lag_block.size() && dp.prompt && (int64_t) dp.prompt->size() >= (int64_t) dp.pos0 &&
+                          (*dp.prompt)[P] == lag_block_anchor && lag_block[m - 1] == dp.id_last;
+                for (int64_t j = 0; ok && j + 1 < m; ++j) {
+                    ok = lag_block[j] == (*dp.prompt)[P + 1 + j];
+                }
+                lag_rounds++;
+                if (ok) {
+                    lag_hits++;
+                    const int32_t n_want = std::min<int32_t>(dp.n_max > 0 ? dp.n_max : params.n_max, params.n_max);
+                    for (int64_t j = m; j < (int64_t) lag_block.size() && (int32_t) dp.result->size() < n_want; ++j) {
+                        dp.result->push_back(lag_block[j]);
+                    }
+                }
+                if (lag_rounds % 256 == 0) {
+                    LOG_INF("%s: lagged block: %lld of %lld rounds had matching guesses\n", __func__, (long long) lag_hits, (long long) lag_rounds);
+                }
+                lag_pending = true;
+                lag_seq     = seq_id;
+                lag_anchor  = dp.id_last;
+                lag_pos0    = dp.pos0;
+            }
+            return;
+        }
 
         inject_kept_drafting(dparams);
         batch.clear();
@@ -4131,6 +4289,25 @@ bool common_speculative_process(common_speculative * spec, const common_batch & 
     }
 
     return result;
+}
+
+// fork, --moe draft-overlap=1: the server starts a draft's side work right before the target's verify decode and joins it right after
+void common_speculative_overlap_start_fork(common_speculative * spec) {
+    if (spec == nullptr) {
+        return;
+    }
+    for (auto & impl : spec->impls) {
+        impl->overlap_start();
+    }
+}
+
+void common_speculative_overlap_join_fork(common_speculative * spec) {
+    if (spec == nullptr) {
+        return;
+    }
+    for (auto & impl : spec->impls) {
+        impl->overlap_join();
+    }
 }
 
 void common_speculative_draft(common_speculative * spec) {
