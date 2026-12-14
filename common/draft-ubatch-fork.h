@@ -8,6 +8,9 @@
 // test: tests/test-draft-ubatch-fork.cpp
 
 #include "llama.h"
+#include "llama-fork.h"   // llama_moe_get_opt
+
+#include <algorithm>
 
 #include <cstdint>
 #include <cstdlib>
@@ -29,6 +32,10 @@ static inline uint32_t common_speculative_draft_ubatch(const llama_model * model
     // ubatch 4096 reserved 15.5 GiB outside the block pool on DeepSeek 4.1 (1 MiB of vocab rows a token)
     char hc[32];
     const bool ring = llama_model_meta_val_str(model_dft, "dflash.hyper_connection.count", hc, sizeof(hc)) >= 0 && std::atoi(hc) > 0;
+    // --moe draft-ubatch=N: the test arm for the prompt catch-up's call size (its rows make no logits: 128 calls of 128 rows took 0.9 s on a 16k prompt)
+    if (const char * o = llama_moe_get_opt("draft-ubatch"); o && std::atoi(o) > 0) {
+        return std::min<uint32_t>((uint32_t) std::atoi(o), n_ubatch_tgt);
+    }
     return draft_ubatch_fork(llama_vocab_n_tokens(llama_model_get_vocab(model_dft)), llama_model_size(model_dft), n_ubatch_tgt,
                              ring ? (uint32_t) llama_model_n_swa(model_dft) + 64 : 0);
 }
