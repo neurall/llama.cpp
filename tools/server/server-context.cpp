@@ -451,6 +451,7 @@ struct server_slot {
     mutable spec_depth_fork spec_tune;
     mutable spec_window_fork spec_win;       // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
     mutable spec_window_fork spec_win_mtp;   // fork: the same for a model draft (MTP head, draft model): its own round costs, each of its drafts is a step of its own
+    size_t spec_fence_pos = 0; int spec_fence_n = 0;   // fork: "```" fences in the answer so far (scanned up to spec_fence_pos): odd = inside code
     mutable int spec_arb[2] = {};            // fork: lookup proposals dropped for the model draft / kept, this request (--moe spec-arbiter=1)
     // fork: the lookup gate (common/spec-trigram-fork.h): lookup drafts run only while the trigram guesses of this request's generated tokens pay the
     // spec path's cost. shortcut: the cost is Inkling's measured 0.17 (12.3 vs 10.5 ms a 1-row round), not this model's; measure it per model when the
@@ -627,6 +628,7 @@ struct server_slot {
         spec_tune.begin();   // fork: what the rounds before showed is kept, the pause is no round
         spec_win.begin();
         spec_win_mtp.begin();
+        spec_fence_pos = 0; spec_fence_n = 0;
         spec_arb[0] = spec_arb[1] = 0;
         spec_src = {};
 
@@ -844,6 +846,14 @@ struct server_slot {
             const int64_t now = ggml_time_us();
             spec_win.round(now, stats.n_gen);
             spec_win_mtp.round(now, stats.n_gen);
+            {   // the text's class for the next round: inside a markdown code fence or not (spec_window_fork::cls); only the new text is scanned
+                const std::string & t = generated.text;
+                if (spec_fence_pos > t.size()) { spec_fence_pos = 0; spec_fence_n = 0; }
+                size_t i = spec_fence_pos >= 2 ? spec_fence_pos - 2 : 0;   // a fence split over two scans
+                for (; (i = t.find("```", i)) != std::string::npos; i += 3) { if (i + 3 > spec_fence_pos) { spec_fence_n++; } }
+                spec_fence_pos = t.size();
+                spec_win.cls = spec_win_mtp.cls = spec_fence_n % 2;
+            }
             n_draft_max = std::min(n_draft_max, common_speculative_n_max(spec));
         } else if (spec) {
             n_draft_max = std::min(n_draft_max, spec_depth(stats.n_gen, common_speculative_n_max(spec)));
@@ -1127,6 +1137,15 @@ struct server_slot {
                     if (w->seen[r] > 0) { t += string_format(" %d rows: %d rounds, %.1f ms;", r, w->seen[r], w->measured(r) ? w->cost[r] / w->cw[r] / 1e3 : 0.0); }
                 }
                 if (!t.empty()) { SLT_WRN(*this, "spec window (%s):%s draft 1 holds %.2f\n", w == &spec_win ? "lookup" : "model draft", t.c_str(), w->q(1)); }
+                if (!t.empty()) {   // the chance of each draft position by the text's class (prose / code fence): whether the classes differ
+                    std::string c;
+                    for (int k = 1; k < spec_window_fork::T_MAX; ++k) {
+                        if (w->ctested[0][k] < 0.5 && w->ctested[1][k] < 0.5) { continue; }
+                        c += string_format(" draft %d: prose %.2f (weight %.1f), code %.2f (weight %.1f);", k, (w->ctaken[0][k] + 1.0) / (w->ctested[0][k] + 2.0), w->ctested[0][k],
+                                           (w->ctaken[1][k] + 1.0) / (w->ctested[1][k] + 2.0), w->ctested[1][k]);
+                    }
+                    if (!c.empty()) { SLT_WRN(*this, "spec window by class (%s):%s\n", w == &spec_win ? "lookup" : "model draft", c.c_str()); }
+                }
                 std::string m;   // drafts by the proposal's match length, when its drafter says it
                 static const char * const len[spec_window_fork::NB] = { "3", "4-7", "8-15", "16+" };
                 for (int b = 0; b < spec_window_fork::NB; ++b) {

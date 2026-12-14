@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdio>
 #include <random>
+#include <string>
 static int unbuf = (setvbuf(stdout, nullptr, _IONBF, 0), 0);
 
 // rounds of a simulated reply: round time = base + row * rows (+-noise); draft k holds with chance qk while the ones before it did. Returns tokens per ms.
@@ -29,6 +30,25 @@ static double run(double base_us, double row_us, double qk, int prop, bool polic
         if (last_pick) { *last_pick = j; }
     }
     return n_meas / (t_meas / 1e3);
+}
+
+// an Inkling 2 Mini + DSpark-like slot at 100 W (2026-12-14): round time of t rows (us), the chance of draft k while the ones before held; the first
+// round of a size captures its graph. Runs `rounds` rounds on w, returns tokens per ms over them.
+static double run_world(spec_window_fork & w, const double * cost_t, const double * qk, int rounds, unsigned seed, const double * qk2 = nullptr, int seg = 0, bool tell = true) {
+    std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0); std::normal_distribution<double> noise(0.0, 0.03);
+    int64_t now = 1000000; int n_gen = 0; double t = 0.0; int tok = 0;
+    w.begin();
+    for (int r = 0; r < rounds; ++r) {
+        w.round(now, n_gen);
+        const int c = qk2 && seg > 0 ? (r / seg) % 2 : 0;   // the text alternates: seg rounds of qk, seg rounds of qk2
+        const double * q = c ? qk2 : qk;
+        w.cls = tell ? c : 0;
+        const int j = w.pick(5);
+        int acc = 0; while (acc < j && u(rng) < q[acc + 1]) { ++acc; }
+        const double dt = cost_t[j + 1] * (1.0 + noise(rng)) + (w.seen[j + 1] == 0 ? 12000.0 : 0.0);
+        now += (int64_t) dt; n_gen += 1 + acc; t += dt; tok += 1 + acc;
+    }
+    return tok / (t / 1e3);
 }
 
 int main() {
@@ -248,5 +268,18 @@ int main() {
         assert(pol >= 0.97 * best);
     }
     printf("ok\n");
+    {   // prose and code alternate every 40 rounds: told the class, the tuner must beat one chance for both
+        const double cost_t[7] = { 0, 87400, 114300, 135000, 155100, 201000, 211000 };
+        const double code[6] = { 0, 0.9, 0.88, 0.85, 0.8, 0.75 }, prose[6] = { 0, 0.5, 0.3, 0.2, 0.15, 0.1 };
+        double blind = 0, told = 0;
+        for (unsigned sd = 60; sd < 70; ++sd) {
+            spec_window_fork a; blind += run_world(a, cost_t, prose, 600, sd, code, 40, false);
+            spec_window_fork b; told  += run_world(b, cost_t, prose, 600, sd, code, 40, true);
+        }
+        printf("prose and code every 40 rounds: one chance %.4f t/ms, a chance per class %.4f t/ms (%+.1f%%)\n", blind / 10, told / 10, 100.0 * (told / blind - 1.0));
+        assert(told >= blind);
+        spec_window_fork w; run_world(w, cost_t, prose, 600, 70, code, 40, true);
+        assert(w.ctested[1][1] > 0.0 && w.ctaken[1][1] / w.ctested[1][1] > w.ctaken[0][1] / w.ctested[0][1]);   // code drafts hold more often than prose ones
+    }
     return 0;
 }

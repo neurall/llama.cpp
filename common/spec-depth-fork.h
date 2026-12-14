@@ -16,6 +16,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 
 // the deepest draft an MTP head may offer: its verify call of depth + 1 tokens has to fit the target's bell (bell_tok tokens) and the outputs the target
 // context was created for (n_out a sequence; 0: not known). n_max: the configured cap; unset: nobody set it, the bell's room replaces it.
@@ -279,6 +282,12 @@ struct spec_window_fork {
     static int bucket(int match) { return match >= 16 ? 3 : match >= 8 ? 2 : match >= 4 ? 1 : 0; }
     double  mtested[NB] = {}, mtaken[NB] = {};          // [b] drafts of proposals of bucket b offered with the drafts before them accepted / and accepted
     int     cur_b = -1;                                 // bucket of the window running now; -1: its proposal gave no match length
+    // the text's class at the round (user 2026-12-14: "per token classification prose code"): a draft holds about twice as long inside code as in prose, and
+    // one chance for both lagged about 50 rounds behind each switch. The caller sets cls before pick() (0 prose, 1 code: inside a markdown code fence);
+    // each class keeps its own chance per draft position, the round time is shared (it does not depend on the text)
+    static constexpr int NC = 2;
+    int     cls = 0, cur_c = 0;
+    double  ctested[NC][T_MAX + 1] = {}, ctaken[NC][T_MAX + 1] = {};
     int64_t t0 = 0;
     int     n0 = 0;
     // a round's time counts from the STEADY-th round in a row of its size on: the rounds right after a size change carry the change (a graph built or taken
@@ -309,8 +318,10 @@ struct spec_window_fork {
             // have turned into a copy of the context since it last lost)
             for (int k = 1; k < T_MAX; ++k) {
                 tested[k] *= DECAY; taken[k] *= DECAY;
+                for (int c = 0; c < NC; ++c) { ctested[c][k] *= DECAY; ctaken[c][k] *= DECAY; }
                 if (k <= cur_t - 1 && acc >= k - 1) {
                     tested[k] += 1.0; taken[k] += acc >= k ? 1.0 : 0.0;
+                    ctested[cur_c][k] += 1.0; ctaken[cur_c][k] += acc >= k ? 1.0 : 0.0;
                     if (cur_b >= 0) { mtested[cur_b] += 1.0; mtaken[cur_b] += acc >= k ? 1.0 : 0.0; }
                 }
             }
@@ -346,6 +357,7 @@ struct spec_window_fork {
     // the chance draft k holds when the drafts before it did: its own rounds while it has about one round's weight, else the deepest draft before it that
     // has (drafts of one proposal hold about alike), else a prior of one taken of two (draft 1 not offered for long falls back to it: it is offered again)
     double q(int k) const {
+        for (int j = k; j >= 1; --j) { if (ctested[cls][j] >= 1.0) { return (ctaken[cls][j] + 1.0) / (ctested[cls][j] + 2.0); } }   // the text's class first
         for (int j = k; j >= 1; --j) { if (tested[j] >= 1.0) { return (taken[j] + 1.0) / (tested[j] + 2.0); } }
         return (taken[1] + 1.0) / (tested[1] + 2.0);
     }
@@ -383,7 +395,7 @@ struct spec_window_fork {
     // match: tokens the proposal's source agreed with the text's end (0: not known)
     int pick(int n_prop, int match = 0) {
         const int b = best(n_prop, match);
-        cur_t = b + 1; cur_b = b > 0 && match > 0 ? bucket(match) : -1;
+        cur_t = b + 1; cur_c = cls; cur_b = b > 0 && match > 0 ? bucket(match) : -1;
         if (!measured(cur_t) && est_at[cur_t] <= 0.0) { est_at[cur_t] = std::max(0.0, cost_est(cur_t)); }   // the line's price, checked once the size is measured
         return b;
     }
