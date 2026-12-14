@@ -211,6 +211,42 @@ int main() {
         printf("slow answer start, 20 answers: always 1 draft %.4f t/ms, policy %.4f t/ms (%.1f rounds an answer without a draft)\n", r_all / 20, r_pol / 20, rows1 / 20.0);
         assert(r_pol >= 0.97 * r_all);
     }
+    // a size never run is priced off the line through the measured ones. W10 Inkling 12k + DSpark (2026-12-14): 1 row 31.5 ms and 3 rows 59.7 ms measured,
+    // so the line put 4 rows at 73.8 ms, a tie with 3 rows at q 0.85, and 4 to 6 rows were never run in 1500 rounds. A size the line puts within its own
+    // error of the best is run once to measure it (an error not known yet counts as large): here 4 rows must be tried
+    {
+        spec_window_fork w;
+        w.cost[1] = 31500; w.cw[1] = 1.0; w.cost[3] = 59700; w.cw[3] = 1.0;
+        for (int k = 1; k <= 5; ++k) { w.tested[k] = 20.0; w.taken[k] = 17.0; }
+        const int b = w.best(5);
+        printf("1 and 3 rows measured, 4 rows on the line at a tie: pick %d drafts (%s)\n", b, w.why);
+        assert(b == 3);
+    }
+    // the same machine in a reply: rows past 3 cost 3 ms each (their experts are mostly the ones the first rows read), the 2-row round is slow. The best
+    // fixed window is the whole proposal; the policy must get within 3% of it
+    {
+        const double row_ms[7] = { 0, 31.5, 52.0, 59.7, 63.0, 66.0, 69.0 };
+        auto sim = [&](int fixed, unsigned seed, int * last) {
+            spec_window_fork w; std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000000; int n_gen = 0; double t_meas = 0.0; int n_meas = 0;
+            for (int r = 0; r < 1500; ++r) {
+                w.round(now, n_gen);
+                const int j = fixed >= 0 ? fixed : w.pick(5);
+                if (fixed >= 0) { w.cur_t = j + 1; }
+                int acc = 0; while (acc < j && u(rng) < 0.85) { ++acc; }
+                const double dt = row_ms[j + 1] * 1000.0 + (w.seen[j + 1] == 0 ? 12000 : 0);
+                now += (int64_t) dt; n_gen += 1 + acc;
+                if (r >= 500) { t_meas += dt; n_meas += 1 + acc; }
+                if (last) { *last = j; }
+            }
+            return n_meas / (t_meas / 1e3);
+        };
+        double best = 0.0; int best_j = 0, last = -1;
+        for (int j = 0; j <= 5; ++j) { const double r = sim(j, 30, nullptr); if (r > best) { best = r; best_j = j; } }
+        const double pol = sim(-1, 30, &last);
+        printf("rows past 3 cheap, 2 rows slow: best fixed %d drafts %.4f t/ms, policy %.4f t/ms (last pick %d)\n", best_j, best, pol, last);
+        assert(pol >= 0.97 * best);
+    }
     printf("ok\n");
     return 0;
 }
