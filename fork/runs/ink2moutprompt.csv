@@ -1,0 +1,12 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-1k-chunks-passes-8,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=8
+ink2m-perplexity-1k-chunks-passes-64,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64
+ink2m-perplexity-1k-chunks-passes-256,ink2m,1,pplc,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-one-pass-1024,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-one-pass-1024-expert-cache-off,ink2m,1,pplb,0,--moe-expert-cache 0,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-passes-64-two-cards,ink2m,1,pplb,0,,--env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64
+olmoe-perplexity-1k-chunks-one-pass-1024,olmoe,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+qwen36-perplexity-1k-chunks-one-pass-1024,qwen36,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+qwen36-perplexity-1k-chunks-passes-64,qwen36,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64
+ink2m-perplexity-1k-chunks-passes-64-8gb-vram,ink2m,1,pplb,0,"--moe sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64
+ink2m-perplexity-1k-chunks-one-pass-1024-8gb-vram,ink2m,1,pplb,0,"--moe sim-vram=8192",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2

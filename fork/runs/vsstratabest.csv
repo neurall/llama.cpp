@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+qwen4-best-prompt-vs-strata,qwen4,2,pfbest1k,1024,-np 1,
+qwen38-best-prompt-vs-strata,qn_iq4xs,2,pfbest1k,1024,-np 1,
+inkling-best-prompt-vs-strata,ink2m,2,pfbest1k,1024,-np 1,
+qwen36-best-prompt-vs-strata,qwen36ud,2,pf14k1k,1024,-np 1,

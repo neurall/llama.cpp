@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+hy4-i,hy4,2,pfbest1k,1024,,
+ernie55-i,ernie55,2,pfbest1k,1024,,
+mm31-i,mm31,2,pfbest1k,1024,,
+bonsai27-i,bonsai27,2,pfbest1k,1024,,

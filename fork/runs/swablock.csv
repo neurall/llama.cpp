@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+mimo-16k-1k,mimo,2,pf16k1k,1024,-np 1,
+mimo-32k-1k,mimo,2,pf32k1k,1024,-np 1,
+mimo-16k-1k-window-blocks-off,mimo,2,pf16k1k,1024,-np 1 --moe swa-block=0,
+ergo-best-prompt-1k,ergo,2,pfbest1k,1024,,

@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-1k-chunks-passes-64-one-card,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64
+ink2m-perplexity-1k-chunks-passes-64-two-cards,ink2m,1,pplb,0,,--env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64

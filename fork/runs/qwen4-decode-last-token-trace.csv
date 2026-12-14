@@ -1,0 +1,13 @@
+name,model,n,test,tokens,args,extra
+qwen4-16k-decode-trace-ours-one-card-no-draft,qwen4,1,pfbest1k,1024,-np 1 --moe spec-auto=0,--env CUDA_VISIBLE_DEVICES=0
+qwen4-16k-decode-trace-strata-one-card-no-draft,qwen4,2,pfbest1k,1024,-np 1,--env CUDA_VISIBLE_DEVICES=0
+qwen4-16k-decode-strata-two-cards-no-draft,qwen4,2,pfbest1k,1024,-np 1,
+qwen4-16k-decode-ours-two-cards-prompt-lookup-2,qwen4,2,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 2,
+qwen4-16k-decode-ours-two-cards-prompt-lookup-2-mtp,qwen4,2,pfbest1k,1024,"-np 1 --spec-type ngram-mod,draft-mtp --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 2",
+qwen4-16k-decode-ours-two-cards-mtp,qwen4,2,pfbest1k,1024,-np 1 --spec-type draft-mtp,
+qwen4-16k-decode-ours-two-cards-prompt-lookup-match-2-draft-2,qwen4,2,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 2 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 2,
+qwen4-16k-decode-ours-two-cards-no-draft,qwen4,2,pfbest1k,1024,-np 1 --moe spec-auto=0,
+qwen4-16k-decode-ours-two-cards-nprev-lookup-3-draft-2,qwen4,2,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 2 --spec-draft-n-max 2 --moe spec-nprev=1,
+qwen4-16k-decode-ours-two-cards-nprev-lookup-3-draft-2-mtp,qwen4,2,pfbest1k,1024,"-np 1 --spec-type ngram-mod,draft-mtp --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 2 --moe spec-nprev=1",
+qwen4-16k-decode-ours-two-cards-nprev-vote-draft-8,qwen4,2,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 8 --spec-draft-n-max 8 --moe spec-nprev=2,
+qwen4-16k-decode-ours-two-cards-nprev-vote-draft-8-mtp,qwen4,2,pfbest1k,1024,"-np 1 --spec-type ngram-mod,draft-mtp --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 8 --moe spec-nprev=2",

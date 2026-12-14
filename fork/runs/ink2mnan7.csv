@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-passes-64-card1-node-by-node-trace,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=1 --env PERF_PPL_CHUNKS=1 --env PERF_PPL_UB=64 --env GGML_SCHED_NAN_CHECK=2 --env GGML_SCHED_NAN_CHECK_ONLY=ffn_moe_gate-24

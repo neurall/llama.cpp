@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+qwen4-best-prompt-op-profile,qwen4,1,pfbest1k,16,-np 1,--env GGML_CUDA_OP_PROFILE=1

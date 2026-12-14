@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-1k-chunks-one-pass-1024-expert-cache-off,ink2m,1,pplb,0,--moe-expert-cache 0,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-passes-256,ink2m,1,pplc,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-token-by-token,ink2m,1,ppl,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+olmoe-perplexity-1k-chunks-one-pass-1024,olmoe,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+qwen36-perplexity-1k-chunks-one-pass-1024,qwen36,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2

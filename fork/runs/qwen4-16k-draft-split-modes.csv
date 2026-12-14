@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen4-16k-draft-split-auto,qwen4,2,pfbest1k,1024,--spec-type draft-mtp,
+qwen4-16k-draft-split-forced-state-chain,qwen4,2,pfbest1k,1024,"--spec-type draft-mtp --moe dense-split=1",
+qwen4-16k-draft-split-forced-joined,qwen4,2,pfbest1k,1024,"--spec-type draft-mtp --moe dense-split=1,split-draft=1",

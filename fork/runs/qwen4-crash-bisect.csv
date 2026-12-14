@@ -1,0 +1,47 @@
+name,model,n,test,tokens,args,extra
+qwen4-decode-nodraft-launch-blocking,qwen4,1,pfbest1k,256,,--env CUDA_LAUNCH_BLOCKING=1
+qwen4-decode-nodraft-q8reuse-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_Q8_REUSE=0
+qwen4-decode-nodraft-hcfuse-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HC_FUSE=0
+qwen4-decode-nodraft-streams-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_STREAMS=0
+qwen4-decode-nodraft-streams-check,qwen4,1,pfbest1k,256,,--env GGML_CUDA_STREAMS_CHECK=1
+qwen4-decode-nodraft-fusion-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_DISABLE_FUSION=1
+qwen4-decode-nodraft-pipeline-off,qwen4,1,pfbest1k,256,--moe pipeline=0,
+qwen4-decode-nodraft-hazard-check,qwen4,1,pfbest1k,256,,--env GGML_HAZARD_CHECK=1
+qwen4-decode-nodraft-sync-bt,qwen4,1,pfbest1k,256,,--env GGML_SYNC_BT=30
+qwen4-decode-nodraft-ctx32k,qwen4,1,pfbest1k,256,-cold 32768,
+qwen4-decode-nodraft-plans-off,qwen4,1,pfbest1k,256,,--env GGML_GALLOC_PLANS=0
+qwen4-decode-nodraft-sched-drain,qwen4,1,pfbest1k,256,,--env GGML_SCHED_DRAIN=1
+qwen4-decode-nodraft-range-async-off,qwen4,1,pfbest1k,256,,--env GGML_SCHED_RANGE_ASYNC=0
+qwen4-decode-nodraft-lend-ahead-off,qwen4,1,pfbest1k,256,-cold 32768 --moe lend-ahead=0,
+qwen4-decode-nodraft-ctx32k-lend-on,qwen4,1,pfbest1k,256,-cold 32768,
+qwen4-decode-nodraft-coredump,qwen4,1,pfbest1k,256,-cold 32768,--env CUDA_ENABLE_COREDUMP_ON_EXCEPTION=1 --env CUDA_COREDUMP_FILE=/home/o/.claude/jobs/44ecfe4e/tmp/core/core_%p --env CUDA_COREDUMP_GENERATION_FLAGS=skip_global_memory,skip_shared_memory,skip_local_memory,skip_abort
+qwen4-decode-nodraft-lend-log,qwen4,1,pfbest1k,256,-cold 32768 --moe log=aw,
+qwen4-decode-nodraft-lend-bit1,qwen4,1,pfbest1k,256,-cold 32768 --moe lend-ahead=1,
+qwen4-decode-nodraft-lend-bit2,qwen4,1,pfbest1k,256,-cold 32768 --moe lend-ahead=2,
+qwen4-decode-nodraft-lend-bit4,qwen4,1,pfbest1k,256,-cold 32768 --moe lend-ahead=4,
+qwen4-decode-nodraft-lend-noreuse,qwen4,1,pfbest1k,256,-cold 32768,--env LLAMA_GRAPH_REUSE_DISABLE=1
+qwen4-decode-nodraft-reuse-debug,qwen4,1,pfbest1k,256,-cold 32768,--env LLAMA_REUSE_DEBUG=1
+qwen4-decode-nodraft-replan-sync,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_REPLAN_NOSYNC=0
+qwen4-decode-nodraft-ctx32k-hazard-check,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_HAZARD_CHECK=1
+qwen4-decode-nodraft-ctx32k-launch-blocking,qwen4,1,pfbest1k,256,-cold 32768,--env CUDA_LAUNCH_BLOCKING=1
+qwen4-decode-nodraft-ctx32k-xcopy-zc-off,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_CUDA_XCOPY_ZC=0
+qwen4-decode-nodraft-ctx32k-xcopy-peer,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_CUDA_XCOPY=peer
+qwen4-decode-nodraft-ctx32k-h2d-sync,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_H2D_ASYNC=0
+qwen4-decode-nodraft-ctx32k-drain,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_DRAIN=1
+qwen4-decode-nodraft-ctx32k-ledger,qwen4,1,pfbest1k,256,-cold 32768 --moe ledger=1,
+qwen4-decode-nodraft-ctx32k-poison,qwen4,1,pfbest1k,256,-cold 32768 --moe poison=3,
+qwen4-decode-nodraft-ctx32k-stored-plans-off,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_GALLOC_PLANS=0
+qwen4-decode-nodraft-ctx32k-replan-sync-card0,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_REPLAN_SYNC_MASK=1
+qwen4-decode-nodraft-ctx32k-replan-sync-card1,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_REPLAN_SYNC_MASK=2
+qwen4-decode-nodraft-ctx32k-replan-sync-card0-rep2,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_REPLAN_SYNC_MASK=1
+qwen4-decode-nodraft-ctx32k-replan-sync-card0-rep3,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_REPLAN_SYNC_MASK=1
+qwen4-decode-nodraft-ctx32k-replan-sync-card0-rep4,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_REPLAN_SYNC_MASK=1
+qwen4-decode-nodraft-ctx32k-replan-sync-card0-rep5,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_SCHED_REPLAN_SYNC_MASK=1
+qwen4-decode-nodraft-ctx32k-lend-on-rep2,qwen4,1,pfbest1k,256,-cold 32768,
+qwen4-decode-nodraft-ctx32k-lend-on-rep3,qwen4,1,pfbest1k,256,-cold 32768,
+qwen4-decode-nodraft-ctx32k-lend-on-rep4,qwen4,1,pfbest1k,256,-cold 32768,
+qwen4-decode-nodraft-ctx32k-lend-on-rep5,qwen4,1,pfbest1k,256,-cold 32768,
+qwen4-decode-nodraft-ctx32k-hc-fuse-off,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_CUDA_HC_FUSE=0
+qwen4-decode-nodraft-ctx32k-gated-add-off,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_CUDA_GATED_ADD=0
+qwen4-decode-nodraft-ctx32k-q8-tail-off,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_CUDA_MOE_Q8_TAIL=0
+qwen4-decode-nodraft-ctx32k-mmvq-ampere-off,qwen4,1,pfbest1k,256,-cold 32768,--env GGML_CUDA_MMVQ_AMPERE=0

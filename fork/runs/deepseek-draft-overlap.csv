@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+deepseek-2k,ds,2,pfbest1k,1024,,
+deepseek-2k-draft,ds,2,pfbest1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1 -nm 90,
+deepseek-2k-draft-on-cpu,ds,2,pfbest1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1 -nm 90 -ngld 0,
+deepseek-2k-draft-on-cpu-overlapped,ds,2,pfbest1k,1024,"-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1,draft-overlap=1 -nm 90 -ngld 0",
+deepseek-2k-draft-on-cpu-overlapped-2-drafts,ds,2,pfbest1k,1024,"-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 2 --moe spec-depth=2,draft-overlap=1 -nm 90 -ngld 0",

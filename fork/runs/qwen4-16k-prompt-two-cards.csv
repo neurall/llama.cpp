@@ -1,0 +1,13 @@
+name,model,n,test,tokens,args,extra
+qwen4-16k-prompt-two-cards-auto,qwen4,2,pfbest1k,1024,-np 1,
+qwen4-16k-prompt-two-cards-dense-split,qwen4,2,pfbest1k,1024,-np 1 --moe dense-split=1,
+qwen4-16k-prompt-two-cards-pipeline,qwen4,2,pfbest1k,1024,-np 1 --moe pipe-stock=1,
+qwen4-16k-prompt-two-cards-pipeline-nsys,qwen4,1,pfbest1k,64,-np 1 --moe pipe-stock=1,"--wrap ""nsys profile --trace=cuda,osrt --cudabacktrace=sync --sample=none -o /home/o/.claude/jobs/44ecfe4e/tmp/pipe --force-overwrite=true"""
+qwen4-16k-prompt-two-cards-sparse-gather,qwen4,2,pfbest1k,1024,-np 1 --moe sparse-min=1,
+qwen4-16k-prompt-two-cards-pipeline-waits,qwen4,1,pfbest1k,64,-np 1 --moe pipe-stock=1,--env GGML_SYNC_BT=50
+qwen4-16k-prompt-two-cards-dense-split-waits,qwen4,1,pfbest1k,64,-np 1 --moe dense-split=1,--env GGML_SYNC_BT=15
+qwen4-16k-prompt-two-cards-pipeline-peer-copy,qwen4,2,pfbest1k,64,-np 1 --moe pipe-stock=1,--env GGML_CUDA_XCOPY=peer
+qwen4-16k-prompt-two-cards-pipeline-kernel-sparse-rule,qwen4,2,pfbest1k,64,-np 1 --moe pipe-stock=1 --moe sparse-gate=0,
+qwen4-16k-prompt-two-cards-pipeline-nan-check,qwen4,2,pfbest1k,64,-np 1 --moe pipe-stock=1,--env GGML_SCHED_NAN_CHECK=1
+qwen4-16k-prompt-two-cards-pipeline-no-stored-plans,qwen4,2,pfbest1k,64,-np 1 --moe pipe-stock=1,--env GGML_GALLOC_PLANS=0
+qwen4-16k-prompt-two-cards-pipeline-canary,qwen4,2,pfbest1k,1024,-np 1 --moe pipe-stock=1,--canary 16k --canary-k 60

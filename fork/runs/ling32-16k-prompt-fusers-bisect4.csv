@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ling32-16k-prompt-fusers-off-hoist-views,ling32,2,pf16k1k,1024,-np 1 --moe spec-auto=0,--env GGML_CUDA_HOIST_VIEWS=0
+ling32-16k-prompt-fusers-off-hc-fuse-hcf-upq8,ling32,2,pf16k1k,1024,-np 1 --moe spec-auto=0,--env GGML_CUDA_HC_FUSE=0 --env GGML_CUDA_HCF_UPQ8=0

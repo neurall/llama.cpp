@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+qwen4-12k-canary-w10-two-vulkan-cards-auto,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,pf12k1k,1024,"-np 1 -dev Vulkan0,Vulkan1",--canary 12k --canary-k 60
+qwen4-12k-canary-w10-two-vulkan-cards-pipeline,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,pf12k1k,1024,"-np 1 -dev Vulkan0,Vulkan1 --moe pipe-stock=1",--canary 12k --canary-k 60
+qwen4-12k-canary-w10-two-vulkan-cards-dense-split,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,pf12k1k,1024,"-np 1 -dev Vulkan0,Vulkan1 --moe dense-split=1",--canary 12k --canary-k 60
+qwen4-12k-canary-w10-two-vulkan-cards-dense-split-mtp-draft,N:\m\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,2,pf12k1k,1024,"-np 1 -dev Vulkan0,Vulkan1 --moe dense-split=1 --spec-type draft-mtp",--canary 12k --canary-k 60

@@ -1,0 +1,9 @@
+name,model,n,test,tokens,args,extra
+mimo-best-1k-settle,mimo,2,pfbest1k,1024,,
+glm-best-1k-settle,glm,2,pfbest1k,1024,,
+glm35-best-1k-settle,glm35,2,pfbest1k,1024,,
+ink2m-best-1k-settle,ink2m,2,pfbest1k,1024,,
+hy4-best-1k-settle,hy4,2,pfbest1k,1024,,
+q27mtp-best-1k-settle,q27_mtp,2,pfbest1k,1024,,
+mm31-best-1k-settle,mm31,2,pfbest1k,1024,,
+qwen4-best-1k-settle,qwen4,2,pfbest1k,1024,,

@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+qwen36-12k-prompt-repeat1,qwen36,2,pf12k1k,1024,,
+qwen36-12k-prompt-repeat2,qwen36,2,pf12k1k,1024,,

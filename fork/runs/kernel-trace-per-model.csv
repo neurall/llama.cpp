@@ -1,0 +1,69 @@
+name,model,n,test,tokens,args,extra
+mimo-decode-kernel-trace-nodraft,mimo,1,pfbest1k,256,,
+qn_iq4xs-decode-kernel-trace-nodraft,qn_iq4xs,1,pfbest1k,256,,
+qwen38-decode-kernel-trace-nodraft,qwen38,1,pfbest1k,256,,
+glm35-decode-kernel-trace-nodraft,glm35,1,pfbest1k,256,,
+ds-decode-kernel-trace-nodraft,ds,1,pfbest1k,256,,
+k31-decode-kernel-trace-nodraft,k31,1,pfbest1k,256,,
+ink2m-decode-kernel-trace-nodraft,ink2m,1,pfbest1k,256,,
+hy4-decode-kernel-trace-nodraft,hy4,1,pfbest1k,256,,
+q27_mtp-decode-kernel-trace-nodraft,q27_mtp,1,pfbest1k,256,,
+ds-decode-kernel-trace-draft,ds,1,pfbest1k,256,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark,
+ink2m-decode-kernel-trace-draft,ink2m,1,pfbest1k,256,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+hy4-decode-kernel-trace-draft,hy4,1,pfbest1k,256,--spec-type draft-mtp,
+q27_mtp-decode-kernel-trace-draft,q27_mtp,1,pfbest1k,256,-md /m/q/5/mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp,
+mm31-decode-kernel-trace-nodraft,mm31,1,pfbest1k,256,,
+ernie55-decode-kernel-trace-nodraft,ernie55,1,pfbest1k,256,,
+qwen36-decode-kernel-trace-nodraft,qwen36,1,pfbest1k,256,,
+ergo-decode-kernel-trace-nodraft,ergo,1,pfbest1k,256,,
+qwen4-decode-kernel-trace-nodraft,qwen4,1,pfbest1k,256,,
+q3next-decode-kernel-trace-nodraft,q3next,1,pfbest1k,256,,
+q3moe-decode-kernel-trace-nodraft,q3moe,1,pfbest1k,256,,
+qwen4-decode-kernel-trace-draft,qwen4,1,pfbest1k,256,--spec-type draft-mtp,
+ling32-decode-kernel-trace-nodraft,ling32,1,pfbest1k,256,,
+qwen4-decode-kernel-trace-nodraft-hc-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HC_FUSE=0 --env EVKERN_FILE=/dev/shm/evk-hc-off.tsv
+qwen4-hc-trace-on,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-hc-on.tsv
+qwen4-hc-trace-kb1024,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_KB=1024 --env EVKERN_FILE=/dev/shm/evk-hc-kb1024.tsv
+qwen4-hc-trace-kb512,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_KB=512 --env EVKERN_FILE=/dev/shm/evk-hc-kb512.tsv
+qwen4-hc-trace-atomic,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_KB=1024 --env EVKERN_FILE=/dev/shm/evk-hc-atomic.tsv
+qwen4-hc-trace-det,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_DET=1 --env EVKERN_FILE=/dev/shm/evk-hc-det.tsv
+qwen4-hc-trace-nomemset,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_KB=1024 --env EVKERN_FILE=/dev/shm/evk-hc-nomemset.tsv
+qwen4-hc-trace-atomicmode,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_KB=1024 --env GGML_CUDA_HCF_ATOMIC=1 --env EVKERN_FILE=/dev/shm/evk-hc-atomicmode.tsv
+qwen4-hc-trace-dsmem,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_KB=1024 --env GGML_CUDA_HCF_DREG=0 --env EVKERN_FILE=/dev/shm/evk-hc-dsmem.tsv
+qwen4-engine-kernel-trace,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-engine.tsv
+qwen4-q8p-trace,qwen4,1,pfbest1k,256,,--env GGML_CUDA_Q8_WHO=2000 --env EVKERN_FILE=/dev/shm/evk-q8p.tsv
+qwen4-levers-all-on,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-lv-on.tsv --env GGML_CUDA_Q8_WHO=2000
+qwen4-levers-hc-memset-back,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_ATOMIC=1 --env EVKERN_FILE=/dev/shm/evk-lv-atomic.tsv
+qwen4-levers-hc-down-smem,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_DREG=0 --env EVKERN_FILE=/dev/shm/evk-lv-dreg.tsv
+qwen4-levers-hc-up-float,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_UPQ8=0 --env EVKERN_FILE=/dev/shm/evk-lv-upq8.tsv
+qwen4-levers-hc-norm-write,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_XN=1 --env EVKERN_FILE=/dev/shm/evk-lv-xn.tsv
+qwen4-levers-glu-q8-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_GLU_Q8=0 --env EVKERN_FILE=/dev/shm/evk-lv-glu.tsv
+qwen4-levers-getrows-q8-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_GETROWS_Q8=0 --env EVKERN_FILE=/dev/shm/evk-lv-getrows.tsv
+qwen4-levers-norm-q8-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_NORM_Q8=0 --env EVKERN_FILE=/dev/shm/evk-lv-norm.tsv
+qwen4-levers-mmvq-q8-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_MMVQ_Q8=0 --env EVKERN_FILE=/dev/shm/evk-lv-mmvq.tsv
+qwen4-levers-hc-fuse-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HC_FUSE=0 --env EVKERN_FILE=/dev/shm/evk-lv-hcoff.tsv
+qwen4-fuse-any-order,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-gdnpro.tsv
+qwen4-fuse-any-order-off,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-anyorder-off.tsv --env GGML_CUDA_FUSE_ANY_ORDER=0
+qwen4-hc-det-stage,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-detstage.tsv
+qwen4-conv-state-copy,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-convcopy.tsv
+qwen4-q8-producer-census,qwen4,1,pfbest1k,256,,--env GGML_CUDA_DISABLE_GRAPHS=1 --env GGML_CUDA_Q8_WHO=4000
+qwen4-conv-before-state,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-convbefore.tsv
+qwen4-gate-2d,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-gate2d.tsv
+qwen4-dense-glu-q8,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-denseglu.tsv
+qwen4-moe1-q8,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-moe1q8.tsv
+qwen4-topk-bell,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-topkbell.tsv
+qwen4-idx-pool-fuse,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-idxpool.tsv
+qwen4-gated-norm-q8,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-gatednorm.tsv
+qwen4-unary-mul-q8,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-unarymul.tsv
+qwen4-idx-rows,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-idxrows.tsv
+qwen4-wr-gated-add,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-wrgatedadd.tsv
+qwen4-pool-mean,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-poolmean.tsv
+qwen4-raw-key-store,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-rawkey.tsv
+olmoe-ktrace,olmoe,1,pf2k1k,256,-dev CUDA0 -c 4096 -ub 2048,--env EVKERN_FILE=/dev/shm/evk-olmoe.tsv
+qwen4-hc-down-rows8,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_DRB=8 --env EVKERN_FILE=/dev/shm/evk-drb8.tsv
+qwen4-hc-down-rows16,qwen4,1,pfbest1k,256,,--env GGML_CUDA_HCF_DRB=16 --env EVKERN_FILE=/dev/shm/evk-drb16.tsv
+qwen4-xlane-on,qwen4,1,pfbest1k,256,,--env GGML_CUDA_Q8_XLANE=1 --env EVKERN_FILE=/dev/shm/evk-xlane-on.tsv
+qwen4-xlane-off,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-xlane-off.tsv
+qwen4-xlane-ordered-on,qwen4,1,pfbest1k,256,,--env EVKERN_FILE=/dev/shm/evk-xlane-ordered-on.tsv
+qwen4-xlane-ordered-off,qwen4,1,pfbest1k,256,,--env GGML_CUDA_Q8_XLANE=0 --env EVKERN_FILE=/dev/shm/evk-xlane-ordered-off.tsv
+qwen4-decode-host-step-time,qwen4,1,pfbest1k,256,,--env LLAMA_STEP_TIME=1

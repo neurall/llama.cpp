@@ -1,0 +1,10 @@
+name,model,n,test,tokens,args,extra
+qn_iq4xs-decode-trace-fusers-default,qn_iq4xs,1,pfbest1k,256,,
+qn_iq4xs-decode-trace-ewchain-on,qn_iq4xs,1,pfbest1k,256,,--env GGML_CUDA_EW_CHAIN=1
+qn_iq4xs-decode-trace-normq8-on,qn_iq4xs,1,pfbest1k,256,,--env GGML_CUDA_NORM_Q8=1
+mimo-decode-trace-fusers-default,mimo,1,pfbest1k,256,,
+mimo-decode-trace-ewchain-on,mimo,1,pfbest1k,256,,--env GGML_CUDA_EW_CHAIN=1
+mimo-decode-trace-normq8-on,mimo,1,pfbest1k,256,,--env GGML_CUDA_NORM_Q8=1
+qwen38-decode-trace-fusers-default,qwen38,1,pfbest1k,256,,
+qwen38-decode-trace-ewchain-on,qwen38,1,pfbest1k,256,,--env GGML_CUDA_EW_CHAIN=1
+qwen38-decode-trace-normq8-on,qwen38,1,pfbest1k,256,,--env GGML_CUDA_NORM_Q8=1

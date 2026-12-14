@@ -1,0 +1,11 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-1k-chunks-passes-256-layer-major-default,ink2m,1,pplc,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-passes-256-layer-major-groups-of-1,ink2m,1,pplc,0,"--moe layer-major=1",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-passes-256-layer-major-groups-of-4,ink2m,1,pplc,0,"--moe layer-major=4",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-passes-256-layer-major-off,ink2m,1,pplc,0,"--moe layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+qwen36-perplexity-1k-chunks-passes-256-layer-major-default,qwen36,1,pplc,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+qwen36-perplexity-1k-chunks-passes-256-layer-major-groups-of-1,qwen36,1,pplc,0,"--moe layer-major=1",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+qwen36-perplexity-1k-chunks-passes-256-layer-major-groups-of-4,qwen36,1,pplc,0,"--moe layer-major=4",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+qwen36-perplexity-1k-chunks-passes-256-layer-major-off,qwen36,1,pplc,0,"--moe layer-major=0",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+mimo-perplexity-1k-chunks-passes-256-layer-major-groups-of-1,mimo,1,pplc,0,"--moe layer-major=1",--env PERF_PPL_CHUNKS=2
+mimo-perplexity-1k-chunks-passes-256-layer-major-groups-of-4,mimo,1,pplc,0,"--moe layer-major=4",--env PERF_PPL_CHUNKS=2

@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+hy4-best-1k-settle,hy4,2,pfbest1k,1024,,
+glm35-best-1k-settle,glm35,2,pfbest1k,1024,,
+glm35-32k-1k-settle,glm35,2,pf32k1k,1024,,
+mm31-best-1k-settle,mm31,2,pfbest1k,1024,,
+ling32-best-1k-settle,ling32,2,pfbest1k,1024,,
+ling32-12k-1k-settle,ling32,2,pf12k1k,1024,,

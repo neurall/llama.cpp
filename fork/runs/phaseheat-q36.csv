@@ -1,5 +1,5 @@
 name,model,n,test,tokens,args,extra
-smoke-8g,qwen36,2,pf1k,64,"--moe sim-vram=3072,sim-ram=8192,state=/tmp/runstate/q36pool/smoke/s.ini",
+smoke-8g,qwen36,2,pf1k,64,"--moe sim-vram=3072,sim-ram=8192,state=/tmp/runstate/q36pool/smoke/s.ini",--env CUDA_VISIBLE_DEVICES=0
 smoke-12g,qwen36,3,pf1k,64,"--moe sim-vram=3072,sim-ram=12288,state=/tmp/runstate/q36pool/smoke12/s.ini",
 smoke-12g-tet,qwen36,1,tetrisc,512,"--moe sim-vram=3072,sim-ram=12288,state=/tmp/runstate/q36pool/smoke12/s.ini",--nothink
 ini-r1-tetrisc,qwen36,1,tetrisc,512,"--moe sim-vram=3072,sim-ram=10752,state=/tmp/runstate/q36ph/ini/s.ini,hotmaps=/home/o/.cache/llama.cpp/hotmaps/q36ph/ini",--nothink

@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+mimo-canary-16k,mimo,2,pf16k1k,1024,,--canary 16k --canary-k 60
+ernie55-canary,ernie55,2,pf12k1k,1024,,--canary 12k --canary-k 60
+q3next-canary-16k,q3next,2,pf16k1k,1024,,--canary 16k --canary-k 60
+qwen38-canary,qwen38,2,pf12k1k,1024,,--canary 12k --canary-k 60
+glm-canary,glm,2,pf12k1k,1024,,--canary 12k --canary-k 60
+glm-canary-60k,glm,2,pf60k1k,1024,,--canary 60k --canary-k 60
+ergo-canary-8k,ergo,2,pf8k1k,1024,,--canary 8k --canary-k 60

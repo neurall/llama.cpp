@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen4-decode-pair,qwen4,2,pfbest1k,1024,,
+qwen4-draft-fe-on,qwen4,2,pfbest1k,256,--spec-type draft-mtp,
+qwen4-draft-fe-off,qwen4,2,pfbest1k,256,"--spec-type draft-mtp --moe mtp-fold-early=0",

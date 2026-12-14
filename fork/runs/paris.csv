@@ -16,3 +16,9 @@ ergo-paris,ergo,1,paris,256,,
 qwen4-paris,qwen4,1,paris,256,,
 qwen3-next-paris,q3next,1,paris,256,,
 qwen3-moe-paris,q3moe,1,paris,256,,
+olmoe-paris,olmoei,1,paris,256,,
+olmoe-paris-glu-q8-off,olmoei,1,paris,256,,--env GGML_CUDA_GLU_Q8=0
+qwen4-paris-glu-q8-off,qwen4,1,paris,256,,--env GGML_CUDA_GLU_Q8=0
+qwen4-paris-q8-who,qwen4,1,paris,256,,--env GGML_CUDA_Q8_WHO=3000
+qwen4-q8why,qwen4,1,paris,64,,--env GGML_CUDA_NORM_Q8_LOG=60 --env GGML_CUDA_FUSE_WHY=1
+qwen4-paris-pm-why,qwen4,1,paris,64,,--env GGML_CUDA_POOL_MEAN_WHY=1

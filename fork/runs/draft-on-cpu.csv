@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+ds-i,ds,2,pfbest1k,1024,,
+ds-i-sp,ds,2,pfbest1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1 -nm 90,
+ds-i-sp-draft-experts-on-cpu,ds,2,pfbest1k,1024,-md /m/ds/dspark/Lucebox-DSpark-draft-Q2K-Q4K.dflash.sp.gguf --spec-type draft-dspark --spec-draft-n-max 1 --moe spec-depth=1 -nm 90 --cpu-moe-draft,
+ink2m-i,ink2m,2,pfbest1k,1024,,
+ink2m-i-draft,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+ink2m-i-draft-on-cpu,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark -ngld 0,

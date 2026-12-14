@@ -1,0 +1,8 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-1k-chunks-passes-8,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=8
+ink2m-perplexity-1k-chunks-passes-64,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64
+ink2m-perplexity-1k-chunks-passes-128,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=128
+ink2m-perplexity-1k-chunks-passes-256-fa-bias,ink2m,1,pplc,0,--moe ink-fa-bias=1,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-passes-256-loop-plain,ink2m,1,pplc,0,--moe loop-plain=1,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-passes-256-fused-off,ink2m,1,pplc,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2 --env GGML_CUDA_MIX_FUSE=0 --env GGML_CUDA_CTRL_FUSE=0 --env GGML_CUDA_HC_FUSE=0 --env GGML_CUDA_FUSE_OFF=MUL+ADD+SCALE+UNARY+GLU+ADD_ID+SUB+DIV+RMS_NORM+NORM+ROPE+CONCAT
+ink2m-perplexity-1k-chunks-one-chunk-passes-256,ink2m,1,pplc,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=1

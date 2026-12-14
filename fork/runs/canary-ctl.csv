@@ -1,0 +1,13 @@
+name,model,n,test,tokens,args,extra
+qwen4-14k-nodraft-one-card-canary,qwen4,4,pf14k1k,1024,"-np 1 --moe spec-auto=0,dense-split=0",--canary 14k --canary-k 60
+qwen4-14k-mtp-draft-one-card-canary4,qwen4,4,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0",--canary 14k --canary-k 60
+qwen4-14k-mtp-draft-one-card-canary-park0,qwen4,2,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0,tgt-park=0",--canary 14k --canary-k 60
+qwen4-14k-draft-depth1,qwen4,2,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0,spec-depth=1",--canary 14k --canary-k 60
+qwen4-14k-draft-depth3,qwen4,2,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0,spec-depth=3",--canary 14k --canary-k 60
+qwen4-14k-draft-no-bs,qwen4,2,pf14k1k,1024,"-np 1 --spec-type draft-mtp -no-bs --moe dense-split=0",--canary 14k --canary-k 60
+qwen4-14k-draft-no-draft-bs,qwen4,2,pf14k1k,1024,"-np 1 --spec-type draft-mtp --no-spec-draft-backend-sampling --moe dense-split=0",--canary 14k --canary-k 60
+qwen4-14k-park0-nofuse,qwen4,1,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0,tgt-park=0","--canary 14k --canary-k 60 --env GGML_CUDA_DISABLE_FUSION=1"
+qwen4-14k-park0-hc0,qwen4,1,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0,tgt-park=0","--canary 14k --canary-k 60 --env GGML_CUDA_HC_FUSE=0"
+qwen4-14k-park0-moe1q80,qwen4,1,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0,tgt-park=0","--canary 14k --canary-k 60 --env GGML_CUDA_MOE1_Q8=0"
+qwen4-14k-park0-mmvqq80,qwen4,1,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0,tgt-park=0","--canary 14k --canary-k 60 --env GGML_CUDA_MMVQ_Q8=0"
+qwen4-14k-park0-q8reuse0,qwen4,1,pf14k1k,1024,"-np 1 --spec-type draft-mtp --moe dense-split=0,tgt-park=0","--canary 14k --canary-k 60 --env GGML_CUDA_Q8_REUSE=0"

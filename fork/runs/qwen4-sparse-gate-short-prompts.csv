@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+qwen4-prompt-6k,qwen4,2,pf6k1k,1024,,
+qwen4-prompt-8k,qwen4,2,pf8k1k,1024,,

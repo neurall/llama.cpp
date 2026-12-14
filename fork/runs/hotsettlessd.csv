@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ds-best-1k-settle,ds,2,pfbest1k,1024,,
+ds-32k-1k-settle,ds,2,pf32k1k,1024,,
+k31-best-1k-settle,k31,2,pfbest1k,1024,,

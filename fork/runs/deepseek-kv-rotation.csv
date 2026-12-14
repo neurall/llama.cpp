@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+deepseek-flash-2k,ds4,1,pf2k1k,256,,
+deepseek-flash-2k-kv-q8,ds4,1,pf2k1k,256,--moe kv-start=k8v8,
+deepseek-paris,ds,1,paris,256,,
+deepseek-paris-kv-q8,ds,1,paris,256,--moe kv-start=k8v8,

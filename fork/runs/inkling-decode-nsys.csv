@@ -1,0 +1,2 @@
+name,model,n,test,tokens,args,extra
+inkling-canary-12k-decode-nsys,ink2m,1,pf12k1k,1024,-np 1,"--env CUDA_VISIBLE_DEVICES=0 --canary 12k --canary-k 60 --nothink --wrap 'nsys profile --trace=cuda --cuda-graph-trace=node --sample=none --cpuctxsw=none --delay=150 --duration=8 --kill=none -o /p/bw/data/nsys/inkling-decode-%p --force-overwrite=true'"

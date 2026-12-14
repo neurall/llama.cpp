@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ink-12k,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,,
+ink-12k-draft,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,
+ink-12k-draft-on-cpu,N:\m\Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,1,pf12k1k,1024,-md N:/m/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark -ngld 0,

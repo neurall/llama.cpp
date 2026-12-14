@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+q27mtp-i-draft-rows512,q27_mtp,3,pfbest1k,1024,-md /m/q/5/mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp --moe draft-prompt-rows=512,
+q27mtp-i-draft-rows128,q27_mtp,3,pfbest1k,1024,-md /m/q/5/mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp --moe draft-prompt-rows=128,
+q27mtp-i-draft-rows32,q27_mtp,3,pfbest1k,1024,-md /m/q/5/mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp --moe draft-prompt-rows=32,

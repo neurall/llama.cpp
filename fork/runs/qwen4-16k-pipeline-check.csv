@@ -1,0 +1,29 @@
+name,model,n,test,tokens,args,extra
+qwen4-16k-pipeline-check-auto,qwen4,2,pfbest1k,1024,-np 1,
+qwen4-16k-pipeline-check-pipeline,qwen4,2,pfbest1k,1024,-np 1 --moe pipe-stock=1,
+qwen4-16k-pipeline-check-pipeline-canary,qwen4,2,pf16k1k,1024,-np 1 --moe pipe-stock=1,--canary 16k --canary-k 60 --nothink
+qwen4-16k-pipeline-check-pipeline-waits,qwen4,1,pfbest1k,64,-np 1 --moe pipe-stock=1,--env GGML_SYNC_BT=30
+qwen4-16k-pipeline-check-pipeline-pass-4096,qwen4,2,pfbest1k,1024,-np 1 --moe pipe-stock=1 --moe ubadapt=0 --moe pass-max=4096,
+qwen4-16k-pipeline-check-pipeline-pass-8192,qwen4,2,pfbest1k,1024,-np 1 --moe pipe-stock=1 --moe ubadapt=0 --moe pass-max=8192,
+qwen4-16k-pipeline-check-pipeline-pass-4096-launch-queues-4x,qwen4,2,pfbest1k,1024,-np 1 --moe pipe-stock=1 --moe ubadapt=0 --moe pass-max=4096,--env CUDA_SCALE_LAUNCH_QUEUES=4x
+qwen4-16k-pipeline-check-auto-canary,qwen4,2,pf16k1k,1024,-np 1,--canary 16k --canary-k 60 --nothink
+qwen4-16k-pipeline-check-auto-lookup-ngram-mod,qwen4,2,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 7 --spec-draft-n-max 7,
+qwen4-16k-pipeline-check-auto-mtp-draft,qwen4,2,pfbest1k,1024,-np 1 --spec-type draft-mtp,
+qwen4-16k-pipeline-check-auto-spec-auto,qwen4,2,pfbest1k,1024,-np 1 --moe spec-auto=1,
+qwen4-16k-pipeline-check-lookup-match2-draft3,qwen4,1,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 2 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 3 --spec-draft-n-max 3,
+qwen4-16k-pipeline-check-lookup-match1-draft2,qwen4,1,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 1 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 2 --spec-draft-n-max 2,
+qwen4-16k-pipeline-check-lookup-simple-key2-draft3,qwen4,1,pfbest1k,1024,-np 1 --spec-type ngram-simple --spec-ngram-simple-size-n 2 --spec-ngram-simple-size-m 3 --spec-draft-n-max 3,
+qwen4-16k-pipeline-check-mtp-draft-trace,qwen4,1,pfbest1k,512,-np 1 --spec-type draft-mtp,
+qwen4-16k-pipeline-check-suffix-match2-draft3,qwen4,1,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 2 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 3 --spec-draft-n-max 3 --moe spec-nprev=1,
+qwen4-16k-pipeline-check-suffix-match3-draft7,qwen4,1,pfbest1k,1024,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 3 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 7 --spec-draft-n-max 7 --moe spec-nprev=1,
+qwen4-16k-pipeline-check-suffix-waits,qwen4,2,pfbest1k,64,-np 1 --spec-type ngram-mod --spec-ngram-mod-n-match 2 --spec-ngram-mod-n-min 1 --spec-ngram-mod-n-max 3 --spec-draft-n-max 3 --moe spec-nprev=1,--env GGML_SYNC_BT=30
+qwen4-16k-pipeline-check-auto-mtp-canary,qwen4,2,pf16k1k,1024,-np 1 --spec-type draft-mtp,--canary 16k --canary-k 60 --nothink
+qwen4-16k-pipeline-check-mtp-waits,qwen4,1,pfbest1k,64,-np 1 --spec-type draft-mtp,--env GGML_SYNC_BT=30
+qwen4-16k-pipeline-check-mtp-round-time,qwen4,2,pfbest1k,512,-np 1 --spec-type draft-mtp --moe spec-log=1,--env LLAMA_STEP_TIME=1
+qwen4-16k-pipeline-check-mtp-grouped-projections,qwen4,2,pfbest1k,1024,-np 1 --spec-type draft-mtp,--env GGML_CUDA_MM_MULTI=1
+qwen4-16k-pipeline-check-mtp-fusion-dump,qwen4,1,pfbest1k,128,-np 1 --spec-type draft-mtp,--env GGML_CUDA_Q8_REUSE_LOG=1 --env GGML_CUDA_FUSE_DUMP=200
+qwen4-16k-pipeline-check-mtp-fuser-baseline,qwen4,2,pfbest1k,1024,-np 1 --spec-type draft-mtp,
+qwen4-16k-pipeline-check-mtp-fuser-ew-chain,qwen4,2,pfbest1k,1024,-np 1 --spec-type draft-mtp,--env GGML_CUDA_EW_CHAIN=1 --env GGML_CUDA_EW_CHAIN_LOG=1
+qwen4-16k-pipeline-check-mtp-fuser-norm-q8,qwen4,2,pfbest1k,1024,-np 1 --spec-type draft-mtp,--env GGML_CUDA_NORM_Q8=1
+qwen4-16k-pipeline-check-mtp-fuser-all-three,qwen4,2,pfbest1k,1024,-np 1 --spec-type draft-mtp,--env GGML_CUDA_EW_CHAIN=1 --env GGML_CUDA_NORM_Q8=1 --env GGML_CUDA_MM_MULTI=1
+qwen4-16k-pipeline-check-mtp-fuse-why,qwen4,1,pfbest1k,128,-np 1 --spec-type draft-mtp,--env GGML_CUDA_FUSE_WHY=1

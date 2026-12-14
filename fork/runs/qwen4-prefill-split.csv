@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen4-best-prompt-one-card,qwen4,2,pfbest1k,1024,"-np 1 --moe prefill-split=0",
+qwen4-best-prompt-split-half,qwen4,2,pfbest1k,1024,"-np 1 --moe prefill-split=0.5",
+qwen4-best-prompt-split-all,qwen4,2,pfbest1k,1024,"-np 1 --moe prefill-split=1",

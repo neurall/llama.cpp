@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-1k-chunks-one-pass-1024,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-1k-chunks-one-pass-1024-expert-cache-off,ink2m,1,pplb,0,--moe-expert-cache 0,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=2

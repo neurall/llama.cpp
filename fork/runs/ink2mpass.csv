@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ink2m-16k-1k-pass-auto,ink2m,2,pf16k1k,1024,-np 1,
+ink2m-16k-1k-pass-8192,ink2m,2,pf16k1k,1024,-np 1 --moe pass-max=8192,
+ink2m-16k-1k-pass-4096,ink2m,2,pf16k1k,1024,-np 1 --moe pass-max=4096,
+ink2m-16k-1k-pass-auto-fa-bias,ink2m,2,pf16k1k,1024,-np 1 --moe ink-fa-bias=1,

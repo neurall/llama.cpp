@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+qwen38-12k-mtp-draft-split-1k,qn_iq4xs,2,pf12k,1024,"-np 1 -md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe dense-split=1,spec-req=0",
+qwen38-12k-mtp-draft-one-card-1k,qn_iq4xs,2,pf12k,1024,"-np 1 -md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe dense-split=0,spec-req=0",
+qwen38-12k-nodraft-split-1k,qn_iq4xs,2,pf12k,1024,"-np 1 --moe spec-auto=0,dense-split=1",
+qwen38-12k-nodraft-one-card-1k,qn_iq4xs,2,pf12k,1024,"-np 1 --moe spec-auto=0,dense-split=0",

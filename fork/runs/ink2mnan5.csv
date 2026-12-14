@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-passes-64-path-chain,ink2m,1,pplb,0,--moe pp-path=chain,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=1 --env PERF_PPL_UB=64
+ink2m-perplexity-passes-64-path-dec,ink2m,1,pplb,0,--moe pp-path=dec,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=1 --env PERF_PPL_UB=64
+ink2m-perplexity-passes-64-path-cstream,ink2m,1,pplb,0,--moe pp-path=cstream,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=1 --env PERF_PPL_UB=64
+ink2m-perplexity-passes-64-traced-loop-plain,ink2m,1,pplb,0,--moe loop-plain=1,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=1 --env PERF_PPL_UB=64 --env GGML_SCHED_NAN_CHECK=1
+ink2m-perplexity-passes-64-traced-log-all,ink2m,1,pplb,0,"--moe log=wa",--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_CHUNKS=1 --env PERF_PPL_UB=64 --env GGML_SCHED_NAN_CHECK=1

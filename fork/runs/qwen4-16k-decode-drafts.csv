@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+qwen4-16k-decode-ngram-mod,qwen4,2,pfbest1k,1024,-np 1 --spec-type ngram-mod,
+qwen4-16k-decode-ngram-map-k,qwen4,2,pfbest1k,1024,-np 1 --spec-type ngram-map-k,
+qwen4-16k-decode-mtp-and-ngram-mod,qwen4,2,pfbest1k,1024,"-np 1 --spec-type draft-mtp,ngram-mod",
+qwen4-16k-decode-mtp,qwen4,2,pfbest1k,1024,-np 1 --spec-type draft-mtp,
+qwen4-16k-decode-no-draft-grouped-projections,qwen4,2,pfbest1k,1024,-np 1,--env GGML_CUDA_MM_MULTI=1

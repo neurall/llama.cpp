@@ -1,0 +1,6 @@
+name,model,n,test,tokens,args,extra
+qwen4-16k-decode-ours-one-card-no-draft,qwen4,2,pfbest1k,1024,-np 1 --moe spec-auto=0,--env CUDA_VISIBLE_DEVICES=0
+qwen4-16k-decode-ours-two-cards-no-draft,qwen4,2,pfbest1k,1024,-np 1 --moe spec-auto=0,
+qwen4-16k-decode-ours-two-cards-draft-mtp,qwen4,2,pfbest1k,1024,--spec-type draft-mtp,
+inkling-16k-default,ink2m,2,pfbest1k,1024,,
+inkling-16k-draft-dspark,ink2m,2,pfbest1k,1024,-md /m/i/3/dspark-Inkling-2-Mini-Q8_0.gguf --spec-type draft-dspark,

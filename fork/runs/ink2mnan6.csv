@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-passes-64-card1-cache-copies-off,ink2m,1,pplb,0,--moe prefill-d2d=0,--env CUDA_VISIBLE_DEVICES=1 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64
+ink2m-perplexity-passes-64-card1,ink2m,1,pplb,0,,--env CUDA_VISIBLE_DEVICES=1 --env PERF_PPL_CHUNKS=2 --env PERF_PPL_UB=64

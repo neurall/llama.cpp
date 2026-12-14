@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+qwen38-27b-2k-no-draft,q27_mtp,3,pfbest1k,1024,,
+qwen38-27b-2k-mtp-draft,q27_mtp,3,pfbest1k,1024,-md /m/q/5/mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp,

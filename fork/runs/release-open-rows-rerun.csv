@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+mimo-i,mimo,2,pfbest1k,1024,,
+qni4-i,qn_iq4xs,3,pfbest1k,1024,,
+glm-i,glm,3,pfbest1k,1024,,

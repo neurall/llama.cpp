@@ -1,0 +1,5 @@
+name,model,n,test,tokens,args,extra
+ink2m-perplexity-16k-chunks-passes-8192-one-card,ink2m,1,ppll,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_FILE=src_128k.cpp --env PERF_PPL_CTX=16384 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-32k-chunks-passes-8192-one-card,ink2m,1,ppll,0,,--env CUDA_VISIBLE_DEVICES=0 --env PERF_PPL_FILE=src_128k.cpp --env PERF_PPL_CTX=32768 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-16k-chunks-passes-8192,ink2m,1,ppll,0,,--env PERF_PPL_FILE=src_128k.cpp --env PERF_PPL_CTX=16384 --env PERF_PPL_CHUNKS=2
+ink2m-perplexity-32k-chunks-passes-8192,ink2m,1,ppll,0,,--env PERF_PPL_FILE=src_128k.cpp --env PERF_PPL_CTX=32768 --env PERF_PPL_CHUNKS=2

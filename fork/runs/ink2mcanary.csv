@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ink2m-canary-12k,ink2m,2,pf12k1k,1024,-np 1,"--canary 12k --canary-k 60 --nothink"
+ink2m-canary-12k-passes-4096,ink2m,2,pf12k1k,1024,-np 1 --moe pass-max=4096,"--canary 12k --canary-k 60 --nothink"

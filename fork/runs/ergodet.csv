@@ -1,0 +1,3 @@
+name,model,n,test,tokens,args,extra
+ergo-perplexity-1k-chunk-stream-only,ergo,2,pplc,0,"--moe layer-major=0,moe-split=expert",--env PERF_PPL_CHUNKS=1
+ergo-perplexity-1k-chunk-layer-parallel-only,ergo,2,pplc,0,"--moe layer-major=0,moe-split=home",--env PERF_PPL_CHUNKS=1

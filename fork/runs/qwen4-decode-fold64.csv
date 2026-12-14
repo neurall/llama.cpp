@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen4-16k-decode-ours-one-card-no-draft,qwen4,2,pfbest1k,1024,-np 1 --moe spec-auto=0,--env CUDA_VISIBLE_DEVICES=0
+qwen4-16k-decode-ours-one-card-no-draft-both-levers-off,qwen4,2,pfbest1k,1024,-np 1 --moe spec-auto=0,--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_SHARED_MIX=0 --env GGML_CUDA_GATED_ADD_DOWN=0
+qwen4-16k-decode-ours-one-card-no-draft-shared-mix-off,qwen4,2,pfbest1k,1024,-np 1 --moe spec-auto=0,--env CUDA_VISIBLE_DEVICES=0 --env GGML_CUDA_SHARED_MIX=0

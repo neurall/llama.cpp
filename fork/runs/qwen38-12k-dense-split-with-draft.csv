@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+qwen38-12k-no-draft,qn_iq4xs,2,pfbest1k,1024,-np 1,
+qwen38-12k-mtp-draft,qn_iq4xs,2,pfbest1k,1024,-np 1 -md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp,
+qwen38-12k-mtp-draft-whole-joined,qn_iq4xs,2,pfbest1k,1024,-np 1 -md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe split-draft=1,

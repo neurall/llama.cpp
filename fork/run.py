@@ -11092,6 +11092,14 @@ def run_list(name, argv):
                 _msg = f"{model_alias(_m)}: calib --ceil stored no pass ceiling (the engine gave none): fix that first, nothing is guessed"
                 if not o.keep_going: sys.exit(_msg)
                 print(col(31, _msg + "; --keep-going: its rows are left out, the other models run"), flush=True); rows = [r for r in rows if r["model"] != _m]
+    _nobest = [r for r in rows if _sel(r) and re.fullmatch(r"(pf)?best\d*k?\d*k?", r["test"] or "") and o.machine.split("-")[0] == "pc1" and not prompt_known(r["model"])]
+    for r in _nobest:   # no best prompt stored (--status, -n, or calib above gave none): the cell is skipped, the list goes on (user 2026-12-14: "dont abort skip")
+        print(col(33, f"{r['name']}: {model_alias(r['model'])} has no best prompt stored for {hw_key()} of VRAM (python3 fork/run.py calib --ceil -m {model_alias(r['model'])}): skipped"), flush=True)
+    rows = [r for r in rows if r not in _nobest]
+    for r in rows:   # an 8g cell emulates the 8 GB notebook, one GPU (user 2026-12-14: "8g was supposed to emulate nb with 1 gpu"; 93 list rows had sim-vram on both cards)
+        if re.search(r"(^|-)8g(-|$)", r.get("name") or "") and "sim-vram" in (r.get("args") or "") and not re.search(r"CUDA_VISIBLE_DEVICES|(^|\s)(-dev|--device)\s", (r.get("extra") or "") + " " + (r.get("args") or "")):
+            r["extra"] = ((r.get("extra") or "") + " --env CUDA_VISIBLE_DEVICES=0").strip()
+            print(col(33, f"{r['name']}: an 8g cell runs on one card: --env CUDA_VISIBLE_DEVICES=0 added"), flush=True)
     for r in rows:
         if not _sel(r): continue
         was = r["test"]; r["test"] = best_test(r["model"], r["test"], remote=o.machine.split("-")[0] != "pc1")
