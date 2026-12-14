@@ -934,6 +934,16 @@ static inline const char * pp_force_when_cs_short(const char * force, bool cs_sh
     const bool streams = strcmp(force, "stream") == 0 || strcmp(force, "cstream") == 0 || strcmp(force, "mix") == 0 || strcmp(force, "lp") == 0 || force[0] == 'k';
     return streams ? "dec" : force;
 }
+// One prompt call's compute per token for the fit (c_new) when the call read the SSD: its passes waited for experts coming from the drive, and the cards'
+// kernel span counts those waits as kernel time (Qwen3.6 16k at 4 GB VRAM / 8 GB RAM, 2026-12-14: kernel share 0.9-0.99, "measured" 2219 us a token
+// against 151 with the model in RAM; the layer walk was priced at that compute plus its own drive reads and lost its first call, 18.5 s passes vs 13.3 s
+// layer measured). Such a call may lower the fit, never raise it: capped at the fit, else at the load-time matmul rate. A call without SSD reads is taken as is.
+// shortcut: with neither a fit nor a matmul rate the SSD call's sample is taken; a drive-free pass later halves the error each call (the fit's 0.5 mean).
+static inline double pp_compute_sample(double c_new, bool ssd_read, double fit_us, double calc_us) {
+    if (!ssd_read || c_new < 0.0) { return c_new; }
+    const double cap = fit_us > 0.0 ? fit_us : calc_us;
+    return cap > 0.0 ? std::min(c_new, cap) : c_new;
+}
 // --moe lm-check=2: the layer-major mode of the next prompt call that takes more than one pass, in turn: the planner's (-2), passes (0), layer by layer (1)
 static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2, 0, 1 }; return opts[call++ % 3]; }
 

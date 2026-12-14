@@ -171,6 +171,14 @@ int main() {
         for (int i = 0; i < 4; ++i) { lm += std::to_string(pp_lm_rot_option(lc)) + " "; }
         check("layer-major rotation: planner, passes, layer", lm == "-2 0 1 -2 ");
     }
+    {   // compute learned from a call that read the SSD: may lower the fit, never raise it (Qwen3.6 8 GB RAM: 2219 us "measured" against 151 in RAM)
+        check("ssd call: capped at the fit", pp_compute_sample(2219.0, true, 151.0, 511.0) == 151.0);
+        check("ssd call: no fit, capped at the matmul rate", pp_compute_sample(2219.0, true, 0.0, 511.0) == 511.0);
+        check("ssd call: a lower sample lowers", pp_compute_sample(120.0, true, 151.0, 511.0) == 120.0);
+        check("no ssd: taken as is", pp_compute_sample(2219.0, false, 151.0, 511.0) == 2219.0);
+        check("ssd call, nothing known: taken", pp_compute_sample(2219.0, true, 0.0, 0.0) == 2219.0);
+        check("no sample stays none", pp_compute_sample(-1.0, true, 151.0, 511.0) < 0.0);
+    }
     {   // a lend that leaves a class short of one ring entry: no forced option may stream into the blocks (the late fix aborted, Qwen3.6 16k at 4 GB)
         bool all = true;
         for (const char * o : { "stream", "cstream", "mix", "lp", "k1", "k2", "k4" }) { all = all && strcmp(pp_force_when_cs_short(o, true), "dec") == 0; }

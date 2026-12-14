@@ -23595,6 +23595,12 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         c_new = std::max(0.0, (double) us - Usum) / nt;
         how = "the pass time less the upload estimate";
     }
+    // a call that read the SSD: its kernel span holds the drive waits (pp_compute_sample)
+    if (c_new >= 0.0 && pp_self_read_bytes() > g_pp_rb0 + (1ull << 30)) {
+        const double was = c_new;
+        c_new = pp_compute_sample(c_new, true, g_pp_c_us, llama_dsplit_compute_calc_us_fork(mc->link_dev[0]));
+        if (c_new < was) { how += format(", capped from %.1f: the call read the SSD", was); }
+    }
     if (c_new >= 0.0) {
         // the fit c = c0 + a x cells over the measurements, older ones decayed (x 0.7 each): the slope only from points at least 8k cells apart; a stays >= 0
         for (double & f : g_fit) { f *= 0.7; }
