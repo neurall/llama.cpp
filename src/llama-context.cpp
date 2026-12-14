@@ -3409,7 +3409,7 @@ void llama_context::synchronize() {
         if (!cparams.no_perf) {
             t_p_eval_us += ggml_time_us() - t_compute_start_us;
         }
-        if (!fork_resident) {
+        if (!fork_resident && g_decode_depth == 0) {   // a draft's call inside the target's call: no sample of the target's split or pass planner
             llama_dsplit_report_fork(n_queued_tokens, ggml_time_us() - t_compute_start_us);   // fork: --moe dense-split=auto learns which configuration is faster
             llama_moe_cache_prefill_report_fork((uint32_t) n_queued_tokens, ggml_time_us() - t_compute_start_us);   // fork: the pass planner learns the compute per token
         }
@@ -5484,7 +5484,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     // fork: --moe dense-split: the configuration of this pass (one card or split over the cards), chosen before the graph is built; a changed choice rebuilds
     { void llama_moe_cache_lend_ahead_fork(bool); llama_moe_cache_lend_ahead_fork(cparams.pipeline_parallel && !cparams.ctx_other); }   // llama-moecache-fork.cpp (no header edit)
     { void llama_dsplit_ctx_set_fork(uint32_t, size_t); llama_dsplit_ctx_set_fork(cparams.rs_replay && (model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN35MOE) ? 0 : cparams.n_rs_seq, loras ? loras->size() : 0); }   // qwen4exp runs the replay layout in ranges   // the split is weighed only for a context that can take ranges
-    const bool ds_changed = [&] { st_piece sp(3); return !fork_resident && llama_dsplit_decide_fork(model, ubatch.n_tokens); }();   // the per-pass split decision (and its log line) is part of what the exit skips
+    const bool ds_changed = [&] { st_piece sp(3); return !fork_resident && (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens)); }();   // the per-pass split decision (and its log line) is part of what the exit skips
     // fork: the share controller of the expert split (llama-graph.cpp) moves the cards' expert counts from the measurement of an earlier pass; a changed count
     // needs a new graph
     const bool ctl_changed = ubatch.n_tokens >= 32 && llama_split_ctl_poll_fork((int64_t) model.hparams.n_expert, (int64_t) model.hparams.n_embd);
@@ -5553,7 +5553,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             if (!fork_resident && llama_dsplit_cur_fork() == 1) {   // a split pass: one card instead, as below
                 LLAMA_LOG_WARN("%s: a split pass of %d tokens does not fit beside the KV: one card for passes of this size\n", __func__, (int) ubatch.n_tokens);
                 llama_dsplit_veto_fork((int) ubatch.n_tokens);
-                (void) llama_dsplit_decide_fork(model, ubatch.n_tokens);
+                (void) (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens));
                 reuse = false;
             } else {
                 LLAMA_LOG_ERROR("%s: %s\n", __func__, why);
@@ -5642,7 +5642,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
                     if (attempt <= 1 && !fork_resident && llama_dsplit_cur_fork() == 1) {
                         LLAMA_LOG_WARN("%s: a split pass of %d tokens does not fit beside the KV: one card for passes of this size\n", __func__, (int) ubatch.n_tokens);
                         llama_dsplit_veto_fork((int) ubatch.n_tokens);
-                        (void) llama_dsplit_decide_fork(model, ubatch.n_tokens);
+                        (void) (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens));
                         res->reset();
                         continue;
                     }
@@ -5683,14 +5683,14 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             // fork: a split pass with experts on the helpers that does not fit: the experts go back to the expert card (the dense split alone) and the graph is
             // built again; only a dense split alone that does not fit gives the split up for passes of this size
             if (attempt == 0 && !fork_resident && llama_dsplit_cur_fork() == 1 && llama_dsplit_drop_experts_fork(ubatch.n_tokens)) {
-                (void) llama_dsplit_decide_fork(model, ubatch.n_tokens);
+                (void) (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens));
                 res->reset();
                 continue;
             }
             if (attempt <= 1 && !fork_resident && llama_dsplit_cur_fork() == 1) {
                 LLAMA_LOG_WARN("%s: a split pass of %d tokens does not fit behind the dense-split copies: one card for passes of this size\n", __func__, (int) ubatch.n_tokens);
                 llama_dsplit_veto_fork((int) ubatch.n_tokens);
-                (void) llama_dsplit_decide_fork(model, ubatch.n_tokens);
+                (void) (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens));
                 res->reset();
                 continue;
             }
