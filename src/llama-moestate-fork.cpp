@@ -1098,6 +1098,14 @@ void llama_moe_prompt_progress_fork(uint32_t done) {
         const double up_all = in_ms + bs_ms;
         const std::string ups = nl > 0 ? format(", uploads in %d of %d layers, %.0f%% beside compute (in the graph %.0f ms, beside %.0f ms, waited %.0f ms)", ul, nl,
                 up_all > 0 ? 100.0 * std::max(0.0, bs_ms - w_ms) / up_all : 0.0, in_ms, bs_ms, w_ms) : std::string();
+        {   // the pass's measured parts beside its PPTRACE line (the planner's estimators are checked part by part: tests/test-estimate-replay-fork.cpp)
+            std::string llama_dsplit_card_parts_fork();   // llama-dsplit-fork.cpp (no header edit)
+            bool llama_moe_cache_pp_trace_on_fork();
+            if (llama_moe_cache_pp_trace_on_fork()) {
+                LLAMA_LOG_WARN("moe-cache: PPPARTS pass %u tokens, %.0f us; uploads in graph %.2f beside %.2f waited %.2f ms in %d of %d layers; %s; cards%s\n", done - prev, s_pass * 1e6,
+                        in_ms, bs_ms, w_ms, ul, nl, tok_per_token(g_pass_snap, pass_end, done - prev).c_str(), llama_dsplit_card_parts_fork().c_str());
+            }
+        }
         if (const std::string mp = llama_moe_cache_map_fork(); !mp.empty()) { llama_moe_stats_log_fork("MAP", mp.c_str()); }
         llama_moe_stats_log_fork("PAS", (pass_line + ups + format(", %.2f ms per token; ", done > prev ? s_pass * 1e3 / (done - prev) : 0.0) + tok_per_token(g_pass_snap, pass_end, done - prev)).c_str());
         g_pass_snap = pass_end;

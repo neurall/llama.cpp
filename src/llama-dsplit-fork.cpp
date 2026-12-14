@@ -3553,6 +3553,24 @@ double llama_dsplit_kernel_share_fork(long * gen) {
     return t1 > t0 && k > 0 ? std::min(1.0, (double) k / (double) (t1 - t0)) : 0.0;
 }
 
+// Every card's parts of the last stamped pass in ms (scheduler stamps: dense and expert kernels, waits for uploads and for the other card, idle, link busy, span),
+// for the planner's trace (PPPARTS, llama-moestate-fork.cpp). "" when no pass was stamped since the last call. Reads nothing destructively.
+std::string llama_dsplit_card_parts_fork() {
+    dsplit_card_stat st[16]; long g = 0;
+    const int nst = ggml_backend_sched_card_stats(st, 16, &g);
+    static long seen = -1;
+    if (g == seen) { return ""; }
+    seen = g;
+    std::string s;
+    for (int j = 0; j < nst; ++j) {
+        const dsplit_card_stat & q = st[j];
+        if (!q.backend || q.last_us <= q.first_us) { continue; }
+        s += format(" %s: dense %.2f moe %.2f upwait %.2f xwait %.2f idle %.2f link %.2f span %.2f;", ggml_backend_dev_name(ggml_backend_get_device(q.backend)),
+                q.dense_us / 1e3, q.moe_us / 1e3, q.up_wait_us / 1e3, q.xwait_us / 1e3, q.host_us / 1e3, q.link_us / 1e3, (q.last_us - q.first_us) / 1e3);
+    }
+    return s;
+}
+
 // the context of the pass being decided, set by it before every decision (llama_context::process_ubatch): what llama_dsplit_ctx_refusal_fork needs of it
 static std::atomic<uint32_t> g_ctx_rs_seq{0};
 static std::atomic<size_t>   g_ctx_loras{0};

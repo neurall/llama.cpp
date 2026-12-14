@@ -23205,6 +23205,7 @@ static int64_t pp_resident_now() {
     return r;
 }
 static bool pp_trace_on() { static const bool on = [] { const char * e = moe_opt("pp-trace"); return !e || atoi(e) != 0; }(); return on; }
+bool llama_moe_cache_pp_trace_on_fork() { return pp_trace_on(); }
 static void pp_trace_keep(const pp_metrics & pm, const pp_sums & sums, const bool * ok, uint64_t c0) {   // g_pp_mu held
     g_tr_pm = pm; g_tr_Uk = sums.Uk; g_tr_Mk = sums.Mk; g_tr_pm.Uk = nullptr; g_tr_pm.Mk = nullptr;
     for (int p = 0; p < PP_PATHS; ++p) { g_tr_ok[p] = ok[p]; }
