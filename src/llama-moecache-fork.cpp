@@ -2950,8 +2950,27 @@ static void pool_door_report(const char * when) {
                    (long long) g_door_gpu.n.load(), g_door_gpu.bytes.load() / 1048576.0, (long long) g_door_host.n.load(), g_door_host.bytes.load() / 1048576.0,
                    g_door_host.us.load() / 1e3, (long long) g_door_join.n.load(), g_door_join.us.load() / 1e3);
 }
+// --moe sim-link-gbs=X: the host-to-card expert copies are issued at most X GB/s (all links together), and the planner's link rate is X: a small model then
+// sees a big model's ratio of upload to compute (user 2026-12-14: emulate the conditions on a tiny model, 20-40 runs at once). shortcut: throttles the cache's
+// own copies (pool_set) by holding their issue, not the scheduler's range uploads; enough for the planner's paths, which upload through the cache
+static double sim_link_gbs() { static const double v = [] { const char * e = moe_opt("sim-link-gbs"); return e ? atof(e) : 0.0; }(); return v; }
+static void sim_link_hold(size_t n) {
+    const double r = sim_link_gbs();
+    if (r <= 0.0) { return; }
+    static std::mutex mu;
+    static int64_t t_next = 0;
+    int64_t until;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        t_next = std::max<int64_t>(t_next, ggml_time_us()) + (int64_t) ((double) n / (r * 1e3));
+        until = t_next;
+    }
+    const int64_t now = ggml_time_us();
+    if (until > now) { std::this_thread::sleep_for(std::chrono::microseconds(until - now)); }
+}
 static void pool_set(ggml_backend_t be, ggml_tensor * t, const void * data, size_t off, size_t n) {
     pool_fence_wait(be, (const char *) t->data + off, n);
+    sim_link_hold(n);
     if (be) { ggml_backend_tensor_set_async(be, t, data, off, n); } else { ggml_backend_tensor_set(t, data, off, n); }
 }
 static void pool_copy(ggml_backend_t be, const ggml_tensor * src, ggml_tensor * dst) {
@@ -11358,6 +11377,7 @@ static ggml_backend_buffer_type_t mc_host_buft(const moe_cache * mc) {
 }
 
 static double link_max_gbs(const moe_cache * mc, int k) {
+    if (sim_link_gbs() > 0.0) { return sim_link_gbs(); }   // --moe sim-link-gbs: the emulated link
     for (const auto & e : g_early_gbs) { if (e.first == mc->link_dev[k] && e.second > 0) { return e.second; } }
     return mc->gbs_link[k];
 }
