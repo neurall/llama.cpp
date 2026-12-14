@@ -905,6 +905,12 @@ static int server_run_instance(common_params & params, server_role & role, commo
 
     routes.update_meta(ctx_server);
     llama_moe_boot_wait_fork();
+    {   // fork: build the decode graphs of the first request's sizes before the server answers (common_warmup_decode_fork, common.cpp); a draft verifies up to n_max + 1 tokens
+        void common_warmup_decode_fork(llama_context * lctx, int n_max);
+        if (llama_context * wl = ctx_server.get_llama_context()) {
+            common_warmup_decode_fork(wl, params.speculative.has_dft() ? std::max(1, (int) params.speculative.draft.n_max + 1) : 1);
+        }
+    }
     ctx_http.is_ready.store(true);
 
     SRV_INF("%s", "model loaded\n");
