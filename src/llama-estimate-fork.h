@@ -909,7 +909,7 @@ static inline pp_pick_out pp_pick(const double * mu, const double * var, const b
 // the largest pass the chains are calculated to win. Capped at 256 tokens (the 2026-10-31 forced sweep's crossover on MiMo and GLM) while no pass has
 // measured the compute: dec_max then rests on the calculated compute, a lower bound, and said thousands where a chain lost.
 static inline double pp_r1_crossover(double mb_auto, double dec_max, bool compute_measured) {
-    return std::max(mb_auto, std::min(dec_max, 256.0));   // R1FIX
+    return std::max(mb_auto, std::min(dec_max, 256.0));   // the cap stays with a measured compute too: Qwen3.6 16k at 4 GB, the stream calculated 7064 ms against 3428 measured put dec_max at the whole 8032-token pass, the chain then ran it at 2277 i/s against the stream's 2988 (rows 48194-48200)
 }
 // --moe pp-check=2: the option of the next prompt call (the planner's own, then each path forced in turn: stream, prompt chain, decode chain, mix, layer
 // parallel, the predictor at 1, 2 and 4 x the picks). call: the calls so far, advanced here. The mix and layer parallel exist only with a slower card beside
