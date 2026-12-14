@@ -11333,6 +11333,12 @@ def run_list(name, argv):
     exp_all = [cell_expect(r["model"], r["test"], r["n"], r["_b"], o.warm) for r in rows]
     known = [x for x in exp_all if x]; fill = (sum(known) / len(known)) if known else 600.0   # a cell without history counts the average of the known ones, so the whole-run bar and its time cover every cell of the list
     total_s = sum(x or fill for x in exp_all); done_s = 0; run_t0 = time.time()   # expected seconds of the whole list, from runs.db
+    _qlk = None   # a local list holds /tmp/queue.lock for its whole run, as --pcs does: a build waits for it (2026-12-14: a stock build ran beside a timed gainers list, the lock was only taken by builds)
+    if not o.dry and not os.environ.get("QUEUE_HOLDS_LOCK"):
+        try: _qlk = queue_lock(wait=False)
+        except OSError:
+            print(col(33, "/tmp/queue.lock is held (a build?): waiting for it ..."), flush=True); _qlk = queue_lock(wait=True)
+        os.environ["QUEUE_HOLDS_LOCK"] = "1"   # this list's own steps (cells, regress) run inside the lock it holds
     try:
         for r in rows:
             key = (r["model"], r["_b"].startswith("stock"))   # the official stock binary knows no pool: it runs without one (the pool's RAM is its page cache), ours size it per model
