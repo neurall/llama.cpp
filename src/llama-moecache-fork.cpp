@@ -24031,8 +24031,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // blocks as their destination, the kernels reading the tables. --moe pp-path=cstream forces it; with --moe staging=0 every stream pick is it (user 2026-11-12: the
     // staging removal changes only where the stream uploads to; 11-11 had dropped the stream for the chains instead, which upload one expert at a time, 3x slower at 12k).
     // A k arm (m > 0) is the same stream with only the predicted experts and the late fix (cs_sel, cs_layer); 11-12 had switched those off under staging=0 (user 11-13).
-    const bool cstream = force ? strcmp(force, "cstream") == 0 || (pp_no_staging() && (strcmp(force, "stream") == 0 || strcmp(force, "mix") == 0 || force[0] == 'k'))
-                               : pp_no_staging() && !chain && !dec;   // the mix too: its fast card's share is a shadow on the stream (llama_moe_cache_cs_mix_dev_fork)
+    const bool cstream = pp_call_streams_into_blocks(force, pp_no_staging(), chain, dec);   // the mix too: its fast card's share is a shadow on the stream (llama_moe_cache_cs_mix_dev_fork)
     g_pp_cstream_call = cstream;
     g_pp_cs_split = false;
     g_pp_cs_reported = cstream;

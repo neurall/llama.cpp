@@ -173,6 +173,11 @@ int main() {
         int dc = 0; std::string ds;
         for (int i = 0; i < 4; ++i) { ds += std::to_string(pp_ds_rot_option(dc)) + " "; }
         check("dense split rotation: planner, split, one card", ds == "-1 1 0 -1 ");
+        check("forced lp streams into the blocks", pp_call_streams_into_blocks("lp", true, false, false));
+        check("forced stream, mix and k streams into the blocks", pp_call_streams_into_blocks("stream", true, false, false) && pp_call_streams_into_blocks("mix", true, false, false) && pp_call_streams_into_blocks("k2", true, false, false));
+        check("forced chain does not", !pp_call_streams_into_blocks("chain", true, true, false) && !pp_call_streams_into_blocks("dec", true, false, true));
+        check("staged: only a forced cstream", !pp_call_streams_into_blocks("lp", false, false, false) && pp_call_streams_into_blocks("cstream", false, false, false));
+        check("the planner's own pick: staging=0 and no chain", pp_call_streams_into_blocks(nullptr, true, false, false) && !pp_call_streams_into_blocks(nullptr, true, true, false));
     }
     {   // compute learned from a call that read the SSD: may lower the fit, never raise it (Qwen3.6 8 GB RAM: 2219 us "measured" against 151 in RAM)
         check("ssd call: capped at the fit", pp_compute_sample(2219.0, true, 151.0, 511.0) == 151.0);

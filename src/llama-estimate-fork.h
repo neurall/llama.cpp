@@ -946,6 +946,16 @@ static inline double pp_compute_sample(double c_new, bool ssd_read, double fit_u
 }
 // --moe lm-check=2: the layer-major mode of the next prompt call that takes more than one pass, in turn: the planner's (-2), passes (0), layer by layer (1)
 static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2, 0, 1 }; return opts[call++ % 3]; }
+// Does a prompt call stream into the cache's blocks (cstream)? Forced: --moe pp-path=cstream, or under staging=0 a forced stream, mix, layer parallel or k arm (their
+// own pick streams the same way, below). Forced layer parallel was missing: it ran without the stream into the blocks, so its graph was built as a plain stream
+// (OLMoE two cards 2026-12-14: 267 forced lp calls, none built as layer parallel). Not forced: staging=0 and neither chain.
+static inline bool pp_call_streams_into_blocks(const char * force, bool no_staging, bool chain, bool dec) {
+    if (force) {
+        return strcmp(force, "cstream") == 0 ||
+               (no_staging && (strcmp(force, "stream") == 0 || strcmp(force, "mix") == 0 || strcmp(force, "lp") == 0 || force[0] == 'k'));
+    }
+    return no_staging && !chain && !dec;
+}
 // --moe ds-check=2: the dense split choice of the next prompt call, in turn: the planner's (-1), the split (1), one card (0)
 static inline int pp_ds_rot_option(int & call) { static const int opts[] = { -1, 1, 0 }; return opts[call++ % 3]; }
 
