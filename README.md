@@ -50,7 +50,7 @@ One row per model and machine: our best valid run against the official stock bin
 **Machines:** **TR** = Threadripper PRO 3975WX (32 cores), 256 GB DDR4-3200 in 8 channels, 2x RTX 3090 (both PCIe 4.0 x16); **R7** = Ryzen 7 3700X, 128 GB DDR4-3200, 2x RTX 3090 (x16 + x4); **5090** = a rented server with one RTX 5090 (PCIe 5.0 x16); **4060L** = laptop, Ryzen 9 8945HS (8 cores), 32 GB RAM, RTX 4060 Laptop 8 GB, Windows 10.
 ◊ stock answered with an empty text there (5 characters), so its decode rate is over a few tokens. † stock was asked for 64 tokens there, so that decode gain is for information. ‡ stock has no ERNIE 5.5 support yet: stock b12220 plus upstream [PR #31925](https://github.com/ggml-org/llama.cpp/pull/31925) (ERNIE 5.5 support) and our model loader. Models that fit in VRAM, and dense models, run at stock speed and are left out. Older tables, the per-feature gains and perplexity: [fork/docs/perf-history.md](fork/docs/perf-history.md), [fork/docs/features.md](fork/docs/features.md). § stock stopped after 601 of 1024 tokens, so its decode rate is over 601 tokens.
 
-## Autofuser (b18684)
+## Autofuser (measured on b18684, in b18685)
 
 Similar to PyTorch's `torch.compile`, the autofuser is universal: it speeds up decode of old, new and not yet known model architectures without a hand-made fused kernel for each new one. Shared CUDA fusers match the decode graph by pattern, in any node order, and run each chain they find as one kernel (q8 reuse, gated add with the shared expert's down matvec folded in, shared expert inside the routed MoE kernel, router, hyper-connection mix, data moves). Each one can be turned off with its `GGML_CUDA_<NAME>=0` switch.
 
