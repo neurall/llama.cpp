@@ -115,6 +115,11 @@ static double g_lm_fix_lm = 1.0, g_lm_fix_pass = 1.0;   // fork: measured over e
 static double g_lm_churn = 1.0;   // fork: the passes' later-pass drive bytes, measured over modelled (lm_churn_feed), on passes calls of this process
 static int      g_decode_depth = 0;   // decode calls in progress on this thread: 2 = a draft's call inside the target's (the per-pass features hook); a nested call
                                       // leaves the call globals below and the prompt reports to the outer call
+static const llama_context * g_decode_ctx[8] = {};   // the context of each decode call in progress, by depth
+static bool decode_in_progress_fork(const llama_context * ctx) {
+    for (int d = 0; d < std::min(g_decode_depth, 8); ++d) { if (g_decode_ctx[d] == ctx) { return true; } }
+    return false;
+}
 static uint32_t g_decode_n_tokens = 0;   // tokens of the decode call in progress, for the stats of llama_process
 static bool     g_decode_pass = false;   // that call runs prompt passes (call_is_pass, src/llama-estimate-fork.h); false: a token, or a decode call of a few tokens
 static constexpr uint32_t k_pass_granule = 32;    // prompt passes are sized in steps of this many tokens: the smallest pass, the one that cannot shrink any more
@@ -2990,6 +2995,11 @@ void llama_context::synchronize() {
     { extern int64_t g_st_sync_us; static const bool st = getenv("LLAMA_STEP_TIME") != nullptr; const int64_t t0 = st ? ggml_time_us() : 0;
       ggml_backend_sched_synchronize(sched.get());
       if (st) { g_st_sync_us += ggml_time_us() - t0; } }   // dev: GPU wait between decode calls, kept apart from the host's own work
+    // fork: a wait in the middle of this context's own call (a nested draft call waits for the target's graphs): the call is not done, its report waits
+    // for the synchronize after it (it reported the whole call after its first pass: planner learning and the KV zone took a wrong call)
+    if (decode_in_progress_fork(this)) {
+        return;
+    }
 
     // FIXME: if multiple single tokens are evaluated without a synchronization,
     // the stats will be added to the prompt evaluation stats
@@ -6671,7 +6681,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (cparams.moe_cache && memory) { llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all); }
     // a draft whose KV records sit in the target's zone (MTP own head) writes cells ahead of the target: grown only by the target's calls, the zone
     // refused the draft's cell at each pad edge ("does not cover cell 15872 of a 1-token ubatch", Qwen4 MTP, 4 draft calls lost in 1024 tokens, 2026-12-06)
-    else if (memory && cparams.ctx_other && cparams.ctx_other->get_cparams().moe_cache) {
+    else if (!nested && memory && cparams.ctx_other && cparams.ctx_other->get_cparams().moe_cache) {   // nested: the target's running call holds its zone
         cparams.ctx_other->synchronize();   // the target's graphs are done with the blocks a grown zone takes
         llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all);
     }
@@ -10997,7 +11007,10 @@ int32_t llama_encode(
 // fork: a host allocation that fails inside a call (std::bad_alloc: on Windows the commit limit, RAM + page file) ends this call with an error, not the process
 // ("uncaught exception: bad allocation" at the warmup decode, Inkling 2 Mini on W10 with the page file unable to grow, 2026-11-26); the commit numbers say why
 template <typename B> static int decode_guarded(llama_context * ctx, const B & batch) {
-    struct depth_guard { depth_guard() { ++g_decode_depth; } ~depth_guard() { --g_decode_depth; } } dg;
+    struct depth_guard {
+        explicit depth_guard(const llama_context * c) { if (g_decode_depth < 8) { g_decode_ctx[g_decode_depth] = c; } ++g_decode_depth; }
+        ~depth_guard() { --g_decode_depth; if (g_decode_depth < 8) { g_decode_ctx[g_decode_depth] = nullptr; } }
+    } dg(ctx);
     try {
         return ctx->decode(batch);
     } catch (const std::bad_alloc &) {
