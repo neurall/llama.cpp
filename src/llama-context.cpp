@@ -5730,7 +5730,11 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
     }
 
     const int64_t t_fz0 = ggml_time_us(); g_st_m[6] = ggml_time_us();
-    llama_moe_cache_pp_freeze_fork();   // a graph of the prompt mix: both cards' view of the home card's experts is fixed for the pass
+    // fork: only the context that owns the cache: a draft's graph between the target's passes (llama_layer_inp_per_pass_fork) began a cstream pass
+    // of its own (a drain, a pass counted, the stream's state reset): W10 Inkling 12k in 4 passes, 81 i/s against 600 without the draft (2026-12-14)
+    if (cparams.moe_cache) {
+        llama_moe_cache_pp_freeze_fork();   // a graph of the prompt mix: both cards' view of the home card's experts is fixed for the pass
+    }
     {
         static const bool dbg = getenv("LLAMA_SPLIT_CTL_DEBUG") != nullptr;
         if (dbg && ubatch.n_tokens >= 32) {
