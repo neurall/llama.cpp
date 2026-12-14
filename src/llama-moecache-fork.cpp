@@ -23883,65 +23883,55 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         rls_prior_cal(g_pp_pmu, g_pp_var, ns, PP_PATHS, cal, g_pp_rls_c, cal_c);
         for (int p = 0; p < PP_PATHS; ++p) { g_pp_cal_on[p] = ns[p] == 0 ? (cal > 0.0 && g_pp_rls_c[p] == cal_c ? cal : 1.0) : 0.0; }
     }
-    {
-        bool ok[PP_PATHS];
-        for (int p = 0; p < PP_PATHS; ++p) { ok[p] = g_pp_phi[p][1] > 0.0; }
-        if (g_pp_short.load(std::memory_order_relaxed)) { ok[PP_CHAIN] = false; }   // the lend left a chain layer too few blocks for this call
-        // deterministic: the lowest mean among the paths known here, a trial only where its stake pays over the calls of this size so far (pp_pick)
-        const double R = (double) ++g_pp_size_seen[(uint32_t) n];
-        bool known[PP_PATHS], kn[PP_PATHS], tonly[PP_PATHS];
-        int runs[PP_PATHS];
-        for (int p = 0; p < PP_PATHS; ++p) { kn[p] = rls_known(g_pp_rls[p], g_pp_pmu[p], g_pp_var[p]); runs[p] = g_pp_rls[p].n; }
+    std::vector<std::vector<int32_t>> all_sl;   // the slot tables for the no-fetch override (read without mc->mtx: ints, a stale view only keeps the pick)
+    for (const auto & l : mc->layers) { all_sl.push_back(l.expert_slot); }
+    static const bool nofetch_opt = [] { const char * e = moe_opt("pp-nofetch"); return !e || atoi(e) != 0; }();   // --moe pp-nofetch=0: no no-fetch override
+    const bool all_res = moe_all_resident_fork(all_sl);
+    {   // the decision itself is pure (pp_decide, llama-estimate-fork.h): tests/test-crossover-fork.cpp runs the same function on synthetic machines
+        pp_decide_in di;
+        di.pm = pm;
+        for (int p = 0; p < PP_PATHS; ++p) {
+            di.cand[p] = g_pp_phi[p][1] > 0.0; di.mu[p] = g_pp_pmu[p]; di.var[p] = g_pp_var[p];
+            di.kn[p] = rls_known(g_pp_rls[p], g_pp_pmu[p], g_pp_var[p]); di.runs[p] = g_pp_rls[p].n; di.tc[p] = g_pp_tc[p];
+        }
+        di.R = (double) ++g_pp_size_seen[(uint32_t) n];
         static const bool pp_switch_r1 = [] { const char * e = moe_opt("pp-switch"); return !e || atoi(e) != 0; }();
         // the switch below decides only on a measured input (pp_switch_pick); a call it leaves alone falls under R1 as before it existed
-        const bool sw_in = g_pp_c_us > 0.0 || g_pp_c_chain > 0.0 || pm.wait_us > 0.0;   // compute timed by a pass (the stream's, or the chain's bound), a router wait timed
-        const bool sw_decides = pp_switch_r1 && (sw_in || pp_took_us(PP_CHAIN, n) > 0.0 || pp_took_us(PP_RING, n) > 0.0);
+        di.sw_in = g_pp_c_us > 0.0 || g_pp_c_chain > 0.0 || pm.wait_us > 0.0;   // compute timed by a pass (the stream's, or the chain's bound), a router wait timed
+        di.sw_decides = pp_switch_r1 && (di.sw_in || pp_took_us(PP_CHAIN, n) > 0.0 || pp_took_us(PP_RING, n) > 0.0);
+        di.switch_on = pp_switch_r1;
         // R1's crossover (pp_path_rules). (g_mb_auto = experts / picks is 32 on these models, and the chains win well past it. Forced sweep 2026-10-31, t/s, cache / stream: MiMo 100 tokens 59/28, 200 64/55, 300 62/82; GLM 3.0 56/27, 62/54, 60/80;
         // DeepSeek 200 53/13, 500 52/27, 1000 57/57. So up to the calculated crossover dec_max, at most 256 tokens: dec_max alone says thousands before a stream pass measured the compute, and a chain loses there; a chain that ran competes on its mean at any size)
-        // shortcut: 256 is the sweep's crossover on MiMo and GLM, not computed (DeepSeek's is near 1000); use dec_max alone once it is built from a measured compute and link rate
-        const double xo = std::max((double) g_mb_auto.load(std::memory_order_relaxed), std::min(dec_max, 256.0));
-        pp_path_rules(n, xo, sw_decides, busy, g_pp_pmu, runs, kn, ok, known, tonly);   // llama-estimate-fork.h: the smallest batch, R1 and its mirror, the mix's, the k arms' order
-        // --moe staging=0: the stream, the mix, layer parallel and the predictions' k arms all run into the cache's blocks (cstream, below). The mix was struck out here
-        // while its fast card's share had no fetch ahead (1113 prompt t/s against the stream's 1507); with its shadow on the stream (mix_zero_first) it beat the stream
-        // by 6-12% at 4k on five models, and the strike-out left it to forced rows only (user 2026-11-13: "there for sure will be situations where it wins").
-        if (pp_no_staging()) {
-            if (!cs_fits) { ok[PP_RING] = false; ok[PP_MIX] = false; for (int p = PP_K; p < PP_PATHS; ++p) { ok[p] = false; } }
-            if (moe_split_mode() == 1 && ok[PP_LP]) { ok[PP_RING] = false; }   // --moe moe-split=home: the stream runs layer parallel
-            if (home_all && ok[PP_LP]) { ok[PP_RING] = false; ok[PP_MIX] = false; for (int p = PP_K; p < PP_K + PP_KN; ++p) { ok[p] = false; } }   // they would copy resident layers
-        }
-        // a path the pool refused a pass of this size (llama_moe_cache_pp_refused_fork) sits out the calls that would ask it for one again
+        // the 256 cap holds only while no pass measured the compute (pp_r1_crossover)
+        di.xo = pp_r1_crossover((double) g_mb_auto.load(std::memory_order_relaxed), dec_max, g_pp_c_us > 0.0 || g_pp_c_chain > 0.0);
+        di.ran_r = pp_took_us(PP_CHAIN, n); di.ran_s = pp_took_us(PP_RING, n);
+        di.busy = busy; di.chain_short = g_pp_short.load(std::memory_order_relaxed);
+        di.no_staging = pp_no_staging(); di.cs_fits = cs_fits; di.home_all = home_all; di.pipe_on = g_pipe_on.load(std::memory_order_relaxed);
+        di.split_mode = moe_split_mode(); di.cells = (double) g_pp_cells;
+        const double * vt = g_pp_took_split[pp_bucket(n)];   // the dense split ran this size: the stream variant from its passes per variant (pp_pick)
+        di.split_took = pp_took_us(PP_DENSE, n) > 0.0 ? vt : nullptr;
+        di.v2 = mc->v2.on; di.all_resident = all_res; di.no_fetch_override = !force && nofetch_opt;
+        const pp_decide_out dd = pp_decide(di);
+        const bool * ok = dd.ok;
         for (int p = 0; p < PP_PATHS; ++p) {
-            if (ok[p] && !pp_pass_under(g_pp_tc[p], n, (double) g_pp_cells)) {
-                ok[p] = false;
+            if (dd.refused[p]) {
                 LLAMA_LOG_WARN("moe-cache: planner: %s sits out a pass of %.0f tokens at %llu cells (the pool refused it %llu tokens x cells)\n", pp_path_name(p).c_str(), n,
                         (unsigned long long) g_pp_cells, (unsigned long long) g_pp_tc[p]);
             }
         }
-        if (llama_pipe_lp_only(g_pipe_on.load(std::memory_order_relaxed), ok[PP_LP])) {   // llama-pipe-fork.h: no host step per layer under the pipeline
+        if (dd.pipe_only) {
             static bool told = false;
             if (!told) { told = true; LLAMA_LOG_WARN("moe-cache: planner: the pipeline runs: prompt calls take layer parallel, every other path sits out (no host step per layer)\n"); }
-            for (int p = 0; p < PP_PATHS; ++p) { ok[p] = ok[p] && p == PP_LP; }
         }
-        // Router or full stream (user 2026-11-10): time per token of the path that ran here against the estimate of the other, and the stream as soon as it costs the same or less.
-        // A path measured at this size counts with its real time. The estimates: the router waits for its ids, uploads its picks and computes; the full stream uploads every expert
-        // (one expert's upload x the experts) while it computes, so it takes the longer of the two. No stored threshold. --moe pp-switch=0: both compete on their means, as before.
-        static const bool pp_switch = [] { const char * e = moe_opt("pp-switch"); return !e || atoi(e) != 0; }();
         g_pp_up_call = up;
-        if (pp_switch && ok[PP_RING] && ok[PP_CHAIN]) {
+        if (dd.sw != PP_SWITCH_NONE || (pp_switch_r1 && dd.ok[PP_RING] && dd.ok[PP_CHAIN])) {
             const double wait = pp_wait_us(n), comp = pm.comp_us_tok * n;
-            const double ran_r = pp_took_us(PP_CHAIN, n), ran_s = pp_took_us(PP_RING, n);
-            // both carry the SSD now (it was left out while the SSD term counted locked and pool weights as file reads: 93 GB of GLM's at 6.3 GB/s, 14.8 s against a 3.9 s upload)
-            const double t_r = ran_r > 0.0 ? ran_r : estimate_router_time_per_token(pm) * n, t_s = ran_s > 0.0 ? ran_s : estimate_fullstream_time_per_token(pm) * n;
-            const int sw = pp_switch_pick(pm, ran_r, ran_s, sw_in);   // llama-estimate-fork.h
-            const bool stream = sw == PP_SWITCH_ROUTER_OUT;
-            if (sw != PP_SWITCH_NONE) { ok[stream ? PP_CHAIN : PP_RING] = false; }
+            const double t_r = di.ran_r > 0.0 ? di.ran_r : estimate_router_time_per_token(pm) * n, t_s = di.ran_s > 0.0 ? di.ran_s : estimate_fullstream_time_per_token(pm) * n;
             llama_moe_stats_log_fork("DEC", format("prompt call of %.0f tokens: %s: router %.3f ms per token (%s; picks %.0f, wait %.0f, compute %.0f ms), full stream %.3f ms per token (%s; upload %.0f ms)", n,
-                    sw == PP_SWITCH_NONE ? "neither struck (no input measured here: the older rules pick)" : stream ? "full stream" : "router",
-                    t_r / 1e3 / n, ran_r > 0.0 ? "measured" : "estimate", up / 1e3, wait / 1e3, comp / 1e3, t_s / 1e3 / n, ran_s > 0.0 ? "measured" : "estimate", U / 1e3).c_str());
+                    dd.sw == PP_SWITCH_NONE ? "neither struck (no input measured here: the older rules pick)" : dd.sw == PP_SWITCH_ROUTER_OUT ? "full stream" : "router",
+                    t_r / 1e3 / n, di.ran_r > 0.0 ? "measured" : "estimate", up / 1e3, wait / 1e3, comp / 1e3, t_s / 1e3 / n, di.ran_s > 0.0 ? "measured" : "estimate", U / 1e3).c_str());
         }
-        // the dense split ran this size: the stream variant from its passes per variant (pp_pick)
-        const double * vt = g_pp_took_split[pp_bucket(n)];
-        const pp_pick_out pk = pp_pick(g_pp_pmu, g_pp_var, ok, known, tonly, R, pp_took_us(PP_DENSE, n) > 0.0 ? vt : nullptr);
+        const pp_pick_out & pk = dd.pk;
         if (pk.drawn >= 0) {
             LLAMA_LOG_WARN("moe-cache: prompt call of %.0f tokens runs the dense split: stream variant %s, not the drawn %s (split passes here: stream %.1f s, mix %.1f s, layer parallel %.1f s; 0 = not run yet, tried first)\n",
                     n, pp_path_name(pk.pick).c_str(), pp_path_name(pk.drawn).c_str(), vt[0] / 1e6, vt[1] / 1e6, vt[2] / 1e6);
@@ -23986,21 +23976,16 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     lp = pp_no_staging() && (force ? strcmp(force, "lp") == 0 : moe_split_mode() == 1) && !chain && !dec && !mix && m <= 0.0;   // the old rules weigh no layer parallel: only --moe moe-split=home (or a forced lp) runs it
     g_pp_lp_call = lp;
     }
-    if (mc->v2.on) {   // pool-v2: the prompt chain's uploads, the k arm, the mix and layer parallel are not on the heap: the decode chain or the stream into it
-        chain = false; mix = false; lp = false; m = 0.0;
-        g_pp_mix_call = false; g_pp_lp_call = false;
-        if (!dec) { g_pp_mb = ub_max; }
-    }
-    // every layer holds all its experts: no path has anything to fetch, and a stream would evict resident experts for nothing (Qwen4 full card, 35-token call
-    // streamed: 10240 -> 7079 experts on the card after it, 2026-12-04). The chain then builds no chain (llama_moe_cache_pp_chain_fork: one batched graph).
-    // shortcut: reads the slot tables without mc->mtx (ints, a stale view only picks the old rules), take the lock if a path ever writes them here
-    if (!force) {
-        std::vector<std::vector<int32_t>> sl;
-        for (const auto & l : mc->layers) { sl.push_back(l.expert_slot); }
-        if (moe_no_fetch_override_fork(moe_all_resident_fork(sl), lp)) {
-            chain = true; dec = false; mix = false; lp = false; m = 0.0;
-            g_pp_dec = false; g_pp_mb = ub_max; g_pp_mix_call = false; g_pp_lp_call = false;
-            why = "every expert is on the card: nothing to fetch, one batched graph";
+    {   // pool-v2 (the prompt chain's uploads, the k arm, the mix and layer parallel are not on its heap) and the no-fetch override (every layer holds all its experts:
+        // a stream would evict resident experts for nothing, Qwen4 full card 2026-12-04), the same function the unit tests run (pp_after_overrides)
+        int pth = chain ? PP_CHAIN : dec ? PP_DEC : m > 0.0 ? PP_K + (int) std::lround(std::log2(m)) : mix ? PP_MIX : lp ? PP_LP : PP_RING;
+        const int was = pth;
+        pth = pp_after_overrides(pth, mc->v2.on, all_res, !force && nofetch_opt, &why);
+        if (pth != was || mc->v2.on) {
+            chain = pth == PP_CHAIN; dec = pth == PP_DEC; mix = pth == PP_MIX; lp = pth == PP_LP;
+            m = pth >= PP_K && pth < PP_K + PP_KN ? (double) (1 << (pth - PP_K)) : 0.0;
+            g_pp_dec = dec; g_pp_mix_call = mix; g_pp_lp_call = lp;
+            g_pp_mb = chain || dec || mc->v2.on ? ub_max : 0;
         }
     }
     // The stream into the cache's blocks (cs_begin, cs_layer): the stream's own copies (whole layers, ahead of compute, on the expert card's upload stream) with the cache's

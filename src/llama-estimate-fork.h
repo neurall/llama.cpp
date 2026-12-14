@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "llama-misssplit-fork.h"   // moe_no_fetch_override_fork (pp_after_overrides)
 #include "llama-rls-fork.h"   // rls_voi_pick: the pick among the prompt paths (pp_pick)
 
 // the dense split's look at the cards (sysfs reads, a device query: 67 to 80 us): a prompt pass takes it every time, a decode-sized call (a token, or a
@@ -901,5 +902,80 @@ static inline pp_pick_out pp_pick(const double * mu, const double * var, const b
     for (int p = 0; p < PP_PATHS; ++p) { any_known = any_known || (ok[p] && known[p]); }
     o.why = o.trial ? "trial: its expected gain over the calls of this size beats its expected loss" : o.pick == o.best_mu ? "lowest mean"
           : any_known ? "lowest mean among the paths known here" : "lowest mean outside the trial-only paths: no path is known at this size yet";
+    return o;
+}
+
+// R1's crossover: past it a chain that never ran at this size is no trial (pp_path_rules). mb_auto: the measured CPU crossover (experts / picks); dec_max:
+// the largest pass the chains are calculated to win. Capped at 256 tokens (the 2026-10-31 forced sweep's crossover on MiMo and GLM) while no pass has
+// measured the compute: dec_max then rests on the calculated compute, a lower bound, and said thousands where a chain lost.
+static inline double pp_r1_crossover(double mb_auto, double dec_max, bool compute_measured) {
+    return std::max(mb_auto, std::min(dec_max, 256.0));   // R1FIX
+}
+// ---- the whole prompt-path decision of the learned planner, pure (user 2026-12-14: crossover unit tests with synthetic inputs, part of the unit tests) ----
+// llama_moe_cache_pp_decide_fork fills the inputs from the cache and its learned state and runs exactly this; tests/test-crossover-fork.cpp runs it over synthetic
+// machines and models and checks every pick against the estimators and every switch against the crossover. Order: the candidates, the planner's rules
+// (pp_path_rules), the staging=0 strike-outs, the pool's refusals, the pipeline, the router/stream switch, the pick (pp_pick), then the two overrides that
+// replace the picked path: pool-v2 (no prompt chain, mix, layer parallel or k arm on its heap) and the no-fetch override (every expert resident: one batched graph).
+struct pp_decide_in {
+    pp_metrics pm;                      // the call's metrics (n tokens, compute, uploads, misses)
+    bool   cand[PP_PATHS] = {};         // the path is a candidate (its features were built)
+    double mu[PP_PATHS] = {}, var[PP_PATHS] = {};   // posterior mean and variance per path (us a pass)
+    bool   kn[PP_PATHS] = {};           // rls_known per path
+    int    runs[PP_PATHS] = {};         // passes each path's model learned from
+    double R = 1.0;                     // calls of this size so far, this one included
+    double xo = 256.0;                  // R1's crossover
+    bool   sw_decides = false;          // the router switch decides the chain (pp_switch_r1 and a measured input)
+    bool   switch_on = true, sw_in = false;   // --moe pp-switch; an input of the estimates was measured
+    double ran_r = 0.0, ran_s = 0.0;    // the router path's and the stream's pass measured at this size (us, 0: not run)
+    bool   busy = false, chain_short = false;  // uploads under way; the lend left a chain layer too few blocks
+    bool   no_staging = false, cs_fits = true, home_all = false, pipe_on = false;
+    int    split_mode = 2;              // --moe moe-split: 0 expert, 1 home, 2 auto
+    uint64_t tc[PP_PATHS] = {};         // the pool's refused tokens x cells per path (0: none)
+    double cells = 0.0;
+    const double * split_took = nullptr;   // the dense split's passes of this size per stream variant
+    bool   v2 = false, all_resident = false, no_fetch_override = true;
+};
+struct pp_decide_out {
+    pp_pick_out pk;                     // the pick before the overrides
+    int  path = PP_RING;                // the path the call runs, after the overrides
+    bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, refused[PP_PATHS] = {};
+    bool pipe_only = false;             // the pipeline left only layer parallel
+    int  sw = PP_SWITCH_NONE;
+    const char * why = "";
+};
+// the overrides after the pick, on the path that ran it (shared by the learned planner and the old rules)
+static inline int pp_after_overrides(int path, bool v2, bool all_resident, bool no_fetch_override, const char ** why) {
+    if (v2 && (path == PP_CHAIN || path == PP_MIX || path == PP_LP || (path >= PP_K && path < PP_K + PP_KN))) { path = PP_RING; }
+    if (no_fetch_override && moe_no_fetch_override_fork(all_resident, path == PP_LP)) {
+        path = PP_CHAIN;
+        if (why) { *why = "every expert is on the card: nothing to fetch, one batched graph"; }
+    }
+    return path;
+}
+static inline pp_decide_out pp_decide(const pp_decide_in & in) {
+    pp_decide_out o;
+    bool tonly[PP_PATHS];
+    for (int p = 0; p < PP_PATHS; ++p) { o.ok[p] = in.cand[p]; }
+    if (in.chain_short) { o.ok[PP_CHAIN] = false; }
+    pp_path_rules(in.pm.n, in.xo, in.sw_decides, in.busy, in.mu, in.runs, in.kn, o.ok, o.known, tonly);
+    if (in.no_staging) {
+        if (!in.cs_fits) { o.ok[PP_RING] = false; o.ok[PP_MIX] = false; for (int p = PP_K; p < PP_PATHS; ++p) { o.ok[p] = false; } }
+        if (in.split_mode == 1 && o.ok[PP_LP]) { o.ok[PP_RING] = false; }
+        if (in.home_all && o.ok[PP_LP]) { o.ok[PP_RING] = false; o.ok[PP_MIX] = false; for (int p = PP_K; p < PP_K + PP_KN; ++p) { o.ok[p] = false; } }
+    }
+    for (int p = 0; p < PP_PATHS; ++p) {
+        if (o.ok[p] && !pp_pass_under(in.tc[p], in.pm.n, in.cells)) { o.ok[p] = false; o.refused[p] = true; }
+    }
+    if (in.pipe_on && o.ok[PP_LP]) {   // llama_pipe_lp_only: no host step per layer under the pipeline
+        o.pipe_only = true;
+        for (int p = 0; p < PP_PATHS; ++p) { o.ok[p] = o.ok[p] && p == PP_LP; }
+    }
+    if (in.switch_on && o.ok[PP_RING] && o.ok[PP_CHAIN]) {
+        o.sw = pp_switch_pick(in.pm, in.ran_r, in.ran_s, in.sw_in);
+        if (o.sw != PP_SWITCH_NONE) { o.ok[o.sw == PP_SWITCH_ROUTER_OUT ? PP_CHAIN : PP_RING] = false; }
+    }
+    o.pk = pp_pick(in.mu, in.var, o.ok, o.known, tonly, in.R, in.split_took);
+    o.why = o.pk.why;
+    o.path = o.pk.pick < 0 ? PP_RING : pp_after_overrides(o.pk.pick, in.v2, in.all_resident, in.no_fetch_override, &o.why);
     return o;
 }
