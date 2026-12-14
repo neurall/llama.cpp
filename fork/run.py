@@ -9702,6 +9702,14 @@ def own_build_no(build):
     except Exception: return "?"
 
 
+def pl_sql(pl):
+    """the SQL filter that keeps only rows run at the power limits `pl` (runs.pl, e.g. "280+280"): a gain never mixes a 100 W night row with a 280 W day row (user 2026-12-14: "fix it to not mix pl"); no limits known: no filter"""
+    return f" and coalesce(pl,'') = '{pl}'" if pl and re.fullmatch(r"\d+(\+\d+)*", pl) else ""
+
+
+assert pl_sql("280+280") == " and coalesce(pl,'') = '280+280'" and pl_sql("100+100") != pl_sql("280+280") and pl_sql("") == "" and pl_sql(None) == "" and pl_sql("1' or '1") == ""
+
+
 def stock_row(peek, res, build=None, args=None):
     """the stock run a cell is compared with (stock_gain): (t/s, pp, build, build number, start, rowid), None when there is none"""
     import sqlite3
@@ -9709,7 +9717,9 @@ def stock_row(peek, res, build=None, args=None):
     try:   # rows are stored under the test the alias resolves to (pf12k1k is pf12k with a 1024-token answer): the newest stock row with about that answer length; a stock run with a short answer (64 tokens) is not a comparison for a 1k answer, so there is none then
         gen = ALIAS_TOKENS.get(peek[1]); tst = ALIASES.get(peek[1], peek[1])
         c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
-        q = "select tps, pp, build, bno, start_ts, rowid from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1 and tps is not null" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'{G}" + cut_rows_sql() + " order by start_ts desc limit 12"
+        _pl = c.execute("select pl from runs where model=? and test=? and build=? order by ts desc limit 1", (os.path.basename(peek[0]), tst, build)).fetchone() if build else None
+        PLF = pl_sql(_pl[0] if _pl else None)   # the cell's own power limits: its stock reference ran at the same ones
+        q = "select tps, pp, build, bno, start_ts, rowid from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1 and tps is not null" + HWF[0] + PLF + " and coalesce(env,'') not like '%warmpass%'{G}" + cut_rows_sql() + " order by start_ts desc limit 12"
         qa = (os.path.basename(peek[0]), tst)
         hwf_x = re.sub(r" and ts >= '[^']*'", "", HWF[0]) if RELAX_ERA[0] else HWF[0]   # the relaxed lookups below: before the machine change too, unless each state counts alone
         rs = c.execute(q.replace("{G}", stock_gen_sql(gen)), qa).fetchall()
@@ -9718,7 +9728,7 @@ def stock_row(peek, res, build=None, args=None):
         if not rs and RELAX_STOCK[0] and RELAX_LVL[0] >= 1 and gen:   # no stock run of about this answer length: a shorter one, stopped by the clock (stock K3.1: 357 tokens at 0.31 t/s; its decode rate stands, user 2026-11-21)
             rs = c.execute(q.replace(HWF[0], hwf_x).replace("{G}", ""), qa).fetchall()
         if not rs and RELAX_STOCK[0] and RELAX_LVL[0] >= 2:   # shortcut: no stock run on this test at all (K3.1 edit4c, tetrisc): the model's newest stock decode rate on another test, of about this answer length when there is one; no stock prompt rate (another prompt). A stock run of this test replaces it (user 2026-11-21: k31 rows with values, sorted)
-            fb = lambda g: [(t_, None, b_, n_, ts_, id_) for t_, b_, n_, ts_, id_ in c.execute("select tps, build, bno, start_ts, rowid from runs where model=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + hwf_x + " and coalesce(env,'') not like '%warmpass%'" + g + " order by start_ts desc limit 8", (qa[0],)).fetchall()]
+            fb = lambda g: [(t_, None, b_, n_, ts_, id_) for t_, b_, n_, ts_, id_ in c.execute("select tps, build, bno, start_ts, rowid from runs where model=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + hwf_x + PLF + " and coalesce(env,'') not like '%warmpass%'" + g + " order by start_ts desc limit 8", (qa[0],)).fetchall()]
             rs = (gen and fb(" and n_gen between %d and %d" % (gen // 2, gen * 2))) or fb("")
         tm = max(x[0] for x in res) if res else 0
         if build and str(build).startswith("stock"): rs = [x for x in rs if abs(float(x[0]) - tm) > 0.002 * tm][:1]   # a stock cell is compared with the previous stock run (this run is already in the table)
@@ -9726,7 +9736,7 @@ def stock_row(peek, res, build=None, args=None):
             rs = [x for x in rs if x[1]]
         _sim = sim_cfg(args)[0]   # a cell with simulated memory (--moe sim-vram/sim-ram): stock cannot be restricted, its baseline is our --fork off with the same limits
         if not (build and str(build).startswith("stock")) and (_sim or not any(x[1] for x in rs)):   # or stock never ran this prompt (cannot load the model, or --fit cut its context to 4096): our build with --fork off is the baseline (user 2026-12-02)
-            _fo = [x[:6] for x in c.execute("select tps, pp, build, bno, start_ts, rowid, args from runs where model=? and test=? and build not like 'stock%' and coalesce(args,'') like '%--fork off%' and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and pp > 0" + HWF[0] + " order by ts desc", qa).fetchall() if sim_cfg(x[6])[0] == _sim]
+            _fo = [x[:6] for x in c.execute("select tps, pp, build, bno, start_ts, rowid, args from runs where model=? and test=? and build not like 'stock%' and coalesce(args,'') like '%--fork off%' and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and pp > 0" + HWF[0] + PLF + " order by ts desc", qa).fetchall() if sim_cfg(x[6])[0] == _sim]
             if _fo or _sim: rs = _fo
         if not (build and str(build).startswith("stock")) and rs:   # a full stock run beats a clock-cut one (settle: the prompt rate of its first part, decode on a short prompt: Inkling 1617 i/s cut, 803 whole)
             _bx = {i_ for (i_,) in c.execute("select rowid from runs where rowid in (%s) and " % ",".join(str(int(x[5])) for x in rs) + __import__("runcheck").BOXED_SQL)}
