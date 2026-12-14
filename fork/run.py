@@ -6676,6 +6676,8 @@ def cmd_bench(a):
                     if i == (0 if a.cold_hot else a.rep_from):
                         if os.path.exists(sf): os.remove(sf)   # the run's own file, never ~/.cache/llama.cpp/moe-state.ini
                         STATE_FILE["gen"] = time.time()   # a new server for the cold start: a kept one (same args, earlier cell) holds what it learned
+                    elif getattr(a, "restart_each", False):
+                        STATE_FILE["gen"] = time.time()   # --restart-each: a new server that starts from what the repetitions before wrote (a user's next start)
                     STATE_FILE["v"] = sf
                 else:
                     STATE_FILE["v"] = None
@@ -10900,6 +10902,7 @@ def run_list(name, argv):
     ap.add_argument("-gh", "--global-hot", action="store_true", default=True, help="(default) every server starts from the hot-expert map of its (model, test), the same for every build (fork/hotglobal.py): written into the state the start reads, learned from the runs until it settles, then frozen; a speed difference between builds is then the code, not the map")
     ap.add_argument("--hot-settle", action="store_true", help="-gh, and every cell repeats until its hot map is settled (the hottest experts of each layer change by under 1%% twice in a row; at most RUN_HOT_SETTLE_MAX = 8 runs): one pass per prompt and model, before the builds are compared")
     ap.add_argument("-bst", "--best-state", dest="best_state", action="store_true", help="every cell of ours starts from the learned state its fastest stored run started from (runs.db state_snap: the cell's own runs, else the model's with the same prompt test), so a best run repeats (gainers); the source run is printed. Not with -cs")
+    ap.add_argument("-rse", "--restart-each", action="store_true", help="with -cs: every repetition on a new server that reads the state file the repetitions before wrote (run 1 cold, run 2 = a user's next start of the same server, request 1 again)")
     ap.add_argument("-nocs", "--no-clean-state", dest="clean_state", action="store_false", help="cells share the learned state file (-cs is the default, with -gh: user 2026-12-09)")
     ap.add_argument("-cs", "--clean-state", action="store_true", default=True, help="(default) every cell starts from an EMPTY learned state of its own (bench --clean-state) on a server of its own: run 1 is the cold start of a new user, run 2 runs on the same server (warm). Two builds compared this way learn from zero on the same prompt, so they should arrive at the same speed (reg tests); the user's state file is not touched. No cell inherits another's state (an A/B of two builds read in run order once gave a 37%% gap that was only the shared state file)")
     ap.add_argument("-nk", "-x", "--kill", action="store_true", help="kill the server after every run (default: it stays up and the next run, also of the next cell, uses it when model, build and args are the same; later runs then start with what the earlier ones cached)")
