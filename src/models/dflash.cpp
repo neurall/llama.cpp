@@ -287,6 +287,20 @@ static ggml_tensor * build_inp_target_features(llm_graph_context & g, llm_graph_
         inp.embd_rows = ggml_new_tensor_1d(g.ctx0, GGML_TYPE_I32, g.n_tokens);
         ggml_set_input(inp.embd_rows);
 
+        if (g.layer_inp_src->buffer == nullptr && g.layer_inp_src->src[0] != nullptr) {
+            // fork: the rows sit in the target pass's graph, one tensor per target layer (src[], llama-context.cpp layer_inp_graph_rows_fork)
+            ggml_tensor * cur = nullptr;
+            for (int k = 0; k < GGML_MAX_SRC && g.layer_inp_src->src[k] != nullptr; ++k) {
+                // no view of it: a view keeps the data address of its build, the target's next pass graph may sit elsewhere in the pool's lend
+                ggml_tensor * t = g.layer_inp_src->src[k];
+                GGML_ASSERT(t->ne[2] == 1 && t->ne[3] == 1);
+                ggml_tensor * rows = ggml_get_rows(g.ctx0, t, inp.embd_rows);
+                cur = cur ? ggml_concat(g.ctx0, cur, rows, 0) : rows;
+            }
+            GGML_ASSERT(cur->ne[0] == n_embd_inp);
+            return cur;
+        }
+
         return ggml_get_rows(g.ctx0, g.layer_inp_src, inp.embd_rows);
     }
 

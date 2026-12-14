@@ -7127,6 +7127,19 @@ void llm_graph_context::build_layer_inp_dev() const {
     if (!cparams.embeddings_layer_inp_dev || layer_inp_dev == nullptr) {
         return;
     }
+    bool llama_layer_inp_graph_rows_any_fork();   // llama-context.cpp (no header edit)
+    if (llama_layer_inp_graph_rows_any_fork()) {
+        // the draft reads the layer inputs from this graph after the pass: outputs, so the allocator keeps them to the graph's end (in its lent area)
+        for (size_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
+            if (cparams.embeddings_layer_inp[il]) {
+                ggml_tensor * src = res->t_layer_inp[il];
+                GGML_ASSERT(src != nullptr && src->ne[0] == n_embd && ggml_is_contiguous(src) && "layer input tensor for the draft");
+                ggml_set_output(src);
+                ggml_build_forward_expand(gf, src);
+            }
+        }
+        return;
+    }
 
     auto inp = std::make_unique<llm_graph_input_batch_idxs>();
 
