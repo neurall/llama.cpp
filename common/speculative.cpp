@@ -19,6 +19,7 @@
 #include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork
 bool        llama_mtp_fold_on_fork(const llama_model * model);                                         // src/models/qwen4exp.cpp (no header edit): --moe mtp-fold=1
 llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);     // src/llama-context.cpp: the folded MTP layer's draft behind tok
+void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user);   // src/llama-context.cpp (no header edit): the target hands each pass's features to the draft
 void llama_draft_area_shrink_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit): the draft's area back to its decode calls
 bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.cpp (no header edit): the draft's KV is the target's (Gemma4Assistant)
 
@@ -1052,6 +1053,9 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
     // inject target features from the target's device buffer instead of host copies (env LLAMA_DFLASH_DEV=0 disables)
     bool use_dev_features = false;
+    bool    per_pass       = false;   // the target hands the draft each pass's features (feed_pass), not the whole call's after it
+    bool    pass_failed    = false;
+    int64_t pass_rows_fed  = 0;
 
     // fork, --moe draft-overlap=1 (user 2026-12-14: "draft cpu overlapped"): the lagged block. The draft runs one round behind, on its own thread,
     // while the target verifies: overlap_start() (right before the verify decode) injects the rows of the rounds before into the draft's
@@ -1251,6 +1255,13 @@ protected:
             // Inkling 16k: the host copies of every prompt row cost the pass 0.7 s and the catch-up gathered them on the host again); its buffer
             // (target layers x n_embd x n_batch on the target's card) takes the start of the pool (h_nextn_front_fork). LLAMA_DFLASH_DEV=0 turns it off
             use_dev_features = opt.dev_features && n_keep == 0 && ascending && (env == nullptr || atoi(env) != 0);
+            // fork: one sequence, no window bound: the target hands the draft each pass's rows right after the pass (feed_pass), so the buffer holds one
+            // pass, not n_batch rows (2304 MiB of 65536 rows on Inkling 2 Mini), and a long prompt's catch-up starts after its first pass. --moe draft-per-pass=0: after the call
+            const char * pp = llama_moe_get_opt("draft-per-pass");
+            per_pass = use_dev_features && n_seq == 1 && swa_bound == 0 && (pp == nullptr || atoi(pp) != 0);
+            if (per_pass) {
+                llama_layer_inp_per_pass_fork(ctx_tgt, &feed_pass_cb, this);
+            }
             if (use_dev_features) {
                 llama_set_embeddings_layer_inp_dev(ctx_tgt, true);
                 use_dev_features = llama_supports_embd_row(ctx_dft);
@@ -1258,7 +1269,11 @@ protected:
                     llama_set_embeddings_layer_inp_dev(ctx_tgt, false);
                 }
             }
-            LOG_INF("%s: DFlash target features via %s\n", __func__, use_dev_features ? "device buffer" : "host copies");
+            if (per_pass && !use_dev_features) {
+                llama_layer_inp_per_pass_fork(ctx_tgt, nullptr, nullptr);
+                per_pass = false;
+            }
+            LOG_INF("%s: DFlash target features via %s\n", __func__, !use_dev_features ? "host copies" : per_pass ? "device buffer, pass by pass" : "device buffer");
         }
 
         llama_set_embeddings_nextn(ctx_dft, true, opt.nextn_masked);
@@ -1269,9 +1284,46 @@ protected:
     // called after the injection of a chunk, while h_nextn still holds the context features of batch_inject
     virtual void store_context_features(llama_seq_id /*seq_id*/, int32_t /*n_chunk*/) {}
 
+    static void feed_pass_cb(void * user, const llama_pos * pos, llama_seq_id seq_id, int32_t n_rows) {
+        static_cast<common_speculative_impl_draft_dflash *>(user)->feed_pass(pos, seq_id, n_rows);
+    }
+
+    // one pass of the target's call: its rows sit at rows 0..n_rows-1 of the target's features buffer until the target's next pass (which waits for this read)
+    void feed_pass(const llama_pos * pos, llama_seq_id seq_id, int32_t n_rows) {
+        pass_rows_fed += n_rows;
+        if (pass_failed || n_rows <= 0 || seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
+            return;
+        }
+        if (n_rows > 1 && pos[0] == pos[n_rows - 1]) {
+            return;   // an M-RoPE image pins its rows to one position (process() skips it too)
+        }
+        auto * ctx_dft = this->params.ctx_dft;
+        const int32_t n_ubatch = (int32_t) llama_n_ubatch(ctx_dft);
+        for (int32_t offset = 0; offset < n_rows; offset += n_ubatch) {
+            const int32_t n_chunk = std::min(n_ubatch, n_rows - offset);
+            batch_inject.clear();
+            for (int32_t i = 0; i < n_chunk; ++i) {
+                const llama_pos p          = pos[offset + i];
+                const llama_pos pos_arr[4] = { p, p, p, 0 };
+                batch_inject.add_embd_row(offset + i, pos_arr, seq_id, false);
+            }
+            const int32_t rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch_inject.get());
+            n_dft_calls++;
+            if (rc != 0) {
+                LOG_ERR("%s: llama_process(ctx_dft) failed rc=%d (n_tokens=%d, offset=%d)\n", __func__, rc, (int) n_chunk, (int) offset);
+                pass_failed = true;
+                return;
+            }
+            store_context_features(seq_id, n_chunk);
+        }
+    }
+
 public:
     ~common_speculative_impl_draft_dflash() override {
         overlap_join();
+        if (per_pass) {
+            llama_layer_inp_per_pass_fork(this->params.ctx_tgt, nullptr, nullptr);
+        }
         auto * ctx_dft = this->params.ctx_dft;
         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) backend_chains.size(); ++seq_id) {
             if (backend_chains[seq_id] == nullptr) {
@@ -1349,6 +1401,22 @@ public:
             }
         }
 
+        if (per_pass) {
+            const int64_t fed = pass_rows_fed;
+            const bool failed = pass_failed;
+            pass_rows_fed = 0;
+            pass_failed   = false;
+            if (failed) {
+                return false;
+            }
+            if (fed != n_tokens) {
+                static int n_said = 0;
+                if (n_said++ < 4) {
+                    LOG_WRN("%s: the target handed over %lld rows pass by pass, the batch has %d\n", __func__, (long long) fed, (int) n_tokens);
+                }
+            }
+        }
+
         auto * ctx_tgt = this->params.ctx_tgt;
         auto * ctx_dft = this->params.ctx_dft;
 
@@ -1409,6 +1477,10 @@ public:
                     }
                     continue;
                 }
+            }
+
+            if (per_pass) {
+                continue;   // the target handed these rows over pass by pass (feed_pass)
             }
 
             int32_t start_offset = 0;

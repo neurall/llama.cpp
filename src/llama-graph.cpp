@@ -726,9 +726,10 @@ void llm_graph_input_batch_idxs::set_input(const llama_ubatch * ubatch) {
     int64_t * data = (int64_t *) idxs->data;
     // fork: the h_nextn rows keep the tail of the call (llama-nextnrows-fork.h); other batch-index inputs (the DSpark layer rows) keep the batch index
     const bool tail = strcmp(ggml_get_name(idxs), "h_nextn_idxs") == 0;
+    const bool pass = strcmp(ggml_get_name(idxs), "layer_inp_idxs_pass") == 0;   // the draft's features of one pass (llama_layer_inp_per_pass_fork)
     const h_nextn_tail_fork & ts = h_nextn_tail_state_fork();
     for (int64_t i = 0; i < n_tokens; ++i) {
-        data[i] = tail ? h_nextn_tail_row(ubatch->data->batch_idxs[i], ts.n_call, ts.R) : ubatch->data->batch_idxs[i];
+        data[i] = tail ? h_nextn_tail_row(ubatch->data->batch_idxs[i], ts.n_call, ts.R) : pass ? i : ubatch->data->batch_idxs[i];
     }
 }
 
@@ -7131,6 +7132,10 @@ void llm_graph_context::build_layer_inp_dev() const {
 
     inp->idxs = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, n_tokens);
     ggml_set_input(inp->idxs);
+    bool llama_layer_inp_per_pass_any_fork();   // llama-context.cpp (no header edit)
+    if (llama_layer_inp_per_pass_any_fork()) {
+        ggml_set_name(inp->idxs, "layer_inp_idxs_pass");   // the buffer holds this pass's rows (set_input: row i of the pass)
+    }
 
     // row layout: [layer_0 | layer_1 | ...] in ascending layer id order
     int64_t col = 0;
