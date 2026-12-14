@@ -4468,12 +4468,28 @@ void llama_context::set_embeddings_layer_inp_dev(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 
     if (cparams.embeddings_layer_inp_dev != value) {
-        sched_need_reserve = true;
+        if (cparams.moe_cache) {
+            // fork: with the expert cache a graph gets its compute memory from the pool's lend when it runs, so no worst-case reserve: the one this asked
+            // for ran in the first request (a draft turns the features on after the startup reserve), 0.58 s before its prompt pass (Inkling 2 Mini 16k
+            // with its DSpark draft, day power, 2026-12-14). The graphs built without the features' nodes must not be reused
+            synchronize();
+            tgt_park_drop(this, false);
+            for (auto & res : gf_res_prev) {
+                if (res) {
+                    res->reset();
+                }
+            }
+            gf_res_prev_active = nullptr;
+        } else {
+            sched_need_reserve = true;
+        }
     }
 
     cparams.embeddings_layer_inp_dev = value;
 
     layer_inp_dev_alloc();
+    // without the cache the reserve runs now, at the draft's start, not in the first request
+    sched_reserve();
 }
 
 bool llama_context::supports_embd_row() const {
