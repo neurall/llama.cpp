@@ -44,6 +44,12 @@ static inline size_t kvz_ring_want(size_t reach, size_t laid, size_t pad, size_t
     const size_t need = kvz_read_cells(reach, pad, cap);
     return shrink ? need : std::max(need, std::min(laid, cap));
 }
+// a call's start may shrink the zone: only when the bytes it gives back have a taker. While the cache holds at least that many free bytes (no expert is
+// waiting for a block), a shrink only moves the rows and every graph built before reads the old place: they are all built again, and the next long prompt
+// grows the zone back with another move (Inkling 2 Mini 16k: rings 2730 -> 210 MiB after each prompt with 6430 of 9502 blocks free, 2026-12-14)
+static inline bool kvz_shrink_pays(size_t free_bytes, size_t release_bytes) {
+    return release_bytes > 0 && free_bytes < release_bytes;
+}
 
 // The block edges of the pool: every class is a run of blocks of its own size, the classes back to back. A lend ends on the edge at or after its last byte and
 // the KV zone starts on one (the blocks under each are whole); these two give the edge at or after x and at or before x (x itself past the blocks).

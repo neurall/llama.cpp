@@ -7742,6 +7742,16 @@ static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo
         if (r.attach) { r.attach(ap.buf, at, st); }
     }
     if (moved || kvz_layout_changed(lo, lo_old, h, h_old)) { g_kv_epoch++; }   // graphs built before read the old places or the old extent (a zone grown in place)
+    static const bool why_on = getenv("LLAMA_GRAPH_WHY") != nullptr;
+    if (why_on) {   // LLAMA_GRAPH_WHY=1: how often the zone is laid out again and by whom (a change of place or extent makes the graphs built before rebuild; 1, 2, 4, ... and every 256th logged)
+        static std::map<std::string, int64_t> n_by;
+        static int64_t n_all = 0;
+        const int64_t k = ++n_by[who]; ++n_all;
+        if ((k & (k - 1)) == 0 || k % 256 == 0) {
+            LLAMA_LOG_WARN("moe-cache: kv-zone commit #%lld by %s (%lld by it): %s, h %zu -> %zu, at %+lld B, epoch %d\n", (long long) n_all, who, (long long) k,
+                    moved ? "views moved" : (kvz_layout_changed(lo, lo_old, h, h_old) ? "extent changed" : "no change"), h_old, h, (long long) lo - (long long) lo_old, g_kv_epoch.load());
+        }
+    }
     ap.kv_zhi = 0;   // the pad window (rows past the cells in use that the attention reads) is zeroed again
     if (blocks) {
         std::lock_guard<llama_checked_mutex> lk(mc->mtx);
@@ -7976,6 +7986,7 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
 // request start. Until 2026-10-17 it kept TWICE the cells in use: at a 255k-token MiMo prompt 4.7 GB of the two pools sat under empty rows (about 550 expert
 // blocks); until 2026-11-11 it grew in steps of 2048 or 10240 cells, half a step ahead (GLM 3.5: up to 193 MiB of empty rows, 19 expert blocks).
 // The lend in front of it is the most a graph of this size needed before (moe_alias remembers it), so a known size never moves the zone after its graph is built.
+static size_t cache_free_bytes(moe_cache * mc, const moe_cache::alias_pool & ap);   // below: the free blocks' bytes of a card's cache
 uint32_t llama_kv_decode_pad_get_fork(void);   // llama-kv-cache.cpp: the pad of a one-token pass (declared here, no header edit)
 static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, bool allow_shrink, int32_t n_tokens, bool dry) {
     bool any = false;
@@ -8005,16 +8016,23 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         // a ring without need() at its full size; F_call: their bytes, in front of the growing rows
         std::vector<size_t> ring_want;
         size_t F_call = 0;
+        bool shrink = allow_shrink;
+        if (shrink && ap.kv_h > 0) {   // a shrink is laid out only when the bytes it gives back have a taker (kvz_shrink_pays): else it moves rows for nothing
+            size_t F_s = 0;
+            for (const auto & r : ap.kvt) { if (r.fixed) { F_s += kvz_ring_bytes(kvz_ring_want(r.need ? r.need(plan_extra) : r.cells_max, r.laid, r.pad, r.cells_max, true), r.cells_max, r.row); } }
+            const size_t old_b = ap.kv_fixed + ap.kv_h * ap.kv_row, new_b = F_s + std::max(eff, pad_g) * ap.kv_row;
+            if (new_b < old_b && !kvz_shrink_pays(cache_free_bytes(mc, ap), old_b - new_b)) { shrink = false; }
+        }
         for (const auto & r : ap.kvt) {
             if (!r.fixed) { continue; }
             const size_t reach = r.need ? r.need(plan_extra) : r.cells_max;
-            ring_want.push_back(kvz_ring_want(reach, r.laid, r.pad, r.cells_max, allow_shrink));
+            ring_want.push_back(kvz_ring_want(reach, r.laid, r.pad, r.cells_max, shrink));
             F_call += kvz_ring_bytes(ring_want.back(), r.cells_max, r.row);
         }
         // continuous (user 2026-11-11: "kv shall grow and be pretty much zero on zero tokens", "why in steps?"): the zone backs the cells this call needs in whole
         // pads (the attention reads up to the pad) and nothing ahead, at least one pad (the fixed part and the first cell). Each call plans its own tokens at its
         // start, before find_slot asks for them (llama_moe_cache_kv_tail_grow_fork: a decode call its one cell, a prompt call all of its tokens).
-        size_t h = (allow_shrink || ap.kv_h == 0) ? 0 : ap.kv_h;
+        size_t h = (shrink || ap.kv_h == 0) ? 0 : ap.kv_h;
         h = std::max({ h, eff, pad_g });
         // the zone stays where it is unless the lend of this graph size reaches it. Rounding its own start again to the block grids of all classes (they do not
         // line up) moved it one block up at every call: 584 MB of rows copied and the graph built again for every decoded token, until it crept over a zero

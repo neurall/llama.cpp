@@ -2199,6 +2199,9 @@ static int test_ring_grows() {
     check(kvz_ring_want(9121, 0, 256, 16896, true) <= 16896 && kvz_ring_want(40000, 0, 256, 16896, true) == 16896, "never past the ring");
     check(kvz_ring_want(768, 9216, 256, 16896, false) == 9216, "no shrink inside a call");
     check(kvz_ring_want(768, 9216, 256, 16896, true) == 768, "shrinks at a call's start to what it reaches");
+    check(!kvz_shrink_pays((size_t) 6430 * 2097152, (size_t) 2520 << 20), "no shrink while the cache has more free bytes than it would give back");
+    check(kvz_shrink_pays((size_t) 3 * 2097152, (size_t) 2520 << 20), "shrinks when the cache is short of blocks");
+    check(!kvz_shrink_pays(0, 0), "nothing to give back: no shrink");
     return bad;
 }
 
