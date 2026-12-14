@@ -4123,6 +4123,22 @@ ggml_backend_t llama_context::backend_from_dev(ggml_backend_dev_t dev) const {
     return nullptr;
 }
 
+// fork: the draft's per-pass catch-up. A DSpark/DFlash draft that reads every prompt row registers a hook here; the target calls it after each pass
+// (micro-batch) of a call with that pass's rows, so the features buffer holds one pass, not the whole call (n_batch is at least 65536 rows in the
+// fork: 2304 MiB of an 8 GB card for Inkling 2 Mini), and the draft's catch-up of a long prompt starts after its first pass, not after the call
+struct layer_inp_pass_hook_fork {
+    const llama_context * ctx  = nullptr;
+    void (*cb)(void * user, const llama_pos * pos, llama_seq_id seq, int32_t n_rows) = nullptr;
+    void * user = nullptr;
+};
+static layer_inp_pass_hook_fork g_layer_inp_pass_fork;
+
+void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user) {
+    g_layer_inp_pass_fork = { cb ? ctx : nullptr, cb, user };
+}
+static bool layer_inp_per_pass_on_fork(const llama_context * ctx) { return ctx != nullptr && g_layer_inp_pass_fork.ctx == ctx; }
+bool llama_layer_inp_per_pass_any_fork() { return g_layer_inp_pass_fork.ctx != nullptr; }   // llama-graph.cpp: the rows of the features buffer are the pass's
+
 void llama_context::layer_inp_dev_alloc() {
     synchronize();
 
@@ -4151,7 +4167,9 @@ void llama_context::layer_inp_dev_alloc() {
     };
     ctx_layer_inp_dev.reset(ggml_init(params));
 
-    layer_inp_dev = ggml_new_tensor_2d(ctx_layer_inp_dev.get(), GGML_TYPE_F32, n_layer_inp*model.hparams.n_embd, cparams.n_batch);
+    // per pass: the largest pass of a call (each call's passes are held to it below), else every row of a call
+    const int64_t n_rows_inp = layer_inp_per_pass_on_fork(this) ? std::min(cparams.n_batch, cparams.n_ubatch) : cparams.n_batch;
+    layer_inp_dev = ggml_new_tensor_2d(ctx_layer_inp_dev.get(), GGML_TYPE_F32, n_layer_inp*model.hparams.n_embd, n_rows_inp);
     ggml_set_name(layer_inp_dev, "layer_inp_dev");
 
     layer_inp_dev_dev = model.dev_output();
@@ -6844,6 +6862,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const bool lm_exp = lm_exp_opt == 2 || (lm_exp_opt != 0 && !lm_k31_ok);
     static const uint32_t lm_super_opt = [] { const char * x = llama_moe_get_opt("lm-super"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
     std::vector<int> lm_phase;
+    // fork: the draft reads each pass's features right after the pass (layer_inp_per_pass_on_fork): a pass never has more rows than the buffer, and
+    // no layer-major groups (a group writes the inputs of its own layers only, so a pass's rows are complete only after the last group)
+    if (layer_inp_dev && layer_inp_per_pass_on_fork(this)) {
+        if (!lm_groups.empty()) {
+            static bool said = false;
+            if (!said) { said = true; LLAMA_LOG_WARN("%s: the draft reads each pass's features: the call runs in passes, not layer-major groups\n", __func__); }
+            lm_groups.clear();
+        }
+        n_ubatch_call = std::min<uint32_t>(n_ubatch_call, (uint32_t) layer_inp_dev->ne[1]);
+    }
     // a looped model: one visit a group (the cache knows a group by its physical layer, lm_visit_phys_fork)
     if (!lm_groups.empty()) { const uint32_t Lv = model.hparams.n_layer(); if (Lv > 0 && model.lm_visit_phys_fork((int) Lv - 1) != (int) Lv - 1) { lm_groups = lm_fixed_groups(Lv, 1); } }
     if (lm_exp && lm_arch && !lm_groups.empty()) {
@@ -7767,6 +7795,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
+        if (layer_inp_dev && ev_layer_inp_written && !lm_on && layer_inp_per_pass_on_fork(this)) {
+            // the pass's features are written (in queue order): the draft takes them now; the next pass waits on the device until it has read them
+            GGML_ASSERT(ubatch.n_tokens <= layer_inp_dev->ne[1]);
+            ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
+            g_layer_inp_pass_fork.cb(g_layer_inp_pass_fork.user, ubatch.pos, ubatch.seq_id[0][0], (int32_t) ubatch.n_tokens);
+            if (ev_layer_inp_read_recorded) {
+                ggml_backend_event_wait(layer_inp_backend, ev_layer_inp_read.get());
+            }
+        }
         {   // fork: --moe kv-sum=1 (debug, #495): hashes of the KV rows written so far, per cache tensor and 32 cells, after every prompt pass and the first
             // decode steps; a hash that changed since the last look names the cells something else wrote (a cell's rows are written once)
             static const bool kv_sum = [] { const char * e = llama_moe_get_opt("kv-sum"); return e && atoi(e) != 0; }();
