@@ -1819,7 +1819,9 @@ void common_spec_auto(common_params & params) {
     // fork: an MTP draft keeps the default cap: the draft then takes the room of the target's bell (common_speculative_impl_draft_mtp) and the server's
     // estimate picks within it. The cap of 2 hid depth 3 and deeper from every model bigger than the VRAM ("--moe spec-depth=3" ran depth 2, 2026-11-28)
     if (!dft.n_max_user && !mtp_head) {
-        dft.n_max = ratio <= 1 ? 5 : 2; // bigger than VRAM: 2 measured best (Qwen); --spec-draft-n-max raises it
+        // the size guess picks where the depth tuner starts (n_start), not how deep it may look: a cap of 2 for a model bigger than the VRAM hid
+        // depths 3 and 4 from Inkling 2 Mini with its DSpark draft on 8 GB (W10 12k, 2026-12-14: pinned depth 3 and 4 47.0 o/s, the tuner at 2 44.7)
+        dft.n_max = 5;
     }
     {   // fork: a depth the server's tuner measured on these GPUs before is the start (and a reason to load the draft), not the size guess
         const auto key = common_spec_state_key(params);
