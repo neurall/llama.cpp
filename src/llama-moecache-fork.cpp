@@ -2950,6 +2950,7 @@ static void pool_door_report(const char * when) {
                    (long long) g_door_gpu.n.load(), g_door_gpu.bytes.load() / 1048576.0, (long long) g_door_host.n.load(), g_door_host.bytes.load() / 1048576.0,
                    g_door_host.us.load() / 1e3, (long long) g_door_join.n.load(), g_door_join.us.load() / 1e3);
 }
+static bool g_chk_in = false;                    // a decision made by the check itself (does not reset the count)
 // --moe sim-link-gbs=X: the host-to-card expert copies are issued at most X GB/s (all links together), and the planner's link rate is X: a small model then
 // sees a big model's ratio of upload to compute (user 2026-12-14: emulate the conditions on a tiny model, 20-40 runs at once). shortcut: throttles the cache's
 // own copies (pool_set) by holding their issue, not the scheduler's range uploads; enough for the planner's paths, which upload through the cache
@@ -23205,7 +23206,6 @@ void llama_moe_cache_pipe_set_fork(bool on) { g_pipe_on.store(on, std::memory_or
 static int g_chk_run = -1;                       // the path the passes run on (llama_moe_cache_pp_check_pass_fork)
 static void pp_check_pass_done(uint32_t n, double us, double cells);
 static int g_chk_pass = 0;                       // passes of this call so far (the decision resets it)
-static bool g_chk_in = false;                    // a decision made by the check itself (does not reset the count)
 static int g_chk_level() { static const int v = [] { const char * e = moe_opt("pp-check"); return e ? atoi(e) : 0; }(); return v; }
 static bool g_chk_on() { return g_chk_level() == 1; }
 // --moe pp-check=2: every prompt call takes the next option in turn (the planner's own decision, then each path forced), so a run that sends each call size
