@@ -949,6 +949,17 @@ static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2,
 // Does a prompt call stream into the cache's blocks (cstream)? Forced: --moe pp-path=cstream, or under staging=0 a forced stream, mix, layer parallel or k arm (their
 // own pick streams the same way, below). Forced layer parallel was missing: it ran without the stream into the blocks, so its graph was built as a plain stream
 // (OLMoE two cards 2026-12-14: 267 forced lp calls, none built as layer parallel). Not forced: staging=0 and neither chain.
+// A path's time has a floor its own calculation gives: what it uploads or reads (phi[3], U) at the smallest ratio of measured time to that
+// calculation this path has shown so far (r, 0 = no sample yet: no floor). The learned fit over (1, n, n x cells, U) went far below it with
+// few samples: OLMoE 176 tokens, the stream 178 ms predicted, 1854 calculated, 1843 taken, so it beat k x1 (1161 taken) on every call.
+static inline void pp_lo_ratio_add(double & r, double took_us, double U_us) {
+    if (took_us <= 0.0 || U_us <= 0.0) { return; }
+    const double q = took_us / U_us;
+    r = r > 0.0 ? std::min(r, q) : q;
+}
+static inline double pp_floor_time(double mu_us, double r, double U_us) {
+    return r > 0.0 && U_us > 0.0 ? std::max(mu_us, r * U_us) : mu_us;
+}
 // The dense split may take a prompt call from its one-card path only when nobody forced that path: not --moe pp-path, not this call's
 // --moe pp-check=2 option (a rotated k arm ran as the split, so the k arms were never measured: GLM 3.0bit, 140 tokens, "k1" ran dense),
 // and not a predictor multiplier the user set with --moe pp-k.

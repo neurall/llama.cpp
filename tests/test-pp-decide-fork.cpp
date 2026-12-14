@@ -195,6 +195,15 @@ int main() {
         check("cs short: the planner (no force) stays", pp_force_when_cs_short(nullptr, true) == nullptr);
         check("not short: a forced stream stays", strcmp(pp_force_when_cs_short("stream", false), "stream") == 0);
     }
+    {   // a path's estimate never goes below its calculated upload x its smallest measured ratio (OLMoE 176 tokens: stream fit 178 ms, U 1854 ms, took/U >= 1.27)
+        double r = 0.0;
+        check("floor: no sample, no floor", pp_floor_time(178e3, r, 1854e3) == 178e3);
+        pp_lo_ratio_add(r, 2354e3, 1854e3); pp_lo_ratio_add(r, 3000e3, 1500e3); pp_lo_ratio_add(r, 0.0, 1000e3);
+        check("floor: the smallest ratio is kept", std::fabs(r - 2354.0 / 1854.0) < 1e-9);
+        check("floor: the stream's 178 ms fit is lifted to its measured bound", pp_floor_time(178e3, r, 1854e3) > 2300e3);
+        check("floor: a mean above the floor stays", pp_floor_time(5000e3, r, 1854e3) == 5000e3);
+        check("floor: a path with no upload has no floor", pp_floor_time(178e3, r, 0.0) == 178e3);
+    }
     {   // the dense split takes a call only when its path is the planner's own (GLM 3.0bit, 140 tokens: the rotation's "k1" ran dense, k never measured)
         check("split may take: the planner's own path", pp_split_may_take(false, false, false, 0.0));
         check("split may take: the planner's k pick (pp-k not set)", pp_split_may_take(false, false, false, 2.0));

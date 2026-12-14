@@ -22250,6 +22250,7 @@ static bool     g_pp_rls_loaded[PP_PATHS] = {};   // the state file was consulte
 static bool     g_pp_rls_own[PP_PATHS] = {};      // and held a posterior for it
 static double   g_pp_ctok_prior = 0.0;            // compute per token before any stream pass measured it: a token's expert bytes / the card's read rate (us)
 static double   g_pp_phi[PP_PATHS][4] = {};       // the call's features per candidate path (phi[1] == 0: not a candidate), for the report to update the path that ran
+static double   g_pp_lo_r[PP_PATHS] = {};         // per path: the smallest measured time / calculated upload so far (pp_floor_time)
 static double   g_pp_pmu[PP_PATHS] = {}, g_pp_var[PP_PATHS] = {}, g_pp_drw[PP_PATHS] = {};   // the call's predicted mean, variance and draw per candidate
 static int      g_pp_pick = -1;                   // the path the draws picked for this call (-1: not decided by the draws)
 static uint64_t g_pp_seed = 0;                    // the draws of the running request (logged only since planner-simple)
@@ -23302,6 +23303,7 @@ void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     if ((double) n < 0.8 * planned || (double) n > 1.25 * planned) { return; }   // a pass of another size than the features were built for (the call's tail)
     dsf_rls & rp = pp_rls(path);
     const double nis = rls_update(rp, g_pp_phi[path], us);
+    pp_lo_ratio_add(g_pp_lo_r[path], us, g_pp_phi[path][3]);
     if (nis > 1.0) { g_pp_redraw = true; }
     if (rp.storable()) { llama_dsplit_state_set_fork(("pp.rls." + std::to_string(path)).c_str(), rls_str(rp)); }
     g_pp_pass_learned++;
@@ -23450,6 +23452,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
                 // INV phi fired on Qwen4 12k lm run 2, rel_q4zn 2026-12-05)
                 const bool lm_call = g_lm_ended.load();
                 const double nis = learned > 0 || !streamed || lm_call ? rp.nis : rls_update(rp, g_pp_phi[path], took);   // the passes taught the arm already (llama_moe_cache_pp_pass_learn_fork)
+                if (!(learned > 0 || !streamed || lm_call)) { pp_lo_ratio_add(g_pp_lo_r[path], took, g_pp_phi[path][3]); }
                 if (nis > 1.0) { g_pp_redraw = true; }   // the posterior moved more than it expected: the next call draws again
                 // stored only when determined and quiet (feedback_stored_values_policy): a next start begins from it as its prior
                 if (!lm_call && rp.storable()) { llama_dsplit_state_set_fork(("pp.rls." + std::to_string(path)).c_str(), rls_str(rp)); }
@@ -23915,6 +23918,8 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         // no path beats the compute itself: a few short samples extrapolated to a long call gave the chain -494459 ms (GLM, 4475 tokens, 2026-11-10), and a negative mean always won
         g_pp_pmu[p] = std::max(g_pp_c_us > 0.0 ? g_pp_c_us * (double) n : 0.0, rls_pred(rp, g_pp_phi[p], &g_pp_var[p]));
         rls_draw(rp, g_pp_phi[p], rls_mix(g_pp_seed + (uint64_t) p), &g_pp_drw[p]);
+        g_pp_pmu[p] = pp_floor_time(g_pp_pmu[p], g_pp_lo_r[p], g_pp_phi[p][3]);
+        g_pp_drw[p] = pp_floor_time(g_pp_drw[p], g_pp_lo_r[p], g_pp_phi[p][3]);
     }
     {   // the never-run arms priced by what a prior missed by at this size (rls_prior_cal; user 2026-11-15: "planner shall calculate it")
         int ns[PP_PATHS];
