@@ -452,6 +452,7 @@ struct server_slot {
     mutable spec_window_fork spec_win;       // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
     mutable spec_window_fork spec_win_mtp;   // fork: the same for a model draft (MTP head, draft model): its own round costs, each of its drafts is a step of its own
     mutable size_t spec_fence_pos = 0; mutable int spec_fence_n = 0;   // fork: "```" fences in the answer so far (scanned up to spec_fence_pos): odd = inside code
+    bool spec_win_prior = false;             // fork: the stored window prior was read into spec_win / spec_win_mtp (the slot's first request)
     mutable int spec_arb[2] = {};            // fork: lookup proposals dropped for the model draft / kept, this request (--moe spec-arbiter=1)
     // fork: the lookup gate (common/spec-trigram-fork.h): lookup drafts run only while the trigram guesses of this request's generated tokens pay the
     // spec path's cost. shortcut: the cost is Inkling's measured 0.17 (12.3 vs 10.5 ms a 1-row round), not this model's; measure it per model when the
@@ -629,6 +630,16 @@ struct server_slot {
         spec_win.begin();
         spec_win_mtp.begin();
         spec_fence_pos = 0; spec_fence_n = 0;
+        if (!spec_win_prior && !g_spec_depth_key.first.empty()) {   // fork: request 1 starts from the window an earlier run of this model and draft ended with
+            spec_win_prior = true;
+            for (auto * w : { &spec_win, &spec_win_mtp }) {
+                char b[512];
+                const std::string k = g_spec_depth_key.second + (w == &spec_win ? " window lookup" : " window model");
+                if (llama_state_get(g_spec_depth_key.first.c_str(), k.c_str(), b, sizeof b) && w->load(b)) {
+                    SLT_INF(*this, "spec window prior (%s): %s\n", w == &spec_win ? "lookup" : "model draft", b);
+                }
+            }
+        }
         spec_arb[0] = spec_arb[1] = 0;
         spec_src = {};
 
@@ -1151,6 +1162,10 @@ struct server_slot {
                         if (w->ptested[b] >= 0.5) { pc += string_format(" p %s: holds %.2f (weight %.1f);", pl[b], (w->ptaken[b] + 1.0) / (w->ptested[b] + 2.0), w->ptested[b]); }
                     }
                     if (!pc.empty()) { SLT_WRN(*this, "spec window by draft confidence (%s):%s\n", w == &spec_win ? "lookup" : "model draft", pc.c_str()); }
+                }
+                if (!t.empty() && !g_spec_depth_key.first.empty()) {   // fork: the next process starts from this (ratios and chances, spec_window_fork::save)
+                    const std::string st = w->save();
+                    if (!st.empty()) { llama_state_set(g_spec_depth_key.first.c_str(), (g_spec_depth_key.second + (w == &spec_win ? " window lookup" : " window model")).c_str(), st.c_str()); }
                 }
                 std::string m;   // drafts by the proposal's match length, when its drafter says it
                 static const char * const len[spec_window_fork::NB] = { "3", "4-7", "8-15", "16+" };

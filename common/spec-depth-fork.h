@@ -318,6 +318,60 @@ struct spec_window_fork {
     // time a size it priced got measured (share of the measured time; < 0: not known yet, the next near size is run to learn it)
     double  est_at[T_MAX + 1] = {};
     double  xerr = -1.0;
+    // the prior of an earlier run of this model and draft (common_spec_state_key): each window size's round time as a ratio to the 1-row round, and the chance
+    // of each draft position. Request 1 of a process started from nothing and explored sizes it then dropped: Inkling 2 Mini + DSpark 16k, 100 W, 2026-12-14:
+    // 51 rounds of 2 rows and 76 of 6 rows before 4-row rounds won, decode 9% under request 2 of the same server. Times are stored only as ratios (the 1-row
+    // round's level depends on the context length and the power limit, it is measured live); the chances as PRIOR_W rounds, so a live text that differs
+    // outweighs them within about 20 rounds
+    static constexpr double PRIOR_W = 6.0;
+    double  prior_ratio[T_MAX + 1] = {};                // [t] round time of t rows over the 1-row round's (0: not known)
+    // "v1 r1 .. rT ; q1 .. q(T-1) ; prose q1 .. ; code q1 ..": the ratios of the sizes measured now (0: not measured) and the chances of the positions offered for about a round
+    // (-1: not); empty when the 1-row round is not measured (nothing to relate the others to)
+    std::string save() const {
+        if (!measured(1)) { return ""; }
+        const double c1 = cost[1] / cw[1];
+        std::string o = "v1";
+        char b[32];
+        for (int t = 1; t <= T_MAX; ++t) { snprintf(b, sizeof(b), " %.4f", measured(t) ? cost[t] / cw[t] / c1 : 0.0); o += b; }
+        o += " ;";
+        for (int k = 1; k < T_MAX; ++k) { snprintf(b, sizeof(b), " %.4f", tested[k] >= 1.0 ? taken[k] / tested[k] : -1.0); o += b; }
+        for (int c = 0; c < NC; ++c) {
+            o += " ;";
+            for (int k = 1; k < T_MAX; ++k) { snprintf(b, sizeof(b), " %.4f", ctested[c][k] >= 1.0 ? ctaken[c][k] / ctested[c][k] : -1.0); o += b; }
+        }
+        return o;
+    }
+    // reads what save() wrote; false (nothing changed) on another format
+    bool load(const char * str) {
+        if (!str || strncmp(str, "v1", 2) != 0) { return false; }
+        const char * p = str + 2;
+        double r[T_MAX + 1] = {}, qq[T_MAX] = {};
+        for (int t = 1; t <= T_MAX; ++t) { char * e = nullptr; r[t] = strtod(p, &e); if (e == p) { return false; } p = e; }
+        while (*p == ' ') { ++p; }
+        if (*p != ';') { return false; }
+        ++p;
+        for (int k = 1; k < T_MAX; ++k) { char * e = nullptr; qq[k] = strtod(p, &e); if (e == p) { return false; } p = e; }
+        double qc[NC][T_MAX] = {};
+        bool has_c = true;   // the classes' chances (absent in a prior written before them)
+        for (int c = 0; c < NC && has_c; ++c) {
+            while (*p == ' ') { ++p; }
+            if (*p != ';') { has_c = false; break; }
+            ++p;
+            for (int k = 1; k < T_MAX; ++k) { char * e = nullptr; qc[c][k] = strtod(p, &e); if (e == p) { return false; } p = e; }
+        }
+        if (has_c) {
+            for (int c = 0; c < NC; ++c) {
+                for (int k = 1; k < T_MAX; ++k) {
+                    if (qc[c][k] >= 0.0 && qc[c][k] <= 1.0 && ctested[c][k] < 1.0) { ctested[c][k] = PRIOR_W; ctaken[c][k] = PRIOR_W * qc[c][k]; }
+                }
+            }
+        }
+        for (int t = 1; t <= T_MAX; ++t) { prior_ratio[t] = r[t] > 0.0 ? r[t] : 0.0; }
+        for (int k = 1; k < T_MAX; ++k) {
+            if (qq[k] >= 0.0 && qq[k] <= 1.0 && tested[k] < 1.0) { tested[k] = PRIOR_W; taken[k] = PRIOR_W * qq[k]; }
+        }
+        return true;
+    }
 
     // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
     void round(int64_t now_us, int n_gen) {
@@ -395,6 +449,11 @@ struct spec_window_fork {
     // round time of t rows: measured, or from the measured sizes; < 0: fewer than two sizes measured and t is not one of them
     double cost_est(int t) const {
         if (measured(t)) { return cost[t] / cw[t]; }
+        if (t > 1 && prior_ratio[t] > 0.0 && measured(1)) {   // an earlier run's ratio on the 1-row round measured now, never under a smaller size's time
+            double c = cost[1] / cw[1] * prior_ratio[t];
+            for (int s = t - 1; s >= 1; --s) { if (measured(s)) { c = std::max(c, cost[s] / cw[s]); break; } }
+            return c;
+        }
         int a = 0, b = 0;   // the two measured sizes nearest to t
         for (int d = 1; d <= T_MAX && (a == 0 || b == 0); ++d) {
             for (int s : { t - d, t + d }) {

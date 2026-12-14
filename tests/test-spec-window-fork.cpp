@@ -289,6 +289,30 @@ int main() {
         assert(pol >= 0.97 * best);
     }
     printf("ok\n");
+    {   // the stored prior (save/load): request 1 of a new process starts where an earlier run ended, in ratios and chances only
+        const double cost_t[7] = { 0, 87400, 114300, 135000, 155100, 201000, 211000 };
+        const double code[6] = { 0, 0.85, 0.82, 0.78, 0.6, 0.5 }, prose[6] = { 0, 0.55, 0.35, 0.25, 0.2, 0.15 };
+        spec_window_fork old; run_world(old, cost_t, code, 600, 11);
+        const std::string st = old.save();
+        printf("saved prior: %s\n", st.c_str());
+        assert(!st.empty());
+        spec_window_fork chk; assert(chk.load(st.c_str()) && !chk.load("v0 1 2") && !chk.load("v1 1 2 ;"));   // round trip; other formats change nothing
+        double cold = 0, warm = 0;
+        for (unsigned sd = 20; sd < 30; ++sd) {
+            spec_window_fork a; cold += run_world(a, cost_t, code, 150, sd);
+            spec_window_fork b; b.load(st.c_str()); warm += run_world(b, cost_t, code, 150, sd);
+        }
+        printf("first 150 rounds, same text: cold %.6f t/ms, with the prior %.6f t/ms\n", cold / 10, warm / 10);
+        assert(warm >= 0.99 * cold);   // on the 12-20 window code (line-priced sizes, draft confidence) the prior is within noise in the simulator (0.019171 vs 0.019216 t/ms); a real request 1 decides
+        // the text differs from the run that stored the prior (code then, prose now): the live rounds must win, within 3% of a cold start over 300 rounds
+        double cold_p = 0, warm_p = 0;
+        for (unsigned sd = 40; sd < 50; ++sd) {
+            spec_window_fork a; cold_p += run_world(a, cost_t, prose, 300, sd);
+            spec_window_fork b; b.load(st.c_str()); warm_p += run_world(b, cost_t, prose, 300, sd);
+        }
+        printf("300 rounds of prose after a code prior: cold %.4f t/ms, with the prior %.4f t/ms\n", cold_p / 10, warm_p / 10);
+        assert(warm_p >= 0.97 * cold_p);
+    }
     {   // prose and code alternate every 40 rounds: told the class, the tuner must beat one chance for both
         const double cost_t[7] = { 0, 87400, 114300, 135000, 155100, 201000, 211000 };
         const double code[6] = { 0, 0.9, 0.88, 0.85, 0.8, 0.75 }, prose[6] = { 0, 0.5, 0.3, 0.2, 0.15, 0.1 };
@@ -301,6 +325,7 @@ int main() {
         assert(told >= blind);
         spec_window_fork w; run_world(w, cost_t, prose, 600, 70, code, 40, true);
         assert(w.ctested[1][1] > 0.0 && w.ctaken[1][1] / w.ctested[1][1] > w.ctaken[0][1] / w.ctested[0][1]);   // code drafts hold more often than prose ones
+        spec_window_fork r; assert(r.load(w.save().c_str()) && r.ctested[1][1] > 0.0 && r.ctaken[1][1] / r.ctested[1][1] > r.ctaken[0][1] / r.ctested[0][1]);   // the classes round-trip
     }
     {   // the window weighed with each round's own draft confidences against one learned chance per position
         const double cost_t[7] = { 0, 87400, 114300, 135000, 155100, 201000, 211000 };
