@@ -9401,13 +9401,29 @@ def _pair_sql_check():
     assert pair_sql(c, None) == "" and pair_sql(c, 999) == ""
 
 
-def ours_reference(model, test, stock_build=None):
+def cell_rows_sql(name, test, extra="", args=""):
+    """SQL keeping a list cell's own rows: its campaign <build>-<name>-<test> (pfbest1k resolved: pf14k1k); a plain cell (no simulated memory, draft or device
+    restriction) whose name matches nothing falls back to plain rows of the model and test. Without it a -8g or -draft line showed another cell's numbers
+    (2026-12-14: qwen36-i-8g showed the 2-card stock, ink2m-i-draft showed ink2m-i). Returns (own, fallback); fallback is None for a restricted cell"""
+    t = ALIASES.get(test, test) if test else ""
+    own = " and campaign like '%%-%s-%s'" % (re.sub(r"[^\w.-]", "", name or ""), re.sub(r"[^\w.-]", "", test or "")) if name else ""
+    restricted = bool(re.search(r"sim-(vram|ram)|(^|\s)-md\s|--spec-type|(^|\s)(-dev|--device)\s|--fork\s+off", args or "")) or "CUDA_VISIBLE_DEVICES" in (extra or "")
+    plain = OURS_REF_PLAIN + " and coalesce(args,'') not like '% -md %' and coalesce(args,'') not like '%--spec-type%' and coalesce(args,'') not like '% -dev %' and coalesce(args,'') not like '%--device %' and coalesce(env,'') not like '%CUDA_VISIBLE_DEVICES%'"
+    return own, (None if restricted else plain)
+
+
+def ours_reference(model, test, stock_build=None, name=None, extra="", args=""):
     """our newest run (build of ours with the newest run of this model and test, about the same answer length): {t, p, id, bno, date} best runs (the result lines show the best run of a cell, not the median) and the id of its last run; None when there is none.
     Only full-machine runs (OURS_REF_PLAIN) at the power limits of stock_build's newest row of the model and test (2026-12-14: stock qwen36-i at 280 W showed ours as the 8 GB simulated cell at 100 W night, 0.17x)"""
     import sqlite3
     c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); mo = os.path.basename(model); t = ALIASES.get(test, test); gen = ALIAS_TOKENS.get(test)
-    w = (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else "") + OURS_REF_PLAIN + pair_sql(c, model=model, test=test, build=stock_build)
-    o = c.execute("select build, max(ts) from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + HWF[0] + "" + w + " group by build order by max(ts) desc limit 1", (mo, t)).fetchone()
+    w0 = (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else "") + pair_sql(c, model=model, test=test, build=stock_build)
+    own, fb = cell_rows_sql(name, test, extra, args)
+    o = None
+    for x in ([own] + ([fb] if fb is not None else [])) if name else [OURS_REF_PLAIN]:   # the cell's own rows first, then (a plain cell only) plain rows of the model and test
+        w = w0 + x
+        o = c.execute("select build, max(ts) from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + HWF[0] + "" + w + " group by build order by max(ts) desc limit 1", (mo, t)).fetchone()
+        if o: break
     if not o: return None
     v = c.execute("select tps, pp, bno, start_ts, rowid from runs where model=? and test=? and build=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and ts >= datetime(?, '-30 minutes')" + HWF[0] + "" + w + " order by ts", (mo, t, o[0], o[1])).fetchall()   # the newest session only: an older run of other settings (a longer prompt, a short answer) is not the reference
     return dict(t=max(x[0] for x in v), p=max(x[1] for x in v if x[1]) if any(x[1] for x in v) else None, id=v[-1][4], bno=int(v[-1][2]) if v[-1][2] else "?", date=str(v[-1][3] or o[1])[:10])
@@ -9801,9 +9817,9 @@ def stock_row(peek, res, build=None, args=None, rid=None):
     return r
 
 
-def stock_gain(peek, res, build=None, rid=None):
+def stock_gain(peek, res, build=None, rid=None, args=None):
     """"  | stock 38.20 t/s pp 1900.0  x1.20 t/s  x5.0 pp  (bNNNN 2026-10-18)": the median speeds of the cell over the newest stock row of the same model and test in runs.db (nothing when there is none)"""
-    r = stock_row(peek, res, build, rid=rid)
+    r = stock_row(peek, res, build, args=args, rid=rid)   # args: a cell with simulated memory is compared with our --fork off at the same limits, never with full-machine stock
     STOCK_REC[0] = None
     if not r or not r[0]: return ""
     t = max(x[0] for x in res); p = max(x[1] for x in res)
@@ -10264,8 +10280,10 @@ def last_run_rec(r, HW):
     try:
         c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         top = None
-        for use_gen, use_hw in ((True, True), (False, True)) + (() if HW_TEXT[0] else ((False, False),)):   # -hw: never another hardware line
-            q = "select campaign, rowid, bno, start_ts from runs where model=? and test=? and build " + ("like 'stock-b%-official'" if stock else "not like 'stock%' and build not like 'strata%'") + " and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and coalesce(env,'') not like '%warmpass%'" + ((HWF[0] if HW_TEXT[0] else " and hw=?") if use_hw else "") + (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen and use_gen else "") + " order by start_ts desc limit 1"
+        own, fb = cell_rows_sql(r.get("name"), r.get("test"), r.get("extra") or "", r.get("args") or "")   # this cell's own rows first; a plain cell then plain rows of the model and test; a restricted cell (8g, draft, one card) nothing else
+        for cell_w, use_gen, use_hw in [(w_, g_, h_) for w_ in ([own] if own else []) + ([fb] if fb is not None else []) for g_, h_ in ((True, True), (False, True)) + (() if HW_TEXT[0] else ((False, False),))]:   # -hw: never another hardware line
+            if top: break
+            q = "select campaign, rowid, bno, start_ts from runs where model=? and test=? and build " + ("like 'stock-b%-official'" if stock else "not like 'stock%' and build not like 'strata%'") + " and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and coalesce(env,'') not like '%warmpass%'" + cell_w + ((HWF[0] if HW_TEXT[0] else " and hw=?") if use_hw else "") + (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen and use_gen else "") + " order by start_ts desc limit 1"
             top = c.execute(q, (os.path.basename(r["model"]), ALIASES.get(r["test"], r["test"])) + ((HW,) if use_hw and not HW_TEXT[0] else ())).fetchone()
             if top: break
         if not top: return {}
@@ -11266,6 +11284,23 @@ def run_list(name, argv):
             def only(c, v): return [x for x, n in zip(v, donepn.get(c, [])) if not want or n == want]
             if k in done or r['_b'].startswith("stock"): return only(k, done.get(k, []))
             return next((only(c, v) for c, v in done.items() if c.endswith(f"-{r['name']}-{r['test']}") and not c.startswith("stock")), [])
+        def nrts_best(r):
+            """-nrts: the cell's own ok run (its campaign, any build of ours) with the biggest gain over the stock run it pairs with (same machine, power limits, card
+            count; a simulated-memory cell over --fork off), over all its history (the list's best gainers, user 2026-12-14); with no pair the newest run. ([(t/s, pp)], rowid).
+            Without it the line showed the newest run: a night (100 W) or one-card run against the day stock (2026-12-14: qwen36-i-8g 0.17x, ink2m-i 0.42x, mimo-i no stock)"""
+            own, _ = cell_rows_sql(r["name"], r["test"])
+            q = "select rowid, tps, pp from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + cut_rows_sql() + HWF[0] + own + " and coalesce(env,'') not like '%warmpass%'{W} order by ts desc limit 300"
+            db = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); qa = (os.path.basename(r["model"]), ALIASES.get(r["test"], r["test"]))
+            newest = None
+            for w in ("",):
+                cand = db.execute(q.replace("{W}", w), qa).fetchall(); newest = newest or (cand[0] if cand else None); best = None
+                for rid_, t_, p_ in cand:
+                    st = stock_row((r["model"], r["test"]), [(t_, p_ or 0)], None, args=r.get("args") or "", rid=rid_)
+                    if not st or not st[0]: continue
+                    g = (t_ / st[0] * (p_ or 0) / st[1]) ** 0.5 if st[1] and p_ else t_ / st[0]
+                    if not best or g > best[0]: best = (g, rid_, t_, p_)
+                if best: return [(float(best[2]), float(best[3] or 0))], best[1]
+            return ([(float(newest[1]), float(newest[2] or 0))], newest[0]) if newest else ([], None)
         keep = [r for r in rows if len(today(r)) < (1 if o.status or o.gaps else int(r["n"] or 1))]   # --status: a cell with any run today has its line; --gaps: one run fills it
         if o.nrts is not None: keep = []   # -nrts: nothing runs, every cell shows its best run (user 2026-11-21: "-nrts still started runs")
         RELAX_STOCK[0] = True
@@ -11273,15 +11308,16 @@ def run_list(name, argv):
             if r in keep: continue
             if r['_b'].startswith('stock') and any(q['name'] == r['name'] and q['test'] == r['test'] and not q['_b'].startswith('stock') for q in rows): continue   # our line shows the stock numbers
             res = today(r)[-int(r["n"] or 1):]   # the newest n
-            if not res and o.nrts is not None: res = (last_run_rec(r, HW).get("res") or [])[-int(r["n"] or 1):]   # -nrts, no run in the window: its newest earlier run, the table puts its best one on the line
+            _rid = run_id(f"{r['_b']}-{r['name']}-{r['test']}") or run_id(f"{os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, r['_b'])))}-{r['name']}-{r['test']}")
+            if o.nrts is not None and not r["_b"].startswith("stock"): res, _rid = nrts_best(r)   # -nrts: the cell's best paired run, not its newest
             STOCK_REC[0] = None
-            try: gain = stock_gain((r["model"], r["test"]), res, r["_b"], rid=run_id(f"{r['_b']}-{r['name']}-{r['test']}"))
+            try: gain = stock_gain((r["model"], r["test"]), res, r["_b"], rid=_rid, args=r.get("args") or "")
             except Exception as e: gain = f"  | gain: {e}"
-            _rid = run_id(f"{r['_b']}-{r['name']}-{r['test']}") or run_id(f"{os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, r['_b'])))}-{r['name']}-{r['test']}"); _el, _lt = run_times(_rid)   # -b latest: the rows carry the build the link pointed to
+            _el, _lt = run_times(_rid)   # -b latest: the rows carry the build the link pointed to
             if STOCK_REC[0] and _rid:   # the label is the build that made the run, not the one `latest` points to now
                 _b = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select bno, start_ts from runs where rowid=?", (_rid,)).fetchone()
                 if _b and _b[0]: STOCK_REC[0]["ob"] = int(_b[0]); STOCK_REC[0]["od"] = str(_b[1])[:10]
-            CELL_REC.append(dict(skipped=True, args=r.get("args") or "", tag=f"{r['_b']}-{r['name']}", asked=int(r["tokens"]) if r.get("tokens") else 0, ref=ours_reference(r["model"], r["test"], r["_b"]) if r["_b"].startswith("stock") else None, sbno=own_build_no(r["_b"]), xfer="" if r["_b"].startswith("stock") else xfer_of(own_build_no(r["_b"]), r.get("args") or ""), sdate=time.strftime("%F", time.localtime(os.path.getmtime(os.path.join(DEVBUILDS, r["_b"], "llama-server")))) if os.path.exists(os.path.join(DEVBUILDS, r["_b"], "llama-server")) else "", rid=_rid, build=r["_b"], prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"], name=stock_prefix(r) + r["name"], el=_el, lt=_lt, rc=0, res=res, st=STOCK_REC[0], stock_row=r["_b"].startswith("stock")))
+            CELL_REC.append(dict(skipped=True, args=r.get("args") or "", tag=f"{r['_b']}-{r['name']}", asked=int(r["tokens"]) if r.get("tokens") else 0, ref=ours_reference(r["model"], r["test"], r["_b"], name=r.get("name"), extra=r.get("extra") or "", args=r.get("args") or "") if r["_b"].startswith("stock") else None, sbno=own_build_no(r["_b"]), xfer="" if r["_b"].startswith("stock") else xfer_of(own_build_no(r["_b"]), r.get("args") or ""), sdate=time.strftime("%F", time.localtime(os.path.getmtime(os.path.join(DEVBUILDS, r["_b"], "llama-server")))) if os.path.exists(os.path.join(DEVBUILDS, r["_b"], "llama-server")) else "", rid=_rid, build=r["_b"], prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"], name=stock_prefix(r) + r["name"], el=_el, lt=_lt, rc=0, res=res, st=STOCK_REC[0], stock_row=r["_b"].startswith("stock")))
             CELL_LINES.append(col(1, f"{stock_prefix(r) + r['name']:<{NAMEW[0]}}") + "  " + "  ".join(speed_txt(t, p) for t, p, *_ in res) + gain + (f"  [{col(36, CELL_TEST[0])}]" if CELL_TEST[0] else ""))
         RELAX_STOCK[0] = bool(o.status)
         if o.nrts is not None: print(f"-nrts: nothing runs; {len(rows)} cells show their best run", flush=True)
