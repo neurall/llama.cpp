@@ -1102,7 +1102,8 @@ void llama_moe_prompt_progress_fork(uint32_t done) {
             std::string llama_dsplit_card_parts_fork();   // llama-dsplit-fork.cpp (no header edit)
             bool llama_moe_cache_pp_trace_on_fork();
             if (llama_moe_cache_pp_trace_on_fork()) {
-                LLAMA_LOG_WARN("moe-cache: PPPARTS pass %u tokens, %.0f us; uploads in graph %.2f beside %.2f waited %.2f ms in %d of %d layers; %s; cards%s\n", done - prev, s_pass * 1e6,
+                int llama_dsplit_cur_fork(); int llama_lm_phase_fork();   // the dense split this pass ran (1) and the layer-major phase (0 off): the other decisions by call size
+                LLAMA_LOG_WARN("moe-cache: PPPARTS pass %u tokens, %.0f us, split %d, layer-major %d; uploads in graph %.2f beside %.2f waited %.2f ms in %d of %d layers; %s; cards%s\n", done - prev, s_pass * 1e6, llama_dsplit_cur_fork(), llama_lm_phase_fork(),
                         in_ms, bs_ms, w_ms, ul, nl, tok_per_token(g_pass_snap, pass_end, done - prev).c_str(), llama_dsplit_card_parts_fork().c_str());
             }
         }
