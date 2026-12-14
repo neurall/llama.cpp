@@ -829,6 +829,13 @@ int main() {
         check("one file: itself", ppx_bench_file("d/one.gguf", size) == "d/one.gguf");
         check("shards not found: the path given", ppx_bench_file("x/m-00001-of-00002.gguf", size) == "x/m-00001-of-00002.gguf");
     }
+    {   // the eviction cost: copies into free room evict nothing; past it, the evicted bytes come back at the refetch cost x how often they are needed again
+        check("eviction: copies fit the free blocks, no cost", estimate_eviction_cost(100.0, 100.0, 1.0, 2.0) == 0.0);
+        check("eviction: every copied byte past the free room comes back", estimate_eviction_cost(100.0, 40.0, 1.0, 2.0) == 120.0);
+        check("eviction: half of the evicted are needed again", estimate_eviction_cost(100.0, 0.0, 0.5, 2.0) == 100.0);
+        check("eviction: no reuse measured, no cost", estimate_eviction_cost(100.0, 0.0, 0.0, 2.0) == 0.0);
+        check("eviction: a reuse above 1 counts as 1", estimate_eviction_cost(10.0, 0.0, 3.0, 1.0) == 10.0);
+    }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -177,6 +177,15 @@ static inline double estimate_layerparallel_time(const pp_metrics & m) {
     return t;
 }
 static inline double estimate_layerparallel_time_per_token(const pp_metrics & m) { return estimate_layerparallel_time(m) / m.n; }
+// What a path's copies cost later (user 2026-12-14: a path that evicts resident experts is faster now and slower on decode and the next request; no estimator
+// priced it, so a stream on a full card looked free: Qwen4 full card, short prompt, forced stream 20 i/s with 6776 uploads against 141 i/s, 2026-12-04).
+// copy_bytes: what the path copies onto cards this pass; free_bytes: the free and empty blocks there (copies land there first); reuse: the share of the evicted
+// experts the next calls ask for again (measured: the evicted experts' share of the picks, 0 until measured); refetch_us_per_byte: their way back (link or SSD).
+// The evicted bytes come back at that cost x how often they are needed again.
+static inline double estimate_eviction_cost(double copy_bytes, double free_bytes, double reuse, double refetch_us_per_byte) {
+    const double evicted = std::max(0.0, copy_bytes - std::max(0.0, free_bytes));
+    return evicted * std::min(1.0, std::max(0.0, reuse)) * std::max(0.0, refetch_us_per_byte);
+}
 
 // A pass the pool refused (its graph and the KV did not fit a card's pool). Kimi K3.1, 4588 tokens, 2026-11-15: layer parallel (never measured, picked on its prior,
 // 45.7 s against the one card's 46.6) wanted a 5329.6 MiB graph on CUDA1 beside the KV in a 6206.6 MiB pool; the refusal became an out-of-memory ceiling for
