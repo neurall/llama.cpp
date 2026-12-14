@@ -7652,6 +7652,8 @@ def cmd_build(a):
     # the commit built is the one asked for (bug log: --commit HEAD built a 9-day-old commit of another checkout, twice); a mismatch fails the build
     if a.commit and _git(W, "rev-parse", "HEAD") != rev:
         sys.exit(f"build {name}: built {_git(W, 'rev-parse', '--short', 'HEAD')}, asked for {a.commit} = {rev[:10]} in this run.py's tree")
+    if a.commit:   # a named build is tied to its commit: git tag build/<name> (local; moved when the name is built again)
+        _git(a.repo, "tag", "-f", f"build/{name}", rev, check=False)
     if tmp:
         _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
     print(f"build {name}: OK in {time.time() - t0:.0f} s -> {dst} ({open(os.path.join(dst, 'BUILD_INFO')).read().split()[0]})", flush=True)
