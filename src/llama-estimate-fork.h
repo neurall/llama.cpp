@@ -911,18 +911,24 @@ static inline pp_pick_out pp_pick(const double * mu, const double * var, const b
 static inline double pp_r1_crossover(double mb_auto, double dec_max, bool compute_measured) {
     return std::max(mb_auto, compute_measured ? dec_max : std::min(dec_max, 256.0));   // measured: the calculated crossover itself (OLMoE 1.5 GB at 2 GB/s: decode chain to 1024, the cap sent 512 to the stream, +28%)
 }
-// --moe pp-check=2: the option of the next prompt call (the planner's own, then each path forced in turn). call: the calls so far, advanced here. The mix and
-// layer parallel exist only with a slower card beside the fastest (two or more cards): on one card they are skipped (a forced layer parallel on one card
-// crashed the server, Qwen3.8 / Qwen3-Next / ERNIE / Qwen4 at 8 GB, 2026-12-14). nullptr: the planner decides.
-static inline const char * pp_rot_option(int & call, bool has_slower) {
-    static const char * const opts[] = { nullptr, "stream", "chain", "dec", "mix", "lp" };
-    for (int i = 0; i < 6; ++i) {
-        const char * o = opts[call++ % 6];
+// --moe pp-check=2: the option of the next prompt call (the planner's own, then each path forced in turn: stream, prompt chain, decode chain, mix, layer
+// parallel, the predictor at 1, 2 and 4 x the picks). call: the calls so far, advanced here. The mix and layer parallel exist only with a slower card beside
+// the fastest (a forced layer parallel on one card crashed the server, Qwen3.8 / Qwen3-Next / ERNIE / Qwen4 at 8 GB, 2026-12-14); a predictor rung only
+// below k_max (the largest 2^i x picks short of all experts, 0: no k arm, every expert on the card). nullptr: the planner decides.
+static inline const char * pp_rot_option(int & call, bool has_slower, int k_max) {
+    static const char * const opts[] = { nullptr, "stream", "chain", "dec", "mix", "lp", "k1", "k2", "k4" };
+    constexpr int n = 9;
+    for (int i = 0; i < n; ++i) {
+        const char * o = opts[call++ % n];
         if (!has_slower && o && (strcmp(o, "mix") == 0 || strcmp(o, "lp") == 0)) { continue; }
+        if (o && o[0] == 'k' && atoi(o + 1) > k_max) { continue; }
         return o;
     }
     return nullptr;
 }
+// --moe lm-check=2: the layer-major mode of the next prompt call that takes more than one pass, in turn: the planner's (-2), passes (0), layer by layer (1)
+static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2, 0, 1 }; return opts[call++ % 3]; }
+
 // ---- the whole prompt-path decision of the learned planner, pure (user 2026-12-14: crossover unit tests with synthetic inputs, part of the unit tests) ----
 // llama_moe_cache_pp_decide_fork fills the inputs from the cache and its learned state and runs exactly this; tests/test-pp-decide-fork.cpp runs it over synthetic
 // machines and models and checks every pick against the estimators and every switch against the crossover. Order: the candidates, the planner's rules

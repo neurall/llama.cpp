@@ -6592,7 +6592,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const int lm_size_opt = [] { const char * x = llama_moe_get_opt("layer-major"); return !x ? -2 : strcmp(x, "auto") == 0 ? -1 : strcmp(x, "plan") == 0 ? -2 : atoi(x); }();
     const bool lm_size_set = llama_moe_get_opt("layer-major") != nullptr;   // per call: /moe-opts may switch it between requests (cut runs)
     // DeepSeek V4.1: off unless --moe layer-major is given (user 2026-12-04): layer-major's true PPL still parts from token-major on 2 of 4 prompts after c21261ab23
-    const int lm_size = !lm_size_set && model.arch == LLM_ARCH_DEEPSEEK41 ? 0 : lm_size_opt;
+    int lm_size = !lm_size_set && model.arch == LLM_ARCH_DEEPSEEK41 ? 0 : lm_size_opt;
+    {   // --moe lm-check=2: every prompt call of more than one pass takes the next layer-major mode in turn (planner, passes, layer by layer), LMROT names it
+        static const bool lm_rot = [] { const char * e = llama_moe_get_opt("lm-check"); return e && atoi(e) == 2; }();
+        static int lm_rot_call = 0;
+        if (lm_rot && n_tokens_all > (int64_t) n_ubatch_call) {
+            lm_size = pp_lm_rot_option(lm_rot_call);
+            LLAMA_LOG_WARN("moe-cache: LMROT call %lld tokens: option %s\n", (long long) n_tokens_all, lm_size == -2 ? "planner" : lm_size == 0 ? "passes" : "layer");
+        }
+    }
     std::vector<lm_group> lm_groups;
     double lm_est_total_us = 0.0;   // the estimator's layer-major time of the call (the default rule), the re-planning's reference (lm_next_pick)
     // GLM5-Next: a shared-indexer layer reads the picks of the full-indexer layer before it, carried across groups (lm-half-fork.h). Opt-in until its output

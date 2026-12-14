@@ -2950,6 +2950,7 @@ static void pool_door_report(const char * when) {
                    (long long) g_door_gpu.n.load(), g_door_gpu.bytes.load() / 1048576.0, (long long) g_door_host.n.load(), g_door_host.bytes.load() / 1048576.0,
                    g_door_host.us.load() / 1e3, (long long) g_door_join.n.load(), g_door_join.us.load() / 1e3);
 }
+static std::atomic<bool> g_rot_new{false};         // a prompt call started: the pp-check=2 rotation moves on (llama_moe_cache_prompt_call_fork)
 static bool g_chk_in = false;                    // a decision made by the check itself (does not reset the count)
 // --moe sim-link-gbs=X: the host-to-card expert copies are issued at most X GB/s (all links together), and the planner's link rate is X: a small model then
 // sees a big model's ratio of upload to compute (user 2026-12-14: emulate the conditions on a tiny model, 20-40 runs at once). shortcut: throttles the cache's
@@ -21952,6 +21953,7 @@ void llama_moe_cache_prompt_call_fork(bool on) {
     // under decode's read-ahead cap after a request, W10 Qwen3.8 run 2: 281-285 against 305-322 prompt t/s; with rp-dec-ahead=0 no read ahead at all, 233)
     if (on && g_cache && g_cache->rp_on) { ggml_rampool_phase_fork(false); }
     if (on && g_cache && g_cache->rp_on && ovl_on() && !g_prompt_call.load(std::memory_order_relaxed)) { ovl_set(g_cache); }   // once a prompt, at its first call
+    if (on && !g_prompt_call.load(std::memory_order_relaxed)) { g_rot_new = true; }   // --moe pp-check=2: the next decision takes the next option
     g_prompt_call.store(on, std::memory_order_relaxed);
     g_pp_dec = false;
     if (on) { g_pp_short = false; g_pp_ns_redo = false; } else { ggml_backend_pred_set_fork(0.0); }
@@ -23749,9 +23751,13 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     const char * force = force_opt;
     if (g_chk_level() == 2 && !force_opt) {   // --moe pp-check=2: this call's option in turn (a decision again within the call keeps it)
         static const char * rot_now = nullptr;
-        if (!g_chk_in) { rot_now = pp_rot_option(g_rot_call, has_slower); }
+        if (g_rot_new.exchange(false)) {   // one option a prompt call (a request's call of many passes keeps it in every pass)
+            int k_max = 0;
+            for (int i = 0; pp_k_arms_apply(sums) && i < PP_KN && (double) mc->n_expert_used * (double) (1 << i) < (double) n_expert; ++i) { k_max = 1 << i; }
+            rot_now = pp_rot_option(g_rot_call, has_slower, k_max);
+            LLAMA_LOG_WARN("moe-cache: PPROT call %u tokens at %llu cells: option %s\n", n_tokens, (unsigned long long) g_pp_cells, rot_now ? rot_now : "planner");
+        }
         force = rot_now;
-        if (!g_chk_in) { LLAMA_LOG_WARN("moe-cache: PPROT call %u tokens at %llu cells: option %s\n", n_tokens, (unsigned long long) g_pp_cells, force ? force : "planner"); }
     }
     // Upload or CPU is decided behind each layer's router, for every pass, from the real picks and misses x the known costs (llama_moe_cache_jit_fork, user 2026-11-02: "number of miss moes
     // multiplied by known cost"). Here, before any router ran, only the graph is chosen: the decode chain has a CPU side, the prompt chain and the stream have none. The odds of a miss say too little
@@ -23968,6 +23974,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     if (why_mix[0]) { why = why_mix; }
     const double r = pp_took_us(mix ? PP_MIX : PP_RING, n);
     m = k_auto && !force && !chain && !dec && !why_mix[0] && (!pp_no_staging() || cs_fits) ? pp_k_pick(n, r, mix ? Um : U, (int) mc->n_expert_used, n_expert, &why) : 0.0;
+    if (force && force[0] == 'k' && atoi(force + 1) > 0) { m = (double) atoi(force + 1); }   // --moe pp-check=2's predictor rungs (k1, k2, k4)
     if (pp_no_staging() && !force && !chain && !dec && !cs_fits) {   // no stream into the blocks for this call (a layer has fewer blocks than experts): the decode chain
         dec = true; g_pp_dec = true; g_pp_mb = ub_max; why = "--moe staging=0: no layer has a layer's worth of blocks for the stream into the cache";
         mix = false; g_pp_mix_call = false;
@@ -23991,7 +23998,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // blocks as their destination, the kernels reading the tables. --moe pp-path=cstream forces it; with --moe staging=0 every stream pick is it (user 2026-11-12: the
     // staging removal changes only where the stream uploads to; 11-11 had dropped the stream for the chains instead, which upload one expert at a time, 3x slower at 12k).
     // A k arm (m > 0) is the same stream with only the predicted experts and the late fix (cs_sel, cs_layer); 11-12 had switched those off under staging=0 (user 11-13).
-    const bool cstream = force ? strcmp(force, "cstream") == 0 || (pp_no_staging() && (strcmp(force, "stream") == 0 || strcmp(force, "mix") == 0))
+    const bool cstream = force ? strcmp(force, "cstream") == 0 || (pp_no_staging() && (strcmp(force, "stream") == 0 || strcmp(force, "mix") == 0 || force[0] == 'k'))
                                : pp_no_staging() && !chain && !dec;   // the mix too: its fast card's share is a shadow on the stream (llama_moe_cache_cs_mix_dev_fork)
     g_pp_cstream_call = cstream;
     g_pp_cs_split = false;
