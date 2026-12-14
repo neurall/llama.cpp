@@ -294,6 +294,11 @@ struct spec_window_fork {
     int     agree[T_MAX + 1] = {};
     static double decay_of(int a) { static const double d2 = std::sqrt(DECAY), d3 = std::cbrt(DECAY); return a >= 2 ? d3 : a == 1 ? d2 : DECAY; }
     char    why[200] = "";
+    // a size never run is priced off the line through the measured ones, and that line can be far off (W10 Inkling 12k + DSpark, 2026-12-14: 1 and 3 rows
+    // measured, 4 rows put at a tie with 3, never run). est_at[t]: what the line said when size t was picked unmeasured; xerr: how far off the line was the last
+    // time a size it priced got measured (share of the measured time; < 0: not known yet, the next near size is run to learn it)
+    double  est_at[T_MAX + 1] = {};
+    double  xerr = -1.0;
 
     // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
     void round(int64_t now_us, int n_gen) {
@@ -322,6 +327,7 @@ struct spec_window_fork {
                 // a size measured again starts from this sample: what is left of the old ones (a quarter of a round's weight at most) was taken in another stretch
                 // of the answer, often its cold start (decode-start refill, drive reads), and it kept the 1-row round slow for hundreds of rounds
                 if (!measured(cur_t)) {
+                    if (est_at[cur_t] > 0.0) { xerr = std::fabs(dt - est_at[cur_t]) / dt; est_at[cur_t] = 0.0; }
                     const bool had = cw[cur_t] > 1e-9;
                     const double old = had ? cost[cur_t] / cw[cur_t] : 0.0;
                     agree[cur_t] = had && std::fabs(dt - old) <= AGREE * old ? std::min(agree[cur_t] + 1, 2) : 0;
@@ -375,7 +381,12 @@ struct spec_window_fork {
     }
     // drafts to verify of a proposal of n_prop (0: none, the round runs one row); best() only says it, pick() also starts that window's round
     // match: tokens the proposal's source agreed with the text's end (0: not known)
-    int pick(int n_prop, int match = 0) { const int b = best(n_prop, match); cur_t = b + 1; cur_b = b > 0 && match > 0 ? bucket(match) : -1; return b; }
+    int pick(int n_prop, int match = 0) {
+        const int b = best(n_prop, match);
+        cur_t = b + 1; cur_b = b > 0 && match > 0 ? bucket(match) : -1;
+        if (!measured(cur_t) && est_at[cur_t] <= 0.0) { est_at[cur_t] = std::max(0.0, cost_est(cur_t)); }   // the line's price, checked once the size is measured
+        return b;
+    }
     int best(int n_prop, int match = 0) {
         n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
         int b = 0;
@@ -384,17 +395,34 @@ struct spec_window_fork {
             snprintf(why, sizeof(why), "spec window: 0 drafts of %d to measure a 1-row round again", n_prop);
             return 0;
         }
+        bool trying = false;   // a size picked to be measured: no rate to weigh it by
         for (int j = 0; j <= n_prop; ++j) {
             const double c = cost_est(j + 1);
             if (c < 0.0) {   // not enough measured: try the smallest size not measured yet
-                b = j;
+                b = j; trying = true;
                 snprintf(why, sizeof(why), "spec window: %d drafts of %d to measure a %d-row round", j, n_prop, j + 1);
                 break;
             }
             const double r = tokens(j, match) / c;
             if (r > r_best) { r_best = r; b = j; }
         }
-        if (b == 0 && n_prop > 0 && !why[0]) {   // drafting does not pay by what was measured: say the numbers it was weighed by
+        // a size the line prices within its own error of the best is run to measure it: the one that could gain most, when its rate with the line's price
+        // lowered by that error beats the best (an error not known yet: every such size could, the best of them is run)
+        if (!trying && r_best > 0.0) {
+            int x = -1; double r_x = 0.0;
+            for (int j = 0; j <= n_prop; ++j) {
+                if (measured(j + 1)) { continue; }
+                const double c = cost_est(j + 1);
+                if (c <= 0.0) { continue; }
+                const double r = tokens(j, match) / (c * (1.0 - (xerr < 0.0 ? 0.5 : std::min(xerr, 0.5))));   // the price at most halved: a size the line puts at under half the best rate is never run
+                if (r > r_best && r > r_x) { r_x = r; x = j; }
+            }
+            if (x >= 0) {
+                b = x; trying = true;
+                snprintf(why, sizeof(why), "spec window: %d drafts of %d to measure a %d-row round the line prices at %.0f us (line off by %.0f%% last time)", x, n_prop, x + 1, cost_est(x + 1), xerr < 0.0 ? -1.0 : xerr * 100.0);
+            }
+        }
+        if (b == 0 && n_prop > 0 && !trying) {   // drafting does not pay by what was measured: say the numbers it was weighed by
             snprintf(why, sizeof(why), "spec window: 0 drafts of %d: 1 row %.0f us, 2 rows %.0f us, draft 1 holds %.2f", n_prop, cost_est(1), cost_est(2), q(1));
         }
         return b;
