@@ -4155,8 +4155,11 @@ struct layer_inp_pass_hook_fork {
 static layer_inp_pass_hook_fork g_layer_inp_pass_fork;
 // the draft reads leaf copies of the target's layer-input nodes (same shape, the same data): the nodes themselves would pull the target's whole graph into
 // the draft's (ggml_build_forward_expand follows src[]: GGML_ASSERT(cgraph->n_nodes < cgraph->size) in the draft's first catch-up, 2026-12-14)
-static ggml_context * g_layer_inp_leaf_ctx_fork = nullptr;
-static ggml_tensor *  g_layer_inp_leaf_fork[GGML_MAX_SRC] = {};
+// one leaf set per target pass shape, kept: a draft graph built on a set stays valid when the target switches between its cached graphs of
+// several call sizes (decode verify rounds of 1..n rows); the draft reuses a graph only on the set it was built on
+struct layer_inp_leaf_set_fork { ggml_context * ctx = nullptr; ggml_tensor * t[GGML_MAX_SRC] = {}; int n = 0; };
+static std::vector<layer_inp_leaf_set_fork> g_layer_inp_leaf_sets_fork;
+static uint64_t g_layer_inp_leaf_epoch_fork = 0;   // moves when the sets are freed (a freed set's address may come back)
 
 LLAMA_API void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user) {
     g_layer_inp_pass_fork = { cb ? ctx : nullptr, cb, user };
@@ -5099,6 +5102,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const ggml_tensor * lip = ubatch.embd_row && cparams.ctx_other ? cparams.ctx_other->get_layer_inp_dev() : nullptr;
     const bool lip_read = lip && lip->buffer == nullptr && lip->src[0] != nullptr;
     static std::map<const llama_context *, uint64_t> lip_built;
+    static std::map<const llama_context *, std::pair<const ggml_tensor *, uint64_t>> lip_set_built;   // the leaf set the draft graph reads
     const int lm_key = llama_lm_window_key_fork();
     const char * rebuild_why = nullptr;   // fork: LLAMA_GRAPH_WHY=1 logs each graph built again, its cause and its cost (the first condition that failed)
     bool reuse = [&] { st_piece sp(4);
@@ -5106,6 +5110,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         if (lm_key != lm_key_built)       { rebuild_why = "layer window"; return false; }
         if (gf_res_prev_active != res)    { rebuild_why = "no graph"; return false; }
         if (lip_read && lip_built[this] != lip_target_gen + 1) { rebuild_why = "target pass graph"; return false; }
+        if (lip_read && (lip_set_built[this].first != lip->src[0] || lip_set_built[this].second != g_layer_inp_leaf_epoch_fork)) { rebuild_why = "target pass shape"; return false; }
         if (!res->can_reuse(gparams))     { rebuild_why = "shape or inputs"; return false; }
         if (!llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache)) { rebuild_why = "pool epoch (kv, lend, residency, split)"; return false; }
         if (ds_changed)                   { rebuild_why = "dense split choice"; return false; }
@@ -5283,7 +5288,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         gf_res_prev_active = res;
         graph_rebuilt = true;
         lm_key_built = lm_key;
-        if (lip_read) { lip_built[this] = lip_target_gen + 1; }
+        if (lip_read) { lip_built[this] = lip_target_gen + 1; lip_set_built[this] = { lip->src[0], g_layer_inp_leaf_epoch_fork }; }
         if (this == g_layer_inp_pass_fork.ctx) { lip_target_gen++; }
     }
     if (graph_rebuilt) {   // fork: LLAMA_GRAPH_WHY=1: every graph built again, by context and cause, with its host cost (build + alloc) and the totals so far
@@ -7855,32 +7860,43 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 // graph reads
                 ggml_tensor * ts[GGML_MAX_SRC] = {};
                 int n_t = 0;
-                bool same = g_layer_inp_leaf_ctx_fork != nullptr;
                 for (size_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
                     if (!cparams.embeddings_layer_inp[il]) {
                         continue;
                     }
                     ggml_tensor * t = res->get_layer_inp((int) il);
                     GGML_ASSERT(n_t < GGML_MAX_SRC && t != nullptr && t->buffer != nullptr && t->data != nullptr);
-                    const ggml_tensor * leaf = g_layer_inp_leaf_fork[n_t];
-                    same = same && leaf != nullptr && leaf->type == t->type && ggml_are_same_shape(leaf, t) && ggml_are_same_stride(leaf, t);
                     ts[n_t++] = t;
                 }
-                if (!same) {
-                    // a new shape: new leaves (the draft builds its graph again: a new target graph was counted in process_ubatch)
-                    if (g_layer_inp_leaf_ctx_fork) { ggml_free(g_layer_inp_leaf_ctx_fork); }
+                layer_inp_leaf_set_fork * set = nullptr;
+                for (auto & s : g_layer_inp_leaf_sets_fork) {
+                    bool same = s.n == n_t;
+                    for (int k = 0; same && k < n_t; ++k) {
+                        same = s.t[k]->type == ts[k]->type && ggml_are_same_shape(s.t[k], ts[k]) && ggml_are_same_stride(s.t[k], ts[k]);
+                    }
+                    if (same) { set = &s; break; }
+                }
+                if (!set) {
+                    if (g_layer_inp_leaf_sets_fork.size() >= 64) {   // prompt remainders differ per request: free all, every draft graph builds again
+                        for (auto & s : g_layer_inp_leaf_sets_fork) { ggml_free(s.ctx); }
+                        g_layer_inp_leaf_sets_fork.clear();
+                        g_layer_inp_leaf_epoch_fork++;
+                    }
+                    layer_inp_leaf_set_fork ns;
                     ggml_init_params ip = { ggml_tensor_overhead() * GGML_MAX_SRC, nullptr, true };
-                    g_layer_inp_leaf_ctx_fork = ggml_init(ip);
-                    std::fill(std::begin(g_layer_inp_leaf_fork), std::end(g_layer_inp_leaf_fork), nullptr);
+                    ns.ctx = ggml_init(ip);
+                    ns.n   = n_t;
                     for (int k = 0; k < n_t; ++k) {
-                        ggml_tensor * leaf = ggml_new_tensor(g_layer_inp_leaf_ctx_fork, ts[k]->type, GGML_MAX_DIMS, ts[k]->ne);
+                        ggml_tensor * leaf = ggml_new_tensor(ns.ctx, ts[k]->type, GGML_MAX_DIMS, ts[k]->ne);
                         for (int d = 0; d < GGML_MAX_DIMS; ++d) { leaf->nb[d] = ts[k]->nb[d]; }
                         ggml_set_name(leaf, "layer_inp_pass_leaf");
-                        g_layer_inp_leaf_fork[k] = leaf;
+                        ns.t[k] = leaf;
                     }
+                    g_layer_inp_leaf_sets_fork.push_back(ns);
+                    set = &g_layer_inp_leaf_sets_fork.back();
                 }
                 for (int k = 0; k < GGML_MAX_SRC; ++k) {
-                    ggml_tensor * leaf = k < n_t ? g_layer_inp_leaf_fork[k] : nullptr;
+                    ggml_tensor * leaf = k < n_t ? set->t[k] : nullptr;
                     if (leaf) {
                         leaf->buffer = ts[k]->buffer;   // the pass's lent graph area: the data's place may move between passes
                         leaf->data   = ts[k]->data;
