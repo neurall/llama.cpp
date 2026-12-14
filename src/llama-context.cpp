@@ -7782,6 +7782,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         (unsigned) n_tokens_all, (unsigned) n_tokens_prev, (long long) n_bad, bad.c_str());
             }
         }
+        // the call's last pass: wait for the GPU before its time is logged and learned. The line was written when the host had queued the pass, so a one-pass
+        // call logged and learned 39.9 s for a pass that took 48.1 s (Inkling 16k at 100 W, 2026-12-14). The call ends here anyway: the wait costs nothing.
+        if (pass_call && !lm_on && n_tokens_prev >= n_tokens_all && sched) { ggml_backend_sched_synchronize(sched.get()); }   // (not synchronize(): it books the perf stats)
         if (pass_call && !lm_on) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }   // layer-major: no per-pass learning from group graphs
         if (pass_call && !lm_on) { llama_cut_mark_fork((int64_t) n_tokens_prev, (int64_t) n_tokens_all, 0.0); }
         if (pass_call && cut_stop()) { return 2; }
