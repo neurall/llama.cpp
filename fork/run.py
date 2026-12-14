@@ -11096,8 +11096,8 @@ def run_list(name, argv):
     for r in _nobest:   # no best prompt stored (--status, -n, or calib above gave none): the cell is skipped, the list goes on (user 2026-12-14: "dont abort skip")
         print(col(33, f"{r['name']}: {model_alias(r['model'])} has no best prompt stored for {hw_key()} of VRAM (python3 fork/run.py calib --ceil -m {model_alias(r['model'])}): skipped"), flush=True)
     rows = [r for r in rows if r not in _nobest]
-    for r in rows:   # an 8g cell emulates the 8 GB notebook, one GPU (user 2026-12-14: "8g was supposed to emulate nb with 1 gpu"; 93 list rows had sim-vram on both cards)
-        if re.search(r"(^|-)8g(-|$)", r.get("name") or "") and "sim-vram" in (r.get("args") or "") and not re.search(r"CUDA_VISIBLE_DEVICES|(^|\s)(-dev|--device)\s", (r.get("extra") or "") + " " + (r.get("args") or "")):
+    for r in rows:   # an 8g cell emulates the 8 GB notebook, one GPU (user 2026-12-14: "8g was supposed to emulate nb with 1 gpu"; 68 list rows had sim-vram on both cards); split-draft's -split and -one-card cells are a 2-card test at 8 GB a card
+        if re.search(r"(^|-)8g(-|$)", r.get("name") or "") and "-split" not in (r.get("name") or "") and "-one-card" not in (r.get("name") or "") and "sim-vram" in (r.get("args") or "") and not re.search(r"CUDA_VISIBLE_DEVICES|(^|\s)(-dev|--device)\s", (r.get("extra") or "") + " " + (r.get("args") or "")):
             r["extra"] = ((r.get("extra") or "") + " --env CUDA_VISIBLE_DEVICES=0").strip()
             print(col(33, f"{r['name']}: an 8g cell runs on one card: --env CUDA_VISIBLE_DEVICES=0 added"), flush=True)
     for r in rows:
