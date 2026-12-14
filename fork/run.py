@@ -10962,7 +10962,7 @@ def run_list(name, argv):
     if o.day and not o.power: o.power = "220/280"
     if o.no_pool is not None: os.environ["RUN_KEEP_POOL"] = "1"   # -nm: the cells never unmount the pool either (pool_sanity); a model bigger than the pool loads without it, the pool stays for the next ones
     if o.dbg: os.environ["RUN_DBG"] = "1"   # the cells and servers of the list see it
-    os.environ.setdefault("GGML_CUDA_FUSE_WHY", "1")   # every server logs its fused groups and lone ops once per graph size (cheap since 12-12); read with run.py fusewhy
+    if o.dbg: os.environ.setdefault("GGML_CUDA_FUSE_WHY", "1")   # -dbg only (user 2026-12-14: a diagnostic, off in timed runs): every server logs its fused groups and lone ops once per graph size, about 90 ms each of up to 24 sizes, mostly in request 1; read with run.py fusewhy
     if getattr(o, "evlog", None): os.environ["GGML_EVLOG"] = o.evlog   # dev event log, only the categories asked for (ggml-evlog-fork.h); servers inherit it, records go to /dev/shm/evlog-<pid>.tsv and GET /evlog
     if getattr(o, "evlog", None) and not o.dry:   # every live server log into stats.db each 60 s, the whole log at each run's end (evlog.archive)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.flusher()
