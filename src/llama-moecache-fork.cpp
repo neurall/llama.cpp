@@ -1654,7 +1654,11 @@ static bool cs_release_on() {   // --moe cs-release=0: an entry's blocks are fre
 // The chunk counts a stream call may run with (cs_pick), rising. cs_ring_floor: where a card's ring reserve starts for a layer in N chunks, which is the most the lend and
 // the KV zone reach; false when a size class would hold less than one entry there. cs_ring_apply puts it in force (between prompt calls: nothing of the ring in flight).
 static const int cs_cand[] = { 1, 2, 3, 4, 6, 8 };
-static int cs_chunks_max() { return std::max(cs_cand[sizeof(cs_cand) / sizeof(cs_cand[0]) - 1], cs_forced()); }   // the most chunks a call cuts a layer into: a shadow per chunk
+// Wider cuts, tried only where no count of cs_cand fits a card's classes (ds on a simulated 8 GB card, 2026-12-14: 384 experts a layer, the pool's last class holds 44 blocks in front of the
+// tail area and one entry at 8 chunks is 48): a layer in more chunks needs fewer blocks a class for one entry. A model that fits at 8 chunks or fewer never sees them.
+static const int cs_cand_wide[] = { 12, 16 };
+static int cs_chunks_base_max() { return std::max(cs_cand[sizeof(cs_cand) / sizeof(cs_cand[0]) - 1], cs_forced()); }   // the most a model that fits at 8 chunks or fewer ever uses: the planner's entry bound
+static int cs_chunks_max() { return std::max(cs_cand_wide[sizeof(cs_cand_wide) / sizeof(cs_cand_wide[0]) - 1], cs_forced()); }   // the most chunks a call cuts a layer into: a shadow per chunk
 static bool cs_ring_floor(const moe_cache::alias_pool & ap, int N, size_t & fe, const char ** why = nullptr, size_t tail_end = 0) {
     if (ap.rcls.empty() || N <= 0) { return false; }
     // Nothing is set aside for the stream (user 2026-11-13: "you just introduced staging under different name"): the lend and the KV zone stop only one entry of the
@@ -1748,6 +1752,7 @@ static void cs_rest_set(moe_cache * mc) {
     if (mc->cs_rest || !pp_no_staging()) { return; }
     int n = cs_forced();
     if (n <= 0) { for (int c : cs_cand) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { n = c; } } }
+    if (n <= 0) { for (int c : cs_cand_wide) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { n = c; break; } } }
     if (n > 0) { cs_apply(mc, n); }
     mc->cs_rest = true;
 }
@@ -15406,6 +15411,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         size_t fe = 0;
                         ring_n = cs_forced();
                         if (ring_n <= 0) { for (int c : cs_cand) { if (cs_ring_floor(ap, c, fe)) { ring_n = c; } } }
+                        if (ring_n <= 0) { for (int c : cs_cand_wide) { if (cs_ring_floor(ap, c, fe)) { ring_n = c; break; } } }   // no count of 1..8 fits: the fewest wider chunks that do
                         if (ring_n <= 0) {   // no candidate fits: say why before the assert (ds on 8 GB, 2026-12-13): per class and chunk count, the blocks the ring needs against the blocks it has
                             for (int c : cs_cand) {
                                 size_t fe_c = 0; const bool ok = cs_ring_floor(ap, c, fe_c);
@@ -23227,7 +23233,9 @@ static uint32_t cs_cap(moe_cache * mc, uint32_t n, uint32_t ub, size_t cells_end
 }
 
 static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
-    enum { NC = (int) (sizeof(cs_cand) / sizeof(cs_cand[0])) };
+    // cs_cand, then cs_cand_wide: a wider cut is a candidate only when no count of cs_cand ran (cap > 0), so a model that works at 8 chunks or fewer picks as before
+    static const int cs_pick_cand[] = { 1, 2, 3, 4, 6, 8, 12, 16 };
+    enum { NC = (int) (sizeof(cs_pick_cand) / sizeof(cs_pick_cand[0])), NB = (int) (sizeof(cs_cand) / sizeof(cs_cand[0])) };
     if (!mc || !pp_no_staging() || cs_forced() > 0 || g_cs_live.load() || n < 64 || ub == 0) { return false; }
     bool any = false;
     for (const auto & a : mc->alias) { any = any || !a.rcls.empty(); }
@@ -23237,12 +23245,14 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     int      extra[NC];
     double   us[NC];
     std::string map_why;   // why the map refused a candidate's bounds (said with the pick, or with the line below when none can be applied)
+    bool small_ok = false;
     for (int i = 0; i < NC; ++i) {
         cap[i]   = 0;
-        extra[i] = ppx_extra_entries(cs_cand[i], share);
+        if (i >= NB && small_ok) { extra[i] = 0; us[i] = 0.0; continue; }   // wide cuts only when none of 1..8 runs
+        extra[i] = ppx_extra_entries(cs_pick_cand[i], share);
         std::vector<poolx_bounds> bt;
         const char * why = nullptr;
-        if (!pool_map_ring(mc, cs_cand[i], bt, &why)) { map_why += format("%s%d: %s", map_why.empty() ? "" : "; ", cs_cand[i], why ? why : "?"); continue; }
+        if (!pool_map_ring(mc, cs_pick_cand[i], bt, &why)) { map_why += format("%s%d: %s", map_why.empty() ? "" : "; ", cs_pick_cand[i], why ? why : "?"); continue; }
         uint32_t c = 0;
         pool_map_try(mc, bt, [&] {   // the caps below read the floor
             bool ok = true;
@@ -23253,9 +23263,10 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
                 for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
                 if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
             }
-            c = ok ? cs_cap(mc, n, ub, cells_end, cs_cand[i]) : 0;
+            c = ok ? cs_cap(mc, n, ub, cells_end, cs_pick_cand[i]) : 0;
         });
         cap[i] = c;
+        if (i < NB && c > 0) { small_ok = true; }
     }
     double E = 0.0, R = 0.0, Mm = 0.0;
     pp_expert_bytes(mc, mc->link_dev[0], E, R, &Mm);
@@ -23281,7 +23292,7 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     static size_t   est_cells = 0;
     if (!err_read) {
         err_read = true;
-        for (int i = 0; i < NC; ++i) { std::string v; cap_err[i] = moe_state_get(mc->profile, hw_key(format("cs.cap_err.%d", cs_cand[i])), v) ? std::max(0.0, atof(v.c_str())) : 0.0; }
+        for (int i = 0; i < NC; ++i) { std::string v; cap_err[i] = moe_state_get(mc->profile, hw_key(format("cs.cap_err.%d", cs_pick_cand[i])), v) ? std::max(0.0, atof(v.c_str())) : 0.0; }
     }
     if (est && est_n == 0) {
         est_n = n; est_cells = cells_end; std::copy(cap, cap + NC, est_cap);
@@ -23290,8 +23301,8 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
         std::vector<std::pair<std::string, std::string>> kv;
         std::string row;
         for (int i = 0; i < NC; ++i) {
-            kv.push_back({ hw_key(format("cs.cap_err.%d", cs_cand[i])), format("%.4f", cap_err[i]) });
-            if (est_cap[i] > 0 && cap[i] > 0) { row += format(" %d: %u -> %u", cs_cand[i], est_cap[i], cap[i]); }
+            kv.push_back({ hw_key(format("cs.cap_err.%d", cs_pick_cand[i])), format("%.4f", cap_err[i]) });
+            if (est_cap[i] > 0 && cap[i] > 0) { row += format(" %d: %u -> %u", cs_pick_cand[i], est_cap[i], cap[i]); }
         }
         moe_state_set(mc->profile, kv);
         LLAMA_LOG_WARN("moe-cache: stream caps of %u tokens to %zu cells, estimated -> measured by chunks:%s; estimated picks count them that much less (stored)\n", n, cells_end, row.c_str());
@@ -23303,13 +23314,13 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     if (c_us <= 0.0) { c_us = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]); }
     if (c_us <= 0.0) { for (int i = 0; i < NC; ++i) { if (extra[i] > 1) { cap[i] = 0; } } }
     const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr);
-    if (b < 0 || !cs_apply(mc, cs_cand[b])) {   // the ring stays at rest (the most chunks): said, with each candidate's cap and every card's floor inputs (no silent floor)
+    if (b < 0 || !cs_apply(mc, cs_pick_cand[b])) {   // the ring stays at rest (the most chunks): said, with each candidate's cap and every card's floor inputs (no silent floor)
         std::string why;
-        for (int i = 0; i < NC; ++i) { why += format("%s%d: cap %u, extra %d", why.empty() ? "" : "; ", cs_cand[i], cap[i], extra[i]); }
+        for (int i = 0; i < NC; ++i) { why += format("%s%d: cap %u, extra %d", why.empty() ? "" : "; ", cs_pick_cand[i], cap[i], extra[i]); }
         for (const auto & a : mc->alias) {
             if (a.rcls.empty()) { continue; }
             size_t fe = 0;
-            const bool ok = b >= 0 && cs_ring_floor(a, cs_cand[b], fe);
+            const bool ok = b >= 0 && cs_ring_floor(a, cs_pick_cand[b], fe);
             why += format("; %s: tail_end %.1f MiB, floor_end %.1f, vol_lo %.1f, room_lo %.1f, tail_real %.1f%s", ggml_backend_dev_name(a.dev), a.tail_end / 1048576.0,
                           poolx_floor(a) / 1048576.0, a.vol_lo / 1048576.0, a.room_lo / 1048576.0, a.tail_real / 1048576.0,
                           b < 0 ? "" : ok ? format(", the pick's floor %.1f fits", fe / 1048576.0).c_str() : ", the pick's floor does not fit");
@@ -23320,14 +23331,14 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     }
     std::string tab;
     for (int i = 0; i < NC; ++i) {
-        if (cap[i] == 0) { tab += format("%s%d: %s", tab.empty() ? "" : "; ", cs_cand[i], c_us <= 0.0 && extra[i] > 1 ? "not tried before the compute is measured" : "cannot run"); continue; }
-        tab += format("%s%d: %u passes of at most %u, %.1f s", tab.empty() ? "" : "; ", cs_cand[i], (n + cap[i] - 1) / cap[i], cap[i], us[i] / 1e6);
+        if (cap[i] == 0) { tab += format("%s%d: %s", tab.empty() ? "" : "; ", cs_pick_cand[i], c_us <= 0.0 && extra[i] > 1 ? "not tried before the compute is measured" : "cannot run"); continue; }
+        tab += format("%s%d: %u passes of at most %u, %.1f s", tab.empty() ? "" : "; ", cs_pick_cand[i], (n + cap[i] - 1) / cap[i], cap[i], us[i] / 1e6);
     }
     size_t ring_b = 0, cells_log = cells_end;
     for (const auto & a : mc->alias) { if (!a.rcls.empty()) { ring_b = std::max(ring_b, a.tail_end - poolx_floor(a)); } }
     if (cells_log == 0) { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); cells_log = (size_t) g_pp_cells; }
     const std::string line = format("stream of %u tokens to %zu cells: a layer in %d chunk%s (the graph and the KV stop %.0f MiB short of the tail, one entry; by chunks: %s; upload or SSD reads %.0f ms a pass, compute %s, a card holds %.2f of a layer%s)",
-            n, cells_log, cs_cand[b], cs_cand[b] > 1 ? "s" : "", ring_b / 1048576.0, tab.c_str(), up_us / 1e3,
+            n, cells_log, cs_pick_cand[b], cs_pick_cand[b] > 1 ? "s" : "", ring_b / 1048576.0, tab.c_str(), up_us / 1e3,
             c_us > 0.0 ? format("%.0f us a token, %.0f a further entry", c_us, CS_ENTRY_COST * c_us).c_str() : "not measured yet: the fewest passes", share,
             est && cap_err[b] > 0.0 ? format("; the picked caps estimated, counted %.1f%% lower (the error stored)", 100.0 * cap_err[b]).c_str() : "");
     LLAMA_LOG_WARN("moe-cache: %s\n", line.c_str());
@@ -23429,6 +23440,7 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
     static const bool hold = [] { const char * e = moe_opt("lm-hold"); return e && atoi(e) != 0; }();
     int N = hold ? cs_forced() : g_cs_n.load();
     if (hold && N <= 0) { for (int c : cs_cand) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; break; } } }
+    if (hold && N <= 0) { for (int c : cs_cand_wide) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; break; } } }
     if (hold && N > 0) { cs_apply(mc, N); } else if (N <= 0) { N = g_cs_n.load(); }
     double room = -1.0;
     for (const auto & a : mc->alias) {
@@ -23526,7 +23538,7 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
     moe_cache * mc = g_cache;
     if (!mc || mc->alias.empty() || n == 0 || n_layer == 0) { return false; }
     in = lm_in{};
-    in.n = n; in.cap = ub; in.max_entries = cs_chunks_max(); in.ssd_gbs = pp_ssd_rate_gbs();
+    in.n = n; in.cap = ub; in.max_entries = std::max(cs_chunks_base_max(), g_cs_n.load(std::memory_order_relaxed)); in.ssd_gbs = pp_ssd_rate_gbs();
     for (const auto & a : mc->alias) {
         lm_card c;
         size_t pad = 1, cells = cells_end > 0 ? cells_end : n;
