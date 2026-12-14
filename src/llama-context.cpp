@@ -4517,7 +4517,7 @@ struct layer_inp_pass_hook_fork {
 };
 static layer_inp_pass_hook_fork g_layer_inp_pass_fork;
 
-void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user) {
+LLAMA_API void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user) {
     g_layer_inp_pass_fork = { cb ? ctx : nullptr, cb, user };
 }
 static bool layer_inp_per_pass_on_fork(const llama_context * ctx) { return ctx != nullptr && g_layer_inp_pass_fork.ctx == ctx; }
