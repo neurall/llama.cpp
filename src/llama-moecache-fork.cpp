@@ -1585,6 +1585,7 @@ static void pu_note(const moe_cache * mc, size_t li, int link, double bytes, boo
 }   // per layer: misses left to the CPU in prompt calls; 1 if the layer uses the pool branch
 static std::atomic<bool> g_prompt_call{false};   // inside a decode call that is a prompt (llama_moe_cache_prompt_call_fork, set by llama_context::decode)
 static std::atomic<int64_t> g_mb_auto { 0 };       // outside a prompt call, the largest pass on the cache path: experts per layer / experts per token, the tokens that can touch them all
+static std::atomic<bool> g_cs_short{false};      // the lend of this prompt call left a layer's class fewer blocks than one ring entry: no stream into the blocks this call (llama_moe_cache_pp_short_fork)
 static std::atomic<bool> g_pp_short{false};      // the lend of this prompt call left a layer fewer blocks than its pass may use: its passes leave the prompt chain
 static std::atomic<bool> g_pp_ns_redo{false};    // --moe staging=0: the graph being built refused the chain at a layer; it is built again for the call decided without the chain
 static std::atomic<uint32_t> g_pp_last_n{0}, g_pp_last_ub{0};   // the last decision's call (tokens, pass ceiling): decided again when the chain is refused after it
@@ -19043,6 +19044,21 @@ bool llama_moe_cache_pp_short_fork() {
             break;
         }
     }
+    // the stream into the blocks (cstream): its plan needs one ring entry of each layer's class beside the lend, else the late fix aborts mid-graph ("finds too few
+    // blocks"; Qwen3.6 16k at 4 GB, 2026-12-14: 202 takeable of 2275, 1111 lent). The decision's own check (cs_fits) ran before this lend.
+    if (mc && refused.empty() && g_pp_cstream_call && !g_cs_short.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lock(mc->mtx);
+        for (auto & l : mc->layers) {
+            if (l.pub.n_sl == 0 || l.pcls < 0) { continue; }
+            const int64_t nb = pp_blocks(mc, l, true), need = cs_unit((int64_t) l.expert_slot.size());
+            if (nb < need) {
+                g_cs_short = true;
+                refused = format("stream into the blocks: the lend leaves layer %d %lld blocks of its class, one ring entry takes %lld: the call is decided again without the stream",
+                        l.pub.il, (long long) nb, (long long) need);
+                break;
+            }
+        }
+    }
     if (!mc || (!g_pp_built && refused.empty())) {
         return hold_end;
     }
@@ -21956,7 +21972,7 @@ void llama_moe_cache_prompt_call_fork(bool on) {
     if (on && !g_prompt_call.load(std::memory_order_relaxed)) { g_rot_new = true; }   // --moe pp-check=2: the next decision takes the next option
     g_prompt_call.store(on, std::memory_order_relaxed);
     g_pp_dec = false;
-    if (on) { g_pp_short = false; g_pp_ns_redo = false; } else { ggml_backend_pred_set_fork(0.0); }
+    if (on) { g_pp_short = false; g_pp_ns_redo = false; g_cs_short = false; } else { ggml_backend_pred_set_fork(0.0); }
     if (on && g_cache) {
         for (int k = 0; k < g_cache->n_links; ++k) {
             if (g_cache->link_dev[k]) { ggml_backend_set_link_rate_fork(g_cache->link_dev[k], g_cache->gbs_link[k]); }
@@ -23730,6 +23746,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
             }
         }
     }
+    if (g_cs_short.load(std::memory_order_relaxed)) { cs_fits = false; }   // the lend of this call left a class short of one ring entry (llama_moe_cache_pp_short_fork)
     // before g_pp_mu: the split's bucket reads the cells under g_pp_mu (dsplit_bucket_of), and g_plan_mu is taken before g_pp_mu, never after
     bool ds_x = false;
     for (const auto & a : mc->alias) { ds_x = ds_x || a.mirror_b > 0; }
@@ -23758,6 +23775,11 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
             LLAMA_LOG_WARN("moe-cache: PPROT call %u tokens at %llu cells: option %s\n", n_tokens, (unsigned long long) g_pp_cells, rot_now ? rot_now : "planner");
         }
         force = rot_now;
+    }
+    if (force && g_cs_short.load(std::memory_order_relaxed) && pp_force_when_cs_short(force, true) != force) {
+        static int said = 0;
+        if (said++ < 4) { LLAMA_LOG_WARN("moe-cache: forced %s cannot stream into the blocks this call (the lend left too few): decode chain\n", force); }
+        force = pp_force_when_cs_short(force, true);
     }
     // Upload or CPU is decided behind each layer's router, for every pass, from the real picks and misses x the known costs (llama_moe_cache_jit_fork, user 2026-11-02: "number of miss moes
     // multiplied by known cost"). Here, before any router ran, only the graph is chosen: the decode chain has a CPU side, the prompt chain and the stream have none. The odds of a miss say too little

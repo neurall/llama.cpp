@@ -926,6 +926,14 @@ static inline const char * pp_rot_option(int & call, bool has_slower, int k_max)
     }
     return nullptr;
 }
+// a forced option the stream into the cache's blocks would run (stream, mix, layer parallel, a predictor rung) when the lend left a layer's class fewer blocks than
+// one ring entry (cs_short): the decode chain instead, the path with no stream (Qwen3.6 16k at 4 GB, 2026-12-14: the predictor's late fix aborted with 202
+// takeable blocks of 2275, 1111 lent to the pass's graph). Other options, and every option without cs_short, stay.
+static inline const char * pp_force_when_cs_short(const char * force, bool cs_short) {
+    if (!force || !cs_short) { return force; }
+    const bool streams = strcmp(force, "stream") == 0 || strcmp(force, "cstream") == 0 || strcmp(force, "mix") == 0 || strcmp(force, "lp") == 0 || force[0] == 'k';
+    return streams ? "dec" : force;
+}
 // --moe lm-check=2: the layer-major mode of the next prompt call that takes more than one pass, in turn: the planner's (-2), passes (0), layer by layer (1)
 static inline int pp_lm_rot_option(int & call) { static const int opts[] = { -2, 0, 1 }; return opts[call++ % 3]; }
 

@@ -173,6 +173,14 @@ int main() {
         for (int i = 0; i < 4; ++i) { lm += std::to_string(pp_lm_rot_option(lc)) + " "; }
         check("layer-major rotation: planner, passes, layer", lm == "-2 0 1 -2 ");
     }
+    {   // a lend that leaves a class short of one ring entry: no forced option may stream into the blocks (the late fix aborted, Qwen3.6 16k at 4 GB)
+        bool all = true;
+        for (const char * o : { "stream", "cstream", "mix", "lp", "k1", "k2", "k4" }) { all = all && strcmp(pp_force_when_cs_short(o, true), "dec") == 0; }
+        check("cs short: every streaming option becomes the decode chain", all);
+        check("cs short: the prompt chain stays", strcmp(pp_force_when_cs_short("chain", true), "chain") == 0);
+        check("cs short: the planner (no force) stays", pp_force_when_cs_short(nullptr, true) == nullptr);
+        check("not short: a forced stream stays", strcmp(pp_force_when_cs_short("stream", false), "stream") == 0);
+    }
     printf(g_fail ? "\npp_decide tests: %d failed\n" : "\npp_decide tests: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }
