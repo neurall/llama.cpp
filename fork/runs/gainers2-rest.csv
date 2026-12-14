@@ -1,0 +1,11 @@
+name,model,n,test,tokens,args,extra
+glm-i,glm,3,pfbest1k,1024,,
+glm-lmdense-60k,glm,2,pf60k1k,1024,--moe dense-split=1,
+hy4-i,hy4,2,pfbest1k,1024,,
+glm35-i,glm35,2,pfbest1k,1024,,
+ernie55-i,ernie55,2,pfbest1k,1024,,
+mm31-i,mm31,2,pfbest1k,1024,,
+ling32-i,ling32,2,pfbest1k,1024,,
+ds-i,ds,2,pfbest1k,1024,,
+ergo-i,ergo,2,pfbest1k,1024,,
+k31-i,k31,2,pfbest1k,1024,,

@@ -1,0 +1,4 @@
+name,model,n,test,tokens,args,extra
+ink2m-best-1k-w10-8g,ink2m,2,pfbest1k,1024,,
+qwen36-best-1k-w10-8g,qwen36,2,pfbest1k,1024,,
+qwen4-32k-1k-w10-8g,qwen4,2,pf32k1k,1024,,

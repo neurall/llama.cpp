@@ -1,0 +1,7 @@
+name,model,n,test,tokens,args,extra
+ds-i,ds,2,pfbest1k,1024,,
+ink2m-i,ink2m,2,pfbest1k,1024,,
+hy4-i,hy4,2,pfbest1k,1024,,
+qwen4-i,qwen4,2,pfbest1k,1024,,
+qwen4-i-draft,qwen4,2,pfbest1k,1024,--spec-type draft-mtp,
+ling32-i,ling32,2,pfbest1k,1024,,

@@ -1,0 +1,11 @@
+name,model,n,test,tokens,args,extra
+mimo-refresh-ssd,mimo,1,scific,16,--moe refresh-ssd=1,
+mimo-lm-8g-32k,mimo,2,pf32k1k,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
+glm35-refresh-ssd,glm35,1,scific,16,--moe refresh-ssd=1,
+glm35-lm-8g-32k,glm35,2,pf32k1k,1024,"--moe sim-vram=8192,sim-ram=31744",--env CUDA_VISIBLE_DEVICES=0
+ds-refresh-ssd,ds,1,scific,16,--moe refresh-ssd=1,
+ds-i,ds,2,pfbest1k,1024,,
+ergo-refresh-ssd,ergo,1,scific,16,--moe refresh-ssd=1,
+ergo-i,ergo,2,pfbest1k,1024,,
+k31-refresh-ssd,k31,1,scific,16,--moe refresh-ssd=1,
+k31-i,k31,2,pfbest1k,1024,,
