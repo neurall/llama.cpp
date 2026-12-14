@@ -23180,6 +23180,13 @@ static int g_pp_pass_split = 0;
 // the micro-batch pipeline runs (llama_context, llama-pipe-fork.h): a pass's host time is no pass time (the host runs passes ahead), no sample of its path
 static std::atomic<bool> g_pipe_on{false};
 void llama_moe_cache_pipe_set_fork(bool on) { g_pipe_on.store(on, std::memory_order_relaxed); }
+// --moe pp-check=1: the planner decides again before every pass and a change is judged by its token time (llama_moe_cache_pp_check_pass_fork, below).
+// Run it with --moe pipeline=0: a pipeline pass's time is host time. Off by default.
+static int g_chk_run = -1;                       // the path the passes run on (llama_moe_cache_pp_check_pass_fork)
+static void pp_check_pass_done(uint32_t n, double us, double cells);
+static int g_chk_pass = 0;                       // passes of this call so far (the decision resets it)
+static bool g_chk_in = false;                    // a decision made by the check itself (does not reset the count)
+static bool g_chk_on() { static const bool on = [] { const char * e = moe_opt("pp-check"); return e && atoi(e) != 0; }(); return on; }
 // The planner's trace (user 2026-12-14: "every prompt grows as processed, just log estimators each n tokens like moe stats did"): after every pass, what each
 // path's estimator and learned arm say for a pass of this size at this pass's cells, beside what the pass took on the path that ran. One long prompt then
 // samples every estimator over the whole range of cells; fork/tools/estsweep.py and tests/test-estimate-replay-fork.cpp read the PPTRACE lines back.
@@ -23190,11 +23197,19 @@ static std::vector<double> g_tr_Uk, g_tr_Mk;
 static uint64_t g_tr_c0 = 0;     // the call's first cell
 static uint32_t g_tr_done = 0;   // tokens of the call's passes traced so far
 static bool g_tr_kept = false;   // the call being run was decided with its inputs kept (a call the planner returned early on has none)
+// experts on the cards now, every layer (read without mc->mtx: ints, a pass boundary; the trace only reports them)
+static int64_t pp_resident_now() {
+    int64_t r = 0;
+    if (!g_cache) { return 0; }
+    for (const auto & l : g_cache->layers) { for (int32_t v : l.expert_slot) { r += v >= 0; } }
+    return r;
+}
 static bool pp_trace_on() { static const bool on = [] { const char * e = moe_opt("pp-trace"); return !e || atoi(e) != 0; }(); return on; }
 static void pp_trace_keep(const pp_metrics & pm, const pp_sums & sums, const bool * ok, uint64_t c0) {   // g_pp_mu held
     g_tr_pm = pm; g_tr_Uk = sums.Uk; g_tr_Mk = sums.Mk; g_tr_pm.Uk = nullptr; g_tr_pm.Mk = nullptr;
     for (int p = 0; p < PP_PATHS; ++p) { g_tr_ok[p] = ok[p]; }
-    g_tr_c0 = c0; g_tr_done = 0; g_tr_kept = true;
+    if (!g_chk_in) { g_tr_c0 = c0; g_tr_done = 0; }   // decided again between passes (--moe pp-check): the call's cells go on
+    g_tr_kept = true;
 }
 // a path's estimator, as the decision feeds it to the arm (cand(p, ...))
 static double pp_trace_est(int p, const pp_metrics & m) {
@@ -23212,8 +23227,8 @@ static void pp_trace_pass(uint32_t n, double us) {   // g_pp_mu held
     pp_metrics m = g_tr_pm;
     m.n = (double) n; m.Uk = g_tr_Uk.data(); m.Mk = g_tr_Mk.data();
     if (g_pp_c_us > 0.0) { m.comp_us_tok = g_pp_c_us + g_pp_a_us * cells; }
-    std::string s = format("moe-cache: PPTRACE pass %u tokens, cells %.0f, ran %s, took %.0f us, pipeline %d; inputs comp_us_tok %.3f a_us %.6f ssd_gbs %.2f U %.0f M %.0f Um %.0f Mm %.0f up %.0f cpu %.0f ssd_miss %.0f wait %.0f chunk %.0f dec_f %.0f dec_r %.3f dec_kc %.3f",
-            n, cells, pp_path_name(pp_cur_path()).c_str(), us, (int) g_pipe_on.load(std::memory_order_relaxed), m.comp_us_tok, g_pp_a_us, m.ssd_gbs, m.U, m.M, m.Um, m.Mm, m.up, m.cpu, m.ssd_miss, m.wait_us, m.chunk_us, m.dec_f, m.dec_r, m.dec_kc);
+    std::string s = format("moe-cache: PPTRACE pass %u tokens, cells %.0f, ran %s, took %.0f us, pipeline %d, planned %s, resident %lld; inputs comp_us_tok %.3f a_us %.6f ssd_gbs %.2f U %.0f M %.0f Um %.0f Mm %.0f up %.0f cpu %.0f ssd_miss %.0f wait %.0f chunk %.0f dec_f %.0f dec_r %.3f dec_kc %.3f",
+            n, cells, pp_path_name(pp_cur_path()).c_str(), us, (int) g_pipe_on.load(std::memory_order_relaxed), g_chk_run >= 0 ? pp_path_name(g_chk_run).c_str() : "-", (long long) pp_resident_now(), m.comp_us_tok, g_pp_a_us, m.ssd_gbs, m.U, m.M, m.Um, m.Mm, m.up, m.cpu, m.ssd_miss, m.wait_us, m.chunk_us, m.dec_f, m.dec_r, m.dec_kc);
     for (size_t c = 0; c < m.Ul.size(); ++c) { s += format(" Ul%zu %.0f Ml%zu %.0f share%zu %.3f", c, m.Ul[c], c, c < m.Ml.size() ? m.Ml[c] : 0.0, c, c < m.share.size() ? m.share[c] : 0.0); }
     for (int p = 0; p < PP_PATHS; ++p) {
         if (g_pp_phi[p][1] <= 0.0) { continue; }
@@ -23228,7 +23243,8 @@ static void pp_trace_pass(uint32_t n, double us) {   // g_pp_mu held
 void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     g_pp_ran.n += n; g_pp_ran.P++; g_pp_ran.ub = std::max(g_pp_ran.ub, n); g_pp_ran.Usum += g_pp_U_us;   // every pass, before the cases that teach nothing
-    if (pp_trace_on() && g_tr_kept && g_cache && us > 0.0) { pp_trace_pass(n, us); }   // before the cases that teach nothing: a pipeline pass is traced too (its flag says its time is host time)
+    if (pp_trace_on() && g_tr_kept && g_cache && us > 0.0) { pp_trace_pass(n, us); }
+    if (g_chk_on() && us > 0.0) { pp_check_pass_done(n, us, (double) (g_tr_c0 + g_tr_done)); }   // --moe pp-check: the test's pass times (llama_moe_cache_pp_check_pass_fork)   // before the cases that teach nothing: a pipeline pass is traced too (its flag says its time is host time)
     if (!g_cache || us <= 0.0 || n < 64 || g_pipe_on.load(std::memory_order_relaxed)) { return; }
     const int path = pp_cur_path();
     if (path == PP_DENSE) { g_pp_pass_split++; return; }
@@ -23245,6 +23261,51 @@ void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
         const double m = rls_pred(rp, g_pp_phi[path], &v);
         LLAMA_LOG_WARN("moe-cache: pass of %u tokens on %s took %.2f s: its arm now %.2f +- %.2f s (n=%d, nis %.2f)\n", n, pp_path_name(path).c_str(), us / 1e6, m / 1e6, std::sqrt(std::max(0.0, v)) / 1e6, rp.n, nis);
     }
+}
+// --moe pp-check=1 (user 2026-12-14: whenever the planner changes its decision, "did token time improve measurably"): the planner decides again before every
+// pass of a prompt call (llama_context::process_ubatch), once 3 passes ran on the current path; when it moves to another path, the token time of the 3 passes after the change is set against the 3 before
+// it, their spread being the noise, and the verdict is logged (PPCHECK). Nothing is forced, so no test disturbs the cache; the experts on the cards before and
+// after say whether the change moved them. The cells grow pass by pass, so a change is judged slightly against itself. true: build the graph again.
+static std::vector<double> g_chk_hist;       // us a token of this call's passes on g_chk_run, newest last
+static int g_chk_from = -1, g_chk_after = 0; // a change under watch: the path it left, passes measured after it
+static double g_chk_before = 0.0, g_chk_noise = 0.0, g_chk_sum = 0.0, g_chk_ntok = 0.0, g_chk_c0 = 0.0;
+static int64_t g_chk_r0 = 0;
+bool llama_moe_cache_pp_check_pass_fork(uint32_t n_ub) {
+    if (!g_chk_on() || !g_cache || !g_prompt_call.load(std::memory_order_relaxed) || n_ub < 64) { return false; }
+    if (g_chk_pass++ == 0) { g_chk_run = g_pp_path_call; return false; }   // the call's first pass: the planner's decision of the call
+    if (g_chk_from >= 0) { return false; }   // a change under watch runs its passes undisturbed
+    if (g_chk_hist.size() < 3) { return false; }   // the switch waits for 3 passes on the path it would leave: a measured baseline right before it (user 2026-12-14)
+    g_pp_dec.store(false, std::memory_order_relaxed);   // a decode-chain pass before: the decision returns early while it is set
+    g_chk_in = true;
+    llama_moe_cache_pp_decide_fork(g_pp_last_n.load(std::memory_order_relaxed), g_pp_last_ub.load(std::memory_order_relaxed));
+    g_chk_in = false;
+    const int now = g_pp_path_call;
+    if (now == g_chk_run) { return false; }
+    {   // the 3 passes before the change
+        const size_t k = 3;
+        double mn = 1e300, mx = 0.0, sm = 0.0;
+        for (size_t i = g_chk_hist.size() - k; i < g_chk_hist.size(); ++i) { sm += g_chk_hist[i]; mn = std::min(mn, g_chk_hist[i]); mx = std::max(mx, g_chk_hist[i]); }
+        g_chk_before = sm / (double) k; g_chk_noise = mx - mn;
+        g_chk_from = g_chk_run; g_chk_after = 0; g_chk_sum = 0.0; g_chk_ntok = 0.0; g_chk_r0 = pp_resident_now();
+        g_chk_c0 = (double) (g_tr_c0 + g_tr_done);
+    }
+    g_chk_run = now;
+    g_chk_hist.clear();
+    return true;
+}
+// a pass ended (pp_pass_learn, g_pp_mu held): its token time into the history; 3 passes after a change: the verdict
+static void pp_check_pass_done(uint32_t n, double us, double cells) {
+    if (n == 0) { return; }
+    g_chk_hist.push_back(us / (double) n);
+    if (g_chk_from < 0) { return; }
+    g_chk_sum += us; g_chk_ntok += n;
+    if (++g_chk_after < 3) { return; }
+    const double after = g_chk_sum / g_chk_ntok, d = g_chk_before - after;
+    const int64_t r1 = pp_resident_now();
+    LLAMA_LOG_WARN("moe-cache: PPCHECK change %s -> %s at %.0f-%.0f cells: %.1f us a token before (noise %.1f), %.1f after (%+.1f%%), experts on the cards %lld -> %lld: %s\n",
+            pp_path_name(g_chk_from).c_str(), pp_path_name(g_chk_run).c_str(), g_chk_c0, cells, g_chk_before, g_chk_noise, after, 100.0 * (after - g_chk_before) / g_chk_before,
+            (long long) g_chk_r0, (long long) r1, d > g_chk_noise ? "improved" : -d > g_chk_noise ? "worse" : "within noise");
+    g_chk_from = -1;
 }
 void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
     moe_cache * mc = g_cache;
@@ -23567,6 +23628,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     for (auto & f : g_pp_phi) { f[1] = 0.0; }
     g_pp_pick = -1;
     g_tr_kept = false;   // the trace's inputs belong to one call (pp_trace_keep)
+    if (!g_chk_in) { g_chk_pass = 0; g_chk_hist.clear(); g_chk_from = -1; }   // a new call: the planner decides (--moe pp-check)
     // a refused chain (g_pp_short) only takes the chain arm out below: the other arms are still decided (llama_moe_cache_pp_short_fork)
     if (!mc || !pp_chain_on() || !g_prompt_call.load(std::memory_order_relaxed) || g_pp_dec.load(std::memory_order_relaxed) || !mb_is_auto() || ub_max == 0 || mc->n_links <= 0) {
         return;

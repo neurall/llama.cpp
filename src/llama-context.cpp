@@ -219,6 +219,7 @@ void     llama_rowread_ahead_ubatch_fork(int arch, const llama_model & model, ll
 void     llama_rowread_next_fork(int arch, const llama_model & model, llama_memory_i * mem, const llama_ubatch & nxt);   // llama-rowread-fork.cpp: rows of tokens not decoded yet
 void     llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens);
 void     llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max);
+bool     llama_moe_cache_pp_check_pass_fork(uint32_t n_ub);   // --moe pp-check: this pass's path, the pick or another in turn (true: build the graph again)
 void     llama_moe_cache_pp_repass_fork(uint32_t n_tokens, uint32_t ub);   // the pass size decided after the path: the path's features follow it
 void     llama_moe_cache_note_graph_fork(ggml_backend_dev_t dev, uint32_t n_tokens, size_t graph_bytes);   // src/llama-moecache-fork.cpp: a load-time measure-only reserve is a measured graph size for the pass planner
 void     llama_moe_cache_measure_stream_fork(bool on);   // src/llama-moecache-fork.cpp: --moe staging=0, the measure-only reserves of fit_ub build the stream into the cache's blocks
@@ -5038,6 +5039,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     if (reuse && want_key && ggml_graph_get_tensor(res->get_gf(), "dynkey-final") == nullptr && ggml_graph_get_tensor(res->get_gf(), "dynkey-0") == nullptr) {
         reuse = false;
     }
+    if (cparams.moe_cache_started && !cparams.ctx_other && llama_moe_cache_pp_check_pass_fork(ubatch.n_tokens)) { reuse = false; }   // --moe pp-check
     if (reuse) {
         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
 
