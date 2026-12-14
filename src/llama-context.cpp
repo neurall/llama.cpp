@@ -5412,7 +5412,18 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     static int fold_req_built = -1;
     const int fold_req = llama_mtp_fold_on_fork(&model) ? (int) llama_mtp_fold_req_fork() : -1;
     // ggml_backend_sched_can_reuse (upstream): the graph is no longer allocated if its compute buffers were reallocated since
-    bool reuse = [&] { st_piece sp(4); return !graph_reuse_disable && lm_key == lm_key_built && fold_req == fold_req_built && gf_res_prev_active == res && res->can_reuse(gparams) && ggml_backend_sched_can_reuse(sched.get()) && llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache) && !ds_changed && !ctl_changed; }();
+    const char * rebuild_why = nullptr;   // fork: LLAMA_GRAPH_WHY=1 logs each graph built again, its cause and its cost (the first condition that failed)
+    bool reuse = [&] { st_piece sp(4);
+        if (graph_reuse_disable)          { rebuild_why = "reuse off"; return false; }
+        if (lm_key != lm_key_built)       { rebuild_why = "layer window"; return false; }
+        if (fold_req != fold_req_built)   { rebuild_why = "MTP fold request"; return false; }
+        if (gf_res_prev_active != res)    { rebuild_why = "no graph"; return false; }
+        if (!res->can_reuse(gparams))     { rebuild_why = "shape or inputs"; return false; }
+        if (!ggml_backend_sched_can_reuse(sched.get())) { rebuild_why = "compute buffers reallocated"; return false; }
+        if (!llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache)) { rebuild_why = "pool epoch (kv, lend, residency, split)"; return false; }
+        if (ds_changed)                   { rebuild_why = "dense split choice"; return false; }
+        if (ctl_changed)                  { rebuild_why = "split share"; return false; }
+        return true; }();
     // fork (--moe dynhot): the pass that ends a prompt (its last token has the output) copies the key rows out; a reused graph without the copies is built again
     const bool want_key = cparams.moe_cache_started && !cparams.ctx_other && ubatch.output != nullptr && ubatch.output[ubatch.n_tokens - 1] &&
                           llama_moe_topic_key_wanted_fork();
@@ -5422,11 +5433,11 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
                 LLAMA_LOG_ERROR("%s: STALE VIEW in a graph about to be reused: '%s' at %p, its source '%s' now at %p + %zu = %p (the source moved and no epoch stopped the reuse); built again\n",
                         __func__, sv->name, sv->data, sv->view_src->name, sv->view_src->data, sv->view_offs, (void *) ((const char *) sv->view_src->data + sv->view_offs));
             }
-            reuse = false;
+            reuse = false; rebuild_why = "stale view";
         }
     }
     if (reuse && want_key && ggml_graph_get_tensor(res->get_gf(), "dynkey-final") == nullptr && ggml_graph_get_tensor(res->get_gf(), "dynkey-0") == nullptr) {
-        reuse = false;
+        reuse = false; rebuild_why = "key copy";
     }
     if (cparams.moe_cache_started && !cparams.ctx_other && llama_moe_cache_pp_check_pass_fork(ubatch.n_tokens)) { reuse = false; }   // --moe pp-check
     if (reuse) {
@@ -5439,8 +5450,8 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         // the target's verify step: illegal memory access at depth 2 and 3 (DeepSeek 4.1 + Lucebox draft, tetris prompt, reasoning off, 2026-10-27)
         // the pool's own context calls it with the lend dropped too (moe_alias_bufs cleared): the KV pad rows in the pool are zeroed there (poison NaN otherwise, 2026-11-11)
         if (cparams.moe_cache_started && !cparams.ctx_other) { uint32_t no = 0; for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { no += ubatch.output[i] != 0; } llama_moe_cache_pass_outputs_fork(no); }
-        { st_piece sp(5); if (cparams.moe_cache_started && !cparams.ctx_other && llama_moe_cache_alias_fork(sched.get(), (int32_t) ubatch.n_tokens)) { reuse = false; } }   // the KV zone moved behind this graph: build it again
-        if (!moe_alias_bufs.empty() && llama_moe_cache_pp_short_fork()) { reuse = false; }   // the lend left a layer of the prompt chain too few blocks
+        { st_piece sp(5); if (cparams.moe_cache_started && !cparams.ctx_other && llama_moe_cache_alias_fork(sched.get(), (int32_t) ubatch.n_tokens)) { reuse = false; rebuild_why = "kv zone moved at the call"; } }   // the KV zone moved behind this graph: build it again
+        if (!moe_alias_bufs.empty() && llama_moe_cache_pp_short_fork()) { reuse = false; rebuild_why = "prompt chain short"; }   // the lend left a layer of the prompt chain too few blocks
         if (const char * why = moe_alias_bufs.empty() ? nullptr : llama_moe_cache_alias_err_fork()) {   // fork: the graph and the KV do not fit the pool: this pass is refused (the request fails, the server lives)
             if (!fork_resident && llama_dsplit_cur_fork() == 1) {   // a split pass: one card instead, as below
                 LLAMA_LOG_WARN("%s: a split pass of %d tokens does not fit beside the KV: one card for passes of this size\n", __func__, (int) ubatch.n_tokens);
@@ -5603,6 +5614,18 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         graph_rebuilt = true;
         lm_key_built = lm_key;
         fold_req_built = fold_req;
+    }
+    if (graph_rebuilt) {   // fork: LLAMA_GRAPH_WHY=1: every graph built again, by context and cause, with its host cost (build + alloc) and the totals so far
+        static const bool why_on = getenv("LLAMA_GRAPH_WHY") != nullptr;
+        if (why_on) {
+            static std::map<std::string, std::pair<int64_t, int64_t>> tot;   // key "context cause": builds, microseconds
+            const char * who = cparams.ctx_other ? "draft" : "target";
+            const int64_t us = ggml_time_us() - t_graph0;
+            auto & t = tot[std::string(who) + " " + (rebuild_why ? rebuild_why : "?")];
+            t.first++; t.second += us;
+            LLAMA_LOG_WARN("graph-why: %s graph of %u tokens built again: %s, %.1f ms (this cause %lld builds, %.0f ms in all)\n", who, ubatch.n_tokens,
+                    rebuild_why ? rebuild_why : "?", us / 1e3, (long long) t.first, t.second / 1e3);
+        }
     }
     if (graph_rebuilt && ubatch.n_tokens >= 32) {
         // what a rebuild costs a pass (the share controller pays it every time it moves a count): LLAMA_SPLIT_CTL_DEBUG=1 prints it
