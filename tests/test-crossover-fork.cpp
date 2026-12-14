@@ -163,6 +163,14 @@ int main() {
         check("all resident: layer parallel stays", pp_after_overrides(PP_LP, false, true, true, &why) == PP_LP);
         check("--moe pp-nofetch=0: the stream stays", pp_after_overrides(PP_RING, false, true, false, &why) == PP_RING);
     }
+    {   // the rotation (--moe pp-check=2): one card never gets the mix or layer parallel (a forced layer parallel crashed one-card servers), two cards get all six
+        int call = 0; std::string one, two;
+        for (int i = 0; i < 8; ++i) { const char * o = pp_rot_option(call, false); one += o ? o : "planner"; one += " "; }
+        call = 0;
+        for (int i = 0; i < 6; ++i) { const char * o = pp_rot_option(call, true); two += o ? o : "planner"; two += " "; }
+        check("rotation on one card: planner, stream, chain, dec, again", one == "planner stream chain dec planner stream chain dec ");
+        check("rotation on two cards: all six options", two == "planner stream chain dec mix lp ");
+    }
     printf(g_fail ? "\ncrossover tests: %d failed\n" : "\ncrossover tests: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }
