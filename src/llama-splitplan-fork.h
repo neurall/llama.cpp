@@ -363,17 +363,55 @@ static inline double dsxn_split_x_us(const dsxn_in & in, const std::vector<doubl
     return t;
 }
 
-// Which split mode a call runs: the dense split alone (a) or "dense split + experts" (x). ma, mx: each mode's model mean for the pass (us, < 0: that model has no
-// sample), rx: the plan's ratio x / a of the two modelled passes (<= 0: not modelled). A mode never measured is the other one's mean times the plan's ratio
-// (the plan is trusted for the ratio, never for the size); nothing measured: the ratio alone picks. ok: the mode may be picked at all.
-struct dsf_xmode { bool x = false; double a_mu = -1.0, x_mu = -1.0, a_v = 0.0, x_v = 0.0; };
-static inline dsf_xmode dsf_split_mode(double ma, double va, double mx, double vx, double rx, bool ok) {
+// "dense split + experts by whole layers" (user 2026-12-15: "based on layer to prevent crosscard delay"): two cards, helper 0 takes every expert of K MoE layers,
+// the expert card the rest, so no layer sums experts across cards. The layers go in the order of what the helper holds of them (most first: no uploads for
+// those); K is the prefix length with the least pass time. K = 0 is the dense split alone, so t is never above it. Out: t (us), K, order (MoE layers, held first).
+struct dsxn_layers_out { double t = 0.0; int K = 0; std::vector<int> order; };
+static inline dsxn_layers_out dsxn_split_layers_us(const dsxn_in & in, const std::vector<double> & s) {
+    dsxn_layers_out o;
+    const std::vector<double> f = dsxn_att_pos(in, s);
+    std::vector<double> alone(in.L, 0.0), gain(in.L, 0.0);
+    for (int il = 0; il < in.L; ++il) { alone[il] = dsxn_layer_us(in, il, s, f); o.t += alone[il]; }
+    if (in.rel.size() != 2 || in.x != 1) { return o; }
+    const std::vector<double> fx = { 1.0, 0.0 };
+    for (int il = 0; il < in.L; ++il) {
+        if (in.E[il] <= 0.0) { continue; }
+        o.order.push_back(il);
+        gain[il] = dsxn_layer_x_us(in, il, s, f, fx) - alone[il];
+    }
+    std::stable_sort(o.order.begin(), o.order.end(), [&](int a, int b) { return in.held[0][a] != in.held[0][b] ? in.held[0][a] > in.held[0][b] : gain[a] < gain[b]; });
+    double t = o.t, best = o.t;
+    for (int k = 0; k < (int) o.order.size(); ++k) {
+        t += gain[o.order[k]];
+        if (t < best) { best = t; o.K = k + 1; }
+    }
+    o.t = best;
+    return o;
+}
+
+// Which split mode a call runs (the combinations of the dense split with experts on the helpers, user 2026-12-15): mode 0 the dense split alone, then each
+// "dense split + experts" variant. m[k], v[k]: each mode's model mean and variance for the pass (us, m < 0: that model has no sample); r[k]: the plan's ratio
+// of mode k's modelled pass to mode 0's (r[0] = 1, <= 0: not modelled); ok[k]: mode k may be picked. A mode never measured is priced from a measured one
+// times the ratio of the two (the plan is trusted for ratios, never for sizes); with nothing measured the ratios alone pick. Out: the mode and every mode's mean.
+struct dsf_xmode { int mode = 0; std::vector<double> mu, v; };
+static inline dsf_xmode dsf_split_mode(const std::vector<double> & m, const std::vector<double> & v, const std::vector<double> & r, const std::vector<bool> & ok) {
     dsf_xmode o;
-    const bool r = rx > 0.0;
-    o.a_mu = ma >= 0.0 ? ma : mx >= 0.0 && r ? mx / rx : mx;  o.a_v = ma >= 0.0 ? va : r ? vx / (rx * rx) : vx;
-    o.x_mu = mx >= 0.0 ? mx : ma >= 0.0 && r ? ma * rx : -1.0; o.x_v = mx >= 0.0 ? vx : va * rx * rx;
-    if (!ok) { return o; }
-    o.x = ma < 0.0 && mx < 0.0 ? r && rx < 1.0 : o.x_mu > 0.0 && (o.a_mu <= 0.0 || o.x_mu < o.a_mu);
+    const size_t n = m.size();
+    o.mu.assign(n, -1.0); o.v.assign(n, 0.0);
+    int ref = -1;   // the measured mode the others are priced from: mode 0 when measured, else the first measured one with a ratio
+    for (size_t k = 0; k < n && ref < 0; ++k) { if (m[k] >= 0.0 && (k == 0 || r[k] > 0.0)) { ref = (int) k; } }
+    for (size_t k = 0; k < n; ++k) {
+        if (m[k] >= 0.0) { o.mu[k] = m[k]; o.v[k] = v[k]; continue; }
+        if (ref >= 0 && r[k] > 0.0 && r[ref] > 0.0) { const double q = r[k] / r[ref]; o.mu[k] = m[ref] * q; o.v[k] = v[ref] * q * q; }
+    }
+    bool any = false;
+    for (size_t k = 0; k < n; ++k) { any = any || m[k] >= 0.0; }
+    double best = 1e300;
+    for (size_t k = 0; k < n; ++k) {
+        if (k > 0 && !ok[k]) { continue; }
+        const double score = any ? o.mu[k] : (r[k] > 0.0 ? r[k] : -1.0);   // nothing measured: the ratios
+        if (score > 0.0 && score < best) { best = score; o.mode = (int) k; }
+    }
     return o;
 }
 

@@ -843,7 +843,7 @@ static constexpr int64_t DSF_CELLS = 8192;
 // a split pass sample is taken without (the pins are a one-time cost the fill model also leaves out). mu/sd/lo: the learned plan's prediction of this pass,
 // and the lowest predicted mean of any path, for the regret.
 struct dsf_pass { int choice = -1; int64_t T = 0, pos0 = -1, t0 = 0; double fill_ms = 0.0, fill_wall_ms = 0.0, fill_est_us = 0.0; ggml_backend_dev_t xdev = nullptr; double U_us = -1.0;
-                  double mu = -1.0, sd = 0.0, lo = -1.0, att = 0.0; };
+                  double mu = -1.0, sd = 0.0, lo = -1.0, att = 0.0; int xm = 0; };   // xm: the pass's split mode (0 alone, 1 + experts fraction, 2 + experts whole layers)
 double llama_moe_cache_pass_upload_ms_fork(uint32_t n_tokens, uint32_t n_used, uint32_t n_expert);   // llama-moecache-fork.cpp: a pass's expert upload (ms)
 bool   llama_moe_cache_pp_chain_pass_fork();   // llama-moecache-fork.cpp: the graph that ran has layers on the prompt chain
 bool   llama_moe_cache_pp_chain_takes_fork(int64_t n_tokens);   // llama-moecache-fork.cpp: a pass of this size of this call goes on the prompt chain
@@ -862,6 +862,11 @@ double llama_moe_cache_att_us_cell_fork();   // the moe-cache's measured attenti
 // paths are the moe-cache's. --moe split-model=0 keeps the old rules (the cascade in llama_dsplit_decide_fork, the factors, the buckets) for one release.
 static bool dsplit_split_model_on() { static const bool on = [] { const char * o = llama_moe_get_opt("split-model"); return !o || atoi(o) != 0; }(); return on; }
 static dsf_rls  g_rls_split, g_rls_fill;   // phi = (1, T, T x a x cells, the pass's calculated expert upload us); phi = (the planner's fill estimate us)
+static dsf_rls  g_rls_splitx;              // the split as "dense split + experts" (experts on the helpers): its own model, the same features as g_rls_split
+static dsf_rls  g_rls_splitl;              // the split as "dense split + experts by whole layers": its own model
+static std::atomic<int> g_dsf_xl_K{0};     // the whole-layer mode's K for the pass decided last (0: not that mode), applied by llama_dsplit_card_f_fork
+static std::atomic<bool> g_xl_on{false};   // the pass running now gives the helpers whole layers (the whole-layer mode or --moe split-experts-layers=1)
+static std::vector<double> g_dsf_fx;       // the experts mode's shares for the pass decided last (empty: the dense split alone), set by dsf_plan, applied by its caller
 static dsf_rls  g_rls_one;                 // one card where the moe-cache plans no candidate (a model without the cache, chain off, a fixed pass size)
 static std::atomic<double>  g_dsf_split_mu_pass{-1.0};   // the split's predicted mean for the pass decided last (us), -1: none
 static std::atomic<int64_t> g_dsf_split_mu_pos0{-1};     // and that pass's first cell
@@ -960,6 +965,8 @@ static void dsf_flush() {   // under g_dsf_mu
         if (g_rls_split.storable()) { kv.push_back({ rls_key("dsf.rls.split"), rls_str(g_rls_split) }); }
         if (g_rls_fill.storable())  { kv.push_back({ rls_key("dsf.rls.fill"),  rls_str(g_rls_fill) }); }
         if (g_rls_one.storable())   { kv.push_back({ rls_key("dsf.rls.one"),   rls_str(g_rls_one) }); }
+        if (g_rls_splitx.storable()) { kv.push_back({ rls_key("dsf.rls.splitx"), rls_str(g_rls_splitx) }); }
+        if (g_rls_splitl.storable()) { kv.push_back({ rls_key("dsf.rls.splitl"), rls_str(g_rls_splitl) }); }
         dsf_save(kv);
     }
     if (g_dsf_dirty.empty()) { return; }
@@ -993,6 +1000,8 @@ static void dsf_load() {   // under g_dsf_mu: this build's factors from the stat
         if (k == dsplit_state_key(rls_key("dsf.rls.split"))) { g_rls_split_loaded = rls_parse(g_rls_split, 4, e.second); }
         if (k == dsplit_state_key(rls_key("dsf.rls.fill")))  { rls_parse(g_rls_fill, 1, e.second); }
         if (k == dsplit_state_key(rls_key("dsf.rls.one")))   { rls_parse(g_rls_one, 4, e.second); }
+        if (k == dsplit_state_key(rls_key("dsf.rls.splitx"))) { rls_parse(g_rls_splitx, 4, e.second); }
+        if (k == dsplit_state_key(rls_key("dsf.rls.splitl"))) { rls_parse(g_rls_splitl, 4, e.second); }
     }
     // the key once, with what it found (R4: the next start of this build and regime begins from these)
     LLAMA_LOG_WARN("split planner: stored posteriors under %s: split %s, fill %s, one card %s\n", dsplit_state_key(rls_key("dsf.rls.*")).c_str(),
@@ -1295,6 +1304,9 @@ static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_u
     out.t_split_ms = best_split / 1e3;
     out.t_raw_ms   = raw_split / 1e3;
     out.t_add_ms   = (best_split - raw_split * c_split) / 1e3;
+    out.fx        = dsxn_expert_shares(in);   // "dense split + experts": the shares that end the cards' expert chains together, on the dense split's token shares
+    out.t_rawx_ms = dsxn_split_x_us(in, so.s, out.fx) / 1e3;
+    { const dsxn_layers_out lo = dsxn_split_layers_us(in, so.s); out.t_rawl_ms = lo.K > 0 ? lo.t / 1e3 : 0.0; out.xl_K = lo.K; }
     f_help.assign(L, 0.0);   // the plan keeps the experts on the expert card: experts on the helpers are a measured trial (the live balance)
     s_cards = so.s;
     dsplit_link_model(model, T);   // what the live balance models per card (dsplit_bal_step)
@@ -2555,6 +2567,7 @@ void dsplit_zw_step(const dsplit_bal & B, int64_t T) {
 static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     const size_t n = B.dev.size();
     if (dsplit_xshare_fixed() >= 0.0) { return; }   // a fixed share is measured: no trial
+    if (dsplit_split_model_on() && llama_dsplit_experts_mode_fork() == -1) { return; }   // the planner picks "dense split + experts" per call (dsf_plan): no trial
     if (llama_dsplit_experts_mode_fork() != -1 || n < 2 || T <= 0 || B.f.size() != n || B.f_run.size() != n || B.xw.size() != n || B.v <= 0.0) { return; }
     const size_t x = n - 1;
     double fh = 0.0;
@@ -2989,7 +3002,8 @@ double llama_dsplit_card_f_fork(int il, int64_t n_tokens, ggml_backend_dev_t dev
             // --moe split-experts-layers=1 (2026-12-15, user: "based on layer to prevent crosscard delay"): the helpers' shares as whole layers. The MoE layers in
             // g_layer_order (those the first helper's pool holds most of first) are dealt out in runs, round(f_i x layers) to helper i in card order, the rest to the
             // expert card: every layer's experts sit on one card, no layer combines experts from two cards
-            static const bool by_layers = [] { const char * e = llama_moe_get_opt("split-experts-layers"); return e && atoi(e) != 0; }();
+            static const bool by_layers_opt = [] { const char * e = llama_moe_get_opt("split-experts-layers"); return e && atoi(e) != 0; }();
+            const bool by_layers = by_layers_opt || g_xl_on.load();
             if (by_layers && il >= 0 && il < (int) g_layer_rank.size() && cards.size() == f.size() && !cards.empty()) {
                 const int r = g_layer_rank[il], nl = (int) g_layer_order.size();
                 if (r < 0) { return cards.back() == dev ? 1.0 : 0.0; }
@@ -3355,8 +3369,13 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     double c_one_bench = 0.0;   // the bench's one-card compute per token for this size: the cap of an unmeasured one-card prior (below)
     bool ranges = false;        // token-range copies exist (mirror archs): else the split runs no dense part off the expert card (dsf_prior_ratio)
     { auto it = g_sets.find(&model); ranges = it != g_sets.end() && !it->second.copies.empty(); }   // the caller holds g_mu (std::mutex: a second lock here deadlocks)
+    double rx = -1.0, rl = -1.0; // "dense split + experts" (a fraction of every layer / whole layers) against the dense split alone: the plan's ratios (-1: not modelled)
+    int    xl_K = 0;             // the whole-layer mode's K
+    std::vector<double> fx;      // the fraction mode's expert shares per card
     {
         const llama_dsplit_plan_fork plan = llama_dsplit_plan_get_fork(model, n_tokens);
+        if (plan.valid && plan.t_raw_ms > 0.0 && plan.t_rawx_ms > 0.0) { rx = plan.t_rawx_ms / plan.t_raw_ms; fx = plan.fx; }
+        if (plan.valid && plan.t_raw_ms > 0.0 && plan.t_rawl_ms > 0.0) { rl = plan.t_rawl_ms / plan.t_raw_ms; xl_K = plan.xl_K; }
         c_one_bench = plan.valid && plan.t_one_ms > 0.0 ? plan.t_one_ms * 1e3 / (double) n_tokens : 0.0;
         if (g_rls_split.k == 0 || g_rls_one.k == 0) {
             c_prior = plan.valid && plan.t_raw_ms > 0.0 ? plan.t_raw_ms * 1e3 / (double) n_tokens : 0.0;
@@ -3393,7 +3412,23 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     // (rls_voi_pick). The split's prior before it ever ran on this build is the one-card mean x the measured split/one ratio (RLS_SPLIT_ONE_RATIO).
     // the passes left priced and the pick: dsf_pick (llama-rls-fork.h), the one code the replay gate runs too
     int path0 = -1;
-    const bool split_prior = g_rls_split.n == 0 && !g_rls_split_loaded;
+    const bool split_prior = g_rls_split.n == 0 && !g_rls_split_loaded && g_rls_splitx.n == 0;
+    // "dense split + experts" (user 2026-12-15: a strategy of its own beside the dense split, picked per call from its estimate, no trial and no reference pass):
+    // auto only (split-experts=0 or 1, or a fixed split-experts-share, keep their own rule), the plan must have modelled it and give the helpers a share
+    double fxh = 0.0;
+    for (size_t i = 0; i + 1 < fx.size(); ++i) { fxh += fx[i]; }
+    const bool auto_x = llama_dsplit_experts_mode_fork() == -1 && !llama_moe_get_opt("split-experts-share") && !llama_moe_get_opt("split-experts-layers");
+    const bool xmode_ok = auto_x && rx > 0.0 && fxh >= 0.02, lmode_ok = auto_x && rl > 0.0 && xl_K > 0;
+    const auto prior_of = [&](dsf_rls & R, double r) {   // a mode's prior: the split's prior times the plan's ratio
+        if (R.k != 0 || r <= 0.0) { return; }
+        const double c = std::max(0.0, c_prior) * r;
+        const double th0[4] = { 0.0, c, 1.0, 1.0 }, fl[4] = { 64.0 * c, 0.0, 0.0, 0.0 };
+        rls_init(R, 4, th0, fl);
+    };
+    prior_of(g_rls_splitx, rx);
+    prior_of(g_rls_splitl, rl);
+    int xmode = 0;   // the split mode of this call: 0 the dense split alone, 1 + experts as a fraction of every layer, 2 + experts as whole layers
+    std::vector<double> xmu;
     const double ratio = ratio_bench > 0.0 ? ratio_bench : RLS_SPLIT_ONE_RATIO;   // the split prior's compute ratio
     std::vector<dsf_arm_pass> passes;
     for (int64_t c = pos0; c < end; c += n_tokens) {
@@ -3414,7 +3449,15 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
             const double mo = rls_pred(g_rls_one, phi, &vo);
             if (mo > 0.0 && vo < q.v1) { q.mu1 = mo; q.v1 = vo; q.kn1 = rls_known(g_rls_one, mo, vo); q.n1 = g_rls_one.n; }
         }
-        if (!split_prior) { q.mu2 = rls_pred(g_rls_split, phi, &q.v2); }
+        {   // the split arm: whichever split mode this call picked at its first pass (dsf_split_mode over the combinations)
+            double v0 = 0.0, v1 = 0.0, v2 = 0.0;
+            const double m0 = g_rls_split.n > 0 || g_rls_split_loaded ? rls_pred(g_rls_split, phi, &v0) : -1.0;
+            const double m1 = g_rls_splitx.n > 0 ? rls_pred(g_rls_splitx, phi, &v1) : -1.0;
+            const double m2 = g_rls_splitl.n > 0 ? rls_pred(g_rls_splitl, phi, &v2) : -1.0;
+            const dsf_xmode xm = dsf_split_mode({ m0, m1, m2 }, { v0, v1, v2 }, { 1.0, rx, rl }, { true, xmode_ok, lmode_ok });
+            if (c == pos0) { xmode = xm.mode; xmu = xm.mu; }
+            if (!split_prior && xm.mu[xmode] > 0.0) { q.mu2 = xm.mu[xmode]; q.v2 = xm.v[xmode]; }
+        }
         {   // the passes this process measured at this size (g_buckets, live samples only, the caller holds g_mu): dsf_pick prices from them where both arms ran twice here
             const auto bi = g_buckets.find(dsplit_bucket_of(T));
             if (bi != g_buckets.end()) {
@@ -3442,8 +3485,10 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     if (pos0 != seen_pos0) { seen_pos0 = pos0; seen_before = seen[size_class]++; } else { seen_before = seen[size_class] - 1; }
     dsf_call call;
     call.blocks = g_xb_a > 0.0 || g_xb_b > 0.0; call.ranges = ranges;
-    call.c_one_bench = c_one_bench; call.ratio = ratio; call.split_prior = split_prior; call.split = &g_rls_split; call.f_mu = f_mu; call.f_v = f_v; call.r_mu = r_mu; call.r_v = r_v; call.seen_before = seen_before;
+    call.c_one_bench = c_one_bench; call.ratio = split_prior ? ratio * (xmode == 1 ? rx : xmode == 2 ? rl : 1.0) : ratio; call.split_prior = split_prior; call.split = xmode == 1 ? &g_rls_splitx : xmode == 2 ? &g_rls_splitl : &g_rls_split; call.f_mu = f_mu; call.f_v = f_v; call.r_mu = r_mu; call.r_v = r_v; call.seen_before = seen_before;
     const dsf_pick_out pk = dsf_pick(passes, call);
+    g_dsf_fx = pk.choice == 1 && xmode == 1 ? fx : std::vector<double>();
+    g_dsf_xl_K.store(pk.choice == 1 && xmode == 2 ? xl_K : 0);
     const int choice = pk.choice, np = pk.np;
     const bool trial = pk.trial, upload_bound = pk.upload_bound;
     const double * am = pk.am, * av = pk.av;
@@ -3469,6 +3514,12 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
             mu2_0 / 1e6, std::sqrt(std::max(0.0, v2_0)) / 1e6, g_rls_split.n, g_rls_split.nis, f_mu / 1e6, std::sqrt(std::max(0.0, f_v)) / 1e6,
             fill_est > 0.0 ? "owed" : "copies in place", g_rls_fill.n, d1_0 / 1e6, d2_0 / 1e6, f_d / 1e6, (mu1_0 - mu2_0) / 1e6, g_pos / 1e6,
             split_prior ? format(", split prior = max(upload %.2f s, one x %.2f) (never ran%s)", u_link0 / 1e6, ratio, upload_bound ? ", upload-bound: no trial here" : "").c_str() : "", pick_s.c_str(), p_split, u_link0 > 0.0 ? std::max(u_link0, mu1_0) / u_link0 : 0.0);
+    if (rx > 0.0 || rl > 0.0) {
+        static const char * nm[3] = { "dense split alone", "dense split + experts (a fraction of every layer)", "dense split + experts (whole layers)" };
+        why += format("; split mode: %s (alone %.2f s, fraction %.2f s at %.0f%% of the experts, whole layers %.2f s at K=%d; plan ratios %.2f / %.2f%s)", nm[xmode],
+                xmu.size() > 0 ? xmu[0] / 1e6 : -1.0, xmu.size() > 1 ? xmu[1] / 1e6 : -1.0, 100.0 * fxh, xmu.size() > 2 ? xmu[2] / 1e6 : -1.0, xl_K, rx, rl,
+                auto_x ? "" : ", modes off: split-experts, split-experts-share or split-experts-layers set");
+    }
     return choice;
 }
 // every prompt pass is timed: the pass decided last ends at the synchronize before the next prompt pass and at the end of its call (llama_context)
@@ -3541,15 +3592,16 @@ static void dsplit_pass_end_locked() {
         const double phi[4] = { 1.0, (double) p.T, (double) p.T * p.att * cm, std::max(0.0, p.U_us) };
         if (std::fabs(phi[1] - (double) p.T) > 32.0) { dsplit_inv("phi", "a split sample with other features than its pass"); }
         double v = 0.0;
-        const double mu = p.mu >= 0.0 ? p.mu : rls_pred(g_rls_split, phi, &v);
+        dsf_rls & R = p.xm == 1 ? g_rls_splitx : p.xm == 2 ? g_rls_splitl : g_rls_split;   // each split mode learns its own model
+        const double mu = p.mu >= 0.0 ? p.mu : rls_pred(R, phi, &v);
         const double sd = p.mu >= 0.0 ? p.sd : std::sqrt(std::max(0.0, v));
-        const double nis = rls_update(g_rls_split, phi, us);
+        const double nis = rls_update(R, phi, us);
         if (nis > 1.0) { g_dsf_redraw = true; }   // the posterior moved more than it expected: the next pass draws again
         g_rls_dirty = true;
         const double regret = p.lo < 0.0 || mu <= p.lo ? 0.0 : std::max(0.0, us - p.lo);
         if (p.mu >= 0.0) { llama_dsplit_plan_book_fork(regret, us <= p.lo + sd); }
-        const std::string d = format("split pass of %lld tokens at %lldk cells: predicted %.2f +- %.2f s, took %.2f (fill wall %.2f s out), nis %.2f, regret %.2f s; model %s",
-                (long long) p.T, (long long) (p.pos0 / 1024), mu / 1e6, sd / 1e6, us / 1e6, p.fill_wall_ms / 1e3, nis, regret / 1e6, rls_str(g_rls_split).c_str());
+        const std::string d = format("%s pass of %lld tokens at %lldk cells: predicted %.2f +- %.2f s, took %.2f (fill wall %.2f s out), nis %.2f, regret %.2f s; model %s",
+                p.xm == 1 ? "split + experts (fraction)" : p.xm == 2 ? "split + experts (whole layers)" : "split", (long long) p.T, (long long) (p.pos0 / 1024), mu / 1e6, sd / 1e6, us / 1e6, p.fill_wall_ms / 1e3, nis, regret / 1e6, rls_str(R).c_str());
         LLAMA_LOG_WARN("split planner: %s\n", d.c_str());
         llama_moe_stats_log_fork("DON", d.c_str());
         return;
@@ -3872,6 +3924,26 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
     }
     g_cur = choice;
     g_ngpus = dsplit_n_gpus(model);
+    int xp = 0;   // the split mode for this pass (dsf_plan): its expert shares go to every bucket of these cards before the pass is built
+    if (choice == 1 && llama_dsplit_experts_mode_fork() == -1 && !llama_moe_get_opt("split-experts-share") && !llama_moe_get_opt("split-experts-layers") && dsplit_split_model_on()) {
+        std::vector<double> fx;
+        { std::lock_guard<llama_checked_mutex> dl(g_dsf_mu); fx = g_dsf_fx; }
+        const int K = g_dsf_xl_K.load();
+        std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
+        const size_t n = g_cards.size();
+        std::vector<double> fh(n >= 1 ? n - 1 : 0, 0.0);
+        if (fx.size() == n) { for (size_t i = 0; i + 1 < n; ++i) { fh[i] = fx[i]; if (fx[i] > 0.0) { xp = 1; } } }
+        if (K > 0 && n == 2 && !g_layer_order.empty()) { fh[0] = std::min(1.0, (double) K / (double) g_layer_order.size()); xp = 2; }   // K whole layers (llama_dsplit_card_f_fork)
+        g_xl_on.store(xp == 2);
+        g_xt.f = fh;
+        for (auto & e : g_bal) {
+            dsplit_bal & C = e.second;
+            if (C.f.size() != n) { continue; }
+            double sum = 0.0;
+            for (size_t i = 0; i + 1 < n; ++i) { C.f[i] = fh[i]; sum += fh[i]; }
+            C.f[n - 1] = 1.0 - sum;
+        }
+    }
     if (choice >= 0 && n_tokens >= 64) {   // the prompt pass about to run: timed until the synchronize after it (dsf)
         // its expert upload, computed before the factors' lock (it reads the cache under the cache's own lock)
         const double att_cell = llama_moe_cache_att_us_cell_fork();
@@ -3881,6 +3953,7 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         g_dsf_ps = dsf_pass();
         g_dsf_ps.choice = choice; g_dsf_ps.T = n_tokens; g_dsf_ps.pos0 = g_dsf_next_pos0; g_dsf_ps.t0 = ggml_time_us();
         g_dsf_ps.xdev = g_cards.empty() ? nullptr : g_cards.back();
+        g_dsf_ps.xm = xp;
         g_dsf_ps.U_us = U_us;   // this pass's expert upload (<0: not known)
         g_dsf_ps.att = att_cell;   // the attention rate the pass is learned with (the feature its plan used)
         g_dsf_ps.fill_est_us = g_mirror_fill_us.load();   // the fill estimate this pass was planned with (the fill model's feature)

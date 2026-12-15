@@ -53,6 +53,8 @@ struct llama_dsplit_plan_fork {
     double t_add_ms   = 0.0;   // those one-off terms (not scaled by the factor, and not part of what the factor is learned from)
     double t_rawx_ms  = 0.0;   // the same pass as "dense split + experts": the experts at fx over the cards (dsxn_split_x_us), 0 = not modelled
     std::vector<double> fx;    // that mode's expert share per card, in range order (the expert card last)
+    double t_rawl_ms  = 0.0;   // "dense split + experts by whole layers" at its best K (dsxn_split_layers_us), 0 = not modelled
+    int    xl_K       = 0;     // that K: the helper takes every expert of the K MoE layers it holds most of
 };
 llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int64_t n_tokens);
 // --moe split-experts: -1 auto (planner + tuner), 0 dense split only (helpers hold no experts), 1 dense split plus experts (link-ratio start + controller)
