@@ -925,6 +925,11 @@ static inline void pp_path_rules(double n, double xo, bool chain_sw, bool busy, 
 // split_took: the dense split's passes of this size per stream variant (ring, mix, layer parallel), nullptr while the split did not run this size.
 // drawn: the path the split's own passes replaced (-1: none); why: the decision line's reason.
 struct pp_pick_out { int pick = -1; bool trial = false; int best_mu = -1; int drawn = -1; const char * why = ""; };
+// The one-card path of a call (what it runs when the dense split does not take it, and the one-card side the split planner weighs it against):
+// the path the means picked, not the split's stream variant put in its place. The split planner priced Hy4's 470-token call against that variant (the
+// stream, 2.75 s on its model) where layer parallel had taken 2536 ms and the mix 2562 at this size, so the split took the call and ran 2889 ms
+// (planner_guardpass, prompt path rotation, 2026-12-15; the same at 468-475 tokens, 0.3 s a call).
+static inline int pp_one_card_pick(const pp_pick_out & o) { return o.drawn >= 0 ? o.drawn : o.pick; }
 static inline pp_pick_out pp_pick(const double * mu, const double * var, const bool * ok, const bool * known, const bool * tonly, double R, const double * split_took) {
     pp_pick_out o;
     o.pick    = rls_voi_pick(mu, var, ok, PP_PATHS, R, &o.trial, known, tonly);

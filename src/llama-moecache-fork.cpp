@@ -22565,6 +22565,7 @@ static double   g_pp_raw[PP_PATHS] = {};          // per path: the learned predi
 static double   g_pp_lo_r[PP_PATHS] = {};         // per path: the smallest measured time / calculated upload so far (pp_floor_time)
 static double   g_pp_pmu[PP_PATHS] = {}, g_pp_var[PP_PATHS] = {}, g_pp_drw[PP_PATHS] = {};   // the call's predicted mean, variance and draw per candidate
 static int      g_pp_pick = -1;                   // the path the draws picked for this call (-1: not decided by the draws)
+static int      g_pp_one  = -1;                   // the call's one-card path (pp_one_card_pick): the split planner's one-card side
 static uint64_t g_pp_seed = 0;                    // the draws of the running request (logged only since planner-simple)
 static std::map<uint32_t, int> g_pp_size_seen;    // calls per pass size in this process: how often a pick recurs (the trial's R)
 static bool     g_pp_trial = false;               // the call's pick is a trial (value of information), not the lowest mean
@@ -24048,7 +24049,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // no call learns with an earlier call's features: one that returns below unplanned learns nothing (the report needs phi[1] > 0). Left set, the 128-token call
     // after Inkling's 9344-token prompt pass (DSpark draft) was learned as a pass of 9344 ("INV phi: stream: features for 9344 tokens, the pass had 128")
     for (auto & f : g_pp_phi) { f[1] = 0.0; }
-    g_pp_pick = -1;
+    g_pp_pick = -1; g_pp_one = -1;
     g_tr_kept = false;   // the trace's inputs belong to one call (pp_trace_keep)
     if (!g_chk_in) { g_chk_pass = 0; g_chk_hist.clear(); g_chk_from = -1; }   // a new call: the planner decides (--moe pp-check)
     // a refused chain (g_pp_short) only takes the chain arm out below: the other arms are still decided (llama_moe_cache_pp_short_fork)
@@ -24248,7 +24249,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     const double cells_mid = std::max(0.0, (double) g_pp_cells - 0.5 * (double) n_tokens);
     if (R_read > 0.0 && A > 0.0) { g_pp_ctok_prior = A / R_read * 1e6; }   // the cells a pass of this call attends to, about
     for (auto & f : g_pp_phi) { f[1] = 0.0; }
-    g_pp_pick = -1;
+    g_pp_pick = -1; g_pp_one = -1;
     auto cand = [&](int p, double Up) { g_pp_phi[p][0] = 1.0; g_pp_phi[p][1] = n; g_pp_phi[p][2] = n * g_pp_a_us * cells_mid; g_pp_phi[p][3] = Up; };
     // U per path: the stream's bound by its link and by the SSD reads (Ts; the design names U, Ts is U wherever the experts are not mapped), the mix's
     // upload, the misses the prompt chain uploads behind the router, the decode chain's misses plus its 4-token chunk reads, the predictions the stream's
@@ -24374,6 +24375,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                     n, pp_path_name(pk.pick).c_str(), pp_path_name(pk.drawn).c_str(), vt[0] / 1e6, vt[1] / 1e6, vt[2] / 1e6);
         }
         g_pp_pick  = pk.pick;
+        g_pp_one   = pp_one_card_pick(pk);
         g_pp_trial = pk.trial;
         pick_why   = pk.why;
         // --moe pp-touch=S (default 0.8, 0 off): the call size where the measured share of a layer's experts reaches S decides stream or chain (pp_touch_pick)
@@ -24386,7 +24388,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                 static thread_local std::string tw;
                 tw = format("a call of %.0f tokens touched %.0f%% of each layer's experts: %s from that size (the planner had %s)", n_at, touch_share * 100.0,
                         n >= n_at ? "stream" : "a chain", pp_path_name(g_pp_pick).c_str());
-                g_pp_pick = tp; g_pp_trial = false; pick_why = tw.c_str();
+                g_pp_pick = tp; g_pp_one = tp; g_pp_trial = false; pick_why = tw.c_str();
             }
         }
         if (pp_trace_on()) { pp_trace_keep(pm, sums, ok, g_pp_cells > n_tokens ? g_pp_cells - n_tokens : 0); }   // the passes' trace (pp_trace_pass)
@@ -24511,7 +24513,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
 double llama_moe_cache_pp_one_draw_fork(int64_t n, int64_t c, double * mu, double * var, int * path, bool * known, int * n_obs) {
     // planner-simple: the one-card side is the path this call picked, its posterior mean and variance at this pass (no draws); -1 when none
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
-    const int p = g_pp_pick >= 0 ? g_pp_pick : -1;
+    const int p = g_pp_pick < 0 ? -1 : g_pp_one >= 0 ? g_pp_one : g_pp_pick;
     if (p < 0 || g_pp_phi[p][1] <= 0.0) { return -1.0; }
     const double phi[4] = { 1.0, (double) n, (double) n * g_pp_a_us * (double) c, g_pp_phi[p][3] };
     double v = 0.0;

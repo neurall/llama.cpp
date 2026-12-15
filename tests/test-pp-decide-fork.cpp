@@ -293,6 +293,18 @@ int main() {
         mu[PP_RING] = -1.0;
         check("tie: a lower stream mean still wins", pp_pick(mu, var, ok, known, tonly, 1.0, nullptr).best_mu == PP_RING);
     }
+    {   // Hy4 470 tokens (planner_guardpass, 2026-12-15): measured here layer parallel 2536 ms, mix 2562, stream 2744; the dense split's own passes of this size
+        // ran fastest with the stream variant. The call's one-card side is layer parallel, the split's variant the stream.
+        double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
+        bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, tonly[PP_PATHS] = {};
+        for (int p = 0; p < PP_PATHS; ++p) { mu[p] = 1e9; var[p] = 1.0; }
+        mu[PP_RING] = 2744e3; mu[PP_MIX] = 2562e3; mu[PP_LP] = 2536e3;
+        for (int p : { PP_RING, PP_MIX, PP_LP }) { ok[p] = known[p] = true; var[p] = 100e3 * 100e3; }
+        const double split_took[3] = { 2.59e6 / 470.0, 2.93e6 / 470.0, 2.95e6 / 470.0 };
+        const pp_pick_out o = pp_pick(mu, var, ok, known, tonly, 1.0, split_took);
+        check("one card: the split runs its fastest variant (stream)", o.pick == PP_RING);
+        check("one card: the call's one-card side stays layer parallel", pp_one_card_pick(o) == PP_LP);
+    }
     {   // a grow turn's tail call (4 tokens) takes no rotation slot: the big calls see every option in turn
         int call = 0; std::string seen;
         for (int turn = 0; turn < 9; ++turn) {
