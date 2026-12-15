@@ -882,6 +882,10 @@ static inline pp_pick_out pp_pick(const double * mu, const double * var, const b
     pp_pick_out o;
     o.pick    = rls_voi_pick(mu, var, ok, PP_PATHS, R, &o.trial, known, tonly);
     o.best_mu = rls_argmin(mu, ok, PP_PATHS);
+    // a stream whose mean is no lower than the prompt chain's saves nothing and still copies whole layers: the chain (Inkling-2-Mini, every expert on the
+    // card, first call of 47 tokens: every mean 0, the tie went to the stream by its index, 1173 ms against the chain's 434, 2026-12-15)
+    if (!o.trial && o.pick == PP_RING && ok[PP_CHAIN] && mu[PP_CHAIN] <= mu[PP_RING]) { o.pick = PP_CHAIN; }
+    if (o.best_mu == PP_RING && ok[PP_CHAIN] && mu[PP_CHAIN] <= mu[PP_RING]) { o.best_mu = PP_CHAIN; }
     // the dense split ran this size: its pass teaches no one-card arm, so a stream variant drawn here is never answered (GLM 3.5 2026-11-25: mix and layer
     // parallel drawn at n=0 on every call, layer parallel 61.6 s against mix 59.9). The variant comes from the split passes measured per variant instead.
     if (split_took && (o.pick == PP_RING || o.pick == PP_MIX || o.pick == PP_LP)) {

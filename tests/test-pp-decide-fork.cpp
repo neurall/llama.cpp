@@ -195,6 +195,18 @@ int main() {
         check("cs short: the planner (no force) stays", pp_force_when_cs_short(nullptr, true) == nullptr);
         check("not short: a forced stream stays", strcmp(pp_force_when_cs_short("stream", false), "stream") == 0);
     }
+    {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
+        double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
+        bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, tonly[PP_PATHS] = {};
+        for (int p = 0; p < PP_PATHS; ++p) { mu[p] = 1e9; var[p] = 1.0; }
+        mu[PP_RING] = 0.0; mu[PP_CHAIN] = 0.0; mu[PP_DEC] = 42e3;
+        var[PP_RING] = 8448e3 * 8448e3; var[PP_CHAIN] = 966e3 * 966e3; var[PP_DEC] = 216e3 * 216e3;
+        ok[PP_RING] = ok[PP_CHAIN] = ok[PP_DEC] = true;
+        const pp_pick_out o = pp_pick(mu, var, ok, known, tonly, 1.0, nullptr);
+        check("tie: a stream no faster than the prompt chain loses to it", o.pick == PP_CHAIN && o.best_mu == PP_CHAIN);
+        mu[PP_RING] = -1.0;
+        check("tie: a lower stream mean still wins", pp_pick(mu, var, ok, known, tonly, 1.0, nullptr).best_mu == PP_RING);
+    }
     {   // a grow turn's tail call (4 tokens) takes no rotation slot: the big calls see every option in turn
         int call = 0; std::string seen;
         for (int turn = 0; turn < 9; ++turn) {
