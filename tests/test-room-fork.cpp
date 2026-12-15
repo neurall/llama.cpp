@@ -59,6 +59,17 @@ int main() {
         check(room_area_after_preheat(900 * MiB, 200 * MiB, 961 * MiB, st) == 961 * MiB, "preheat: never more than the probe's area");
         check(room_area_after_preheat(38 * MiB, 20 * MiB, 961 * MiB, 0) == 961 * MiB, "preheat: no blocks: the area stays");
     }
+    {   // the preheat's sizes
+        check(room_least_prompt_n() == 129 && poolx_room_class(room_least_prompt_n()) == 256, "preheat: the least prompt shape is 129 tokens (class 256)");
+        const std::vector<int32_t> a = room_preheat_sizes(512), b = room_preheat_sizes(128);
+        check(a.size() == 5 && a[0] == 129 && a[1] == 129 && a.back() == 1, "preheat: the prompt shape twice, ends on a decode call");
+        check(b.size() == 3 && b[0] == 2, "preheat: a micro-batch under the prompt shape: decode shapes only");
+        std::vector<poolx_room_lent> pend; std::vector<int64_t> seen, ran;
+        std::vector<int32_t> calls = { 2 };   // the probe decode (common_context_can_seq_rm) ran 2 tokens once before the preheat
+        calls.insert(calls.end(), a.begin(), a.end());
+        for (int32_t n : calls) { const int64_t c = poolx_room_class(n); if (std::find(seen.begin(), seen.end(), c) == seen.end() && std::none_of(pend.begin(), pend.end(), [&](const poolx_room_lent & q) { return q.cls == c; })) { pend.push_back({ c, 0 }); } ran = { c }; poolx_room_after_call(pend, seen, ran); }
+        check(pend.empty() && seen.size() == 3, "preheat: every class seen, nothing pending after it");
+    }
     fprintf(stderr, "rule:\n");
     const int n_new = failed(start_rule, plan_rule);
     fprintf(stderr, "old order (the pins' share at the start, the room grew after the plan):\n");

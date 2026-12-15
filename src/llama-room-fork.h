@@ -31,3 +31,14 @@ static inline size_t room_area_after_preheat(size_t held, size_t grow_max, size_
     return std::min(area, poolx_up(held + std::max(grow_max, step), step));
 }
 
+// The least prompt shape: the first token count whose class (poolx_room_class) lies past the classes up to 128 (exact, then steps of 8).
+static inline int64_t room_least_prompt_n() { int64_t n = 1; while (poolx_room_class(n) <= 128) { ++n; } return n; }
+// The preheat's call sizes, each twice (a class is seen after two calls, poolx_room_after_call): the least prompt shape when the micro-batch reaches it,
+// then 2 tokens (the probe decode ran it once) and 1. Ends on a decode call: the VRAM watch shrinks the tail area after a decode call.
+static inline std::vector<int32_t> room_preheat_sizes(uint32_t n_ubatch) {
+    std::vector<int32_t> v;
+    const int64_t p = room_least_prompt_n();
+    if (p <= (int64_t) n_ubatch) { v.insert(v.end(), { (int32_t) p, (int32_t) p }); }
+    v.insert(v.end(), { 2, 1, 1 });
+    return v;
+}
