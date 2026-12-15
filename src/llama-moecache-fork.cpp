@@ -25109,13 +25109,14 @@ int32_t llama_moe_cache_cpu_sat_threads_fork() {
 // from before its launch (not this thread behind the launch: a launch can stand behind a kernel that waits for the host, see ggml_sched_bell_thread):
 // the same host chain (the graph builder's expert_chain, same observation of the picks), the same RAM pool request for the missing experts, the same tables.
 // What a bell token does not do: upload a missing expert in the middle of its layer (llama_moe_cache_jit_fork). The uploads between tokens stay.
+#include "llama-bellwait-fork.h"
 struct bell_layer {
     void *         mem   = nullptr;   // the layer's ggml_bell, memory its card maps
     bool           tried = false;
     void         (*free_fn)(void *) = nullptr;
     ggml_context * tctx  = nullptr;
     ggml_tensor *  table = nullptr;   // "no expert is on a card": the host chain computes every pick it is given
-    uint32_t       seen  = 0;
+    bell_count_fork cnt;              // the rings this layer owes the host in the split under way (llama-bellwait-fork.h)
     int            cmp_n = 0, cmp_rows = 0, cmp_same = 0;   // --moe bell-cmp (bell_pool_cmp)
     double         cmp_diff = 0.0, cmp_ref = 0.0;
 };
@@ -25164,7 +25165,6 @@ static void bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * mi
 }
 
 #include "llama-bellpool-fork.h"
-#include "llama-bellwait-fork.h"
 extern "C" bool llama_bell_dots_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx2-fork.cpp: *dot / *dot2 nullptr where a type has none
 extern "C" bool llama_bell_dots512_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx512-fork.cpp: the AVX-512 VNNI kernels, on a CPU that has them
 
@@ -25703,6 +25703,7 @@ static void pred_poll() {
 }
 
 // ggml_bell_host_wait, reading the prediction bells while it spins, and with the way out of a launch that failed (llama-bellwait-fork.h): -1
+extern "C" GGML_API void ggml_backend_set_split_bell_arm_callback_fork(ggml_backend_split_bell_cb_t cb);   // ggml-backend.cpp: called before the launch of a split with bells
 extern "C" int ggml_backend_sched_bell_cancelled_fork(void);   // ggml-backend.cpp: the split's launch failed and what it had launched has ended
 static int bell_wait_polling(const ggml_bell * b, uint32_t seen, int64_t timeout_us) {
     const bool pred = !g_pred_armed.empty();
@@ -25722,22 +25723,23 @@ static bool bell_serve(bell_chain & c) {
     const hot_scope hot;
     bell_layer & bl = g_bell_layers[c.pub];
     ggml_bell * b = c.b;
-    const int rang = bell_wait_polling(b, bl.seen, 10 * 1000 * 1000);
+    const uint32_t want = bell_count_next(bl.cnt);   // this node's ring: a looped layer rings once a visit
+    const int rang = bell_wait_polling(b, want - 1, 10 * 1000 * 1000);
     if (rang < 0) {
-        LLAMA_LOG_WARN("moe-cache: bell: the launch failed before layer %d rang (seq %u): its bells are not waited for, the call runs again\n", c.pub->il, (unsigned) bl.seen);
+        LLAMA_LOG_WARN("moe-cache: bell: the launch failed before layer %d rang (seq %u): its bells are not waited for, the call runs again\n", c.pub->il, (unsigned) want);
         return false;
     }
     if (!rang) {
-        LLAMA_LOG_ERROR("moe-cache: bell: layer %d did not publish its picks within 10 s (seq %u)\n", c.pub->il, (unsigned) bl.seen);
+        LLAMA_LOG_ERROR("moe-cache: bell: layer %d did not publish its picks within 10 s (waited for seq %u)\n", c.pub->il, (unsigned) want);
         for (const auto & o : g_bell_chains) {   // every bell of this graph build: which layers rang, and which card waits for rows
             const bell_layer & ol = g_bell_layers[o.pub];
             // straight to stderr: the log's own thread does not get to these lines before the abort below
-            fprintf(stderr, "moe-cache: bell: layer %d: seq %u (served %u), flag %u, missing %d, rows step over for seq %d%s\n", o.pub->il, (unsigned) o.b->seq, (unsigned) ol.seen,
+            fprintf(stderr, "moe-cache: bell: layer %d: seq %u (served %u), flag %u, missing %d, rows step over for seq %d%s\n", o.pub->il, (unsigned) o.b->seq, (unsigned) ol.cnt.seen,
                     (unsigned) o.b->flag, (int) o.b->n_miss, (int) o.b->rows_seq, (uint32_t) o.b->rows_seq != o.b->seq ? "  <- the card is in or before this layer's rows step" : "");
         }
         GGML_ABORT("moe-cache: bell: a layer never rang");
     }
-    bl.seen = b->seq;
+    if (!bell_count_take(bl.cnt, b->seq)) { return true; }   // an earlier node of the split served the card's newest ring: the ones between had no misses
     // the picks of every token of the call (an MTP verify call rings once with all of them): the chain was built for that many tokens
     const int32_t n_pick = ggml_bell_picks(b);
     GGML_ASSERT(b->n_tok == c.x->ne[2] && n_pick <= GGML_BELL_MAX_PICKS && "moe-cache: bell: the card rang with another token count than the host chain's");
@@ -25768,7 +25770,7 @@ static bool bell_serve(bell_chain & c) {
         for (int i = 0; i < n_pick && !pooled; ++i) {
             if (miss[i] >= 0) { memcpy((char *) ggml_bell_rows(b) + (size_t) i * row, (const char *) c.out->data + (size_t) i * row, row); }
         }
-        ggml_bell_host_done(b, bl.seen);
+        ggml_bell_host_done(b, bl.cnt.seen);
         if (bt_on) {
             static int64_t s_comp = 0, s_copy = 0, s_miss = 0, s_n = 0, s_hist[5] = {0}, s_fetch = 0;
             s_fetch += t_bell_fetch_us;
@@ -25807,6 +25809,20 @@ static void bell_count(const ggml_bell * b, int il) {
     t.data = (void *) b->ids;
     char name[64]; snprintf(name, sizeof(name), "blk.%d.ffn_gate_exps.weight", il);
     cb(name, &t, nullptr, ud);
+}
+
+// on the scheduler thread, before a split with bells launches (ggml-backend.cpp): none of its bells has rung yet and every bell of the splits before it was
+// served, so each layer's count of the rings it owes starts at its card's seq now
+static void bell_split_arm(ggml_backend_t backend, ggml_cgraph * graph, void * ud) {
+    GGML_UNUSED(backend); GGML_UNUSED(ud);
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        const ggml_tensor * t = ggml_graph_node(graph, i);
+        if (t->op != GGML_OP_MOE_BELL || t->op_params[2]) { continue; }   // a count-only bell does not ring
+        void * b; memcpy(&b, t->op_params, sizeof(b));
+        for (const auto & c : g_bell_chains) {
+            if ((void *) c.b == b) { bell_count_arm(g_bell_layers[c.pub].cnt, c.b->seq); break; }
+        }
+    }
 }
 
 static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud) {
@@ -25907,6 +25923,7 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     if (!g_bell_on) {
         g_bell_on = true;
         ggml_backend_set_split_bell_callback(bell_split_cb, nullptr);
+        ggml_backend_set_split_bell_arm_callback_fork(bell_split_arm);
         LLAMA_LOG_WARN("moe-cache: bell on (--moe bell=1): a decode layer meets the host through %zu bytes of mapped memory (calls of up to %d tokens), a card's layers are one graph\n",
                        ggml_bell_size_t((int32_t) n_used, (int32_t) n_embd, n_tok_max), (int) n_tok_max);
     }
@@ -25980,6 +25997,7 @@ void llama_moe_cache_bell_expand_fork(ggml_cgraph * gf) {
 }
 
 static void bell_free_all() {
+    ggml_backend_set_split_bell_arm_callback_fork(nullptr);
     ggml_backend_set_split_bell_callback(nullptr, nullptr);
     g_bell_on = false;   // a model loaded later in this process sets it again
     if (g_bell_n_graphs > 0) {

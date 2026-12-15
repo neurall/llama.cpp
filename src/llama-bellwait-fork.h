@@ -28,3 +28,24 @@ static inline int bell_wait_fork(const volatile uint32_t * seq, uint32_t seen, i
     }
     return 1;
 }
+
+// the rings one layer owes the host in a split. A layer can ring several times a split (a looped layer's visits: Inkling 2's layers 6-17 three times a
+// token), and the card does not wait at a ring without misses, so it can be a whole visit ahead of the host. The host took the card's newest seq as the
+// one it served: a later node of the same layer then waited for a ring the card had already made, 10 s, and the process aborted ("bell: a layer never
+// rang", W10 Inkling 12k request 2, on the builds before and after the pool series, 2026-12-15). Now each node waits for its own ring, counted from the
+// split's start (bell_count_arm, on the scheduler thread before the launch: none of the split's bells has rung yet, and every bell of the splits before
+// it was served), and serves the card's newest ring unless an earlier node of the split served it already.
+struct bell_count_fork {
+    uint32_t want = 0;   // the seq of the ring the node being served waits for
+    uint32_t seen = 0;   // the seq the host served last
+};
+static inline void bell_count_arm(bell_count_fork & c, uint32_t seq) { c.want = seq; }
+// the node's ring: the wait ends once the card's seq moved on from the value returned minus 1 (the node before waited for that ring)
+static inline uint32_t bell_count_next(bell_count_fork & c) { return ++c.want; }
+// after the wait, with the card's seq read once: true when the card's newest ring is still to serve. False: an earlier node served it, the rings between
+// had no misses (the card would have waited at one) and need nothing
+static inline bool bell_count_take(bell_count_fork & c, uint32_t seq) {
+    if (seq == c.seen) { return false; }
+    c.seen = seq;
+    return true;
+}

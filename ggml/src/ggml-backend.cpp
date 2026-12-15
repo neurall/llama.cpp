@@ -1881,6 +1881,7 @@ void ggml_backend_set_split_callback(ggml_backend_split_cb_t cb, void * user_dat
 // The thread sleeps between splits: it is woken before the launch, and the first bell rings only after the launch and the layer's attention.
 static ggml_backend_split_bell_cb_t g_split_bell_cb = NULL;
 static void *                       g_split_bell_ud = NULL;
+static ggml_backend_split_bell_cb_t g_split_bell_arm_cb = NULL;   // fork: on this thread, before the launch of a split with bells (llama-moecache-fork.cpp bell_split_arm)
 
 // fork: where the scheduler thread's time goes in big graphs (one line every 8 of them, the decode's 1000-split graphs): launches, waits for the bell thread
 static int64_t g_sched_tl_fork = 0, g_sched_tb_fork = 0;
@@ -1921,6 +1922,7 @@ static ggml_sched_bell_thread * g_bell_thread = nullptr;
 // fork: the launch of the split the bell thread serves failed, and what it had launched has ended: no further bell of it rings (the host's wait reads it,
 // src/llama-bellwait-fork.h). Set and cleared by the thread that launches, around its wait for the bell thread.
 static std::atomic<int> g_bell_cancel_fork{0};
+extern "C" GGML_API void ggml_backend_set_split_bell_arm_callback_fork(ggml_backend_split_bell_cb_t cb) { g_split_bell_arm_cb = cb; }
 extern "C" GGML_API int ggml_backend_sched_bell_cancelled_fork(void) { return g_bell_cancel_fork.load(std::memory_order_relaxed); }
 
 static bool ggml_sched_split_has_bell(const struct ggml_cgraph * g) {
@@ -5875,6 +5877,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             const bool bells = g_split_bell_cb && ggml_sched_split_has_bell(&split->graph);
             if (bells) {
                 if (!g_bell_thread) { g_bell_thread = new ggml_sched_bell_thread; g_bell_thread->thread = std::thread([] { g_bell_thread->run(); }); }
+                if (g_split_bell_arm_cb) { g_split_bell_arm_cb(split_backend, &split->graph, g_split_bell_ud); }   // nothing of the split has rung: the host's ring counts start here
                 g_bell_thread->post(split_backend, &split->graph);
             }
             if (nan_mode == 2 && sched->n_splits >= ggml_sched_nan_min_splits() &&
