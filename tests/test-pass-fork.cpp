@@ -542,6 +542,29 @@ static void test_missing_rate_not_free() {
     report("an upload at a known rate", std::fabs(ppx_upload_us(12e9, 12.0) - 1e6) < 1e-6);
 }
 
+static void test_rising_floor() {
+    printf("a floor that can rise: the lower envelope of one-sided noisy samples, following the machine when it gets slower or faster\n");
+    std::mt19937_64 rng(5);
+    std::exponential_distribution<double> ex(1.0);
+    const double v = 1000.0, s = 50.0;   // true value, mean excess (the chain's compute per token and its contention noise, us; any scale works: all relative)
+    ppx_floor f;
+    double err = 0.0; int cnt = 0;
+    for (int i = 0; i < 10000; ++i) { ppx_floor_add(f, v + s * ex(rng)); if (i >= 100) { err += f.m - v; ++cnt; } }
+    report("steady machine: the floor's mean error stays under the mean excess (it tracks the envelope, not the mean)", err / cnt < s, fmt("%.1f vs %.1f", err / cnt, s));
+    ppx_floor g = f;
+    ppx_floor_add(g, 1.6 * v);
+    report("one outlier does not move it", g.m == f.m);
+    int took = -1;
+    for (int i = 0; i < 2000 && took < 0; ++i) { ppx_floor_add(g, 1.6 * v + s * ex(rng)); if (g.m >= 1.6 * v) { took = i + 1; } }
+    report("60% slower: the floor follows", took > 1 && took < 2000, fmt("after %d samples", took));
+    double err2 = 0.0; for (int i = 0; i < 1000; ++i) { ppx_floor_add(g, 1.6 * v + s * ex(rng)); err2 += g.m - 1.6 * v; }
+    report("and then tracks the new envelope", err2 / 1000.0 < s, fmt("%.1f", err2 / 1000.0));
+    ppx_floor_add(g, 0.7 * v);
+    report("faster: it falls at once", g.m == 0.7 * v);
+    ppx_floor z; ppx_floor_add(z, 0.0); ppx_floor_add(z, -1.0);
+    report("no sample, a 0 or a negative: no floor (0)", z.m == 0.0);
+}
+
 static void test_compute_known() {
     printf("the compute a call is priced with: the first known figure, never a silent 0\n");
     report("stream measured wins", ppx_compute_known(5.0, 7.0, 9.0) == 5.0);
@@ -707,6 +730,7 @@ int main(int argc, char ** argv) {
     test_missing_rate_not_free();
     test_bisect_cells();
     test_compute_known();
+    test_rising_floor();
     test_no_zone_cap();
     test_no_zone_floor();
     test_call_lend_keep();

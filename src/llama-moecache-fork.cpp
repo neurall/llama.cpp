@@ -22315,6 +22315,7 @@ static void pp_inv(const char * name, const std::string & text) {
 // a path's estimator, initialised at its first use: th0 = (0, compute per token measured, attention per token and cell measured, upload coefficient 1)
 // (both 0 until a stream pass measured them: a zero prior gets its uncertainty from the first call, rls_prime); a stored posterior of this build replaces it
 static std::string pp_path_name(int p);
+static ppx_floor g_pp_c_chain_f;                   // its estimator: a floor that rises when the machine got slower (ppx_floor); g_pp_c_chain mirrors its value
 static double g_pp_c_chain = 0.0;                 // compute per token bounded by the prompt chain before a stream pass measured it: a chain pass's time past its upload, the least seen (us)
 static double g_pp_rls_c[PP_PATHS] = {};          // the compute per token an arm's prior was built from
 // compute per token, the best known: the stream's measured, else the chain's bound, else the card's weight read rate over a token's expert bytes
@@ -22360,6 +22361,7 @@ static std::string pp_path_name(int p) {
 // prompt time so far, less what tries lost already: a small call soon, a big one after enough work to pay for it. A loss is taken back at the next call of that size (the measured times decide).
 // --moe pp-try=0: every size tries, as before.
 static double g_pp_total_us = 0.0, g_pp_lost_us = 0.0;
+static ppx_floor g_pp_wait_f[32];   // per size: the router wait's estimator (ppx_floor); g_pp_wait_us mirrors their values
 static double g_pp_wait_us[32] = {}, g_pp_up_call = 0.0;   // per size: the least a prompt chain pass spent on top of its upload and compute, waiting for the router's ids (0 = no sample); the call's calculated upload
 static bool pp_try_ok(double known_us) {
     static const char * const o = moe_opt("pp-try");
@@ -23555,11 +23557,15 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
             if (path == PP_CHAIN && n1 >= PP_MIN_BATCH && n1 >= 0.8 * phi_n && n1 <= 1.25 * phi_n) {
                 const double rest = std::max(1.0, took - g_pp_up_call);   // the pass past its upload: the router's wait and the compute
                 if (g_pp_c_us > 0.0) {
-                    double & w = g_pp_wait_us[pp_bucket(n1)];
-                    const double got = std::max(1.0, rest - g_pp_c_us * n1);
-                    w = w > 0.0 ? std::min(w, got) : got;
+                    // the compute at the cells this call's passes read (c0 + a x cells, the fit's own x): with c0 alone a late pass of a long prompt counted its
+                    // attention as router wait
+                    const double x_mid = g_pp_n > 0 ? g_pp_xc / (double) g_pp_n : (double) g_pp_cells;
+                    const int bk = pp_bucket(n1);
+                    ppx_floor_add(g_pp_wait_f[bk], std::max(1.0, rest - (g_pp_c_us + g_pp_a_us * x_mid) * n1));
+                    g_pp_wait_us[bk] = g_pp_wait_f[bk].m;
                 } else {   // no stream measured the compute yet: the rest bounds it (as a wait it would be counted twice once a stream measures the compute)
-                    g_pp_c_chain = g_pp_c_chain > 0.0 ? std::min(g_pp_c_chain, rest / n1) : rest / n1;
+                    ppx_floor_add(g_pp_c_chain_f, rest / n1);
+                    g_pp_c_chain = g_pp_c_chain_f.m;
                 }
             }
             const uint64_t pk = g_ppc_picked.exchange(0), pa = g_ppc_all.exchange(0), pm = g_ppc_miss.exchange(0);

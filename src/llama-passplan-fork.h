@@ -83,6 +83,44 @@ static inline double ppx_rate_known(double own, const std::vector<double> & othe
 static inline double ppx_compute_known(double stream_us, double chain_us, double calc_us) {
     return stream_us > 0.0 ? stream_us : chain_us > 0.0 ? chain_us : calc_us > 0.0 ? calc_us : -1.0;
 }
+// A floor that can rise (bughotspots.md, design 2026-12-15): the lower envelope of samples that are the true value plus a one-sided excess (contention, an
+// upload running past its estimate). The least sample is the estimate while the machine stays the same; when it gets slower every new sample is above the
+// old floor, and a floor that only falls stays optimistic for good. Here it rises when a run of samples above the usual excess is too long to be chance:
+// a sample is far when its excess over the floor is above the mean excess d; far samples come with p = (f + 1) / (n + 2) (Laplace); a run of L in a row
+// is expected less than once over the n samples seen when n x p^L < 1, so the floor rises to the run's least sample once the run reaches
+// L = floor(ln n / ln(1 / p)) + 1. A sample under the floor lowers it at once. Every number comes from the samples: no window, decay or threshold.
+struct ppx_floor {
+    double m = 0.0;        // the floor (0: no sample yet)
+    double d = 0.0;        // mean excess over the floor
+    double n = 0.0, f = 0.0;   // samples and far samples since the floor was last raised
+    int    run = 0;        // the current run of far samples
+    double run_min = 0.0;  // and its least sample
+};
+static inline int ppx_floor_run_needed(const ppx_floor & s) {
+    const double p = (s.f + 1.0) / (s.n + 2.0);
+    return s.n <= 1.0 ? 1 : (int) std::floor(std::log(s.n) / std::log(1.0 / p)) + 1;
+}
+static inline void ppx_floor_add(ppx_floor & s, double y) {
+    if (!(y > 0.0) || !std::isfinite(y)) { return; }
+    if (s.n == 0.0) { s = ppx_floor(); s.m = y; s.n = 1.0; return; }
+    if (y <= s.m) {   // a new least sample: the excesses are measured from it now (each grows by the drop), this one's is 0
+        s.d += s.m - y;
+        s.m = y; s.n += 1.0; s.d += (0.0 - s.d) / s.n;
+        s.run = 0;
+        return;
+    }
+    const double e = y - s.m;
+    const bool far = e > s.d;
+    s.n += 1.0; s.d += (e - s.d) / s.n;
+    if (!far) { s.run = 0; return; }
+    s.f += 1.0;
+    s.run_min = s.run > 0 ? std::min(s.run_min, y) : y;
+    s.run++;
+    if (s.run >= ppx_floor_run_needed(s)) {   // too long for chance: the machine changed; start again from the run's least sample
+        const double m = s.run_min;
+        s = ppx_floor(); s.m = m; s.n = 1.0;
+    }
+}
 // an upload of `bytes` at `gbs` GB/s, us; -1 when the rate is missing (never 0: a missing rate is not a free upload)
 static inline double ppx_upload_us(double bytes, double gbs) { return gbs > 0.0 ? std::max(0.0, bytes) / (gbs * 1e3) : -1.0; }
 
