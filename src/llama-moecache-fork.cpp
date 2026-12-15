@@ -1632,31 +1632,88 @@ static bool cs_release_on() {   // --moe cs-release=0: an entry's blocks are fre
 // the KV zone reach; false when a size class would hold less than one entry there. cs_ring_apply puts it in force (between prompt calls: nothing of the ring in flight).
 static const int cs_cand[] = { 1, 2, 3, 4, 6, 8 };
 static int cs_chunks_max() { return std::max(cs_cand[sizeof(cs_cand) / sizeof(cs_cand[0]) - 1], cs_forced()); }   // the most chunks a call cuts a layer into: a shadow per chunk
-static bool cs_ring_floor(const moe_cache::alias_pool & ap, int N, size_t & fe, const char ** why = nullptr) {
+static bool cs_ring_floor(const moe_cache::alias_pool & ap, int N, size_t & fe, const char ** why = nullptr, size_t tail_end = 0) {
     if (ap.rcls.empty() || N <= 0) { return false; }
     // Nothing is set aside for the stream (user 2026-11-13: "you just introduced staging under different name"): the lend and the KV zone stop only one entry of the
     // largest class (plus two of the largest blocks: a grid block across the floor) short of the tail, the least the stream needs to place an entry at all; every further
     // block it takes from the cache itself (cs_layer: free, then its own computed writes, then cached experts by value). Was two entries of the most common class.
     if (why) { *why = "one entry of the largest class, the least the stream needs; further blocks come from the cache"; }
-    return ppx_ring_floor(ap.rcls, ap.segs, ap.tail_end, N, fe);
+    return ppx_ring_floor(ap.rcls, ap.segs, tail_end ? tail_end : ap.tail_end, N, fe);
 }
-static void cs_ring_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t fe) {
-    ap.floor_end = fe;
-    ap.cs_byte   = fe;
+// ---- The pool map's region bounds: one record, one writer (llama-poolalloc-fork.h poolx_bounds; user 2026-12-15 "single source of truth") ----
+// Every actor that moves the ring's floor, the ring's end or the tail area (the build, a call's chunk count, the rest ring, the tail-area shrink) hands the whole
+// new record to pool_map_set: it is checked against the KV zone and every class's ring (a refusal says why and keeps the map as it was), then every field that
+// follows from it is written here and nowhere else. No block changes owner when a bound moves (the lend and the zone stay in front of the floor, the check makes
+// sure; the ring and the tail area are both cached experts), so nothing waits at the door.
+static poolx_bounds pool_map_bounds(const moe_cache::alias_pool & ap) {
+    poolx_bounds b;
+    b.ring_n = ap.rcls.empty() ? 0 : std::max(1, g_cs_n.load(std::memory_order_relaxed));
+    b.floor_end = ap.floor_end; b.tail_end = ap.tail_end; b.vol_lo = ap.vol_lo; b.room_lo = std::min(ap.room_lo, ap.room_lo_want); b.tail_real = ap.tail_real;
+    return b;
+}
+static const char * pool_map_check(const moe_cache::alias_pool & ap, const poolx_bounds & b) {
+    return poolx_bounds_check(ap.rcls, ap.segs, b, poolx_kv_end(ap));
+}
+// mc->mtx held by the caller
+static void pool_map_write_locked(moe_cache * mc, moe_cache::alias_pool & ap, const poolx_bounds & b) {
+    size_t home_end = 0;   // the lend's reach without a KV zone: the homes' end, in front of the tail area
+    for (const auto & sg : ap.segs) { if (sg.n > 0) { home_end = std::max(home_end, sg.base + (size_t) sg.n * sg.B); } }
+    ap.floor_end = b.floor_end;
+    ap.cs_byte   = b.floor_end;
+    ap.tail_end  = b.tail_end;
+    ap.vol_lo    = b.vol_lo;
+    ap.span_full = std::min(home_end, b.vol_lo);
+    if (ap.room_max > 0) { ap.room_max = std::min(ap.room_max, b.tail_real - b.vol_lo); }
     // the stream writes over the class's whole cache (ring_lo 0), not only behind the floor: the floor only keeps the lend and the KV out of its last entry's room.
     // cs_tail_lo: the class's first block behind the floor, the stream's upload area with --moe cs-tail (a class without a layer on the card has no grid base here: none)
     for (const auto & rc : ap.rcls) {
-        mc->pool[rc.pcls].ring_lo = 0;
-        mc->pool[rc.pcls].cs_tail_lo = rc.members == 0 ? INT32_MAX : fe > rc.gbase ? (int32_t) std::min<size_t>((size_t) rc.gn, (fe - rc.gbase + rc.B - 1) / rc.B) : 0;
+        auto & ps = mc->pool[rc.pcls];
+        ps.ring_lo = 0;
+        ps.cs_tail_lo = poolx_bounds_tail_lo(rc, b);
+        if (rc.members > 0) { ps.ring_hi = poolx_bounds_ring_hi(rc, b); }   // a foreign class's grid is its own card's
     }
+}
+static bool pool_map_set(moe_cache * mc, moe_cache::alias_pool & ap, const poolx_bounds & b, const char * who) {
+    if (const char * why = pool_map_check(ap, b)) {
+        LLAMA_LOG_WARN("moe-cache: pool map on %s: %s refused, %s (floor %.1f, ring end %.1f, tail area %.1f, CUDA's room %.1f, pool end %.1f MiB, %d chunks; KV zone "
+                       "ends %.1f MiB); the map stays as it was\n", ggml_backend_dev_name(ap.dev), who, why, b.floor_end / 1048576.0, b.tail_end / 1048576.0,
+                       b.vol_lo / 1048576.0, b.room_lo / 1048576.0, b.tail_real / 1048576.0, b.ring_n, poolx_kv_end(ap) / 1048576.0);
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mc->mtx);
+    pool_map_write_locked(mc, ap, b);
+    return true;
+}
+// the map's bounds of every card for a layer in N chunks (the ring's floor at the cards' tail ends); false with the reason in *why when a card cannot hold it
+static bool pool_map_ring(moe_cache * mc, int N, std::vector<poolx_bounds> & out, const char ** why = nullptr) {
+    out.clear();
+    for (auto & ap : mc->alias) {
+        poolx_bounds b = pool_map_bounds(ap);
+        if (!ap.rcls.empty()) {
+            b.ring_n = N;
+            if (!cs_ring_floor(ap, N, b.floor_end)) { if (why) { *why = "a class holds less than one chunk of a layer"; } return false; }
+            if (const char * w = pool_map_check(ap, b)) { if (why) { *why = w; } return false; }
+        }
+        out.push_back(b);
+    }
+    return true;
+}
+// a trial of the bounds (pricing a chunk count before it is picked: the caps, the lend potential and the slot fit read the map): set for the length of fn on the
+// decode thread, the only thread that reads the floor, then the map as it was. Under no lock: fn takes the cache's locks itself
+template <class F> static void pool_map_try(moe_cache * mc, const std::vector<poolx_bounds> & b, F && fn) {
+    std::vector<size_t> old;
+    for (auto & ap : mc->alias) { old.push_back(ap.floor_end); }
+    for (size_t k = 0; k < mc->alias.size() && k < b.size(); ++k) { mc->alias[k].floor_end = b[k].floor_end; }
+    fn();
+    for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
 }
 // every card's ring for a layer in N chunks, and N for the graphs; false (nothing changed) when a card cannot hold it
 static bool cs_apply(moe_cache * mc, int N) {
-    std::vector<size_t> fe(mc->alias.size(), 0);
-    for (size_t k = 0; k < mc->alias.size(); ++k) { if (!mc->alias[k].rcls.empty() && !cs_ring_floor(mc->alias[k], N, fe[k])) { return false; } }
+    std::vector<poolx_bounds> b;
+    if (!pool_map_ring(mc, N, b)) { return false; }
     {
         std::lock_guard<std::mutex> lock(mc->mtx);
-        for (size_t k = 0; k < mc->alias.size(); ++k) { if (!mc->alias[k].rcls.empty()) { cs_ring_apply(mc, mc->alias[k], fe[k]); } }
+        for (size_t k = 0; k < mc->alias.size(); ++k) { if (!mc->alias[k].rcls.empty()) { pool_map_write_locked(mc, mc->alias[k], b[k]); } }
     }
     g_cs_n.store(N, std::memory_order_relaxed);
     mc->cs_rest = false;
@@ -9713,16 +9770,18 @@ static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t 
         return;
     }
     const size_t old = ap.vol_lo;
-    {
-        std::lock_guard<std::mutex> lock(mc->mtx);
-        ap.vol_lo = lo;
-        if (ap.tail_end == old)  { ap.tail_end = lo; }
-        if (ap.floor_end == old) { ap.floor_end = lo; ap.cs_byte = lo; }   // no ring (staging): the floor was the area's start
-        if (ap.span_full == old) { ap.span_full = lo; }
-        ap.room_max = std::min(ap.room_max, ap.tail_real - lo);
-        for (const auto & rc : ap.rcls) { if (rc.members > 0) { mc->pool[rc.pcls].ring_hi = ppx_ring_hi(rc, lo); } }
-        mc->cs_rest = false;
+    // through the map (it was five fields by hand, the ring's floor left where the old tail end put it): the ring ends at the new start, its floor for the chunk
+    // count in force is taken at that end; with no ring (staging) the floor was the area's start and moves with it
+    poolx_bounds b = pool_map_bounds(ap);
+    b.vol_lo = b.tail_end = lo;
+    if (!ap.rcls.empty() && !cs_ring_floor(ap, b.ring_n, b.floor_end, nullptr, lo)) {
+        LLAMA_LOG_WARN("moe-cache: tail area on %s stays %.0f MiB: a class would hold less than one chunk of a layer in the ring at %d chunks\n", ggml_backend_dev_name(ap.dev),
+                       area / 1048576.0, b.ring_n);
+        return;
     }
+    if (ap.rcls.empty() && b.floor_end == old) { b.floor_end = lo; }
+    if (!pool_map_set(mc, ap, b, "the tail-area shrink")) { return; }
+    mc->cs_rest = false;
     LLAMA_LOG_WARN("moe-cache: tail area on %s after every shape ran: %.0f -> %.0f MiB (CUDA holds %.0f MiB, the largest first run grew it %.0f MiB); %.0f MiB join the lend, "
             "the KV zone and the ring\n", ggml_backend_dev_name(ap.dev), area / 1048576.0, (ap.tail_real - lo) / 1048576.0, held / 1048576.0, grow / 1048576.0,
             (lo - old) / 1048576.0);
@@ -15071,7 +15130,9 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         ring_n = cs_forced();
                         if (ring_n <= 0) { for (int c : cs_cand) { if (cs_ring_floor(ap, c, fe)) { ring_n = c; } } }
                         GGML_ASSERT(ring_n > 0 && cs_ring_floor(ap, ring_n, fe, &ring_why) && "moe-cache: the ring reserve holds less than one layer (or chunk) of a class");
-                        cs_ring_apply(mc, ap, fe);
+                        poolx_bounds b0 = pool_map_bounds(ap);
+                        b0.ring_n = ring_n; b0.floor_end = fe;
+                        GGML_ASSERT(pool_map_set(mc, ap, b0, "the build's ring") && "moe-cache: the pool map refused the build's bounds");
                         std::string fit;
                         for (const auto & rc : ap.rcls) { fit += tr_fmt("%s%d of %d", fit.empty() ? "" : ", ", ppx_ring_hi(rc, ap.tail_end) - mc->pool[rc.pcls].ring_lo, (rc.E + ring_n - 1) / ring_n); }
                         LLAMA_LOG_WARN("moe-cache: block pool on %s: nothing set aside for the stream; the graph and the KV zone stop %.0f MiB short of the tail (%s%s; the stream's blocks per class, the whole cache, against a layer%s: %s), up to %.0f MiB\n",
@@ -15096,9 +15157,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 if (edge < ap.floor_end) { ap.floor_end = edge; moved = true; }
                             }
                         }
-                        ap.cs_byte = ap.floor_end;
+                        poolx_bounds b0 = pool_map_bounds(ap);
+                        b0.ring_n = 0;
+                        GGML_ASSERT(pool_map_set(mc, ap, b0, "the build's floor") && "moe-cache: the pool map refused the build's bounds");
                     }
-                    ap.span_full = ap.span;
                     kv_tail_bind(mc, ap);
                     if (mc->v2.on) {   // the heap: [0, floor_end) and the tail area by heat, [floor_end, tail_end) the landing area (the stream's reserve)
                         auto & v = mc->v2;
@@ -22868,25 +22930,25 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     uint32_t cap[NC];
     int      extra[NC];
     double   us[NC];
-    std::vector<size_t> old;
-    for (const auto & a : mc->alias) { old.push_back(a.floor_end); }
+    std::string map_why;   // why the map refused a candidate's bounds (said with the pick, or with the line below when none can be applied)
     for (int i = 0; i < NC; ++i) {
         cap[i]   = 0;
         extra[i] = ppx_extra_entries(cs_cand[i], share);
-        std::vector<size_t> fe(mc->alias.size(), 0);
-        bool ok = true;
-        for (size_t k = 0; k < mc->alias.size() && ok; ++k) { fe[k] = old[k]; ok = mc->alias[k].rcls.empty() || cs_ring_floor(mc->alias[k], cs_cand[i], fe[k]); }
-        if (!ok) { continue; }
-        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = fe[k]; }   // the caps below read the floor
-        for (const auto & a : mc->alias) {
-            if (a.kvt.empty()) { continue; }
-            // the KV of the call's end and a decode graph's lend fit in front of this ring, or the candidate cannot run
-            size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
-            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-            if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
-        }
-        const uint32_t c = ok ? cs_cap(mc, n, ub, cells_end, cs_cand[i]) : 0;
-        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
+        std::vector<poolx_bounds> bt;
+        const char * why = nullptr;
+        if (!pool_map_ring(mc, cs_cand[i], bt, &why)) { map_why += format("%s%d: %s", map_why.empty() ? "" : "; ", cs_cand[i], why ? why : "?"); continue; }
+        uint32_t c = 0;
+        pool_map_try(mc, bt, [&] {   // the caps below read the floor
+            bool ok = true;
+            for (const auto & a : mc->alias) {
+                if (a.kvt.empty()) { continue; }
+                // the KV of the call's end and a decode graph's lend fit in front of this ring, or the candidate cannot run
+                size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+                for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+                if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
+            }
+            c = ok ? cs_cap(mc, n, ub, cells_end, cs_cand[i]) : 0;
+        });
         cap[i] = c;
     }
     double E = 0.0, R = 0.0, Mm = 0.0;
@@ -22946,8 +23008,8 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
                           a.floor_end / 1048576.0, a.vol_lo / 1048576.0, a.room_lo / 1048576.0, a.tail_real / 1048576.0,
                           b < 0 ? "" : ok ? format(", the pick's floor %.1f fits", fe / 1048576.0).c_str() : ", the pick's floor does not fit");
         }
-        LLAMA_LOG_WARN("moe-cache: stream of %u tokens to %zu cells: no chunk count %s, the ring stays at rest: %s\n", n, cells_end,
-                       b < 0 ? "has a pass that fits" : "could be applied on every card", why.c_str());
+        LLAMA_LOG_WARN("moe-cache: stream of %u tokens to %zu cells: no chunk count %s, the ring stays at rest: %s%s%s\n", n, cells_end,
+                       b < 0 ? "has a pass that fits" : "could be applied on every card", why.c_str(), map_why.empty() ? "" : "; the pool map refused ", map_why.c_str());
         return false;
     }
     std::string tab;
@@ -22988,41 +23050,38 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
     // as it is, llama-graph.cpp), so the ring keeps a card's share, not the whole layer (K3.1: 5.9 GB a layer did not fit a card's 4.7 GB, half of it does)
     static const int hold_opt = [] { const char * e = moe_opt("lm-split-hold"); return e ? atoi(e) : 1; }();   // --moe lm-split-hold=0: one entry a layer even under a split (NaN hunt)
     const int n_hold = hold_opt != 0 && cs_share(mc) < 1.0 ? std::max(1, mc->n_links) : 1;
-    std::vector<size_t> old;
-    for (const auto & a : mc->alias) { old.push_back(a.floor_end); }
-    std::vector<size_t> fe(mc->alias.size(), 0);
-    bool ok = true;
-    for (size_t k = 0; k < mc->alias.size() && ok; ++k) { fe[k] = old[k]; ok = mc->alias[k].rcls.empty() || cs_ring_floor(mc->alias[k], n_hold, fe[k]); }
+    std::vector<poolx_bounds> bt;
+    bool ok = pool_map_ring(mc, n_hold, bt);
     uint32_t c = 0;
-    if (ok) {
-        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = fe[k]; }
-        for (const auto & a : mc->alias) {
-            if (a.kvt.empty()) { continue; }
-            size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
-            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-            if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
-        }
-        c = ok ? cs_cap(mc, n, ub, cells_end, n_hold) : 0;
-        // under the hold's own floors (still in force here, as cs_cap saw them and as the slot will see them once cs_apply sets them): judged at the floors of
-        // before the hold, the 7008-token chunk passed and the slot refused it 7 ms later at the hold's floor of 7160 MiB (rel_ergo_t9, row 43371)
-        const auto clamp_fit = [&](const char * at) {
-            static const bool off = [] { const char * e = moe_opt("lm-clamp"); return e && atoi(e) == 0; }();   // --moe lm-clamp=0: the chunk as cs_cap gave it (bug-log 29 repro)
-            if (off) { return; }
-            if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
-                const uint32_t c0 = c;
-                for (auto & a : mc->alias) {
-                    size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
-                    for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-                    const size_t want = kvz_read_cells(cells, pad);
-                    while (c >= 64 && kvt_pass_cells(a, c, std::max(want, (size_t) a.kv_h)) < want) { c = c > 96 ? (c - 32) / 32 * 32 : 0; }
-                }
-                if (c != c0) {
-                    LLAMA_LOG_WARN("moe-cache: layer-major hold: chunk %u -> %u tokens: the KV zone of the call's end and the graph of a %u-token chunk do not fit together on a card (at %s)\n", c0, c, c0, at);
-                }
+    // under the hold's own floors (still in force here, as cs_cap saw them and as the slot will see them once cs_apply sets them): judged at the floors of
+    // before the hold, the 7008-token chunk passed and the slot refused it 7 ms later at the hold's floor of 7160 MiB (rel_ergo_t9, row 43371)
+    const auto clamp_fit = [&](const char * at) {
+        static const bool off = [] { const char * e = moe_opt("lm-clamp"); return e && atoi(e) == 0; }();   // --moe lm-clamp=0: the chunk as cs_cap gave it (bug-log 29 repro)
+        if (off) { return; }
+        if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
+            const uint32_t c0 = c;
+            for (auto & a : mc->alias) {
+                size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+                for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+                const size_t want = kvz_read_cells(cells, pad);
+                while (c >= 64 && kvt_pass_cells(a, c, std::max(want, (size_t) a.kv_h)) < want) { c = c > 96 ? (c - 32) / 32 * 32 : 0; }
             }
-        };
-        clamp_fit("the hold's floors");
-        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
+            if (c != c0) {
+                LLAMA_LOG_WARN("moe-cache: layer-major hold: chunk %u -> %u tokens: the KV zone of the call's end and the graph of a %u-token chunk do not fit together on a card (at %s)\n", c0, c, c0, at);
+            }
+        }
+    };
+    if (ok) {
+        pool_map_try(mc, bt, [&] {
+            for (const auto & a : mc->alias) {
+                if (a.kvt.empty()) { continue; }
+                size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+                for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+                if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
+            }
+            c = ok ? cs_cap(mc, n, ub, cells_end, n_hold) : 0;
+            clamp_fit("the hold's floors");
+        });
         clamp_fit("the floors before the hold");   // and as the cache stands now: whichever floor the slot reads, the chunk passes
     }
     g_lm_split_hold.store(false);

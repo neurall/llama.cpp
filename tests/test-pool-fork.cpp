@@ -55,7 +55,7 @@ struct tpool {
     std::vector<tseg> segs; std::vector<tps> ps; std::vector<int> kvt;
     size_t tail_end = 0, floor_end = 0, kv_fixed = 0, kv_h = 0, kv_row = 0, kv_start = 0, span = 0, want_b = 0;
     size_t draft_c = 0;   // the draft's compute area at the pool start (poolx_draft_area)
-    size_t room_max = 0, room_lo = 0, room_lo_want = 0, tail_real = 0;   // CUDA's room at the tail: [min(room_lo, room_lo_want), tail_real) when room_max > 0
+    size_t room_max = 0, room_lo = 0, room_lo_want = 0, tail_real = 0, vol_lo = 0;   // CUDA's room at the tail: [min(room_lo, room_lo_want), tail_real) when room_max > 0
 };
 // grids (--moe staging=0): a class's block grid runs on from its home to the pool's end; blocks past its home are -4 until the ring claims them
 static tpool make_pool(std::mt19937_64 & rng, bool with_zone_rows, bool grids = false) {
@@ -802,6 +802,32 @@ static void test_range_async() {
         if (mb == std::string::npos) { bad += " no pool_move_begin"; } else { fn_at(mc, mb + 13, body); if (body.find("other_join(") == std::string::npos) { bad += " pool_move_begin does not join"; } if (body.find("pool_hand_over(") == std::string::npos) { bad += " pool_move_begin does not wait for copy-outs over the moved bytes"; } }
         report("the door, VRAM: every take for a non-expert owner hands over after the copy-outs; every move joins the other contexts",
                bad.empty() && n_take >= 2, bad.empty() ? fmt("%d take sites", n_take) : bad);
+        bad.clear();
+        // the pool map's region bounds (user 2026-12-15: "single source of truth"): written by the map's one writer (pool_map_write_locked), its trial of a
+        // floor (pool_map_try) and the build before the map exists; the ring's write cursor cs_byte also by the stream's plan (cs_plan). The tail-area shrink, the
+        // chunk count and cs_pick's pricing each wrote them by hand (qni4 12k after the shrink: every pass on the resting ring, MoE x3)
+        int n_bound = 0;
+        for (const char * fld : { "vol_lo", "tail_end", "floor_end", "cs_byte", "span_full", "room_max", "ring_hi", "ring_lo", "cs_tail_lo" }) {
+            for (const char * pre : { ".", "->" }) {
+                const std::string pat = std::string(pre) + fld;
+                for (size_t at = mc.find(pat); at != std::string::npos; at = mc.find(pat, at + 1)) {
+                    size_t e = at + pat.size();
+                    if (isalnum((unsigned char) mc[e]) || mc[e] == '_') { continue; }
+                    while (mc[e] == ' ') { ++e; }
+                    const bool w = (mc[e] == '=' && mc[e + 1] != '=') || ((mc[e] == '+' || mc[e] == '-') && mc[e + 1] == '=');
+                    if (!w) { continue; }
+                    size_t b0 = at; while (b0 > 0 && (isalnum((unsigned char) mc[b0 - 1]) || mc[b0 - 1] == '_')) { --b0; }
+                    if (mc.compare(b0, at - b0, "b") == 0) { continue; }   // a bounds record being filled (poolx_bounds b), not the map
+                    const std::string f = fn_at(mc, at, body);
+                    n_bound++;
+                    if (f == "pool_map_write_locked" || f == "llama_moe_cache_init_fork" || (f == "pool_map_try" && std::string(fld) == "floor_end") ||
+                        (f == "cs_plan" && std::string(fld) == "cs_byte")) { continue; }
+                    bad += std::string(" ") + fld + " in " + f;
+                }
+            }
+        }
+        report("the pool map: its region bounds have one writer (pool_map_set), the build and the floor's trial aside", bad.empty() && n_bound >= 9,
+               bad.empty() ? fmt("%d writes", n_bound) : bad);
         bad.clear();
         if (gb.find("ggml_rampool_use_fork(") != std::string::npos || gb.find("ggml_rampool_get_fork(") != std::string::npos) { bad += " a bare pool source in ggml-backend.cpp"; }
         const size_t ca = gb.find("enum ggml_status ggml_backend_sched_graph_compute_async(");
@@ -2195,6 +2221,43 @@ static void test_dense_region() {
 }
 
 
+// the pool map's region bounds (2026-12-15): one record, checked as a whole before any actor applies it. Layout: Qwen3.8 IQ3_S at 8 GB simulated (2026-11-28,
+// tests/test-pass-fork.cpp test_ring_floor), seven classes back to back, each grid from its own base
+static void test_bounds_one_record() {
+    printf("Testing the pool map's region bounds (one record, checked whole: ring floor, ring end, tail area, CUDA's room):\n");
+    struct R { int32_t E, gn; size_t B, gbase; size_t members; };
+    struct S { size_t base; int n; size_t B; };
+    const size_t B[7] = { 1900800, 2663424, 1749888, 1511424, 2344320, 2201472, 1983744 };
+    const int    n[7] = { 112, 36, 108, 180, 324, 504, 540 };
+    const int    g[7] = { 1781, 1191, 1758, 1911, 1116, 843, 540 };   // each grid reaches over the classes behind its home
+    std::vector<R> rc; std::vector<S> sg; size_t base = 0;
+    for (int i = 0; i < 7; ++i) { rc.push_back({ 512, g[i], B[i], base, 1 }); sg.push_back({ base, n[i], B[i] }); base += (size_t) n[i] * B[i]; }
+    const size_t last = sg[6].base;   // the tail area: the last class's last 163 blocks (as on that card)
+    poolx_bounds b;
+    b.tail_real = base; b.vol_lo = b.tail_end = last + (size_t) (540 - 163) * B[6]; b.room_lo = b.tail_real; b.ring_n = 8;
+    b.floor_end = last + (size_t) (540 - 163 - 2 * 64 - 4) * B[6];   // 8 chunks of 512 experts: 64 blocks of the last class, plus two blocks, on its edge
+    report("a whole record passes", poolx_bounds_check(rc, sg, b, 0) == nullptr);
+    poolx_bounds x = b; x.floor_end = x.tail_end + B[6];
+    report("a floor behind the ring's end is refused", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    x = b; x.vol_lo += B[6];
+    report("a ring that does not end where the tail area starts is refused", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    report("a KV zone past the floor is refused", poolx_bounds_check(rc, sg, b, b.floor_end + 1) != nullptr);
+    x = b; x.floor_end += 4096;
+    report("a floor off its home's block edge is refused", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    x = b; x.ring_n = 1;
+    report("a ring that holds less than one chunk of a layer of each class is refused (1 chunk: 512 blocks of the last class)", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    x = b; x.room_lo = x.vol_lo - B[6];
+    report("CUDA's room in front of the tail area is refused", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    // the tail-area shrink: the area's start moves up 60 blocks; the ring's end and every class's ring_hi follow from the record alone
+    x = b; x.vol_lo = x.tail_end = b.tail_end + 60 * B[6];
+    report("the shrink's record passes, the floor kept", poolx_bounds_check(rc, sg, x, 0) == nullptr);
+    report("the last class's ring ends at the new start (377 -> 437 blocks)", poolx_bounds_ring_hi(rc[6], b) == 377 && poolx_bounds_ring_hi(rc[6], x) == 437);
+    report("a class whose grid ends in front of the tail area keeps its whole grid", poolx_bounds_ring_hi(rc[0], b) == 1781 && poolx_bounds_ring_hi(rc[0], x) == 1781);
+    report("the stream's upload start behind the floor is the floor's block", poolx_bounds_tail_lo(rc[6], b) == 540 - 163 - 2 * 64 - 4);
+    R foreign = rc[6]; foreign.members = 0;
+    report("a class without a layer on the card has no upload start", poolx_bounds_tail_lo(foreign, b) == INT32_MAX);
+}
+
 // bug-log 38 (user 2026-12-07: "if mechanism for growing shrinking is not using single source of truth poolmap fix it", "moves changes that pool map doesnt know
 // about is big problem and shall not happen"): the KV zone had three writers (kv_layout, the retype, kv_tail_bind), each setting the place, the blocks and the
 // views by hand, and the map left out a zone of rings only. Now one writer (kv_zone_commit) and these rules: the map, the gate and kvz_bad see a ring-only zone;
@@ -2298,6 +2361,7 @@ int main(int argc, char ** argv) {
     test_regress_room_keeps_while_cache_free();
     test_regress_guard_owner();
     test_regress_zone_one_writer();
+    test_bounds_one_record();
     n_failed += test_ring_grows();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);

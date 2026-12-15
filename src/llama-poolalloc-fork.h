@@ -604,7 +604,40 @@ template <class P> static std::vector<poolx_region> poolx_regions(const P & ap) 
     for (const auto & sg : ap.segs) {
         m.push_back({ "blocks", sg.pcls, sg.base, sg.base + (size_t) sg.n * sg.B });
     }
+    if (ap.floor_end < ap.tail_end) { m.push_back({ "ring", -1, ap.floor_end, ap.tail_end }); }
+    if (ap.vol_lo < ap.room_lo)     { m.push_back({ "tail", -1, ap.vol_lo, ap.room_lo }); }
+    if (ap.room_lo < ap.tail_real)  { m.push_back({ "room", -1, ap.room_lo, ap.tail_real }); }
     return m;
+}
+// The card's region bounds behind the lend and the KV zone, the map's one record of them (user 2026-12-15: "for all actors use single global function that
+// maintains track of who owns what, in poolmap"; they were loose fields written by the tail-area shrink, the ring's chunk count, the rest ring and the build's
+// driver shortfall, each by hand, and a consumer then failed silently: qni4 12k after the shrink ran every pass on the resting ring, MoE x3):
+//   [floor_end, tail_end)   the ring reserve: the lend and the KV zone stop at floor_end; the stream writes a layer's chunk behind it (ring_n chunks a layer)
+//   [vol_lo, tail_real)     the tail area: cached experts only, no stream, lend or KV; CUDA's own memory takes [room_lo, tail_real) of it
+// tail_end == vol_lo (the ring ends where the tail area starts). One writer applies them (pool_map_set); everyone else reads.
+struct poolx_bounds { int32_t ring_n = 0; size_t floor_end = 0, tail_end = 0, vol_lo = 0, room_lo = 0, tail_real = 0; };
+// the reason a bounds record cannot be applied, nullptr when it can. R: E, gn, B, gbase (a class under the ring); S: base, n, B (a home). used_end: where the lend
+// and the KV zone end now (they must stay in front of the floor). ring_n 0: no ring (staging), the floor is only checked for order and block edge.
+template <class R, class S> static const char * poolx_bounds_check(const std::vector<R> & rcls, const std::vector<S> & segs, const poolx_bounds & b, size_t used_end) {
+    if (b.floor_end > b.tail_end)                          { return "the ring's floor lies behind its end"; }
+    if (b.tail_end != b.vol_lo)                            { return "the ring does not end where the tail area starts"; }
+    if (b.vol_lo > b.room_lo || b.room_lo > b.tail_real)   { return "the tail area's start, CUDA's room and the pool's end are out of order"; }
+    if (used_end > b.floor_end)                            { return "the lend or the KV zone reaches past the ring's floor"; }
+    for (const auto & sg : segs) {
+        if (sg.B > 0 && b.floor_end > sg.base && b.floor_end < sg.base + (size_t) sg.n * sg.B && (b.floor_end - sg.base) % sg.B != 0) { return "the floor is not on a block edge of its home"; }
+    }
+    if (b.ring_n <= 0) { return nullptr; }
+    for (const auto & rc : rcls) {
+        const int32_t lo = b.floor_end > rc.gbase ? (int32_t) ((b.floor_end - rc.gbase + rc.B - 1) / rc.B) : 0;
+        if (poolx_ring_end(rc.gbase, rc.B, b.tail_end, rc.gn) - lo < (rc.E + b.ring_n - 1) / b.ring_n) { return "a class holds less than one chunk of a layer between the floor and the tail area"; }
+    }
+    return nullptr;
+}
+// what follows from a bounds record for one class (the only place these are derived): the ring's last block (in front of the tail area) and the stream's upload
+// area start behind the floor (cs_tail_lo; none for a class without a layer on the card)
+template <class R> static int32_t poolx_bounds_ring_hi(const R & rc, const poolx_bounds & b) { return poolx_ring_end(rc.gbase, rc.B, b.tail_end, rc.gn); }
+template <class R> static int32_t poolx_bounds_tail_lo(const R & rc, const poolx_bounds & b) {
+    return rc.members == 0 ? INT32_MAX : b.floor_end > rc.gbase ? (int32_t) std::min<size_t>((size_t) rc.gn, (b.floor_end - rc.gbase + rc.B - 1) / rc.B) : 0;
 }
 // The gate every write into an expert block consults first: nullptr when [lo, hi) is clear, else "zone" (and the region in *rlo / *rhi). No allocation.
 template <class P> static const char * poolx_gate_kind(const P & ap, size_t lo, size_t hi, size_t * rlo, size_t * rhi) {
