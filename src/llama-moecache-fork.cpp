@@ -9690,9 +9690,19 @@ static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
 static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t held, size_t grow) {
     if (mc->v2.on || ap.room_step == 0 || ap.room_max == 0 || ap.vol_lo != ap.room_base) { return; }   // once: the probe's area only
     const size_t area = ap.tail_real - ap.vol_lo, want = room_area_after_preheat(held, grow, area, ap.room_step);
-    if (want >= area) { return; }
-    const size_t lo = ap.room_base + (ap.tail_real - want - ap.room_base) / ap.room_step * ap.room_step;   // the area's own block grid, at least `want`
-    if (lo <= ap.vol_lo || lo > ap.room_lo || lo > ap.room_lo_want) { return; }   // CUDA holds (or was promised) more than that right now
+    const size_t lo = want >= area ? ap.vol_lo : ap.room_base + (ap.tail_real - want - ap.room_base) / ap.room_step * ap.room_step;   // the area's own block grid
+    static const char * const why[] = { "CUDA's use plus its largest growth fills the area", "CUDA holds more than that now", "a lend asked for more" };
+    const int r = want >= area || lo <= ap.vol_lo ? 0 : lo > ap.room_lo ? 1 : lo > ap.room_lo_want ? 2 : -1;
+    if (r >= 0) {   // said once per reason (W10 Qwen3.8 2026-12-15: no shrink, and no line said why)
+        static std::atomic<unsigned> said { 0 };
+        const char * skip = why[r];
+        if (!(said.fetch_or(1u << r) & (1u << r))) {
+            LLAMA_LOG_WARN("moe-cache: tail area on %s stays %.0f MiB: %s (CUDA holds %.0f MiB, largest growth %.0f MiB, area wanted %.0f MiB, CUDA's room now %.0f MiB, "
+                    "asked %.0f MiB)\n", ggml_backend_dev_name(ap.dev), area / 1048576.0, skip, held / 1048576.0, grow / 1048576.0, want / 1048576.0,
+                    (ap.tail_real - ap.room_lo) / 1048576.0, (ap.tail_real - ap.room_lo_want) / 1048576.0);
+        }
+        return;
+    }
     const size_t old = ap.vol_lo;
     {
         std::lock_guard<std::mutex> lock(mc->mtx);
@@ -13426,6 +13436,15 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             }
         }
         // every shape seen (its kernels and CUDA graphs loaded): the tail area to what CUDA uses (room_area_shrink); after a decode call, a prompt shape seen
+        if (rap && !prompt && !g_room_pending.empty() && rap->vol_lo == rap->room_base) {   // the shrink waits for these classes: said once per class set
+            static size_t said_n = 0;
+            if (g_room_pending.size() != said_n) {
+                said_n = g_room_pending.size();
+                std::string pc;
+                for (const auto & p : g_room_pending) { pc += tr_fmt("%s%lld (%d calls)", pc.empty() ? "" : ", ", (long long) p.cls, p.calls); }
+                LLAMA_LOG_WARN("moe-cache: tail area on %s waits for shape classes still pending: %s\n", ggml_backend_dev_name(d.dev), pc.c_str());
+            }
+        }
         if (rap && !prompt && g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c >= poolx_room_class(room_least_prompt_n()); })) {
             cuts.push_back({ rap, (size_t) std::max<int64_t>(0, outside), (size_t) std::max<int64_t>(0, d.grow_max) });
         }
@@ -14045,7 +14064,9 @@ extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_al
 // shortcut: no page-table room is asked from the cards (rp_room_ask): those pages held their tables before the prompt and the lend that would apply a new room
 // runs on this thread (it would wait 60 s); ask it if a repay ever fails to pin on a card filled to its last MiB. Nothing is learned (rp_learn) and the cards'
 // lowest free VRAM is not lowered: the give changed neither, and the lowest point was measured with these pages pinned.
-void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
+// refill false: the start of a request whose first call runs prompt passes: those passes borrow again at once, so the chunks come back empty (no refill reads
+// holding their blocks); decode's repay refills by heat as before
+void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf, bool refill) {
     moe_cache * mc = g_cache;
     const size_t pre = g_rp_pre.exchange(0);
     if (pre == 0 || mc == nullptr) { return; }
@@ -14062,7 +14083,7 @@ void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
     // the grow's floor and the decode buffer; RAM another program took during the prompt shows in free_now (rp_repay_bytes repays at most what is free above them)
     const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
     uint64_t queued = 0;
-    const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, &queued) : 0;
+    const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, refill ? &queued : nullptr) : 0;
     { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
     g_rp_growing.store(false);
     const std::string line = tr_fmt("repay: pool %.2f GiB before the prompt, %.2f GiB after it, %.2f GiB after the repay in %.0f ms (%.2f GiB added of %.2f GiB lent, "
@@ -14085,7 +14106,7 @@ void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
     g_rp_lent.fetch_add(released);
     size_t none = 0;
     g_rp_pre.compare_exchange_strong(none, std::max<size_t>(1, (size_t) st0.bytes));
-    llama_moe_cache_rp_repay_fork(released, dec_buf);
+    llama_moe_cache_rp_repay_fork(released, dec_buf, true);
 }
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,

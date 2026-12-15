@@ -1556,11 +1556,13 @@ GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc)
 // elements expected back soonest (the heat, as the first fill picks them; none a card holds). Readers take them behind every demand, and a demand for one still
 // queued moves it to the front (ggml_rampool_need_fork): decode never waits for the refill, its misses find the given-away experts in RAM again instead of on the
 // SSD (W10 Inkling 12k with the loan kept: 27% of decode misses from the SSD). *queued: elements queued.
+// queued == nullptr: the chunks come back empty, no refill: a prompt pass about to borrow again takes them at once (a queued read holds its block, RP_READING,
+// so the borrow found nothing to give: W10 Qwen3.8 14k 2026-12-15, the repay at request start then 0.00 of 0.21 GiB given, the pass cut from 3776 to 32 tokens)
 GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued) {   // declared where it is used, no header edit
-    *queued = 0;
+    if (queued) { *queued = 0; }
     const size_t added = rp_grow(bytes, alloc, true);
     rp_pool * p = g_rp;
-    if (p == nullptr || added == 0 || !p->evict) { return added; }
+    if (p == nullptr || added == 0 || !p->evict || queued == nullptr) { return added; }
     std::lock_guard<std::mutex> lk(p->mu);
     for (size_t ci = 0; ci < p->cls.size(); ++ci) {
         rp_class & c = p->cls[ci];
