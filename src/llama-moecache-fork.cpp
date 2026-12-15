@@ -22893,7 +22893,10 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     pp_expert_bytes(mc, mc->link_dev[0], E, R, &Mm);
     // every expert over the link (the cards' links side by side in an expert split), beside it the experts only the drives have (ppx_stream_pass_us)
     const double up1 = ppx_upload_us(E, link_gbs_known(mc, mc->link_dev[0]));
-    if (up1 < 0.0) { return false; }   // no link rate measured: the stream cannot be priced, no pick (a missing rate is not a free upload)
+    if (up1 < 0.0) {   // no link rate measured: the stream cannot be priced, no pick (a missing rate is not a free upload)
+        LLAMA_LOG_WARN("moe-cache: stream of %u tokens: no chunk count picked, no link rate measured on %s: the ring stays at rest\n", n, ggml_backend_dev_name(mc->link_dev[0]));
+        return false;
+    }
     const double up_us = ppx_stream_pass_us(up1 * share, Mm, pp_ssd_rate_gbs());
     double c_us = 0.0;
     {
@@ -22932,7 +22935,21 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     if (c_us <= 0.0) { c_us = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]); }
     if (c_us <= 0.0) { for (int i = 0; i < NC; ++i) { if (extra[i] > 1) { cap[i] = 0; } } }
     const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr);
-    if (b < 0 || !cs_apply(mc, cs_cand[b])) { return false; }
+    if (b < 0 || !cs_apply(mc, cs_cand[b])) {   // the ring stays at rest (the most chunks): said, with each candidate's cap and every card's floor inputs (no silent floor)
+        std::string why;
+        for (int i = 0; i < NC; ++i) { why += format("%s%d: cap %u, extra %d", why.empty() ? "" : "; ", cs_cand[i], cap[i], extra[i]); }
+        for (const auto & a : mc->alias) {
+            if (a.rcls.empty()) { continue; }
+            size_t fe = 0;
+            const bool ok = b >= 0 && cs_ring_floor(a, cs_cand[b], fe);
+            why += format("; %s: tail_end %.1f MiB, floor_end %.1f, vol_lo %.1f, room_lo %.1f, tail_real %.1f%s", ggml_backend_dev_name(a.dev), a.tail_end / 1048576.0,
+                          a.floor_end / 1048576.0, a.vol_lo / 1048576.0, a.room_lo / 1048576.0, a.tail_real / 1048576.0,
+                          b < 0 ? "" : ok ? format(", the pick's floor %.1f fits", fe / 1048576.0).c_str() : ", the pick's floor does not fit");
+        }
+        LLAMA_LOG_WARN("moe-cache: stream of %u tokens to %zu cells: no chunk count %s, the ring stays at rest: %s\n", n, cells_end,
+                       b < 0 ? "has a pass that fits" : "could be applied on every card", why.c_str());
+        return false;
+    }
     std::string tab;
     for (int i = 0; i < NC; ++i) {
         if (cap[i] == 0) { tab += format("%s%d: %s", tab.empty() ? "" : "; ", cs_cand[i], c_us <= 0.0 && extra[i] > 1 ? "not tried before the compute is measured" : "cannot run"); continue; }
