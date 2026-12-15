@@ -116,9 +116,12 @@ static inline void ppx_floor_add(ppx_floor & s, double y) {
     s.f += 1.0;
     s.run_min = s.run > 0 ? std::min(s.run_min, y) : y;
     s.run++;
-    if (s.run >= ppx_floor_run_needed(s)) {   // too long for chance: the machine changed; start again from the run's least sample
-        const double m = s.run_min;
-        s = ppx_floor(); s.m = m; s.n = 1.0;
+    if (s.run >= ppx_floor_run_needed(s)) {   // too long for chance: the machine changed; the floor goes to the run's least sample
+        // the noise statistics (d, n, f) stay: they describe the machine's spread, not the floor's level. Reset with the floor, every sample of a slower machine
+        // was "above" the fresh mean, p went towards 1 and the run needed grew faster than any run: a floor that rose once to a sample from before the change
+        // (1100 of a 1000 -> 1600 step) stayed there for good (test_rising_floor, first run by the extended pre-commit gate 2026-12-15)
+        s.m = s.run_min;
+        s.run = 0;
     }
 }
 // an upload of `bytes` at `gbs` GB/s, us; -1 when the rate is missing (never 0: a missing rate is not a free upload)
