@@ -428,7 +428,10 @@ bool server_http_context::init_listener(const common_params & params) {
     const bool managed_by_router = std::getenv(SERVER_ENV_ROUTER_PORT) != nullptr;
 
     // register server middlewares
-    srv->set_pre_routing_handler([&params, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
+    // fork: the CORS settings by value: load_model writes the caller's params back (params = params_base) while this thread already serves health polls
+    // (ThreadSanitizer, tsan_audit Paris 2026-12-15: a data race on cors_origins, a string read during its reassignment)
+    srv->set_pre_routing_handler([cors_origins = params.cors_origins, cors_credentials = params.cors_credentials, cors_methods = params.cors_methods,
+                                  cors_headers = params.cors_headers, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
         if (managed_by_router && (req.has_header("Origin") || req.has_header("Sec-Fetch-Site") || req.has_header("Sec-Fetch-Mode"))) {
             SRV_WRN("rejected browser request on router child: %s %s\n", req.method.c_str(), req.path.c_str());
             res.status = 403;
@@ -444,16 +447,16 @@ bool server_http_context::init_listener(const common_params & params) {
             );
             return httplib::Server::HandlerResponse::Handled;
         }
-        if (params.cors_origins == "*") {
+        if (cors_origins == "*") {
             // any origin: with credentials the header can't be "*", so the request's own origin is echoed back
-            res.set_header("Access-Control-Allow-Origin", params.cors_credentials ? req.get_header_value("Origin") : "*");
-        } else if (params.cors_origins == "localhost") {
+            res.set_header("Access-Control-Allow-Origin", cors_credentials ? req.get_header_value("Origin") : "*");
+        } else if (cors_origins == "localhost") {
             // special case: same-origin only, no CORS header needed
         } else {
             // a list of origins: the header takes one origin, never the list, so the request's
             // own origin is echoed back when it is one of them, and left out otherwise
             const std::string origin = req.get_header_value("Origin");
-            for (const auto & allowed : string_split<std::string>(params.cors_origins, ',')) {
+            for (const auto & allowed : string_split<std::string>(cors_origins, ',')) {
                 if (!origin.empty() && string_strip(allowed) == origin) {
                     res.set_header("Access-Control-Allow-Origin", origin);
                     res.set_header("Vary", "Origin");
@@ -463,13 +466,13 @@ bool server_http_context::init_listener(const common_params & params) {
         }
         // If this is OPTIONS request, skip validation because browsers don't include Authorization header
         if (req.method == "OPTIONS") {
-            res.set_header("Access-Control-Allow-Credentials", params.cors_credentials ? "true" : "false");
-            res.set_header("Access-Control-Allow-Methods",     params.cors_methods);
-            res.set_header("Access-Control-Allow-Headers",     params.cors_headers);
+            res.set_header("Access-Control-Allow-Credentials", cors_credentials ? "true" : "false");
+            res.set_header("Access-Control-Allow-Methods",     cors_methods);
+            res.set_header("Access-Control-Allow-Headers",     cors_headers);
             res.set_content("", "text/html"); // blank response, no data
             return httplib::Server::HandlerResponse::Handled; // skip further processing
         }
-        if (!request_origin_is_allowed(params.cors_origins, req, frontend_paths.count(req.path) > 0)) {
+        if (!request_origin_is_allowed(cors_origins, req, frontend_paths.count(req.path) > 0)) {
             SRV_WRN("(CORS) rejected cross-origin request: %s %s, host = '%s', origin = '%s', sec-fetch-site = '%s'\n",
                     req.method.c_str(), req.path.c_str(), req.get_header_value("Host").c_str(),
                     req.get_header_value("Origin").c_str(), req.get_header_value("Sec-Fetch-Site").c_str());
