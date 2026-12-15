@@ -7455,7 +7455,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 return 1;
             }
         }
-        if (!res && (status == GGML_STATUS_FAILED || status == GGML_STATUS_ALLOC_FAILED) && memory && ubatch.n_tokens > 64 && llama_moe_cache_alias_err_fork()) {   // a pool refusal, or a graph that outgrew the lent blocks (process_ubatch)
+        if (!res && (status == GGML_STATUS_FAILED || status == GGML_STATUS_ALLOC_FAILED) && memory && ubatch.n_tokens > KVZ_LEAST_PASS && llama_moe_cache_alias_err_fork()) {   // a pool refusal, or a graph that outgrew the lent blocks (process_ubatch)
             // fork: the pool refused this pass (its graph and the KV do not fit): a smaller pass, the passes before it stay. Its graph never ran, so its cells go back, on a recurrent
             // hybrid too, and the rest of the call runs as a call of its own under the smaller limit. The server would halve the whole call instead, and could not take back
             // what already ran (Qwen3.6, a pass refused at 22016 cells: "inconsistent sequence positions"). A call with logits on earlier tokens (llama-perplexity) is taken back whole.
@@ -7473,20 +7473,24 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 llama_memory_recurrent_no_compute_fork(false);
                 if (!back) { LLAMA_LOG_WARN("%s: a refused pass of %u tokens could not give its cells back (seq_rm from pos %d): the call fails\n", __func__, ubatch.n_tokens, (int) ubatch.pos[0]); }
                 if (back) {
-                    const double share = room > 0 && room < need ? (double) room / (double) need : 0.75;
-                    uint32_t u2 = std::max<uint32_t>(64, (uint32_t) ((double) ubatch.n_tokens * std::min(share, 0.9)) / 32 * 32);
+                    llama_pos cells = 0;
+                    for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { cells = std::max(cells, ubatch.pos[i] + 1); }
+                    // the smaller pass: the pool's own ratio when the refusal carries it; else the pass-fit estimate at these cells, and when that estimate
+                    // still admits the refused size (it was wrong) a bisection; always at least one pass step smaller (until 2026-12-15: 0.75 when the
+                    // refusal carried no numbers and at most 0.9 of the pass, neither derived)
+                    const uint32_t fit = room > 0 && room < need ? 0 : llama_moe_cache_pass_fit_fork((uint32_t) std::max<llama_pos>(cells, 1), ubatch.n_tokens);
+                    uint32_t u2 = ppx_refused_pass(ubatch.n_tokens, need, room, fit, KVZ_LEAST_PASS, k_pass_granule);   // llama-passplan-fork.h
+                    const double share = (double) u2 / (double) ubatch.n_tokens;
                     // equal passes over the rest of the call: every pass pays the whole expert upload whatever its token count (DeepSeek 64k, 2026-11-08: a
                     // refused 16384 ran as 12288 + 4096, the 4096 tail took 21 s at 192 tokens/s where two passes of 8192 cost about 30% less)
                     {
                         const uint32_t left = (uint32_t) (tk.size() - (size_t) rerun_from), passes = (left + u2 - 1) / u2;
-                        if (passes > 1) { u2 = std::max<uint32_t>(64, ((left + passes - 1) / passes + 31) / 32 * 32); }
+                        if (passes > 1) { u2 = std::max<uint32_t>(KVZ_LEAST_PASS, ((left + passes - 1) / passes + k_pass_granule - 1) / k_pass_granule * k_pass_granule); }
                     }
                     {   // the ceiling in tokens x cells (g_oom_tc, as after a CUDA out-of-memory): later calls and requests never ask for the pass that did not fit
                         // (DeepSeek 64k, 2026-11-08: every request paid a refused 16384-token reserve at 57k cells before its 2 x 8192). A path another path can
                         // stand in for keeps it as its own and the call runs again at the same size (llama_moe_cache_pp_refused_fork; Kimi K3.1 2026-11-15: layer
                         // parallel's refusal halved every later pass, 31-33 t/s against 57-63)
-                        llama_pos cells = 0;
-                        for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { cells = std::max(cells, ubatch.pos[i] + 1); }
                         uint64_t tc = 0;
                         u2 = llama_moe_cache_pp_refused_fork(ubatch.n_tokens, (uint64_t) std::max<llama_pos>(cells, 1), share, u2, &tc);
                         const uint64_t prev = g_oom_tc.load();

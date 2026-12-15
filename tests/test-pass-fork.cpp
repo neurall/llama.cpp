@@ -573,6 +573,29 @@ static void test_compute_known() {
     report("none known: -1, not 0", ppx_compute_known(0.0, 0.0, 0.0) == -1.0);
 }
 
+static void test_cap_with_entries() {
+    printf("the stream pass cap with further chunk entries: smaller, on the step, and 0 when under the least pass (never a pass the pool was not shown to hold)\n");
+    report("no further entries: the pool cap", ppx_cap_with_entries(4096, 1e5, 0, 4096, 64) == 4096);
+    report("no bytes known: the pool cap", ppx_cap_with_entries(4096, 0.0, 2, 4096, 64) == 4096);
+    report("pool cap 0 stays 0", ppx_cap_with_entries(0, 1e5, 2, 4096, 64) == 0);
+    const uint32_t r = ppx_cap_with_entries(4096, 1e5, 2, 4096, 64);   // 1e5 / (1e5 + 2 x 4096 x 4) of 4096
+    report("two entries shrink it by b / (b + 2 x embd x 4), on 32", r == (uint32_t) (4096.0 * 1e5 / (1e5 + 32768.0)) / 32 * 32, fmt("%u", r));
+    report("under the least pass: 0, this chunk count does not fit", ppx_cap_with_entries(96, 1e4, 8, 8192, 64) == 0);
+    report("the bare value without a least pass", ppx_cap_with_entries(96, 1e4, 8, 8192, 0) == 0 || ppx_cap_with_entries(96, 1e4, 8, 8192, 0) < 64);
+}
+
+static void test_refused_pass() {
+    printf("the pass after a refusal: the pool's ratio, else the fit estimate, else a bisection; always smaller, on the step, never under the least pass\n");
+    report("the pool's ratio: 12288 of 16384 with room 3/4 of the need", ppx_refused_pass(16384, 4000, 3000, 0, 64, 32) == 12288);
+    report("no numbers: the fit estimate at these cells", ppx_refused_pass(16384, 0, 0, 9000, 64, 32) == 8992);
+    report("the estimate admits the refused size: half", ppx_refused_pass(16384, 0, 0, 20000, 64, 32) == 8192);
+    report("room just under the need: still one step smaller", ppx_refused_pass(16384, 1000, 999, 0, 64, 32) == 16352);
+    report("never under the least pass", ppx_refused_pass(96, 0, 0, 0, 64, 32) == 64);
+    bool ok = true;
+    for (uint32_t n = 96; n <= 65536; n += 97) { const uint32_t u = ppx_refused_pass(n, 0, 0, 0, 64, 32); ok = ok && u < n && u >= 64 && u % 32 == 0; }
+    report("every size from 96 up: smaller, a multiple of the step, at least the least pass", ok);
+}
+
 static void test_bisect_cells() {
     printf("the slot limit's bisection over cells (kv-tail cap): the most whole pads a monotone fit admits, never more\n");
     std::mt19937_64 rng(11);
@@ -730,6 +753,8 @@ int main(int argc, char ** argv) {
     test_missing_rate_not_free();
     test_bisect_cells();
     test_compute_known();
+    test_cap_with_entries();
+    test_refused_pass();
     test_rising_floor();
     test_no_zone_cap();
     test_no_zone_floor();

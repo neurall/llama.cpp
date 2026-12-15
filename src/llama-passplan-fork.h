@@ -80,6 +80,22 @@ static inline double ppx_rate_known(double own, const std::vector<double> & othe
 }
 // The compute per token a call is priced with: the first figure known, in order (measured by a stream, by the chain, calculated from the matmul rate probed at
 // load); -1 when none is (never 0: a call priced with no compute is a different model from every later call, bughotspots.md item 4).
+// The pass after the pool refused one of n tokens: the pool's own ratio room / need when the refusal carries it, else the pass-fit estimate at these cells
+// (fit), and when that estimate still admits the refused size a bisection (n / 2); always at least one step smaller, on the step, never under the least pass.
+// Until 2026-12-15 the context took 0.75 of the pass when the refusal had no numbers and never more than 0.9 of it, neither derived.
+static inline uint32_t ppx_refused_pass(uint32_t n, size_t need, size_t room, uint32_t fit, uint32_t least, uint32_t step) {
+    uint32_t u = room > 0 && room < need ? (uint32_t) ((double) n * (double) room / (double) need) : fit > 0 && fit < n ? fit : n / 2;
+    u = n > step ? std::min(u, n - step) : u;
+    return std::max(least, u / step * step);
+}
+// The stream pass cap with a layer cut into several chunks: each further entry keeps one [n_embd, tokens] f32 until the layer's sum, so the pool cap c (own
+// bytes b a token) shrinks to c x b / (b + extra x embd x 4), on the 32-token step (open: not derived, constants audit). Under the least pass this chunk count
+// cannot run: 0 (cs_cap until 2026-12-15 returned min(c, 64), a pass the pool was not shown to hold). No further entries, no bytes known, or c 0: c as it is.
+static inline uint32_t ppx_cap_with_entries(uint32_t c, double b, int extra, double embd, uint32_t least) {
+    if (c == 0 || extra <= 0 || b <= 0.0) { return c; }
+    const uint32_t r = (uint32_t) ((double) c * b / (b + (double) extra * embd * (double) sizeof(float))) / 32 * 32;
+    return r >= least ? r : 0;
+}
 static inline double ppx_compute_known(double stream_us, double chain_us, double calc_us) {
     return stream_us > 0.0 ? stream_us : chain_us > 0.0 ? chain_us : calc_us > 0.0 ? calc_us : -1.0;
 }

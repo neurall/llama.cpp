@@ -9138,7 +9138,7 @@ static size_t kvt_pass_cells(moe_cache::alias_pool & ap, uint32_t n_tokens, size
     for (const auto & r : ap.kvt) { if (!r.fixed) { grow = true; } }
     if (!grow || ap.kv_row == 0 || ap.need_tok.empty()) { return SIZE_MAX; }
     bool any = false;
-    for (const auto & kv : ap.need_tok) { if (kv.first >= 64) { any = true; } }
+    for (const auto & kv : ap.need_tok) { if (kv.first >= (int32_t) KVZ_LEAST_PASS) { any = true; } }
     if (!any) { return SIZE_MAX; }
     const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
     size_t pad = 1;
@@ -22746,18 +22746,19 @@ static uint32_t cs_cap(moe_cache * mc, uint32_t n, uint32_t ub, size_t cells_end
             const double b = (double) pts.back().own / (double) std::max(1, pts.back().n);   // own bytes per token of the largest graph measured
             // never above the pool's own cap, and 0 (cannot run) stays 0: max(64, ...) made a refused candidate a pass of 64 tokens
             if (b > 0.0 && c > 0) {
-                const uint32_t r = (uint32_t) ((double) c * b / (b + (double) extra * embd * (double) sizeof(float))) / 32 * 32;
-                // on the floor: the entries leave room for less than the least pass; it runs the least pass, said once per chunk count (item 3: no silent
-                // floor). shortcut: the least pass is not shown to fit here either; returning 0 needs pp_plan's caller (pp_record with cap 0) to handle "none" first
-                if (r < KVZ_LEAST_PASS && c > KVZ_LEAST_PASS) {
+                const uint32_t r = ppx_cap_with_entries(c, b, extra, embd, 0);   // the bare value, for the warning (llama-passplan-fork.h)
+                // on the floor: the entries leave room for less than the least pass, so this chunk count cannot run (0: cs_pick drops the candidate; a
+                // forced count reaches the call as 0 and llama_context::decode runs its least pass with a warning). Said once per chunk count. Until
+                // 2026-12-15 it returned min(c, 64): a pass the pool was not shown to hold.
+                if (r < KVZ_LEAST_PASS) {
                     static std::atomic<uint64_t> said{0};
                     const uint64_t bit = N > 0 && N < 64 ? 1ull << N : 0;
                     if (bit && !(said.fetch_or(bit) & bit)) {
-                        LLAMA_LOG_WARN("moe-cache: stream pass cap on the floor: %d chunks a layer leave %u tokens (pool cap %u, %d further entries of %.0f floats a token against %.0f own bytes a token); the pass runs at %u\n",
+                        LLAMA_LOG_WARN("moe-cache: stream pass cap on the floor: %d chunks a layer leave %u tokens (pool cap %u, %d further entries of %.0f floats a token against %.0f own bytes a token), under the least pass of %u: this chunk count does not fit\n",
                                 N, r, c, extra, embd, b, KVZ_LEAST_PASS);
                     }
                 }
-                c = std::max<uint32_t>(std::min<uint32_t>(c, KVZ_LEAST_PASS), r);
+                c = ppx_cap_with_entries(c, b, extra, embd, KVZ_LEAST_PASS);
             }
         }
         cap = std::min(cap, c);
