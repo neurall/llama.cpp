@@ -240,6 +240,21 @@ int main() {
         const bool hok[3] = { true, false, true };
         check("split took: one size class, the variant faster per token wins over the smaller call", split_variant_pick(h.at(471), hok, 3) == 2);
     }
+    {   // the measured-time lookup round trip (pp_took_interp), on the logged Hy4 12k chain calls (planner_guardpass, 2026-12-15): 300 tokens in 2.0 s,
+        // 1061 tokens in 5.368 s. A measured point returns its own time, between two points the line, past the last the line through the last two,
+        // below the first point in proportion (it returned that point's whole time: 2.0 s for a 260-token call)
+        pp_took_pt pts[32];
+        pts[8] = { 300.0, 2.0e6 }; pts[10] = { 1061.0, 5.368e6 };
+        check("took: a measured point returns its time", pp_took_interp(pts, 32, 300.0) == 2.0e6 && pp_took_interp(pts, 32, 1061.0) == 5.368e6);
+        check("took: between two points the line", std::fabs(pp_took_interp(pts, 32, 680.5) - 0.5 * (2.0e6 + 5.368e6)) < 1e-6);
+        check("took: below the first point in proportion, not that point's whole time", std::fabs(pp_took_interp(pts, 32, 260.0) - 2.0e6 * 260.0 / 300.0) < 1e-6);
+        check("took: past the last point on through the last two",
+              std::fabs(pp_took_interp(pts, 32, 1822.0) - (5.368e6 + (5.368e6 - 2.0e6) * (1822.0 - 1061.0) / (1061.0 - 300.0))) < 1e-3);
+        pp_took_pt one[32]; one[8] = { 300.0, 2.0e6 };
+        check("took: one point, past it in proportion", std::fabs(pp_took_interp(one, 32, 450.0) - 3.0e6) < 1e-6);
+        pp_took_pt none[32];
+        check("took: no point gives 0", pp_took_interp(none, 32, 450.0) == 0.0);
+    }
     {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
         bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, tonly[PP_PATHS] = {};

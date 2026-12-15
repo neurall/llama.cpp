@@ -810,6 +810,23 @@ struct pp_split_took {
     void put(double n, int variant, double call_us) { if (variant >= 0 && variant < 3 && n > 0.0) { us[bucket(n)][variant] = call_us / n; } }
     const double * at(double n) const { return us[bucket(n)]; }
 };
+// A path's measured pass time at a pass of n tokens, through its measured points (one per size class in size order: tokens and us of a pass; n <= 0 unset):
+// linear between two points; past the last one on through the last two (a pass has a fixed part), with one point in proportion; below the first one in
+// proportion, as pp_scaled_us does from a smaller size. Until 2026-12-15 a call below the first point got that point's whole time: a chain measured at
+// 300 tokens stood at its 300-token time for a 260-token call, 15% over a stream measured at 260, in the sizes where the switch between them falls.
+struct pp_took_pt { double n = 0.0, us = 0.0; };
+static inline double pp_took_interp(const pp_took_pt * pts, int npts, double n) {
+    double n0 = 0.0, u0 = 0.0, n1 = 0.0, u1 = 0.0;
+    for (int i = 0; i < npts; ++i) {
+        const pp_took_pt & p = pts[i];
+        if (p.n <= 0.0) { continue; }
+        if (n <= p.n) { return n0 > 0.0 ? u0 + (p.us - u0) * (n - n0) / (p.n - n0) : p.us * n / p.n; }
+        n1 = n0; u1 = u0;
+        n0 = p.n; u0 = p.us;
+    }
+    // above the last point: on through the last two, a pass has a fixed part (Qwen3.6: 281 ms at 606 tokens scaled from zero said 407 ms at 902, it took 340, and the mix lost a size it won)
+    return n1 > 0.0 && u0 > u1 ? u0 + (u0 - u1) * (n - n0) / (n0 - n1) : n0 > 0.0 ? u0 * n / n0 : 0.0;
+}
 static inline int split_variant_pick(const double * took, const bool * ok, int n, const double * est = nullptr) {
     int best = -1;
     for (int i = 0; i < n; ++i) {

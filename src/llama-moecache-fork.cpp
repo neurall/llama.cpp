@@ -22548,7 +22548,7 @@ static double pp_pass_floor(double n) {
 // The paths (PP_RING ... PP_LP), PP_MIX_COLD and PP_MIN_BATCH: llama-estimate-fork.h, beside the planner's rules and pick over them (pp_path_rules, pp_pick).
 static uint64_t g_pp_tc[PP_PATHS] = {};   // per path: the tokens x cells of a pass the pool refused it (pp_refusal_of), 0 = none; g_pp_mu
 static constexpr double PP_K_LATE = 1.3;   // predicted staging's real cost over the upload of the experts it calculates; the forced sweep's break-even at 77% of a layer's experts needed (2026-10-31, campaign predictor-upload-bw-reducer)
-static struct { double n = 0.0, us = 0.0; } g_pp_took[PP_PATHS][32];
+static pp_took_pt g_pp_took[PP_PATHS][32];
 static pp_split_took g_pp_took_split;   // a dense split pass per call size, by the stream variant it ran with (0 ring, 1 mix, 2 layer parallel): split_variant_pick
 static bool g_pp_no_chain[32] = {};   // per size: the chain's graph refused such a pass
 // ---- the learned planner (fork/docs/rampool.md "Robust planner design"; --moe split-model=0 keeps the per-size rules above for one release) ----
@@ -22665,15 +22665,7 @@ static double pp_cal_at(double n, double * built) {   // this size's, else a nei
 // the path's time at n tokens, through its measured points as pp_pass_us; 0 when it never ran near this size
 static double pp_took_us(int path, double n) {
     if (g_pp_took[path][pp_bucket(n)].n <= 0.0) { return 0.0; }
-    double n0 = 0.0, u0 = 0.0, n1 = 0.0, u1 = 0.0;
-    for (const auto & p : g_pp_took[path]) {
-        if (p.n <= 0.0) { continue; }
-        if (n <= p.n) { return n0 > 0.0 ? u0 + (p.us - u0) * (n - n0) / (p.n - n0) : p.us; }
-        n1 = n0; u1 = u0;
-        n0 = p.n; u0 = p.us;
-    }
-    // above the last point: on through the last two, a pass has a fixed part (Qwen3.6: 281 ms at 606 tokens scaled from zero said 407 ms at 902, it took 340, and the mix lost a size it won)
-    return n1 > 0.0 && u0 > u1 ? u0 + (u0 - u1) * (n - n0) / (n0 - n1) : u0 * n / n0;
+    return pp_took_interp(g_pp_took[path], 32, n);   // llama-estimate-fork.h
 }
 // the fastest path but one (the chain, unless told) at n tokens, measured there; 0 when none ran there
 static double pp_other_us(double n, int skip = PP_CHAIN) {
