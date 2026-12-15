@@ -9733,8 +9733,11 @@ static std::vector<int64_t> g_room_preheat;   // the preheat's shape classes: th
                                               // call each request makes, gets the room up to the shrunk area at its lend; W10 Qwen3.8: the shrink waited for request 2)
 LLAMA_API void llama_moe_preheat_quiet_fork(bool on) { g_preheat_quiet.store(on); }   // declared where it is used (common.cpp), no header edit
 bool llama_moe_preheat_quiet_get_fork() { return g_preheat_quiet.load(std::memory_order_relaxed); }   // llama-dsplit-fork.cpp: a preheat pass teaches the split nothing
+// Off by default: on qni4 12k (two cards) every build that ran the preheat lost 37-50% of the prompt (MoE time per card 950 -> 3250 ms, uploads 3.55 ->
+// 4.39 MiB a token at 4.1 against 5.3 GB/s, the same misses), with or without its routing counted; --moe preheat=1 runs it until the cause is known
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap) {
-    if (!g_cache || g_cache->v2.on || std::none_of(g_cache->alias.begin(), g_cache->alias.end(), [](const moe_cache::alias_pool & ap) { return ap.room_max > 0; })) {
+    static const bool on = [] { const char * v = moe_opt("preheat"); return v && atoi(v) != 0; }();
+    if (!on || !g_cache || g_cache->v2.on || std::none_of(g_cache->alias.begin(), g_cache->alias.end(), [](const moe_cache::alias_pool & ap) { return ap.room_max > 0; })) {
         return 0;
     }
     const std::vector<int32_t> v = room_preheat_sizes(n_ubatch);   // llama-room-fork.h
