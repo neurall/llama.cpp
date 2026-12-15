@@ -288,16 +288,18 @@ struct x5_case { const char * name; double v0, gain; };   // the dense split alo
 static void x5_sims() {
     const double T = 13782, xw0 = 3065, extra = 2563, ev = 0.5, least = dsplit_least_share(512);   // Qwen3.8-Flash-Next: 512 experts a layer (gguf expert_count); equal cards: saved = extra
     {   // (c) on the verdict alone: an experts pass never timed (0) is never judged faster
-        const dsplit_xverdict vd = dsplit_xtrial_verdict(0.0, 353.1, { 0.5 }, { 1000.0 }, { 2563.0 }, 2563.0, 1.0 / 512, [] { return std::vector<double>{ 0.5, 0.5 }; });
+        const dsplit_xverdict vd = dsplit_xtrial_verdict(0.0, 353.1, { 0.5 }, { 1000.0 }, { 2563.0 }, 2563.0, 1.0 / 512, 0.006, [] { return std::vector<double>{ 0.5, 0.5 }; });
         check("X5 (c) an experts pass that was never timed is not judged faster", !vd.better && !vd.more, vd.f[0]);
     }
     {   // (d) the reference before the experts pass decides alone (dsplit_xtrial_ref_decides), from the logged inputs
         // GLM-5.3 12k on planner_splitidle2: one pass a call from 0 cells (corr 0), experts 782.0 against 982.7 us/token: judged without a reference pass
-        check("X5 (d) GLM-5.3 12k one pass a call: the earlier reference decides", dsplit_xtrial_ref_decides(782.0, 982.7, 0.0), 0.0);
+        check("X5 (d) GLM-5.3 12k one pass a call: the earlier reference decides", dsplit_xtrial_ref_decides(782.0, 982.7, 0.0, 0.006), 0.0);
         // GLM 3.0 64k (2026-11-07): 1205 against a 1197 reference from an earlier context; a correction of 30 us/token could flip it: a reference pass is needed
-        check("X5 (d) a gap smaller than the context correction needs its own reference pass", !dsplit_xtrial_ref_decides(1205.0, 1197.0, 30.0), 0.0);
-        check("X5 (d) a gap larger than the correction decides", dsplit_xtrial_ref_decides(1173.0, 1415.0, -60.0), 0.0);
-        check("X5 (d) no measured reference never decides", !dsplit_xtrial_ref_decides(782.0, 0.0, 0.0), 0.0);
+        check("X5 (d) a gap smaller than the context correction needs its own reference pass", !dsplit_xtrial_ref_decides(1205.0, 1197.0, 30.0, 0.006), 0.0);
+        check("X5 (d) a gap larger than the correction decides", dsplit_xtrial_ref_decides(1173.0, 1415.0, -60.0, 0.006), 0.0);
+        check("X5 (d) no measured reference never decides", !dsplit_xtrial_ref_decides(782.0, 0.0, 0.0, 0.006), 0.0);
+        check("X5 (d) noise not measured yet: never decides without its reference pass", !dsplit_xtrial_ref_decides(782.0, 982.7, 0.0, -1.0), 0.0);
+        check("X5 (d) a gap inside the measured noise needs its reference pass", !dsplit_xtrial_ref_decides(1000.0, 1010.0, 0.0, 0.02), 0.0);
     }
     const x5_case cases[] = {
         { "Qwen3.8 IQ4_XS 13782 as logged (the experts 2.8% faster)", 353.1, 1 - 343.1 / 353.1 },
@@ -315,6 +317,7 @@ static void x5_sims() {
             int phase = 2, wait = 1, first_verdict = -1;
             double ref_v = 0.0, exp_v = 0.0, f = 0.0, late = 0.0, last_v = 0.0, last_fh = 0.0;
             std::vector<double> exp_f, exp_idle;
+            dsplit_noise nz;   // the engine's estimator, fed every pass of the dense split alone as dsplit_expert_trial_impl does (one context: no correction)
             bool tried = false;
             std::string seq;
             for (int p = 0; p < NP; ++p) {
@@ -322,10 +325,11 @@ static void x5_sims() {
                 const double idle = fh > 0 ? 0.63 * std::max(0.0, 1 - fh / ev) : xw0 / (T * k.v0 / 1e3);
                 if (p >= NP - 16) { late += v_of(fh) / 16; }
                 seq += fh <= 0 ? '0' : fh >= ev - 1e-9 ? 'E' : 'e';
+                if (fh <= 0) { dsplit_noise_add(nz, v, -1.0, 0.0); }
                 if (fh <= 0 && phase == 5) {   // the pair's reference pass: the verdict on the experts pass before it
                     ref_v = v;
                     bad_pair += !(last_fh > 0 && exp_v == last_v && exp_v > 0);   // (c): both passes of the pair timed, the experts pass right before
-                    const dsplit_xverdict vd = dsplit_xtrial_verdict(exp_v, ref_v, exp_f, exp_idle, { extra }, extra, least, [&] { return std::vector<double>{ ev, 1 - ev }; });
+                    const dsplit_xverdict vd = dsplit_xtrial_verdict(exp_v, ref_v, exp_f, exp_idle, { extra }, extra, least, dsplit_noise_of(nz), [&] { return std::vector<double>{ ev, 1 - ev }; });
                     phase = vd.phase; if (vd.wait >= 0) { wait = vd.wait; }
                     f = vd.f[0];
                     if (first_verdict < 0) { first_verdict = p; }
@@ -400,6 +404,15 @@ int main() {
             }
             if (f3[2] != 0.0) { fprintf(stderr, "FAIL the helper with 100 ms idle gets no share\n"); return 1; }
             printf("ok: balanced shares %.3f %.3f %.3f\n", f3[0], f3[1], f3[2]);
+        }
+        {   // the noise estimator: mean relative difference of consecutive passes, taken to the same context; unknown until two passes
+            dsplit_noise z;
+            if (dsplit_noise_of(z) >= 0.0) { fprintf(stderr, "FAIL noise known before any pass\n"); return 1; }
+            dsplit_noise_add(z, 1000.0, 1000.0, 0.01);
+            if (dsplit_noise_of(z) >= 0.0) { fprintf(stderr, "FAIL noise known after one pass\n"); return 1; }
+            dsplit_noise_add(z, 1030.0, 3000.0, 0.01);   // 2000 cells later at 0.01 us per token and cell: 1020 expected, 1030 measured
+            if (std::fabs(dsplit_noise_of(z) - 10.0 / 1030.0) > 1e-12) { fprintf(stderr, "FAIL noise %.5f\n", dsplit_noise_of(z)); return 1; }
+            printf("ok: dense-split noise from consecutive passes at one context (%.2f%%)\n", 100.0 * dsplit_noise_of(z));
         }
         printf("ok: helper idle from the pass less kernels and upload waits (%.0f ms, start %.0f%%)\n", idle, 100.0 * st);
     }

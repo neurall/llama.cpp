@@ -507,21 +507,35 @@ static inline double dsplit_xtrial_start(double f_bal, double ev, bool * capped)
 // context correction (corr, us per token: the attention cost per token and cell times the cells between the two passes) cannot flip the verdict, so
 // both the corrected and the uncorrected reference give the same answer. A prompt of one pass per call (GLM-5.3 12k: 12412 tokens in one pass, every call
 // from 0 cells) has corr 0, and the reference pass of a pair cost a whole call (12.8 s against 10.1 s with the experts on the helper).
-static inline bool dsplit_xtrial_ref_decides(double exp_v, double ref_v, double corr) {
-    return exp_v > 0.0 && ref_v > 0.0 && std::fabs(exp_v - ref_v) > std::fabs(corr);
+// noise: the measured relative pass-to-pass difference of the dense split alone (dsplit_noise_add); < 0 not measured yet: never decides without its reference pass.
+static inline bool dsplit_xtrial_ref_decides(double exp_v, double ref_v, double corr, double noise) {
+    return noise >= 0.0 && exp_v > 0.0 && ref_v > 0.0 && std::fabs(exp_v - ref_v) > std::fabs(corr) + noise * ref_v;
 }
-// A pair's verdict at its reference pass: exp_v the experts pass (us per token), ref_v the dense split alone right after it (taken to the experts pass's
+// The pass-to-pass noise of the dense split alone, from consecutive passes of it: the mean relative difference of a pass against the one before, taken to the
+// same context (the attention cost per token and cell, as the reference). Replaces the trial's fixed "faster by 1%": over 5883 such pairs in the logs
+// (2026-12-15) the difference was 0.6% at the median, 1.6% at p75 and 11% at p90 (cold passes, context growth), so no one margin fits every machine and model.
+struct dsplit_noise { double sum = 0.0; int n = 0; double prev_v = 0.0, prev_cm = -1.0; };
+static inline void dsplit_noise_add(dsplit_noise & z, double v, double cm, double att) {
+    if (v <= 0.0) { return; }
+    if (z.prev_v > 0.0) {
+        const double prev = z.prev_v + (z.prev_cm >= 0.0 && cm >= 0.0 ? att * (cm - z.prev_cm) : 0.0);
+        if (prev > 0.0) { z.sum += std::fabs(v - prev) / std::max(v, prev); z.n++; }
+    }
+    z.prev_v = v; z.prev_cm = cm;
+}
+static inline double dsplit_noise_of(const dsplit_noise & z) { return z.n > 0 ? z.sum / (double) z.n : -1.0; }
+// A pair's verdict at its reference pass (noise: dsplit_noise_of; not measured counts as no margin, the pair's reference pass is measured itself): exp_v the experts pass (us per token), ref_v the dense split alone right after it (taken to the experts pass's
 // context), fi the helpers' shares the experts pass ran with, exp_idle each helper's wait in it as a share of the pass, even_shares() the most a helper is
-// given (asked only when faster). Faster by 1% or more: each helper that still idled in the experts pass gets the balanced step from that idle
+// given (asked only when faster). Faster by more than the measured noise (until 2026-12-15: 1%): each helper that still idled in the experts pass gets the balanced step from that idle
 // (dsplit_xshares_balance with the start's extra and saved; it grows only by one expert of a layer or more, `least`) (phase 1), else settled (phase 3, a new
 // pair in 8 passes); not faster: half, a bisection between 0 and the share tried (phase 1); under one expert of a layer together: abandoned (phase 2, a new try
 // in 8 passes). exp_idle in ms. wait -1: unchanged; tot: the shares before abandoning. (until 2026-12-15: x1.5 while idle over 10%, abandoned under 2%.)
 struct dsplit_xverdict { std::vector<double> f; int phase = 1, wait = -1; bool better = false, more = false, abandoned = false; double tot = 0.0; };
 template <class EvenShares>
 static inline dsplit_xverdict dsplit_xtrial_verdict(double exp_v, double ref_v, std::vector<double> fi, const std::vector<double> & exp_idle,
-                                                    const std::vector<double> & extra, double saved, double least, EvenShares even_shares) {
+                                                    const std::vector<double> & extra, double saved, double least, double noise, EvenShares even_shares) {
     dsplit_xverdict o;
-    o.better = exp_v > 0.0 && exp_v < ref_v * 0.99;
+    o.better = exp_v > 0.0 && exp_v < ref_v * (1.0 - std::max(0.0, noise));
     if (o.better) {
         // more while the helper idled in the EXPERTS pass (this pass is the dense split alone, where a helper always waits: read here, every faster pair
         // grew the share to 100% and the trial never settled), up to its even share

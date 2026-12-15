@@ -2302,7 +2302,7 @@ const char * dsplit_bal_phase(int p) {
 // share of that pass (ms since 2026-12-15). wait 1: the first measured pass starts the trial (2 until 2026-11-13: a session of two requests never saw the experts on the helpers; the
 // start is capped at the even share, so a cold first pass's long idle time cannot overshoot it)
 // extra, saved: the start's per-unit-share costs (dsplit_xshares_balance), kept for the verdict's step from the experts pass's idle.
-struct dsplit_xtrial { int phase = 2; int wait = 1; double ref_v = 0.0, exp_v = 0.0, exp_cm = -1.0, ref_cm = -1.0, saved = 0.0; std::vector<double> exp_f, exp_idle, f, extra; };
+struct dsplit_xtrial { int phase = 2; int wait = 1; double ref_v = 0.0, exp_v = 0.0, exp_cm = -1.0, ref_cm = -1.0, saved = 0.0; std::vector<double> exp_f, exp_idle, f, extra; dsplit_noise noise; };   // noise: the dense split alone, pass to pass (dsplit_noise_add)
 static dsplit_xtrial g_xt;
 // --moe split-experts-share=F (measurement, 2026-12-15): the helpers hold F of every layer's experts together (split evenly) on every split pass inside the
 // force window, no trial and no reference pass; -1 (unset) leaves the trial in charge. Measures the dense split plus experts at a fixed share against
@@ -2621,14 +2621,15 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     const auto judge = [&]() {   // the pair's verdict on g_xt.exp_v against g_xt.ref_v (already taken to the experts pass's context)
         std::vector<double> fi = g_xt.exp_f;
         fi.resize(x, 0.0);
-        const dsplit_xverdict vd = dsplit_xtrial_verdict(g_xt.exp_v, g_xt.ref_v, fi, g_xt.exp_idle, g_xt.extra, g_xt.saved, dsplit_least_share(g_n_expert.load(std::memory_order_relaxed)), even_shares);   // llama-splitplan-fork.h
+        const dsplit_xverdict vd = dsplit_xtrial_verdict(g_xt.exp_v, g_xt.ref_v, fi, g_xt.exp_idle, g_xt.extra, g_xt.saved, dsplit_least_share(g_n_expert.load(std::memory_order_relaxed)), dsplit_noise_of(g_xt.noise), even_shares);   // llama-splitplan-fork.h
         g_xt.phase = vd.phase;
         if (vd.wait >= 0) { g_xt.wait = vd.wait; }
-        why = format("pair: experts %.1f against the dense split alone %.1f us/token, %s", g_xt.exp_v, g_xt.ref_v, vd.better ? vd.more ? "faster: more" : "faster: settled" : "not faster: half");
+        why = format("pair: experts %.1f against the dense split alone %.1f us/token (noise %.1f%% over %d pairs), %s", g_xt.exp_v, g_xt.ref_v, 100.0 * std::max(0.0, dsplit_noise_of(g_xt.noise)), g_xt.noise.n, vd.better ? vd.more ? "faster: more" : "faster: settled" : "not faster: half");
         if (vd.abandoned) { why += ": abandoned (under one expert of a layer), the dense split alone, a new try in 8 passes"; }
         set_f(vd.f);
         LLAMA_LOG_WARN("split experts: %s; helpers now %.0f%% of the experts\n", why.c_str(), 100.0 * vd.tot);
     };
+    if (fh <= 0.0) { dsplit_noise_add(g_xt.noise, B.v, g_dsf_ps.pos0 >= 0 ? (double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T : -1.0, g_dsf_ps.att); }   // every pass of the dense split alone
     if (fh <= 0.0 && g_xt.phase == 5) {   // the reference pass of a pair: the verdict on the experts pass before it
         g_xt.ref_v = B.v;
         g_xt.ref_cm = (g_dsf_ps.pos0 >= 0 ? (double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T : -1.0);
@@ -2705,7 +2706,7 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     for (size_t i = 0; i < x; ++i) { g_xt.exp_idle[i] = idle_of(i); }   // ms; -1 not measured: the verdict does not grow it
     if (g_xt.ref_cm >= 0.0 && g_xt.exp_cm >= 0.0) {   // the reference before it decides alone: no reference pass (dsplit_xtrial_ref_decides)
         const double corr = g_dsf_ps.att * (g_xt.exp_cm - g_xt.ref_cm);
-        if (dsplit_xtrial_ref_decides(g_xt.exp_v, g_xt.ref_v, corr)) {
+        if (dsplit_xtrial_ref_decides(g_xt.exp_v, g_xt.ref_v, corr, dsplit_noise_of(g_xt.noise))) {
             const double r0 = g_xt.ref_v;
             g_xt.ref_v += corr;
             g_xt.ref_cm = g_xt.exp_cm;   // the reference now stands at the experts pass's context
