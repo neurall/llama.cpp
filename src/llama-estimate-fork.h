@@ -915,6 +915,10 @@ static inline double pp_r1_crossover(double mb_auto, double dec_max, bool comput
 // parallel, the predictor at 1, 2 and 4 x the picks). call: the calls so far, advanced here. The mix and layer parallel exist only with a slower card beside
 // the fastest (a forced layer parallel on one card crashed the server, Qwen3.8 / Qwen3-Next / ERNIE / Qwen4 at 8 GB, 2026-12-14); a predictor rung only
 // below k_max (the largest 2^i x picks short of all experts, 0: no k arm, every expert on the card). nullptr: the planner decides.
+// --moe pp-check=2: which prompt calls take the next option. A grow turn of n tokens is followed by a tail call of a few tokens; when the tail took a
+// slot too, a 9-option rotation gave the big calls only every second option (W10 Inkling: no planner time at 201-5118 tokens, k1/k2/k4 never on a
+// big call). Calls under 8 tokens run the planner's pick and leave the rotation where it is.
+static inline bool pp_rot_takes_call(uint32_t n_tokens) { return n_tokens >= 8; }
 static inline const char * pp_rot_option(int & call, bool has_slower, int k_max) {
     static const char * const opts[] = { nullptr, "stream", "chain", "dec", "mix", "lp", "k1", "k2", "k4" };
     constexpr int n = 9;

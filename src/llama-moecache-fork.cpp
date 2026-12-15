@@ -23787,7 +23787,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         if (g_rot_new.exchange(false)) {   // one option a prompt call (a request's call of many passes keeps it in every pass)
             int k_max = 0;
             for (int i = 0; pp_k_arms_apply(sums) && i < PP_KN && (double) mc->n_expert_used * (double) (1 << i) < (double) n_expert; ++i) { k_max = 1 << i; }
-            rot_now = pp_rot_option(g_rot_call, has_slower, k_max);
+            rot_now = pp_rot_takes_call(n_tokens) ? pp_rot_option(g_rot_call, has_slower, k_max) : nullptr;
             LLAMA_LOG_WARN("moe-cache: PPROT call %u tokens at %llu cells: option %s\n", n_tokens, (unsigned long long) g_pp_cells, rot_now ? rot_now : "planner");
         }
         force = rot_now;

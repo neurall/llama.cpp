@@ -195,6 +195,17 @@ int main() {
         check("cs short: the planner (no force) stays", pp_force_when_cs_short(nullptr, true) == nullptr);
         check("not short: a forced stream stays", strcmp(pp_force_when_cs_short("stream", false), "stream") == 0);
     }
+    {   // a grow turn's tail call (4 tokens) takes no rotation slot: the big calls see every option in turn
+        int call = 0; std::string seen;
+        for (int turn = 0; turn < 9; ++turn) {
+            for (uint32_t n : { 201u, 4u }) {
+                const char * o = pp_rot_takes_call(n) ? pp_rot_option(call, true, 4) : "tail";
+                if (n == 201u) { seen += std::string(o ? o : "planner") + " "; }
+            }
+        }
+        check("rotation: 9 big calls get 9 different options", seen == "planner stream chain dec mix lp k1 k2 k4 ");
+        check("rotation: a 4-token call takes no slot", !pp_rot_takes_call(4) && pp_rot_takes_call(8));
+    }
     {   // a forced chain the pass refused (decided again: the stream) streams into the blocks (W10 Qwen3.8 crash on plain whole-tensor inputs)
         check("refused forced chain, staging=0: streams", pp_call_streams_into_blocks("chain", true, false, false));
         check("forced chain that runs: does not stream", !pp_call_streams_into_blocks("chain", true, true, false));
