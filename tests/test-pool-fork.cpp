@@ -1389,6 +1389,12 @@ static void test_regress_cuda_room() {
     }
     report("shape class: tokens up to 8 alone, then steps of 8 to 128, then powers of two", ok, first);
     // glm-i call 2 (build state_split_heat): CUDA's own use grew 94 MiB with 1 MiB free; it gets whole blocks from the tail when it runs out
+    {   // Inkling-2-Mini CUDA1: probe 270 MiB, blocks of 3.39 MiB
+        const size_t Bi = (size_t) (3.39 * M), a = poolx_tail_area_bytes(270 * M, Bi, 9804);
+        report("tail area: the probe's need plus at least one whole block", a >= 270 * M + Bi && a < 270 * M + 2 * Bi, fmt("area %zu MiB", a / M));
+        report("tail area: at most half the class", poolx_tail_area_bytes(270 * M, Bi, 100) == 50 * Bi, "");
+        report("tail area: no need, no area", poolx_tail_area_bytes(0, Bi, 9804) == 0, "");
+    }
     size_t r = poolx_room_grow(0, 480 * M, B, 0);
     report("out of memory with no room: one block", r == B, fmt("room %zu MiB", r / M));
     r = poolx_room_grow(16 * M, 480 * M, B, 0);
