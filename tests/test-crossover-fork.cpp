@@ -291,6 +291,14 @@ static void x5_sims() {
         const dsplit_xverdict vd = dsplit_xtrial_verdict(0.0, 353.1, { 0.5 }, { 0.3 }, [] { return std::vector<double>{ 0.5, 0.5 }; });
         check("X5 (c) an experts pass that was never timed is not judged faster", !vd.better && !vd.more, vd.f[0]);
     }
+    {   // (d) the reference before the experts pass decides alone (dsplit_xtrial_ref_decides), from the logged inputs
+        // GLM-5.3 12k on planner_splitidle2: one pass a call from 0 cells (corr 0), experts 782.0 against 982.7 us/token: judged without a reference pass
+        check("X5 (d) GLM-5.3 12k one pass a call: the earlier reference decides", dsplit_xtrial_ref_decides(782.0, 982.7, 0.0), 0.0);
+        // GLM 3.0 64k (2026-11-07): 1205 against a 1197 reference from an earlier context; a correction of 30 us/token could flip it: a reference pass is needed
+        check("X5 (d) a gap smaller than the context correction needs its own reference pass", !dsplit_xtrial_ref_decides(1205.0, 1197.0, 30.0), 0.0);
+        check("X5 (d) a gap larger than the correction decides", dsplit_xtrial_ref_decides(1173.0, 1415.0, -60.0), 0.0);
+        check("X5 (d) no measured reference never decides", !dsplit_xtrial_ref_decides(782.0, 0.0, 0.0), 0.0);
+    }
     const x5_case cases[] = {
         { "Qwen3.8 IQ4_XS 13782 as logged (the experts 2.8% faster)", 353.1, 1 - 343.1 / 353.1 },
         { "Qwen3.8 IQ4_XS 16k (the experts 10% faster)",               353.1, 0.10 },

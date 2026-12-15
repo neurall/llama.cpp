@@ -2287,7 +2287,7 @@ const char * dsplit_bal_phase(int p) {
 // f: the helpers' expert shares in force (a new pass-size bucket starts from them); exp_idle: each helper's wait for the other cards in the experts pass, as a
 // share of that pass. wait 1: the first measured pass starts the trial (2 until 2026-11-13: a session of two requests never saw the experts on the helpers; the
 // start is capped at the even share, so a cold first pass's long idle time cannot overshoot it)
-struct dsplit_xtrial { int phase = 2; int wait = 1; double ref_v = 0.0, exp_v = 0.0, exp_cm = -1.0; std::vector<double> exp_f, exp_idle, f; };
+struct dsplit_xtrial { int phase = 2; int wait = 1; double ref_v = 0.0, exp_v = 0.0, exp_cm = -1.0, ref_cm = -1.0; std::vector<double> exp_f, exp_idle, f; };
 static dsplit_xtrial g_xt;
 dsplit_bal & dsplit_bal_get(int b, const std::vector<ggml_backend_dev_t> & dev) {
     auto it = g_bal.find(b);
@@ -2590,11 +2590,7 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     // after it, not against a reference from earlier in the prompt. A long prompt's passes get slower per token as the context grows (GLM 3.0 64k, 2026-11-07:
     // 1173 against a 1197 reference "faster", 1205 against the same 1197 "slower", 1326 against 1415 "faster" - the reference aged, the verdict flipped every
     // pass and the share went 20 -> 9 -> 4 -> 2 -> 23 -> 12%). The reference pass costs half the trial's passes; it ends when the shares settle (phase 3).
-    if (fh <= 0.0 && g_xt.phase == 5) {   // the reference pass of a pair: the verdict on the experts pass before it
-        g_xt.ref_v = B.v;
-        // the pair's second pass may sit elsewhere in the context (a new request starts at 0 cells: the experts pass at 6k cells lost to a reference at 0k, and the share halved although it was 4% faster):
-        // the reference is taken to the experts pass's context with the attention cost per token and cell
-        if (g_xt.exp_cm >= 0.0 && g_dsf_ps.pos0 >= 0) { g_xt.ref_v += g_dsf_ps.att * (g_xt.exp_cm - ((double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T)); }
+    const auto judge = [&]() {   // the pair's verdict on g_xt.exp_v against g_xt.ref_v (already taken to the experts pass's context)
         std::vector<double> fi = g_xt.exp_f;
         fi.resize(x, 0.0);
         const dsplit_xverdict vd = dsplit_xtrial_verdict(g_xt.exp_v, g_xt.ref_v, fi, g_xt.exp_idle, even_shares);   // llama-splitplan-fork.h
@@ -2604,10 +2600,21 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
         if (vd.abandoned) { why += ": abandoned, the dense split alone, a new try in 8 passes"; }
         set_f(vd.f);
         LLAMA_LOG_WARN("split experts: %s; helpers now %.0f%% of the experts\n", why.c_str(), 100.0 * vd.tot);
+    };
+    if (fh <= 0.0 && g_xt.phase == 5) {   // the reference pass of a pair: the verdict on the experts pass before it
+        g_xt.ref_v = B.v;
+        g_xt.ref_cm = (g_dsf_ps.pos0 >= 0 ? (double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T : -1.0);
+        // the pair's second pass may sit elsewhere in the context (a new request starts at 0 cells: the experts pass at 6k cells lost to a reference at 0k, and the share halved although it was 4% faster):
+        // the reference is taken to the experts pass's context with the attention cost per token and cell
+        if (g_xt.exp_cm >= 0.0 && g_dsf_ps.pos0 >= 0) { g_xt.ref_v += g_dsf_ps.att * (g_xt.exp_cm - ((double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T)); g_xt.ref_cm = g_xt.exp_cm; }
+        judge();
         return;
     }
     if (fh <= 0.0) {   // measured: the dense split alone
-        g_xt.ref_v = g_xt.ref_v > 0.0 && g_xt.phase == 2 ? 0.5 * (g_xt.ref_v + B.v) : B.v;
+        const bool avg = g_xt.ref_v > 0.0 && g_xt.phase == 2;
+        const double cm = (g_dsf_ps.pos0 >= 0 ? (double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T : -1.0);
+        g_xt.ref_v = avg ? 0.5 * (g_xt.ref_v + B.v) : B.v;
+        g_xt.ref_cm = avg && g_xt.ref_cm >= 0.0 && cm >= 0.0 ? 0.5 * (g_xt.ref_cm + cm) : cm;
         g_xt.phase = 2;
         if (--g_xt.wait > 0) { return; }
         // The helpers can take experts over only where they idle: a helper that waits for the expert card has link and compute to spare, whatever the expert
@@ -2651,6 +2658,17 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     g_xt.exp_f.assign(B.f_run.begin(), B.f_run.begin() + x);
     g_xt.exp_idle.assign(x, 0.0);
     for (size_t i = 0; i < x; ++i) { g_xt.exp_idle[i] = B.span > 0.0 ? idle_of(i) / B.span : 0.0; }
+    if (g_xt.ref_cm >= 0.0 && g_xt.exp_cm >= 0.0) {   // the reference before it decides alone: no reference pass (dsplit_xtrial_ref_decides)
+        const double corr = g_dsf_ps.att * (g_xt.exp_cm - g_xt.ref_cm);
+        if (dsplit_xtrial_ref_decides(g_xt.exp_v, g_xt.ref_v, corr)) {
+            const double r0 = g_xt.ref_v;
+            g_xt.ref_v += corr;
+            g_xt.ref_cm = g_xt.exp_cm;   // the reference now stands at the experts pass's context
+            LLAMA_LOG_WARN("split experts: pass with %.0f%% of the experts on the helpers took %.1f us/token; judged against the reference before it (%.1f us/token, %.1f for the cells between), no reference pass\n", 100.0 * fh, B.v, r0, corr);
+            judge();
+            return;
+        }
+    }
     set_f(std::vector<double>(x, 0.0));
     g_xt.phase = 5;
     LLAMA_LOG_WARN("split experts: pass with %.0f%% of the experts on the helpers took %.1f us/token; the next pass runs the dense split alone as its reference\n", 100.0 * fh, B.v);

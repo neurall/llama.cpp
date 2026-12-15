@@ -366,6 +366,13 @@ static inline double dsplit_xtrial_start(double xw, double extra, double ev, boo
     if (*capped) { f = ev; }
     return f;
 }
+// An experts pass judged against the dense-split-alone reference measured before it, without a reference pass of its own: only when the reference's
+// context correction (corr, us per token: the attention cost per token and cell times the cells between the two passes) cannot flip the verdict, so
+// both the corrected and the uncorrected reference give the same answer. A prompt of one pass per call (GLM-5.3 12k: 12412 tokens in one pass, every call
+// from 0 cells) has corr 0, and the reference pass of a pair cost a whole call (12.8 s against 10.1 s with the experts on the helper).
+static inline bool dsplit_xtrial_ref_decides(double exp_v, double ref_v, double corr) {
+    return exp_v > 0.0 && ref_v > 0.0 && std::fabs(exp_v - ref_v) > std::fabs(corr);
+}
 // A pair's verdict at its reference pass: exp_v the experts pass (us per token), ref_v the dense split alone right after it (taken to the experts pass's
 // context), fi the helpers' shares the experts pass ran with, exp_idle each helper's wait in it as a share of the pass, even_shares() the most a helper is
 // given (asked only when faster). Faster by 1% or more: x1.5 for each helper that still idled over 10% (phase 1), else settled (phase 3, a new pair in 8
