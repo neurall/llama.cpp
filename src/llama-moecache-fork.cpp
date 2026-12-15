@@ -11903,6 +11903,37 @@ static void rp_chunk_free(void * chunk, void * ud) {
     }
 #endif
 }
+extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
+// ---- The RAM pool's size: one owner (user 2026-12-15: "single global function that maintains track of who owns what"; was flags between threads) ----
+// Every change of the pool's size (a grow, a repay, a prompt pass's loan, the resize's give, every shrink and trim) runs in rp_size_change, holding g_rp_own.mu.
+// Before, a grow pinned on its own thread behind a flag (g_rp_growing) that the give spun on, the repay skipped on, two hooks checked and then shrank (a grow
+// could start in between), and the floor guard, the bell room and the stream's snapshot room shrank without looking: their chunk frees erased from rp_bufs
+// while the grow's allocator pushed to it. The grow thread's want is state under the same lock: a give sets it to 0 while the grow waits for card room (nothing
+// pinned yet), and waits for a grow that pins (it holds the lock). The protocol is rp_owner (llama-room-fork.h, tested on two threads in test-room-fork).
+static rp_owner g_rp_own;   // llama-room-fork.h: the lock, the grow thread's want, whether one runs
+static thread_local bool t_rp_in_change = false;   // this thread is inside rp_size_change (it holds the lock): a host hook its allocation calls gives nothing
+enum rp_change_kind { RP_GROW, RP_REPAY, RP_LEND, RP_RESIZE_GIVE, RP_SHRINK, RP_SHRINK_NOW, RP_TRIM_IDLE };
+// the one door of the pool's size; held: the caller's lock of g_rp_own.mu (asserted). queued: the repay's refill reads
+static size_t rp_size_change(const std::unique_lock<std::mutex> & held, rp_change_kind k, size_t bytes, uint64_t * queued = nullptr) {
+    GGML_ASSERT(held.owns_lock() && held.mutex() == &g_rp_own.mu && "moe-cache: the RAM pool's size changed without its owner's lock");
+    struct in_change { in_change() { t_rp_in_change = true; } ~in_change() { t_rp_in_change = false; } } guard;   // the allocator's hooks on this thread give nothing
+    switch (k) {
+        case RP_GROW:        return ggml_rampool_grow_fork(bytes, rp_grow_alloc);
+        case RP_REPAY:       return ggml_rampool_repay_fork(bytes, rp_grow_alloc, queued);
+        case RP_LEND:        return ggml_rampool_lend_fork(bytes, rp_chunk_free);
+        case RP_RESIZE_GIVE: return ggml_rampool_resize_give_fork(bytes, rp_chunk_free);
+        case RP_SHRINK:      return ggml_rampool_shrink_fork(bytes, rp_chunk_free);
+        case RP_SHRINK_NOW:  return ggml_rampool_shrink_now_fork(bytes, rp_chunk_free);
+        case RP_TRIM_IDLE:   return ggml_rampool_trim_idle_fork(bytes, rp_chunk_free);
+    }
+    return 0;
+}
+// the owner's lock; wait false: not taken (owns_lock() false) while a grow pins, for callers that must not wait (mid-graph hooks, the step's floor guard)
+static std::unique_lock<std::mutex> rp_size_lock(bool wait) {
+    if (t_rp_in_change) { GGML_ASSERT(!wait && "moe-cache: a RAM pool size change inside another one"); return std::unique_lock<std::mutex>(); }
+    return wait ? std::unique_lock<std::mutex>(g_rp_own.mu) : std::unique_lock<std::mutex>(g_rp_own.mu, std::try_to_lock);
+}
+static void rp_grow_join() { rp_owner_join(g_rp_own); }   // until no grow thread runs (the teardown, the boot wait)
 // The chunks the fill read into, pinned in place: the read faulted their pages in, so the register only pins them. 4 threads pin each chunk as its last fill read lands
 // (ggml_rampool_on_chunk_fork), under the rest of the fill; what is left (a chunk no fill read touched) after it. One that is refused stays pageable (its uploads go
 // through the driver's staging, slower but right). DS 100.3 GiB: 7.69 s on 4 threads after the fill before.
@@ -12280,7 +12311,7 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
         if (now < keep) {
             uint64_t mv = 0, dr = 0;
             ggml_rampool_shrink_stats_fork(&mv, &dr, true);
-            const size_t freed = ggml_rampool_trim_idle_fork(keep - now, rp_chunk_free);
+            const size_t freed = rp_size_change(rp_size_lock(true), RP_TRIM_IDLE, keep - now);
             ggml_rampool_shrink_stats_fork(&mv, &dr, true);
             LLAMA_LOG_WARN("moe-cache: rampool: after the fill RAM available %.2f GiB < reserve %.1f + the compute buffers' pin %.2f GiB: the pool gave back %.2f GiB (%llu expert "
                     "slices moved down into free blocks, %llu dropped), RAM available now %.2f GiB\n", now / 1073741824.0, rp_grow_floor() / 1073741824.0, later / 1073741824.0,
@@ -13202,8 +13233,6 @@ static std::mutex g_vram_mtx;
 // thousandth of the pool) is pressure too: what this session grew goes back first, as much as was swapped out, and nothing is added.
 static std::atomic<size_t> g_rp_lent{0};   // bytes prompt passes took from the pool (rp_give) the grow has not taken back yet
 static std::atomic<size_t> g_rp_pre{0};    // pool bytes before the first loan since the last repay (0: no loan waits for decode, llama_moe_cache_rp_repay_fork)
-static std::atomic<bool> g_rp_growing{false};   // a grow pins on its own thread: until it ends no resize starts and the teardown waits
-static std::atomic<int> g_rp_grow_st{RP_GROW_NONE};   // the threaded grow's phase (llama-room-fork.h rp_grow_begin_pin / rp_grow_cancel)
 // the page tables of a RAM pool grow of `bytes` on every card: what the card's free VRAM lacks is asked from CUDA's room at the pool's tail (applied at the next
 // graph's lend). Returns the room generation to wait for (rp_room_wait), 0: nothing asked
 static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
@@ -13223,7 +13252,7 @@ static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
     return asked ? g_room_gen.load() + 1 : 0;
 }
 static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less), or a give cancels the grow
-    for (int i = 0; gen != 0 && g_room_gen.load() < gen && g_rp_grow_st.load() == RP_GROW_ROOM && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+    for (int i = 0; gen != 0 && g_room_gen.load() < gen && g_rp_own.want.load() > 0 && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 }
 extern "C" GGML_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: cross-card staging counters
 extern "C" GGML_API void ggml_xstage_trace_set_fork(int on);
@@ -13233,7 +13262,7 @@ static size_t g_rp_drop_max = 0;  // the most RAM one request of this process he
 static bool g_rp_req_seen = false;   // a request ended and measured it
 static void rp_request_begin(moe_cache * mc) {
     g_req_gave = 0;
-    if (mc == nullptr || !mc->rp_on || !g_rp_ready.load() || g_rp_growing.load()) { g_req_avail0.store(0); return; }
+    if (mc == nullptr || !mc->rp_on || !g_rp_ready.load() || g_rp_own.growing.load()) { g_req_avail0.store(0); return; }
     const size_t avail = ram_avail_bytes(), floor = ram_floor_bytes();
     const size_t grow = rp_begin_grow(g_rp_req_seen, g_rp_drop_max, g_rp_avail_filled.load(), avail);
     const size_t ask = rp_begin_ask(avail, floor, grow);
@@ -13241,7 +13270,7 @@ static void rp_request_begin(moe_cache * mc) {
     if (ask > 0) {
         ggml_rampool_graph_fork();   // no graph runs between requests: the last two graphs' blocks may go (as rp_resize)
         ggml_rampool_graph_fork();
-        const size_t freed = ggml_rampool_shrink_now_fork(ask, rp_chunk_free);
+        const size_t freed = rp_size_change(rp_size_lock(true), RP_SHRINK_NOW, ask);
         g_req_gave = freed;
         LLAMA_LOG_WARN("moe-cache: rampool: request start: %.2f GiB given back of %.2f GiB asked: RAM available %.2f GiB, floor %.2f, growth expected %.2f GiB (%s)\n",
                 freed / 1073741824.0, ask / 1073741824.0, avail / 1073741824.0, floor / 1073741824.0, grow / 1073741824.0,
@@ -13304,7 +13333,7 @@ static void rp_request_measure() {   // request end: this request's fall of avai
 }
 static void rp_resize(moe_cache * mc) {
     // rampool=1 keeps the fill's set: a block taken away would send its misses to the mapping. A grow still pinning: the next request's end looks again
-    if (mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return; }
+    if (mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_own.growing.load()) { return; }
     if (const char * g = moe_opt("rp-grow"); g && atoi(g) == 0) { return; }   // --moe rp-grow=0: the pool keeps its start size (an A/B on one binary)
     const size_t low = std::min(ram_avail_bytes(), g_ram_low.exchange(SIZE_MAX)), floor = ram_floor_bytes();
     ggml_rampool_stats st0;
@@ -13326,7 +13355,7 @@ static void rp_resize(moe_cache * mc) {
         ggml_rampool_graph_fork();
         ggml_rampool_graph_fork();
         const size_t ask = std::max(low < floor ? floor - low : 0, swap_back);
-        const size_t freed = ggml_rampool_resize_give_fork(ask, rp_chunk_free);
+        const size_t freed = rp_size_change(rp_size_lock(true), RP_RESIZE_GIVE, ask);
         grown -= std::min(grown, freed);
         const std::string line = tr_fmt("resize: %.2f GiB given back of %.2f GiB asked: RAM available fell to %.2f GiB since the last resize, floor %.2f GiB, %.2f GiB swapped out; pool %.1f GiB",
                 freed / G, ask / G, low / G, floor / G, swp_b / G, (st0.bytes - std::min<uint64_t>(st0.bytes, freed)) / G);
@@ -13359,20 +13388,21 @@ static void rp_resize(moe_cache * mc) {
     const uint64_t room_gen = rp_room_ask(mc, want);
     // pinning takes ~0.3 s per GiB (PC1, rp_prepin): on a thread of its own, the next request does not wait for it. Its chunks join under the pool's lock (readers
     // outside it index a chunk vector that never moves); rp_bufs is touched by nothing else meanwhile: a shrink waits for it (above), the teardown too
-    g_rp_grow_st.store(RP_GROW_ROOM);
-    g_rp_growing.store(true);
+    if (!rp_owner_grow_start(g_rp_own, want)) { return; }   // the check above ran without the lock
     std::thread([mc, want, want_ram, low, gfloor, room, vram_cap, room_gen, pool0 = st0.bytes, gp = &grown]() {
         const double G = 1073741824.0;
         rp_room_wait(room_gen);
-        if (!rp_grow_begin_pin(g_rp_grow_st)) {   // a prompt pass's give took the RAM first: nothing pinned
+        std::unique_lock<std::mutex> lk;   // held while it pins: a give meanwhile waits for it, then lends from the grown pool
+        const size_t pin = rp_owner_grow_pin(g_rp_own, lk);
+        const auto end = [&lk]() { rp_owner_grow_end(g_rp_own, lk); };
+        if (pin == 0) {   // a prompt pass's give took the RAM first: nothing pinned
             LLAMA_LOG_WARN("moe-cache: rampool: resize of %.2f GiB cancelled while it waited for card room: a prompt pass needs the RAM (the next resize asks again)\n", want / G);
-            g_rp_grow_st.store(RP_GROW_NONE);
-            g_rp_growing.store(false);
+            end();
             return;
         }
         const int64_t t0 = ggml_time_us();
-        const size_t added = ggml_rampool_grow_fork(want, rp_grow_alloc);
-        *gp += added;   // read by the next resize only once g_rp_growing is false again
+        const size_t added = rp_size_change(lk, RP_GROW, pin);
+        *gp += added;   // read by the next resize only once no grow thread runs
         { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
         if (added > 0) {
             std::lock_guard<std::mutex> lk(g_vram_mtx);
@@ -13387,8 +13417,7 @@ static void rp_resize(moe_cache * mc) {
                 want < want_ram ? tr_fmt(", the heaviest request's %.1f GiB beside the pool allows %.2f", mc->rp_need / G, want / G).c_str() : "", (pool0 + added) / G);
         llama_moe_stats_log_fork("RPL", line.c_str());
         LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
-        g_rp_grow_st.store(RP_GROW_NONE);
-        g_rp_growing.store(false);
+        end();
     }).detach();
 }
 
@@ -13509,7 +13538,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
         const int64_t outside = (int64_t) d.free_at_size - (int64_t) d.pool + (int64_t) (rap ? rap->room_unmapped : 0) - (int64_t) f;
         d.grow_max = std::max<int64_t>(d.grow_max, outside - d.u_prev);
         d.u_prev   = outside;
-        if (rap && !g_rp_growing.load() && rap->room_lo_want >= rap->room_lo && poolx_room_give_back_wanted(cache_free[(size_t) (rap - g_cache->alias.data())], rap->room_max)) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
+        if (rap && !g_rp_own.growing.load() && rap->room_lo_want >= rap->room_lo && poolx_room_give_back_wanted(cache_free[(size_t) (rap - g_cache->alias.data())], rap->room_max)) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
             // pins the loader has not made yet keep their page tables' share (the warmup can run before the last reads end)
             typedef size_t (*pending_t)(void);
             auto pend = (pending_t) llama_fork_proc_dev(d.dev, "ggml_backend_fork_pins_pending_fork");
@@ -14129,12 +14158,13 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     // 160). A grow that pins ends on its own: the give waits for it. One still waiting for card room needs a lend on this thread, so the give cancels it
     // (nothing is pinned before that wait ends; the room it asked is handed back by the VRAM watch when unused) and the thread ends within its 10 ms look.
     // The repay's grow runs on this thread (llama_moe_cache_rp_repay_fork): never beside a give
-    if (g_rp_growing.load()) {
-        const int64_t t0 = ggml_time_us();
-        const bool cancelled = rp_grow_cancel(g_rp_grow_st);
-        while (g_rp_growing.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    const int64_t t_lk = ggml_time_us();
+    const bool grew = g_rp_own.growing.load();
+    bool cancelled = false;
+    std::unique_lock<std::mutex> lk = rp_owner_take(g_rp_own, &cancelled);   // a grow that pins holds it: the give waits, then lends from the grown pool
+    if (grew || cancelled) {
         LLAMA_LOG_WARN("moe-cache: rampool: a give of %.2f GiB found the pool growing: %s, %.0f ms\n", bytes / 1073741824.0,
-                       cancelled ? "the grow waited for card room and was cancelled" : "waited for its pinning to end", (ggml_time_us() - t0) / 1e3);
+                       cancelled ? "the grow waited for card room and was cancelled" : "waited for its pinning to end", (ggml_time_us() - t_lk) / 1e3);
     }
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
@@ -14144,7 +14174,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     ggml_rampool_async_reap_fork(true);   // inside a call: the ring's uploads may still read blocks; they land first (ms), so no chunk stays out of the lend for them
     ggml_rampool_graph_fork();
     ggml_rampool_graph_fork();
-    size_t freed = ggml_rampool_lend_fork(bytes, rp_chunk_free);
+    size_t freed = rp_size_change(lk, RP_LEND, bytes);
     // the refill a repay queued holds its blocks while its reads are in flight (RP_READING, not evictable): the pass got nothing and was cut (W10 Qwen3.8 14k
     // 2026-12-15: a repay at the request's start, then "0.00 GiB given back of 0.21 GiB asked", the pass cut from 3776 to 32 tokens, 12 i/s against 194). The
     // reads land first (at most twice the drive's time for the bytes the repay refilled), then the rest is asked again. Was (09ca61eca5): no refill at a
@@ -14154,7 +14184,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
         const int64_t to_us = gbs > 0.0 ? (int64_t) (2e6 * (double) inflight / (gbs * 1e9)) : 0;
         const int64_t t0 = ggml_time_us();
         const size_t left = ggml_rampool_reads_wait_fork(to_us);
-        const size_t more = ggml_rampool_lend_fork(bytes - freed, rp_chunk_free);
+        const size_t more = rp_size_change(lk, RP_LEND, bytes - freed);
         LLAMA_LOG_WARN("moe-cache: rampool: the give waited %.0f ms for the refill's reads (%.2f GiB, %zu reads still in flight) and got %.2f GiB more\n",
                        (ggml_time_us() - t0) / 1e3, inflight / 1073741824.0, left, more / 1073741824.0);
         freed += more;
@@ -14178,7 +14208,7 @@ extern "C" GGML_API void ggml_rampool_dec_ahead_set_fork(bool on);   // ggml-ram
 extern "C" GGML_API void ggml_rampool_phase_fork(bool decode);   // ggml-rampool-fork.cpp: the reads-ahead cap holds during decode   // ggml-rampool-fork.cpp: drop the queued reads ahead
 extern "C" GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp: the decode refill pass waits for the re-hot reads
 extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
-extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
+// (declared above, at the RAM pool size owner)
 // fork: decode's first call after prompt passes that borrowed from the RAM pool (rp_give). The caller has released the passes' host buffer (released bytes); the
 // pool takes its loan back now, before the first decode step, not after the request: decode misses are served from this pool. With the loan kept into decode the
 // pool went 4.4 -> 1.0 GiB over five passes, 27% of decode misses were read from the SSD, decode 25.6 -> 12.9 o/s, and the grow after the request added only
@@ -14194,19 +14224,16 @@ void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
     const double G = 1073741824.0;
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
-    bool idle = false;
-    if (!g_rp_growing.compare_exchange_strong(idle, true)) {   // a grow pins on its own thread: it owns rp_bufs until it ends (its want counted the loan)
-        LLAMA_LOG_WARN("moe-cache: rampool: repay skipped, a grow is pinning: pool %.2f GiB before the prompt, %.2f GiB after it\n", pre / G, st0.bytes / G);
-        return;
-    }
+    // a grow that pins holds the owner's lock: the repay waits for it (it was skipped, and the loan stayed lent until the next resize), then repays what the
+    // grow did not take back (the grow's want counted the loan; it lowers g_rp_lent by what it added)
     const int64_t t0 = ggml_time_us();
+    std::unique_lock<std::mutex> lk = rp_owner_take(g_rp_own);   // a grow still waiting for card room pins nothing: the repay pins now, on this thread
     const size_t lent = g_rp_lent.load(), free_now = ram_avail_bytes();
     // the grow's floor and the decode buffer; RAM another program took during the prompt shows in free_now (rp_repay_bytes repays at most what is free above them)
     const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
     uint64_t queued = 0;
-    const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, &queued) : 0;
+    const size_t added = want > 0 ? rp_size_change(lk, RP_REPAY, want, &queued) : 0;
     { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
-    g_rp_growing.store(false);
     g_rp_refill_b.store(queued > 0 ? added : 0);   // the refill's reads hold these bytes' blocks until they land (llama_moe_cache_rp_give_fork waits for them)
     const std::string line = tr_fmt("repay: pool %.2f GiB before the prompt, %.2f GiB after it, %.2f GiB after the repay in %.0f ms (%.2f GiB added of %.2f GiB lent, "
             "%.2f GiB asked: %.2f GiB RAM available after the prompt's %.2f GiB host buffer was released, floor %.2f GiB, decode buffer %.0f MiB; %llu elements queued to refill by heat, %.2f GiB still lent)",
@@ -15510,9 +15537,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // with it (ggml-backend.cpp: the scheduler reads it into the card's pinned ring and runs its op on the GPU). Model-agnostic: whatever the placement put there.
                 size_t n_strm = 0, b_strm = 0;
                 {   // a refused host buffer takes bytes back from the RAM pool (ggml-backend.cpp, ggml_backend_buft_alloc_buffer); never during the pool's own grow
-                    ggml_backend_host_room_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() || !g_rp_ready.load() ? 0 : ggml_rampool_shrink_now_fork(b, rp_chunk_free); });
+                    // the owner's lock not waited for: a grow pinning gives nothing (it was a check of a flag, then the shrink: a grow could start in between)
+                    ggml_backend_host_room_hook_fork([](size_t b) -> size_t { if (!g_rp_ready.load()) { return 0; } auto lk = rp_size_lock(false); return lk.owns_lock() ? rp_size_change(lk, RP_SHRINK_NOW, b) : 0; });
                     // a pin outside any buffer (CUDA cross-card staging) asks first: a shrink that keeps what this graph and the one before read (it runs mid-graph)
-                    ggml_backend_host_pin_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() || !g_rp_ready.load() ? 0 : ggml_rampool_shrink_fork(b, rp_chunk_free); });
+                    ggml_backend_host_pin_hook_fork([](size_t b) -> size_t { if (!g_rp_ready.load()) { return 0; } auto lk = rp_size_lock(false); return lk.owns_lock() ? rp_size_change(lk, RP_SHRINK, b) : 0; });
                     ggml_backend_host_over_floor_hook_fork([]() -> size_t { const size_t a = ram_avail_bytes(), f = ram_floor_bytes(); return a > f ? a - f : 0; });   // xstage pieces
                 }
 #ifndef _WIN32
@@ -18777,7 +18805,7 @@ static void cs_begin(moe_cache * mc) {
             // no commit left (the RAM pool grew into it): the pool gives back what the snapshots need and a little more, then the snapshots are pinned again.
             // Ergo 2 x 6.8 GiB at W10's 17.2 GiB commit (ews-17c, r1j 2026-12-06): a 0.2 MiB snapshot asserted here with 0.0 MiB of commit left
             const size_t want = std::max<size_t>(n_snap, 1)*sizeof(int32_t) + ((size_t) 64 << 20);
-            const size_t got  = ggml_rampool_shrink_now_fork(want, rp_chunk_free);
+            const size_t got  = rp_size_change(rp_size_lock(true), RP_SHRINK_NOW, want);
             LLAMA_LOG_WARN("moe-cache: cstream: no host memory for the table snapshots: the RAM pool gave back %.1f MiB\n", got / 1048576.0);
             mc->cs_snap_buf = ggml_backend_buft_alloc_buffer(hb, std::max<size_t>(n_snap, 1)*sizeof(int32_t));
         }
@@ -20845,7 +20873,9 @@ static void rp_floor_guard(moe_cache * mc) {
     // first decode after it hung (rel_q4q, rel_q4r eh-1-paris: "gave back 2.97 / 1.10 GiB", then the decode graph waited for good)
     uint64_t mv = 0, dr = 0;
     ggml_rampool_shrink_stats_fork(&mv, &dr, true);
-    const size_t freed = ggml_rampool_shrink_fork(floor - avail, rp_chunk_free);
+    auto lk = rp_size_lock(false);   // never waits in the step: a grow pinning, and the next step looks again
+    if (!lk.owns_lock()) { return; }
+    const size_t freed = rp_size_change(lk, RP_SHRINK, floor - avail);
     ggml_rampool_shrink_stats_fork(&mv, &dr, true);
     LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f (%.0f GiB of it for memory pressure): the pool gave back %.2f GiB (%llu expert slices moved down into free blocks, %llu dropped)\n",
             avail / 1073741824.0, floor / 1073741824.0, extra / 1073741824.0, freed / 1073741824.0, (unsigned long long) mv, (unsigned long long) dr);
@@ -24953,7 +24983,7 @@ void llama_moe_cache_free_fork() {
         rp_log("exit");
         ssd_layer_log("exit");
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(nullptr); }
-        while (g_rp_growing.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }   // a grow between requests still pinning (rp_resize)
+        rp_grow_join();   // a grow between requests still pinning (rp_resize)
         ggml_rampool_close_fork();
         for (auto * b : mc->rp_bufs) { ggml_backend_buffer_free(b); }
         mc->rp_bufs.clear();
@@ -25790,7 +25820,7 @@ size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched) {
     if (sched) { ggml_backend_sched_synchronize(sched); }   // no graph of the caller reads a block the give lets go (bug-log 37)
     ggml_rampool_graph_fork();
     ggml_rampool_graph_fork();
-    const size_t freed = ggml_rampool_shrink_fork(ask, rp_chunk_free);
+    const size_t freed = rp_size_change(rp_size_lock(true), RP_SHRINK, ask);
     g_bell_room_state.store(2);
     LLAMA_LOG_WARN("moe-cache: bell: the RAM pool gave back %.0f MiB of %.0f MiB asked for the bells (graphs drained first)\n", freed / 1048576.0, ask / 1048576.0);
     return freed;
@@ -26040,7 +26070,7 @@ LLAMA_API void llama_moe_boot_wait_fork() {
     const int64_t t0 = ggml_time_us();
     if (g_boot_model) { llama_model_wait_loaded_fork(g_boot_model); }
     const int64_t t1 = ggml_time_us();
-    while (g_rp_growing.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    rp_grow_join();
     const int64_t t2 = ggml_time_us();
     std::unique_lock<std::mutex> wlk(mc->wmtx);
     const size_t n = (size_t) std::count_if(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; });

@@ -77,33 +77,44 @@ int main() {
         check(room_preheat_ready(pre, seen), "preheat: a class met later does not hold the shrink back");
         check(!room_preheat_ready(pre, { 1, 2 }) && !room_preheat_ready({}, seen), "preheat: not ready before the prompt class is seen, nor without a preheat");
     }
-    {   // the grow against the give, on two threads, many interleavings: exactly one of "pinned" and "cancelled", and the give returns only after the grow ended
-        int both = 0, neither = 0, early = 0;
+    {   // the RAM pool's size owner (rp_owner): a grow thread against a give, many interleavings
+        int both = 0, during = 0, early = 0;
         for (int it = 0; it < 2000; ++it) {
-            std::atomic<int> st{RP_GROW_ROOM};
-            std::atomic<bool> growing{true};
+            rp_owner o;
+            std::atomic<bool> pinning{false};
             bool pinned = false, cancelled = false;
+            rp_owner_grow_start(o, 1 << 20);
             std::thread grow([&] {
                 for (int i = 0; i < it % 7; ++i) { std::this_thread::yield(); }   // the room wait, of varying length
-                pinned = rp_grow_begin_pin(st);
-                if (pinned) { for (int i = 0; i < it % 5; ++i) { std::this_thread::yield(); } }   // the pinning
-                st.store(RP_GROW_NONE);
-                growing.store(false);
+                std::unique_lock<std::mutex> lk;
+                if (rp_owner_grow_pin(o, lk) > 0) {
+                    pinned = true; pinning.store(true);
+                    for (int i = 0; i < it % 5; ++i) { std::this_thread::yield(); }   // the pinning
+                    pinning.store(false);
+                }
+                rp_owner_grow_end(o, lk);
             });
             for (int i = 0; i < it % 3; ++i) { std::this_thread::yield(); }
-            cancelled = rp_grow_cancel(st);
-            while (growing.load()) { std::this_thread::yield(); }
-            early += st.load() != RP_GROW_NONE;
+            {
+                std::unique_lock<std::mutex> lk = rp_owner_take(o, &cancelled);
+                during += pinning.load();   // the give holds the owner: no grow pins beside it
+            }
+            rp_owner_join(o);
+            early += o.growing.load();
             grow.join();
-            both += pinned && cancelled;
-            neither += !pinned && !cancelled;
+            both += pinned && cancelled;   // neither is allowed: a give after the grow ended finds nothing to cancel
         }
-        check(both == 0 && neither == 0, "grow and give: exactly one of pinned and cancelled in every interleaving");
-        check(early == 0, "grow and give: the give goes on only after the grow ended");
-        std::atomic<int> st{RP_GROW_PIN};
-        check(!rp_grow_cancel(st) && st.load() == RP_GROW_PIN, "grow and give: a grow that pins is never cancelled");
-        st.store(RP_GROW_NONE);
-        check(!rp_grow_begin_pin(st), "grow and give: no grow, nothing to pin");
+        check(both == 0, "rp_owner: a grow that pinned was never also cancelled");
+        check(during == 0, "rp_owner: a give never runs while a grow pins");
+        check(early == 0, "rp_owner: join returns only after the grow ended");
+        rp_owner o;
+        check(rp_owner_grow_start(o, 1) && !rp_owner_grow_start(o, 1), "rp_owner: one grow thread at a time");
+        bool c = false;
+        { auto lk = rp_owner_take(o, &c); }
+        std::unique_lock<std::mutex> lk;
+        check(c && rp_owner_grow_pin(o, lk) == 0, "rp_owner: a grow waiting for room when a give comes pins nothing");
+        rp_owner_grow_end(o, lk);
+        check(!o.growing.load() && rp_owner_grow_start(o, 1), "rp_owner: after its end a new grow may start");
     }
     fprintf(stderr, "rule:\n");
     const int n_new = failed(start_rule, plan_rule);

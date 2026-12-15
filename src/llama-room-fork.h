@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 
 // The room's first byte before a step that may load kernels: the block edge at or below tail_real - room_max (the whole tail area) for a shape class not
 // seen yet, else what is asked already (want). A room that is enough already gets no extra block; the room only grows here (a call gives back what CUDA
@@ -48,10 +50,31 @@ static inline bool room_preheat_ready(const std::vector<int64_t> & preheat, cons
     return !preheat.empty() && std::all_of(preheat.begin(), preheat.end(), [&](int64_t c) { return std::find(seen.begin(), seen.end(), c) != seen.end(); });
 }
 
-// The RAM pool's threaded grow (llama-moecache-fork.cpp, the resize between requests) against a prompt pass's give (llama_moe_cache_rp_give_fork): the grow
-// first waits for card room for its page tables (a lend on the decode thread applies it), then pins. A give used to return nothing while any grow ran (W10
-// Qwen3.8 14k request 2: a pass cut from 3776 to 32 tokens for 20 minutes). Phases: none, waiting for room, pinning, cancelled. The give cancels a grow that
-// waits for room (nothing pinned yet) and waits for one that pins (it ends on its own); exactly one of the two transitions out of "waiting for room" wins.
-enum { RP_GROW_NONE = 0, RP_GROW_ROOM = 1, RP_GROW_PIN = 2, RP_GROW_CANCEL = 3 };
-static inline bool rp_grow_begin_pin(std::atomic<int> & st) { int w = RP_GROW_ROOM; return st.compare_exchange_strong(w, RP_GROW_PIN); }   // the grow thread, after its room wait
-static inline bool rp_grow_cancel(std::atomic<int> & st)    { int w = RP_GROW_ROOM; return st.compare_exchange_strong(w, RP_GROW_CANCEL); }   // the give
+// The RAM pool's size has one owner (llama-moecache-fork.cpp rp_size_change: every grow, repay, loan, give and shrink holds mu). The resize between requests
+// grows on a thread of its own: it first waits for card room for its page tables (a lend on the decode thread applies it), then pins holding mu. A prompt
+// pass's give or a repay takes mu: a grow that pins makes it wait (it ends on its own), a grow still waiting for room is told to pin nothing (want 0).
+// Was flags (a phase atomic, a "growing" flag spun on, checked and then acted on): the floor guard, the bell room and two hooks shrank beside a pinning grow.
+struct rp_owner {
+    std::mutex              mu;
+    std::condition_variable cv;              // a grow thread's end
+    std::atomic<size_t>     want{0};         // bytes the grow thread may still pin (written under mu)
+    std::atomic<bool>       growing{false};  // a grow thread exists (written under mu; read without it only by checks that skip work)
+};
+// a resize starts a grow thread of `want` bytes: false when one runs already
+static inline bool rp_owner_grow_start(rp_owner & o, size_t want) {
+    std::lock_guard<std::mutex> lk(o.mu);
+    if (o.growing.load()) { return false; }
+    o.want.store(want); o.growing.store(true);
+    return true;
+}
+// the grow thread after its room wait: mu taken (held while it pins); what it may pin, 0 when a give or a repay took the RAM first
+static inline size_t rp_owner_grow_pin(rp_owner & o, std::unique_lock<std::mutex> & lk) { lk = std::unique_lock<std::mutex>(o.mu); return o.want.load(); }
+static inline void rp_owner_grow_end(rp_owner & o, std::unique_lock<std::mutex> & lk) { o.want.store(0); o.growing.store(false); lk.unlock(); o.cv.notify_all(); }
+// a give or a repay: mu, after any pinning grow ended; *cancelled: a grow waiting for room was told to pin nothing
+static inline std::unique_lock<std::mutex> rp_owner_take(rp_owner & o, bool * cancelled = nullptr) {
+    std::unique_lock<std::mutex> lk(o.mu);
+    const bool c = o.growing.load() && o.want.exchange(0) > 0;
+    if (cancelled) { *cancelled = c; }
+    return lk;
+}
+static inline void rp_owner_join(rp_owner & o) { std::unique_lock<std::mutex> lk(o.mu); o.cv.wait(lk, [&o] { return !o.growing.load(); }); }

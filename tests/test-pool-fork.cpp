@@ -852,6 +852,21 @@ static void test_range_async() {
         report("the pool map: CUDA's room has one asker (room_ask), block owners change in the ledger's doors only", bad.empty() && n_room >= 3 && n_own >= 3,
                bad.empty() ? fmt("%d room writes, %d owner writes", n_room, n_own) : bad);
         bad.clear();
+        // the RAM pool's size: every grow, repay, loan, give and shrink runs in rp_size_change, which asserts the owner's lock (rp_owner, llama-room-fork.h).
+        // The floor guard, the bell room and the stream's snapshot room shrank beside a pinning grow (their chunk frees erased from rp_bufs while it pushed)
+        int n_rp = 0;
+        for (const char * call : { "ggml_rampool_grow_fork(", "ggml_rampool_repay_fork(", "ggml_rampool_lend_fork(", "ggml_rampool_resize_give_fork(",
+                                   "ggml_rampool_shrink_fork(", "ggml_rampool_shrink_now_fork(", "ggml_rampool_trim_idle_fork(" }) {
+            for (size_t at = mc.find(call); at != std::string::npos; at = mc.find(call, at + 1)) {
+                const size_t ls = mc.rfind('\n', at) + 1;
+                if (mc.compare(ls, 10, "extern \"C\"") == 0) { continue; }   // its declaration
+                n_rp++;
+                const std::string f = fn_at(mc, at, body);
+                if (f != "rp_size_change") { bad += std::string(" ") + call + " in " + f; }
+            }
+        }
+        report("the RAM pool's size: one door (rp_size_change, under the owner's lock)", bad.empty() && n_rp == 7, bad.empty() ? fmt("%d calls", n_rp) : bad);
+        bad.clear();
         if (gb.find("ggml_rampool_use_fork(") != std::string::npos || gb.find("ggml_rampool_get_fork(") != std::string::npos) { bad += " a bare pool source in ggml-backend.cpp"; }
         const size_t ca = gb.find("enum ggml_status ggml_backend_sched_graph_compute_async(");
         if (ca == std::string::npos) { bad += " no compute_async"; } else { fn_at(gb, ca + 20, body); if (body.find("ggml_rampool_async_flush_fork()") == std::string::npos) { bad += " compute_async does not flush"; } }
