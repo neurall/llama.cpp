@@ -3418,7 +3418,16 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     double fxh = 0.0;
     for (size_t i = 0; i + 1 < fx.size(); ++i) { fxh += fx[i]; }
     const bool auto_x = llama_dsplit_experts_mode_fork() == -1 && !llama_moe_get_opt("split-experts-share") && !llama_moe_get_opt("split-experts-layers");
-    const bool xmode_ok = auto_x && rx > 0.0 && fxh >= 0.02, lmode_ok = auto_x && rl > 0.0 && xl_K > 0;
+    const bool xmode_ok = auto_x && rx > 0.0 && fxh * (double) n_exp >= 1.0,   // the helpers must hold at least one expert of a layer, else the mode is the dense split
+               lmode_ok = auto_x && rl > 0.0 && xl_K > 0;
+    if (auto_x && rx > 0.0) {   // the derived gate beside the constant it replaced (0.02), logged whenever their verdicts or the derived one change
+        static std::atomic<int> last{-1};
+        const int code = (xmode_ok ? 2 : 0) | (fxh >= 0.02 ? 1 : 0);
+        if (last.exchange(code) != code) {
+            LLAMA_LOG_INFO("dense split + experts: helpers hold %.4f of a layer's experts = %.2f experts (derived gate: at least 1 of %u, share %.4f): %s; the old constant 0.02 %s\n",
+                    fxh, fxh * (double) n_exp, n_exp, 1.0 / (double) n_exp, xmode_ok ? "taken" : "not taken", fxh >= 0.02 ? "would take it" : "would not");
+        }
+    }
     const auto prior_of = [&](dsf_rls & R, double r) {   // a mode's prior: the split's prior times the plan's ratio
         if (R.k != 0 || r <= 0.0) { return; }
         const double c = std::max(0.0, c_prior) * r;
