@@ -6,7 +6,8 @@
 // build: cmake --build <dir> --target test-crossover-fork;  run: ctest -R test-crossover-fork
 // standalone: g++ -std=c++17 -O2 tests/test-crossover-fork.cpp -o /tmp/test-crossover-fork && /tmp/test-crossover-fork
 #include "../src/llama-estimate-fork.h"   // pp_path_rules, pp_pick (X2, X3); llama-rls-fork.h with it (dsf_pick: X4)
-#include "../src/llama-splitplan-fork.h" // dsplit_xtrial_start, dsplit_xtrial_verdict (X5)
+#include "../src/llama-splitplan-fork.h"
+static inline bool force_window_in(double from, double to, double n) { return (from <= 0.0 || n >= from) && (to <= 0.0 || n <= to); }   // copy of llama-dsplit-fork.h (that header pulls libllama) // dsplit_xtrial_start, dsplit_xtrial_verdict (X5)
 
 #include <cstdio>
 #include <cstring>
@@ -362,6 +363,13 @@ static void teach_rule() {
 }
 
 int main() {
+    {   // the force window: a forced option holds only for calls of from..to tokens (0: no bound)
+        const bool ok = force_window_in(0, 0, 5) && force_window_in(1000, 0, 4000) && !force_window_in(1000, 0, 999) && force_window_in(1000, 8000, 8000) &&
+                        !force_window_in(1000, 8000, 8001) && force_window_in(0, 500, 34);
+        if (!ok) { fprintf(stderr, "FAIL force window bounds\n"); return 1; }
+        printf("ok: force window from..to\n");
+    }
+
     {   // the helper's idle time where hand-offs go through host memory: GLM 30k, pass 83680 ms, kernels 53895, upload wait 0 (stall 29785)
         const double idle = dsplit_idle_ms(83680.0, 53895.0, 0.0);
         bool capped = false;

@@ -54,6 +54,12 @@ struct llama_dsplit_plan_fork {
 llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int64_t n_tokens);
 // --moe split-experts: -1 auto (planner + tuner), 0 dense split only (helpers hold no experts), 1 dense split plus experts (link-ratio start + controller)
 int llama_dsplit_experts_mode_fork();
+int llama_dsplit_experts_mode_set_fork();   // the switch as given, the force window not applied
+// --moe force-from=Y,force-to=Z (tokens of the prompt call; 0 = no bound): a forced option (pp-path, dense-split=1, split-experts=1, layer-major) holds only for
+// calls of Y..Z tokens, the planner decides the others. Many options gain only past some call size and lose again past a larger one (user 2026-12-15).
+static inline bool force_window_in(double from, double to, double n) { return (from <= 0.0 || n >= from) && (to <= 0.0 || n <= to); }
+void llama_force_window_call_fork(int64_t n_tokens);   // the call being decided (llama_context::decode)
+bool llama_force_window_now_fork();                     // the call is inside the window (always, without force-from / force-to)
 // --moe split-f16: how the hidden states and the experts' sums cross between the cards. 0: f32 both ways; 1: f16 both ways; 2 (split-f16=in): f16 to the
 // card that computes the experts, f32 back (see llama-dsplit-fork.cpp)
 int llama_dsplit_hop_mode_fork();

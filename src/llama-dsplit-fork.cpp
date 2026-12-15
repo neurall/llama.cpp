@@ -1983,7 +1983,18 @@ double llama_dsplit_plan_share_fork(int64_t n_tokens) {
 // first, so its timing problems are not mixed with the experts'; the experts on the prefill cards come after): dense split only, the helpers take token
 // ranges of the dense part and no experts (the card with the fastest link computes them all). auto (the default since 2026-11-05): the balance's trial (dsplit_expert_trial) decides from what the measured pass leaves idle; the older split planner and tuner,
 // per layer and pass size. 1: dense split plus experts as before the planner (the link-ratio start and the per-layer controller), whatever the planner says.
+static std::atomic<int64_t> g_force_call{0};
+void llama_force_window_call_fork(int64_t n_tokens) { g_force_call.store(n_tokens, std::memory_order_relaxed); }
+bool llama_force_window_now_fork() {
+    static const double from = [] { const char * e = llama_moe_get_opt("force-from"); return e ? atof(e) : 0.0; }();
+    static const double to   = [] { const char * e = llama_moe_get_opt("force-to");   return e ? atof(e) : 0.0; }();
+    return force_window_in(from, to, (double) g_force_call.load(std::memory_order_relaxed));
+}
 int llama_dsplit_experts_mode_fork() {
+    const int forced = llama_dsplit_experts_mode_set_fork();
+    return forced == 1 && !llama_force_window_now_fork() ? -1 : forced;   // outside the force window the trial decides
+}
+int llama_dsplit_experts_mode_set_fork() {
     static const int mode = [] {
         const char * e = llama_moe_get_opt("split-experts");
         if (!e) { return -1; }   // auto (2026-11-05): the balance tries experts on the helpers by what the measured pass leaves idle (dsplit_expert_trial)
@@ -3636,8 +3647,8 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         } else if (dsplit_opt_one()) {
             choice = 0;   // forced to one card (tests)
             why = "forced: dense-split=one";
-        } else if (!dsplit_opt_auto()) {
-            choice = 1;   // forced on (the graph builder still applies dense-split-min)
+        } else if (!dsplit_opt_auto() && llama_force_window_now_fork()) {
+            choice = 1;   // forced on (the graph builder still applies dense-split-min); outside --moe force-from/force-to the planner decides
             why = "forced: dense-split=1";
         } else if (const char * w = llama_dsplit_ctx_refusal_fork(g_ctx_rs_seq.load(std::memory_order_relaxed), g_ctx_loras.load(std::memory_order_relaxed), llama_kv_parts_on_fork())) {
             choice = 0;   // this context's graph takes no ranges: no split to weigh, no fill, no call taken from its one-card path

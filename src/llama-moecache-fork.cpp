@@ -23799,7 +23799,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // --moe pp-path=stream|mix|chain (test rows): every prompt call takes this path, whatever was measured. The planner picks by time, so a path may run once in a long request or
     // never: the prompt mix's first try came on the last call of the second request, and a bug on it looked like a bug of the second request (2026-11-02). fork/runs/paths.csv forces each one.
     static const char * const force_opt = moe_opt("pp-path");
-    const char * force = force_opt;
+    const char * force = force_opt && llama_force_window_now_fork() ? force_opt : nullptr;   // outside --moe force-from/force-to the planner decides
     if (g_chk_level() == 2 && !force_opt) {   // --moe pp-check=2: this call's option in turn (a decision again within the call keeps it)
         static const char * rot_now = nullptr;
         if (g_rot_new.exchange(false)) {   // one option a prompt call (a request's call of many passes keeps it in every pass)
@@ -24234,7 +24234,8 @@ uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, doub
 
 // the split is expected faster than this call's path: the call streams instead (no decode chain, no prompt chain, no predicted staging), so the split can run under it
 bool llama_moe_cache_pp_yield_fork(const char * why) {
-    static const bool k_auto = moe_opt("pp-k") == nullptr, forced = moe_opt("pp-path") != nullptr;
+    static const bool k_auto = moe_opt("pp-k") == nullptr;
+    const bool forced = moe_opt("pp-path") != nullptr && llama_force_window_now_fork();   // outside --moe force-from/force-to the path is the planner's
     if (!pp_split_may_take(forced, g_pp_call_forced.load(std::memory_order_relaxed), !k_auto, ggml_backend_pred_get_fork())) { return false; }   // a path the user or the rotation set keeps its passes
     // --moe staging=0: the call's stream is the one into the cache's blocks and it runs on under the split (build_moe_ffn, range_cache), so the cache path stays on.
     // With it off the split's experts were plain graph inputs, copied when their layer came up: GLM 3.0 12k, 2 x 3090, the expert card waited 4.2 s of a 15.4 s
