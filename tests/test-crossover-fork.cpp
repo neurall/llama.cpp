@@ -362,6 +362,15 @@ static void teach_rule() {
 }
 
 int main() {
+    {   // the helper's idle time where hand-offs go through host memory: GLM 30k, pass 83680 ms, kernels 53895, upload wait 0 (stall 29785)
+        const double idle = dsplit_idle_ms(83680.0, 53895.0, 0.0);
+        bool capped = false;
+        const double st = dsplit_xtrial_start(idle, 18796.0, 0.5, &capped);   // all experts at its speed would add about the expert card's 18.8 s
+        if (!(idle > 0.05 * 83680.0 && st >= 0.02)) { fprintf(stderr, "FAIL idle %.0f start %.2f: the trial must start\n", idle, st); return 1; }
+        if (dsplit_idle_ms(1000.0, 900.0, 200.0) != 0.0) { fprintf(stderr, "FAIL idle never negative\n"); return 1; }
+        printf("ok: helper idle from the pass less kernels and upload waits (%.0f ms, start %.0f%%)\n", idle, 100.0 * st);
+    }
+
     teach_rule();
     x23_replays();
     x23_sims();

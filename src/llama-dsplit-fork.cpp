@@ -2520,6 +2520,7 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
         for (double & v : ev) { v = v > 0.0 && inv > 0.0 ? 1.0 / v / inv : 0.0; }
         return ev;
     };
+    const auto idle_of = [&](size_t i) { return i < B.uw.size() ? dsplit_idle_ms(B.span, B.d[i] + B.m[i], B.uw[i]) : B.xw[i]; };   // llama-splitplan-fork.h
     std::string why;
     // The trial is paired (A B A B, fork/docs/planner-crossovers.md 4.3): a pass with experts on the helpers is judged against the dense-split-alone pass right
     // after it, not against a reference from earlier in the prompt. A long prompt's passes get slower per token as the context grows (GLM 3.0 64k, 2026-11-07:
@@ -2550,7 +2551,7 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
         // upload wait, so the old gate "the expert card waits over 5% for uploads" never opened while the x4 card waited 7.5 s of an 11.9 s pass; Qwen3.6-35B
         // at 35% VRAM, the case the old gate was written for, has the helper busy too and still fails here). Under 5% idle on every helper: nothing to try.
         double idle_max = 0.0;
-        for (size_t i = 0; i < x; ++i) { if (B.tok[i] > 0 && i < B.xw.size()) { idle_max = std::max(idle_max, B.xw[i]); } }
+        for (size_t i = 0; i < x; ++i) { if (B.tok[i] > 0 && i < B.xw.size()) { idle_max = std::max(idle_max, idle_of(i)); } }
         if (idle_max < 0.05 * B.span) {
             g_xt.wait = 8;
             LLAMA_LOG_WARN("split experts: none on the helpers: they waited at most %.0f ms of %.0f for the expert card (under 5%%), no idle time to take experts over\n", idle_max, B.span);
@@ -2568,9 +2569,9 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
             const double hand = B.hop[i] * (double) (T - B.tok[i]) / 1e3;    // ms: the other cards' tokens crossing to card i
             const double extra = std::max(comp, upl) + hand;
             bool capped = false;
-            fi[i] = dsplit_xtrial_start(B.xw[i], extra, ev[i], &capped);   // llama-splitplan-fork.h
+            fi[i] = dsplit_xtrial_start(idle_of(i), extra, ev[i], &capped);   // llama-splitplan-fork.h
             calc += format("%s%s idle %.0f ms, all experts would add %.0f ms (compute %.0f, upload %.0f, hand-offs %.0f): start %.0f%%%s", calc.empty() ? "" : "; ",
-                    ggml_backend_dev_name(B.dev[i]), B.xw[i], extra, comp, upl, hand, 100.0 * fi[i], capped ? " (its even share: the cards' expert chains end together)" : "");
+                    ggml_backend_dev_name(B.dev[i]), idle_of(i), extra, comp, upl, hand, 100.0 * fi[i], capped ? " (its even share: the cards' expert chains end together)" : "");
             any = any || fi[i] >= 0.02;
         }
         if (!any) { g_xt.wait = 8; LLAMA_LOG_WARN("split experts: the helpers keep none (%s)\n", calc.empty() ? "nothing measured on them" : calc.c_str()); return; }
@@ -2585,7 +2586,7 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     g_xt.exp_cm = g_dsf_ps.pos0 >= 0 ? (double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T : -1.0;
     g_xt.exp_f.assign(B.f_run.begin(), B.f_run.begin() + x);
     g_xt.exp_idle.assign(x, 0.0);
-    for (size_t i = 0; i < x; ++i) { g_xt.exp_idle[i] = B.span > 0.0 ? B.xw[i] / B.span : 0.0; }
+    for (size_t i = 0; i < x; ++i) { g_xt.exp_idle[i] = B.span > 0.0 ? idle_of(i) / B.span : 0.0; }
     set_f(std::vector<double>(x, 0.0));
     g_xt.phase = 5;
     LLAMA_LOG_WARN("split experts: pass with %.0f%% of the experts on the helpers took %.1f us/token; the next pass runs the dense split alone as its reference\n", 100.0 * fh, B.v);

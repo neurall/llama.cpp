@@ -353,6 +353,13 @@ inline std::string dsplit_card_key(const std::string & backend, const std::strin
 // The experts-on-the-helpers trial's two decisions (dsplit_expert_trial_impl, llama-dsplit-fork.cpp), pure so tests/test-crossover-fork.cpp runs them (X5).
 // The start of helper i's expert share: half its idle time xw over extra, what all the experts would add to its chain (the other half stays, the chain must
 // not become the long pole), at most its even share ev (0: none known; capped: it was). The try is made where one helper's start is 2% or more.
+// A helper's idle time in a measured split pass: the pass less its kernels and its waits for its own uploads. Was its wait in front of splits that read
+// another GPU's tensor only; where the hand-offs go through host memory (no peer copies) no split carries that mark, every wait was counted as stall and
+// the idle time read 0 ms, so the trial never started (GLM 30k on 2 cards, 2026-12-15: pass 83680 ms, kernels 53895, stall 29785, "waited at most 0 ms";
+// split-experts=1 was 17-40% faster than the dense split alone on GLM-5.3 12k, 30-37% on MiMo 12k, 2026-11-14).
+static inline double dsplit_idle_ms(double span, double kernels, double up_wait) {
+    return std::max(0.0, span - kernels - up_wait);
+}
 static inline double dsplit_xtrial_start(double xw, double extra, double ev, bool * capped) {
     double f = extra > 0.0 ? std::min(1.0, 0.5 * xw / extra) : 0.0;
     *capped = ev > 0.0 && f > ev;
