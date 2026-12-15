@@ -1070,6 +1070,12 @@ static inline int pp_after_overrides(int path, bool v2, bool all_resident, bool 
     }
     return path;
 }
+// the path a pass ran, for its trace label and the arm it teaches: the graphs that were built say it, except that a chain call whose layers held every expert builds no
+// chain graph (nothing to fetch) and runs the plain batched graph. That is the chain with no misses, not a stream (Qwen4 16k, 2026-12-15: 19 such passes taught
+// the stream arm 73 ms at 67 tokens, a real stream there takes 320-710 ms; the planner then picked the stream and lost 280 ms against the decode chain's 46)
+static inline int pp_ran_path(int built, bool stream_graph, int decided) {
+    return built == PP_RING && !stream_graph && (decided == PP_CHAIN || decided == PP_DEC) ? decided : built;
+}
 static inline pp_decide_out pp_decide(const pp_decide_in & in) {
     pp_decide_out o;
     bool tonly[PP_PATHS];

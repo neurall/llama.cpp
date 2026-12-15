@@ -23222,7 +23222,7 @@ static int pp_cur_path() {
         for (double m = g_pp_k_m; m > 1.0; m /= 2.0) { ++path; }
     }
     if (path == PP_RING && g_pp_cstream_built && g_pp_lp_built) { path = PP_LP; }
-    return path;
+    return pp_ran_path(path, g_pp_cstream_built, g_pp_path_call.load(std::memory_order_relaxed));
 }
 static int g_pp_pass_learned = 0;   // passes of this call that taught their path (the call's end then adds no second sample)
 // split passes of this call, counted as they end: by the call's end the decode's first graph has moved the split flag, and the call taught its one-card

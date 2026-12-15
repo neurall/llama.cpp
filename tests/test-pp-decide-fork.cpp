@@ -156,6 +156,12 @@ int main() {
     {
         const char * why = "";
         check("pool-v2 takes the prompt chain to the stream", pp_after_overrides(PP_CHAIN, true, false, true, &why) == PP_RING);
+        // Qwen4 16k 2026-12-15: a chain call with every expert on its card built no chain graph; its pass is the chain's, never the stream's
+        check("chain call with nothing to fetch teaches the chain", pp_ran_path(PP_RING, false, PP_CHAIN) == PP_CHAIN);
+        check("decode chain call with nothing to fetch teaches the decode chain", pp_ran_path(PP_RING, false, PP_DEC) == PP_DEC);
+        check("a stream call stays the stream", pp_ran_path(PP_RING, false, PP_RING) == PP_RING);
+        check("a built stream graph is the stream whatever was decided", pp_ran_path(PP_RING, true, PP_CHAIN) == PP_RING);
+        check("a built chain stays the chain", pp_ran_path(PP_CHAIN, false, PP_DEC) == PP_CHAIN);
         check("pool-v2 keeps the decode chain", pp_after_overrides(PP_DEC, true, false, true, &why) == PP_DEC);
         check("all resident: the stream becomes one batched graph", pp_after_overrides(PP_RING, false, true, true, &why) == PP_CHAIN);
         check("all resident: layer parallel stays", pp_after_overrides(PP_LP, false, true, true, &why) == PP_LP);
