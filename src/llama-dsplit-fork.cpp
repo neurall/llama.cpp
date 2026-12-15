@@ -2986,6 +2986,21 @@ double llama_dsplit_card_f_fork(int il, int64_t n_tokens, ggml_backend_dev_t dev
         if (g_bal_used) {
             std::vector<ggml_backend_dev_t> cards;
             const std::vector<double> f = dsplit_f_of(n_tokens, cards);
+            // --moe split-experts-layers=1 (2026-12-15, user: "based on layer to prevent crosscard delay"): the helpers' shares as whole layers. The MoE layers in
+            // g_layer_order (those the first helper's pool holds most of first) are dealt out in runs, round(f_i x layers) to helper i in card order, the rest to the
+            // expert card: every layer's experts sit on one card, no layer combines experts from two cards
+            static const bool by_layers = [] { const char * e = llama_moe_get_opt("split-experts-layers"); return e && atoi(e) != 0; }();
+            if (by_layers && il >= 0 && il < (int) g_layer_rank.size() && cards.size() == f.size() && !cards.empty()) {
+                const int r = g_layer_rank[il], nl = (int) g_layer_order.size();
+                if (r < 0) { return cards.back() == dev ? 1.0 : 0.0; }
+                int lo = 0;
+                for (size_t i = 0; i + 1 < cards.size(); ++i) {
+                    const int hi = std::min(nl, lo + (int) std::lround(f[i] * (double) nl));
+                    if (r >= lo && r < hi) { return cards[i] == dev ? 1.0 : 0.0; }
+                    lo = hi;
+                }
+                return cards.back() == dev ? 1.0 : 0.0;
+            }
             for (size_t i = 0; i < cards.size() && i < f.size(); ++i) { if (cards[i] == dev) { return f[i]; } }
             return 0.0;
         }

@@ -292,6 +292,45 @@ static void test_nc_plan() {
         report("a card 1000x slower is left out: same time as the other two alone", o.s[0] == 0.0 && std::fabs(o.t_split / o2.t_split - 1.0) < 1e-6,
                fmt("%.3f, %.0f vs %.0f", o.s[0], o.t_split, o2.t_split));
     }
+    {   // dense split + experts (dsxn_layer_x_us): every expert on the expert card is the dense split alone
+        auto in = model_n(8000, 2);
+        const auto o = dsxn_plan(in);
+        const double t0 = dsxn_split_x_us(in, o.s, { 0.0, 1.0 });
+        report("experts all on the expert card: the dense split alone's time", std::fabs(t0 / o.t_split - 1.0) < 1e-9, fmt("%.0f vs %.0f", t0, o.t_split));
+    }
+    {   // two equal cards, experts held on both (no uploads), cheap hand-offs: half the experts on the helper cuts the pass; the shares are even
+        auto in = model_n(8000, 2);
+        in.held.assign(2, std::vector<double>(in.L, 1.0));
+        in.b_in = in.b_out = 0.0;
+        const auto o = dsxn_plan(in);
+        const auto fx = dsxn_expert_shares(in);
+        const double tx = dsxn_split_x_us(in, o.s, fx);
+        report("equal cards, experts held on both: even shares, the pass faster than the dense split alone", std::fabs(fx[0] - 0.5) < 1e-9 && tx < 0.9 * o.t_split,
+               fmt("fx %.2f, %.0f vs %.0f", fx[0], tx, o.t_split));
+    }
+    {   // the helper holds none of the experts and its link is slow: its share is small and the experts on it gain nothing worth a mode
+        auto in = model_n(2000, 2);
+        in.held[1].assign(in.L, 1.0);
+        in.B = { 2.0, 24.0 };
+        const auto o = dsxn_plan(in);
+        const auto fx = dsxn_expert_shares(in);
+        const double tx = dsxn_split_x_us(in, o.s, fx);
+        report("helper on a slow link without the experts: small share, no real gain", fx[0] < 0.2 && tx > 0.95 * o.t_split, fmt("fx %.2f, %.0f vs %.0f", fx[0], tx, o.t_split));
+    }
+    {   // which split mode a call runs (dsf_split_mode): GLM-5.3 12k measured 981 us/token alone, 788 with experts (2026-12-15)
+        bool ok = true; std::string why;
+        auto chk = [&](const char * name, bool got, bool want) { if (got != want) { ok = false; if (why.empty()) { why = name; } } };
+        chk("nothing measured, plan says 0.80: experts",           dsf_split_mode(-1, 0, -1, 0, 0.80, true).x, true);
+        chk("nothing measured, plan says 1.10: alone",             dsf_split_mode(-1, 0, -1, 0, 1.10, true).x, false);
+        chk("mode not allowed: alone",                             dsf_split_mode(-1, 0, -1, 0, 0.80, false).x, false);
+        chk("alone measured 12.2 s, plan 0.80: experts (9.8 s)",   dsf_split_mode(12.2e6, 1e10, -1, 0, 0.80, true).x, true);
+        chk("both measured, experts slower: alone",                dsf_split_mode(10e6, 1e10, 11e6, 1e10, 0.80, true).x, false);
+        chk("experts measured 12 s, plan 1.20: alone (10 s)",      dsf_split_mode(-1, 0, 12e6, 1e10, 1.20, true).x, false);
+        chk("not modelled, experts measured only: alone",          dsf_split_mode(-1, 0, 12e6, 1e10, -1.0, true).x, false);
+        const dsf_xmode m = dsf_split_mode(12.2e6, 1e10, -1, 0, 0.80, true);
+        chk("the unmeasured mode is the other x the ratio",        std::fabs(m.x_mu - 9.76e6) < 1.0, true);
+        report("split mode pick: dense split alone or + experts, from the models and the plan's ratio", ok, why);
+    }
     {   // the KV of a long context read over the links raises the split's time
         auto a = model_n(8000, 2), b = a;
         b.lcard.assign(b.L, 0);

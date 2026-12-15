@@ -304,6 +304,79 @@ static inline dsxn_out dsxn_plan(const dsxn_in & in) {
     return o;
 }
 
+// The dense split plus experts on the helpers (prefill mode "dense split + experts", user 2026-12-15: "have ds+moes as sep strategy to ds"). fx: each card's share
+// of every layer's experts (the expert card's is 1 - the helpers'). Per layer the dense parts run as in dsxn_layer_us; then every card with a share computes it:
+// its compute at its speed, plus (a helper) the other ranges' hidden states in and their expert sums back over its link; its uploads run ahead.
+static inline double dsxn_layer_x_us(const dsxn_in & in, int il, const std::vector<double> & s, const std::vector<double> & f, const std::vector<double> & fx) {
+    if (in.E[il] <= 0.0) { return dsxn_layer_us(in, il, s, f); }
+    const double T  = (double) in.T;
+    const double cb = in.c_base * T * in.w[il] / in.w_sum;
+    const double Dm = cb * (1.0 - in.xf[il]), Da = in.att_tok * in.att_w[il] * T, X = cb * in.xf[il];
+    const bool   blk = in.xb_a > 0.0 || in.xb_b > 0.0;
+    double front = 0.0, serial = 0.0;
+    for (int i = 0; i < (int) s.size(); ++i) {
+        if (s[i] <= 0.0) { continue; }
+        double t = s[i] * (Dm + Da * f[i]) / std::max(1e-9, in.rel[i]);
+        if (in.kv_b[il] > 0.0 && in.lcard[il] != i) {
+            if (blk) { serial += in.xb_a + in.kv_b[il] * in.xb_b; } else { t += in.kv_b[il] / (std::min(in.B[i], in.lB[il]) * 1e3); }
+        }
+        if (i != in.x) {
+            const double by = s[i] * T * (in.b_in + in.b_out);
+            if (blk) { serial += 2.0 * in.xb_a + by * in.xb_b; } else { t += by / (std::min(in.B[i], in.B[in.x]) * 1e3); }
+        }
+        front = std::max(front, t);
+    }
+    double end = 0.0, up_all = 0.0, chain_max = 0.0;
+    for (int i = 0; i < (int) fx.size() && i < (int) in.rel.size(); ++i) {
+        if (fx[i] <= 0.0) { continue; }
+        double chain = fx[i] * X / std::max(1e-9, in.rel[i]);
+        if (i != in.x) {   // the other ranges' hidden states to this helper and its expert sums back
+            const double by = (1.0 - (i < (int) s.size() ? s[i] : 0.0)) * T * (in.b_in + in.b_out);
+            if (blk) { serial += 2.0 * in.xb_a + by * in.xb_b; } else { chain += by / (std::min(in.B[i], in.B[in.x]) * 1e3); }
+        }
+        const double up = fx[i] * in.E[il] * (1.0 - in.held[i][il]) / (in.B[i] * 1e3);
+        up_all += up; chain_max = std::max(chain_max, chain);
+        end = std::max(end, std::max(front + chain, up));
+    }
+    return blk ? front + chain_max + up_all + serial : end;
+}
+// The experts' shares of the cards for "dense split + experts": every card's expert chain ends together, a card's time for all the experts being the larger of
+// its compute (X / rel) and its uploads (the bytes it does not hold over its link), summed over the expert layers. Out: fx per card, summing to 1.
+static inline std::vector<double> dsxn_expert_shares(const dsxn_in & in) {
+    const int n = (int) in.rel.size();
+    std::vector<double> t(n, 0.0), fx(n, 0.0);
+    for (int il = 0; il < in.L; ++il) {
+        if (in.E[il] <= 0.0) { continue; }
+        const double X = in.c_base * (double) in.T * in.w[il] / in.w_sum * in.xf[il];
+        for (int i = 0; i < n; ++i) { t[i] += std::max(X / std::max(1e-9, in.rel[i]), in.E[il] * (1.0 - in.held[i][il]) / (in.B[i] * 1e3)); }
+    }
+    double inv = 0.0;
+    for (int i = 0; i < n; ++i) { if (t[i] > 0.0) { inv += 1.0 / t[i]; } }
+    for (int i = 0; i < n; ++i) { fx[i] = t[i] > 0.0 && inv > 0.0 ? 1.0 / t[i] / inv : 0.0; }
+    return fx;
+}
+// the pass with the dense split's shares s and the experts at fx
+static inline double dsxn_split_x_us(const dsxn_in & in, const std::vector<double> & s, const std::vector<double> & fx) {
+    const std::vector<double> f = dsxn_att_pos(in, s);
+    double t = 0.0;
+    for (int il = 0; il < in.L; ++il) { t += dsxn_layer_x_us(in, il, s, f, fx); }
+    return t;
+}
+
+// Which split mode a call runs: the dense split alone (a) or "dense split + experts" (x). ma, mx: each mode's model mean for the pass (us, < 0: that model has no
+// sample), rx: the plan's ratio x / a of the two modelled passes (<= 0: not modelled). A mode never measured is the other one's mean times the plan's ratio
+// (the plan is trusted for the ratio, never for the size); nothing measured: the ratio alone picks. ok: the mode may be picked at all.
+struct dsf_xmode { bool x = false; double a_mu = -1.0, x_mu = -1.0, a_v = 0.0, x_v = 0.0; };
+static inline dsf_xmode dsf_split_mode(double ma, double va, double mx, double vx, double rx, bool ok) {
+    dsf_xmode o;
+    const bool r = rx > 0.0;
+    o.a_mu = ma >= 0.0 ? ma : mx >= 0.0 && r ? mx / rx : mx;  o.a_v = ma >= 0.0 ? va : r ? vx / (rx * rx) : vx;
+    o.x_mu = mx >= 0.0 ? mx : ma >= 0.0 && r ? ma * rx : -1.0; o.x_v = mx >= 0.0 ? vx : va * rx * rx;
+    if (!ok) { return o; }
+    o.x = ma < 0.0 && mx < 0.0 ? r && rx < 1.0 : o.x_mu > 0.0 && (o.a_mu <= 0.0 || o.x_mu < o.a_mu);
+    return o;
+}
+
 // May the dense split take a prompt call from its one-card path? With --moe staging=0 only a call that streams into the cache's blocks (stream, mix, layer parallel,
 // a prediction): the split's expert card reads that stream. A chain or decode chain call has none, and its experts were plain graph inputs, every expert of every
 // layer copied when its layer came up (Qwen3.8 IQ3_S 2442 tokens, 2 x 3090, 2026-11-14: 50 GB at 15.9 GB/s, 3.0 s against the chain's 2.45). Staged: any call.
