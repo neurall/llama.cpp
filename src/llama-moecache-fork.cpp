@@ -9709,6 +9709,24 @@ static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t 
             (lo - old) / 1048576.0);
 }
 
+// The preheat's call sizes (common_context_preheat_fork, at load before request 1), each run twice so its class is seen (poolx_room_after_call: kernels and
+// CUDA graphs loaded): the least prompt shape (the first token count past the classes up to 128, poolx_room_class) when the micro-batch reaches it, then
+// the probe's 2 tokens (it ran once) and decode's 1. With these seen and nothing pending, the VRAM watch shrinks the tail area at the last decode call
+// (room_area_shrink), so request 1 runs on the measured area too. None without a tail area (no VMM, --moe room=0, split pool) or with pool v2.
+static int64_t room_least_prompt_n() { int64_t n = 1; while (poolx_room_class(n) <= 128) { ++n; } return n; }
+LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap) {
+    if (!g_cache || g_cache->v2.on || std::none_of(g_cache->alias.begin(), g_cache->alias.end(), [](const moe_cache::alias_pool & ap) { return ap.room_max > 0; })) {
+        return 0;
+    }
+    std::vector<int32_t> v;
+    const int64_t p = room_least_prompt_n();
+    if (p <= (int64_t) n_ubatch) { v.insert(v.end(), { (int32_t) p, (int32_t) p }); }
+    v.insert(v.end(), { 2, 1, 1 });
+    const int32_t n = std::min<int32_t>(cap, (int32_t) v.size());
+    std::copy(v.begin(), v.begin() + n, out);
+    return n;
+}
+
 static void cs_shadow_drop(moe_cache * mc, bool all = false);   // below
 static void cs_drain(moe_cache * mc);         // below: the cards' upload workers have copied every ring job
 static bool cs_worker_has(int link);
@@ -13412,7 +13430,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             }
         }
         // every shape seen (its kernels and CUDA graphs loaded): the tail area to what CUDA uses (room_area_shrink); after a decode call, a prompt shape seen
-        if (rap && !prompt && g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c > 128; })) {
+        if (rap && !prompt && g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c >= poolx_room_class(room_least_prompt_n()); })) {
             cuts.push_back({ rap, (size_t) std::max<int64_t>(0, outside), (size_t) std::max<int64_t>(0, d.grow_max) });
         }
         if (f < d.low) {

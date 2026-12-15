@@ -4057,6 +4057,35 @@ done:
     return res;
 }
 
+// fork: the preheat (user 2026-12-15: "count only used kernels ... we need preheat to find them"): real calls of the shapes the run uses, each twice, before
+// request 1, so their kernels and CUDA graphs load now and the expert pool's tail area for CUDA shrinks to what CUDA then holds (room_area_shrink) instead
+// of the startup probe's "every kernel of the build" (W10 Qwen3.8: 961 MiB kept, 38 used). The sizes come from the expert cache (none without its tail area).
+LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap);   // llama-moecache-fork.cpp (no header edit)
+void common_context_preheat_fork(llama_context * ctx) {
+    int32_t sizes[16];
+    const int32_t k = llama_moe_preheat_sizes_fork(llama_n_ubatch(ctx), sizes, 16);
+    if (k <= 0) {
+        return;
+    }
+    auto * mem = llama_get_memory(ctx);
+    const int64_t t0 = ggml_time_us();
+    int32_t done = 0;
+    for (; done < k; ++done) {
+        llama_memory_clear(mem, true);
+        std::vector<llama_token> tmp((size_t) sizes[done], 0);
+        common_batch batch = common_batch_get_one(ctx, tmp);
+        std::vector<float> zeros;
+        common_batch_set_zero_state(batch, llama_get_model(ctx), zeros);
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+            LOG_WRN("%s: preheat call of %d tokens failed; the rest is skipped\n", __func__, sizes[done]);
+            break;
+        }
+    }
+    llama_memory_clear(mem, true);
+    llama_synchronize(ctx);
+    LOG_INF("%s: preheat: %d calls (largest %d tokens) in %.1f s\n", __func__, done, sizes[0], (ggml_time_us() - t0) / 1e6);
+}
+
 static void common_context_seq_rm(llama_context * ctx, llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
     auto * mem = llama_get_memory(ctx);
     if (!llama_memory_seq_rm(mem, seq_id, p0, p1)) {
