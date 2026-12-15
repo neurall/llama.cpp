@@ -1134,7 +1134,7 @@ static size_t ram_floor_bytes() {
 // live view took 4-5 GiB for 2 s every few minutes on PC1, 2026-11-10); a read of /proc/meminfo costs about 30 us
 static std::atomic<size_t> g_ram_low{SIZE_MAX};
 static std::atomic<size_t> g_req_low{SIZE_MAX};   // the least RAM available since this request began (rp_request_begin): its fall sizes the next start's give-back
-static size_t g_req_avail0 = 0;   // RAM available when the request began (after its give-back); the sampler thread reads it for a log line only
+static std::atomic<size_t> g_req_avail0{0};   // RAM available when the request began (after its give-back); the sampler thread reads it for a log line (atomic: the request start writes it while the sampler may be in its report)
 static std::atomic<bool> g_req_under_said{true};   // the under-floor line of this request is out (rp_request_begin clears it)
 extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
 // a request took the available RAM under the system's floor: what this process holds, once per request (bug-log 30: K3.1 32k fell 5.0 to 0.6 GiB in its prompt, nothing logged)
@@ -1150,7 +1150,7 @@ static void ram_under_floor_report(size_t a) {
     }
 #endif
     LLAMA_LOG_WARN("moe-cache: INV-RAM: available %.2f GiB under the floor %.2f GiB inside a request (it started at %.2f GiB): process anon %.2f GiB, locked %.2f GiB, unlocked anon %.2f GiB%s\n",
-            a / 1073741824.0, ram_floor_bytes() / 1073741824.0, g_req_avail0 / 1073741824.0, anon / 1073741824.0, lck / 1073741824.0,
+            a / 1073741824.0, ram_floor_bytes() / 1073741824.0, g_req_avail0.load(std::memory_order_relaxed) / 1073741824.0, anon / 1073741824.0, lck / 1073741824.0,
             (anon > lck ? anon - lck : 0) / 1073741824.0, getenv("LLAMA_MALLOC_TRACK") ? "; live allocations follow" : " (LLAMA_MALLOC_TRACK=1 names the allocations)");
     ggml_malloc_track_report_fork([](const char * l) { LLAMA_LOG_WARN("%s\n", l); });
 }
@@ -13099,7 +13099,7 @@ static size_t g_rp_drop_max = 0;  // the most RAM one request of this process he
 static bool g_rp_req_seen = false;   // a request ended and measured it
 static void rp_request_begin(moe_cache * mc) {
     g_req_gave = 0;
-    if (mc == nullptr || !mc->rp_on || !g_rp_ready.load() || g_rp_growing.load()) { g_req_avail0 = 0; return; }
+    if (mc == nullptr || !mc->rp_on || !g_rp_ready.load() || g_rp_growing.load()) { g_req_avail0.store(0); return; }
     const size_t avail = ram_avail_bytes(), floor = ram_floor_bytes();
     const size_t grow = rp_begin_grow(g_rp_req_seen, g_rp_drop_max, g_rp_avail_filled.load(), avail);
     const size_t ask = rp_begin_ask(avail, floor, grow);
@@ -13123,7 +13123,7 @@ static void rp_request_begin(moe_cache * mc) {
                            step / 1048576.0, room / 1048576.0);
         }
     }
-    g_req_avail0 = ram_avail_bytes();
+    g_req_avail0.store(ram_avail_bytes());
     g_req_low.store(SIZE_MAX);
     g_req_under_said.store(false);
     ggml_xstage_trace_set_fork(moe_log_has("h") ? 1 : 0);   // -dbg: one line per copy that crossed in pieces
@@ -13150,9 +13150,10 @@ static void xstage_request_line() {
 static void rp_request_measure() {   // request end: this request's fall of available RAM
     xstage_request_line();
     park_request_line();
-    if (g_req_avail0 == 0) { return; }
+    const size_t avail0 = g_req_avail0.load();
+    if (avail0 == 0) { return; }
     const size_t end = ram_avail_bytes(), low = std::min(end, g_req_low.load());
-    const size_t fell = g_req_avail0 > low ? g_req_avail0 - low : 0;
+    const size_t fell = avail0 > low ? avail0 - low : 0;
     const size_t held = rp_request_transient(end, low);   // what the next request's start must find room for (the kept part shows in its available RAM)
     g_rp_drop_max = std::max(g_rp_drop_max, held);
     g_rp_req_seen = true;
