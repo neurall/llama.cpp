@@ -29,6 +29,7 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include "llama-gpu-probe-fork.h"
 #include "llama-moestate-fork.h"
 #include "llama-lockrank-fork.h"
+#include "llama-relaxed-fork.h"
 #include "llama-dsplit-fork.h"
 #include "llama-rls-fork.h"   // the planner's estimator (one RLS per prompt path)
 #include "llama-estimate-fork.h"   // the planner's strategy estimators: metrics in, time per token out
@@ -682,7 +683,8 @@ struct moe_cache {
     std::vector<uint8_t>     cs_mix;   // per entry of cs_order: 0, 1 the prompt mix's home (computes what its blocks hold, copies nothing), 2 its shadow on the fastest link's card (the rest)
     bool                     cs_masked = false;   // a pass of this call masked device tables to their range: the call's end writes every layer's table again
     uint64_t                 cs_n_direct = 0, cs_n_map = 0;   // the pass so far: slices the RAM pool refused, read O_DIRECT into a pinned slot; slices copied from the mapping (should stay 0)
-    uint64_t                 cs_n_up = 0, cs_n_free = 0, cs_n_done = 0, cs_n_cold = 0, cs_n_ahead = 0, cs_n_cp = 0, cs_n_hook = 0, cs_n_claim = 0, cs_n_claim_fut = 0, cs_n_busy = 0;   // the pass so far: experts uploaded, their blocks were free/empty, of computed layers (cold: streamed this pass), of layers ahead; copies
+    uint64_t                 cs_n_up = 0, cs_n_free = 0, cs_n_done = 0, cs_n_cold = 0, cs_n_ahead = 0, cs_n_hook = 0, cs_n_claim = 0, cs_n_claim_fut = 0, cs_n_busy = 0;   // the pass so far: experts uploaded, their blocks were free/empty, of computed layers (cold: streamed this pass), of layers ahead; copies
+    relaxed_fork<uint64_t>   cs_n_cp;        // the pass so far: copies, counted by every upload worker
     uint64_t                 cs_n_hot = 0;   // the pass so far: decode-hot experts the stream evicted or claimed over anyway (ring keep-hot: only for the entry needed now)
     uint64_t                 cs_n_up_loop = 0, cs_n_loop_ent = 0;   // the pass so far: experts streamed into the shadow entries of looped layers' later runs, and those entries
     uint64_t                 cs_n_lost = 0;  // the pass so far: blocks taken over an expert the cache held before the pass with decode value (poolx_ring_lost; claims: its bytes)
@@ -708,11 +710,11 @@ struct moe_cache {
     int64_t                  fill_t0   = 0;
     std::condition_variable_any dcv;        // signalled when a job lands in done (waits on wmtx)
 
-    // swap cost accounting (guarded by wmtx for the upload side)
-    double   upload_us    = 0;  // EMA of one expert upload (up+gate+down)
-    uint64_t n_uploads    = 0;
-    double   link_us[MAX_LINKS] = {}; // same, per upload link: [0] fastest GPU, [1] slower ones (layer_state::slow)
-    uint64_t n_link[MAX_LINKS] = {};
+    // swap cost accounting (written under wmtx by the upload side, read without it: relaxed_fork)
+    relaxed_fork<double>   upload_us;           // EMA of one expert upload (up+gate+down)
+    relaxed_fork<uint64_t> n_uploads;
+    relaxed_fork<double>   link_us[MAX_LINKS];  // same, per upload link: [0] fastest GPU, [1] slower ones (layer_state::slow)
+    relaxed_fork<uint64_t> n_link[MAX_LINKS];
     int64_t  last_step_us = 0;
     double   step_us_busy = 0;  // EMA of token time while uploads were in flight
     double   step_us_idle = 0;  // EMA of token time with no uploads in flight
@@ -720,8 +722,8 @@ struct moe_cache {
     int      last_budget  = 0;
     int      last_margin  = 0;
     int      link_margin[MAX_LINKS] = {}; // pay-back margin per upload link
-    double   read_link[MAX_LINKS] = {};     // EMA of the read part of one upload, per link
-    double   copy_link[MAX_LINKS] = {};     // EMA of the PCIe copy part, per link
+    relaxed_fork<double> read_link[MAX_LINKS];   // EMA of the read part of one upload, per link
+    relaxed_fork<double> copy_link[MAX_LINKS];   // EMA of the PCIe copy part, per link
     // DDR4 phases: the CPU computing uncached experts (ggml moe phase callback)
     // stream self-tuning per link (AUTO): extra lead in layers, candidates per layer, off; window counters
     int                  lead_extra[MAX_LINKS] = {};
@@ -757,12 +759,12 @@ struct moe_cache {
     std::atomic<int64_t> busy_t0{0};
     std::atomic<int64_t> busy_us{0};      // total busy time
     std::atomic<int64_t> busy_n{0};       // busy phases
-    uint64_t up_overlap = 0;              // uploads that ran while the CPU was busy (at start or end)
+    relaxed_fork<uint64_t> up_overlap;    // uploads that ran while the CPU was busy (at start or end)
     std::atomic<int64_t> gate_wait_us{0}; // time workers waited for the CPU phase to end (GATE=1)
     int64_t  seg_gate_us = 0;
     int64_t  seg_busy_us = 0, seg_busy_n = 0; uint64_t seg_overlap = 0, seg_up2 = 0, seg_steps2 = 0; int64_t seg_t0 = 0;
-    double   gbs_all      = 0;            // EMA of upload throughput, GB/s (expert sizes differ per layer, times don't compare)
-    double   gbs_link[MAX_LINKS] = {};     // same, per link
+    relaxed_fork<double> gbs_all;               // EMA of upload throughput, GB/s (expert sizes differ per layer, times don't compare)
+    relaxed_fork<double> gbs_link[MAX_LINKS];   // same, per link (written under wmtx, read by the planner without it)
     // the decode ledger per link (user 2026-12-03: decode uses part of the link, background uploads get the rest less a reserve): bytes of the running 100 ms
     // window, decode's own upload rate smoothed (GB/s); background jobs start only inside link rate x 0.9 - that rate (rp_ahead_budget, the RAM pool's same rule)
     uint64_t lw_dem_b[MAX_LINKS] = {}, lw_bg_b[MAX_LINKS] = {};
@@ -5444,7 +5446,7 @@ void resource_probe(moe_cache * mc, const llama_model & model) {
     // a slow layer is one whose link measured well below the fastest, not one off the prompt card (PC1 2026-11-12: both cards x16, the second card's hot
     // experts were sticky as on the old x4 slot, and 30 pinned blocks kept a Qwen3.8 layer out of its 512-block grid)
     double fastest = 0;
-    for (int k = 0; k < mc->n_links; ++k) { fastest = std::max(fastest, mc->gbs_link[k]); }
+    for (int k = 0; k < mc->n_links; ++k) { fastest = std::max(fastest, mc->gbs_link[k].load()); }
     if (fastest > 0) {
         for (auto & ls : mc->layers) {
             const double g = mc->gbs_link[ls.link];
@@ -11622,7 +11624,7 @@ static void stats_status_run(moe_cache * mc) {
         int64_t lsum = 0;
         for (int k = 0; k < mc->n_links; ++k) {
             const int64_t b = link_total(mc, k);
-            links += format(" %s %.2f/%.1f", mc->link_dev[k] ? ggml_backend_dev_name(mc->link_dev[k]) : "?", (double) (b - lk0[k]) / dt / 1e9, mc->gbs_link[k]);
+            links += format(" %s %.2f/%.1f", mc->link_dev[k] ? ggml_backend_dev_name(mc->link_dev[k]) : "?", (double) (b - lk0[k]) / dt / 1e9, mc->gbs_link[k].load());
             lsum += b - lk0[k];
             lk0[k] = b;
         }
@@ -15962,15 +15964,15 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         if (!batched) {   // a batched job's time includes the batch's other copies: no rate sample
                             mc->upload_us = mc->n_uploads++ ? 0.9*mc->upload_us + 0.1*dt : dt;
                             mc->up_overlap += overlap;
-                            double & lu = mc->link_us[ls.link];
+                            auto & lu = mc->link_us[ls.link];
                             const bool first = mc->n_link[ls.link]++ == 0;
                             lu = first ? dt : 0.9*lu + 0.1*dt;
-                            double & lr = mc->read_link[ls.link];
-                            double & lc = mc->copy_link[ls.link];
+                            auto & lr = mc->read_link[ls.link];
+                            auto & lc = mc->copy_link[ls.link];
                             lr = first ? j.read_us : 0.9*lr + 0.1*j.read_us;
                             lc = first ? j.copy_us : 0.9*lc + 0.1*j.copy_us;
                             const double gbs = (double) (ls.pub.nb2_sum()) / std::max(1.0, dt) / 1e3;
-                            double & lg = mc->gbs_link[ls.link];
+                            auto & lg = mc->gbs_link[ls.link];
                             lg = first ? gbs : 0.9*lg + 0.1*gbs;
                             mc->gbs_all = mc->n_uploads == 1 ? gbs : 0.9*mc->gbs_all + 0.1*gbs;
                         }
@@ -21866,7 +21868,7 @@ void llama_moe_cache_step_fork() {
             }
             const double n = (double) std::max<uint64_t>(1, mc->ev_n[k]);
             LLAMA_LOG_WARN("moe-cache: %s link: upload %.2f ms = read %.2f + copy %.2f, %.1f GB/s (CPU %.0f GB/s) | evicted %" PRIu64 ": %.1f hits each, paid back %.0f%%, cost %.2f ms, lived %.1f s\n",
-                    tr_fmt("GPU link %d", k).c_str(), mc->link_us[k]/1e3, mc->read_link[k]/1e3, mc->copy_link[k]/1e3, mc->gbs_link[k], knobs().cpu_gbs,
+                    tr_fmt("GPU link %d", k).c_str(), mc->link_us[k]/1e3, mc->read_link[k]/1e3, mc->copy_link[k]/1e3, mc->gbs_link[k].load(), knobs().cpu_gbs,
                     mc->ev_n[k], mc->ev_hits[k]/n, 100.0*mc->ev_paid[k]/n, mc->ev_cost_us[k]/n/1e3, mc->ev_life_us[k]/n/1e6);
         }
         {
@@ -24473,7 +24475,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     const std::string est = format("calculated per pass: stream %.0f ms, mix %.0f ms, layer parallel %s", std::max(Ts, comp_at(n)) / 1e3, estimate_mix_time_per_token(pm) * n / 1e3,
             lp_us > 0.0 ? format("%.0f ms", lp_us / 1e3).c_str() : "-");
     std::string links;
-    for (int k = 0; k < mc->n_links; ++k) { links += format("%s%.1f", k ? "/" : "", mc->gbs_link[k]); }
+    for (int k = 0; k < mc->n_links; ++k) { links += format("%s%.1f", k ? "/" : "", mc->gbs_link[k].load()); }
     const std::string pick = format("prompt call of %.0f tokens: %s (%s; decode chain to %.0f tokens, %.0f ms calculated against %.0f; took: decode chain %.0f ms, chain %.0f ms, stream %.0f ms, mix %.0f ms, dense %.0f ms%s; %s; streaming upload %.0f ms, with the mix %.0f ms, misses uploaded %.0f ms or on the CPU %.0f ms over %zu experts off the card; links %s GB/s, CPU %.1f GB/s; stream reads %.1f GB from the SSD at %.2f GB/s; decode chain: misses x%.2f, 4-token chunks %.0f ms x%.2f at %.0f GB/s weight read, fixed %.0f ms; compute %.0f ms)",
             n, chain ? "prompt chain" : dec ? "decode chain" : sname.c_str(), why, std::min(dec_max, (double) ub_max), de / 1e3, ot / 1e3, td / 1e3, pp_took_us(PP_CHAIN, n) / 1e3, pp_took_us(PP_RING, n) / 1e3, pp_took_us(PP_MIX, n) / 1e3,
             pp_took_us(PP_DENSE, n) / 1e3, ks.c_str(), est.c_str(), U / 1e3, Um / 1e3, up / 1e3, cpu / 1e3, v.size(), links.c_str(), mc->cpu_gbs_meas > 0 ? mc->cpu_gbs_meas : knobs().cpu_gbs, M / 1e9, ssd_rate, dec_r, g_pp_dec_chunk / 1e3, g_pp_dec_kc, R_read / 1e9, dec_f / 1e3, comp_at(n) / 1e3);
