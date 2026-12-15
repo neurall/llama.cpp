@@ -13337,13 +13337,18 @@ static void rp_resize(moe_cache * mc) {
     if (const char * g = moe_opt("rp-grow"); g && atoi(g) == 0) { return; }   // --moe rp-grow=0: the pool keeps its start size (an A/B on one binary)
     const size_t low = std::min(ram_avail_bytes(), g_ram_low.exchange(SIZE_MAX)), floor = ram_floor_bytes();
     ggml_rampool_stats st0;
-    ggml_rampool_stats_fork(&st0, false);
+    size_t lent0 = 0;
+    {   // the pool's size and its loan read together, under the owner's lock (read apart, a give between them counted its bytes twice or not at all in the need)
+        auto lk = rp_size_lock(true);
+        ggml_rampool_stats_fork(&st0, false);
+        lent0 = g_rp_lent.load();
+    }
     const double G = 1073741824.0;
     // the RAM the requests since the last resize needed beside the pool at their lowest point: the largest is kept in this process (rp_need), the start
     // and every grow leave it free (rp_start_pick, rp_grow_cap)
     // the bytes prompt passes borrowed (rp_give) count as pool, not as need: they come back (W10 Qwen3.8 2026-11-29: a need of 8.9 GiB with the loan in it
     // started the next session's pool at 2.9 GiB instead of 11)
-    if (const size_t nd = rp_need_now(mc->rp_avail0, st0.bytes + g_rp_lent.load(), low); nd > mc->rp_need) { mc->rp_need = nd; }   // this process only, never stored
+    if (const size_t nd = rp_need_now(mc->rp_avail0, st0.bytes + lent0, low); nd > mc->rp_need) { mc->rp_need = nd; }   // this process only, never stored
     // swapped out since the last resize, more than a thousandth of the pool: the last growth goes back (at most what this session added), and no new one
     const uint64_t swp = vm_swapped_out(), swp_b = swp - std::min(swp, g_swp_last.exchange(swp));
     static size_t grown = mc->rp_extra;   // what the grows of this session added, less what went back
@@ -13383,7 +13388,7 @@ static void rp_resize(moe_cache * mc) {
     const size_t want_ram = want;
     want = rp_grow_cap(want, mc->rp_avail0, st0.bytes, mc->rp_need, gfloor);
     // the loan of the prompt passes comes back while RAM is free now (the next pass gives it again): without it the pool only shrank (W10 Qwen3.8 10.3 -> 6.0 GiB)
-    want = rp_grow_with_loan(want, vram_cap, g_rp_lent.load(), ram_avail_bytes(), gfloor);
+    want = rp_grow_with_loan(want, vram_cap, lent0, ram_avail_bytes(), gfloor);
     if (want == 0) { return; }
     const uint64_t room_gen = rp_room_ask(mc, want);
     // pinning takes ~0.3 s per GiB (PC1, rp_prepin): on a thread of its own, the next request does not wait for it. Its chunks join under the pool's lock (readers
@@ -14139,7 +14144,6 @@ bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub) {
     return true;
 }
 
-static std::atomic<size_t> g_rp_refill_b{0};   // bytes the last repay queued for refill, not yet waited for by a give
 extern "C" GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp
 static double pp_ssd_rate_gbs();   // below: the drive's measured read rate
 // fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
@@ -14179,15 +14183,20 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     // 2026-12-15: a repay at the request's start, then "0.00 GiB given back of 0.21 GiB asked", the pass cut from 3776 to 32 tokens, 12 i/s against 194). The
     // reads land first (at most twice the drive's time for the bytes the repay refilled), then the rest is asked again. Was (09ca61eca5): no refill at a
     // pass call's repay, which left the chunks empty and re-read their experts in the pass (MiMo 8k request 1 5.5 s against 4.5)
-    if (const size_t inflight = g_rp_refill_b.exchange(0); freed < bytes && inflight > 0) {
-        const double gbs = pp_ssd_rate_gbs();
-        const int64_t to_us = gbs > 0.0 ? (int64_t) (2e6 * (double) inflight / (gbs * 1e9)) : 0;
-        const int64_t t0 = ggml_time_us();
-        const size_t left = ggml_rampool_reads_wait_fork(to_us);
-        const size_t more = rp_size_change(lk, RP_LEND, bytes - freed);
-        LLAMA_LOG_WARN("moe-cache: rampool: the give waited %.0f ms for the refill's reads (%.2f GiB, %zu reads still in flight) and got %.2f GiB more\n",
-                       (ggml_time_us() - t0) / 1e3, inflight / 1073741824.0, left, more / 1073741824.0);
-        freed += more;
+    // The pool's own count of reads in flight is the one truth (was a second counter of the last repay's bytes, cleared by the first give whether it waited
+    // or not: a later short pass then went on beside reads still in flight). The wait is for the shortfall only: at most twice the drive's time for it
+    if (freed < bytes) {
+        if (const size_t inflight = ggml_rampool_reads_wait_fork(0); inflight > 0) {
+            const size_t short_b = bytes - freed;
+            const double gbs = pp_ssd_rate_gbs();
+            const int64_t to_us = gbs > 0.0 ? (int64_t) (2e6 * (double) short_b / (gbs * 1e9)) : 0;
+            const int64_t t0 = ggml_time_us();
+            const size_t left = ggml_rampool_reads_wait_fork(to_us);
+            const size_t more = rp_size_change(lk, RP_LEND, short_b);
+            LLAMA_LOG_WARN("moe-cache: rampool: the give was %.2f GiB short with %zu reads in flight: waited %.0f ms (%zu still in flight) and got %.2f GiB more\n",
+                           short_b / 1073741824.0, inflight, (ggml_time_us() - t0) / 1e3, left, more / 1073741824.0);
+            freed += more;
+        }
     }
     if (freed > 0) {   // a loan: decode's first call takes it back (llama_moe_cache_rp_repay_fork), so nothing is learned from it
         g_rp_lent.fetch_add(freed);
@@ -14217,30 +14226,41 @@ extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * 
 // shortcut: no page-table room is asked from the cards (rp_room_ask): those pages held their tables before the prompt and the lend that would apply a new room
 // runs on this thread (it would wait 60 s); ask it if a repay ever fails to pin on a card filled to its last MiB. Nothing is learned (rp_learn) and the cards'
 // lowest free VRAM is not lowered: the give changed neither, and the lowest point was measured with these pages pinned.
-void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
+// add_lent: a loan to record first, under the same lock (llama_moe_cache_rp_take_room_fork: the released buffer's room; was added outside it, and a grow
+// ending in between lowered the loan by its own add before the repay read it)
+static void rp_repay(size_t released, size_t dec_buf, size_t add_lent) {
     moe_cache * mc = g_cache;
-    const size_t pre = g_rp_pre.exchange(0);
-    if (pre == 0 || mc == nullptr) { return; }
+    if (mc == nullptr) { return; }
     const double G = 1073741824.0;
-    ggml_rampool_stats st0;
-    ggml_rampool_stats_fork(&st0, false);
     // a grow that pins holds the owner's lock: the repay waits for it (it was skipped, and the loan stayed lent until the next resize), then repays what the
     // grow did not take back (the grow's want counted the loan; it lowers g_rp_lent by what it added)
     const int64_t t0 = ggml_time_us();
     std::unique_lock<std::mutex> lk = rp_owner_take(g_rp_own);   // a grow still waiting for card room pins nothing: the repay pins now, on this thread
+    ggml_rampool_stats st0;
+    ggml_rampool_stats_fork(&st0, false);
+    if (add_lent > 0) {
+        g_rp_lent.fetch_add(add_lent);
+        size_t none = 0;
+        g_rp_pre.compare_exchange_strong(none, std::max<size_t>(1, (size_t) st0.bytes));
+    }
+    const size_t pre = g_rp_pre.exchange(0);
+    if (pre == 0) { return; }
     const size_t lent = g_rp_lent.load(), free_now = ram_avail_bytes();
     // the grow's floor and the decode buffer; RAM another program took during the prompt shows in free_now (rp_repay_bytes repays at most what is free above them)
     const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
     uint64_t queued = 0;
     const size_t added = want > 0 ? rp_size_change(lk, RP_REPAY, want, &queued) : 0;
     { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
-    g_rp_refill_b.store(queued > 0 ? added : 0);   // the refill's reads hold these bytes' blocks until they land (llama_moe_cache_rp_give_fork waits for them)
     const std::string line = tr_fmt("repay: pool %.2f GiB before the prompt, %.2f GiB after it, %.2f GiB after the repay in %.0f ms (%.2f GiB added of %.2f GiB lent, "
             "%.2f GiB asked: %.2f GiB RAM available after the prompt's %.2f GiB host buffer was released, floor %.2f GiB, decode buffer %.0f MiB; %llu elements queued to refill by heat, %.2f GiB still lent)",
             pre / G, st0.bytes / G, (st0.bytes + added) / G, (ggml_time_us() - t0) / 1e3, added / G, lent / G, want / G, free_now / G, released / G,
             rp_grow_floor() / G, dec_buf / 1048576.0, (unsigned long long) queued, g_rp_lent.load() / G);
     llama_moe_stats_log_fork("RPL", line.c_str());
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
+}
+void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
+    if (g_rp_pre.load() == 0) { return; }   // no loan waits for decode (the check llama_moe_cache_rp_owed_fork makes): no lock on every decode call
+    rp_repay(released, dec_buf, 0);
 }   // res_query: in the anonymous namespace
 
 // fork: decode starts with the prompt passes' host buffer still at its prompt size, but nothing was lent for it (the pool had no room to lend: an 8 GB card's
@@ -14250,12 +14270,7 @@ bool llama_moe_cache_rp_on_fork() { return g_cache != nullptr && g_cache->rp_on 
 void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
     moe_cache * mc = g_cache;
     if (mc == nullptr || !mc->rp_on || released == 0) { return; }
-    ggml_rampool_stats st0;
-    ggml_rampool_stats_fork(&st0, false);
-    g_rp_lent.fetch_add(released);
-    size_t none = 0;
-    g_rp_pre.compare_exchange_strong(none, std::max<size_t>(1, (size_t) st0.bytes));
-    llama_moe_cache_rp_repay_fork(released, dec_buf);
+    rp_repay(released, dec_buf, released);
 }
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,

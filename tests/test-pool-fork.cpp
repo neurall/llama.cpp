@@ -867,6 +867,22 @@ static void test_range_async() {
         }
         report("the RAM pool's size: one door (rp_size_change, under the owner's lock)", bad.empty() && n_rp == 7, bad.empty() ? fmt("%d calls", n_rp) : bad);
         bad.clear();
+        // its loan (g_rp_lent, g_rp_pre) changes only where the owner's lock is held: the give, the repay and the resize's grow (take_room added the loan outside
+        // it, and a grow ending in between lowered it first); no second counter of reads in flight beside the pool's own (g_rp_refill_b, cleared by a give that
+        // did not wait: a later short pass went on beside reads still in flight)
+        int n_loan = 0;
+        for (const char * v : { "g_rp_lent.", "g_rp_pre." }) {
+            for (size_t at = mc.find(v); at != std::string::npos; at = mc.find(v, at + 1)) {
+                const size_t m = at + strlen(v);
+                if (mc.compare(m, 4, "load") == 0) { continue; }
+                n_loan++;
+                const std::string f = fn_at(mc, at, body);
+                if (f != "llama_moe_cache_rp_give_fork" && f != "rp_repay" && f != "rp_resize") { bad += std::string(" ") + v + " in " + f; }
+            }
+        }
+        if (mc.find("g_rp_refill_b") != std::string::npos) { bad += " a second count of reads in flight (g_rp_refill_b)"; }
+        report("the RAM pool's loan: changed only under the owner's lock, no second count of reads in flight", bad.empty() && n_loan >= 5, bad.empty() ? fmt("%d writes", n_loan) : bad);
+        bad.clear();
         if (gb.find("ggml_rampool_use_fork(") != std::string::npos || gb.find("ggml_rampool_get_fork(") != std::string::npos) { bad += " a bare pool source in ggml-backend.cpp"; }
         const size_t ca = gb.find("enum ggml_status ggml_backend_sched_graph_compute_async(");
         if (ca == std::string::npos) { bad += " no compute_async"; } else { fn_at(gb, ca + 20, body); if (body.find("ggml_rampool_async_flush_fork()") == std::string::npos) { bad += " compute_async does not flush"; } }
