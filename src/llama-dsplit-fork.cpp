@@ -3822,7 +3822,7 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
         dsplit_link_model(model, n_tokens);   // the balance's hand-off and KV numbers, in auto and forced mode alike
     }
-    if (managed && n_tokens >= 64) {
+    if (managed && n_tokens >= DSF_LEAST_SPLIT_T) {
         {   // the state file's section and hardware key for the split factors, also in forced runs (they teach the factors too)
             std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
             dsplit_calib_load(model);

@@ -315,11 +315,17 @@ static inline double dsf_prior_ratio(double c_split, double c_one, bool blocks, 
     return blocks ? c_split / c_one : std::min(1.0, c_split / c_one);
 }
 static inline int dsf_size_class(int64_t n_tokens) { return (int) std::floor(4.0 * std::log2((double) std::max<int64_t>(1, n_tokens))); }   // a quarter octave
+// The least pass the dense split runs (llama_dsplit_decide_fork weighs only passes of this many tokens and up; a shorter one runs on the decode or prompt chain)
+static constexpr int64_t DSF_LEAST_SPLIT_T = 64;
 static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, const dsf_call & c) {
     dsf_pick_out o;
     const double sd2 = RLS_SPLIT_ONE_SDLOG * RLS_SPLIT_ONE_SDLOG;
     double m1 = 0.0, v1s = 0.0, m2 = 0.0, v2s = 0.0;
     for (const dsf_arm_pass & p : passes) {
+        // a later pass the split never runs (the server's last call of a few tokens) costs the same on either arm: priced on both, the split's model, far
+        // below its samples there, made it the cheaper one and flipped the call (GLM 3.0 270-token call: this pass one card 4.36 s, split 5.33, call "1.02 s
+        // for the split" over 2 passes; split picked, 4.3-4.5 s, 417-595 ms lost on the 140-270 token calls of the rotation)
+        if (o.np > 0 && p.T < (double) DSF_LEAST_SPLIT_T) { continue; }
         double mu1 = p.mu1, v1 = p.v1, mu2 = p.mu2, v2 = p.v2;
         // MiMo 12k relcand2: one card measured 11.98 +- 0.76 s, the cap made it 11.97 +- 4.31, nothing was known, and the wide one card won a trial every request; the split (9 s) never ran.
         // So the cap is for an arm never measured (n1 0), not one measured once (rls_known wants more). One card never measured here: the moe-cache's cold prior (MiMo 3k,
