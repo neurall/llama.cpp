@@ -799,6 +799,15 @@ static inline place_line place_pick_line(bool one, bool have_one, double p1, dou
 // shortcut: one sample per variant decides (the last pass of the size); upgrade to the posterior per variant if split passes prove noisy.
 // est[i] (may be null): the variant's one-card estimate. With it an untried variant is tried only where its estimate is not above the best measured
 // variant's (the lowest estimate first when none ran): Qwen3.8 12k q8_0 KV 2026-11-30, layer parallel tried untried, 6.01 s against the stream's 5.10 s.
+// The dense split's pass times by call size and stream variant (0 stream, 1 mix, 2 layer parallel), read back as one row of 3 for split_variant_pick. Was a
+// [variant][size] table read as [size]: the row of a size past 2 lay beyond the table and every split call saw "0 = not run yet", so mix and layer
+// parallel under the split were drawn on every call and never measured (Qwen-Next, Qwen3.8, GLM 30k logs, 2026-12-15).
+struct pp_split_took {
+    double us[32][3] = {};
+    static int bucket(double n) { int b = 0; while (b < 31 && n >= (double) (2ull << b)) { ++b; } return b; }
+    void put(double n, int variant, double pass_us) { if (variant >= 0 && variant < 3) { us[bucket(n)][variant] = pass_us; } }
+    const double * at(double n) const { return us[bucket(n)]; }
+};
 static inline int split_variant_pick(const double * took, const bool * ok, int n, const double * est = nullptr) {
     int best = -1;
     for (int i = 0; i < n; ++i) {

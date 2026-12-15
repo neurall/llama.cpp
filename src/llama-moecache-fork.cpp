@@ -22245,7 +22245,7 @@ static double pp_pass_floor(double n) {
 static uint64_t g_pp_tc[PP_PATHS] = {};   // per path: the tokens x cells of a pass the pool refused it (pp_refusal_of), 0 = none; g_pp_mu
 static constexpr double PP_K_LATE = 1.3;   // predicted staging's real cost over the upload of the experts it calculates; the forced sweep's break-even at 77% of a layer's experts needed (2026-10-31, campaign predictor-upload-bw-reducer)
 static struct { double n = 0.0, us = 0.0; } g_pp_took[PP_PATHS][32];
-static double g_pp_took_split[3][32] = {};   // a dense split pass per pass of a size bucket, by the stream variant it ran with (0 ring, 1 mix, 2 layer parallel): split_variant_pick
+static pp_split_took g_pp_took_split;   // a dense split pass per call size, by the stream variant it ran with (0 ring, 1 mix, 2 layer parallel): split_variant_pick
 static bool g_pp_no_chain[32] = {};   // per size: the chain's graph refused such a pass
 // ---- the learned planner (fork/docs/rampool.md "Robust planner design"; --moe split-model=0 keeps the per-size rules above for one release) ----
 // One RLS per path over phi = (1, n, n x cells, the path's calculated upload) predicts a pass of any size: nothing keyed to a size (fault B), the path's own
@@ -23540,7 +23540,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         } else {
             auto & t = g_pp_took[path][pp_bucket((double) n_tokens / P)];
             t.n = (double) n_tokens / P; t.us = (double) us / P;
-            if (path == PP_DENSE) { g_pp_took_split[g_pp_mix_call.load() ? 1 : g_pp_lp_call.load() ? 2 : 0][pp_bucket((double) n_tokens / P)] = (double) us / P; }
+            if (path == PP_DENSE) { g_pp_took_split.put((double) n_tokens, g_pp_mix_call.load() ? 1 : g_pp_lp_call.load() ? 2 : 0, (double) us / P); }   // keyed by the call, as the planner reads it
             if (path == PP_DEC && g_pp_de0 > 0.0) {   // the first call of the path is not counted above (it pays the preload's uploads): neither here
                 // each part learns from the calls it dominates (see g_pp_dec_kc): a 15k-token call teaches the chunks, a 4-token call the misses
                 const double took = (double) us / P, d0 = g_pp_de0, ch = g_pp_dec_chunk;
@@ -23971,7 +23971,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         di.busy = busy; di.chain_short = g_pp_short.load(std::memory_order_relaxed);
         di.no_staging = pp_no_staging(); di.cs_fits = cs_fits; di.home_all = home_all; di.pipe_on = g_pipe_on.load(std::memory_order_relaxed);
         di.split_mode = moe_split_mode(); di.cells = (double) g_pp_cells;
-        const double * vt = g_pp_took_split[pp_bucket(n)];   // the dense split ran this size: the stream variant from its passes per variant (pp_pick)
+        const double * vt = g_pp_took_split.at(n);   // the dense split ran this size: the stream variant from its passes per variant (pp_pick)
         di.split_took = pp_took_us(PP_DENSE, n) > 0.0 ? vt : nullptr;
         di.v2 = mc->v2.on; di.all_resident = all_res; di.no_fetch_override = !force && nofetch_opt;
         const pp_decide_out dd = pp_decide(di);

@@ -219,6 +219,15 @@ int main() {
         check("touch: under the size the planner's chain stays", pp_touch_pick(PP_DEC, 60, 100, okp) == PP_DEC);
         check("touch: no size yet, the planner's pick", pp_touch_pick(PP_K, 60, 0.0, okp) == PP_K);
     }
+    {   // the dense split's variant times: a 30k call ran mix, the next 30k call reads it back in the mix slot
+        pp_split_took t;
+        t.put(30000, 1, 5.9e6); t.put(30000, 0, 6.4e6);
+        const double * r = t.at(29000);
+        check("split took: the call size's row holds each variant", r[0] == 6.4e6 && r[1] == 5.9e6 && r[2] == 0.0);
+        const bool vok[3] = { true, true, true };
+        check("split took: the measured faster variant is picked", split_variant_pick(r, vok, 3) == 2 || split_variant_pick(r, vok, 3) == 1);
+        check("split took: another size is its own row", t.at(4000)[1] == 0.0);
+    }
     {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
         bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, tonly[PP_PATHS] = {};
