@@ -827,6 +827,21 @@ static inline double pp_took_interp(const pp_took_pt * pts, int npts, double n) 
     // above the last point: on through the last two, a pass has a fixed part (Qwen3.6: 281 ms at 606 tokens scaled from zero said 407 ms at 902, it took 340, and the mix lost a size it won)
     return n1 > 0.0 && u0 > u1 ? u0 + (u0 - u1) * (n - n0) / (n0 - n1) : n0 > 0.0 ? u0 * n / n0 : 0.0;
 }
+// The compute floor of a prompt call of n tokens (no path beats the compute itself). A pass takes no less time with more tokens, and a token costs no less
+// in a shorter pass (fewer tokens per expert leave the matmuls emptier), so a measured pass of s tokens at c us a token bounds any call of n tokens from
+// below by c x min(n, s), however the call is cut into passes (the sum of min(s_i, s) is at least min(n, s)); the floor is the largest such bound. Each
+// size class keeps its pass with the least compute per token (pts[i].us: us a token; noise errs low, a slower night pass never raises it). Until
+// 2026-12-15 the floor was the last calls' blended compute per token times n: after three 157-token calls at 5.3-5.8 ms a token, Qwen-Next IQ4_XS
+// priced a 303-token call at no less than 1747 ms (planner_guardpass, prompt path rotation), above the measured mix (1250), layer parallel (1286),
+// decode chain (1447) and prompt chain (1497): five arms tied at the floor, and the trial went to the widest, k x1 (2280 ms).
+static inline double pp_compute_floor(const pp_took_pt * pts, int npts, double n) {
+    double f = 0.0;
+    for (int i = 0; i < npts; ++i) { if (pts[i].n > 0.0 && pts[i].us > 0.0) { f = std::max(f, pts[i].us * std::min(n, pts[i].n)); } }
+    return f;
+}
+static inline void pp_compute_floor_add(pp_took_pt & slot, double s, double c) {
+    if (s > 0.0 && c > 0.0 && (slot.n <= 0.0 || c < slot.us)) { slot.n = s; slot.us = c; }
+}
 static inline int split_variant_pick(const double * took, const bool * ok, int n, const double * est = nullptr) {
     int best = -1;
     for (int i = 0; i < n; ++i) {

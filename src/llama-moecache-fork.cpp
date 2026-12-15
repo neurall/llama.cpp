@@ -22549,6 +22549,7 @@ static double pp_pass_floor(double n) {
 static uint64_t g_pp_tc[PP_PATHS] = {};   // per path: the tokens x cells of a pass the pool refused it (pp_refusal_of), 0 = none; g_pp_mu
 static constexpr double PP_K_LATE = 1.3;   // predicted staging's real cost over the upload of the experts it calculates; the forced sweep's break-even at 77% of a layer's experts needed (2026-10-31, campaign predictor-upload-bw-reducer)
 static pp_took_pt g_pp_took[PP_PATHS][32];
+static pp_took_pt g_pp_cfloor[32];   // per size class: the pass with the least compute per token at no context (tokens, us a token): pp_compute_floor
 static pp_split_took g_pp_took_split;   // a dense split pass per call size, by the stream variant it ran with (0 ring, 1 mix, 2 layer parallel): split_variant_pick
 static bool g_pp_no_chain[32] = {};   // per size: the chain's graph refused such a pass
 // ---- the learned planner (fork/docs/rampool.md "Robust planner design"; --moe split-model=0 keeps the per-size rules above for one release) ----
@@ -23976,6 +23977,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         }
         const double c0_new = std::max(0.0, c_new - g_pp_a_us * x);
         g_pp_c_us = g_pp_c_us > 0.0 ? 0.5 * (g_pp_c_us + c0_new) : c0_new;
+        pp_compute_floor_add(g_pp_cfloor[pp_bucket(nt / std::max(1u, g_pp_P))], nt / std::max(1u, g_pp_P), c0_new);
         LLAMA_LOG_WARN("moe-cache: prompt compute measured: %.0f tokens in %.0f ms over %u passes (upload estimate %.0f ms) at %.0f cells: %.1f us per token -> c0 %.1f us + %.5f us per cell (from %s)\n",
                 nt, us / 1e3, g_pp_P, Usum / 1e3, x, c_new, g_pp_c_us, g_pp_a_us, how.c_str());
         // ini-fix (2026-10-22): not written to the state file any more (see pp_c_us_stored): a start plans from its own measurement only
@@ -24290,12 +24292,13 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         cand(PP_K + i, pp_up_of(pm, PP_K + i, drop_us, PP_K_LATE));
     }
     const char * pick_why = "";   // the learned planner's reason (pp_pick)
+    const double cfloor = pp_compute_floor(g_pp_cfloor, 32, (double) n);
     for (int p = 0; p < PP_PATHS; ++p) {
         if (g_pp_phi[p][1] <= 0.0) { continue; }
         dsf_rls & rp = pp_rls(p);
         // no path beats the compute itself: a few short samples extrapolated to a long call gave the chain -494459 ms (GLM, 4475 tokens, 2026-11-10), and a negative mean always won
         g_pp_raw[p] = rls_pred(rp, g_pp_phi[p], &g_pp_var[p]);   // kept for the replay record (PPDI)
-        g_pp_pmu[p] = std::max(g_pp_c_us > 0.0 ? g_pp_c_us * (double) n : 0.0, g_pp_raw[p]);
+        g_pp_pmu[p] = std::max(cfloor, g_pp_raw[p]);
         rls_draw(rp, g_pp_phi[p], rls_mix(g_pp_seed + (uint64_t) p), &g_pp_drw[p]);
         g_pp_pmu[p] = pp_floor_time(g_pp_pmu[p], g_pp_lo_r[p], g_pp_phi[p][3]);
         g_pp_drw[p] = pp_floor_time(g_pp_drw[p], g_pp_lo_r[p], g_pp_phi[p][3]);
@@ -24339,7 +24342,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         const pp_decide_out dd = pp_decide(di);
         {   // the replay record (llama-ppreplay-fork.h, tests/test-planner-ppdi-fork.cpp): every input of this decision, one line a prompt call
             pp_di_rec rr;
-            rr.in = di; rr.drop = drop_us; rr.k_late = PP_K_LATE; rr.pick = dd.path; rr.cfl = g_pp_c_us > 0.0 ? g_pp_c_us * n : 0.0;
+            rr.in = di; rr.drop = drop_us; rr.k_late = PP_K_LATE; rr.pick = dd.path; rr.cfl = cfloor;
             for (int p = 0; p < PP_PATHS; ++p) {
                 rr.up[p] = g_pp_phi[p][3]; rr.lor[p] = g_pp_lo_r[p]; rr.th3[p] = g_pp_rls[p].k >= 4 ? g_pp_rls[p].th[3] : 0.0;
                 rr.raw[p] = g_pp_raw[p]; rr.cal[p] = g_pp_cal_on[p];

@@ -255,6 +255,27 @@ int main() {
         pp_took_pt none[32];
         check("took: no point gives 0", pp_took_interp(none, 32, 450.0) == 0.0);
     }
+    {   // the compute floor (pp_compute_floor) from the logged Qwen-Next IQ4_XS 12k passes before the second 303-token call (planner_guardpass, prompt path
+        // rotation, 2026-12-15; us a token, one pass a call). The old floor (the blend after three 157-token calls, 5766.8 us a token) said 1747 ms for 303
+        // tokens, above the measured mix (1250), layer parallel (1286), decode chain (1447) and prompt chain (1497) at that size: five arms tied at the floor.
+        const double S[][2] = { {67,8398.4},{67,7843.3},{67,7817.8},{157,5841.6},{157,5504.0},{157,5285.9},{303,4685.8},{303,4479.6},{303,4449.5},{303,4504.6},
+                                {303,4552.8},{471,3456.9},{471,3422.8},{471,3432.4},{469,3391.6},{1135,2661.9},{1135,2678.1},{1135,2658.2},{2496,2289.1},
+                                {2496,2301.7},{2496,2287.6},{67,7407.3},{67,8341.8},{67,7924.1},{157,5275.6},{157,5813.4},{157,5491.2} };
+        pp_took_pt fl[32];
+        auto bk = [](double n) { int b = 0; while (b < 31 && n >= (double) (2ull << b)) { ++b; } return b; };
+        for (const auto & x : S) { pp_compute_floor_add(fl[bk(x[0])], x[0], x[1]); }
+        const double f303 = pp_compute_floor(fl, 32, 303.0);
+        check("compute floor: below every measured path at 303 tokens (least 1250 ms)", f303 > 0.0 && f303 < 1250e3);
+        check("compute floor: no lower than the least measured compute's own bound (469 tokens at 3391.6 us a token)", std::fabs(f303 - 3391.6 * 303.0) < 1e-6);
+        // every measured pass is at or above the floor at its own size: a lower bound
+        bool lower = true;
+        for (const auto & x : S) { if (pp_compute_floor(fl, 32, x[0]) > x[0] * x[1] * (1.0 + 1e-12)) { lower = false; } }
+        check("compute floor: no measured pass below it", lower);
+        // a long call past every measured size: the largest pass's time at least, never 0 (GLM 4475 tokens, 2026-11-10: a chain extrapolated to -494 s)
+        check("compute floor: past the measured sizes no less than the longest pass", pp_compute_floor(fl, 32, 4475.0) >= 2496.0 * 2287.6);
+        pp_took_pt empty[32];
+        check("compute floor: nothing measured gives 0", pp_compute_floor(empty, 32, 303.0) == 0.0);
+    }
     {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
         bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, tonly[PP_PATHS] = {};
