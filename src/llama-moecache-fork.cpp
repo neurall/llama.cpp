@@ -4545,8 +4545,14 @@ static void tokdump_layer(moe_cache * mc, const layer_state & ls, size_t li, con
     }
 }
 
+// The preheat's calls (common_context_preheat_fork) feed token 0 at every position: every token routes to the same experts, and their counts became the heat
+// that eviction, the RAM pool and the stream keep by (qni4 12k 2026-12-15: MoE time per card 950 -> 3250 ms, 2690 -> 1705 i/s on both requests). They are not observed.
+static std::atomic<bool> g_preheat_quiet{false};
 void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct ggml_tensor * op, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
+    if (g_preheat_quiet.load(std::memory_order_relaxed)) {
+        return;
+    }
 
     const int64_t n_ids    = ids->ne[0];
     const int64_t n_tokens = ids->ne[1];
@@ -9725,6 +9731,7 @@ static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t 
 // (room_area_shrink), so request 1 runs on the measured area too. None without a tail area (no VMM, --moe room=0, split pool) or with pool v2.
 static std::vector<int64_t> g_room_preheat;   // the preheat's shape classes: the tail area shrinks once these are seen (a class first met later, as the 4-token
                                               // call each request makes, gets the room up to the shrunk area at its lend; W10 Qwen3.8: the shrink waited for request 2)
+LLAMA_API void llama_moe_preheat_quiet_fork(bool on) { g_preheat_quiet.store(on); }   // declared where it is used (common.cpp), no header edit
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap) {
     if (!g_cache || g_cache->v2.on || std::none_of(g_cache->alias.begin(), g_cache->alias.end(), [](const moe_cache::alias_pool & ap) { return ap.room_max > 0; })) {
         return 0;

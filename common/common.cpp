@@ -4061,12 +4061,14 @@ done:
 // request 1, so their kernels and CUDA graphs load now and the expert pool's tail area for CUDA shrinks to what CUDA then holds (room_area_shrink) instead
 // of the startup probe's "every kernel of the build" (W10 Qwen3.8: 961 MiB kept, 38 used). The sizes come from the expert cache (none without its tail area).
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap);   // llama-moecache-fork.cpp (no header edit)
+LLAMA_API void llama_moe_preheat_quiet_fork(bool on);   // llama-moecache-fork.cpp: the calls' token-0 routing is not counted as heat
 void common_context_preheat_fork(llama_context * ctx) {
     int32_t sizes[16];
     const int32_t k = llama_moe_preheat_sizes_fork(llama_n_ubatch(ctx), sizes, 16);
     if (k <= 0) {
         return;
     }
+    llama_moe_preheat_quiet_fork(true);
     auto * mem = llama_get_memory(ctx);
     const int64_t t0 = ggml_time_us();
     int32_t done = 0;
@@ -4083,6 +4085,7 @@ void common_context_preheat_fork(llama_context * ctx) {
     }
     llama_memory_clear(mem, true);
     llama_synchronize(ctx);
+    llama_moe_preheat_quiet_fork(false);
     LOG_INF("%s: preheat: %d calls (largest %d tokens) in %.1f s\n", __func__, done, sizes[0], (ggml_time_us() - t0) / 1e6);
 }
 
