@@ -967,6 +967,10 @@ static inline bool pp_split_may_take(bool path_flag, bool call_forced, bool k_fl
     return !(path_flag || call_forced || (k_flag && k_mult > 0.0));
 }
 static inline bool pp_call_streams_into_blocks(const char * force, bool no_staging, bool chain, bool dec) {
+    // a forced chain the pass refused runs as the stream (decided again without the chain): it streams as the planner's own stream does. Taken as a forced
+    // chain it ran as plain graph inputs, the scheduler copying whole expert tensors from host memory the cache does not keep there (W10 Qwen3.8 83 tokens:
+    // tensor_set of blk.0.ffn_down_exps, 450 MiB, crashed in the driver)
+    if (force && ((strcmp(force, "chain") == 0 && !chain) || (strcmp(force, "dec") == 0 && !dec))) { force = nullptr; }
     if (force) {
         return strcmp(force, "cstream") == 0 ||
                (no_staging && (strcmp(force, "stream") == 0 || strcmp(force, "mix") == 0 || strcmp(force, "lp") == 0 || force[0] == 'k'));

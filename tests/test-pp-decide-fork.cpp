@@ -195,6 +195,12 @@ int main() {
         check("cs short: the planner (no force) stays", pp_force_when_cs_short(nullptr, true) == nullptr);
         check("not short: a forced stream stays", strcmp(pp_force_when_cs_short("stream", false), "stream") == 0);
     }
+    {   // a forced chain the pass refused (decided again: the stream) streams into the blocks (W10 Qwen3.8 crash on plain whole-tensor inputs)
+        check("refused forced chain, staging=0: streams", pp_call_streams_into_blocks("chain", true, false, false));
+        check("forced chain that runs: does not stream", !pp_call_streams_into_blocks("chain", true, true, false));
+        check("refused forced decode chain, staging=0: streams", pp_call_streams_into_blocks("dec", true, false, false));
+        check("refused forced chain, staged: the planner's rule (no stream)", !pp_call_streams_into_blocks("chain", false, false, false));
+    }
     {   // a path's estimate never goes below its calculated upload x its smallest measured ratio (OLMoE 176 tokens: stream fit 178 ms, U 1854 ms, took/U >= 1.27)
         double r = 0.0;
         check("floor: no sample, no floor", pp_floor_time(178e3, r, 1854e3) == 178e3);
