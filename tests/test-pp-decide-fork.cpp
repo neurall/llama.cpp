@@ -229,10 +229,16 @@ int main() {
         pp_split_took t;
         t.put(30000, 1, 5.9e6); t.put(30000, 0, 6.4e6);
         const double * r = t.at(29000);
-        check("split took: the call size's row holds each variant", r[0] == 6.4e6 && r[1] == 5.9e6 && r[2] == 0.0);
+        check("split took: the call size's row holds each variant, per token", r[0] == 6.4e6 / 30000 && r[1] == 5.9e6 / 30000 && r[2] == 0.0);
         const bool vok[3] = { true, true, true };
         check("split took: the measured faster variant is picked", split_variant_pick(r, vok, 3) == 2 || split_variant_pick(r, vok, 3) == 1);
         check("split took: another size is its own row", t.at(4000)[1] == 0.0);
+        // the logged calls of one size class (Hy4 12k rotation, planner_guardpass, 2026-12-15): the stream under the split at 300 tokens in 2.0 s, layer
+        // parallel at 467 tokens in 2.7 s. Per pass the stream won by its smaller call; per token layer parallel is the faster (5.8 against 6.7 ms)
+        pp_split_took h;
+        h.put(300, 0, 2.0e6); h.put(467, 2, 2.7e6);
+        const bool hok[3] = { true, false, true };
+        check("split took: one size class, the variant faster per token wins over the smaller call", split_variant_pick(h.at(471), hok, 3) == 2);
     }
     {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};

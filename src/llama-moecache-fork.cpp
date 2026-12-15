@@ -23900,7 +23900,8 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         } else {
             auto & t = g_pp_took[path][pp_bucket((double) n_tokens / P)];
             t.n = (double) n_tokens / P; t.us = (double) us / P;
-            if (path == PP_DENSE) { g_pp_took_split.put((double) n_tokens, g_pp_mix_call.load() ? 1 : g_pp_lp_call.load() ? 2 : 0, (double) us / P); }   // keyed by the call, as the planner reads it
+            // keyed by the call, as the planner reads it; a split call that ran a k arm or a chain is none of the three variants (it went into the stream's slot until 2026-12-15)
+            if (path == PP_DENSE && !g_pp_k_built && !g_pp_built && !g_pp_dec_built) { g_pp_took_split.put((double) n_tokens, g_pp_mix_call.load() ? 1 : g_pp_lp_call.load() ? 2 : 0, (double) us); }
             if (path == PP_DEC && g_pp_de0 > 0.0) {   // the first call of the path is not counted above (it pays the preload's uploads): neither here
                 // each part learns from the calls it dominates (see g_pp_dec_kc): a 15k-token call teaches the chunks, a 4-token call the misses
                 const double took = (double) us / P, d0 = g_pp_de0, ch = g_pp_dec_chunk;
