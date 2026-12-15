@@ -16167,6 +16167,12 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
             if (e >= 0 && e < (int32_t) ntok.size()) { ntok[e]++; }
         }
     }
+    if (prompt && !ntok.empty()) {   // the share of this layer's experts the call touched (pp_touch_obs)
+        size_t used = 0;
+        for (int32_t c : ntok) { used += c > 0; }
+        std::lock_guard<std::mutex> tl(g_touch_mu);
+        pp_touch_layer(g_touch, (double) ids->ne[1], (double) used, (double) ntok.size());
+    }
     for (int64_t t = 0; t < ids->ne[1]; ++t) {
         for (int64_t i = 0; i < ids->ne[0]; ++i) {
             const int32_t e = *(const int32_t *) ((const char *) ids->data + t*ids->nb[1] + i*ids->nb[0]);
@@ -22255,6 +22261,8 @@ static double   g_pp_pmu[PP_PATHS] = {}, g_pp_var[PP_PATHS] = {}, g_pp_drw[PP_PA
 static int      g_pp_pick = -1;                   // the path the draws picked for this call (-1: not decided by the draws)
 static uint64_t g_pp_seed = 0;                    // the draws of the running request (logged only since planner-simple)
 static std::map<uint32_t, int> g_pp_size_seen;    // calls per pass size in this process: how often a pick recurs (the trial's R)
+static pp_touch_obs g_touch;                     // the share of a layer's experts each prompt call touched (pp_touch_layer; under g_touch_mu)
+static std::mutex   g_touch_mu;
 static bool     g_pp_trial = false;               // the call's pick is a trial (value of information), not the lowest mean
 static int64_t  g_pp_seen_c0 = -1;                // the first cell of the last call: a lower one is a new request
 static bool     g_pp_redraw = true;               // a pass surprised its model (NIS > 1): draw again at the next call
@@ -23994,6 +24002,19 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         g_pp_pick  = pk.pick;
         g_pp_trial = pk.trial;
         pick_why   = pk.why;
+        // --moe pp-touch=S (default 0.8, 0 off): the call size where the measured share of a layer's experts reaches S decides stream or chain (pp_touch_pick)
+        static const double touch_share = [] { const char * v = moe_opt("pp-touch"); return v ? atof(v) : 0.8; }();
+        if (touch_share > 0.0 && pk.drawn < 0) {
+            double n_at = 0.0;
+            { std::lock_guard<std::mutex> tl(g_touch_mu); n_at = pp_touch_call_end(g_touch, touch_share); }   // the last call's layers counted: its share against the trigger
+            const int tp = pp_touch_pick(g_pp_pick, n, n_at, ok);
+            if (tp != g_pp_pick) {
+                static thread_local std::string tw;
+                tw = format("a call of %.0f tokens touched %.0f%% of each layer's experts: %s from that size (the planner had %s)", n_at, touch_share * 100.0,
+                        n >= n_at ? "stream" : "a chain", pp_path_name(g_pp_pick).c_str());
+                g_pp_pick = tp; g_pp_trial = false; pick_why = tw.c_str();
+            }
+        }
         if (pp_trace_on()) { pp_trace_keep(pm, sums, ok, g_pp_cells > n_tokens ? g_pp_cells - n_tokens : 0); }   // the passes' trace (pp_trace_pass)
     }
     bool chain, dec, mix, lp;

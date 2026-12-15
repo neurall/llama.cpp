@@ -931,6 +931,29 @@ static inline double pp_dropped_upload_us(const double * bytes, const double * b
     for (size_t i = 0; i < n; ++i) { if (bytes_per_us[i] > 0.0) { us += bytes[i] / bytes_per_us[i]; } }
     return us;
 }
+// The share of a layer's experts a prompt call touched, measured on every call (the router's picks: distinct experts / experts, the mean over the call's
+// layers). No prediction (user 2026-12-15: "just trigger on the number of layer MoEs from the total, at 80% switch"): the smallest call that touched at
+// least the share sets the size from which calls stream; under it they take a chain. Until a call reaches it the planner decides alone.
+struct pp_touch_obs { double sum = 0.0, layers = 0.0, tokens = 0.0, n_at = 0.0; };
+static inline void pp_touch_layer(pp_touch_obs & o, double tokens, double used, double experts) {
+    if (experts <= 0.0) { return; }
+    o.sum += used / experts; o.layers += 1.0; o.tokens = std::max(o.tokens, tokens);
+}
+// the call ended: its mean share against the trigger; returns the size from which calls stream (0: none yet)
+static inline double pp_touch_call_end(pp_touch_obs & o, double share) {
+    if (o.layers > 0.0 && o.tokens >= 2.0 && o.sum / o.layers >= share) { o.n_at = o.n_at > 0.0 ? std::min(o.n_at, o.tokens) : o.tokens; }
+    o.sum = 0.0; o.layers = 0.0; o.tokens = 0.0;
+    return o.n_at;
+}
+// the path by that size: at or past it a stream (the planner's stream variant stays: plain, mix, layer parallel, a predictor rung), under it a chain (the
+// planner's chain stays: prompt or decode chain). n_at 0: the planner's pick as it is.
+static inline int pp_touch_pick(int pick, double n, double n_at, const bool * ok) {
+    if (n_at <= 0.0 || pick < 0) { return pick; }
+    const bool streams = pick == PP_RING || pick == PP_MIX || pick == PP_LP || (pick >= PP_K && pick < PP_K + PP_KN);
+    if (n >= n_at) { return !streams && ok[PP_RING] ? PP_RING : pick; }
+    if (streams) { if (ok[PP_CHAIN]) { return PP_CHAIN; } if (ok[PP_DEC]) { return PP_DEC; } }
+    return pick;
+}
 static inline bool pp_rot_takes_call(uint32_t n_tokens) { return n_tokens >= 8; }
 static inline const char * pp_rot_option(int & call, bool has_slower, int k_max) {
     static const char * const opts[] = { nullptr, "stream", "chain", "dec", "mix", "lp", "k1", "k2", "k4" };

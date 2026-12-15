@@ -201,6 +201,24 @@ int main() {
         check("chain: dropped uploads priced by bytes over rate", std::fabs(us - 2.0 * 8.0 * 1048576 / 20000.0) < 1e-6);
         check("chain: nothing queued costs nothing", pp_dropped_upload_us(b, r, 0) == 0.0);
     }
+    {   // the share of each layer's experts a call touched: 20 tokens 20%, 50 tokens 40%, 100 tokens 80% (the user's example)
+        pp_touch_obs o;
+        pp_touch_layer(o, 20, 26, 128); pp_touch_layer(o, 20, 25, 128);
+        check("touch: 20% at 20 tokens, no switch yet", pp_touch_call_end(o, 0.8) == 0.0);
+        pp_touch_layer(o, 50, 51, 128); pp_touch_layer(o, 50, 52, 128);
+        check("touch: 40% at 50 tokens, no switch yet", pp_touch_call_end(o, 0.8) == 0.0);
+        pp_touch_layer(o, 100, 103, 128); pp_touch_layer(o, 100, 104, 128);
+        check("touch: 80% at 100 tokens, the switch size", pp_touch_call_end(o, 0.8) == 100.0);
+        pp_touch_layer(o, 300, 120, 128);
+        check("touch: a bigger call keeps the smallest size", pp_touch_call_end(o, 0.8) == 100.0);
+        check("touch: a call with no layers counted keeps it", pp_touch_call_end(o, 0.8) == 100.0);
+        bool okp[PP_PATHS] = {}; okp[PP_RING] = okp[PP_CHAIN] = okp[PP_DEC] = true;
+        check("touch: past the size a chain pick becomes the stream", pp_touch_pick(PP_DEC, 300, 100, okp) == PP_RING);
+        check("touch: past the size the planner's stream variant stays", pp_touch_pick(PP_K + 1, 300, 100, okp) == PP_K + 1);
+        check("touch: under the size a stream pick becomes the chain", pp_touch_pick(PP_K, 60, 100, okp) == PP_CHAIN);
+        check("touch: under the size the planner's chain stays", pp_touch_pick(PP_DEC, 60, 100, okp) == PP_DEC);
+        check("touch: no size yet, the planner's pick", pp_touch_pick(PP_K, 60, 0.0, okp) == PP_K);
+    }
     {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
         bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, tonly[PP_PATHS] = {};
