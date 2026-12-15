@@ -82,6 +82,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-sampler.h"
 #include "llama-graphcheck-fork.h"
 #include "llama-layerinp-fork.h"
+#include "llama-kvzone-fork.h"   // KVZ_LEAST_PASS: the least pass when the pool caps fit none
 #include "llama.h"
 
 bool llama_split_ctl_poll_fork(int64_t n_expert, int64_t n_embd);   // fork: llama-graph.cpp, the share controller of the expert split
@@ -6580,6 +6581,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split
         : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pipe_stages), 0))
         : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pool_ceil) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim, pipe_stages), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
+    if (n_ubatch_call == 0) {
+        // the pool caps said no pass fits (pp_cap_to_pool's 0 passes through ubadapt under 512): the least pass, said, and the refusal path below shrinks or
+        // fails it. Before, 0 reached the DECISION lines below, which divide by it (item 3 of the hardening list: no silent floor, no 0 read as a size).
+        n_ubatch_call = std::min<uint32_t>(n_ubatch_lim, KVZ_LEAST_PASS);
+        LLAMA_LOG_WARN("%s: the pool caps fit no pass for %lld tokens; trying the least pass of %u tokens\n", __func__, (long long) n_tokens_all, n_ubatch_call);
+    }
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     // --moe lm-chunk=N (an experiment's knob beside a fixed --moe layer-major=N): the call's chunks at most N tokens, equal; the ubatch sweep of a layer-major row
     static const uint32_t lm_chunk_opt = [] { const char * x = llama_moe_get_opt("lm-chunk"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
