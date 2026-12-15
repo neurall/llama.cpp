@@ -21,3 +21,13 @@ static inline size_t room_lo_before_plan(size_t want, bool seen, size_t vol_lo, 
     if (seen || room_max == 0) { return want; }
     return std::min(want, poolx_room_edge_down(tail_real - std::min(tail_real, room_max), vol_lo, tail_real, base, step));
 }
+
+// The tail area after the preheat (the real calls of every shape the run uses, before request 1): what CUDA holds once their kernels and CUDA graphs are
+// loaded, plus the most one shape's first run grew CUDA's use (a shape the preheat did not cover is as large again at most), at least one block, in whole
+// blocks of `step`, never more than the area the probe gave. The probe's area is every kernel of the build (W10 Qwen3.8: 961 MiB kept, CUDA held 38,
+// 2026-12-15); the rest goes back to the lend, the KV zone and the cache. step 0 (no blocks): the area stays.
+static inline size_t room_area_after_preheat(size_t held, size_t grow_max, size_t area, size_t step) {
+    if (step == 0) { return area; }
+    return std::min(area, poolx_up(held + std::max(grow_max, step), step));
+}
+

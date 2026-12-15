@@ -9682,6 +9682,33 @@ static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
             ggml_backend_dev_name(ap.dev), (ap.tail_real - was) / 1048576.0, (ap.tail_real - ap.room_lo) / 1048576.0, ng, u / 1048576.0);
 }
 
+// The tail area after the preheat (user 2026-12-15: "count only used kernels ... otherwise that's 1 GB wasted"): the probe sized it from every kernel of the build
+// (W10 Qwen3.8: 961 MiB, CUDA held 38 once every shape had run; the area grew with each batch of fused kernels, 186 -> 780 MiB 12-08..12-13). Once no shape is
+// pending (each ran twice: kernels and CUDA graphs loaded) the area shrinks to what CUDA holds plus the largest first-run growth seen (room_area_after_preheat),
+// and the blocks behind the old start join the lend, the KV zone and the ring like any other: tail_end, span_full and each class's ring_hi move up, and the ring
+// floor is computed again before the next prompt call (cs_rest). Called between calls (the VRAM watch), with CUDA's room given back already. Not with pool v2.
+static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t held, size_t grow) {
+    if (mc->v2.on || ap.room_step == 0 || ap.room_max == 0 || ap.vol_lo != ap.room_base) { return; }   // once: the probe's area only
+    const size_t area = ap.tail_real - ap.vol_lo, want = room_area_after_preheat(held, grow, area, ap.room_step);
+    if (want >= area) { return; }
+    const size_t lo = ap.room_base + (ap.tail_real - want - ap.room_base) / ap.room_step * ap.room_step;   // the area's own block grid, at least `want`
+    if (lo <= ap.vol_lo || lo > ap.room_lo || lo > ap.room_lo_want) { return; }   // CUDA holds (or was promised) more than that right now
+    const size_t old = ap.vol_lo;
+    {
+        std::lock_guard<std::mutex> lock(mc->mtx);
+        ap.vol_lo = lo;
+        if (ap.tail_end == old)  { ap.tail_end = lo; }
+        if (ap.floor_end == old) { ap.floor_end = lo; ap.cs_byte = lo; }   // no ring (staging): the floor was the area's start
+        if (ap.span_full == old) { ap.span_full = lo; }
+        ap.room_max = std::min(ap.room_max, ap.tail_real - lo);
+        for (const auto & rc : ap.rcls) { if (rc.members > 0) { mc->pool[rc.pcls].ring_hi = ppx_ring_hi(rc, lo); } }
+        mc->cs_rest = false;
+    }
+    LLAMA_LOG_WARN("moe-cache: tail area on %s after every shape ran: %.0f -> %.0f MiB (CUDA holds %.0f MiB, the largest first run grew it %.0f MiB); %.0f MiB join the lend, "
+            "the KV zone and the ring\n", ggml_backend_dev_name(ap.dev), area / 1048576.0, (ap.tail_real - lo) / 1048576.0, held / 1048576.0, grow / 1048576.0,
+            (lo - old) / 1048576.0);
+}
+
 static void cs_shadow_drop(moe_cache * mc, bool all = false);   // below
 static void cs_drain(moe_cache * mc);         // below: the cards' upload workers have copied every ring job
 static bool cs_worker_has(int link);
@@ -13356,7 +13383,9 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
     g_room_check = false;
     std::vector<size_t> cache_free;   // per alias pool, counted before g_vram_mtx (cache_free_bytes takes mc->mtx)
     if (g_cache) { for (const auto & ap : g_cache->alias) { cache_free.push_back(cache_free_bytes(g_cache, ap)); } }
-    std::lock_guard<std::mutex> lk(g_vram_mtx);
+    struct area_cut { moe_cache::alias_pool * ap; size_t held, grow; };
+    std::vector<area_cut> cuts;   // applied after g_vram_mtx (room_area_shrink takes mc->mtx, never taken under g_vram_mtx: cache_free above)
+    std::unique_lock<std::mutex> lk(g_vram_mtx);
     for (auto & d : g_vram) {
         size_t f = 0, t = 0;
         ggml_backend_dev_memory(d.dev, &f, &t);
@@ -13382,6 +13411,10 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
                 room_shrink(g_cache, *rap);
             }
         }
+        // every shape seen (its kernels and CUDA graphs loaded): the tail area to what CUDA uses (room_area_shrink); after a decode call, a prompt shape seen
+        if (rap && !prompt && g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c > 128; })) {
+            cuts.push_back({ rap, (size_t) std::max<int64_t>(0, outside), (size_t) std::max<int64_t>(0, d.grow_max) });
+        }
         if (f < d.low) {
             d.low = f;
             d.peak_mb = std::max<int64_t>(d.peak_mb, (outside + (1 << 20) - 1) >> 20);
@@ -13401,6 +13434,8 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             d.from_cold = false;
         }
     }
+    lk.unlock();
+    for (const auto & c : cuts) { room_area_shrink(g_cache, *c.ap, c.held, c.grow); }
 }
 
 // fork (2026-11-16): CUDA's own memory ran out inside a graph (ggml_cuda_oom with fit < 0: a kernel loaded on first use, cuBLAS, a CUDA graph): its room at the

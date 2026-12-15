@@ -51,6 +51,14 @@ int main() {
     check(lo_of(vol_lo, false, room_max / 2) == vol_lo, "a larger room than asked stays (the room only grows here)");
     check(lo_of(tail_real, false, 0) == tail_real, "no room on the card (no VMM, --moe room=0): nothing changes");
 
+    {   // the tail area after the preheat
+        const size_t MiB = (size_t) 1 << 20, st = B;
+        const size_t a = room_area_after_preheat(38 * MiB, 20 * MiB, 961 * MiB, st);
+        check(a >= 58 * MiB && a < 58 * MiB + st && a % st == 0, "preheat: held 38 + largest first run 20 MiB, in whole blocks");
+        check(room_area_after_preheat(38 * MiB, 0, 961 * MiB, st) == poolx_up(38 * MiB + st, st), "preheat: no growth measured: one block of headroom");
+        check(room_area_after_preheat(900 * MiB, 200 * MiB, 961 * MiB, st) == 961 * MiB, "preheat: never more than the probe's area");
+        check(room_area_after_preheat(38 * MiB, 20 * MiB, 961 * MiB, 0) == 961 * MiB, "preheat: no blocks: the area stays");
+    }
     fprintf(stderr, "rule:\n");
     const int n_new = failed(start_rule, plan_rule);
     fprintf(stderr, "old order (the pins' share at the start, the room grew after the plan):\n");
