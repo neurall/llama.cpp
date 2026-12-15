@@ -371,13 +371,6 @@ static inline int64_t poolx_room_class(int64_t n_tokens) {
 }
 // the room after CUDA ran out of its own memory: one block more, twice what it had or `hint` (the most its use grew between two looks), whichever is
 // largest, in whole blocks of `step`, never past the tail area (room_max)
-// The tail area at the pool's creation (CUDA's room from the start), in whole blocks of the last class: the kernels the probe measured and the pins still
-// to come, plus at least one whole block. The probe measures the kernels' code; their first use takes a little more (Inkling-2-Mini CUDA1: probe 270 MiB,
-// 80 blocks of 3.39 MiB = 271 MiB, the first 205-token mul_mat_q failed with 1 MiB free and the request failed, 2026-12-15). At most half the class.
-static inline size_t poolx_tail_area_bytes(size_t need, size_t block, size_t class_blocks) {
-    if (need == 0 || block == 0) { return 0; }
-    return std::min<size_t>(class_blocks / 2, need / block + 2) * block;
-}
 static inline size_t poolx_room_grow(size_t room, size_t room_max, size_t step, size_t hint) {
     if (step == 0) { return room; }
     const size_t r = poolx_up(std::max({ room + step, 2 * room, hint }), step);
