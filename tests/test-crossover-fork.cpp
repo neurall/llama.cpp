@@ -414,6 +414,36 @@ int main() {
             if (std::fabs(dsplit_noise_of(z) - 10.0 / 1030.0) > 1e-12) { fprintf(stderr, "FAIL noise %.5f\n", dsplit_noise_of(z)); return 1; }
             printf("ok: dense-split noise from consecutive passes at one context (%.2f%%)\n", 100.0 * dsplit_noise_of(z));
         }
+        {   // the attention slope from the dense split's own passes (dsplit_att), on the logged passes of Qwen3.6 60k request 1 (planner_ppdi, 2026-12-15):
+            // the dense split alone, 5 passes of 5728 tokens and one of 5664, at 4823 5044 4894 4466 4222 3601 t/s. The trial read 0 there, as in all 870
+            // pair verdicts of the logs of 2026-12-12..15.
+            dsplit_att a;
+            const double tps[6] = { 4823, 5044, 4894, 4466, 4222, 3601 };
+            const int64_t T[6] = { 5728, 5728, 5728, 5728, 5728, 5664 };
+            double pos = 0.0, sxy = 0.0, sxx = 0.0, pv = 0.0, pc = -1.0;
+            for (int i = 0; i < 6; ++i) {
+                const double v = 1e6 / tps[i], cm = pos + 0.5 * (double) T[i];
+                dsplit_att_add(a, v, cm, T[i]);
+                if (i == 0 && dsplit_att_of(a) >= 0.0) { fprintf(stderr, "FAIL attention slope known after one pass\n"); return 1; }
+                if (pc >= 0.0) { sxy += (cm - pc) * (v - pv); sxx += (cm - pc) * (cm - pc); }
+                pv = v; pc = cm; pos += (double) T[i];
+            }
+            const double s = dsplit_att_of(a);
+            if (std::fabs(s - sxy / sxx) > 1e-12 || s < 0.002 || s > 0.003) { fprintf(stderr, "FAIL attention slope %.6f (closed form %.6f)\n", s, sxy / sxx); return 1; }
+            dsplit_att_add(a, 150.0, 2864.0, 5728);   // a new request (fewer cells) on another level: no pair
+            dsplit_att_add(a, 120.0, 8592.0, 64);     // a pass of another size class: no pair
+            if (dsplit_att_of(a) != s) { fprintf(stderr, "FAIL a new request or another pass size moved the slope\n"); return 1; }
+            dsplit_att a2;
+            dsplit_att_add(a2, 210.0, 2864.0, 5728); dsplit_att_add(a2, 200.0, 8592.0, 5728);   // a cold first pass slower than the next
+            if (dsplit_att_of(a2) != 0.0) { fprintf(stderr, "FAIL a falling trend gives %.6f, not 0\n", dsplit_att_of(a2)); return 1; }
+            // the verdict it changes: an experts pass one pass (5728 cells) after its reference, 3% faster than the dense split alone would be there
+            const double ref = 1e6 / tps[0], aged = ref + s * 5728.0, exp_v = 0.97 * aged;
+            const auto ev2 = [] { return std::vector<double>{ 0.5, 0.5 }; };
+            const dsplit_xverdict v0 = dsplit_xtrial_verdict(exp_v, ref,  { 0.25 }, { -1.0 }, { 100.0 }, 50.0, 0.01, 0.01, ev2);   // slope 0: the young reference
+            const dsplit_xverdict v1 = dsplit_xtrial_verdict(exp_v, aged, { 0.25 }, { -1.0 }, { 100.0 }, 50.0, 0.01, 0.01, ev2);
+            if (v0.better || !v1.better) { fprintf(stderr, "FAIL verdicts: young reference %d, aged %d\n", (int) v0.better, (int) v1.better); return 1; }
+            printf("ok: attention %.5f us per token and cell from the dense split's own passes; a 3%% faster experts pass a pass later is faster only against the aged reference\n", s);
+        }
         printf("ok: helper idle from the pass less kernels and upload waits (%.0f ms, start %.0f%%)\n", idle, 100.0 * st);
     }
 

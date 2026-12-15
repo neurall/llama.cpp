@@ -524,6 +524,30 @@ static inline void dsplit_noise_add(dsplit_noise & z, double v, double cm, doubl
     z.prev_v = v; z.prev_cm = cm;
 }
 static inline double dsplit_noise_of(const dsplit_noise & z) { return z.n > 0 ? z.sum / (double) z.n : -1.0; }
+// The size class of a pass of n tokens: classes x1.41 apart above 256 tokens (the size part of dsplit_bucket_of, which adds the context band).
+static inline int dsplit_size_class(int64_t n) {
+    int b = 0;
+    double edge = 256.0;
+    while ((double) n > edge * 1.2 && b < 40) { edge *= 1.41421356; ++b; }
+    return b;
+}
+// The attention cost per token and cell of the dense split alone (us), from its own consecutive passes of one size class in one request: the least-squares
+// slope of their differences, sum(dc dv) / sum(dc^2), which drops each request's own level (a request starts on other cache contents; a pass at fewer
+// cells than the one before starts a new request). The trial took this slope from the moe-cache's prompt fit, which is fitted once per request and stays 0
+// on the split path: all 870 pair verdicts in the logs of 2026-12-12..15 ran with 0, so an experts pass was judged against a reference a whole pass
+// earlier in the context (Qwen3.6 60k, passes of 5728: 0.0025 us per cell, 14 of 221 us a token) and the same 0 went into the noise.
+struct dsplit_att { double sxy = 0.0, sxx = 0.0; int n = 0; double prev_v = 0.0, prev_cm = -1.0; int prev_k = -1; };
+static inline void dsplit_att_add(dsplit_att & a, double v, double cm, int64_t T) {
+    if (v <= 0.0 || cm < 0.0 || T <= 0) { return; }
+    const int k = dsplit_size_class(T);
+    if (a.prev_cm >= 0.0 && cm > a.prev_cm && k == a.prev_k) {
+        const double dc = cm - a.prev_cm;
+        a.sxy += dc * (v - a.prev_v); a.sxx += dc * dc; a.n++;
+    }
+    a.prev_v = v; a.prev_cm = cm; a.prev_k = k;
+}
+// us per token and cell; < 0: not measured (no two passes of one size class in one request yet). A falling trend reads as 0: more cells never take work off.
+static inline double dsplit_att_of(const dsplit_att & a) { return a.n > 0 && a.sxx > 0.0 ? std::max(0.0, a.sxy / a.sxx) : -1.0; }
 // A pair's verdict at its reference pass (noise: dsplit_noise_of; not measured counts as no margin, the pair's reference pass is measured itself): exp_v the experts pass (us per token), ref_v the dense split alone right after it (taken to the experts pass's
 // context), fi the helpers' shares the experts pass ran with, exp_idle each helper's wait in it as a share of the pass, even_shares() the most a helper is
 // given (asked only when faster). Faster by more than the measured noise (until 2026-12-15: 1%): each helper that still idled in the experts pass gets the balanced step from that idle
