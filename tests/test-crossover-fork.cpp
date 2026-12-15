@@ -384,6 +384,11 @@ int main() {
         const double st = dsplit_xtrial_start(idle, 18796.0, 0.5, &capped);   // all experts at its speed would add about the expert card's 18.8 s
         if (!(idle > 0.05 * 83680.0 && st >= 0.02)) { fprintf(stderr, "FAIL idle %.0f start %.2f: the trial must start\n", idle, st); return 1; }
         if (dsplit_idle_ms(1000.0, 900.0, 200.0) != 0.0) { fprintf(stderr, "FAIL idle never negative\n"); return 1; }
+        if (dsplit_idle_ms(0.0, 900.0, 0.0) != -1.0 || dsplit_idle_ms(1000.0, 0.0, 0.0) != -1.0) { fprintf(stderr, "FAIL a pass with no timing: idle not measured (-1), not 0 or the whole pass\n"); return 1; }
+        bool c2 = false;
+        if (dsplit_xtrial_start(-1.0, 18796.0, 0.5, &c2) != 0.0) { fprintf(stderr, "FAIL no start on an unmeasured idle\n"); return 1; }
+        // GLM 30k: the start share against the least share of a 256-expert model (one expert of a layer), the derived gate that replaced 2%
+        if (!(st >= dsplit_least_share(256)) || dsplit_least_share(0) != 0.0) { fprintf(stderr, "FAIL least share\n"); return 1; }
         printf("ok: helper idle from the pass less kernels and upload waits (%.0f ms, start %.0f%%)\n", idle, 100.0 * st);
     }
 

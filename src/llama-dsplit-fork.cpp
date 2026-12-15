@@ -1126,6 +1126,7 @@ LLAMA_API void llama_dsplit_request_cells_fork(int64_t n) { g_request_cells_fork
 static double g_hop_bytes_tok = 0.0;
 static std::vector<std::pair<ggml_backend_dev_t, double>> g_kv_layers;
 static double g_xf_avg = -1.0;   // the model's expert share of a token's compute: active expert weights over all weights a token reads (dsplit_zw), -1: not known
+static std::atomic<uint32_t> g_n_expert{0};   // the model's experts per layer (dsplit_link_model): the least share a helper can take (dsplit_least_share)
 static double g_w_bytes_tok = 0.0;   // the weight bytes one token reads (dense + its active experts): the compute per token from a probed matmul rate
 static double g_xb_a = 0.0, g_xb_b = 0.0;   // a hand-off that blocks the host: us per crossing and per byte (dsplit_xcopy_probe; 0, 0: in stream order)
 // Both from the model, for every split pass whatever chose it (llama_dsplit_decide_fork; the first version set them in the planner only, so a forced split
@@ -1143,6 +1144,7 @@ static void dsplit_link_model(const llama_model & model, int64_t T) {
         const int L = (int) model.hparams.n_layer();
         const double n_used = (double) std::max<uint32_t>(1, model.hparams.n_expert_used_max());
         const double n_exp  = (double) std::max<uint32_t>(1, model.hparams.n_expert);
+        g_n_expert.store(model.hparams.n_expert, std::memory_order_relaxed);
         double w_act = 0.0, w_all = 0.0, w_b = 0.0;   // the weights a token reads: its active experts' and everything else's (as dsplit_plan_compute counts them), and their bytes
         for (int il = 0; il < L && il < (int) model.layers.size(); ++il) {
             const llama_layer & ly = model.layers[il];
@@ -2643,13 +2645,16 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
         // card waits for (GLM 3.5 10400 tokens, rampool13: the x16 card was compute-bound, 3.7 s of experts with its 4.6 s upload hidden and 207 ms of
         // upload wait, so the old gate "the expert card waits over 5% for uploads" never opened while the x4 card waited 7.5 s of an 11.9 s pass; Qwen3.6-35B
         // at 35% VRAM, the case the old gate was written for, has the helper busy too and still fails here). Under 5% idle on every helper: nothing to try.
-        double idle_max = 0.0;
+        // (until 2026-12-15 a gate "idle under 5% of the pass: nothing to try" stood here; the 5% was not derived. The start below gives a helper a share
+        // only where its idle time pays for at least one expert of a layer, which is the derived form of that gate.)
+        double idle_max = -1.0;
         for (size_t i = 0; i < x; ++i) { if (B.tok[i] > 0 && i < B.xw.size()) { idle_max = std::max(idle_max, idle_of(i)); } }
-        if (idle_max < 0.05 * B.span) {
+        if (idle_max < 0.0) {
             g_xt.wait = 8;
-            LLAMA_LOG_WARN("split experts: none on the helpers: they waited at most %.0f ms of %.0f for the expert card (under 5%%), no idle time to take experts over\n", idle_max, B.span);
+            LLAMA_LOG_WARN("split experts: the helpers' idle time is not measured in this pass (span %.0f ms): no trial on it\n", B.span);
             return;
         }
+        const double least = dsplit_least_share(g_n_expert.load(std::memory_order_relaxed));
         std::vector<double> fi(x, 0.0);
         const std::vector<double> ev = even_shares();
         bool any = false;
@@ -2665,7 +2670,7 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
             fi[i] = dsplit_xtrial_start(idle_of(i), extra, ev[i], &capped);   // llama-splitplan-fork.h
             calc += format("%s%s idle %.0f ms, all experts would add %.0f ms (compute %.0f, upload %.0f, hand-offs %.0f): start %.0f%%%s", calc.empty() ? "" : "; ",
                     ggml_backend_dev_name(B.dev[i]), idle_of(i), extra, comp, upl, hand, 100.0 * fi[i], capped ? " (its even share: the cards' expert chains end together)" : "");
-            any = any || fi[i] >= 0.02;
+            any = any || (least > 0.0 ? fi[i] >= least : fi[i] > 0.0);   // at least one expert of a layer (was 0.02, not derived)
         }
         if (!any) { g_xt.wait = 8; LLAMA_LOG_WARN("split experts: the helpers keep none (%s)\n", calc.empty() ? "nothing measured on them" : calc.c_str()); return; }
         set_f(fi);
@@ -2679,7 +2684,7 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     g_xt.exp_cm = g_dsf_ps.pos0 >= 0 ? (double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T : -1.0;
     g_xt.exp_f.assign(B.f_run.begin(), B.f_run.begin() + x);
     g_xt.exp_idle.assign(x, 0.0);
-    for (size_t i = 0; i < x; ++i) { g_xt.exp_idle[i] = B.span > 0.0 ? idle_of(i) / B.span : 0.0; }
+    for (size_t i = 0; i < x; ++i) { g_xt.exp_idle[i] = B.span > 0.0 ? std::max(0.0, idle_of(i)) / B.span : 0.0; }   // not measured: no idle share, the verdict does not grow it
     if (g_xt.ref_cm >= 0.0 && g_xt.exp_cm >= 0.0) {   // the reference before it decides alone: no reference pass (dsplit_xtrial_ref_decides)
         const double corr = g_dsf_ps.att * (g_xt.exp_cm - g_xt.ref_cm);
         if (dsplit_xtrial_ref_decides(g_xt.exp_v, g_xt.ref_v, corr)) {

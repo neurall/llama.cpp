@@ -468,11 +468,15 @@ inline std::string dsplit_card_key(const std::string & backend, const std::strin
 // another GPU's tensor only; where the hand-offs go through host memory (no peer copies) no split carries that mark, every wait was counted as stall and
 // the idle time read 0 ms, so the trial never started (GLM 30k on 2 cards, 2026-12-15: pass 83680 ms, kernels 53895, stall 29785, "waited at most 0 ms";
 // split-experts=1 was 17-40% faster than the dense split alone on GLM-5.3 12k, 30-37% on MiMo 12k, 2026-11-14).
+// -1 when the pass carries no timing (no span, or no kernels on a card that ran tokens): not measured is not "no idle time" (bughotspots.md item 4).
 static inline double dsplit_idle_ms(double span, double kernels, double up_wait) {
+    if (span <= 0.0 || kernels <= 0.0) { return -1.0; }
     return std::max(0.0, span - kernels - up_wait);
 }
+// The least expert share a helper can be given: one expert of a layer (a share under 1 / n_expert moves nothing). 0 when the expert count is not known.
+static inline double dsplit_least_share(uint32_t n_expert) { return n_expert > 0 ? 1.0 / (double) n_expert : 0.0; }
 static inline double dsplit_xtrial_start(double xw, double extra, double ev, bool * capped) {
-    double f = extra > 0.0 ? std::min(1.0, 0.5 * xw / extra) : 0.0;
+    double f = extra > 0.0 && xw > 0.0 ? std::min(1.0, 0.5 * xw / extra) : 0.0;   // xw < 0: idle not measured, no start
     *capped = ev > 0.0 && f > ev;
     if (*capped) { f = ev; }
     return f;
