@@ -2289,6 +2289,13 @@ const char * dsplit_bal_phase(int p) {
 // start is capped at the even share, so a cold first pass's long idle time cannot overshoot it)
 struct dsplit_xtrial { int phase = 2; int wait = 1; double ref_v = 0.0, exp_v = 0.0, exp_cm = -1.0, ref_cm = -1.0; std::vector<double> exp_f, exp_idle, f; };
 static dsplit_xtrial g_xt;
+// --moe split-experts-share=F (measurement, 2026-12-15): the helpers hold F of every layer's experts together (split evenly) on every split pass inside the
+// force window, no trial and no reference pass; -1 (unset) leaves the trial in charge. Measures the dense split plus experts at a fixed share against
+// split-experts=0 per pass size and context, the data the switch's rule is fitted on.
+static double dsplit_xshare_fixed() {
+    static const double f = [] { const char * e = llama_moe_get_opt("split-experts-share"); return e ? std::clamp(atof(e), 0.0, 0.95) : -1.0; }();
+    return f >= 0.0 && llama_force_window_now_fork() ? f : -1.0;
+}
 dsplit_bal & dsplit_bal_get(int b, const std::vector<ggml_backend_dev_t> & dev) {
     auto it = g_bal.find(b);
     if (it != g_bal.end() && it->second.dev == dev) { return it->second; }
@@ -2297,6 +2304,7 @@ dsplit_bal & dsplit_bal_get(int b, const std::vector<ggml_backend_dev_t> & dev) 
     const size_t n = dev.size();
     B.dev = dev;
     B.s.assign(n, n ? 1.0 / (double) n : 0.0);
+    if (dsplit_xshare_fixed() >= 0.0 && n >= 2) { g_xt.f.assign(n - 1, dsplit_xshare_fixed() / (double) (n - 1)); }
     B.f = llama_dsplit_f_fresh_fork(n, g_xt.f);   // the expert trial's shares in force: a pass of a size not seen before keeps them (2026-11-08: a fresh bucket ran at 0% and restarted the trial)
     B.c.assign(n, 0.0); B.hop.assign(n, 0.0); B.k.assign(n, 0.0); B.d.assign(n, 0.0); B.m.assign(n, 0.0); B.wd.assign(n, 0.0); B.wm.assign(n, 0.0); B.wx.assign(n, 0.0); B.tok.assign(n, 0);
     B.s_run = B.s; B.f_run = B.f;
@@ -2546,6 +2554,7 @@ void dsplit_zw_step(const dsplit_bal & B, int64_t T) {
 // bucket saw every other pass, restarted its trial and the call's expert share stayed 0 (2026-11-08). The shares it sets go to every bucket's next pass.
 static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     const size_t n = B.dev.size();
+    if (dsplit_xshare_fixed() >= 0.0) { return; }   // a fixed share is measured: no trial
     if (llama_dsplit_experts_mode_fork() != -1 || n < 2 || T <= 0 || B.f.size() != n || B.f_run.size() != n || B.xw.size() != n || B.v <= 0.0) { return; }
     const size_t x = n - 1;
     double fh = 0.0;
