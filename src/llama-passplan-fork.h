@@ -78,6 +78,11 @@ static inline double ppx_rate_known(double own, const std::vector<double> & othe
     for (double r : others) { if (r > 0.0 && (m < 0.0 || r < m)) { m = r; } }
     return m;
 }
+// The compute per token a call is priced with: the first figure known, in order (measured by a stream, by the chain, calculated from the matmul rate probed at
+// load); -1 when none is (never 0: a call priced with no compute is a different model from every later call, bughotspots.md item 4).
+static inline double ppx_compute_known(double stream_us, double chain_us, double calc_us) {
+    return stream_us > 0.0 ? stream_us : chain_us > 0.0 ? chain_us : calc_us > 0.0 ? calc_us : -1.0;
+}
 // an upload of `bytes` at `gbs` GB/s, us; -1 when the rate is missing (never 0: a missing rate is not a free upload)
 static inline double ppx_upload_us(double bytes, double gbs) { return gbs > 0.0 ? std::max(0.0, bytes) / (gbs * 1e3) : -1.0; }
 

@@ -542,6 +542,14 @@ static void test_missing_rate_not_free() {
     report("an upload at a known rate", std::fabs(ppx_upload_us(12e9, 12.0) - 1e6) < 1e-6);
 }
 
+static void test_compute_known() {
+    printf("the compute a call is priced with: the first known figure, never a silent 0\n");
+    report("stream measured wins", ppx_compute_known(5.0, 7.0, 9.0) == 5.0);
+    report("chain when no stream", ppx_compute_known(0.0, 7.0, 9.0) == 7.0);
+    report("the calculated one on a first call (it was 0 with staging on)", ppx_compute_known(0.0, 0.0, 9.0) == 9.0);
+    report("none known: -1, not 0", ppx_compute_known(0.0, 0.0, 0.0) == -1.0);
+}
+
 static void test_bisect_cells() {
     printf("the slot limit's bisection over cells (kv-tail cap): the most whole pads a monotone fit admits, never more\n");
     std::mt19937_64 rng(11);
@@ -698,6 +706,7 @@ int main(int argc, char ** argv) {
     test_floor_fallback();
     test_missing_rate_not_free();
     test_bisect_cells();
+    test_compute_known();
     test_no_zone_cap();
     test_no_zone_floor();
     test_call_lend_keep();

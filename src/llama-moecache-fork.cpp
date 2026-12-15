@@ -22707,7 +22707,20 @@ static uint32_t cs_cap(moe_cache * mc, uint32_t n, uint32_t ub, size_t cells_end
         if (extra > 0 && !pts.empty()) {
             const double b = (double) pts.back().own / (double) std::max(1, pts.back().n);   // own bytes per token of the largest graph measured
             // never above the pool's own cap, and 0 (cannot run) stays 0: max(64, ...) made a refused candidate a pass of 64 tokens
-            if (b > 0.0 && c > 0) { c = std::max<uint32_t>(std::min<uint32_t>(c, 64), (uint32_t) ((double) c * b / (b + (double) extra * embd * 4.0)) / 32 * 32); }
+            if (b > 0.0 && c > 0) {
+                const uint32_t r = (uint32_t) ((double) c * b / (b + (double) extra * embd * (double) sizeof(float))) / 32 * 32;
+                // on the floor: the entries leave room for less than the least pass; it runs the least pass, said once per chunk count (item 3: no silent
+                // floor). shortcut: the least pass is not shown to fit here either; returning 0 needs pp_plan's caller (pp_record with cap 0) to handle "none" first
+                if (r < KVZ_LEAST_PASS && c > KVZ_LEAST_PASS) {
+                    static std::atomic<uint64_t> said{0};
+                    const uint64_t bit = N > 0 && N < 64 ? 1ull << N : 0;
+                    if (bit && !(said.fetch_or(bit) & bit)) {
+                        LLAMA_LOG_WARN("moe-cache: stream pass cap on the floor: %d chunks a layer leave %u tokens (pool cap %u, %d further entries of %.0f floats a token against %.0f own bytes a token); the pass runs at %u\n",
+                                N, r, c, extra, embd, b, KVZ_LEAST_PASS);
+                    }
+                }
+                c = std::max<uint32_t>(std::min<uint32_t>(c, KVZ_LEAST_PASS), r);
+            }
         }
         cap = std::min(cap, c);
     }
@@ -23758,7 +23771,9 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // --moe staging=0: the router path uploads a layer's misses and then computes (no slots, nothing ahead), the stream uploads under the compute. Priced with no
     // compute before a pass was timed, both looked like their uploads and the router won the first 12k call: GLM 3.0 16.3 s against the stream's 12.1-12.7 s
     // (2026-11-12). The staged router path fetches ahead through its slots, so its sum is no model of it: left as it was there.
-    const double C_calc = pp_no_staging() ? llama_dsplit_compute_calc_us_fork(mc->link_dev[0]) : 0.0;   // same lock rule as R_read
+    // Since 2026-12-15 the calculated compute is used with staging too: a first call priced the staged paths with no compute at all while every later call
+    // had the measured one, so call 1 and call 2 ran two different models of the same paths (missing input read as 0, bughotspots.md item 4).
+    const double C_calc = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]);   // same lock rule as R_read
     double A = 0.0;   // the expert bytes one token reads, all layers: what the decode chain's chunks read again for every token
     pp_sums sums((size_t) PP_KN, (size_t) std::max(0, mc->n_links));   // llama-estimate-fork.h: every expert added below, the same sums a simulated machine fills
     std::vector<pp_miss> & v = sums.miss;      // the experts no card holds
@@ -23951,7 +23966,12 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // 5.5-11 s calculated without it): the misses' mapped bytes over the stream's SSD rate, the same rate Ts uses
     const double ssd_miss = ssd_rate > 0.0 ? miss_ssd_bytes / (ssd_rate * 1e3) : 0.0;
     pp_metrics pm;
-    pm.n = n; pm.comp_us_tok = g_pp_c_us > 0.0 ? g_pp_c_us : g_pp_c_chain > 0.0 ? g_pp_c_chain : C_calc; pm.ssd_gbs = ssd_rate;   // the chain's bound until a stream measures it (not the load-time read rate: 20x high on OLMoE)
+    const double comp_known = ppx_compute_known(g_pp_c_us, g_pp_c_chain, C_calc);
+    if (comp_known < 0.0) {   // no figure at all (no probe, nothing measured): priced without compute, said once
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true)) { LLAMA_LOG_WARN("moe-cache: pass planner: no compute figure (none measured, no matmul probe): the paths are priced by their uploads alone\n"); }
+    }
+    pm.n = n; pm.comp_us_tok = std::max(0.0, comp_known); pm.ssd_gbs = ssd_rate;   // the chain's bound until a stream measures it (not the load-time read rate: 20x high on OLMoE)
     pm.U = U; pm.M = M; pm.Um = Um; pm.Mm = Mm; pm.up = up; pm.cpu = cpu; pm.ssd_miss = ssd_miss;
     pm.wait_us = pp_wait_us(n); pm.chunk_us = chunk_at(n); pm.dec_f = dec_f; pm.dec_r = dec_r; pm.dec_kc = g_pp_dec_kc;
     pm.Uk = Uk; pm.Mk = Mk;
