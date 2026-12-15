@@ -7419,6 +7419,8 @@ static int ggml_backend_cuda_last_oom_fork(int * device, size_t * bytes, double 
 // or its capture), so before such a graph a card with the fork's room must have room for a kernel's code: else the out-of-memory comes now, before any of the
 // graph runs or loads, and libllama grows CUDA's room and runs the call again (fit = -1, CUDA's own memory). libllama keeps 64 MiB free after a give-back, so
 // this rarely trips. After 4 trips in a row without room (the room at its most) the graph runs as before.
+#include "load-guard-fork.h"
+extern "C" int ggml_backend_sched_gpu_ran_fork(void);   // ggml-backend.cpp: the non-CPU splits of the running compute that were issued
 static constexpr size_t GGML_CUDA_LOAD_ROOM_FORK = (size_t) 16 << 20;
 static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgraph) {
     if (!g_cuda_room_on_fork[device].load(std::memory_order_relaxed)) {
@@ -7445,9 +7447,10 @@ static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgr
         g_cuda_load_trips_fork[device] = 0;
         return;
     }
-    if (g_cuda_load_trips_fork[device].fetch_add(1) >= 4) {
-        return;
+    if (!ggml_cuda_load_guard_trips(f, GGML_CUDA_LOAD_ROOM_FORK, g_cuda_load_trips_fork[device].load(), ggml_backend_sched_gpu_ran_fork())) {
+        return;   // a split of this call ran already (it cannot be taken back as never run), or the fourth trip in a row
     }
+    g_cuda_load_trips_fork[device].fetch_add(1);
     GGML_LOG_WARN("%s: CUDA%d has %zu MiB free, under the %zu MiB a kernel loaded on its first use may need: CUDA's room grows before this graph runs\n", __func__,
         device, f >> 20, GGML_CUDA_LOAD_ROOM_FORK >> 20);
     throw ggml_cuda_oom{device, 0, "room for a kernel loaded on its first use", -2.0};   // -2: nothing of this graph ran (llama_context::decode takes the call back as never run)

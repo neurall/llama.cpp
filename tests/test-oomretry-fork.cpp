@@ -2,6 +2,7 @@
 // -DOOMRETRY_TEST_OLD runs the checks on the rule before: it must fail the kernel-load guard's case.
 // build: cmake --build <dir> --target test-oomretry-fork;  run: ctest -R test-oomretry-fork
 #include "../src/llama-oomretry-fork.h"
+#include "../ggml/src/ggml-cuda/load-guard-fork.h"
 
 #include <cstdio>
 
@@ -22,6 +23,11 @@ int main() {
     CHECK( back(true,  false, false, false, false, false));   // a CUDA graph that did not fit: again without that CUDA graph
     CHECK( back(false, false, false, false, false, true));    // the pool could not grow, a pass above the smallest: smaller passes
     CHECK(!back(false, false, false, false, false, false));   // ... the smallest pass does not fit: an error
+    const size_t M = (size_t) 1 << 20;
+    CHECK( ggml_cuda_load_guard_trips(14 * M, 16 * M, 0, 0));    // under the room, nothing of the call ran: stop it, it goes back as never run
+    CHECK(!ggml_cuda_load_guard_trips(14 * M, 16 * M, 0, 5));    // Inkling W10 4-token call: splits ran already, stopping it failed the call (HTTP 500)
+    CHECK(!ggml_cuda_load_guard_trips(14 * M, 16 * M, 4, 0));    // the fourth trip in a row lets the graph through
+    CHECK(!ggml_cuda_load_guard_trips(64 * M, 16 * M, 0, 0));    // room enough
     if (g_fail) { fprintf(stderr, "test-oomretry-fork: %d failed\n", g_fail); return 1; }
     printf("test-oomretry-fork: ok\n");
     return 0;
