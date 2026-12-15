@@ -862,6 +862,10 @@ static inline int split_variant_pick(const double * took, const bool * ok, int n
 // PP_RING: the stream, every expert staged on the fastest link's card. PP_MIX: the stream with the prompt mix. PP_DEC: the decode chain. PP_K + i: the stream with predicted staging, q2 up to 2^i x a token's picks.
 // PP_LP: the stream layer parallel, each card its own layers' experts (staging=0 only).
 enum { PP_RING = 0, PP_MIX = 1, PP_CHAIN = 2, PP_DENSE = 3, PP_DEC = 4, PP_K = 5, PP_KN = 8, PP_LP = PP_K + PP_KN, PP_PATHS = PP_LP + 1 };
+// A path's share of that floor: the mix and layer parallel compute on two cards, so one card's compute bounds them by half (Qwen-Next IQ4_XS 303 tokens:
+// the mix took 1250 ms against 1348 ms of one card's measured compute at that size). shortcut: two cards assumed (both paths need a slower card); with
+// three cards the bound is a third: count the cards the path runs on when a third card joins these paths.
+static inline double pp_compute_floor_of(int path, double floor_us) { return path == PP_MIX || path == PP_LP ? 0.5 * floor_us : floor_us; }
 static constexpr double PP_MIX_COLD = 4096.0;   // below it the prompt mix competes on its mean from the first request, above it only a trial (shortcut: a fixed size, the data has wins to 4.5k and losses at 12k; compute it from the cross-card traffic when 5-10k is measured)
 static constexpr double PP_MIN_BATCH = 32.0;   // GGML_OP_OFFLOAD_MIN_BATCH's default: under it a pass's experts run on the CPU, whichever path was planned
 // whether a prompt call of n1 tokens a pass teaches its path's model. A call under PP_MIN_BATCH ran a chain by rule (pp_path_rules), not by the posterior, and its

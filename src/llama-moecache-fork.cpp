@@ -24298,7 +24298,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         dsf_rls & rp = pp_rls(p);
         // no path beats the compute itself: a few short samples extrapolated to a long call gave the chain -494459 ms (GLM, 4475 tokens, 2026-11-10), and a negative mean always won
         g_pp_raw[p] = rls_pred(rp, g_pp_phi[p], &g_pp_var[p]);   // kept for the replay record (PPDI)
-        g_pp_pmu[p] = std::max(cfloor, g_pp_raw[p]);
+        g_pp_pmu[p] = std::max(pp_compute_floor_of(p, cfloor), g_pp_raw[p]);
         rls_draw(rp, g_pp_phi[p], rls_mix(g_pp_seed + (uint64_t) p), &g_pp_drw[p]);
         g_pp_pmu[p] = pp_floor_time(g_pp_pmu[p], g_pp_lo_r[p], g_pp_phi[p][3]);
         g_pp_drw[p] = pp_floor_time(g_pp_drw[p], g_pp_lo_r[p], g_pp_phi[p][3]);

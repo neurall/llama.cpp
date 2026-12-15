@@ -275,6 +275,11 @@ int main() {
         check("compute floor: past the measured sizes no less than the longest pass", pp_compute_floor(fl, 32, 4475.0) >= 2496.0 * 2287.6);
         pp_took_pt empty[32];
         check("compute floor: nothing measured gives 0", pp_compute_floor(empty, 32, 303.0) == 0.0);
+        // two-card paths: one card's compute at 303 tokens (4449.5 us a token, 1348 ms) is above the mix measured there (1250 ms); half of it is not
+        pp_took_pt one303[32]; pp_compute_floor_add(one303[8], 303.0, 4449.5);
+        const double f1 = pp_compute_floor(one303, 32, 303.0);
+        check("compute floor: one card's compute floors a one-card path whole", pp_compute_floor_of(PP_RING, f1) == f1 && pp_compute_floor_of(PP_DEC, f1) == f1);
+        check("compute floor: the mix and layer parallel get half, below the mix's 1250 ms", pp_compute_floor_of(PP_MIX, f1) < 1250e3 && pp_compute_floor_of(PP_LP, f1) < 1286e3 && f1 > 1250e3);
     }
     {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
