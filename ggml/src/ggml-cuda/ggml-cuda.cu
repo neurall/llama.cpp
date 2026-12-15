@@ -7552,6 +7552,18 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
                 "this graph runs without a CUDA graph from now on (third failure)" : "this call runs without it, CUDA's room grows and it is captured again at its next call");
         g_cuda_last_oom = e;   // counted all the same: libllama stores the VRAM need for the next start (llama_moe_cache_vram_oom_fork)
         g_cuda_oom_count.fetch_add(1);
+#ifdef USE_CUDA_GRAPH
+        {   // fork: the other shapes' executables give their memory back (each lives 10 s after its last use; the planner's rotation makes a new shape
+            // every few calls: Inkling-2-Mini CUDA1 2026-12-15, CUDA's memory outside the pool 6 -> 248 MiB in 13 calls, 967 failed instantiations, then a
+            // kernel load failed and the request with it). Their shapes are captured again when they come back.
+            CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+            size_t dropped = 0;
+            for (auto it = cuda_ctx->cuda_graphs.begin(); it != cuda_ctx->cuda_graphs.end(); ) {
+                if (it->first != graph_key) { it = cuda_ctx->cuda_graphs.erase(it); ++dropped; } else { ++it; }
+            }
+            if (dropped > 0) { GGML_LOG_WARN("%s: dropped %zu cached CUDA graphs of other shapes on device %d to give their memory back\n", __func__, dropped, cuda_ctx->device); }
+        }
+#endif
         try {
             ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, false, false, graph_key);
         } catch (const ggml_cuda_oom & e2) {
