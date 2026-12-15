@@ -16106,6 +16106,8 @@ static void jit_direct_done(moe_cache * mc, ggml_backend_t be) {   // the copies
     if (s.ev) { ggml_backend_event_record(s.ev, be); }
 }
 
+static pp_touch_obs g_touch;                     // the share of a layer's experts each prompt call touched (pp_touch_layer; under g_touch_mu)
+static std::mutex   g_touch_mu;
 void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids) {
     moe_cache * mc = g_cache;
     static const bool jit_all_mode = [] { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; }();   // --moe jit-all: every batch the cache serves as decode, for deterministic replay
@@ -22261,8 +22263,6 @@ static double   g_pp_pmu[PP_PATHS] = {}, g_pp_var[PP_PATHS] = {}, g_pp_drw[PP_PA
 static int      g_pp_pick = -1;                   // the path the draws picked for this call (-1: not decided by the draws)
 static uint64_t g_pp_seed = 0;                    // the draws of the running request (logged only since planner-simple)
 static std::map<uint32_t, int> g_pp_size_seen;    // calls per pass size in this process: how often a pick recurs (the trial's R)
-static pp_touch_obs g_touch;                     // the share of a layer's experts each prompt call touched (pp_touch_layer; under g_touch_mu)
-static std::mutex   g_touch_mu;
 static bool     g_pp_trial = false;               // the call's pick is a trial (value of information), not the lowest mean
 static int64_t  g_pp_seen_c0 = -1;                // the first cell of the last call: a lower one is a new request
 static bool     g_pp_redraw = true;               // a pass surprised its model (NIS > 1): draw again at the next call
