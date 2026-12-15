@@ -548,6 +548,11 @@ static inline void dsplit_att_add(dsplit_att & a, double v, double cm, int64_t T
 }
 // us per token and cell; < 0: not measured (no two passes of one size class in one request yet). A falling trend reads as 0: more cells never take work off.
 static inline double dsplit_att_of(const dsplit_att & a) { return a.n > 0 && a.sxx > 0.0 ? std::max(0.0, a.sxy / a.sxx) : -1.0; }
+// A layer-major step (the call runs one group of layers, or one half of a layer, over all its tokens: llama_lm_window_fork, llama_lm_phase_fork) is no pass
+// of the split planner: its time and card times are the group's, not the model's. Booked as whole passes, the 96 steps of one Qwen-Next IQ4_XS 17.6k call
+// (48 layers x 2 halves of 8.8k tokens, 0.4-0.6 s each; planner_guardpass, layer-major rotation, 2026-12-15) taught the split model 0.39 s for an 8.8k-token
+// pass that takes 15.9 s (NIS 6330, then a negative time per token), a model the state file keeps. The window is read over n layers: [0, n), phase 0, is the model.
+static inline bool dsf_lm_step(int lo, int hi, int n, int phase) { return phase != 0 || lo > 0 || hi < n; }
 // A pair's verdict at its reference pass (noise: dsplit_noise_of; not measured counts as no margin, the pair's reference pass is measured itself): exp_v the experts pass (us per token), ref_v the dense split alone right after it (taken to the experts pass's
 // context), fi the helpers' shares the experts pass ran with, exp_idle each helper's wait in it as a share of the pass, even_shares() the most a helper is
 // given (asked only when faster). Faster by more than the measured noise (until 2026-12-15: 1%): each helper that still idled in the experts pass gets the balanced step from that idle

@@ -37,6 +37,7 @@
 
 #include <chrono>
 #include <algorithm>
+#include <climits>
 #include <fstream>
 #include <atomic>
 #include <cctype>
@@ -841,8 +842,10 @@ static constexpr int64_t DSF_CELLS = 8192;
 // a split pass sample is taken without (the pins are a one-time cost the fill model also leaves out). mu/sd/lo: the learned plan's prediction of this pass,
 // and the lowest predicted mean of any path, for the regret.
 struct dsf_pass { int choice = -1; int64_t T = 0, pos0 = -1, t0 = 0; double fill_ms = 0.0, fill_wall_ms = 0.0, fill_est_us = 0.0; ggml_backend_dev_t xdev = nullptr; double U_us = -1.0;
-                  double mu = -1.0, sd = 0.0, lo = -1.0, att = 0.0; int xm = 0; };   // xm: the pass's split mode (0 alone, 1 + experts fraction, 2 + experts whole layers)
+                  double mu = -1.0, sd = 0.0, lo = -1.0, att = 0.0; int xm = 0; bool lm = false; };   // xm: the pass's split mode (0 alone, 1 + experts fraction, 2 + experts whole layers); lm: a layer-major step (dsf_lm_step), timed, never a sample
 double llama_moe_cache_pass_upload_ms_fork(uint32_t n_tokens, uint32_t n_used, uint32_t n_expert);   // llama-moecache-fork.cpp: a pass's expert upload (ms)
+void   llama_lm_window_fork(int n_layer, int & lo, int & hi);   // llama-graph.cpp: the layer-major window the next graph builds
+int    llama_lm_phase_fork();                                   // llama-graph.cpp: the layer-major half (0 whole layers)
 bool   llama_moe_cache_pp_chain_pass_fork();   // llama-moecache-fork.cpp: the graph that ran has layers on the prompt chain
 bool   llama_moe_cache_pp_chain_takes_fork(int64_t n_tokens);   // llama-moecache-fork.cpp: a pass of this size of this call goes on the prompt chain
 bool   llama_moe_cache_pp_dec_pass_fork();                      // llama-moecache-fork.cpp: the graph that ran was the decode chain
@@ -2849,6 +2852,7 @@ void dsplit_bal_step(int b) {
     g_tune_changed = true;   // the next pass is built with the new shares
 }
 void dsplit_pass_step_locked() {   // under g_plan_mu: the balance step of the split pass just run
+    { std::lock_guard<llama_checked_mutex> dl(g_dsf_mu); if (g_dsf_ps.lm) { return; } }   // a layer-major step: a group's card times, not a pass's (dsf_lm_step)
     int64_t n = 0;
     for (int64_t t : g_rng_tok) { n += t; }
     if (n > 0) { dsplit_bal_step(dsplit_bucket_of(n)); }
@@ -3578,13 +3582,13 @@ void llama_dsplit_pass_end_fork() {
         return;
     }
     dsplit_pass_end_locked();
-    if (p0.choice == 0) { dsplit_one_report(p0); }   // after the dsf lock is released: the report takes g_plan_mu, the balance step takes them the other way round
+    if (p0.choice == 0 && !p0.lm) { dsplit_one_report(p0); }   // after the dsf lock is released: the report takes g_plan_mu, the balance step takes them the other way round
 }
 static void dsplit_pass_end_locked() {
     std::lock_guard<llama_checked_mutex> dl(g_dsf_mu);
     const dsf_pass p = g_dsf_ps;
     g_dsf_ps = dsf_pass();
-    if (p.choice < 0 || p.T < 64 || p.pos0 < 0 || p.t0 <= 0) { return; }
+    if (p.choice < 0 || p.T < 64 || p.pos0 < 0 || p.t0 <= 0 || p.lm) { return; }
     // a pass on the prompt chain says nothing about the path the split is weighed against: its uploads wait for the router (5000 forced chain tokens: 525 us per token, streamed 240);
     // the decode chain neither (Qwen3.8-Flash-Next 15.5k: 35.0 s on the decode chain, 10.1 s streamed)
     if (llama_moe_cache_pp_chain_pass_fork() || llama_moe_cache_pp_dec_pass_fork()) { return; }
@@ -4003,6 +4007,7 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         g_dsf_ps.xm = xp;
         g_dsf_ps.U_us = U_us;   // this pass's expert upload (<0: not known)
         g_dsf_ps.att = att_cell;   // the attention rate the pass is learned with (the feature its plan used)
+        { int lo = 0, hi = 0; llama_lm_window_fork(INT_MAX, lo, hi); g_dsf_ps.lm = dsf_lm_step(lo, hi, INT_MAX, llama_lm_phase_fork()); }   // read at the start: the call's end resets the window
         g_dsf_ps.fill_est_us = g_mirror_fill_us.load();   // the fill estimate this pass was planned with (the fill model's feature)
         if (dsplit_split_model_on() && g_dsf_plan_last.mu >= 0.0) { g_dsf_ps.mu = g_dsf_plan_last.mu; g_dsf_ps.sd = g_dsf_plan_last.sd; g_dsf_ps.lo = g_dsf_plan_last.lo; }
         g_dsf_plan_last = dsf_pass();

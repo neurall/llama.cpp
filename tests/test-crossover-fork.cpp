@@ -9,6 +9,7 @@
 #include "../src/llama-splitplan-fork.h"
 static inline bool force_window_in(double from, double to, double n) { return (from <= 0.0 || n >= from) && (to <= 0.0 || n <= to); }   // copy of llama-dsplit-fork.h (that header pulls libllama) // dsplit_xtrial_start, dsplit_xtrial_verdict (X5)
 
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -443,6 +444,19 @@ int main() {
             const dsplit_xverdict v1 = dsplit_xtrial_verdict(exp_v, aged, { 0.25 }, { -1.0 }, { 100.0 }, 50.0, 0.01, 0.01, ev2);
             if (v0.better || !v1.better) { fprintf(stderr, "FAIL verdicts: young reference %d, aged %d\n", (int) v0.better, (int) v1.better); return 1; }
             printf("ok: attention %.5f us per token and cell from the dense split's own passes; a 3%% faster experts pass a pass later is faster only against the aged reference\n", s);
+        }
+        {   // a layer-major step is no pass of the split planner (dsf_lm_step), on the logged Qwen-Next IQ4_XS 17.6k layer-major call (planner_guardpass,
+            // 2026-12-15): 48 layers, a group of one layer at a time, then the last group to the end (window hi -1, read as n). The whole model and its default
+            // window are a pass; every group, the last one, and a half of a layer (phase 1 attention, 2 FFN) over the whole model are steps
+            const int n = 48, big = INT_MAX;
+            if (dsf_lm_step(0, n, n, 0) || dsf_lm_step(0, big, big, 0)) { fprintf(stderr, "FAIL the whole model read as a layer-major step\n"); return 1; }
+            for (int il = 0; il < n; ++il) {   // read as the engine reads it (llama_lm_window_fork over INT_MAX layers): the last group's hi -1 reads INT_MAX
+                const int hi = il + 1 == n ? big : il + 1;
+                if (!dsf_lm_step(il, hi, big, 0)) { fprintf(stderr, "FAIL group [%d, %d) read as a pass\n", il, hi); return 1; }
+            }
+            if (!dsf_lm_step(47, big, big, 0)) { fprintf(stderr, "FAIL the last group read as a pass\n"); return 1; }
+            if (!dsf_lm_step(0, big, big, 1) || !dsf_lm_step(0, big, big, 2)) { fprintf(stderr, "FAIL a layer's half over the whole window read as a pass\n"); return 1; }
+            printf("ok: layer-major steps (48 groups, the last one, the halves) are no split passes; the whole model is\n");
         }
         printf("ok: helper idle from the pass less kernels and upload waits (%.0f ms, start %.0f%%)\n", idle, 100.0 * st);
     }
