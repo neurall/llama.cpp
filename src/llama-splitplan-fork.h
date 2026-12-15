@@ -475,11 +475,33 @@ static inline double dsplit_idle_ms(double span, double kernels, double up_wait)
 }
 // The least expert share a helper can be given: one expert of a layer (a share under 1 / n_expert moves nothing). 0 when the expert count is not known.
 static inline double dsplit_least_share(uint32_t n_expert) { return n_expert > 0 ? 1.0 / (double) n_expert : 0.0; }
-static inline double dsplit_xtrial_start(double xw, double extra, double ev, bool * capped) {
-    double f = extra > 0.0 && xw > 0.0 ? std::min(1.0, 0.5 * xw / extra) : 0.0;   // xw < 0: idle not measured, no start
-    *capped = ev > 0.0 && f > ev;
-    if (*capped) { f = ev; }
+// The helpers' expert shares at which each helper's chain ends with the expert card's. Per unit share, helper i takes extra_i ms more work (the expert card's
+// expert time at its speed or the uploads over its link, plus hand-offs) and the expert card sheds `saved` ms (its expert kernels plus its waits for their
+// uploads). Every helper given a share ends with the expert card: idle_i - f_i extra_i = saved x sum_j f_j. Solved for the sum, then each f_i; a helper whose
+// idle cannot pay its part gets 0 and the rest is solved again. idle_i < 0 (not measured) or extra_i <= 0: no share. Replaces "half the idle over extra"
+// (the 0.5 was not derived; one helper on an equal card, saved = extra, gives idle / (2 extra), the old start).
+static inline std::vector<double> dsplit_xshares_balance(const std::vector<double> & idle, const std::vector<double> & extra, double saved) {
+    const size_t n = idle.size();
+    const double sv = std::max(0.0, saved);
+    std::vector<double> f(n, 0.0);
+    std::vector<char> on(n, 0);
+    for (size_t i = 0; i < n; ++i) { on[i] = i < extra.size() && idle[i] > 0.0 && extra[i] > 0.0; }
+    for (bool drop = true; drop; ) {
+        drop = false;
+        double a = 0.0, b = 0.0;
+        for (size_t i = 0; i < n; ++i) { if (on[i]) { a += idle[i] / extra[i]; b += 1.0 / extra[i]; } }
+        const double S = a / (1.0 + sv * b);
+        for (size_t i = 0; i < n; ++i) {
+            f[i] = on[i] ? (idle[i] - sv * S) / extra[i] : 0.0;
+            if (f[i] < 0.0) { on[i] = 0; f[i] = 0.0; drop = true; }
+        }
+    }
     return f;
+}
+// The start share of a helper: the balanced share, at most its even share (ev: the cards' expert chains end together) and at most all of them.
+static inline double dsplit_xtrial_start(double f_bal, double ev, bool * capped) {
+    *capped = ev > 0.0 && f_bal > ev;
+    return std::min(1.0, *capped ? ev : std::max(0.0, f_bal));
 }
 // An experts pass judged against the dense-split-alone reference measured before it, without a reference pass of its own: only when the reference's
 // context correction (corr, us per token: the attention cost per token and cell times the cells between the two passes) cannot flip the verdict, so
@@ -490,20 +512,29 @@ static inline bool dsplit_xtrial_ref_decides(double exp_v, double ref_v, double 
 }
 // A pair's verdict at its reference pass: exp_v the experts pass (us per token), ref_v the dense split alone right after it (taken to the experts pass's
 // context), fi the helpers' shares the experts pass ran with, exp_idle each helper's wait in it as a share of the pass, even_shares() the most a helper is
-// given (asked only when faster). Faster by 1% or more: x1.5 for each helper that still idled over 10% (phase 1), else settled (phase 3, a new pair in 8
-// passes); not faster: half (phase 1); under 2% together: abandoned (phase 2, a new try in 8 passes). wait -1: unchanged; tot: the shares before abandoning.
+// given (asked only when faster). Faster by 1% or more: each helper that still idled in the experts pass gets the balanced step from that idle
+// (dsplit_xshares_balance with the start's extra and saved; it grows only by one expert of a layer or more, `least`) (phase 1), else settled (phase 3, a new
+// pair in 8 passes); not faster: half, a bisection between 0 and the share tried (phase 1); under one expert of a layer together: abandoned (phase 2, a new try
+// in 8 passes). exp_idle in ms. wait -1: unchanged; tot: the shares before abandoning. (until 2026-12-15: x1.5 while idle over 10%, abandoned under 2%.)
 struct dsplit_xverdict { std::vector<double> f; int phase = 1, wait = -1; bool better = false, more = false, abandoned = false; double tot = 0.0; };
 template <class EvenShares>
-static inline dsplit_xverdict dsplit_xtrial_verdict(double exp_v, double ref_v, std::vector<double> fi, const std::vector<double> & exp_idle, EvenShares even_shares) {
+static inline dsplit_xverdict dsplit_xtrial_verdict(double exp_v, double ref_v, std::vector<double> fi, const std::vector<double> & exp_idle,
+                                                    const std::vector<double> & extra, double saved, double least, EvenShares even_shares) {
     dsplit_xverdict o;
     o.better = exp_v > 0.0 && exp_v < ref_v * 0.99;
     if (o.better) {
         // more while the helper idled in the EXPERTS pass (this pass is the dense split alone, where a helper always waits: read here, every faster pair
         // grew the share to 100% and the trial never settled), up to its even share
         const std::vector<double> ev = even_shares();
+        std::vector<double> idle(fi.size(), -1.0);   // only helpers holding a share under their cap grow
         for (size_t i = 0; i < fi.size(); ++i) {
-            const double cap = ev[i] > 0.0 ? ev[i] : 1.0;
-            if (fi[i] > 0.0 && fi[i] < cap && i < exp_idle.size() && exp_idle[i] > 0.10) { fi[i] = std::min(cap, fi[i] * 1.5); o.more = true; }
+            const double cap = i < ev.size() && ev[i] > 0.0 ? ev[i] : 1.0;
+            if (fi[i] > 0.0 && fi[i] < cap && i < exp_idle.size()) { idle[i] = exp_idle[i]; }
+        }
+        const std::vector<double> d = dsplit_xshares_balance(idle, extra, saved);
+        for (size_t i = 0; i < fi.size(); ++i) {
+            const double cap = i < ev.size() && ev[i] > 0.0 ? ev[i] : 1.0;
+            if (d[i] >= least && d[i] > 0.0) { fi[i] = std::min(cap, fi[i] + d[i]); o.more = true; }
         }
         o.phase = o.more ? 1 : 3;
         if (!o.more) { o.wait = 8; }
@@ -512,7 +543,7 @@ static inline dsplit_xverdict dsplit_xtrial_verdict(double exp_v, double ref_v, 
         o.phase = 1;
     }
     for (double v : fi) { o.tot += v; }
-    if (o.tot < 0.02) {
+    if (o.tot < least) {
         std::fill(fi.begin(), fi.end(), 0.0);
         o.phase = 2; o.wait = 8; o.abandoned = true;
     }

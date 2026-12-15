@@ -2299,9 +2299,10 @@ const char * dsplit_bal_phase(int p) {
     return p == 0 ? "balancing the token shares" : p == 1 ? "experts on trial" : p == 2 ? "dense split alone" : p == 4 ? "one card" : p == 5 ? "reference pass of the expert trial" : "dense split with experts";
 }
 // f: the helpers' expert shares in force (a new pass-size bucket starts from them); exp_idle: each helper's wait for the other cards in the experts pass, as a
-// share of that pass. wait 1: the first measured pass starts the trial (2 until 2026-11-13: a session of two requests never saw the experts on the helpers; the
+// share of that pass (ms since 2026-12-15). wait 1: the first measured pass starts the trial (2 until 2026-11-13: a session of two requests never saw the experts on the helpers; the
 // start is capped at the even share, so a cold first pass's long idle time cannot overshoot it)
-struct dsplit_xtrial { int phase = 2; int wait = 1; double ref_v = 0.0, exp_v = 0.0, exp_cm = -1.0, ref_cm = -1.0; std::vector<double> exp_f, exp_idle, f; };
+// extra, saved: the start's per-unit-share costs (dsplit_xshares_balance), kept for the verdict's step from the experts pass's idle.
+struct dsplit_xtrial { int phase = 2; int wait = 1; double ref_v = 0.0, exp_v = 0.0, exp_cm = -1.0, ref_cm = -1.0, saved = 0.0; std::vector<double> exp_f, exp_idle, f, extra; };
 static dsplit_xtrial g_xt;
 // --moe split-experts-share=F (measurement, 2026-12-15): the helpers hold F of every layer's experts together (split evenly) on every split pass inside the
 // force window, no trial and no reference pass; -1 (unset) leaves the trial in charge. Measures the dense split plus experts at a fixed share against
@@ -2560,9 +2561,12 @@ void dsplit_zw_step(const dsplit_bal & B, int64_t T) {
 //   idle_i   the card's wait for the other cards (measured by cause)
 //   extra_i  what ALL the experts would add to card i's chain: the larger of the expert card's expert time scaled by the dense time per token of the two cards and the
 //            expert card's upload bytes over card i's link (compute and upload overlap), plus the other cards' tokens crossing to it
-//   f_i      the start: half the idle time over extra_i (the other half stays, the chain must not become the long pole); under 2% the try is not made
-// Then the pass is the judge, as in the comment above dsplit_bal: faster per token than the dense split alone (ref_v): kept, f_i x1.5 while the card still idles more than
-// 10% of the pass; slower: f_i halves; below 2% together the experts are abandoned (dense split alone) and tried again after 8 passes. Helper experts that do not
+//   saved    what the expert card sheds per unit share given away: its expert kernels plus its waits for their uploads
+//   f_i      the start: the shares at which every helper's chain ends with the expert card's (dsplit_xshares_balance), at most the even share; under one expert
+//            of a layer the try is not made (until 2026-12-15: half the idle over extra_i and a 2% floor, neither derived)
+// Then the pass is the judge, as in the comment above dsplit_bal: faster per token than the dense split alone (ref_v): kept, f_i grows by the balanced step from
+// the idle left in the experts pass; slower: f_i halves; below one expert of a layer together the experts are abandoned (dense split alone) and tried again
+// after 8 passes. Helper experts that do not
 // fit behind the copies are dropped by the veto below, which makes it wait 8 passes too.
 // The expert trial's state is one per request, not one per pass-size bucket: a 64k prompt alternates pass sizes (7424 / 5888 / 10144 on GLM 3.0), each
 // bucket saw every other pass, restarted its trial and the call's expert share stayed 0 (2026-11-08). The shares it sets go to every bucket's next pass.
@@ -2617,11 +2621,11 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     const auto judge = [&]() {   // the pair's verdict on g_xt.exp_v against g_xt.ref_v (already taken to the experts pass's context)
         std::vector<double> fi = g_xt.exp_f;
         fi.resize(x, 0.0);
-        const dsplit_xverdict vd = dsplit_xtrial_verdict(g_xt.exp_v, g_xt.ref_v, fi, g_xt.exp_idle, even_shares);   // llama-splitplan-fork.h
+        const dsplit_xverdict vd = dsplit_xtrial_verdict(g_xt.exp_v, g_xt.ref_v, fi, g_xt.exp_idle, g_xt.extra, g_xt.saved, dsplit_least_share(g_n_expert.load(std::memory_order_relaxed)), even_shares);   // llama-splitplan-fork.h
         g_xt.phase = vd.phase;
         if (vd.wait >= 0) { g_xt.wait = vd.wait; }
         why = format("pair: experts %.1f against the dense split alone %.1f us/token, %s", g_xt.exp_v, g_xt.ref_v, vd.better ? vd.more ? "faster: more" : "faster: settled" : "not faster: half");
-        if (vd.abandoned) { why += ": abandoned, the dense split alone, a new try in 8 passes"; }
+        if (vd.abandoned) { why += ": abandoned (under one expert of a layer), the dense split alone, a new try in 8 passes"; }
         set_f(vd.f);
         LLAMA_LOG_WARN("split experts: %s; helpers now %.0f%% of the experts\n", why.c_str(), 100.0 * vd.tot);
     };
@@ -2655,23 +2659,37 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
             return;
         }
         const double least = dsplit_least_share(g_n_expert.load(std::memory_order_relaxed));
-        std::vector<double> fi(x, 0.0);
+        if (least <= 0.0) {   // the least share and the abandon point are one expert of a layer: no trial without the expert count
+            g_xt.wait = 8;
+            LLAMA_LOG_WARN("split experts: the model's expert count is not known: no trial\n");
+            return;
+        }
+        std::vector<double> fi(x, 0.0), idle(x, -1.0), extra(x, 0.0), comp(x, 0.0), upl(x, 0.0), hand(x, 0.0);
         const std::vector<double> ev = even_shares();
-        bool any = false;
-        std::string calc;
+        // ms the expert card sheds per unit share given away: its expert kernels and its waits for their uploads
+        const double saved = B.m[x] + (x < B.uw.size() ? B.uw[x] : 0.0);
         for (size_t i = 0; i < x; ++i) {
             const double link = dsplit_link_once(B.dev[i]);
             if (B.tok[i] <= 0 || link <= 0.0 || B.c[i] <= 0.0 || B.c[x] <= 0.0 || B.m[x] <= 0.0) { continue; }
-            const double comp = B.m[x] * B.c[i] / B.c[x];                    // ms: all of the expert card's expert work, at card i's speed
-            const double upl  = B.gb_up[x] / link * 1e3;                     // ms: all of the expert card's expert uploads over card i's link
-            const double hand = B.hop[i] * (double) (T - B.tok[i]) / 1e3;    // ms: the other cards' tokens crossing to card i
-            const double extra = std::max(comp, upl) + hand;
-            bool capped = false;
-            fi[i] = dsplit_xtrial_start(idle_of(i), extra, ev[i], &capped);   // llama-splitplan-fork.h
-            calc += format("%s%s idle %.0f ms, all experts would add %.0f ms (compute %.0f, upload %.0f, hand-offs %.0f): start %.0f%%%s", calc.empty() ? "" : "; ",
-                    ggml_backend_dev_name(B.dev[i]), idle_of(i), extra, comp, upl, hand, 100.0 * fi[i], capped ? " (its even share: the cards' expert chains end together)" : "");
-            any = any || (least > 0.0 ? fi[i] >= least : fi[i] > 0.0);   // at least one expert of a layer (was 0.02, not derived)
+            comp[i]  = B.m[x] * B.c[i] / B.c[x];                    // ms: all of the expert card's expert work, at card i's speed
+            upl[i]   = B.gb_up[x] / link * 1e3;                     // ms: all of the expert card's expert uploads over card i's link
+            hand[i]  = B.hop[i] * (double) (T - B.tok[i]) / 1e3;    // ms: the other cards' tokens crossing to card i
+            extra[i] = std::max(comp[i], upl[i]) + hand[i];
+            idle[i]  = idle_of(i);
         }
+        const std::vector<double> fb = dsplit_xshares_balance(idle, extra, saved);   // llama-splitplan-fork.h
+        bool any = false;
+        std::string calc;
+        for (size_t i = 0; i < x; ++i) {
+            if (extra[i] <= 0.0) { continue; }
+            bool capped = false;
+            fi[i] = dsplit_xtrial_start(fb[i], ev[i], &capped);   // llama-splitplan-fork.h
+            calc += format("%s%s idle %.0f ms, all experts would add %.0f ms (compute %.0f, upload %.0f, hand-offs %.0f) and take %.0f ms off the expert card: start %.0f%%%s",
+                    calc.empty() ? "" : "; ", ggml_backend_dev_name(B.dev[i]), idle[i], extra[i], comp[i], upl[i], hand[i], saved, 100.0 * fi[i],
+                    capped ? " (its even share: the cards' expert chains end together)" : "");
+            any = any || fi[i] >= least;   // at least one expert of a layer (was 0.02, not derived)
+        }
+        g_xt.extra = extra; g_xt.saved = saved;
         if (!any) { g_xt.wait = 8; LLAMA_LOG_WARN("split experts: the helpers keep none (%s)\n", calc.empty() ? "nothing measured on them" : calc.c_str()); return; }
         set_f(fi);
         g_xt.phase = 1;
@@ -2684,7 +2702,7 @@ static void dsplit_expert_trial_impl(dsplit_bal & B, int64_t T) {
     g_xt.exp_cm = g_dsf_ps.pos0 >= 0 ? (double) g_dsf_ps.pos0 + 0.5 * (double) g_dsf_ps.T : -1.0;
     g_xt.exp_f.assign(B.f_run.begin(), B.f_run.begin() + x);
     g_xt.exp_idle.assign(x, 0.0);
-    for (size_t i = 0; i < x; ++i) { g_xt.exp_idle[i] = B.span > 0.0 ? std::max(0.0, idle_of(i)) / B.span : 0.0; }   // not measured: no idle share, the verdict does not grow it
+    for (size_t i = 0; i < x; ++i) { g_xt.exp_idle[i] = idle_of(i); }   // ms; -1 not measured: the verdict does not grow it
     if (g_xt.ref_cm >= 0.0 && g_xt.exp_cm >= 0.0) {   // the reference before it decides alone: no reference pass (dsplit_xtrial_ref_decides)
         const double corr = g_dsf_ps.att * (g_xt.exp_cm - g_xt.ref_cm);
         if (dsplit_xtrial_ref_decides(g_xt.exp_v, g_xt.ref_v, corr)) {

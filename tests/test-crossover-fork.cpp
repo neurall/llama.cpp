@@ -286,9 +286,9 @@ static void x23_sims() {
 struct x5_case { const char * name; double v0, gain; };   // the dense split alone (us/token); the experts pass at the even share: v0 x (1 - gain)
 
 static void x5_sims() {
-    const double T = 13782, xw0 = 3065, extra = 2563, ev = 0.5;
+    const double T = 13782, xw0 = 3065, extra = 2563, ev = 0.5, least = dsplit_least_share(512);   // Qwen3.8-Flash-Next: 512 experts a layer (gguf expert_count); equal cards: saved = extra
     {   // (c) on the verdict alone: an experts pass never timed (0) is never judged faster
-        const dsplit_xverdict vd = dsplit_xtrial_verdict(0.0, 353.1, { 0.5 }, { 0.3 }, [] { return std::vector<double>{ 0.5, 0.5 }; });
+        const dsplit_xverdict vd = dsplit_xtrial_verdict(0.0, 353.1, { 0.5 }, { 1000.0 }, { 2563.0 }, 2563.0, 1.0 / 512, [] { return std::vector<double>{ 0.5, 0.5 }; });
         check("X5 (c) an experts pass that was never timed is not judged faster", !vd.better && !vd.more, vd.f[0]);
     }
     {   // (d) the reference before the experts pass decides alone (dsplit_xtrial_ref_decides), from the logged inputs
@@ -325,7 +325,7 @@ static void x5_sims() {
                 if (fh <= 0 && phase == 5) {   // the pair's reference pass: the verdict on the experts pass before it
                     ref_v = v;
                     bad_pair += !(last_fh > 0 && exp_v == last_v && exp_v > 0);   // (c): both passes of the pair timed, the experts pass right before
-                    const dsplit_xverdict vd = dsplit_xtrial_verdict(exp_v, ref_v, exp_f, exp_idle, [&] { return std::vector<double>{ ev, 1 - ev }; });
+                    const dsplit_xverdict vd = dsplit_xtrial_verdict(exp_v, ref_v, exp_f, exp_idle, { extra }, extra, least, [&] { return std::vector<double>{ ev, 1 - ev }; });
                     phase = vd.phase; if (vd.wait >= 0) { wait = vd.wait; }
                     f = vd.f[0];
                     if (first_verdict < 0) { first_verdict = p; }
@@ -333,15 +333,12 @@ static void x5_sims() {
                     ref_v = ref_v > 0 && phase == 2 ? 0.5 * (ref_v + v) : v;
                     phase = 2;
                     if (--wait <= 0) {
-                        if (idle * span < 0.05 * span) { wait = 8; }
-                        else {
-                            bool capped = false;
-                            const double st = dsplit_xtrial_start(idle * span, extra, ev, &capped);
-                            if (st < 0.02) { wait = 8; } else { f = st; phase = 1; tried = true; }
-                        }
+                        bool capped = false;
+                        const double st = dsplit_xtrial_start(dsplit_xshares_balance({ idle * span }, { extra }, extra)[0], ev, &capped);
+                        if (st < least) { wait = 8; } else { f = st; phase = 1; tried = true; }
                     }
                 } else if (!(phase == 3 && --wait > 0)) {   // an experts pass: judged at the reference pass after it (settled shares: every 8th)
-                    exp_v = v; exp_f = { fh }; exp_idle = { idle };
+                    exp_v = v; exp_f = { fh }; exp_idle = { idle * span };
                     f = 0.0; phase = 5;
                 }
                 last_v = v; last_fh = fh;
@@ -381,14 +378,29 @@ int main() {
     {   // the helper's idle time where hand-offs go through host memory: GLM 30k, pass 83680 ms, kernels 53895, upload wait 0 (stall 29785)
         const double idle = dsplit_idle_ms(83680.0, 53895.0, 0.0);
         bool capped = false;
-        const double st = dsplit_xtrial_start(idle, 18796.0, 0.5, &capped);   // all experts at its speed would add about the expert card's 18.8 s
-        if (!(idle > 0.05 * 83680.0 && st >= 0.02)) { fprintf(stderr, "FAIL idle %.0f start %.2f: the trial must start\n", idle, st); return 1; }
+        const double st = dsplit_xtrial_start(dsplit_xshares_balance({ idle }, { 18796.0 }, 18796.0)[0], 0.5, &capped);   // all experts at its speed would add about the expert card's 18.8 s
+        if (!(st >= dsplit_least_share(256))) { fprintf(stderr, "FAIL idle %.0f start %.2f: the trial must start\n", idle, st); return 1; }
         if (dsplit_idle_ms(1000.0, 900.0, 200.0) != 0.0) { fprintf(stderr, "FAIL idle never negative\n"); return 1; }
         if (dsplit_idle_ms(0.0, 900.0, 0.0) != -1.0 || dsplit_idle_ms(1000.0, 0.0, 0.0) != -1.0) { fprintf(stderr, "FAIL a pass with no timing: idle not measured (-1), not 0 or the whole pass\n"); return 1; }
         bool c2 = false;
-        if (dsplit_xtrial_start(-1.0, 18796.0, 0.5, &c2) != 0.0) { fprintf(stderr, "FAIL no start on an unmeasured idle\n"); return 1; }
+        if (dsplit_xtrial_start(dsplit_xshares_balance({ -1.0 }, { 18796.0 }, 18796.0)[0], 0.5, &c2) != 0.0) { fprintf(stderr, "FAIL no start on an unmeasured idle\n"); return 1; }
         // GLM 30k: the start share against the least share of a 256-expert model (one expert of a layer), the derived gate that replaced 2%
         if (!(st >= dsplit_least_share(256)) || dsplit_least_share(0) != 0.0) { fprintf(stderr, "FAIL least share\n"); return 1; }
+        {   // the balance: every helper given a share ends with the expert card (idle_i - f_i extra_i = saved x sum f); one helper on an equal card is the old idle / (2 extra)
+            const std::vector<double> one = dsplit_xshares_balance({ 3065.0 }, { 2563.0 }, 2563.0);
+            if (std::fabs(one[0] - 3065.0 / (2 * 2563.0)) > 1e-12) { fprintf(stderr, "FAIL one equal helper %.4f\n", one[0]); return 1; }
+            const std::vector<double> idle3 = { 4000.0, 1500.0, 100.0 }, extra3 = { 3000.0, 6000.0, 2000.0 };
+            const double sv = 2500.0;
+            const std::vector<double> f3 = dsplit_xshares_balance(idle3, extra3, sv);
+            double S = 0.0; for (double v : f3) { S += v; }
+            for (size_t i = 0; i < 3; ++i) {
+                if (f3[i] < 0.0) { fprintf(stderr, "FAIL negative share\n"); return 1; }
+                // a helper with a share ends with the expert card; one without could not pay its part (its idle is under the expert card's saving)
+                if (f3[i] > 0.0 ? std::fabs(idle3[i] - f3[i] * extra3[i] - sv * S) > 1e-6 : idle3[i] > sv * S + 1e-6) { fprintf(stderr, "FAIL helper %zu not balanced\n", i); return 1; }
+            }
+            if (f3[2] != 0.0) { fprintf(stderr, "FAIL the helper with 100 ms idle gets no share\n"); return 1; }
+            printf("ok: balanced shares %.3f %.3f %.3f\n", f3[0], f3[1], f3[2]);
+        }
         printf("ok: helper idle from the pass less kernels and upload waits (%.0f ms, start %.0f%%)\n", idle, 100.0 * st);
     }
 
