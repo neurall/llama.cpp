@@ -1,6 +1,7 @@
 // KV zone placement in the expert pool, as templates over the pool type (anything with segs{base,n,B}, tail_end, floor_end, kv_fixed, kv_h, kv_row, kvt, span) so that
 // fork/tests/kvzone_fuzz.cpp can drive them with random pool shapes and no GPU. llama-moecache-fork.cpp includes this and wraps it for moe_cache::alias_pool.
 #pragma once
+#include "llama-poolalloc-fork.h"   // poolx_floor: a ring floor as the reading thread sees it (a trial on its own thread)
 #include <algorithm>
 #include <cstddef>
 #include <utility>
@@ -70,7 +71,7 @@ template <class P> static size_t kvz_block_floor(const P & ap, size_t x) {
 template <class P> static std::vector<std::pair<size_t, size_t>> kvz_gaps(const P & ap, size_t lo_min, size_t round) {   // round > 1: the start on a block edge
     std::vector<std::pair<size_t, size_t>> out;
     const size_t g0 = round > 1 ? kvz_block_ceil(ap, lo_min) : lo_min;
-    if (ap.floor_end > g0) { out.push_back({ g0, ap.floor_end }); }
+    if (poolx_floor(ap) > g0) { out.push_back({ g0, poolx_floor(ap) }); }
     return out;
 }
 
@@ -79,7 +80,7 @@ template <class P> static std::vector<std::pair<size_t, size_t>> kvz_gaps(const 
 // own buffer: kv-tail=0, kv-token-major=0) lends up to the floor too, never into the stream's ring reserve behind it: its span let a 7936-token pass take 808
 // of class 0's 938 blocks in front of the tail and leave 130 for a layer of 512 ("cstream: layer 0 finds too few blocks", Qwen3.8 at 8 GiB, 2026-11-30)
 template <class P> static size_t kvz_lend_potential(const P & ap, size_t min_cells) {
-    if (ap.kvt.empty()) { return ap.floor_end > 0 ? std::min(ap.span, ap.floor_end) : ap.span; }   // floor_end 0: no ring set (no stream), the whole span
+    if (ap.kvt.empty()) { return poolx_floor(ap) > 0 ? std::min(ap.span, poolx_floor(ap)) : ap.span; }   // floor_end 0: no ring set (no stream), the whole span
     const size_t bmax = std::max<size_t>(1, kvz_bmax(ap)), zone = kvz_zone_bytes(ap, std::max<size_t>(ap.kv_h, min_cells));
     size_t best = 0;
     for (const auto & g : kvz_gaps(ap, 0, bmax)) {
@@ -116,7 +117,7 @@ template <class P> static const char * kvz_bad(const P & ap, size_t lend_end) {
     if (ap.kv_h == 0 && ap.kv_fixed == 0) { return nullptr; }   // as poolx_kv_on: a zone of rings only is a zone
     const size_t lo = ap.kv_start, hi = kvz_end(ap);
     if (hi > ap.tail_end)   { return "zone ends past the pool"; }
-    if (hi > ap.floor_end)  { return "zone ends inside the experts' floor (one layer per size class)"; }
+    if (hi > poolx_floor(ap))  { return "zone ends inside the experts' floor (one layer per size class)"; }
     if (lo < lend_end)      { return "zone starts inside the lend"; }
     for (const auto & g : kvz_gaps(ap, 0, 1)) { if (lo >= g.first && hi <= g.second) { return nullptr; } }
     return "zone is not inside the expert blocks";
@@ -171,7 +172,7 @@ template <class P> static unsigned kvz_pass_cap(const P & ap, size_t n_prompt, u
 // the zone sits about 10 MiB from the pool start, no whole block is in front of it, and the first request's retype failed; past the zone there are plenty.
 template <class P> static bool kvz_stage_range(const P & ap, size_t from, size_t zend, size_t cap, size_t & lo, size_t & hi) {
     lo = hi = 0;
-    const std::pair<size_t, size_t> win[2] = { { from, ap.kv_start }, { std::max(from, zend), ap.floor_end } };
+    const std::pair<size_t, size_t> win[2] = { { from, ap.kv_start }, { std::max(from, zend), poolx_floor(ap) } };
     for (const auto & w : win) {
         for (const auto & sg : ap.segs) {
             const size_t c0 = std::max(sg.base, w.first), c1 = std::min(sg.base + (size_t) sg.n * sg.B, w.second);

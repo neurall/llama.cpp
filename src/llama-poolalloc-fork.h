@@ -609,6 +609,17 @@ template <class P> static std::vector<poolx_region> poolx_regions(const P & ap) 
     if (ap.room_lo < ap.tail_real)  { m.push_back({ "room", -1, ap.room_lo, ap.tail_real }); }
     return m;
 }
+// A trial of ring floors (pricing a chunk count before it is picked: the caps, the lend potential and the slot fit read the floor): seen only by the thread that
+// runs it, through poolx_floor; every other thread reads the map's floor (the trial wrote floor_end itself, unlocked, while upload workers planned their passes
+// from it). At most one entry per card.
+struct poolx_floor_trial { const void * ap[8] = {}; size_t floor[8] = {}; int n = 0; };
+inline thread_local poolx_floor_trial t_poolx_trial;
+// every reader of a ring floor: the trial's on its own thread, else the map's
+template <class P> static size_t poolx_floor(const P & ap) {
+    const poolx_floor_trial & t = t_poolx_trial;
+    for (int i = 0; i < t.n; ++i) { if (t.ap[i] == (const void *) &ap) { return t.floor[i]; } }
+    return ap.floor_end;
+}
 // The card's region bounds behind the lend and the KV zone, the map's one record of them (user 2026-12-15: "for all actors use single global function that
 // maintains track of who owns what, in poolmap"; they were loose fields written by the tail-area shrink, the ring's chunk count, the rest ring and the build's
 // driver shortfall, each by hand, and a consumer then failed silently: qni4 12k after the shrink ran every pass on the resting ring, MoE x3):

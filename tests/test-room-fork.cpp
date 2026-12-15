@@ -107,6 +107,39 @@ int main() {
         check(both == 0, "rp_owner: a grow that pinned was never also cancelled");
         check(during == 0, "rp_owner: a give never runs while a grow pins");
         check(early == 0, "rp_owner: join returns only after the grow ended");
+        {   // a grow in steps: a give comes in between two chunks, never during one, and the grow pins nothing after it
+            int during_step = 0, after_give = 0, gives_between = 0;
+            for (int it = 0; it < 500; ++it) {
+                rp_owner o;
+                rp_owner_grow_start(o, 8);   // eight chunks of 1
+                std::atomic<bool> pinning{false}, gave{false};
+                std::thread grow([&] {
+                    std::unique_lock<std::mutex> lk;
+                    for (;;) {
+                        if (rp_owner_grow_pin(o, lk) == 0) { break; }
+                        pinning = true;
+                        if (gave.load()) { after_give++; }
+                        for (int i = 0; i < 1 + it % 3; ++i) { std::this_thread::yield(); }
+                        pinning = false;
+                        rp_owner_grow_took(o, lk, 1);
+                    }
+                    rp_owner_grow_end(o, lk);
+                });
+                for (int i = 0; i < it % 11; ++i) { std::this_thread::yield(); }
+                {
+                    bool c = false;
+                    auto lk = rp_owner_take(o, &c);
+                    during_step += pinning.load();
+                    gives_between += c;
+                    gave = true;
+                }
+                rp_owner_join(o);
+                grow.join();
+            }
+            check(during_step == 0, "rp_owner: a give never runs during a grow's step");
+            check(after_give == 0, "rp_owner: after a give the grow pins no further step");
+            check(gives_between > 0, "rp_owner: a give gets in between the steps (it waits one chunk, not the whole grow)");
+        }
         rp_owner o;
         check(rp_owner_grow_start(o, 1) && !rp_owner_grow_start(o, 1), "rp_owner: one grow thread at a time");
         bool c = false;

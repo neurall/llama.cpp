@@ -1698,14 +1698,14 @@ static bool pool_map_ring(moe_cache * mc, int N, std::vector<poolx_bounds> & out
     }
     return true;
 }
-// a trial of the bounds (pricing a chunk count before it is picked: the caps, the lend potential and the slot fit read the map): set for the length of fn on the
-// decode thread, the only thread that reads the floor, then the map as it was. Under no lock: fn takes the cache's locks itself
+// a trial of the bounds (pricing a chunk count before it is picked: the caps, the lend potential and the slot fit read the floor through poolx_floor): seen by
+// this thread only, for the length of fn (it wrote each card's floor_end unlocked, while upload workers planned their passes from it); nothing shared changes
 template <class F> static void pool_map_try(moe_cache * mc, const std::vector<poolx_bounds> & b, F && fn) {
-    std::vector<size_t> old;
-    for (auto & ap : mc->alias) { old.push_back(ap.floor_end); }
-    for (size_t k = 0; k < mc->alias.size() && k < b.size(); ++k) { mc->alias[k].floor_end = b[k].floor_end; }
+    poolx_floor_trial & t = t_poolx_trial;
+    GGML_ASSERT(t.n == 0 && mc->alias.size() <= 8 && "moe-cache: a floor trial inside another, or more cards than a trial holds");
+    for (size_t k = 0; k < mc->alias.size() && k < b.size(); ++k) { t.ap[t.n] = &mc->alias[k]; t.floor[t.n] = b[k].floor_end; t.n++; }
+    struct end_t { poolx_floor_trial & t; ~end_t() { t.n = 0; } } end { t };
     fn();
-    for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
 }
 // every card's ring for a layer in N chunks, and N for the graphs; false (nothing changed) when a card cannot hold it
 static bool cs_apply(moe_cache * mc, int N) {
@@ -7960,7 +7960,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         }
         // the experts' floor is a hard limit (behind floor_end each size class keeps one layer's experts, past tail_end nothing is the KV's). When the cells this call
         // needs do not fit behind the lend, the lend shrinks (the call's passes get smaller: pp_cap_to_pool sees the zone), never below what a decode graph borrows.
-        const size_t fe = ap.floor_end;
+        const size_t fe = poolx_floor(ap);
         if (fe <= lr + F_call + eff * ap.kv_row) {
             const size_t floor_l = kv_lend_round(ap, ap.dec_need);   // what a decode graph borrows (measured), on its block edge
             const size_t zone_b  = F_call + eff * ap.kv_row;
@@ -8111,7 +8111,7 @@ static void kv_tail_bind(moe_cache * mc, moe_cache::alias_pool & ap) {
     kv_lend_pc_of(ap.kvt, ap.kv_lend_pc, ap.kv_lend_pc_dec);
     size_t bmax = 0; for (auto & sg2 : ap.segs) { bmax = std::max(bmax, sg2.B); }
     const size_t Fm = F;   // the rings at full size (kv_zone_offsets above, no horizon)
-    const size_t cap = R && ap.floor_end > 4 * bmax + Fm ? (ap.floor_end - 4 * bmax - Fm) / R : 0;
+    const size_t cap = R && poolx_floor(ap) > 4 * bmax + Fm ? (poolx_floor(ap) - 4 * bmax - Fm) / R : 0;
     LLAMA_LOG_WARN("%s: kv-tail: %zu record(s) on %s: fixed part (sliding-window rings, grow with the zone) up to %.1f MiB, growing part %zu B per cell in steps of %zu cells: room for %zu tokens in the pool of %.1f MiB (model cap %zu)\n",
             __func__, ap.kvt.size(), ggml_backend_dev_name(ap.dev), Fm / 1048576.0, R, ap.kv_step, cap, ap.tail_end / 1048576.0, cmax);
     for (auto & kr : ap.kvt) { kr.laid = 0; }
@@ -8390,12 +8390,12 @@ static size_t kv_prompt_lend0(const moe_cache::alias_pool & ap, int32_t n_pass =
 // the cells a prompt's KV can grow to on this card with a zone of fixed part F and combined row R while the lend grows by pc per cell (not capped by the model's
 // context: the log shows what really fits)
 static size_t kv_prompt_cells(const moe_cache::alias_pool & ap, size_t F, size_t R, size_t pc, int32_t n_pass = 64) {
-    if (n_pass <= 64) { return kvx_cells(ap.floor_end, kv_prompt_lend0(ap, n_pass), F, R, pc); }
+    if (n_pass <= 64) { return kvx_cells(poolx_floor(ap), kv_prompt_lend0(ap, n_pass), F, R, pc); }
     // beside a prompt pass: the terms the pass cap reads too (pp_cap_to_pool), the dense split's copies in front of the graph and the pass's own growth with the cells
     // (need_at_cells' line between the start-up probes), not only the f16 copies of quantized K/V. Without them f16 "held" 137078 tokens beside a 6436-token pass
     // (Qwen3.6 128k at 4.5 GiB a card, 720 / 798 MiB of copies) whose cap at the end cells was 2528: the KV stayed f16, 1790 prompt t/s against 3017 on q8_0
     const size_t Fm = F + ap.draft_c + ap.mirror_b;
-    return kvx_cells_grow(ap.floor_end, Fm, R, pc, (double) n_pass, ap.grow_p0, ap.grow_p1, ap.kv_step, ap.grow_c1, kvx_cells(ap.floor_end, kv_prompt_lend0(ap, n_pass), Fm, R, pc));
+    return kvx_cells_grow(poolx_floor(ap), Fm, R, pc, (double) n_pass, ap.grow_p0, ap.grow_p1, ap.kv_step, ap.grow_c1, kvx_cells(poolx_floor(ap), kv_prompt_lend0(ap, n_pass), Fm, R, pc));
 }
 static bool kv_any_out(const moe_cache::alias_pool & ap);
 static size_t kv_mem_available();
@@ -8654,7 +8654,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
         if (!le && !ge) { say("kv-fit: %s: tier %d's layout is neither smaller nor larger everywhere (records keep their order)", dn, tier); return false; }
         cp.up = !le;
         for (auto & r : ap.kvt) { if (!r.fixed) { cp.cells = std::max(cp.cells, r.rows ? r.rows() : 0); } }
-        const size_t room = ap.floor_end > ap.kv_start + cp.F ? (ap.floor_end - ap.kv_start - cp.F) / std::max<size_t>(1, cp.R) : 0;   // every block behind the zone's start, to the experts' floor
+        const size_t room = poolx_floor(ap) > ap.kv_start + cp.F ? (poolx_floor(ap) - ap.kv_start - cp.F) / std::max<size_t>(1, cp.R) : 0;   // every block behind the zone's start, to the experts' floor
         if (cp.cells > room) { say("kv-fit: %s: %zu cells do not fit the zone as tier %d (room for %zu)", dn, cp.cells, tier, room); return false; }
         cp.h = std::min(std::max(ap.kv_h, cp.cells), std::max(room, cp.cells));
         {   // the new extent must stay inside the one gap between class zero blocks that holds the zone (kvz_bad): bigger rows (converting up) reach past it, over a zero block, where
@@ -9125,7 +9125,7 @@ size_t llama_moe_cache_kv_tail_cap_fork(void * owner) {
             const size_t bmax = kv_bmax(ap);
             const size_t dpc = ap.kv_lend_pc_dec * ap.dec_cells;   // a decode graph's lend at no cells (quantized K/V: its f16 copies grow per cell)
             const size_t floor_b = kv_lend_round(ap, ap.dec_need > dpc ? ap.dec_need - dpc : 0) + kvz_fixed_at(ap, (size_t) -1);   // the least lend (a decode graph's, measured) on its block edge, then the fixed part
-            const size_t room = ap.floor_end > floor_b ? ap.floor_end - floor_b : 0;
+            const size_t room = poolx_floor(ap) > floor_b ? poolx_floor(ap) - floor_b : 0;
             // the zone lies in ONE gap between the class zero blocks and the attention reads its cells rounded up to the pad: what the pool can really hold is the
             // largest gap behind the least lend, in whole pads. Not the pool's bytes over the row size (OLMoE 1.0 GiB free: "room for 6308 tokens" on a card whose
             // largest gap held 3300 rows, the 3440-token prompt was admitted and failed at cell 2949, 2026-10-18)
@@ -9208,7 +9208,7 @@ static size_t kvt_pass_cells(moe_cache::alias_pool & ap, uint32_t n_tokens, size
     for (const auto & q : ap.kvt) { if (!q.fixed) { pad = std::max<size_t>(pad, q.pad); } }
     auto fits = [&](size_t c) -> bool {
         const size_t lend = kvt_lend_at(ap, n_tokens, c);
-        return lend + kvz_zone_bytes(ap, c) <= ap.floor_end && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c in whole pads: the attention reads exactly c rows
+        return lend + kvz_zone_bytes(ap, c) <= poolx_floor(ap) && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c in whole pads: the attention reads exactly c rows
     };
     const size_t c = kvz_bisect_cells(cap, pad, fits);
     if (c == 0 && cap >= pad) {   // no silent floor: a limit of 0 cells refuses every pass of this size; say what it was judged by, once per size
@@ -9217,7 +9217,7 @@ static size_t kvt_pass_cells(moe_cache::alias_pool & ap, uint32_t n_tokens, size
         std::lock_guard<std::mutex> lk(said_mu);
         if (said.insert(n_tokens).second) {
             LLAMA_LOG_WARN("moe-cache: kv-tail %s: a %u-token pass fits no cells (floor): lend %.1f MiB at %zu cells, the experts' floor at %.1f MiB, zone row %zu B\n",
-                    ggml_backend_dev_name(ap.dev), n_tokens, kvt_lend_at(ap, n_tokens, pad) / 1048576.0, pad, ap.floor_end / 1048576.0, ap.kv_row);
+                    ggml_backend_dev_name(ap.dev), n_tokens, kvt_lend_at(ap, n_tokens, pad) / 1048576.0, pad, poolx_floor(ap) / 1048576.0, ap.kv_row);
         }
     }
     return c;
@@ -9248,7 +9248,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
                 for (const auto & q : ap.kvt) { if (!q.fixed) { used = std::max(used, q.rows ? q.rows() : 0); } }
                 const size_t lend = lend_at(lo * pad);
                 LLAMA_LOG_WARN("moe-cache: kv-tail %s: slot limit for a %u-token pass: %zu cells (%zu in use, graph %.1f MiB at that many, zone starts %.1f MiB, floor %.1f MiB, rings %.1f MiB, hold %s)\n",
-                        ggml_backend_dev_name(ap.dev), n_tokens, lo * pad, used, lend / 1048576.0, ap.kv_start / 1048576.0, ap.floor_end / 1048576.0,
+                        ggml_backend_dev_name(ap.dev), n_tokens, lo * pad, used, lend / 1048576.0, ap.kv_start / 1048576.0, poolx_floor(ap) / 1048576.0,
                         kvz_fixed_at(ap, (size_t) -1) / 1048576.0, g_cs_live.load() ? "on" : "off");
             }
             {   // a pass this limit refuses names its numbers (find_slot only prints the limit: "n_tokens = 7064 > size = 0" took a log read to explain, 2026-11-12)
@@ -9264,7 +9264,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
                     LLAMA_LOG_WARN("moe-cache: kv-tail %s: a %u-token pass ending at %zu cells is refused: its graph is sized %.1f MiB (%s; %zu sizes measured, %.1f MiB + %.4f MiB per token), "
                             "the KV zone %.1f MiB, the experts' floor at %.1f MiB, the gap behind the graph holds %zu cells; %zu cells fit\n",
                             ggml_backend_dev_name(ap.dev), n_tokens, want, lend / 1048576.0, need_exact(ap, (int32_t) n_tokens) != ap.need_tok.end() ? "measured at this size" : "from the line",
-                            pts.size(), a / 1048576.0, b / 1048576.0, kvz_zone_bytes(ap, want) / 1048576.0, ap.floor_end / 1048576.0, kv_gap_fit(ap, bmax, lend, ap.kv_row), lo * pad);
+                            pts.size(), a / 1048576.0, b / 1048576.0, kvz_zone_bytes(ap, want) / 1048576.0, poolx_floor(ap) / 1048576.0, kv_gap_fit(ap, bmax, lend, ap.kv_row), lo * pad);
                 }
             }
             break;
@@ -10035,9 +10035,9 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             // the zone moves behind exactly this graph's lend, its start on the block edge the lend ends on (no headroom: a bigger graph later moves it again, a
             // device copy of the rows in use, ~2.5 ms per GB; 25% headroom pushed MiMo's zone 3.4 GiB further back and the decode then found no room for its cells)
             const size_t keep = kvz_bytes(ap, std::max(cells, (size_t) 1));   // the zone as it is now must still fit behind the lend
-            const size_t lr_max = ap.floor_end > keep ? kvz_block_floor(ap, ap.floor_end - keep) : 0;
+            const size_t lr_max = poolx_floor(ap) > keep ? kvz_block_floor(ap, poolx_floor(ap) - keep) : 0;
             const size_t lr = kv_lend_round(ap, need_b);   // the zone starts where the lend really ends
-            if (lr + keep > ap.floor_end) {   // the zone behind this lend would reach into the experts' floor
+            if (lr + keep > poolx_floor(ap)) {   // the zone behind this lend would reach into the experts' floor
                 LLAMA_LOG_ERROR("moe-cache: kv-tail %s: a %d-token graph needs %.1f MiB lent from the start of the pool, and %zu cells of KV (%.1f MiB) do not fit behind it in the pool of %.1f MiB\n",
                         ggml_backend_dev_name(ap.dev), n_tokens, need_b / 1048576.0, cells, cells * ap.kv_row / 1048576.0, ap.tail_end / 1048576.0);
                 // a clean refusal of this pass (the caller fails the decode, the server answers the request with an error) instead of killing the process
@@ -10051,7 +10051,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             }
             { const int64_t w0 = ggml_time_us(); ggml_backend_sched_synchronize(sched); if (ggml_time_us() - w0 > 20000) { LLAMA_LOG_WARN("moe-cache: alias wait (zone move) %.1f ms, %d tokens\n", (ggml_time_us() - w0) / 1000.0, n_tokens); } }   // the previous graph may still read the rows
             size_t h = ap.kv_h;
-            const size_t room = (ap.floor_end - lr - kvz_fixed_at(ap, (size_t) -1)) / std::max<size_t>(1, ap.kv_row);
+            const size_t room = (poolx_floor(ap) - lr - kvz_fixed_at(ap, (size_t) -1)) / std::max<size_t>(1, ap.kv_row);
             h = std::min(h, std::max(room, cells));
             kv_layout(mc, ap, h, lr, cells, false, lr);
             poison_free_blocks(mc, ap);   // --moe poison: the zone's old place holds nothing now
@@ -10251,12 +10251,12 @@ size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml
         for (auto & r : ap->kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); pad = std::max(pad, r.pad); cmx = std::max(cmx, r.cells_max); } }
         cells = kvz_read_cells(cells, pad, cmx);
         const size_t lr = kv_lend_round(*ap, c + ap->want_b);
-        if (lr + kvz_bytes(*ap, std::max(cells, (size_t) 1)) > ap->floor_end) {
+        if (lr + kvz_bytes(*ap, std::max(cells, (size_t) 1)) > poolx_floor(*ap)) {
             LLAMA_LOG_WARN("moe-cache: draft: an area of %.1f MiB on %s leaves no room for %zu cells of KV behind it: its graphs keep a buffer of their own\n",
                     c / 1048576.0, ggml_backend_dev_name(dev), cells);
             return 0;
         }
-        const size_t room = (ap->floor_end - lr - kvz_fixed_at(*ap, (size_t) -1)) / std::max<size_t>(1, ap->kv_row);
+        const size_t room = (poolx_floor(*ap) - lr - kvz_fixed_at(*ap, (size_t) -1)) / std::max<size_t>(1, ap->kv_row);
         ap->draft_c = c;   // kv_layout's floor
         kv_layout(mc, *ap, std::min(ap->kv_h, std::max(room, cells)), lr, cells, false, lr);
         poison_free_blocks(mc, *ap);
@@ -11907,13 +11907,16 @@ extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_al
 // pinned yet), and waits for a grow that pins (it holds the lock). The protocol is rp_owner (llama-room-fork.h, tested on two threads in test-room-fork).
 static rp_owner g_rp_own;   // llama-room-fork.h: the lock, the grow thread's want, whether one runs
 static thread_local bool t_rp_in_change = false;   // this thread is inside rp_size_change (it holds the lock): a host hook its allocation calls gives nothing
-enum rp_change_kind { RP_GROW, RP_REPAY, RP_LEND, RP_RESIZE_GIVE, RP_SHRINK, RP_SHRINK_NOW, RP_TRIM_IDLE };
-// the one door of the pool's size; held: the caller's lock of g_rp_own.mu (asserted). queued: the repay's refill reads
-static size_t rp_size_change(const std::unique_lock<std::mutex> & held, rp_change_kind k, size_t bytes, uint64_t * queued = nullptr) {
+enum rp_change_kind { RP_GROW_STEP, RP_GROW_END, RP_REPAY, RP_LEND, RP_RESIZE_GIVE, RP_SHRINK, RP_SHRINK_NOW, RP_TRIM_IDLE };
+extern "C" GGML_API size_t ggml_rampool_grow_step_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint8_t * done, size_t n_done);   // ggml-rampool-fork.cpp
+extern "C" GGML_API void ggml_rampool_grow_end_fork(void);
+// the one door of the pool's size; held: the caller's lock of g_rp_own.mu (asserted). queued: the repay's refill reads; done: a grow's classes grown so far
+static size_t rp_size_change(const std::unique_lock<std::mutex> & held, rp_change_kind k, size_t bytes, uint64_t * queued = nullptr, std::vector<uint8_t> * done = nullptr) {
     GGML_ASSERT(held.owns_lock() && held.mutex() == &g_rp_own.mu && "moe-cache: the RAM pool's size changed without its owner's lock");
     struct in_change { in_change() { t_rp_in_change = true; } ~in_change() { t_rp_in_change = false; } } guard;   // the allocator's hooks on this thread give nothing
     switch (k) {
-        case RP_GROW:        return ggml_rampool_grow_fork(bytes, rp_grow_alloc);
+        case RP_GROW_STEP:   return done ? ggml_rampool_grow_step_fork(bytes, rp_grow_alloc, done->data(), done->size()) : 0;
+        case RP_GROW_END:    ggml_rampool_grow_end_fork(); return 0;
         case RP_REPAY:       return ggml_rampool_repay_fork(bytes, rp_grow_alloc, queued);
         case RP_LEND:        return ggml_rampool_lend_fork(bytes, rp_chunk_free);
         case RP_RESIZE_GIVE: return ggml_rampool_resize_give_fork(bytes, rp_chunk_free);
@@ -13393,18 +13396,31 @@ static void rp_resize(moe_cache * mc) {
     std::thread([mc, want, want_ram, low, gfloor, room, vram_cap, room_gen, pool0 = st0.bytes, gp = &grown]() {
         const double G = 1073741824.0;
         rp_room_wait(room_gen);
-        std::unique_lock<std::mutex> lk;   // held while it pins: a give meanwhile waits for it, then lends from the grown pool
-        const size_t pin = rp_owner_grow_pin(g_rp_own, lk);
-        const auto end = [&lk]() { rp_owner_grow_end(g_rp_own, lk); };
-        if (pin == 0) {   // a prompt pass's give took the RAM first: nothing pinned
+        // in steps of one chunk, the owner's lock held for one chunk's pin at a time (it was held for the whole grow: a prompt pass's give and the decode
+        // start's repay waited for all of it, the hooks and the floor guard skipped it); one chunk per class and grow, as one call did (done)
+        std::unique_lock<std::mutex> lk;
+        const auto end = [&lk]() { if (!lk.owns_lock()) { lk = std::unique_lock<std::mutex>(g_rp_own.mu); } rp_owner_grow_end(g_rp_own, lk); };
+        std::vector<uint8_t> done(256, 0);
+        size_t added = 0;
+        int steps = 0;
+        const int64_t t0 = ggml_time_us();
+        for (;;) {
+            const size_t pin = rp_owner_grow_pin(g_rp_own, lk);
+            if (pin == 0) { break; }   // the want is pinned, or a give or a repay took the RAM meanwhile
+            const size_t a = rp_size_change(lk, RP_GROW_STEP, pin, nullptr, &done);
+            added += a; steps++;
+            { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, a))) {} }
+            if (a == 0) { break; }   // no class grows further
+            rp_owner_grow_took(g_rp_own, lk, a);   // lets go between chunks
+        }
+        if (!lk.owns_lock()) { lk = std::unique_lock<std::mutex>(g_rp_own.mu); }
+        if (steps > 0) { rp_size_change(lk, RP_GROW_END, 0); }
+        if (added == 0 && steps == 0) {   // a prompt pass's give took the RAM first: nothing pinned
             LLAMA_LOG_WARN("moe-cache: rampool: resize of %.2f GiB cancelled while it waited for card room: a prompt pass needs the RAM (the next resize asks again)\n", want / G);
             end();
             return;
         }
-        const int64_t t0 = ggml_time_us();
-        const size_t added = rp_size_change(lk, RP_GROW, pin);
         *gp += added;   // read by the next resize only once no grow thread runs
-        { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
         if (added > 0) {
             std::lock_guard<std::mutex> lk(g_vram_mtx);
             const size_t cost = (size_t) ((double) std::max<size_t>(mc->rp_vram_per, ((size_t) 1 << 30) / 4096 * 8) * ((double) added / G));
@@ -15181,25 +15197,25 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         std::string fit;
                         for (const auto & rc : ap.rcls) { fit += tr_fmt("%s%d of %d", fit.empty() ? "" : ", ", ppx_ring_hi(rc, ap.tail_end) - mc->pool[rc.pcls].ring_lo, (rc.E + ring_n - 1) / ring_n); }
                         LLAMA_LOG_WARN("moe-cache: block pool on %s: nothing set aside for the stream; the graph and the KV zone stop %.0f MiB short of the tail (%s%s; the stream's blocks per class, the whole cache, against a layer%s: %s), up to %.0f MiB\n",
-                                ggml_backend_buft_name(buft), (ap.tail_end - ap.floor_end) / 1048576.0, ring_why,
+                                ggml_backend_buft_name(buft), (ap.tail_end - poolx_floor(ap)) / 1048576.0, ring_why,
                                 ring_n > 1 ? tr_fmt(", a layer in %d chunks (%s)", ring_n, cs_forced() > 0 ? "--moe cs-chunks" : "between prompt calls; a call picks its own").c_str() : "",
-                                ring_n > 1 ? "'s chunk" : "", fit.c_str(), ap.floor_end / 1048576.0);
+                                ring_n > 1 ? "'s chunk" : "", fit.c_str(), poolx_floor(ap) / 1048576.0);
                     } else {
                         for (const auto & sg : ap.segs) {
                             // staged prompts stream a short class through the staging slots: a floor there only cut the lend, the classes lie back to back and the first
                             // one's floor ends it (2026-11-12 gate vs b15065: GLM 3.0 CUDA0 18.1 -> 8.9 GiB lendable, passes 10144 -> 4512; MiMo's 2nd card room 1387 MiB)
                             if (!pp_no_staging()) { break; }
                             const int32_t E = (int32_t) layer_t0(*ll[pl.cls[(size_t) (sg.pcls - (int32_t) pool0)].members[0]])->ne[2];
-                            if (sg.n >= E) { ap.floor_end = std::min(ap.floor_end, sg.base + (size_t) (sg.n - E) * sg.B); }
+                            if (sg.n >= E) { ap.floor_end = std::min(poolx_floor(ap), sg.base + (size_t) (sg.n - E) * sg.B); }
                         }
                         // on a block edge of the class whose blocks lie there: the lend and the KV rows mark whole blocks (the homes are disjoint, one class holds the edge)
                         for (bool moved = true; moved; ) {
                             moved = false;
                             for (const auto & sg : ap.segs) {
                                 const size_t end = sg.base + (size_t) sg.n * sg.B;
-                                if (sg.B == 0 || ap.floor_end <= sg.base || ap.floor_end >= end) { continue; }
-                                const size_t edge = sg.base + (ap.floor_end - sg.base) / sg.B * sg.B;
-                                if (edge < ap.floor_end) { ap.floor_end = edge; moved = true; }
+                                if (sg.B == 0 || poolx_floor(ap) <= sg.base || poolx_floor(ap) >= end) { continue; }
+                                const size_t edge = sg.base + (poolx_floor(ap) - sg.base) / sg.B * sg.B;
+                                if (edge < poolx_floor(ap)) { ap.floor_end = edge; moved = true; }
                             }
                         }
                         poolx_bounds b0 = pool_map_bounds(ap);
@@ -18095,7 +18111,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
     size_t cbase = 0;
     for (auto & ap : mc->alias) { for (const auto & sg : ap.segs) { if (sg.pcls == ls.pcls) { card = &ap; cbase = sg.base; } } }
     if (r0 > 0 && card) {
-        const size_t at = std::max(card->cs_byte, card->floor_end);
+        const size_t at = std::max(card->cs_byte, poolx_floor(*card));
         const int32_t b0 = at > cbase ? (int32_t) ((at - cbase + ps.B - 1) / ps.B) : r0;
         ps.cs_cur = b0 >= r0 && b0 < nb ? b0 - r0 : 0;
     } else if (ps.cs_cur >= nr) { ps.cs_cur = 0; }
@@ -18240,7 +18256,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         int32_t furthest = 0;   // past the furthest block taken from the cursor: the next entry starts behind it
         for (size_t i = 0; i < n_ring; ++i) { furthest = std::max(furthest, c[i].at); }
         ps.cs_cur = (ps.cs_cur + furthest + 1) % nr;
-        if (r0 > 0 && card) { card->cs_byte = cbase + (size_t) (c[n_ring - 1].b + 1) * ps.B; if (card->cs_byte >= card->tail_end) { card->cs_byte = card->floor_end; } }
+        if (r0 > 0 && card) { card->cs_byte = cbase + (size_t) (c[n_ring - 1].b + 1) * ps.B; if (card->cs_byte >= card->tail_end) { card->cs_byte = poolx_floor(*card); } }
     }
     if (tail) {   // --moe cs-tail: what the taken blocks hold moves out by heat first (their takes below then find them empty)
         std::vector<int32_t> tk;
@@ -23053,7 +23069,7 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
             size_t fe = 0;
             const bool ok = b >= 0 && cs_ring_floor(a, cs_cand[b], fe);
             why += format("; %s: tail_end %.1f MiB, floor_end %.1f, vol_lo %.1f, room_lo %.1f, tail_real %.1f%s", ggml_backend_dev_name(a.dev), a.tail_end / 1048576.0,
-                          a.floor_end / 1048576.0, a.vol_lo / 1048576.0, a.room_lo / 1048576.0, a.tail_real / 1048576.0,
+                          poolx_floor(a) / 1048576.0, a.vol_lo / 1048576.0, a.room_lo / 1048576.0, a.tail_real / 1048576.0,
                           b < 0 ? "" : ok ? format(", the pick's floor %.1f fits", fe / 1048576.0).c_str() : ", the pick's floor does not fit");
         }
         LLAMA_LOG_WARN("moe-cache: stream of %u tokens to %zu cells: no chunk count %s, the ring stays at rest: %s%s%s\n", n, cells_end,
@@ -23066,7 +23082,7 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
         tab += format("%s%d: %u passes of at most %u, %.1f s", tab.empty() ? "" : "; ", cs_cand[i], (n + cap[i] - 1) / cap[i], cap[i], us[i] / 1e6);
     }
     size_t ring_b = 0, cells_log = cells_end;
-    for (const auto & a : mc->alias) { if (!a.rcls.empty()) { ring_b = std::max(ring_b, a.tail_end - a.floor_end); } }
+    for (const auto & a : mc->alias) { if (!a.rcls.empty()) { ring_b = std::max(ring_b, a.tail_end - poolx_floor(a)); } }
     if (cells_log == 0) { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); cells_log = (size_t) g_pp_cells; }
     const std::string line = format("stream of %u tokens to %zu cells: a layer in %d chunk%s (the graph and the KV stop %.0f MiB short of the tail, one entry; by chunks: %s; upload or SSD reads %.0f ms a pass, compute %s, a card holds %.2f of a layer%s)",
             n, cells_log, cs_cand[b], cs_cand[b] > 1 ? "s" : "", ring_b / 1048576.0, tab.c_str(), up_us / 1e3,
@@ -23181,7 +23197,7 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
         const double la = l.a;   // (own bytes, logged only)
         // the layer's other N-1 entries live in cache blocks in front of the floor: a lend over them evicts the layer and every super-chunk streams it again
         // (6767-token super-chunks at 2 chunks a layer: 150 GB uploaded a prompt against 33.5 GB at 4377, Qwen3.8 14k sim-vram 8192, 2026-12-02)
-        const double entry = a.tail_end > a.floor_end ? (double) (a.tail_end - a.floor_end) : 0.0;
+        const double entry = a.tail_end > poolx_floor(a) ? (double) (a.tail_end - poolx_floor(a)) : 0.0;
         // not held (lm-hold=0): the layer comes again for every super-chunk anyway, so its other entries are not kept out of the lend; the fixed part is the FFN half's
         // own (its CUDA scratch, 29 MiB at 1011 tokens on PC1), not the prompt graph's intercept: both cut W10's room to 239 MiB, 754-token super-chunks,
         // 1030-1130 GB uploaded a prompt (80-90 s of the 145-165 s call)
@@ -23276,7 +23292,7 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
         ppx_own_line l;   // own bytes: free_b below takes the copies off (mirror_b)
         if (ppx_lend_line(need_pts(a, cells), l)) { c.lend_a = l.a; c.lend_b = l.b; }
         const double lend_max = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad));
-        const double ring     = (double) (a.tail_end > a.floor_end ? a.tail_end - a.floor_end : 0);
+        const double ring     = (double) (a.tail_end > poolx_floor(a) ? a.tail_end - poolx_floor(a) : 0);
         c.free_b   = std::max(0.0, lend_max + ring - (double) (a.draft_c + a.mirror_b));
         c.link_gbs = llama_moe_cache_link_gbs_fork(a.dev);
         in.cards.push_back(c);

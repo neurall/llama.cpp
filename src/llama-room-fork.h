@@ -69,6 +69,13 @@ static inline bool rp_owner_grow_start(rp_owner & o, size_t want) {
 }
 // the grow thread after its room wait: mu taken (held while it pins); what it may pin, 0 when a give or a repay took the RAM first
 static inline size_t rp_owner_grow_pin(rp_owner & o, std::unique_lock<std::mutex> & lk) { lk = std::unique_lock<std::mutex>(o.mu); return o.want.load(); }
+// a grow pins in steps of one chunk (mu held for one chunk's pin, then let go: a give or a repay waits at most that long, the hooks and the floor guard skip
+// at most that long): after a step that added `added` bytes, what it may still pin (0: done, or a give took the RAM meanwhile); mu let go
+static inline void rp_owner_grow_took(rp_owner & o, std::unique_lock<std::mutex> & lk, size_t added) {
+    const size_t w = o.want.load();
+    o.want.store(added >= w ? 0 : w - added);
+    lk.unlock();
+}
 static inline void rp_owner_grow_end(rp_owner & o, std::unique_lock<std::mutex> & lk) { o.want.store(0); o.growing.store(false); lk.unlock(); o.cv.notify_all(); }
 // a give or a repay: mu, after any pinning grow ended; *cancelled: a grow waiting for room was told to pin nothing
 static inline std::unique_lock<std::mutex> rp_owner_take(rp_owner & o, bool * cancelled = nullptr) {

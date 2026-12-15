@@ -1499,11 +1499,15 @@ static double rp_pressure(const rp_class & c) { return (double) c.cold / (double
 // chunk per class, so the grow's own rule gave back nothing or one chunk; a repay takes as many chunks as the loan needs, to the classes it came from first
 // (rp_class::lent: with several size classes the pressure alone could put it in a class that lent nothing, the lender's experts stayed out), then by pressure,
 // from classes without file reads too (the most elements outside the pool first when no class read any). Its cold counts stay for the resize after the request.
-static size_t rp_grow(size_t bytes, ggml_rampool_alloc_t alloc, bool repay) {
+// done_ext: the classes already grown, kept by the caller across steps (one chunk per class and grow either way); one: stop after the first chunk (a step:
+// the caller's lock is held for one chunk's pin at a time, so a prompt pass's give waits at most that long)
+static size_t rp_grow(size_t bytes, ggml_rampool_alloc_t alloc, bool repay, uint8_t * done_ext = nullptr, size_t n_done = 0, bool one = false) {
     rp_pool * p = g_rp;
     if (p == nullptr || alloc == nullptr) { return 0; }
+    if (done_ext && n_done < p->cls.size()) { return 0; }
     size_t added = 0;
-    std::vector<uint8_t> done(p->cls.size(), 0);   // one chunk per class and call: the next request shows where reads still go
+    std::vector<uint8_t> done_own(done_ext ? 0 : p->cls.size(), 0);   // one chunk per class and call: the next request shows where reads still go
+    uint8_t * done = done_ext ? done_ext : done_own.data();
     for (;;) {
         int best = -1;
         {
@@ -1545,12 +1549,21 @@ static size_t rp_grow(size_t bytes, ggml_rampool_alloc_t alloc, bool repay) {
             if (repay) { c.lent -= std::min<uint64_t>(c.lent, k * c.size); }
         }
         added += (size_t) k * c.size;
+        if (one) { return added; }   // a step: the cold counts are reset by ggml_rampool_grow_end_fork once the grow ends
     }
     std::lock_guard<std::mutex> lk(p->mu);
     for (auto & c : p->cls) { c.cold = repay ? c.cold : 0; }
     return added;
 }
-GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc) { return rp_grow(bytes, alloc, false); }   // declared where it is used (llama-moecache-fork.cpp), no header edit
+GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc) { return rp_grow(bytes, alloc, false); }
+// a grow in steps (llama-moecache-fork.cpp, the resize's thread): one chunk a call, done[] kept across the calls (at least the pool's class count, else 0)
+GGML_API size_t ggml_rampool_grow_step_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint8_t * done, size_t n_done) { return rp_grow(bytes, alloc, false, done, n_done, true); }
+GGML_API void ggml_rampool_grow_end_fork(void) {   // a grow in steps ended: the classes' cold counts start again, as after one call
+    rp_pool * p = g_rp;
+    if (p == nullptr) { return; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    for (auto & c : p->cls) { c.cold = 0; }
+}   // declared where it is used (llama-moecache-fork.cpp), no header edit
 
 // The loan of a prompt pass back before decode (llama-moecache-fork.cpp rp_repay): the chunks as rp_grow(repay), then their empty blocks queued as reads ahead of the
 // elements expected back soonest (the heat, as the first fill picks them; none a card holds). Readers take them behind every demand, and a demand for one still
