@@ -878,6 +878,7 @@ static void fast_gpu_sampler_start() {}
 void llama_moe_decision_fork(const char * name, const char * value, const char * why) {
     // the server's phase changes (load, idle, prefill, decode) are events of stats.log, not decisions; through here because llama.h stays as it is
     if (strcmp(name, "phase") == 0) { llama_moe_stats_log_fork("PHA", value); return; }
+    if (strcmp(name, "request") == 0) { void llama_xo_flush_fork(); llama_xo_flush_fork(); }   // the request's crossover records (llama-dsplit-fork.cpp), written only now
     // start-up stages (user 2026-11-05: "measure and log all stages and delta times to stats.log as they are happening"): a span from the end of the previous stage to this one
     if (strcmp(name, "stage") == 0) {
         static std::mutex mu;

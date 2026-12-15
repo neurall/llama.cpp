@@ -1983,6 +1983,28 @@ double llama_dsplit_plan_share_fork(int64_t n_tokens) {
 // first, so its timing problems are not mixed with the experts'; the experts on the prefill cards come after): dense split only, the helpers take token
 // ranges of the dense part and no experts (the card with the fastest link computes them all). auto (the default since 2026-11-05): the balance's trial (dsplit_expert_trial) decides from what the measured pass leaves idle; the older split planner and tuner,
 // per layer and pass size. 1: dense split plus experts as before the planner (the link-ratio start and the per-layer controller), whatever the planner says.
+struct xo_call { std::string kind, pick; int64_t tokens; bool forced; double us; };
+static std::mutex g_xo_mu;
+static std::vector<xo_call> g_xo;
+static bool xo_on() { static const bool on = llama_moe_get_opt("stats") != nullptr; return on; }   // a -dbg run (run.py passes stats=)
+void llama_xo_rec_fork(const char * kind, int64_t tokens, const std::string & pick, bool forced, double us) {
+    if (!xo_on()) { return; }
+    std::lock_guard<std::mutex> lk(g_xo_mu);
+    g_xo.push_back({ kind, pick, tokens, forced, us });
+}
+void llama_xo_add_us_fork(const char * kind, double us) {
+    if (!xo_on()) { return; }
+    std::lock_guard<std::mutex> lk(g_xo_mu);
+    for (auto it = g_xo.rbegin(); it != g_xo.rend(); ++it) { if (it->kind == kind) { it->us += us; return; } }
+}
+void llama_xo_flush_fork() {
+    if (!xo_on()) { return; }
+    std::vector<xo_call> v;
+    { std::lock_guard<std::mutex> lk(g_xo_mu); v.swap(g_xo); }
+    for (const auto & c : v) {
+        llama_moe_stats_log_fork("XOC", format("kind=%s tokens=%lld pick=%s forced=%d us=%.0f", c.kind.c_str(), (long long) c.tokens, c.pick.c_str(), (int) c.forced, c.us).c_str());
+    }
+}
 static std::atomic<int64_t> g_force_call{0};
 void llama_force_window_call_fork(int64_t n_tokens) { g_force_call.store(n_tokens, std::memory_order_relaxed); }
 bool llama_force_window_now_fork() {
@@ -4076,6 +4098,7 @@ void llama_dsplit_report_fork(int64_t n_tokens, int64_t us) {
                 "helper_expert_share=%.2f cards=%s prompt_tps=%.1f one_card_tps=%s split_tps=%s chosen_by=\"%s\"", (long long) n_tokens, passes, pass, slots, mode.c_str(),
                 gpus.c_str(), skipped.c_str(), tok_share, exp_share, cards.c_str(), (double) n_tokens * 1e6 / (double) us, one.c_str(), spl.c_str(), by.c_str());
         LLAMA_LOG_WARN("DECISION prefill: prefill decision: %s\n", line.c_str());
+        llama_xo_rec_fork("prefill_mode", n_tokens, mode, by.find("forced") != std::string::npos || by.find("rotation") != std::string::npos, (double) us);
         llama_moe_stats_log_fork("PRE", line.c_str());
     }
     g_pending  = -1;

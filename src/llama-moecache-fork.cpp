@@ -23302,6 +23302,7 @@ void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     g_pp_ran.n += n; g_pp_ran.P++; g_pp_ran.ub = std::max(g_pp_ran.ub, n); g_pp_ran.Usum += g_pp_U_us;   // every pass, before the cases that teach nothing
     if (pp_trace_on() && g_tr_kept && g_cache && us > 0.0) { pp_trace_pass(n, us); }
+    if (us > 0.0) { llama_xo_add_us_fork("prompt_path", us); }
     if (g_chk_on() && us > 0.0) { pp_check_pass_done(n, us, (double) (g_tr_c0 + g_tr_done)); }   // --moe pp-check: the test's pass times (llama_moe_cache_pp_check_pass_fork)   // before the cases that teach nothing: a pipeline pass is traced too (its flag says its time is host time)
     if (!g_cache || us <= 0.0 || n < 64 || g_pipe_on.load(std::memory_order_relaxed)) { return; }
     const int path = pp_cur_path();
@@ -24122,6 +24123,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                 (chain ? std::string("prompt chain") : dec ? std::string("decode chain") : sname).c_str());
         LLAMA_LOG_WARN("moe-cache: %s\n", pl.c_str());
         llama_moe_stats_log_fork("PLN", pl.c_str());
+        llama_xo_rec_fork("prompt_path", n_tokens, chain ? std::string("prompt chain") : dec ? std::string("decode chain") : sname, g_pp_call_forced.load(std::memory_order_relaxed), 0.0);
     }
     {   // a pass that waits for the host once a layer with nothing to upload (llama-hostsync-fork.h): the per-layer top-k waits, shown until they are fixed
         const int pth = g_pp_path_call.load(std::memory_order_relaxed);
