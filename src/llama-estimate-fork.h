@@ -922,6 +922,13 @@ static inline double pp_r1_crossover(double mb_auto, double dec_max, bool comput
 // --moe pp-check=2: which prompt calls take the next option. A grow turn of n tokens is followed by a tail call of a few tokens; when the tail took a
 // slot too, a 9-option rotation gave the big calls only every second option (W10 Inkling: no planner time at 201-5118 tokens, k1/k2/k4 never on a
 // big call). Calls under 8 tokens run the planner's pick and leave the rotation where it is.
+// The prompt chain as a candidate of this call. Its pass drops the uploads not started: on the start's first prompt call those are the hot set on its way
+// (Qwen3.8: 17% of the asked experts on the fast card), so uploads under way (busy) keep the chain out there. Later uploads are refills of the last
+// call, and keeping the chain out whenever they ran gave every call of 34-471 tokens to the decode chain or a stream (Qwen3.8 303 tokens: chain 1400 ms,
+// the planner's stream, k x1 1792; Qwen-Next 471: 1839 against 2180; 2026-12-15).
+static inline bool pp_chain_candidate(bool busy, bool first_call, bool fits, bool below_refused) {
+    return fits && below_refused && !(busy && first_call);
+}
 static inline bool pp_rot_takes_call(uint32_t n_tokens) { return n_tokens >= 8; }
 static inline const char * pp_rot_option(int & call, bool has_slower, int k_max) {
     static const char * const opts[] = { nullptr, "stream", "chain", "dec", "mix", "lp", "k1", "k2", "k4" };
