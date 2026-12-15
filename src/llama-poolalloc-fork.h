@@ -616,13 +616,14 @@ template <class P> static std::vector<poolx_region> poolx_regions(const P & ap) 
 //   [vol_lo, tail_real)     the tail area: cached experts only, no stream, lend or KV; CUDA's own memory takes [room_lo, tail_real) of it
 // tail_end == vol_lo (the ring ends where the tail area starts). One writer applies them (pool_map_set); everyone else reads.
 struct poolx_bounds { int32_t ring_n = 0; size_t floor_end = 0, tail_end = 0, vol_lo = 0, room_lo = 0, tail_real = 0; };
-// the reason a bounds record cannot be applied, nullptr when it can. R: E, gn, B, gbase (a class under the ring); S: base, n, B (a home). used_end: where the lend
-// and the KV zone end now (they must stay in front of the floor). ring_n 0: no ring (staging), the floor is only checked for order and block edge.
-template <class R, class S> static const char * poolx_bounds_check(const std::vector<R> & rcls, const std::vector<S> & segs, const poolx_bounds & b, size_t used_end) {
+// the reason a bounds record cannot be applied, nullptr when it can. R: E, gn, B, gbase (a class under the ring); S: base, n, B (a home). ring_n 0: no ring
+// (staging), the floor is only checked for order and block edge. The KV zone is not checked against the floor: a call's chunk count lowers the floor before
+// the call's layout moves the zone in front of it (kv_layout places it in [lo, floor_end)), and until then the gate (poolx_gate_kind) refuses every expert
+// write into the zone; refusing the floor there sent request 2 after a long request 1 to the resting ring
+template <class R, class S> static const char * poolx_bounds_check(const std::vector<R> & rcls, const std::vector<S> & segs, const poolx_bounds & b) {
     if (b.floor_end > b.tail_end)                          { return "the ring's floor lies behind its end"; }
     if (b.tail_end != b.vol_lo)                            { return "the ring does not end where the tail area starts"; }
     if (b.vol_lo > b.room_lo || b.room_lo > b.tail_real)   { return "the tail area's start, CUDA's room and the pool's end are out of order"; }
-    if (used_end > b.floor_end)                            { return "the lend or the KV zone reaches past the ring's floor"; }
     for (const auto & sg : segs) {
         if (sg.B > 0 && b.floor_end > sg.base && b.floor_end < sg.base + (size_t) sg.n * sg.B && (b.floor_end - sg.base) % sg.B != 0) { return "the floor is not on a block edge of its home"; }
     }

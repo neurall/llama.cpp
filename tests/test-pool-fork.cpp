@@ -2290,21 +2290,20 @@ static void test_bounds_one_record() {
     poolx_bounds b;
     b.tail_real = base; b.vol_lo = b.tail_end = last + (size_t) (540 - 163) * B[6]; b.room_lo = b.tail_real; b.ring_n = 8;
     b.floor_end = last + (size_t) (540 - 163 - 2 * 64 - 4) * B[6];   // 8 chunks of 512 experts: 64 blocks of the last class, plus two blocks, on its edge
-    report("a whole record passes", poolx_bounds_check(rc, sg, b, 0) == nullptr);
+    report("a whole record passes", poolx_bounds_check(rc, sg, b) == nullptr);
     poolx_bounds x = b; x.floor_end = x.tail_end + B[6];
-    report("a floor behind the ring's end is refused", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    report("a floor behind the ring's end is refused", poolx_bounds_check(rc, sg, x) != nullptr);
     x = b; x.vol_lo += B[6];
-    report("a ring that does not end where the tail area starts is refused", poolx_bounds_check(rc, sg, x, 0) != nullptr);
-    report("a KV zone past the floor is refused", poolx_bounds_check(rc, sg, b, b.floor_end + 1) != nullptr);
+    report("a ring that does not end where the tail area starts is refused", poolx_bounds_check(rc, sg, x) != nullptr);
     x = b; x.floor_end += 4096;
-    report("a floor off its home's block edge is refused", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    report("a floor off its home's block edge is refused", poolx_bounds_check(rc, sg, x) != nullptr);
     x = b; x.ring_n = 1;
-    report("a ring that holds less than one chunk of a layer of each class is refused (1 chunk: 512 blocks of the last class)", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    report("a ring that holds less than one chunk of a layer of each class is refused (1 chunk: 512 blocks of the last class)", poolx_bounds_check(rc, sg, x) != nullptr);
     x = b; x.room_lo = x.vol_lo - B[6];
-    report("CUDA's room in front of the tail area is refused", poolx_bounds_check(rc, sg, x, 0) != nullptr);
+    report("CUDA's room in front of the tail area is refused", poolx_bounds_check(rc, sg, x) != nullptr);
     // the tail-area shrink: the area's start moves up 60 blocks; the ring's end and every class's ring_hi follow from the record alone
     x = b; x.vol_lo = x.tail_end = b.tail_end + 60 * B[6];
-    report("the shrink's record passes, the floor kept", poolx_bounds_check(rc, sg, x, 0) == nullptr);
+    report("the shrink's record passes, the floor kept", poolx_bounds_check(rc, sg, x) == nullptr);
     report("the last class's ring ends at the new start (377 -> 437 blocks)", poolx_bounds_ring_hi(rc[6], b) == 377 && poolx_bounds_ring_hi(rc[6], x) == 437);
     report("a class whose grid ends in front of the tail area keeps its whole grid", poolx_bounds_ring_hi(rc[0], b) == 1781 && poolx_bounds_ring_hi(rc[0], x) == 1781);
     report("the stream's upload start behind the floor is the floor's block", poolx_bounds_tail_lo(rc[6], b) == 540 - 163 - 2 * 64 - 4);

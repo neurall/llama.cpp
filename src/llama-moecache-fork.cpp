@@ -1642,17 +1642,17 @@ static bool cs_ring_floor(const moe_cache::alias_pool & ap, int N, size_t & fe, 
 }
 // ---- The pool map's region bounds: one record, one writer (llama-poolalloc-fork.h poolx_bounds; user 2026-12-15 "single source of truth") ----
 // Every actor that moves the ring's floor, the ring's end or the tail area (the build, a call's chunk count, the rest ring, the tail-area shrink) hands the whole
-// new record to pool_map_set: it is checked against the KV zone and every class's ring (a refusal says why and keeps the map as it was), then every field that
-// follows from it is written here and nowhere else. No block changes owner when a bound moves (the lend and the zone stay in front of the floor, the check makes
-// sure; the ring and the tail area are both cached experts), so nothing waits at the door.
+// new record to pool_map_set: it is checked for order, block edges and every class's ring (a refusal says why and keeps the map as it was), then every field
+// that follows from it is written here and nowhere else. No block changes owner when a bound moves (the ring and the tail area are both cached experts; the
+// lend and the KV zone are laid in front of the floor by their own writers, and the gate keeps expert writes out of the zone), so nothing waits at the door.
 static poolx_bounds pool_map_bounds(const moe_cache::alias_pool & ap) {
     poolx_bounds b;
-    b.ring_n = ap.rcls.empty() ? 0 : std::max(1, g_cs_n.load(std::memory_order_relaxed));
+    b.ring_n = ap.rcls.empty() ? 0 : g_cs_n.load(std::memory_order_relaxed);   // the chunk count in force; 0 before any (the ring is not checked then)
     b.floor_end = ap.floor_end; b.tail_end = ap.tail_end; b.vol_lo = ap.vol_lo; b.room_lo = std::min(ap.room_lo, ap.room_lo_want); b.tail_real = ap.tail_real;
     return b;
 }
 static const char * pool_map_check(const moe_cache::alias_pool & ap, const poolx_bounds & b) {
-    return poolx_bounds_check(ap.rcls, ap.segs, b, poolx_kv_end(ap));
+    return poolx_bounds_check(ap.rcls, ap.segs, b);
 }
 // mc->mtx held by the caller
 static void pool_map_write_locked(moe_cache * mc, moe_cache::alias_pool & ap, const poolx_bounds & b) {
@@ -1675,9 +1675,9 @@ static void pool_map_write_locked(moe_cache * mc, moe_cache::alias_pool & ap, co
 }
 static bool pool_map_set(moe_cache * mc, moe_cache::alias_pool & ap, const poolx_bounds & b, const char * who) {
     if (const char * why = pool_map_check(ap, b)) {
-        LLAMA_LOG_WARN("moe-cache: pool map on %s: %s refused, %s (floor %.1f, ring end %.1f, tail area %.1f, CUDA's room %.1f, pool end %.1f MiB, %d chunks; KV zone "
-                       "ends %.1f MiB); the map stays as it was\n", ggml_backend_dev_name(ap.dev), who, why, b.floor_end / 1048576.0, b.tail_end / 1048576.0,
-                       b.vol_lo / 1048576.0, b.room_lo / 1048576.0, b.tail_real / 1048576.0, b.ring_n, poolx_kv_end(ap) / 1048576.0);
+        LLAMA_LOG_WARN("moe-cache: pool map on %s: %s refused, %s (floor %.1f, ring end %.1f, tail area %.1f, CUDA's room %.1f, pool end %.1f MiB, %d chunks); "
+                       "the map stays as it was\n", ggml_backend_dev_name(ap.dev), who, why, b.floor_end / 1048576.0, b.tail_end / 1048576.0,
+                       b.vol_lo / 1048576.0, b.room_lo / 1048576.0, b.tail_real / 1048576.0, b.ring_n);
         return false;
     }
     std::lock_guard<std::mutex> lock(mc->mtx);
@@ -9776,15 +9776,10 @@ static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t 
         return;
     }
     const size_t old = ap.vol_lo;
-    // through the map (it was five fields by hand, the ring's floor left where the old tail end put it): the ring ends at the new start, its floor for the chunk
-    // count in force is taken at that end; with no ring (staging) the floor was the area's start and moves with it
+    // through the map (it was five fields by hand): the ring ends at the new start. With a ring the floor stays (every class's ring only gains blocks; the
+    // next rest ring takes its floor at the new end, cs_rest below); with no ring (staging) the floor was the area's start and moves with it
     poolx_bounds b = pool_map_bounds(ap);
     b.vol_lo = b.tail_end = lo;
-    if (!ap.rcls.empty() && !cs_ring_floor(ap, b.ring_n, b.floor_end, nullptr, lo)) {
-        LLAMA_LOG_WARN("moe-cache: tail area on %s stays %.0f MiB: a class would hold less than one chunk of a layer in the ring at %d chunks\n", ggml_backend_dev_name(ap.dev),
-                       area / 1048576.0, b.ring_n);
-        return;
-    }
     if (ap.rcls.empty() && b.floor_end == old) { b.floor_end = lo; }
     if (!pool_map_set(mc, ap, b, "the tail-area shrink")) { return; }
     mc->cs_rest = false;
@@ -11933,7 +11928,8 @@ static std::unique_lock<std::mutex> rp_size_lock(bool wait) {
     if (t_rp_in_change) { GGML_ASSERT(!wait && "moe-cache: a RAM pool size change inside another one"); return std::unique_lock<std::mutex>(); }
     return wait ? std::unique_lock<std::mutex>(g_rp_own.mu) : std::unique_lock<std::mutex>(g_rp_own.mu, std::try_to_lock);
 }
-static void rp_grow_join() { rp_owner_join(g_rp_own); }   // until no grow thread runs (the teardown, the boot wait)
+// until no grow thread runs; cancel (the teardown): a grow still waiting for card room pins nothing (it waited up to 60 s for the room before)
+static void rp_grow_join(bool cancel) { if (cancel) { (void) rp_owner_take(g_rp_own); } rp_owner_join(g_rp_own); }
 // The chunks the fill read into, pinned in place: the read faulted their pages in, so the register only pins them. 4 threads pin each chunk as its last fill read lands
 // (ggml_rampool_on_chunk_fork), under the rest of the fill; what is left (a chunk no fill read touched) after it. One that is refused stays pageable (its uploads go
 // through the driver's staging, slower but right). DS 100.3 GiB: 7.69 s on 4 threads after the fill before.
@@ -14162,6 +14158,13 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     // 160). A grow that pins ends on its own: the give waits for it. One still waiting for card room needs a lend on this thread, so the give cancels it
     // (nothing is pinned before that wait ends; the room it asked is handed back by the VRAM watch when unused) and the thread ends within its 10 ms look.
     // The repay's grow runs on this thread (llama_moe_cache_rp_repay_fork): never beside a give
+    // the last two graphs' elements may go too (as rp_resize): only once no graph of the caller runs. A give inside a call (the layer-major carried rows, first
+    // written after a pass's graph was queued) let blocks go that graph's uploads still read (bug-log 37); the caller's scheduler drains first, every caller
+    if (sched) { ggml_backend_sched_synchronize(sched); }
+    ggml_rampool_async_reap_fork(true);   // inside a call: the ring's uploads may still read blocks; they land first (ms), so no chunk stays out of the lend for them
+    ggml_rampool_graph_fork();
+    ggml_rampool_graph_fork();
+    // the owner's lock after the synchronize: a pin hook a graph's staging calls on this thread finds it free (no try_lock by its owner)
     const int64_t t_lk = ggml_time_us();
     const bool grew = g_rp_own.growing.load();
     bool cancelled = false;
@@ -14171,17 +14174,11 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
                        cancelled ? "the grow waited for card room and was cancelled" : "waited for its pinning to end", (ggml_time_us() - t_lk) / 1e3);
     }
     ggml_rampool_stats st0;
-    ggml_rampool_stats_fork(&st0, false);
-    // the last two graphs' elements may go too (as rp_resize): only once no graph of the caller runs. A give inside a call (the layer-major carried rows, first
-    // written after a pass's graph was queued) let blocks go that graph's uploads still read (bug-log 37); the caller's scheduler drains first, every caller
-    if (sched) { ggml_backend_sched_synchronize(sched); }
-    ggml_rampool_async_reap_fork(true);   // inside a call: the ring's uploads may still read blocks; they land first (ms), so no chunk stays out of the lend for them
-    ggml_rampool_graph_fork();
-    ggml_rampool_graph_fork();
+    ggml_rampool_stats_fork(&st0, false);   // under the lock: the size the first loan restores
     size_t freed = rp_size_change(lk, RP_LEND, bytes);
     // the refill a repay queued holds its blocks while its reads are in flight (RP_READING, not evictable): the pass got nothing and was cut (W10 Qwen3.8 14k
     // 2026-12-15: a repay at the request's start, then "0.00 GiB given back of 0.21 GiB asked", the pass cut from 3776 to 32 tokens, 12 i/s against 194). The
-    // reads land first (at most twice the drive's time for the bytes the repay refilled), then the rest is asked again. Was (09ca61eca5): no refill at a
+    // reads land first (at most twice the drive's time for the shortfall), then the rest is asked again. Was (09ca61eca5): no refill at a
     // pass call's repay, which left the chunks empty and re-read their experts in the pass (MiMo 8k request 1 5.5 s against 4.5)
     // The pool's own count of reads in flight is the one truth (was a second counter of the last repay's bytes, cleared by the first give whether it waited
     // or not: a later short pass then went on beside reads still in flight). The wait is for the shortfall only: at most twice the drive's time for it
@@ -24998,7 +24995,7 @@ void llama_moe_cache_free_fork() {
         rp_log("exit");
         ssd_layer_log("exit");
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(nullptr); }
-        rp_grow_join();   // a grow between requests still pinning (rp_resize)
+        rp_grow_join(true);   // a grow between requests (rp_resize)
         ggml_rampool_close_fork();
         for (auto * b : mc->rp_bufs) { ggml_backend_buffer_free(b); }
         mc->rp_bufs.clear();
@@ -26085,7 +26082,7 @@ LLAMA_API void llama_moe_boot_wait_fork() {
     const int64_t t0 = ggml_time_us();
     if (g_boot_model) { llama_model_wait_loaded_fork(g_boot_model); }
     const int64_t t1 = ggml_time_us();
-    rp_grow_join();
+    rp_grow_join(false);
     const int64_t t2 = ggml_time_us();
     std::unique_lock<std::mutex> wlk(mc->wmtx);
     const size_t n = (size_t) std::count_if(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; });
