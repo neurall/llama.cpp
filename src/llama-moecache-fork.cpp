@@ -14022,6 +14022,9 @@ bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub) {
     return true;
 }
 
+static std::atomic<size_t> g_rp_refill_b{0};   // bytes the last repay queued for refill, not yet waited for by a give
+extern "C" GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp
+static double pp_ssd_rate_gbs();   // below: the drive's measured read rate
 // fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
 // is cut only by what is still missing. Before, the pool kept what it grew in request 1, and request 2's pass was cut from 5568 to 2112 and 1344 tokens:
 // each pass streams the experts once more (57.7 GB a pass), its prompt fell to 54 from 88 i/s (Qwen3.8 14k, W10 8 GB, 16 GB RAM, 2026-11-29).
@@ -14041,7 +14044,21 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     ggml_rampool_async_reap_fork(true);   // inside a call: the ring's uploads may still read blocks; they land first (ms), so no chunk stays out of the lend for them
     ggml_rampool_graph_fork();
     ggml_rampool_graph_fork();
-    const size_t freed = ggml_rampool_lend_fork(bytes, rp_chunk_free);
+    size_t freed = ggml_rampool_lend_fork(bytes, rp_chunk_free);
+    // the refill a repay queued holds its blocks while its reads are in flight (RP_READING, not evictable): the pass got nothing and was cut (W10 Qwen3.8 14k
+    // 2026-12-15: a repay at the request's start, then "0.00 GiB given back of 0.21 GiB asked", the pass cut from 3776 to 32 tokens, 12 i/s against 194). The
+    // reads land first (at most twice the drive's time for the bytes the repay refilled), then the rest is asked again. Was (09ca61eca5): no refill at a
+    // pass call's repay, which left the chunks empty and re-read their experts in the pass (MiMo 8k request 1 5.5 s against 4.5)
+    if (const size_t inflight = g_rp_refill_b.exchange(0); freed < bytes && inflight > 0) {
+        const double gbs = pp_ssd_rate_gbs();
+        const int64_t to_us = gbs > 0.0 ? (int64_t) (2e6 * (double) inflight / (gbs * 1e9)) : 0;
+        const int64_t t0 = ggml_time_us();
+        const size_t left = ggml_rampool_reads_wait_fork(to_us);
+        const size_t more = ggml_rampool_lend_fork(bytes - freed, rp_chunk_free);
+        LLAMA_LOG_WARN("moe-cache: rampool: the give waited %.0f ms for the refill's reads (%.2f GiB, %zu reads still in flight) and got %.2f GiB more\n",
+                       (ggml_time_us() - t0) / 1e3, inflight / 1073741824.0, left, more / 1073741824.0);
+        freed += more;
+    }
     if (freed > 0) {   // a loan: decode's first call takes it back (llama_moe_cache_rp_repay_fork), so nothing is learned from it
         g_rp_lent.fetch_add(freed);
         size_t none = 0;
@@ -14070,9 +14087,7 @@ extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_al
 // shortcut: no page-table room is asked from the cards (rp_room_ask): those pages held their tables before the prompt and the lend that would apply a new room
 // runs on this thread (it would wait 60 s); ask it if a repay ever fails to pin on a card filled to its last MiB. Nothing is learned (rp_learn) and the cards'
 // lowest free VRAM is not lowered: the give changed neither, and the lowest point was measured with these pages pinned.
-// refill false: the start of a request whose first call runs prompt passes: those passes borrow again at once, so the chunks come back empty (no refill reads
-// holding their blocks); decode's repay refills by heat as before
-void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf, bool refill) {
+void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
     moe_cache * mc = g_cache;
     const size_t pre = g_rp_pre.exchange(0);
     if (pre == 0 || mc == nullptr) { return; }
@@ -14089,9 +14104,10 @@ void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf, bool refill)
     // the grow's floor and the decode buffer; RAM another program took during the prompt shows in free_now (rp_repay_bytes repays at most what is free above them)
     const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
     uint64_t queued = 0;
-    const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, refill ? &queued : nullptr) : 0;
+    const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, &queued) : 0;
     { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
     g_rp_growing.store(false);
+    g_rp_refill_b.store(queued > 0 ? added : 0);   // the refill's reads hold these bytes' blocks until they land (llama_moe_cache_rp_give_fork waits for them)
     const std::string line = tr_fmt("repay: pool %.2f GiB before the prompt, %.2f GiB after it, %.2f GiB after the repay in %.0f ms (%.2f GiB added of %.2f GiB lent, "
             "%.2f GiB asked: %.2f GiB RAM available after the prompt's %.2f GiB host buffer was released, floor %.2f GiB, decode buffer %.0f MiB; %llu elements queued to refill by heat, %.2f GiB still lent)",
             pre / G, st0.bytes / G, (st0.bytes + added) / G, (ggml_time_us() - t0) / 1e3, added / G, lent / G, want / G, free_now / G, released / G,
@@ -14112,7 +14128,7 @@ void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
     g_rp_lent.fetch_add(released);
     size_t none = 0;
     g_rp_pre.compare_exchange_strong(none, std::max<size_t>(1, (size_t) st0.bytes));
-    llama_moe_cache_rp_repay_fork(released, dec_buf, true);
+    llama_moe_cache_rp_repay_fork(released, dec_buf);
 }
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,

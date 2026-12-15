@@ -241,7 +241,7 @@ int  llama_moe_cache_counters_fork(int64_t * v, int cap);   // src/llama-moecach
 bool llama_moe_cache_refilling_fork();
 std::string llama_moe_cache_refill_stats_fork();   // dev: the refill's upload counters   // src/llama-moecache-fork.cpp: the refill a prompt left behind is still uploading
 bool llama_moe_cache_rp_owed_fork();                                     // a prompt pass's RAM pool loan waits for decode (rp_give)
-void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf, bool refill);   // the loan back at decode start
+void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf);   // the loan back at decode start
 bool llama_moe_cache_rp_on_fork();                                       // the RAM pool runs with eviction (it can lend and take room)
 void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf); // a prompt-sized host buffer released at decode start without a loan: its room to the pool
 bool llama_moe_cache_tuning_fork();      // a self-tune cycle is open (the decode tuners take turns: src/llama-estimate-fork.h)
@@ -6411,7 +6411,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             gf_res_prev_active = nullptr;   // no graph placed in the released buffer is reused
             const uint64_t k = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
             const double dec = g_host_ok ? (double) n_tokens_all * std::max(1.0, g_host_a * (double) k + g_host_b) + g_host_d * (double) k + g_host_c : 0.0;   // the startup fit
-            llama_moe_cache_rp_repay_fork(released - std::min(released, ggml_backend_sched_get_buffer_size(sched.get(), backend_cpu)), (size_t) std::max(0.0, dec), !pass_call);
+            llama_moe_cache_rp_repay_fork(released - std::min(released, ggml_backend_sched_get_buffer_size(sched.get(), backend_cpu)), (size_t) std::max(0.0, dec));
         }
         else if (backend_cpu && !pass_call && llama_moe_cache_rp_on_fork()) {
             // no loan, but the host buffer still has the prompt's size (the pool had nothing to lend: an 8 GB card's box): released the same way, its room to the
