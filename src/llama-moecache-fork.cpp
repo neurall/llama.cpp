@@ -32,6 +32,7 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include "llama-dsplit-fork.h"
 #include "llama-rls-fork.h"   // the planner's estimator (one RLS per prompt path)
 #include "llama-estimate-fork.h"   // the planner's strategy estimators: metrics in, time per token out
+#include "llama-ppreplay-fork.h"   // pp_up_of, the PPDI replay record
 #include "llama-hostsync-fork.h"   // the host waits a prompt call's path takes (pp_host_syncs)
 #include "llama-splitplan-fork.h"  // the dense split's pure rules (llama_dsplit_may_take_call_fork)
 #include "llama-moe-fetchlist-fork.h"   // the predictor's ordered fetch list (decode and prompt passes)
@@ -22258,6 +22259,7 @@ static bool     g_pp_rls_loaded[PP_PATHS] = {};   // the state file was consulte
 static bool     g_pp_rls_own[PP_PATHS] = {};      // and held a posterior for it
 static double   g_pp_ctok_prior = 0.0;            // compute per token before any stream pass measured it: a token's expert bytes / the card's read rate (us)
 static double   g_pp_phi[PP_PATHS][4] = {};       // the call's features per candidate path (phi[1] == 0: not a candidate), for the report to update the path that ran
+static double   g_pp_raw[PP_PATHS] = {};          // per path: the learned prediction before the compute floor, the time floor and the prior calibration (PPDI)
 static double   g_pp_lo_r[PP_PATHS] = {};         // per path: the smallest measured time / calculated upload so far (pp_floor_time)
 static double   g_pp_pmu[PP_PATHS] = {}, g_pp_var[PP_PATHS] = {}, g_pp_drw[PP_PATHS] = {};   // the call's predicted mean, variance and draw per candidate
 static int      g_pp_pick = -1;                   // the path the draws picked for this call (-1: not decided by the draws)
@@ -23270,14 +23272,8 @@ static void pp_trace_keep(const pp_metrics & pm, const pp_sums & sums, const boo
     g_tr_kept = true;
 }
 // a path's estimator, as the decision feeds it to the arm (cand(p, ...))
-static double pp_trace_est(int p, const pp_metrics & m) {
-    if (p == PP_RING)  { return estimate_fullstream_upload_time(m); }
-    if (p == PP_LP)    { return estimate_layerparallel_upload_time(m); }
-    if (p == PP_MIX)   { return estimate_mix_upload_time(m); }
-    if (p == PP_CHAIN) { return estimate_moe_miss_ongpu_time(m); }
-    if (p == PP_DEC)   { return estimate_decodechain_time(m); }
-    if (p >= PP_K && p < PP_K + PP_KN && m.Uk && (size_t) (p - PP_K) < g_tr_Uk.size()) { return estimate_predictor_upload_time(m, p - PP_K, PP_K_LATE); }
-    return 0.0;
+static double pp_trace_est(int p, const pp_metrics & m) {   // the queued-upload drop is the decision's, not the pass's: 0 here
+    return pp_up_of(m, p, 0.0, PP_K_LATE);   // llama-ppreplay-fork.h: one estimate per path for the planner, this trace and the replay tests
 }
 static void pp_trace_pass(uint32_t n, double us) {   // g_pp_mu held
     const double cells = (double) (g_tr_c0 + g_tr_done) + 0.5 * (double) n;   // the pass's middle cell
@@ -23907,35 +23903,36 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     pp_metrics_cards(pm, sums);
     const bool home_all = moe_split_mode() != 0 && pp_home_holds_all(sums, has_slower);   // nothing to copy anywhere: each layer where it sits (--moe moe-split=expert: never)
     g_pp_home_all = home_all;
-    cand(PP_RING, estimate_fullstream_upload_time(pm));
+    cand(PP_RING, pp_up_of(pm, PP_RING, drop_us, PP_K_LATE));   // llama-ppreplay-fork.h: the estimate the replay test prices with too
     // layer parallel (user 2026-11-13: the old staging=0 layout as a planner option, priced by its own estimator and weighed on every call): staging=0 with layers on two
     // or more cards; each card computes its own layers' experts, the cached ones where they sit, the others over its own link, the cards in turns. --moe moe-split=expert: never.
     // Where the dense split takes the call with experts on its helpers (its copies placed, the split controller's share for a pass of this size), layer parallel's
     // time is the split's plus the helpers' share of the experts run on one card (each layer's experts on its home card while the other card waits; both use both
     // links): it never wins there, and its pick only moved the split's graphs (Qwen3.6 128k: passes 4576 against 5504, 2882 prompt t/s against 3283)
     const double lp_us = pp_no_staging() && has_slower && (moe_split_mode() == 1 || (moe_split_mode() != 0 && (!ds_x || home_all))) ? estimate_layerparallel_time(pm) : 0.0;
-    if (lp_us > 0.0) { cand(PP_LP, estimate_layerparallel_upload_time(pm)); }
+    if (lp_us > 0.0) { cand(PP_LP, pp_up_of(pm, PP_LP, drop_us, PP_K_LATE)); }
     // (--moe staging=0: the mix's share on the fastest link's card is that card's shadow of the layer, filled by the stream like any other entry: llama_moe_cache_cs_mix_dev_fork.
     // It was switched off on 2026-11-13 while that share still ran as plain graph inputs with no fetch ahead: 1113 prompt t/s against the stream's 1507.)
-    if (has_slower && pp_mix_opt() && n * (double) mc->n_expert_used >= (double) n_expert) { cand(PP_MIX, estimate_mix_upload_time(pm)); }
+    if (has_slower && pp_mix_opt() && n * (double) mc->n_expert_used >= (double) n_expert) { cand(PP_MIX, pp_up_of(pm, PP_MIX, drop_us, PP_K_LATE)); }
     // (the chains at any size are candidates again: the calculated crossover dec_max overruled their learned estimates; an unknown chain is now only a
     // trial whose stake pays, and a known slow one loses on its mean - replay: no pick changed). The prompt chain's uploads wait for the same SSD reads.
-    if ((uint32_t) n < g_pp_chain_refused && chain_fits) { cand(PP_CHAIN, estimate_moe_miss_ongpu_time(pm) + drop_us); }
+    if ((uint32_t) n < g_pp_chain_refused && chain_fits) { cand(PP_CHAIN, pp_up_of(pm, PP_CHAIN, drop_us, PP_K_LATE)); }
     // its calculated time (uploads and CPU side by side, the chunks, the learned ratios), not its uploads alone: the uploads alone priced a 100-token GLM call at 4.8 s, the
     // calculation said 1.6 s, it took 2.1 s, and the stream (3.3 s) won every such call (2026-11-10, two cards)
-    if (cpu_known) { cand(PP_DEC, estimate_decodechain_time(pm)); }
+    if (cpu_known) { cand(PP_DEC, pp_up_of(pm, PP_DEC, drop_us, PP_K_LATE)); }
     // a prediction of 2^i x the picks uploads what the call's tokens rank that high (the same SSD rule as Ts), not the whole layer: the stream's upload at a
     // long prompt where every expert is touched, a fraction at a short one. x PP_K_LATE: what the forced sweep shows it pays beyond that (late fixes, the ranking nodes).
     // Was the stream's upload x (1 - 2^i x picks / experts), upside down: k x32 cost nothing, the planner tried it first (rows 2026-11-08: 57 k x32 picks against 5 k x1).
     for (int i = 0; k_auto && pp_k_arms_apply(sums) && i < PP_KN && (double) mc->n_expert_used * (double) (1 << i) < (double) n_expert; ++i) {
-        cand(PP_K + i, estimate_predictor_upload_time(pm, i, PP_K_LATE));
+        cand(PP_K + i, pp_up_of(pm, PP_K + i, drop_us, PP_K_LATE));
     }
     const char * pick_why = "";   // the learned planner's reason (pp_pick)
     for (int p = 0; p < PP_PATHS; ++p) {
         if (g_pp_phi[p][1] <= 0.0) { continue; }
         dsf_rls & rp = pp_rls(p);
         // no path beats the compute itself: a few short samples extrapolated to a long call gave the chain -494459 ms (GLM, 4475 tokens, 2026-11-10), and a negative mean always won
-        g_pp_pmu[p] = std::max(g_pp_c_us > 0.0 ? g_pp_c_us * (double) n : 0.0, rls_pred(rp, g_pp_phi[p], &g_pp_var[p]));
+        g_pp_raw[p] = rls_pred(rp, g_pp_phi[p], &g_pp_var[p]);   // kept for the replay record (PPDI)
+        g_pp_pmu[p] = std::max(g_pp_c_us > 0.0 ? g_pp_c_us * (double) n : 0.0, g_pp_raw[p]);
         rls_draw(rp, g_pp_phi[p], rls_mix(g_pp_seed + (uint64_t) p), &g_pp_drw[p]);
         g_pp_pmu[p] = pp_floor_time(g_pp_pmu[p], g_pp_lo_r[p], g_pp_phi[p][3]);
         g_pp_drw[p] = pp_floor_time(g_pp_drw[p], g_pp_lo_r[p], g_pp_phi[p][3]);
@@ -23977,6 +23974,15 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         di.split_took = pp_took_us(PP_DENSE, n) > 0.0 ? vt : nullptr;
         di.v2 = mc->v2.on; di.all_resident = all_res; di.no_fetch_override = !force && nofetch_opt;
         const pp_decide_out dd = pp_decide(di);
+        {   // the replay record (llama-ppreplay-fork.h, tests/test-planner-ppdi-fork.cpp): every input of this decision, one line a prompt call
+            pp_di_rec rr;
+            rr.in = di; rr.drop = drop_us; rr.k_late = PP_K_LATE; rr.pick = dd.path; rr.cfl = g_pp_c_us > 0.0 ? g_pp_c_us * n : 0.0;
+            for (int p = 0; p < PP_PATHS; ++p) {
+                rr.up[p] = g_pp_phi[p][3]; rr.lor[p] = g_pp_lo_r[p]; rr.th3[p] = g_pp_rls[p].k >= 4 ? g_pp_rls[p].th[3] : 0.0;
+                rr.raw[p] = g_pp_raw[p]; rr.cal[p] = g_pp_cal_on[p];
+            }
+            LLAMA_LOG_WARN("moe-cache: %s\n", pp_di_dump(rr).c_str());
+        }
         const bool * ok = dd.ok;
         for (int p = 0; p < PP_PATHS; ++p) {
             if (dd.refused[p]) {
