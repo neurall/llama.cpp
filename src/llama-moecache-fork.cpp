@@ -8797,7 +8797,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
         for (auto & sg : ap.segs) {   // a lent block past the lend (the staging took lent ones: kv_blocks_apply lowered `blocked`) is nobody's: free
             auto & ps = mc->pool[sg.pcls];
             std::lock_guard<std::mutex> lk(mc->mtx);
-            for (int32_t b = sg.blocked; b < sg.n; ++b) { if (ps.owner[b] == -2) { ps.owner[b] = -1; ps.free.push_back(b); } }
+            poolx_release(ps, sg.blocked, sg.n);   // the shared rule: free in the class's home, another class's bytes (-4) outside it (by hand, every one went free)
         }
         pool_move_end(ap);
         b_new += cp.F + cp.cells * cp.R;
@@ -9646,6 +9646,12 @@ static void room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg, i
     }
 }
 // with no graph and no upload using the pool (the lend's sync, or a call taken back): the blocks CUDA is to get leave the cache, then their chunks are unmapped
+// CUDA's room asked to start at lo (room_apply grows it there before the next graph, room_shrink gives it back): the one way an actor asks, inside the tail area
+// (user 2026-12-15: one function per kind of change, the map's bounds hold for every ask; four askers each set the field by hand)
+static void room_ask(moe_cache::alias_pool & ap, size_t lo) {
+    GGML_ASSERT(lo >= ap.vol_lo && lo <= ap.tail_real && "moe-cache: CUDA's room asked outside the tail area");
+    ap.room_lo_want = lo;
+}
 static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) {
     bool any = false;
     bool settled = false;
@@ -9705,7 +9711,7 @@ static void room_lend(moe_cache * mc, ggml_backend_sched_t sched, bool synced, i
     if (!any) { return; }
     const int64_t cls = poolx_room_class(n_tokens);
     const bool seen = std::find(g_room_seen.begin(), g_room_seen.end(), cls) != g_room_seen.end();
-    for (auto & ap : mc->alias) { ap.room_lo_want = room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step); }
+    for (auto & ap : mc->alias) { room_ask(ap, room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step)); }
     if (!seen) {
         if (std::none_of(g_room_pending.begin(), g_room_pending.end(), [&](const poolx_room_lent & p) { return p.cls == cls; })) { g_room_pending.push_back({ cls, 0 }); }
         g_room_ran.push_back(cls);   // this pass counts for its own class only, after the call (llama_moe_cache_vram_watch_fork)
@@ -13211,7 +13217,7 @@ static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
         const size_t free_b = d.low != SIZE_MAX ? d.low : 0;
         if (!rap || cost <= free_b) { continue; }
         const size_t next = std::min(rap->room_max, room_now(*rap) + (cost - free_b));
-        rap->room_lo_want = std::min(rap->room_lo_want, room_edge_down(*rap, rap->tail_real - poolx_up(next, std::max<size_t>(1, rap->room_step))));
+        room_ask(*rap, std::min(rap->room_lo_want, room_edge_down(*rap, rap->tail_real - poolx_up(next, std::max<size_t>(1, rap->room_step)))));
         asked = true;
     }
     return asked ? g_room_gen.load() + 1 : 0;
@@ -13516,7 +13522,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             const size_t keep = rap->room_keep + poolx_pins_vram(pend ? pend() : 0, 0) + ((size_t) 64 << 20);
             const size_t lo = poolx_room_give_back_chunks(rap->room_lo, rap->room_vsz - rap->room_unmapped, rap->tail_real, f, keep, rap->room_step, rap->room_gran);
             if (lo > rap->room_lo) {   // whole chunks of the free bytes: a block goes back only when every chunk it touches can be backed
-                rap->room_lo_want = lo;
+                room_ask(*rap, lo);
                 room_shrink(g_cache, *rap);
             }
         }
@@ -13577,7 +13583,7 @@ bool llama_moe_cache_room_oom_fork(int cuda_device) {
             LLAMA_LOG_ERROR("moe-cache: CUDA's own memory ran out on %s with its room at its most (%.0f MiB of the pool's tail)\n", ggml_backend_dev_name(ap.dev), cur / 1048576.0);
             return false;
         }
-        ap.room_lo_want = room_edge_down(ap, ap.tail_real - next);
+        room_ask(ap, room_edge_down(ap, ap.tail_real - next));
         LLAMA_LOG_WARN("moe-cache: CUDA's own memory ran out on %s: its room grows %.0f -> %.0f MiB of the pool's tail before the next graph runs\n",
                 ggml_backend_dev_name(ap.dev), cur / 1048576.0, (ap.tail_real - ap.room_lo_want) / 1048576.0);
         return true;

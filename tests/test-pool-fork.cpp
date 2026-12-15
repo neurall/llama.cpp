@@ -829,6 +829,29 @@ static void test_range_async() {
         report("the pool map: its region bounds have one writer (pool_map_set), the build and the floor's trial aside", bad.empty() && n_bound >= 9,
                bad.empty() ? fmt("%d writes", n_bound) : bad);
         bad.clear();
+        // CUDA's room is asked through room_ask (applied by room_apply, given back by room_shrink); a block's owner changes only in the ledger's functions
+        // (llama-poolalloc-fork.h) and the layer doors pool_take, pool_release and cls_claim (kv_convert_run freed stray lent blocks by hand, outside the home too)
+        int n_room = 0, n_own = 0;
+        for (size_t at = mc.find("room_lo_want"); at != std::string::npos; at = mc.find("room_lo_want", at + 1)) {
+            size_t e = at + 12; while (mc[e] == ' ') { ++e; }
+            if (!(mc[e] == '=' && mc[e + 1] != '=')) { continue; }
+            size_t q = at; while (q > 0 && mc[q - 1] == ' ') { --q; }
+            if (q > 0 && mc[q - 1] == ',') { continue; }   // the field's declaration (size_t ..., room_lo_want = 0, ...)
+            const std::string f = fn_at(mc, at, body);
+            n_room++;
+            if (f != "room_ask" && f != "room_apply" && f != "room_shrink" && f != "llama_moe_cache_init_fork") { bad += " room_lo_want in " + f; }
+        }
+        for (size_t at = mc.find("owner["); at != std::string::npos; at = mc.find("owner[", at + 1)) {
+            size_t e = mc.find(']', at); if (e == std::string::npos) { break; }
+            ++e; while (mc[e] == ' ') { ++e; }
+            if (!(mc[e] == '=' && mc[e + 1] != '=')) { continue; }
+            const std::string f = fn_at(mc, at, body);
+            n_own++;
+            if (f != "pool_take" && f != "pool_release" && f != "cls_claim" && f != "llama_moe_cache_init_fork") { bad += " owner[] in " + f; }
+        }
+        report("the pool map: CUDA's room has one asker (room_ask), block owners change in the ledger's doors only", bad.empty() && n_room >= 3 && n_own >= 3,
+               bad.empty() ? fmt("%d room writes, %d owner writes", n_room, n_own) : bad);
+        bad.clear();
         if (gb.find("ggml_rampool_use_fork(") != std::string::npos || gb.find("ggml_rampool_get_fork(") != std::string::npos) { bad += " a bare pool source in ggml-backend.cpp"; }
         const size_t ca = gb.find("enum ggml_status ggml_backend_sched_graph_compute_async(");
         if (ca == std::string::npos) { bad += " no compute_async"; } else { fn_at(gb, ca + 20, body); if (body.find("ggml_rampool_async_flush_fork()") == std::string::npos) { bad += " compute_async does not flush"; } }
