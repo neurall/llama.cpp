@@ -2382,6 +2382,40 @@ static void test_regress_zone_one_writer() {
     report("after the move ends a copy is not covered", !rg.moving_covers(&k1, 150, 200));
 }
 
+static void test_gate_view() {
+    printf("Testing the gate's published view (the upload workers read it without a lock while the decode thread writes):\n");
+    struct P { size_t kv_start = 0, kv_fixed = 0, kv_h = 0, kv_row = 0, room_lo = 0, room_lo_want = 0, room_max = 0, tail_real = 0; };
+    P ap; ap.kv_start = 100; ap.kv_fixed = 10; ap.kv_h = 4; ap.kv_row = 5; ap.room_lo = ap.room_lo_want = 900; ap.room_max = 200; ap.tail_real = 1000;
+    poolx_gate_view g;
+    poolx_gate_publish(g, ap);
+    size_t rlo = 0, rhi = 0;
+    report("a copy in the zone is refused", poolx_gate_kind(poolx_gate_read(g), 110, 120, &rlo, &rhi) != nullptr && rlo == 100 && rhi == 130);
+    report("a copy between the zone and the room passes", poolx_gate_kind(poolx_gate_read(g), 200, 300, &rlo, &rhi) == nullptr);
+    ap.room_lo_want = 250;   // room_ask: CUDA asked for more, the room's blocks are refused before they change owner
+    report("an ask not published yet is not seen", poolx_gate_kind(poolx_gate_read(g), 260, 270, &rlo, &rhi) == nullptr);
+    poolx_gate_publish(g, ap);
+    report("a published ask is refused at once", poolx_gate_kind(poolx_gate_read(g), 260, 270, &rlo, &rhi) != nullptr && rlo == 250);
+    poolx_gate_view c = g;   // the pools' vector grows while it is built
+    report("a copied view reads the same", poolx_gate_read(c).room_lo_want == 250 && poolx_gate_read(c).kv_h == 4);
+    // a writer moves every field together (each record's fields are k-derived); a reader never sees fields of two records
+    auto rec = [](size_t k) { P q; q.kv_start = k; q.kv_fixed = k + 1; q.kv_h = k + 2; q.kv_row = k + 3; q.room_lo = k + 4; q.room_lo_want = k + 5; q.room_max = k + 6; q.tail_real = k + 7; return q; };
+    poolx_gate_publish(g, rec(999));   // the reader may start before the writer's first record: it reads this one
+    std::atomic<bool> stop{false};
+    std::atomic<long> mixed{0}, reads{0};
+    std::thread rd([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            const poolx_gate_snap r = poolx_gate_read(g);
+            const size_t k = r.kv_start;
+            if (r.kv_fixed != k + 1 || r.kv_h != k + 2 || r.kv_row != k + 3 || r.room_lo != k + 4 || r.room_lo_want != k + 5 || r.room_max != k + 6 || r.tail_real != k + 7) { mixed++; }
+            reads++;
+        }
+    });
+    for (size_t k = 1000; k < 201000; ++k) { poolx_gate_publish(g, rec(k)); }
+    while (reads.load() < 1000) { std::this_thread::yield(); }
+    stop = true; rd.join();
+    report("a reader never sees two records mixed", mixed.load() == 0);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -2431,6 +2465,7 @@ int main(int argc, char ** argv) {
     test_regress_guard_owner();
     test_regress_zone_one_writer();
     test_bounds_one_record();
+    test_gate_view();
     n_failed += test_ring_grows();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);

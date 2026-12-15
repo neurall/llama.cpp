@@ -511,6 +511,7 @@ struct moe_cache {
         size_t                span_full = 0;    // the lend's reach without a KV zone
         size_t                kv_row   = 0;     // bytes of one combined cell (the sum of the growing records' rows)
         size_t                kv_fixed = 0;     // bytes of the fixed records (fewer cells than the largest record, e.g. MiMo's sliding-window cache: laid out at full size, first in the zone)
+        poolx_gate_view       gate;             // what pool_gate reads, published by the writers of the fields below (llama-poolalloc-fork.h)
         size_t                kv_start = 0;     // where the zone starts (the lend's reach): moves only when a graph needs more lend than ever before
         size_t                kv_h     = 0;     // cells the zone backs (the horizon)
         size_t                kv_step  = 10240; // horizon step (from the layer pattern, llama_kv_cache)
@@ -1677,6 +1678,7 @@ static void pool_map_write_locked(moe_cache * mc, moe_cache::alias_pool & ap, co
         ps.cs_tail_lo = poolx_bounds_tail_lo(rc, b);
         if (rc.members > 0) { ps.ring_hi = poolx_bounds_ring_hi(rc, b); }   // a foreign class's grid is its own card's
     }
+    poolx_gate_publish(ap.gate, ap);
 }
 static bool pool_map_set(moe_cache * mc, moe_cache::alias_pool & ap, const poolx_bounds & b, const char * who) {
     if (const char * why = pool_map_check(ap, b)) {
@@ -3921,7 +3923,7 @@ static void pool_move_end(const moe_cache::alias_pool & ap) {
 static std::atomic<int64_t> g_gate_refused{0};
 static bool pool_gate(const moe_cache::alias_pool & ap, size_t lo, size_t hi, const char * who) {
     size_t rlo = 0, rhi = 0;
-    const char * kind = poolx_gate_kind(ap, lo, hi, &rlo, &rhi);   // no allocation, no string compares: this runs for every upload
+    const char * kind = poolx_gate_kind(poolx_gate_read(ap.gate), lo, hi, &rlo, &rhi);   // no lock, no allocation, no string compares: this runs for every upload
     if (!kind) { return true; }
     if ((g_gate_refused++ & 63) == 0) {
         LLAMA_LOG_WARN("pool-gate: refused %s [%.3f, %.3f) MiB on %s: it reaches the %s [%.3f, %.3f) MiB (%lld refused)\n", who, lo / 1048576.0, hi / 1048576.0,
@@ -7664,6 +7666,7 @@ static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo
                            size_t & n_take, size_t & n_give, size_t & n_evict, bool blocks = true) {   // blocks false: the pool is being built (no zone, no owner tables yet)
     const size_t lo_old = ap.kv_start, h_old = ap.kv_h;
     ap.kv_start = lo; ap.kv_fixed = F; ap.kv_row = R; ap.kv_h = h;
+    poolx_gate_publish(ap.gate, ap);   // the gate refuses the zone's blocks from here on, before they change owner
     const size_t hi = poolx_kv_end(ap);
     GGML_ASSERT((blocks || !poolx_kv_on(ap)) && "kv_zone_commit: a zone laid out before the pool's owner tables");
     if (blocks) { kv_blocks_apply(mc, ap, lo, hi, true, true, n_take, n_give, n_evict); }
@@ -9656,6 +9659,7 @@ static void room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg, i
 static void room_ask(moe_cache::alias_pool & ap, size_t lo) {
     GGML_ASSERT(lo >= ap.vol_lo && lo <= ap.tail_real && "moe-cache: CUDA's room asked outside the tail area");
     ap.room_lo_want = lo;
+    poolx_gate_publish(ap.gate, ap);
 }
 static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) {
     bool any = false;
@@ -9665,7 +9669,7 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
             continue;
         }
         auto fn = (room_set_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_set_room_fork");
-        if (!fn) { ap.room_lo_want = ap.room_lo; continue; }
+        if (!fn) { ap.room_lo_want = ap.room_lo; poolx_gate_publish(ap.gate, ap); continue; }
         if (!synced && sched) { ggml_backend_sched_synchronize(sched); synced = true; }
         const size_t was = ap.room_lo;
         size_t nt = 0, ng = 0, ne = 0, nd = 0, n_pub = 0, n_moved = 0;
@@ -9688,10 +9692,11 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
         size_t f0 = 0, f1 = 0, tb = 0;
         ggml_backend_dev_memory(ap.dev, &f0, &tb);
         const size_t u = fn(ap.buf, ap.room_vsz - ap.room_lo_want);
-        if (u == SIZE_MAX) { ap.room_lo_want = ap.room_lo; continue; }
+        if (u == SIZE_MAX) { ap.room_lo_want = ap.room_lo; poolx_gate_publish(ap.gate, ap); continue; }
         GGML_ASSERT(ap.room_vsz - u >= ap.room_lo_want && "moe-cache: CUDA's room grew with unmapped bytes below it (they would stay in the cache)");
         ggml_backend_dev_memory(ap.dev, &f1, &tb);
         ap.room_lo = ap.room_lo_want;
+        poolx_gate_publish(ap.gate, ap);
         ap.room_unmapped = u;
         any = true;
         g_room_check = true;
@@ -9752,6 +9757,7 @@ static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
     size_t nt = 0, ng = 0, ne = 0;
     kv_blocks_apply(mc, ap, lo, ap.tail_real, false, true, nt, ng, ne, POOLX_ROOM);
     ap.room_lo = ap.room_lo_want = lo;
+    poolx_gate_publish(ap.gate, ap);
     LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: %.0f -> %.0f MiB of the pool's tail (%zu blocks back to the cache), %.0f MiB of VRAM still CUDA's\n",
             ggml_backend_dev_name(ap.dev), (ap.tail_real - was) / 1048576.0, (ap.tail_real - ap.room_lo) / 1048576.0, ng, u / 1048576.0);
 }
@@ -15273,6 +15279,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         LLAMA_LOG_WARN("moe-cache: pool-v2 on %s: the heap [0, %.0f) MiB kept as a shadow of the size classes (every expert's place, the lent, zone and room "
                                 "blocks), checked against them once a call; it places nothing yet\n", ggml_backend_buft_name(buft), ap.tail_real / 1048576.0);
                     }
+                    poolx_gate_publish(ap.gate, ap);
                     mc->alias.push_back(ap);
                 }
                 for (auto * b : ubufs) { mc->bufs.push_back(b); }

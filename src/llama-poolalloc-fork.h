@@ -661,6 +661,44 @@ template <class P> static const char * poolx_gate_kind(const P & ap, size_t lo, 
     return nullptr;
 }
 
+// The gate's inputs as the upload workers read them, without a lock (ThreadSanitizer, tsan_preheat 2026-12-15: pool_gate read kv_start, room_lo and tail_real
+// while the decode thread's kv_zone_commit and room_lend wrote them). The map's writers, all on the decode thread (pool_map_write_locked, kv_zone_commit,
+// room_ask, room_apply, room_shrink, the build), publish after each change; a reader takes a consistent copy (a sequence lock: an odd count is a write under
+// way, a count that moved while it read means read again). An upload pays a few loads; a write, two stores more.
+struct poolx_gate_snap { size_t kv_start = 0, kv_fixed = 0, kv_h = 0, kv_row = 0, room_lo = 0, room_lo_want = 0, room_max = 0, tail_real = 0; };
+struct poolx_gate_view {
+    std::atomic<uint32_t> seq{0};
+    std::atomic<size_t>   v[8] = {};
+    poolx_gate_view() = default;
+    poolx_gate_view(const poolx_gate_view & o) { copy_from(o); }   // the pools' vector grows only while it is built, before any upload
+    poolx_gate_view & operator=(const poolx_gate_view & o) { copy_from(o); return *this; }
+    void copy_from(const poolx_gate_view & o) {
+        seq.store(o.seq.load(std::memory_order_relaxed) & ~1u, std::memory_order_relaxed);
+        for (int i = 0; i < 8; ++i) { v[i].store(o.v[i].load(std::memory_order_relaxed), std::memory_order_relaxed); }
+    }
+};
+template <class P> static void poolx_gate_publish(poolx_gate_view & g, const P & ap) {
+    const size_t x[8] = { ap.kv_start, ap.kv_fixed, ap.kv_h, ap.kv_row, ap.room_lo, ap.room_lo_want, ap.room_max, ap.tail_real };
+    const uint32_t s = g.seq.load(std::memory_order_relaxed);
+    g.seq.store(s + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    for (int i = 0; i < 8; ++i) { g.v[i].store(x[i], std::memory_order_relaxed); }
+    g.seq.store(s + 2, std::memory_order_release);
+}
+static inline poolx_gate_snap poolx_gate_read(const poolx_gate_view & g) {
+    for (;;) {
+        const uint32_t s0 = g.seq.load(std::memory_order_acquire);
+        size_t x[8];
+        for (int i = 0; i < 8; ++i) { x[i] = g.v[i].load(std::memory_order_relaxed); }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (!(s0 & 1u) && g.seq.load(std::memory_order_relaxed) == s0) {
+            poolx_gate_snap r;
+            r.kv_start = x[0]; r.kv_fixed = x[1]; r.kv_h = x[2]; r.kv_row = x[3]; r.room_lo = x[4]; r.room_lo_want = x[5]; r.room_max = x[6]; r.tail_real = x[7];
+            return r;
+        }
+    }
+}
+
 // ---- range use counts -------------------------------------------------------------------------------------------------------------------------
 // Use counts per byte range (replaces a lock per buffer): everyone who touches a range of a card's pool - an upload DMA (w), a keep-hot copy (w), a graph reading the lend -
 // enters it first and leaves it when its DMA has finished. A mover (zone resize + row move) first announces its range, which holds new entrants back, then waits until no
