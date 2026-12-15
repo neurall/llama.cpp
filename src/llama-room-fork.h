@@ -42,3 +42,7 @@ static inline std::vector<int32_t> room_preheat_sizes(uint32_t n_ubatch) {
     v.insert(v.end(), { 2, 1, 1 });
     return v;
 }
+// The tail area may shrink once every class the preheat ran is seen (each twice: kernels and CUDA graphs loaded); classes met later do not hold it back.
+static inline bool room_preheat_ready(const std::vector<int64_t> & preheat, const std::vector<int64_t> & seen) {
+    return !preheat.empty() && std::all_of(preheat.begin(), preheat.end(), [&](int64_t c) { return std::find(seen.begin(), seen.end(), c) != seen.end(); });
+}

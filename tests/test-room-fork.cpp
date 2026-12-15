@@ -69,6 +69,12 @@ int main() {
         calls.insert(calls.end(), a.begin(), a.end());
         for (int32_t n : calls) { const int64_t c = poolx_room_class(n); if (std::find(seen.begin(), seen.end(), c) == seen.end() && std::none_of(pend.begin(), pend.end(), [&](const poolx_room_lent & q) { return q.cls == c; })) { pend.push_back({ c, 0 }); } ran = { c }; poolx_room_after_call(pend, seen, ran); }
         check(pend.empty() && seen.size() == 3, "preheat: every class seen, nothing pending after it");
+        std::vector<int64_t> pre;
+        for (int32_t n : a) { if (std::find(pre.begin(), pre.end(), poolx_room_class(n)) == pre.end()) { pre.push_back(poolx_room_class(n)); } }
+        check(room_preheat_ready(pre, seen), "preheat: ready once its classes are seen");
+        pend.push_back({ 4, 1 });   // the 4-token call each request makes, seen only after request 2
+        check(room_preheat_ready(pre, seen), "preheat: a class met later does not hold the shrink back");
+        check(!room_preheat_ready(pre, { 1, 2 }) && !room_preheat_ready({}, seen), "preheat: not ready before the prompt class is seen, nor without a preheat");
     }
     fprintf(stderr, "rule:\n");
     const int n_new = failed(start_rule, plan_rule);
