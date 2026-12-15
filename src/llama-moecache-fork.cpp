@@ -9694,7 +9694,10 @@ static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
 // and the blocks behind the old start join the lend, the KV zone and the ring like any other: tail_end, span_full and each class's ring_hi move up, and the ring
 // floor is computed again before the next prompt call (cs_rest). Called between calls (the VRAM watch), with CUDA's room given back already. Not with pool v2.
 static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t held, size_t grow) {
-    if (mc->v2.on || ap.room_step == 0 || ap.room_max == 0 || ap.vol_lo != ap.room_base) { return; }   // once: the probe's area only
+    // off by default, --moe room-shrink=1 runs it: every prompt pass after the shrink ran its MoE x3 (qni4 12k on two cards 2026-12-15: 2689 -> 1714 i/s; the
+    // shrink fired after request 2 without the preheat, before request 1 with it), cause not known yet
+    static const bool on = [] { const char * v = moe_opt("room-shrink"); return v && atoi(v) != 0; }();
+    if (!on || mc->v2.on || ap.room_step == 0 || ap.room_max == 0 || ap.vol_lo != ap.room_base) { return; }   // once: the probe's area only
     const size_t area = ap.tail_real - ap.vol_lo, want = room_area_after_preheat(held, grow, area, ap.room_step);
     const size_t lo = want >= area ? ap.vol_lo : ap.room_base + (ap.tail_real - want - ap.room_base) / ap.room_step * ap.room_step;   // the area's own block grid
     static const char * const why[] = { "CUDA's use plus its largest growth fills the area", "CUDA holds more than that now", "a lend asked for more" };
