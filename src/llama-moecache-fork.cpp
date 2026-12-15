@@ -513,6 +513,8 @@ struct moe_cache {
         size_t                kv_zhi   = 0, kv_last_cells = 0;   // the zeroed pad window ends here; the cells at the last zeroing
         std::map<int32_t, size_t> need_tok;     // the most a graph of n tokens borrowed from the start of the buffer (graph + scratch + staging slots)
         std::map<int32_t, uint32_t> need_out;   // the output rows (logits) that pass held when its size was measured (need_for_call)
+        std::map<int32_t, double> need_room;    // the room that graph had (lend potential at its cells less the copies and the draft): the conditions it ran under
+        std::map<int32_t, size_t> need_base;    // what lay in front of that graph (base_off: the dense split's copies), left out by the pass cap (ppx_own_bytes)
         std::map<int32_t, size_t> need_cells;   // the cells in use when that most was measured (the graph's inputs grow with them: need_at_cells)
         std::set<int32_t>     need_est;         // the sizes of need_tok that are start-up estimates (measure-only reserves), not graphs that ran: a lend replaces them
         std::pair<uint32_t, size_t> ahead { 0, 0 };   // the pipeline: the lend a pass of .first tokens needs at the call's last cells (llama_moe_cache_call_lend_fork)
@@ -7691,6 +7693,8 @@ static void poison_free_blocks(moe_cache * mc, const moe_cache::alias_pool & ap)
 }
 
 static std::map<int32_t, size_t>::const_iterator need_exact(const moe_cache::alias_pool & ap, int32_t n_tokens);   // below
+static size_t need_own(const moe_cache::alias_pool & ap, int32_t n, size_t start);   // below
+static size_t front_b(const moe_cache::alias_pool & ap);                             // below
 static constexpr size_t KVZ_LAID = (size_t) -2;   // kv_zone_offsets / kv_records_as: each ring at the rows it is laid out with (kvt_run::laid)
 static void kv_zone_offsets(std::vector<moe_cache::alias_pool::kvt_run> & kvt, size_t & F, size_t & R, size_t h = (size_t) -1);   // below: the records' places in the zone at a horizon
 static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size_t l, size_t cells, bool dry, size_t lend_min = 0, const std::vector<size_t> * ring_want = nullptr) {
@@ -7887,7 +7891,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         if (n_tokens > 0) {
             const auto it = need_exact(ap, n_tokens);   // (not a start-up estimate once graphs that ran rule: its lend would push the zone past what the pass leaves)
             if (it != ap.need_tok.end()) {
-                const size_t nb = kv_lend_round(ap, need_at_cells(ap, n_tokens, it->second, eff));
+                const size_t nb = kv_lend_round(ap, (size_t) ppx_at_start((double) need_own(ap, n_tokens, need_at_cells(ap, n_tokens, it->second, eff)), front_b(ap)));
                 lr = std::max(lr, nb); lend_min = std::max(lend_min, nb);
             }
         }
@@ -8283,14 +8287,22 @@ static bool need_real_only(const moe_cache::alias_pool & ap) {
     for (const auto & kv : ap.need_tok) { if (kv.first >= 512 && !ap.need_est.count(kv.first)) { return true; } }
     return false;
 }
-static std::vector<std::pair<int32_t, size_t>> need_pts(const moe_cache::alias_pool & ap, size_t cells) {
+// need_tok holds what a graph lent from the pool start (the lend the next graph of that size gets before it is built); the fits take its own bytes (ppx_own_pt):
+// the copies in front of it when it was measured (need_base) come off here, once, and each consumer adds what lies in front of the graph it plans (front_b)
+static size_t need_own(const moe_cache::alias_pool & ap, int32_t n, size_t start) {
+    const auto bi = ap.need_base.find(n);
+    return ppx_own_bytes(start, bi != ap.need_base.end() ? bi->second : 0);
+}
+static std::vector<ppx_own_pt> need_pts(const moe_cache::alias_pool & ap, size_t cells) {
     const bool real = need_real_only(ap);
-    std::vector<std::pair<int32_t, size_t>> pts;
+    std::vector<ppx_own_pt> pts;
     for (const auto & kv : ap.need_tok) {
-        if (kv.first >= 64 && !(real && ap.need_est.count(kv.first))) { pts.push_back({ kv.first, need_at_cells(ap, kv.first, need_for_call(ap, kv.first, kv.second), cells) }); }
+        if (kv.first >= 64 && !(real && ap.need_est.count(kv.first))) { pts.push_back({ kv.first, need_own(ap, kv.first, need_at_cells(ap, kv.first, need_for_call(ap, kv.first, kv.second), cells)) }); }
     }
     return pts;
 }
+// what lies in front of the next prompt graph on this card: the dense split's copies when that graph splits, else nothing
+static size_t front_b(const moe_cache::alias_pool & ap) { return llama_dsplit_cur_fork() == 1 ? ap.mirror_b : 0; }
 // the size measured for exactly n tokens, or need_tok.end() (an estimate does not count once real sizes rule)
 static std::map<int32_t, size_t>::const_iterator need_exact(const moe_cache::alias_pool & ap, int32_t n_tokens) {
     const auto it = ap.need_tok.find(n_tokens);
@@ -8301,12 +8313,12 @@ static size_t kv_prompt_lend0(const moe_cache::alias_pool & ap, int32_t n_pass =
     const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
     size_t cells = 0;
     for (auto & q : ap.kvt) { if (!q.fixed) { cells = std::max(cells, q.rows ? q.rows() : 0); } }
-    const std::vector<std::pair<int32_t, size_t>> pts = need_pts(ap, cells);
+    const std::vector<ppx_own_pt> pts = need_pts(ap, cells);
     const size_t dpc = ap.kv_lend_pc_dec * ap.dec_cells;
     size_t lend = ap.dec_need > dpc ? ap.dec_need - dpc : 0;   // no prompt graph seen yet: a decode graph's (measured)
-    double a = 0.0, b = 0.0;
-    if (ppx_lend_line(pts, a, b)) {
-        const size_t l64 = (size_t) (a + (double) std::max(64, n_pass) * b), pcc = ap.kv_lend_pc * cells;
+    ppx_own_line l;
+    if (ppx_lend_line(pts, l)) {
+        const size_t l64 = (size_t) ppx_at_start(l.own((double) std::max(64, n_pass)), front_b(ap)), pcc = ap.kv_lend_pc * cells;
         lend = std::max(lend, l64 > pcc ? l64 - pcc : 0);
     }
     (void) bmax;
@@ -9084,8 +9096,9 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
         size_t cells = n_call;
         for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n_call); } }
         size_t est = 0;
-        if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) { est = need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells); }
-        else { double a = 0.0, b = 0.0; if (ppx_lend_line(need_pts(ap, cells), a, b)) { est = (size_t) (a + b * (double) n_pass); } }
+        if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) {   // (from the pool start, as measured: the lend this size gets)
+            est = (size_t) ppx_at_start((double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells)), front_b(ap));
+        } else { ppx_own_line l; if (ppx_lend_line(need_pts(ap, cells), l)) { est = (size_t) ppx_at_start(l.own((double) n_pass), front_b(ap)); } }
         mc->alias[i].ahead = { n_pass, est };
         mc->alias[i].ahead_cells = cells;
         mc->alias[i].ahead_prev  = { 0, 0 };
@@ -9108,10 +9121,10 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
 // sizes gave less than the 121.6 MiB the 512 graph borrows, the zone was cut to 1481 under a read of 1536 cells)
 static size_t kvt_lend_at(moe_cache::alias_pool & ap, uint32_t n_tokens, size_t c) {
     const auto ex = need_exact(ap, (int32_t) n_tokens);
-    if (ex != ap.need_tok.end()) { return kv_lend_round(ap, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), c)); }
-    double a = 0.0, b = 0.0;
-    if (!ppx_lend_line(need_pts(ap, c), a, b)) { return kv_lend_round(ap, ap.dec_need); }
-    return kv_lend_round(ap, (size_t) (a + (double) n_tokens * b));   // on the block edge the zone starts on
+    if (ex != ap.need_tok.end()) { return kv_lend_round(ap, (size_t) ppx_at_start((double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), c)), front_b(ap))); }
+    ppx_own_line l;
+    if (!ppx_lend_line(need_pts(ap, c), l)) { return kv_lend_round(ap, ap.dec_need); }
+    return kv_lend_round(ap, (size_t) ppx_at_start(l.own((double) n_tokens), front_b(ap)));   // on the block edge the zone starts on
 }
 // the most cells (whole pads) a pass of n_tokens leaves room for on this card: a zone of c cells in ONE gap behind THE LEND OF THIS PASS AT c CELLS, and the pool
 // holding lend + zone up to the experts' floor. Not at the decode lend or the 64-token lend: the pass the call really runs borrows more, and fewer gaps hold the zone
@@ -9176,9 +9189,10 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
                 const size_t want = kvz_read_cells(used + n_tokens, pad);
                 if (lo * pad < want) {
                     const size_t lend = lend_at(want);
-                    double a = 0.0, b = 0.0;
+                    ppx_own_line l;
                     const auto pts = need_pts(ap, want);
-                    ppx_lend_line(pts, a, b);
+                    ppx_lend_line(pts, l);
+                    const double a = l.a, b = l.b;   // (own bytes; the lend above is from the pool start)
                     LLAMA_LOG_WARN("moe-cache: kv-tail %s: a %u-token pass ending at %zu cells is refused: its graph is sized %.1f MiB (%s; %zu sizes measured, %.1f MiB + %.4f MiB per token), "
                             "the KV zone %.1f MiB, the experts' floor at %.1f MiB, the gap behind the graph holds %zu cells; %zu cells fit\n",
                             ggml_backend_dev_name(ap.dev), n_tokens, want, lend / 1048576.0, need_exact(ap, (int32_t) n_tokens) != ap.need_tok.end() ? "measured at this size" : "from the line",
@@ -9450,15 +9464,15 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
             for (int32_t b = 0; b < sg.n; ++b) { pool += sg.B; if (ps.owner[b] >= 0) { held += sg.B; } }
         }
         const auto it = need_exact(ap, (int32_t) n_pass);
-        size_t lend = it != ap.need_tok.end() ? need_at_cells(ap, (int32_t) n_pass, it->second, (size_t) n_ctx) : SIZE_MAX;
+        size_t lend = it != ap.need_tok.end() ? (size_t) ppx_at_start((double) need_own(ap, (int32_t) n_pass, need_at_cells(ap, (int32_t) n_pass, it->second, (size_t) n_ctx)), front_b(ap)) : SIZE_MAX;
         const size_t kv   = kvz_zone_bytes(ap, (size_t) n_ctx);
         // a pass size no graph measured: the line through the measured passes at n_ctx cells (the lend the pass planner reads, ppx_lend_line). The pipeline runs the stock
         // tuner's passes (2048 up), not the cache path's largest, so the room it needs is the line at that size (Qwen3.6 262144 cells: 16384 tokens 46 GiB, 2048 about 6 GiB)
-        double la = 0.0, lb = 0.0;
-        const bool line = ppx_lend_line(need_pts(ap, (size_t) n_ctx), la, lb);
-        if (lend == SIZE_MAX && line) { lend = (size_t) (la + lb * (double) n_pass); }
-        if (max_pass && line) {   // the largest pass this card's pool lends beside its experts and the KV of the whole context, in steps of 256 tokens
-            const uint32_t mp = llama_pipe_max_pass((double) pool, (double) held, (double) kv, (double) ap.draft_c, la, lb);
+        ppx_own_line l;
+        const bool line = ppx_lend_line(need_pts(ap, (size_t) n_ctx), l);
+        if (lend == SIZE_MAX && line) { lend = (size_t) ppx_at_start(l.own((double) n_pass), front_b(ap)); }
+        if (max_pass && line) {   // the largest pass this card's pool lends beside its experts and the KV of the whole context, in steps of 256 tokens (the copies in front with the draft)
+            const uint32_t mp = llama_pipe_max_pass((double) pool, (double) held, (double) kv, (double) (ap.draft_c + front_b(ap)), l.a, l.b);
             *max_pass = *max_pass == 0 ? mp : std::min(*max_pass, mp);
         }
         const bool   shrt = lend == SIZE_MAX || held + kv + lend + ap.draft_c > pool;
@@ -9479,8 +9493,9 @@ void llama_moe_cache_alias_refused_fork(uint32_t n_tokens) {
         for (const auto & ap : g_cache->alias) {
             size_t cells = 0;
             for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); } }
-            double la = 0.0, lb = 0.0;
-            const bool line = ppx_lend_line(need_pts(ap, cells), la, lb);
+            ppx_own_line l;
+            const bool line = ppx_lend_line(need_pts(ap, cells), l);
+            const double la = ppx_at_start(l.a, front_b(ap)), lb = l.b;   // from the pool start, as the buffer lent below
             const auto ex = need_exact(ap, (int32_t) n_tokens);
             LLAMA_LOG_WARN("moe-cache: refused graph on %s: %u tokens at %zu cells; estimated lend %.1f MiB (%s, %zu sizes measured, mask bytes per token per cell %.2f), buffer lent %.1f MiB\n",
                     ggml_backend_dev_name(ap.dev), n_tokens, cells,
@@ -9854,11 +9869,15 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 LLAMA_LOG_WARN("moe-cache: lend %s: %d tokens at %zu cells: graph %.1f MiB + CUDA scratch %.1f MiB behind %.1f MiB, staging %.1f MiB (this size so far %.1f MiB at %zu cells)\n", ggml_backend_dev_name(ap.dev), n_tokens, cells_now,
                         peak / 1048576.0, scratch / 1048576.0, ap.base_off / 1048576.0, stage / 1048576.0, nt / 1048576.0, ap.need_cells.count(n_tokens) ? ap.need_cells[n_tokens] : (size_t) 0);
             }
-            if (stage_off >= nt) { ap.need_cells[n_tokens] = cells_now; ap.need_out[n_tokens] = g_pass_out.load(); }
+            if (stage_off >= nt) { ap.need_cells[n_tokens] = cells_now; ap.need_out[n_tokens] = g_pass_out.load(); ap.need_base[n_tokens] = ap.base_off;
+                                ap.need_room[n_tokens] = (double) kv_lend_potential(ap, std::max<size_t>(cells_now, ap.kv_h)) - (double) (ap.draft_c + ap.mirror_b); }
             nt = std::max(nt, stage_off);
             if (n_tokens >= 64 && llama_dsplit_cur_fork() == 1) {   // a split graph: its size under its layout too (need_lay)
+                // the graph's own bytes, without the dense split's copies in front of it (base_off): pp_cap_to_pool charges those as mirror_b, and with them in the
+                // points too the copies counted twice (Qwen3.6 squeezed pf60k request 2: fixed part 936 MB against 700 MB of room, 531 passes of 64 tokens, 337 s)
+                const size_t own = ppx_own_bytes(stage_off, ap.base_off);
                 auto & e = ap.need_lay[llama_dsplit_helpers_experts_fork(n_tokens) ? 1 : 0][n_tokens];
-                if (stage_off >= e.first) { e = { stage_off, cells_now }; }
+                if (own >= e.first) { e = { own, cells_now }; }
             }
         }
         // the lend takes whole blocks: a graph of need_b bytes holds ceil(need_b / bmax) * bmax of the buffer (the largest size class), so it reaches the KV zone when THAT passes the
@@ -19609,6 +19628,13 @@ double llama_moe_cache_resident_frac_fork(int il, ggml_backend_dev_t dev) {
 }
 
 // bulk planners (dense split, stream, mix) get the probed link maximum: gbs_link becomes the per-expert upload average in decode (19 vs 26.7 GB/s on PC1 x16)
+double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev);
+// the link's rate for pricing: measured, else the slowest other measured link (ppx_rate_known), -1 when none is measured
+static double link_gbs_known(moe_cache * mc, ggml_backend_dev_t dev) {
+    std::vector<double> others;
+    if (mc) { for (int k = 0; k < mc->n_links; ++k) { if (mc->link_dev[k] != dev) { others.push_back(llama_moe_cache_link_gbs_fork(mc->link_dev[k])); } } }
+    return ppx_rate_known(llama_moe_cache_link_gbs_fork(dev), others);
+}
 double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev) {
     for (const auto & e : g_early_gbs) {
         if (e.first == dev && e.second > 0) {
@@ -22541,11 +22567,11 @@ double llama_moe_cache_pass_upload_ms_fork(uint32_t n_tokens, uint32_t n_used, u
 static uint32_t pp_record(moe_cache * mc, uint32_t n, uint32_t ub) {
     double U = 0.0;
     if (mc->n_links > 0 && mc->link_dev[0]) {
-        const double gbs = llama_moe_cache_link_gbs_fork(mc->link_dev[0]);
         double E = 0.0, R = 0.0;
         pp_expert_bytes(mc, mc->link_dev[0], E, R);
-        U = gbs > 0.0 ? std::max(0.0, E - R) / (gbs * 1e3) : 0.0;
-        if (pp_no_staging()) { U *= cs_share(mc); }   // an expert split's cards upload their shares side by side (as in pp_plan)
+        U = ppx_upload_us(E - R, link_gbs_known(mc, mc->link_dev[0]));
+        if (U < 0.0) { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); U = g_pp_U_us; }   // no rate measured: the upload stays what it was (never a free upload)
+        else if (pp_no_staging()) { U *= cs_share(mc); }   // an expert split's cards upload their shares side by side (as in pp_plan)
     }
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     pp_add(n, ub, U, -1);
@@ -22580,7 +22606,7 @@ static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prom
     if (ap.need_tok.empty()) { return seeded(); }
     // every measured size at the cells this call ends at (need_at_cells): the fit below then includes the masks' growth with the context
     const bool real_only = need_real_only(ap);   // (need_pts: the start-up estimates leave the fit once a prompt-sized pass ran)
-    std::vector<std::pair<int32_t, size_t>> pts = need_pts(ap, cells_end);
+    std::vector<ppx_own_pt> pts = need_pts(ap, cells_end);   // own bytes: the copies in front are charged once below, as mirror_b
     if (pts.empty()) { return seeded(); }
     // a split call: the sizes of the layout its passes run with (the helpers' experts or not, as the split controller has them for a pass of ub tokens), when two
     // of them ran; need_tok keeps the larger of both per size, and one line through two layouts' sizes made the fixed part 1.8 GB (staged 128k: cap 64, 666 t/s)
@@ -22588,19 +22614,20 @@ static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prom
     if (lay_fit) {
         pts.clear();
         for (const auto & kv : ap.need_lay[llama_dsplit_helpers_experts_fork((int64_t) ub) ? 1 : 0]) {
-            pts.push_back({ kv.first, need_at_cells(ap, kv.first, kv.second.first, cells_end, kv.second.second) });
+            pts.push_back({ kv.first, need_at_cells(ap, kv.first, kv.second.first, cells_end, kv.second.second) });   // (need_lay holds own bytes)
         }
     }
     // graph bytes = a + b x tokens through every measured size at the cells this call ends at (ppx_lend_line: least squares, the slope never above the least
     // bytes per token measured; GLM 3.0's passes of 8995 and 8973 tokens, then 6552 and 6554, gave slopes of noise: passes capped to 96 tokens, 239 of them)
-    double a = 0.0, b = 0.0;
-    if (!ppx_lend_line(pts, a, b)) { return ub; }
+    ppx_own_line l;
+    if (!ppx_lend_line(pts, l)) { return ub; }
+    const double a = l.a, b = l.b;
     // Past the largest measured size the line is an extrapolation from small graphs (a cold start measures 64-512-token calibration graphs): the same
     // headroom there (Qwen3.6-35B, 3 GiB free per card, cold: a 4128-token pass lent 1222 of the x4 card's 1282 MiB and its KV did not fit, 2026-10-22)
     if (moe_log_has("w")) {   // the cap's inputs: a 22381-token call of GLM (split-pass=0, 55k cells) was capped to 96 tokens (239 passes)
         LLAMA_LOG_WARN("moe-cache: pass cap: n %u cells_end %zu pts %zu a %.0f b %.0f mirror %zu lend_potential %zu -> %u\n", n_prompt, cells_end, pts.size(), a, b, ap.mirror_b,
                 (size_t) kvz_lend_potential(ap, kvz_read_cells(std::max<size_t>(cells_end, ap.kv_h), pad)), kvz_pass_cap(ap, cells_end, ub, a, b, pad, ap.draft_c + ap.mirror_b));
-        for (const auto & p : pts) { LLAMA_LOG_WARN("moe-cache: pass cap point: %d tokens -> %zu B\n", p.first, p.second); }
+        for (const auto & p : pts) { LLAMA_LOG_WARN("moe-cache: pass cap point: %d tokens -> %zu B own\n", p.n, p.own); }
     }
     unsigned cap = kvz_pass_cap(ap, cells_end, ub, a, b, pad, ap.draft_c + ap.mirror_b);
     // a graph measured at this very size is the truth, not the line (find_slot checks with it): Qwen3.8 staging=0, the 5408-token graph measured 3811 MiB, the
@@ -22612,8 +22639,26 @@ static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prom
             if (m > a + b * (double) cap) { cap = kvz_pass_cap(ap, cells_end, ub, m - b * (double) cap, b, pad, ap.draft_c + ap.mirror_b); }
         }
     } else if (const auto ex = ap.need_tok.find((int32_t) cap); ex != ap.need_tok.end() && !(real_only && ap.need_est.count(ex->first))) {
-        const double m = (double) need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells_end);
+        const double m = (double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells_end));
         if (m > a + b * (double) cap) { cap = kvz_pass_cap(ap, cells_end, ub, m - b * (double) cap, b, pad, ap.draft_c + ap.mirror_b); }
+    }
+    if (cap <= 64 && ub > 64) {   // on the floor: a pass that ran at these cells contradicts the estimate (ppx_floor_fallback), and the floor never passes silently
+        std::vector<ppx_ran> ran;
+        for (const auto & kv : ap.need_tok) {
+            if (kv.first < 64 || ap.need_est.count(kv.first)) { continue; }
+            const auto c = ap.need_cells.find(kv.first); const auto r = ap.need_room.find(kv.first);
+            if (c != ap.need_cells.end() && r != ap.need_room.end()) { ran.push_back({ kv.first, c->second, r->second }); }
+        }
+        const double room_now = (double) kvz_lend_potential(ap, kvz_read_cells(std::max<size_t>(cells_end, ap.kv_h), pad)) - (double) (ap.draft_c + ap.mirror_b);
+        const uint32_t fb = ppx_floor_fallback(cap, 64, ub, ran, cells_end, room_now);
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1) < 8) {
+            LLAMA_LOG_WARN("moe-cache: pass cap on %s at its floor (%u tokens): %zu sizes, own bytes %.0f MB + %.0f KB per token, room %.0f MB less copies %.0f MB, at %zu cells; %s %u tokens\n",
+                    ggml_backend_dev_name(ap.dev), cap, pts.size(), a / 1e6, b / 1e3,
+                    (double) kvz_lend_potential(ap, kvz_read_cells(std::max<size_t>(cells_end, ap.kv_h), pad)) / 1e6, (double) (ap.draft_c + ap.mirror_b) / 1e6, cells_end,
+                    fb > cap ? "a pass that ran at these cells sets the cap:" : "no pass ran at these cells, the floor stays:", fb);
+        }
+        cap = fb;
     }
     return cap;   // the zone for the padded prompt rows lies in a gap: the lend can reach only what kvz_lend_potential says (OLMoE 3440-token prompt, 1.0 GiB free: planned from the pool end, the zone then held 2962 cells behind a 451-token pass: no slot, 2026-10-18)
 }
@@ -22652,7 +22697,7 @@ static uint32_t cs_cap(moe_cache * mc, uint32_t n, uint32_t ub, size_t cells_end
         uint32_t c = pp_cap_to_pool(a, n, ub, cells_end);
         const auto pts = need_pts(a, cells_end);   // (the sizes every fit reads: no start-up estimate once graphs that ran rule)
         if (extra > 0 && !pts.empty()) {
-            const double b = (double) pts.back().second / (double) std::max(1, pts.back().first);   // bytes per token of the largest graph measured
+            const double b = (double) pts.back().own / (double) std::max(1, pts.back().n);   // own bytes per token of the largest graph measured
             // never above the pool's own cap, and 0 (cannot run) stays 0: max(64, ...) made a refused candidate a pass of 64 tokens
             if (b > 0.0 && c > 0) { c = std::max<uint32_t>(std::min<uint32_t>(c, 64), (uint32_t) ((double) c * b / (b + (double) extra * embd * 4.0)) / 32 * 32); }
         }
@@ -22694,9 +22739,10 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     }
     double E = 0.0, R = 0.0, Mm = 0.0;
     pp_expert_bytes(mc, mc->link_dev[0], E, R, &Mm);
-    const double gbs   = llama_moe_cache_link_gbs_fork(mc->link_dev[0]);
     // every expert over the link (the cards' links side by side in an expert split), beside it the experts only the drives have (ppx_stream_pass_us)
-    const double up_us = ppx_stream_pass_us(gbs > 0.0 ? E / (gbs * 1e3) * share : 0.0, Mm, pp_ssd_rate_gbs());
+    const double up1 = ppx_upload_us(E, link_gbs_known(mc, mc->link_dev[0]));
+    if (up1 < 0.0) { return false; }   // no link rate measured: the stream cannot be priced, no pick (a missing rate is not a free upload)
+    const double up_us = ppx_stream_pass_us(up1 * share, Mm, pp_ssd_rate_gbs());
     double c_us = 0.0;
     {
         std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
@@ -22854,8 +22900,9 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
     for (const auto & a : mc->alias) {
         size_t pad = 1, cmx = 0, cells = cells_end;
         for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); cmx = std::max(cmx, r.cells_max); cells = std::max(cells, r.rows ? r.rows() : 0); } }
-        double la = 0.0, lb = 0.0;
-        ppx_lend_line(need_pts(a, cells), la, lb);
+        ppx_own_line l;
+        ppx_lend_line(need_pts(a, cells), l);
+        const double la = l.a;   // (own bytes, logged only)
         // the layer's other N-1 entries live in cache blocks in front of the floor: a lend over them evicts the layer and every super-chunk streams it again
         // (6767-token super-chunks at 2 chunks a layer: 150 GB uploaded a prompt against 33.5 GB at 4377, Qwen3.8 14k sim-vram 8192, 2026-12-02)
         const double entry = a.tail_end > a.floor_end ? (double) (a.tail_end - a.floor_end) : 0.0;
@@ -22950,8 +22997,8 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
         lm_card c;
         size_t pad = 1, cells = cells_end > 0 ? cells_end : n;
         for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-        double la = 0.0, lb = 0.0;
-        if (ppx_lend_line(need_pts(a, cells), la, lb)) { c.lend_a = la; c.lend_b = lb; }
+        ppx_own_line l;   // own bytes: free_b below takes the copies off (mirror_b)
+        if (ppx_lend_line(need_pts(a, cells), l)) { c.lend_a = l.a; c.lend_b = l.b; }
         const double lend_max = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad));
         const double ring     = (double) (a.tail_end > a.floor_end ? a.tail_end - a.floor_end : 0);
         c.free_b   = std::max(0.0, lend_max + ring - (double) (a.draft_c + a.mirror_b));
@@ -23645,8 +23692,8 @@ uint32_t llama_moe_cache_pp_even_pass_fork(uint32_t n_tokens) {
     if (!mc || !mc->link_dev[0] || n_tokens < 64) { return 0; }
     double E = 0.0, R = 0.0;
     pp_expert_bytes(mc, mc->link_dev[0], E, R);
-    const double gbs   = llama_moe_cache_link_gbs_fork(mc->link_dev[0]);
-    const double up_us = gbs > 0.0 ? E / (gbs * 1e3) * cs_share(mc) : 0.0;
+    const double up1   = ppx_upload_us(E, link_gbs_known(mc, mc->link_dev[0]));   // (-1: no rate, no even pass below)
+    const double up_us = up1 > 0.0 ? up1 * cs_share(mc) : 0.0;
     double c_us = 0.0;
     {
         std::lock_guard<llama_checked_mutex> lk(g_pp_mu);

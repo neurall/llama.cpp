@@ -15,6 +15,11 @@
 // sizes and cut a negative fixed part to 0 while keeping the slope: Qwen3.8 --moe staging=0 had run 6656 and 6860 tokens (0.60 MiB per token between them, the graphs
 // measure 0.42), a 7064-token pass was sized 4.2 GiB instead of 2.9 and find_slot refused it ("n_tokens = 7064 > size = 0"), the call ran as two passes, 25% slower.
 // One size, or no rising line: the most bytes per token (not below the real slope). False: no size.
+// A graph's own bytes, as every pass fit takes them: what it borrows from the start of the pool (stage_off) less what lies in front of it (base_off: the dense
+// split's copies when the graph splits). The fits charge those copies once, as mirror_b; a point with them inside counted them twice (2026-12-15, Qwen3.6 squeezed
+// pf60k: the cap fell to 64 tokens, 531 passes, 337 s against 17.8 s).
+static inline size_t ppx_own_bytes(size_t stage_off, size_t base_off) { return stage_off - (base_off < stage_off ? base_off : stage_off); }
+
 static inline bool ppx_lend_line(const std::vector<std::pair<int32_t, size_t>> & pts, double & a, double & b) {
     a = b = 0.0;
     if (pts.empty()) { return false; }
@@ -33,6 +38,48 @@ static inline bool ppx_lend_line(const std::vector<std::pair<int32_t, size_t>> &
     if (b > rmin) { b = rmin; a = std::max(0.0, my - b * mx); }
     return b > 0.0;
 }
+
+// Byte frames of the pass fits (bughotspots.md: 71 bug-log entries were a size recorded in one frame and charged in another). A graph's size is either its OWN bytes
+// (tensors + CUDA scratch, nothing in front) or its LEND from the pool start (own + the dense split's copies in front, base_off). The measured points and the lines
+// through them are typed as own bytes; a consumer that needs the lend from the start converts explicitly with ppx_at_start and names what lies in front, so neither
+// frame can be passed where the other is meant without a compile error.
+struct ppx_own_pt { int32_t n = 0; size_t own = 0; };                 // a graph of n tokens: its own bytes
+struct ppx_own_line {                                                   // own bytes = a + b x tokens (ppx_lend_line through own points)
+    double a = 0.0, b = 0.0;
+    double own(double n) const { return a + b * n; }
+};
+static inline double ppx_at_start(double own, size_t front) { return own + (double) front; }   // the lend from the pool start of a graph with `front` bytes before it
+static inline bool ppx_lend_line(const std::vector<ppx_own_pt> & pts, ppx_own_line & l) {
+    std::vector<std::pair<int32_t, size_t>> raw;
+    raw.reserve(pts.size());
+    for (const auto & p : pts) { raw.push_back({ p.n, p.own }); }
+    return ppx_lend_line(raw, l.a, l.b);
+}
+
+// No silent floor (bughotspots.md: the pass cap fell to its 64-token floor four times, hundreds of passes each). When the cap's estimate leaves only the floor but
+// a pass of more tokens already ran on this card at as many cells or more (ran: tokens and the cells it ran at), the estimate is contradicted by a measurement:
+// the largest such pass is the cap. A pass the room then refuses is retried smaller by the server; 531 passes of 64 tokens (337 s against 17.8 s) never recover.
+// Stale state: a pass that ran counts only under the same conditions or better (as many cells or more, and no more room than now: room_then <= room_now); a
+// pass that ran with more room than the card has now proves nothing (bug N: request 1's 5728-token passes had 1238 MB, request 2 had 700).
+struct ppx_ran { int32_t n = 0; size_t cells = 0; double room = 0.0; };   // a pass that ran: tokens, the cells it ran at, the room (lend potential less copies) it had
+static inline uint32_t ppx_floor_fallback(uint32_t cap, uint32_t floor_tok, uint32_t ub, const std::vector<ppx_ran> & ran, size_t cells, double room_now) {
+    if (cap > floor_tok) { return cap; }
+    uint32_t best = cap;
+    for (const auto & r : ran) { if (r.cells >= cells && r.room > 0.0 && r.room <= room_now && r.n > (int32_t) best) { best = (uint32_t) r.n; } }
+    return std::min(best, ub);
+}
+
+// Missing inputs are never 0 (bughotspots.md: 45 bug-log entries read an unmeasured input as 0; an upload over a link with no measured rate priced as free
+// made the stream look free). A rate: this link's measurement, else the least rate measured on another link of the box (the slower assumed), else -1: missing,
+// and the caller does not price with it.
+static inline double ppx_rate_known(double own, const std::vector<double> & others) {
+    if (own > 0.0) { return own; }
+    double m = -1.0;
+    for (double r : others) { if (r > 0.0 && (m < 0.0 || r < m)) { m = r; } }
+    return m;
+}
+// an upload of `bytes` at `gbs` GB/s, us; -1 when the rate is missing (never 0: a missing rate is not a free upload)
+static inline double ppx_upload_us(double bytes, double gbs) { return gbs > 0.0 ? std::max(0.0, bytes) / (gbs * 1e3) : -1.0; }
 
 // Prefetch staging: the slots (full expert tensors uploaded ahead on a second stream) are lent blocks behind the graph and its scratch. As many as the pool still holds behind
 // them (cap_b: what the pool can lend at most, stage_off: where the slots start), up to the configured number; never a cut micro-batch. The scheduler keeps slots - 1 uploads
