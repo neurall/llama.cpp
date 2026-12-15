@@ -5,6 +5,7 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 
+#include <string>
 #include <utility>
 #include <vector>
 
