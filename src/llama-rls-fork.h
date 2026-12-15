@@ -297,6 +297,8 @@ struct dsf_call {
     int seen_before = 0;                  // calls of one pass in this size class (dsf_size_class) decided before in this process
     bool blocks = false;                  // the hand-offs block the host (the start's copy probe): the ratio is a measured cost, above 1 too (dsf_prior_ratio)
     bool ranges = true;                   // the model has a token-range graph (mirror copies): without it the split shortens no compute and is never a trial
+    double u_share = 1.0;                 // the expert card's share of a pass's expert upload U: a split pass takes at least u_share x U (1: the dense split
+                                          // alone, every expert on the expert card; 1 - the helpers' share with experts on them; 0: no floor)
 };
 struct dsf_pick_out {
     int choice = 0, np = 0;               // 0 one card, 1 the split; the passes priced
@@ -347,6 +349,11 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
         // the mirror of the split's prior: a split measured against a one card never measured, its bench figure counts neither the hand-offs nor the other card's layers
         // (GLM 3.0 12k, first request: split 6.46 s measured, one card 4.90 +- 1.76 from the bench, picked, took 9.4 s)
         if (!p.kn1 && p.n1 == 0 && !c.split_prior && mu2 / c.ratio > mu1) { mu1 = std::max(p.U, mu2 / c.ratio); v1 = mu1 * mu1 * sd2; }
+        // The split's learned model has no floor of its own: fit from a few pass sizes, its fixed part trades against the upload's coefficient (Hy4 12k,
+        // planner_guardpass 2026-12-15: -1.48 s and 1.28 x U from passes of 299-3588 tokens), and far below its samples it priced a 64-token split pass at
+        // 0.27 s against an upload of 1.3 s, a 4-token pass below 0. The split leaves the upload as it is (the experts stay on the expert card): at least U
+        // (after the mirror above, which reads the split's model, not this floor).
+        mu2 = std::max(mu2, c.u_share * p.U);
         // the passes measured at this size price the pass where each arm ran twice or more here (two samples: the user's denoise rule, rls_known): the models fit
         // every size at once and miss at some (qn1m 3536 tokens, crossover audit X4: the split's model said 2.06 s, the split measured 2.55 s at this size and
         // took 2.71, one card measured 2.17); one sample of an arm stays with its model (qni3 2442: the split measured once at 1253 t/s, ran at 2025)

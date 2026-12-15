@@ -906,7 +906,8 @@ static bool     g_dsf_ban = false;
 static int64_t  g_dsf_seen_pos0 = -1;
 // The upload estimate (expert bytes not held / the probed link rate) came out ~25% above what passes take (Qwen3.8: 2441 tokens in 2.2 s, estimate 2.8 s).
 // A pass is never shorter than its real upload, so the smallest observed (pass time / estimate) is a correction that cannot go below the truth; in memory
-// only (the link and the cache are measured again at every start).
+// only (the link and the cache are measured again at every start). The old rules learn it from every pass (dsf_decide); the learned planner from its
+// split passes, for the split pass's floor (dsf_pick u_share).
 static double   g_dsf_urat = 1.0;
 static void dsf_med(dsf_pt & p) {
     std::vector<double> t = p.s;
@@ -3526,6 +3527,9 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     if (pos0 != seen_pos0) { seen_pos0 = pos0; seen_before = seen[size_class]++; } else { seen_before = seen[size_class] - 1; }
     dsf_call call;
     call.blocks = g_xb_a > 0.0 || g_xb_b > 0.0; call.ranges = ranges;
+    // the split pass's floor: the share of its expert upload that stays on the expert card's link (dsf_pick). shortcut: whole layers on the helpers get no
+    // floor (their share is K of the MoE layers the plan orders), add it when that mode's model is seen below its upload
+    call.u_share = (xmode == 0 ? 1.0 : xmode == 1 ? std::max(0.0, 1.0 - fxh) : 0.0) * g_dsf_urat;
     call.c_one_bench = c_one_bench; call.ratio = split_prior ? ratio * (xmode == 1 ? rx : xmode == 2 ? rl : 1.0) : ratio; call.split_prior = split_prior; call.split = xmode == 1 ? &g_rls_splitx : xmode == 2 ? &g_rls_splitl : &g_rls_split; call.f_mu = f_mu; call.f_v = f_v; call.r_mu = r_mu; call.r_v = r_v; call.seen_before = seen_before;
     const dsf_pick_out pk = dsf_pick(passes, call);
     // the split mode stands whatever the arm (a forced dense split runs it too); it is applied only to a split pass
@@ -3645,6 +3649,7 @@ static void dsplit_pass_end_locked() {
         const double sd = p.mu >= 0.0 ? p.sd : std::sqrt(std::max(0.0, v));
         const double nis = rls_update(R, phi, us);
         if (nis > 1.0) { g_dsf_redraw = true; }   // the posterior moved more than it expected: the next pass draws again
+        if (p.xm == 0 && p.U_us > 0.0) { g_dsf_urat = std::min(g_dsf_urat, std::max(0.2, us / p.U_us)); }   // the floor's calibration (dsf_pick u_share)
         g_rls_dirty = true;
         const double regret = p.lo < 0.0 || mu <= p.lo ? 0.0 : std::max(0.0, us - p.lo);
         if (p.mu >= 0.0) { llama_dsplit_plan_book_fork(regret, us <= p.lo + sd); }
