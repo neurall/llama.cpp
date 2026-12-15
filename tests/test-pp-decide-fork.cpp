@@ -195,13 +195,6 @@ int main() {
         check("cs short: the planner (no force) stays", pp_force_when_cs_short(nullptr, true) == nullptr);
         check("not short: a forced stream stays", strcmp(pp_force_when_cs_short("stream", false), "stream") == 0);
     }
-    {   // the prompt chain's candidacy while uploads run (Qwen4 67 tokens: chain 164 ms measured, decode chain 236)
-        check("chain: busy, measured faster here: a candidate", pp_chain_candidate(true, true, true, 164e3, 236e3));
-        check("chain: busy, not measured here: out", !pp_chain_candidate(true, true, true, 0.0, 236e3));
-        check("chain: busy, measured slower here: out", !pp_chain_candidate(true, true, true, 300e3, 236e3));
-        check("chain: not busy: a candidate", pp_chain_candidate(false, true, true, 0.0, 0.0));
-        check("chain: refused size or no fit: out", !pp_chain_candidate(false, true, false, 0.0, 0.0) && !pp_chain_candidate(true, false, true, 164e3, 236e3));
-    }
     {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};
         bool ok[PP_PATHS] = {}, known[PP_PATHS] = {}, tonly[PP_PATHS] = {};
