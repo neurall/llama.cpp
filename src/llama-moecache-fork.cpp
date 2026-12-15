@@ -13135,7 +13135,7 @@ static std::mutex g_vram_mtx;
 static std::atomic<size_t> g_rp_lent{0};   // bytes prompt passes took from the pool (rp_give) the grow has not taken back yet
 static std::atomic<size_t> g_rp_pre{0};    // pool bytes before the first loan since the last repay (0: no loan waits for decode, llama_moe_cache_rp_repay_fork)
 static std::atomic<bool> g_rp_growing{false};   // a grow pins on its own thread: until it ends no resize starts and the teardown waits
-static std::atomic<bool> g_rp_grow_pin{false};  // that grow is past its wait for card room and pins: it ends without the decode thread (rp_give may wait for it)
+static std::atomic<int> g_rp_grow_st{RP_GROW_NONE};   // the threaded grow's phase (llama-room-fork.h rp_grow_begin_pin / rp_grow_cancel)
 // the page tables of a RAM pool grow of `bytes` on every card: what the card's free VRAM lacks is asked from CUDA's room at the pool's tail (applied at the next
 // graph's lend). Returns the room generation to wait for (rp_room_wait), 0: nothing asked
 static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
@@ -13154,8 +13154,8 @@ static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
     }
     return asked ? g_room_gen.load() + 1 : 0;
 }
-static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less)
-    for (int i = 0; gen != 0 && g_room_gen.load() < gen && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less), or a give cancels the grow
+    for (int i = 0; gen != 0 && g_room_gen.load() < gen && g_rp_grow_st.load() == RP_GROW_ROOM && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 }
 extern "C" GGML_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: cross-card staging counters
 extern "C" GGML_API void ggml_xstage_trace_set_fork(int on);
@@ -13291,11 +13291,17 @@ static void rp_resize(moe_cache * mc) {
     const uint64_t room_gen = rp_room_ask(mc, want);
     // pinning takes ~0.3 s per GiB (PC1, rp_prepin): on a thread of its own, the next request does not wait for it. Its chunks join under the pool's lock (readers
     // outside it index a chunk vector that never moves); rp_bufs is touched by nothing else meanwhile: a shrink waits for it (above), the teardown too
+    g_rp_grow_st.store(RP_GROW_ROOM);
     g_rp_growing.store(true);
     std::thread([mc, want, want_ram, low, gfloor, room, vram_cap, room_gen, pool0 = st0.bytes, gp = &grown]() {
         const double G = 1073741824.0;
         rp_room_wait(room_gen);
-        g_rp_grow_pin.store(true);
+        if (!rp_grow_begin_pin(g_rp_grow_st)) {   // a prompt pass's give took the RAM first: nothing pinned
+            LLAMA_LOG_WARN("moe-cache: rampool: resize of %.2f GiB cancelled while it waited for card room: a prompt pass needs the RAM (the next resize asks again)\n", want / G);
+            g_rp_grow_st.store(RP_GROW_NONE);
+            g_rp_growing.store(false);
+            return;
+        }
         const int64_t t0 = ggml_time_us();
         const size_t added = ggml_rampool_grow_fork(want, rp_grow_alloc);
         *gp += added;   // read by the next resize only once g_rp_growing is false again
@@ -13313,7 +13319,7 @@ static void rp_resize(moe_cache * mc) {
                 want < want_ram ? tr_fmt(", the heaviest request's %.1f GiB beside the pool allows %.2f", mc->rp_need / G, want / G).c_str() : "", (pool0 + added) / G);
         llama_moe_stats_log_fork("RPL", line.c_str());
         LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
-        g_rp_grow_pin.store(false);
+        g_rp_grow_st.store(RP_GROW_NONE);
         g_rp_growing.store(false);
     }).detach();
 }
@@ -14052,14 +14058,15 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict) { return 0; }
     // the resize between requests grows the pool on its own thread, the loan back included ("the next pass gives it again"), and a give refused while it ran:
     // W10 Qwen3.8 14k request 2, a 0.27 GiB grow pinning for 1.21 s, the pass found 0 MiB, was cut from 3776 to 32 tokens and ran 20 minutes (12.9 i/s against
-    // 160). A grow that pins ends on its own: the give waits for it. One still waiting for card room waits for a lend on this thread: nothing is given then
+    // 160). A grow that pins ends on its own: the give waits for it. One still waiting for card room needs a lend on this thread, so the give cancels it
+    // (nothing is pinned before that wait ends; the room it asked is handed back by the VRAM watch when unused) and the thread ends within its 10 ms look.
+    // The repay's grow runs on this thread (llama_moe_cache_rp_repay_fork): never beside a give
     if (g_rp_growing.load()) {
         const int64_t t0 = ggml_time_us();
-        while (g_rp_growing.load() && g_rp_grow_pin.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
-        const bool still = g_rp_growing.load();
-        LLAMA_LOG_WARN("moe-cache: rampool: a give of %.2f GiB found the pool growing: %s after %.0f ms\n", bytes / 1073741824.0,
-                       still ? "it waits for card room, nothing given" : "it ended", (ggml_time_us() - t0) / 1e3);
-        if (still) { return 0; }
+        const bool cancelled = rp_grow_cancel(g_rp_grow_st);
+        while (g_rp_growing.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        LLAMA_LOG_WARN("moe-cache: rampool: a give of %.2f GiB found the pool growing: %s, %.0f ms\n", bytes / 1073741824.0,
+                       cancelled ? "the grow waited for card room and was cancelled" : "waited for its pinning to end", (ggml_time_us() - t0) / 1e3);
     }
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);

@@ -13,6 +13,7 @@
 #include "llama-poolalloc-fork.h"
 
 #include <algorithm>
+#include <atomic>
 
 // The room's first byte before a step that may load kernels: the block edge at or below tail_real - room_max (the whole tail area) for a shape class not
 // seen yet, else what is asked already (want). A room that is enough already gets no extra block; the room only grows here (a call gives back what CUDA
@@ -46,3 +47,11 @@ static inline std::vector<int32_t> room_preheat_sizes(uint32_t n_ubatch) {
 static inline bool room_preheat_ready(const std::vector<int64_t> & preheat, const std::vector<int64_t> & seen) {
     return !preheat.empty() && std::all_of(preheat.begin(), preheat.end(), [&](int64_t c) { return std::find(seen.begin(), seen.end(), c) != seen.end(); });
 }
+
+// The RAM pool's threaded grow (llama-moecache-fork.cpp, the resize between requests) against a prompt pass's give (llama_moe_cache_rp_give_fork): the grow
+// first waits for card room for its page tables (a lend on the decode thread applies it), then pins. A give used to return nothing while any grow ran (W10
+// Qwen3.8 14k request 2: a pass cut from 3776 to 32 tokens for 20 minutes). Phases: none, waiting for room, pinning, cancelled. The give cancels a grow that
+// waits for room (nothing pinned yet) and waits for one that pins (it ends on its own); exactly one of the two transitions out of "waiting for room" wins.
+enum { RP_GROW_NONE = 0, RP_GROW_ROOM = 1, RP_GROW_PIN = 2, RP_GROW_CANCEL = 3 };
+static inline bool rp_grow_begin_pin(std::atomic<int> & st) { int w = RP_GROW_ROOM; return st.compare_exchange_strong(w, RP_GROW_PIN); }   // the grow thread, after its room wait
+static inline bool rp_grow_cancel(std::atomic<int> & st)    { int w = RP_GROW_ROOM; return st.compare_exchange_strong(w, RP_GROW_CANCEL); }   // the give

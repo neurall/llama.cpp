@@ -9,6 +9,7 @@
 #include "../src/llama-room-fork.h"
 
 #include <cstdio>
+#include <thread>
 
 static const size_t MiB       = (size_t) 1 << 20;
 static const size_t B         = (size_t) (2.43 * MiB);
@@ -75,6 +76,34 @@ int main() {
         pend.push_back({ 4, 1 });   // the 4-token call each request makes, seen only after request 2
         check(room_preheat_ready(pre, seen), "preheat: a class met later does not hold the shrink back");
         check(!room_preheat_ready(pre, { 1, 2 }) && !room_preheat_ready({}, seen), "preheat: not ready before the prompt class is seen, nor without a preheat");
+    }
+    {   // the grow against the give, on two threads, many interleavings: exactly one of "pinned" and "cancelled", and the give returns only after the grow ended
+        int both = 0, neither = 0, early = 0;
+        for (int it = 0; it < 2000; ++it) {
+            std::atomic<int> st{RP_GROW_ROOM};
+            std::atomic<bool> growing{true};
+            bool pinned = false, cancelled = false;
+            std::thread grow([&] {
+                for (int i = 0; i < it % 7; ++i) { std::this_thread::yield(); }   // the room wait, of varying length
+                pinned = rp_grow_begin_pin(st);
+                if (pinned) { for (int i = 0; i < it % 5; ++i) { std::this_thread::yield(); } }   // the pinning
+                st.store(RP_GROW_NONE);
+                growing.store(false);
+            });
+            for (int i = 0; i < it % 3; ++i) { std::this_thread::yield(); }
+            cancelled = rp_grow_cancel(st);
+            while (growing.load()) { std::this_thread::yield(); }
+            early += st.load() != RP_GROW_NONE;
+            grow.join();
+            both += pinned && cancelled;
+            neither += !pinned && !cancelled;
+        }
+        check(both == 0 && neither == 0, "grow and give: exactly one of pinned and cancelled in every interleaving");
+        check(early == 0, "grow and give: the give goes on only after the grow ended");
+        std::atomic<int> st{RP_GROW_PIN};
+        check(!rp_grow_cancel(st) && st.load() == RP_GROW_PIN, "grow and give: a grow that pins is never cancelled");
+        st.store(RP_GROW_NONE);
+        check(!rp_grow_begin_pin(st), "grow and give: no grow, nothing to pin");
     }
     fprintf(stderr, "rule:\n");
     const int n_new = failed(start_rule, plan_rule);
