@@ -389,7 +389,10 @@ struct moe_cache {
     bool     boot_done = false;    // a prompt batch was seen: the admit boot is over
     uint64_t boot_from = 0;        // the admit boot window counts from here (the start of the process: a cold cache; a prompt batch fills the cache by adoption and does not restart it, GLM pf12k decode -5%)
 
-    std::mutex mtx; // guards pending lists + clock (observe runs during graph exec)
+    // the cache's state lock and (below) its upload queue's lock: checked mutexes (llama-lockrank-fork.h), the order is the state lock first, the queue lock
+    // last (a leaf: nothing is locked under it). TSan 2026-12-15 (tsan_preheat): kv_blocks_apply, copyout_verify, room_settle, the alias's drop, pp_settle and
+    // the step's publish took the queue lock first, the step's job pushes under the state lock the other way round: a cycle two threads can deadlock on.
+    llama_checked_mutex mtx { "moe-cache state" }; // guards pending lists + clock (observe runs during graph exec)
 
     std::vector<layer_state> layers;
     std::vector<int> slot_owner;   // per model layer slot: the slot whose cache layer holds its experts (itself, an earlier slot in a looped model, -1 none)
@@ -628,8 +631,8 @@ struct moe_cache {
     // thread; the new table mapping is only published at a later step() once
     // the upload has completed, so a running graph never reads a torn slot
     std::vector<std::thread> workers;
-    std::mutex               wmtx;
-    std::condition_variable  wcv;
+    llama_checked_mutex      wmtx { "moe-cache upload queue" };   // the queue's lock: a leaf, taken last (see mtx)
+    std::condition_variable_any wcv;   // waits on wmtx (a checked mutex: _any)
     std::deque<upload_job>   todo;
     uint32_t                 hpend_seen = ~0u;   // g_hpend_gen the layers' src_ready were last set at (wmtx)
     std::vector<int>         worker_link; // worker -> upload link it serves (layer_state::link), -1: all
@@ -703,7 +706,7 @@ struct moe_cache {
     uint64_t                 n_reheat = 0;          // experts queued by reheat_free_blocks, all prompts
     int64_t                  fill_from = -1;        // decode step at which the last prompt was over (pool_fill_log follows the refill), -1: not watching
     int64_t                  fill_t0   = 0;
-    std::condition_variable  dcv;           // signalled when a job lands in done
+    std::condition_variable_any dcv;        // signalled when a job lands in done (waits on wmtx)
 
     // swap cost accounting (guarded by wmtx for the upload side)
     double   upload_us    = 0;  // EMA of one expert upload (up+gate+down)
@@ -1680,7 +1683,7 @@ static bool pool_map_set(moe_cache * mc, moe_cache::alias_pool & ap, const poolx
                        b.vol_lo / 1048576.0, b.room_lo / 1048576.0, b.tail_real / 1048576.0, b.ring_n);
         return false;
     }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     pool_map_write_locked(mc, ap, b);
     return true;
 }
@@ -1712,7 +1715,7 @@ static bool cs_apply(moe_cache * mc, int N) {
     std::vector<poolx_bounds> b;
     if (!pool_map_ring(mc, N, b)) { return false; }
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (size_t k = 0; k < mc->alias.size(); ++k) { if (!mc->alias[k].rcls.empty()) { pool_map_write_locked(mc, mc->alias[k], b[k]); } }
     }
     g_cs_n.store(N, std::memory_order_relaxed);
@@ -2001,7 +2004,7 @@ static bool ovl_on() { static const bool on = [] { const char * v = moe_opt("ove
 static void ovl_set(moe_cache * mc) {
     struct ggml_rampool_stats st; ggml_rampool_stats_fork(&st, false);
     if (st.bytes == 0 || mc->layers.empty()) { return; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     size_t n_set = 0, n_lay = 0; double gib = 0.0;
     for (auto & ls : mc->layers) {
         std::fill(ls.ovl.begin(), ls.ovl.end(), 0);
@@ -3302,8 +3305,8 @@ bool pv2_take_range(moe_cache * mc, size_t a, size_t b, size_t * n_evict = nullp
     };
     for (int spin = 0; spin < 200000; ++spin) {
         {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (auto it = mc->todo.begin(); it != mc->todo.end(); ) { if (in_zone(*it)) { drop(*it); it = mc->todo.erase(it); } else { ++it; } }
             for (size_t k = 0; k < mc->done.size(); ) { if (in_zone(mc->done[k])) { drop(mc->done[k]); mc->done[k] = mc->done.back(); mc->done.pop_back(); } else { ++k; } }
             bool busy = false;
@@ -3366,7 +3369,7 @@ static bool pv2_sync(moe_cache * mc, bool locked, size_t * n_ev = nullptr, bool 
     const auto & ap = mc->alias[v.ap_idx];
     std::vector<std::pair<size_t, size_t>> held;
     {
-        std::unique_lock<std::mutex> lk(mc->mtx, std::defer_lock);
+        std::unique_lock<llama_checked_mutex> lk(mc->mtx, std::defer_lock);
         if (!locked) { lk.lock(); }
         for (const auto & sg : ap.segs) {
             const auto & ps = mc->pool[sg.pcls];
@@ -3388,7 +3391,7 @@ static bool pv2_sync(moe_cache * mc, bool locked, size_t * n_ev = nullptr, bool 
         // user 2026-11-22: the host moves nothing in VRAM (its moves raced the kernels: heap NaN); residents of a new stretch leave, the card's alloc moves
         if (!pv2_take_range(mc, r.first, r.second, n_ev, relocate)) { return false; }
     }
-    std::unique_lock<std::mutex> lk(mc->mtx, std::defer_lock);
+    std::unique_lock<llama_checked_mutex> lk(mc->mtx, std::defer_lock);
     if (!locked) { lk.lock(); }
     size_t x = 0;
     for (const auto & r : u) { pv2_give_range(mc, x, r.first); x = std::max(x, r.second); }
@@ -3551,7 +3554,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
         LLAMA_LOG_WARN("moe-cache: usage profile from %s\n", from);   // a warning: the server's log keeps no library INFO lines, and whether the cache starts filled is worth seeing
     }
     size_t queued = 0;
-    std::lock_guard<std::mutex> lk(mc->wmtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
     // each layer's hottest experts (its share of the pool), then placed hottest first over ALL layers: pick_slot hands out the highest free block,
     // so the hottest experts of the model sit at the back of the pool and a prompt, which borrows from the front, evicts the coldest ones
     // (placed layer by layer, layer 0's hottest experts took the first blocks: the first ones every prompt pass borrows)
@@ -4654,7 +4657,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
         }
     }
 
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     mc->last_prefill = prefill;
     if (prefill) { mc->boot_done = true; }   // a big prompt batch fills the cache by adoption: the strict entry of the boot is for a cold cache only
     mc->last_tokens  = n_tokens;
@@ -5756,19 +5759,19 @@ void pred_loop(moe_cache * mc) {
         }
         {
             // a backlog would finish too late and delay the step's own uploads
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             if (knobs().stream <= 0 && !mc->todo.empty()) {
                 continue; // stream jobs instead go first on their link and are dropped once their layer started
             }
         }
         std::vector<int64_t> queued_by_link(MAX_LINKS, 0);   // counted under wmtx BEFORE mtx: the file's lock order is wmtx then mtx (kv_blocks_apply, pp_settle, the alias lend); the reverse deadlocked
         if (knobs().auto_tune >= 2) {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (const auto & q : mc->todo) { queued_by_link[mc->layers[q.layer_idx].link]++; }
         }
         std::vector<upload_job> jobs;
         {
-            std::lock_guard<std::mutex> lock(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lock(mc->mtx);
             if (r.step != mc->n_steps) {
                 mc->n_pred_late++;
                 continue;
@@ -5911,7 +5914,7 @@ void pred_loop(moe_cache * mc) {
         }
         if (!jobs.empty()) {
             {
-                std::lock_guard<std::mutex> wlk(mc->wmtx);
+                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                 const int64_t now = ggml_time_us();
                 for (auto it = jobs.rbegin(); it != jobs.rend(); ++it) {
                     it->t_queued = now;
@@ -5976,7 +5979,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
         const char * e = moe_opt("adopt");
         return e ? atof(e) : 1.0; // measured: 1/16 +0.3 hit pts, 1/4 +3.8, 1 +11.4 (GLM 12k, 1 GPU)
     }();
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     if (expert < 0 || expert >= (int32_t) ls.expert_slot.size()) {
         return false;
     }
@@ -6439,7 +6442,7 @@ static void moe_split_cb(ggml_backend_t backend, void * ud) {
     }
     std::vector<upload_job> ready;
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         for (size_t i = 0; i < mc->done.size(); ) {
             if (mc->done[i].urgent || knobs().wait == 0) {
                 ready.push_back(mc->done[i]);
@@ -6450,7 +6453,7 @@ static void moe_split_cb(ggml_backend_t backend, void * ud) {
             }
         }
     }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     mc->gpu_started = mc->last_obs + 1;
     const bool trc = tr_on();
     const int64_t now = trc ? ggml_time_us() : 0;
@@ -6809,7 +6812,7 @@ static int moe_where_cb(const ggml_tensor * weight, int32_t lo, int32_t hi, ggml
         return 0;
     }
     layer_state & ls = mc->layers[it->second.first];
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     int lk = -1;
     for (int k = 0; k < mc->n_links; ++k) { if (mc->link_dev[k] == dev) { lk = k; break; } }
     ggml_tensor * c = ls.pub.c[it->second.second];
@@ -6853,7 +6856,7 @@ static bool moe_src_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_
         return false;
     }
     layer_state & ls = mc->layers[it->second.first];
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     mc->boot_done = true;   // a GPU prompt batch (this callback only runs for those): the cache is warmed by adoption, the admit boot is over
     // GPU-offloaded prompt batches never reach the CPU observer (moe_obs_cb): count the prompt's
     // experts here (once per expert and batch, on up) for the lifetime usage and the saved profile.
@@ -7440,7 +7443,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         std::vector<int32_t> take, give;
         poolx_zone_diff(sg, ps.owner, lo, hi, tag, do_take, do_give, take, give);
         if (!give.empty()) {
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             n_give += poolx_zone_give(ps, give, tag);
         }
         if (take.empty()) { continue; }
@@ -7458,8 +7461,8 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         for (int spin = 0; ; ++spin) {
             bool busy = false;
             {
-                std::lock_guard<std::mutex> wlk(mc->wmtx);
-                std::lock_guard<std::mutex> lk(mc->mtx);
+                std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                 for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
                     if (in_zone(*it)) { drop_job(*it); it = mc->todo.erase(it); } else { ++it; }
                 }
@@ -7490,7 +7493,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
             GGML_ASSERT(spin < 200000 && "kv-tail: an upload into the blocks taken for the KV never finished");
             std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         poolx_zone_take(ps, take, &sg.blocked, [&](int32_t o, int32_t b) {
             if (o < 0) { cs_unmap(mc, (size_t) cs_li_of(mc, o), b); return; }   // a kept shadow's block (lm + expert split)
             layer_state & lo = mc->layers[o];
@@ -7505,7 +7508,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         GGML_ASSERT(pv2_sync(mc, false, &n_ev, true) && "kv-tail: pool-v2: an upload into the bytes taken for the KV never finished");
         n_evict += n_ev;
     }
-    if (mc->v2.shadow) { std::lock_guard<std::mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the zone (and the room)
+    if (mc->v2.shadow) { std::lock_guard<llama_checked_mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the zone (and the room)
     if (do_take) { pool_hand_over(ap, lo, hi, nullptr, tag == POOLX_ROOM ? "room take" : tag == -2 ? "draft area take" : "zone take"); }   // the new owner writes next
 }
 
@@ -7674,7 +7677,7 @@ static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo
     if (moved || kvz_layout_changed(lo, lo_old, h, h_old)) { g_kv_epoch++; }   // graphs built before read the old places or the old extent (a zone grown in place)
     ap.kv_zhi = 0;   // the pad window (rows past the cells in use that the attention reads) is zeroed again
     if (blocks) {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         size_t held = 0;
         int32_t bc = -1, bb = -1;
         const char * bad = kvz_owners_bad(ap, lo, poolx_kv_on(ap) ? hi : lo, [&](int32_t pc, int32_t b) { return mc->pool[pc].owner[b]; }, &bc, &bb);
@@ -8796,7 +8799,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
         ap.kv_last_cells = 0;
         for (auto & sg : ap.segs) {   // a lent block past the lend (the staging took lent ones: kv_blocks_apply lowered `blocked`) is nobody's: free
             auto & ps = mc->pool[sg.pcls];
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             poolx_release(ps, sg.blocked, sg.n);   // the shared rule: free in the class's home, another class's bytes (-4) outside it (by hand, every one went free)
         }
         pool_move_end(ap);
@@ -9170,7 +9173,7 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
     }
     if (!any) { return; }
     ggml_backend_sched_synchronize(sched);
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     for (size_t i = 0; i < mc->alias.size(); ++i) { mc->alias[i].want_b = keep[i]; }
     const size_t n_back = alias_release(mc);
     LLAMA_LOG_WARN("moe-cache: call of %u tokens in passes of %u: the lend kept from the call before comes down to this call's pass, %zu blocks back to the experts\n", n_call, n_pass, n_back);
@@ -9474,7 +9477,7 @@ std::vector<llama_kv_tail_stat_fork> llama_moe_cache_kv_tail_stats_fork(bool res
     std::vector<llama_kv_tail_stat_fork> out;
     moe_cache * mc = g_cache;
     if (!mc) { return out; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     for (auto & ap : mc->alias) {
         llama_kv_tail_stat_fork st;
         st.dev = ggml_backend_dev_name(ap.dev);
@@ -9517,7 +9520,7 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
     *experts = 0; *at_home = 0; *cards_short = n_pass > 0 ? 0 : -1;
     moe_cache * mc = g_cache;
     if (!mc) { return; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     // an expert the boot fill queued into a block of its layer's class counts as held: the rule is read right behind the boot fill, before its uploads land
     // (Qwen3.6 12k, 2026-11-26: "0 of 10240 experts on their layer's card" with all 10240 queued, so the rule left the pipeline off on every start)
     for (const auto & l : mc->layers) {
@@ -9613,8 +9616,8 @@ static void room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg, i
     for (int spin = 0; spin < 200000; ++spin) {   // 10 s; what is still running then is awaited or dropped by kv_blocks_apply, as before
         bool busy = false;
         {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (size_t k = 0; k < mc->done.size(); ) {
                 if (in_rng(mc->done[k])) { publish_job(mc, mc->done[k]); n_pub++; mc->done[k] = mc->done.back(); mc->done.pop_back(); } else { ++k; }
             }
@@ -9673,7 +9676,7 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
             const int32_t from = (int32_t) ((std::max(ap.room_lo_want, s0) - s0) / sg.B);
             const int32_t to   = (int32_t) std::min<size_t>((size_t) sg.n, (std::min(was, s1) - s0 + sg.B - 1) / sg.B);
             room_settle(mc, sg, from, to, n_pub, n_moved);
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             keep_hot_move(mc, sched, ap, sg, from, to);
         }
         pool_move_begin(ap, ap.room_lo_want, ap.tail_real);   // no upload runs there and none starts until the blocks are CUDA's
@@ -9720,7 +9723,7 @@ static void room_lend(moe_cache * mc, ggml_backend_sched_t sched, bool synced, i
 }
 // the bytes of the free blocks of a card's cache (owner -1 in the classes of its pool)
 static size_t cache_free_bytes(moe_cache * mc, const moe_cache::alias_pool & ap) {
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     std::vector<int32_t> seen;
     size_t b = 0;
     for (const auto & sg : ap.segs) {
@@ -9813,7 +9816,7 @@ LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out,
 static void cs_shadow_drop(moe_cache * mc, bool all = false);   // below
 static void cs_drain(moe_cache * mc);         // below: the cards' upload workers have copied every ring job
 static bool cs_worker_has(int link);
-static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<std::mutex> & lk);
+static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<llama_checked_mutex> & lk);
 // The graphs of the process's other contexts (a speculative draft: its own scheduler and CUDA streams, no expert cache of its own) read the pool too: the draft's
 // graphs sit in its area and read the target's experts and KV rows. Nothing ordered the target's next pool writes (a lend, the zone, keep-hot moves, uploads into
 // blocks) after them: Qwen3.8 + MTP draft on two cards crashed in the depth-0 round, the fault seen at the draft's next sync on CUDA1, and a sync of the draft after
@@ -9857,7 +9860,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     other_join();   // a draft graph still reading the pool finishes before this lend moves anything
     if (mc && g_cs_live.load()) { cs_drain(mc); }   // no ring copy may still be queued for a block this lend or its zone hands out
     if (mc && !mc->shadows.empty() && g_cs_live.load()) {   // the last pass's shadow blocks go back before this graph's lend and zone (cs_shadow_drop)
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         cs_shadow_drop(mc);
     }
     if (mc && !mc->alias.empty() && !alias_on()) {
@@ -10103,8 +10106,8 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             for (int spin = 0; ; ++spin) {
                 bool busy = false;
                 {
-                    std::lock_guard<std::mutex> wlk(mc->wmtx);
-                    std::lock_guard<std::mutex> lk(mc->mtx);
+                    std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+                    std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                     for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
                         if (in_zone(*it)) { drop_job(*it); it = mc->todo.erase(it); } else { ++it; }
                     }
@@ -10144,7 +10147,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 if (g_alias_err.empty()) { g_alias_err = std::string("compute alias: an upload into the borrowed blocks did not finish in 10 s on ") + ggml_backend_dev_name(ap.dev); }
                 continue;
             }
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             if (n_tokens > llama_moe_cache_max_batch_fork() && !mc->v2.on) {   // pool-v2: the heap's low end holds its coldest experts
                 keep_hot_move(mc, sched, ap, sg, blocked, need);
             }
@@ -10199,7 +10202,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         for (const auto & f : pfills) { pool_fill(*f.ap, f.lo, f.hi, f.v); }   // --moe poison
         g_ac.sync_us += ggml_time_us() - s0; g_ac.sync_n++;
     }
-    if (mc->v2.shadow) { std::lock_guard<std::mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the lend (and the room)
+    if (mc->v2.shadow) { std::lock_guard<llama_checked_mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the lend (and the room)
     return false;
 }
 
@@ -10293,7 +10296,7 @@ size_t llama_moe_cache_draft_area_set_fork(ggml_backend_dev_t dev, size_t need, 
     if (buf) { *buf = ap->buf; }
     const size_t was = ap->draft_c;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         ap->draft_c = c;
     }
     llama_dsplit_mirror_shift_fork(dev, c);
@@ -10365,7 +10368,7 @@ static upload_job pv2_job(moe_cache * mc, size_t li, int32_t e, bool wait, int8_
 static void pv2_queue(moe_cache * mc, const std::vector<upload_job> & jobs) {
     if (jobs.empty()) { return; }
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         for (const auto & j : jobs) { mc->todo.push_back(j); }
         mc->n_reheat += jobs.size();
     }
@@ -10479,7 +10482,7 @@ static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
             bytes += (double) ls.pub.nb2_sum();
         }
         if (!jobs.empty()) {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (const auto & j : jobs) { mc->todo.push_back(j); }
             mc->wcv.notify_all();
         }
@@ -10560,7 +10563,7 @@ static size_t reheat_free_blocks(moe_cache * mc, bool wait, bool ini_only = fals
         return 0;
     }
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         for (const auto & j : jobs) {
             mc->todo.push_back(j);
         }
@@ -11043,7 +11046,7 @@ static int replay_prefetch(moe_cache * mc, double * bud) {
         }
     }
     if (!jobs.empty()) {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         for (const auto & j : jobs) { mc->todo.push_back(j); }
         mc->wcv.notify_all();
     }
@@ -11061,7 +11064,7 @@ static void replay_end(moe_cache * mc) {
     if (tot == 0) { return; }
     uint64_t jit, jitm;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         jit = mc->n_jit - r.jit0; jitm = mc->n_jit_miss - r.jitm0;
     }
     const std::string path = replay_path(g_topic.phash);
@@ -11148,7 +11151,7 @@ static void topic_store_pending(moe_cache * mc) {
     size_t   kept = 0, kept_t = 0;
     uint64_t h1 = 0, m1 = 0, have_map = 0, rec_hit = 0, rec_hit_t = 0;   // experts the recalled map rates, uses of the request's kept experts they cover
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (const auto & ls : mc->layers) {
             h1 += ls.n_hit;
             m1 += ls.n_miss;
@@ -11627,7 +11630,7 @@ static void stats_status_run(moe_cache * mc) {
         size_t todo = 0;
         int in_flight = 0;
         {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             todo = mc->todo.size();
             in_flight = mc->in_flight;
         }
@@ -12439,7 +12442,7 @@ static void rp_best_note(moe_cache * mc) {
     const uint64_t asked = st.asked - g_dec0_asked, hit = st.hit - g_dec0_hit;
     const double score = (double) hit / (double) asked;
     if (score <= mc->best_score) { return; }
-    std::lock_guard<std::mutex> lock(mc->mtx);   // the steps change the heat under it
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);   // the steps change the heat under it
     mc->best_cnt.resize(mc->layers.size());
     mc->best_vis.resize(mc->layers.size());
     for (size_t li = 0; li < mc->layers.size(); ++li) { mc->best_cnt[li] = mc->layers[li].heat_cnt; mc->best_vis[li] = mc->layers[li].vis; }
@@ -12499,7 +12502,7 @@ static void dec_window_log(const dec_snap & e) {
 static void dec_stats_log(moe_cache * mc) {
     if (!mc || !g_ds.on) { return; }
     dec_snap e;
-    { std::lock_guard<std::mutex> lk(mc->mtx); dec_snap_take(mc, e); }
+    { std::lock_guard<llama_checked_mutex> lk(mc->mtx); dec_snap_take(mc, e); }
     const dec_snap & s = g_ds;
     const double h = (double) (e.h - s.h), m = (double) (e.m - s.m), t = std::max(1.0, h + m);
     const double ra = (double) (e.rp_asked - s.rp_asked);
@@ -12583,7 +12586,7 @@ static size_t tree_fill(moe_cache * mc, const std::vector<uint32_t> & src, size_
     std::vector<w_t> want;
     size_t rated = 0;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (size_t li = 0; li < mc->layers.size(); ++li) {
             const layer_state & ls = mc->layers[li];
             if (ls.pub.il < 0 || (uint32_t) ls.pub.il >= g_topic.store.n_layers || !ls.rp_tab[0]) { continue; }
@@ -12650,7 +12653,7 @@ void llama_moe_cache_topic_begin_fork(const llama_model & model, const int32_t *
     // request hit 12% with the old window, 43% with it emptied, the whole answer gains 1 to 2 points. ClassLRU's classes drop by two for the same reason; an expert's age stays.
     static const bool req_reset = [] { const char * e = moe_opt("req-reset"); return e && atoi(e) != 0; }();
     if (first && req_reset && mc != nullptr) {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & ls : mc->layers) {
             ls.recent.clear();
             std::fill(ls.win_count.begin(), ls.win_count.end(), 0u);
@@ -12713,7 +12716,7 @@ void llama_moe_cache_topic_begin_fork(const llama_model & model, const int32_t *
     moe_topic_text tx;
     for (int32_t i = 0; i < kn && tx.prompt.size() < 400; ++i) { topic_text_add(tx.prompt, model.vocab.token_to_piece(kt[i])); }
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (auto & ls : mc->layers) {
             std::fill(ls.topic_cnt.begin(), ls.topic_cnt.end(), 0u);
             std::fill(ls.topic_dec.begin(), ls.topic_dec.end(), 0u);
@@ -12756,7 +12759,7 @@ static size_t topic_steer(moe_cache * mc, bool thinking, float * best, size_t * 
     const size_t used = u.empty() ? 0 : g_topic.store.merge(u.data(), (size_t) g_topic.k, g_topic.min_cos, heat, best, thinking);
     size_t n = 0;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (auto & ls : mc->layers) {
             const bool in = used > 0 && ls.pub.il >= 0 && (uint32_t) ls.pub.il < g_topic.store.n_layers;
             for (size_t e = 0; e < ls.topic_heat.size(); ++e) {
@@ -12800,7 +12803,7 @@ static void topic_phase(const llama_model & model, const int32_t * ids, int32_t 
     }
     g_topic.switched = true;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         g_topic.h_sw = g_topic.m_sw = 0;
         for (const auto & ls : mc->layers) { g_topic.h_sw += ls.n_hit; g_topic.m_sw += ls.n_miss; }
     }
@@ -12893,7 +12896,7 @@ static std::vector<float> tree_key(const float * const * rows, int n_rows, int64
 // the answer starts (its prompt's key came): its hit rate and its maps count from now, the replay records it
 static void topic_answer_begin(moe_cache * mc) {
     {   // (a prompt shorter than the cache's max batch ran as decode steps)
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         g_topic.h0 = g_topic.m0 = 0;
         for (const auto & ls : mc->layers) { g_topic.h0 += ls.n_hit; g_topic.m0 += ls.n_miss; }
         for (auto & ls : mc->layers) {
@@ -12902,7 +12905,7 @@ static void topic_answer_begin(moe_cache * mc) {
         }
     }
     if (g_rp.on) {   // replay: record this answer, play the prompt's stored trace
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         replay_begin(mc);
     }
     g_topic_answer.store(true);
@@ -12925,7 +12928,7 @@ static void tree_read(moe_cache * mc, const std::vector<float> & key, const char
     const uint32_t nx = g_topic.store.n_exp;
     size_t rated = 0;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (auto & ls : mc->layers) {
             const bool in = src && mx > 0 && ls.pub.il >= 0 && (uint32_t) ls.pub.il < g_topic.store.n_layers;
             for (size_t e = 0; e < ls.topic_heat.size(); ++e) {
@@ -13006,7 +13009,7 @@ static void tree_prompt_end(moe_cache * mc, std::vector<float> key) {
     const float ms = g_topic_tree.pp_n > 0 ? (float) ((ggml_time_us() - g_topic_tree.pp_t0) / 1e3 / (double) g_topic_tree.pp_n) : -1.0f;   // the prompt's time over its tokens
     uint64_t h = 0, m = 0;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (const auto & ls : mc->layers) { h += ls.n_hit; m += ls.n_miss; }
     }
     // h0/m0: the counts at the request's start (topic_answer_begin sets them anew for the answer)
@@ -14146,7 +14149,7 @@ bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub) {
     if (!mc || !pub) { return false; }
     if (pub->pred_on && (pub->pred_all || pub->pred_w)) { return why(1, "predictor layout"); }
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         bool held = false;
         for (const auto & ls : mc->layers) { if (&ls.pub == pub) { held = ls.hold; break; } }
         if (!held) { return why(2, "not held (no answer running)"); }
@@ -15676,7 +15679,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 upload_job j;
                 const int64_t t_l0 = ggml_time_us(); int64_t t_l1 = 0, t_l2 = 0;   // dev: lock, wait, pick
                 {
-                    std::unique_lock<std::mutex> lk(mc->wmtx);
+                    std::unique_lock<llama_checked_mutex> lk(mc->wmtx);
                     t_l1 = ggml_time_us();
                     // the first queued job on this worker's link (-1: any)
                     const int link = mc->worker_link[w];
@@ -15732,7 +15735,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 auto & ls = mc->layers[j.layer_idx];
                 // ponytail: unlocked reads of gpu_started / n_steps; a race only delays or keeps one stale job
                 if (j.stream && (j.step != mc->n_steps || mc->gpu_started >= (int64_t) j.layer_idx)) {
-                    std::lock_guard<std::mutex> lk(mc->wmtx);
+                    std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
                     j.skipped = true;
                     j.done    = true;
                     mc->done.push_back(j);
@@ -15749,7 +15752,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     size_t blo = 0, bhi = 0;
                     const moe_cache::alias_pool * bap = slot_range(mc, ls, j.slot, blo, bhi);
                     if (bap && !pool_gate(*bap, blo, bhi, "upload")) {
-                        std::lock_guard<std::mutex> lk(mc->wmtx);
+                        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
                         j.skipped = true; j.done = true; if (j.refill && j.bg) { g_rf_sk++; }
                         mc->done.push_back(j);
                         mc->in_flight--;
@@ -15761,7 +15764,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 size_t ulo = 0, uhi = 0;
                 const moe_cache::alias_pool * uap = slot_range(mc, ls, j.slot, ulo, uhi);
                 if (uap && !pool_try_enter(*uap, ulo, uhi, true)) {
-                    std::lock_guard<std::mutex> lk(mc->wmtx);
+                    std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
                     j.skipped = true; j.done = true;
                     mc->done.push_back(j);
                     mc->in_flight--;
@@ -15955,7 +15958,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     j.read_us = (float) t_read;
                     j.copy_us = (float) (dt - t_read);
                     {
-                        std::lock_guard<std::mutex> lk(mc->wmtx);
+                        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
                         if (!batched) {   // a batched job's time includes the batch's other copies: no rate sample
                             mc->upload_us = mc->n_uploads++ ? 0.9*mc->upload_us + 0.1*dt : dt;
                             mc->up_overlap += overlap;
@@ -16420,7 +16423,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
         if (prompt) { need_all(); }
         return;
     }
-    std::unique_lock<std::mutex> lock(mc->mtx);   // released before a pool wait (need_left below)
+    std::unique_lock<llama_checked_mutex> lock(mc->mtx);   // released before a pool wait (need_left below)
     layer_state * lsp = nullptr;
     for (auto & l : mc->layers) {
         if (&l.pub == pub) { lsp = &l; break; }
@@ -16727,7 +16730,7 @@ static int64_t pp_blocks(moe_cache * mc, layer_state & ls, bool landed = false) 
 // A chain pass starts with nothing on its way: the decode step's uploads not started yet are dropped, the running ones land and are published, so "not in a block" means
 // "not on the card" for the uploads below.
 static void pp_settle(moe_cache * mc) {
-    std::unique_lock<std::mutex> wlk(mc->wmtx);
+    std::unique_lock<llama_checked_mutex> wlk(mc->wmtx);
     for (auto & j : mc->todo) {
         j.skipped = true;
         j.done    = true;
@@ -16737,9 +16740,11 @@ static void pp_settle(moe_cache * mc) {
     const int64_t tw = ggml_time_us();
     mc->dcv.wait(wlk, [mc]() { return mc->in_flight == 0; });
     g_pu_wait_ns += (ggml_time_us() - tw) * 1000;
-    std::lock_guard<std::mutex> lk(mc->mtx);
-    for (const auto & j : mc->done) { publish_job(mc, j); }
-    mc->done.clear();
+    std::vector<upload_job> fin;   // out of the queue under its lock, published under the state lock after it (the queue's lock is a leaf: moe_cache::mtx)
+    fin.swap(mc->done);
+    wlk.unlock();
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+    for (const auto & j : fin) { publish_job(mc, j); }
     for (ggml_backend_t rb : mc->ring_be) { if (rb) { ggml_backend_synchronize(rb); } }   // pp-ahead copies of a call that ended early
     g_ranges.fence_all(pool_fence_sync);   // their fences passed (the streams are idle): out of the range map
     for (auto & l : mc->layers) {
@@ -16774,7 +16779,7 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
     moe_cache * mc = g_cache;
     if (!mc || !pub || !dev) { return nullptr; }
     const bool run = il >= 0 && il != pub->il;
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t li = mc->layers.size();
     for (size_t i = 0; i < mc->layers.size(); ++i) { if (&mc->layers[i].pub == pub) { li = i; } }
     if (li == mc->layers.size() || mc->layers[li].pcls < 0) { return nullptr; }
@@ -16871,7 +16876,7 @@ int llama_moe_cache_cs_chunks_fork() { return g_cache && !g_cache->v2.on ? cs_ch
 int llama_moe_cache_cs_shadow_ix_fork(const llama_moe_cache_layer_fork * part) {
     moe_cache * mc = g_cache;
     if (!mc || !part) { return -1; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (size_t i = 0; i < mc->shadows.size(); ++i) { if (&mc->shadows[i].pub == part) { return (int) i; } }
     return -1;
 }
@@ -16879,7 +16884,7 @@ int llama_moe_cache_cs_shadow_ix_fork(const llama_moe_cache_layer_fork * part) {
 void llama_moe_cache_cs_range_fork(const llama_moe_cache_layer_fork * part, int32_t lo, int32_t hi) {
     moe_cache * mc = g_cache;
     if (!mc || !part) { return; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t x = SIZE_MAX;
     for (size_t i = 0; i < mc->layers.size()  && x == SIZE_MAX; ++i) { if (&mc->layers[i].pub == part)  { x = i; } }
     for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = mc->layers.size() + i; } }
@@ -16930,7 +16935,7 @@ ggml_backend_dev_t llama_moe_cache_cs_expert_dev_fork(const llama_moe_cache_laye
 void llama_moe_cache_cs_drop_fork(const llama_moe_cache_layer_fork * pub) {
     moe_cache * mc = g_cache;
     if (!mc || !pub) { return; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (size_t li = 0; li < mc->layers.size(); ++li) {
         if (&mc->layers[li].pub != pub) { continue; }
         const auto at = std::find(g_cs_order_graph.begin(), g_cs_order_graph.end(), li);
@@ -16946,7 +16951,7 @@ void llama_moe_cache_cs_drop_fork(const llama_moe_cache_layer_fork * pub) {
 void llama_moe_cache_cs_mix_fork(const llama_moe_cache_layer_fork * part, int role) {
     moe_cache * mc = g_cache;
     if (!mc || !part) { return; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t x = SIZE_MAX;
     for (size_t i = 0; i < mc->layers.size()  && x == SIZE_MAX; ++i) { if (&mc->layers[i].pub == part)  { x = i; } }
     for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = mc->layers.size() + i; } }
@@ -16994,7 +16999,7 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
         };
         if (pub->jit_n > 0) { return off(0, "experts read just in time", pub->jit_n, 0); }
         if (!experts_in_file_layout(pub)) { return off(1, "experts not in the file's layout (repacked)"); }
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (size_t li = 0; li < mc->layers.size(); ++li) {
             layer_state & l = mc->layers[li];
             if (&l.pub == pub) {
@@ -17017,7 +17022,7 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
         return 0;
     }
     if (!g_pp_graph) { pp_settle(mc); }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (const auto & l : mc->layers) {   // nothing to fetch in this layer (all its experts resident): no chain, it reads its blocks in the one batched graph (--fork off's shape)
         // per layer, not per call: the zone or a lend can take a few of the last layer's blocks after the call was decided; that layer then uploads its misses
         // on the chain instead of running a CPU piece and a sync for its one output row (Qwen4 25-token call: layer 39 on the CPU 53.8 ms, 2026-12-04)
@@ -18412,7 +18417,7 @@ static std::vector<cs_cp> pool_dma_hold(moe_cache * mc, layer_state & ls, const 
         cps.clear(); rr.clear();
         size_t n_stale = 0;
         {
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             for (const auto & c : cps_planned) {
                 const int32_t b = c.e >= 0 && (size_t) c.e < ls.expert_slot.size() ? ls.expert_slot[(size_t) c.e] : -1;
                 if (b >= 0 && ls.slot_expert[(size_t) b] == c.e) { cps.push_back({ c.e, b }); } else { n_stale++; }
@@ -18447,7 +18452,7 @@ static std::vector<cs_cp> pool_dma_hold(moe_cache * mc, layer_state & ls, const 
         // held now: no move over these ranges starts. Did one end between the resolve and the hold? Then resolve again.
         bool same = true;
         {
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             for (const auto & c : cps) { same = same && ls.expert_slot[(size_t) c.e] == c.b && ls.slot_expert[(size_t) c.b] == c.e; }
         }
         if (same) {
@@ -18666,7 +18671,7 @@ struct cs_job { size_t li; std::vector<cs_cp> cps; size_t done_at; std::vector<c
 static std::deque<cs_job>      g_cs_q[MAX_LINKS];
 static bool                    g_cs_busy[MAX_LINKS];
 static size_t                  g_cs_issued[MAX_LINKS];
-static std::condition_variable g_cs_icv;
+static std::condition_variable_any g_cs_icv;   // waits on the upload queue's lock (a checked mutex: _any)
 static bool cs_async(const moe_cache * mc) {
     static const bool on = [] { const char * v = moe_opt("cs-worker"); return !v || atoi(v) != 0; }();
     return on && g_cs_k_pass <= 0.0 && !mc->workers.empty();
@@ -18678,7 +18683,7 @@ static size_t cs_depth() {   // --moe cs-depth=N: jobs a ring stream holds queue
     static const size_t d = [] { const char * v = moe_opt("cs-depth"); return v ? (size_t) atoi(v) : (size_t) 2; }();
     return d;
 }
-static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<std::mutex> & lk) {   // wmtx held on entry and on return
+static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<llama_checked_mutex> & lk) {   // wmtx held on entry and on return
     cs_job j = std::move(g_cs_q[link].front());
     g_cs_q[link].pop_front();
     g_cs_busy[link] = true;
@@ -18701,17 +18706,17 @@ static void cs_issue(moe_cache * mc, std::vector<cs_job> & jobs) {   // no cache
         return;
     }
     {
-        std::lock_guard<std::mutex> lk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
         for (auto & j : jobs) { g_cs_q[csl(mc, j.li).link].push_back(std::move(j)); }
     }
     mc->wcv.notify_all();
 }
 static void cs_wait_issued(moe_cache * mc, int link, size_t p) {   // entry p's kernels are queued next: its copies and its ready event must be queued before them
-    std::unique_lock<std::mutex> lk(mc->wmtx);
+    std::unique_lock<llama_checked_mutex> lk(mc->wmtx);
     g_cs_icv.wait(lk, [&] { return g_cs_issued[link] > p || mc->stop; });
 }
 static void cs_drain(moe_cache * mc) {   // every planned job copied: a pass's start and end, a lend
-    std::unique_lock<std::mutex> lk(mc->wmtx);
+    std::unique_lock<llama_checked_mutex> lk(mc->wmtx);
     g_cs_icv.wait(lk, [&] {
         if (mc->stop) { return true; }
         for (int k = 0; k < MAX_LINKS; ++k) { if (!g_cs_q[k].empty() || g_cs_busy[k]) { return false; } }
@@ -18761,11 +18766,11 @@ static void cs_begin(moe_cache * mc) {
     const int64_t t_b0 = ggml_time_us();   // LLAMA_SPLIT_CTL_DEBUG=1: what the pass start waits for
     cs_drain(mc);
     {
-        std::lock_guard<std::mutex> lk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
         for (int k = 0; k < MAX_LINKS; ++k) { g_cs_issued[k] = 0; }
     }
     const int64_t t_b1 = ggml_time_us();
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     const int64_t t_b2 = ggml_time_us();
     static int n_log = 0;
     if (mc->cs_pass > 0 && (n_log < 6 || mc->cs_pass % 64 == 0)) {
@@ -18996,7 +19001,7 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
         used = cs_used(mc, il, (int64_t) mc->layers[(size_t) mc->cs_li[(size_t) il]].expert_slot.size());
     }
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         if (il < 0 || (size_t) il >= mc->cs_li.size() || mc->cs_li[(size_t) il] < 0) { return; }
         li = (size_t) mc->cs_li[(size_t) il];
         if (shadow >= 0) {
@@ -19068,7 +19073,7 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
     layer_state & ls = csl(mc, li);
     if (async) { cs_wait_issued(mc, ls.link, (size_t) mc->cs_pos[li]); }
     ggml_backend_event_wait(cbe, ls.ring_ev);   // its experts and table before its kernels
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (int32_t b : ls.ring_slots) { ls.slot_in_flight[b] = false; }
     ls.ring_slots.clear();
     ls.ring_pending = false;
@@ -19081,7 +19086,7 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
 static void cs_release(moe_cache * mc, ggml_backend_t cbe) {
     std::vector<cs_job> jobs;
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         int k = -1;
         for (int c = 0; c < mc->n_links; ++c) { if (mc->link_dev[c] == ggml_backend_get_device(cbe)) { k = c; } }
         if (k < 0 || mc->cs_hooked[k] <= mc->cs_done[k] || mc->cs_hooked[k] > mc->cs_order.size()) { return; }
@@ -19106,7 +19111,7 @@ static void cs_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_id,
 // the end of a prompt call: the last pass's kernels done, the tables of every layer the passes changed written (flush_tables waited for this)
 static void cs_end(moe_cache * mc) {
     if (!g_cs_live.exchange(false)) { return; }
-    { std::lock_guard<std::mutex> wlk(mc->wmtx); }   // a worker between its pick and its wait sees the flag
+    { std::lock_guard<llama_checked_mutex> wlk(mc->wmtx); }   // a worker between its pick and its wait sees the flag
     mc->wcv.notify_all();   // jobs behind a layer's compute (early refill) were skipped while the stream ran: the workers take them now
     cs_drain(mc);
     g_cs_k_pass = 0.0;
@@ -19117,7 +19122,7 @@ static void cs_end(moe_cache * mc) {
     }
     if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gring_mu); g_gring.clear(); }   // the ring's copies landed: notes a backend without the DMA hook left
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
             for (int32_t b : l.ring_slots) { l.slot_in_flight[b] = false; }
             l.ring_slots.clear();
@@ -19153,7 +19158,7 @@ void llama_moe_cache_pp_freeze_fork() {
     pp_settle(mc);
     flush_tables();
     if (led_level() >= 2) {   // what the home cards read in this pass, by their tables: one line per expert, and led_upload checks the block is still the layer's
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (size_t li = 0; li < mc->layers.size(); ++li) {
             const auto & ls = mc->layers[li];
             if (ls.link == 0) { continue; }
@@ -19190,7 +19195,7 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     std::vector<uint8_t> got;
     size_t n_read = 0, n_bad = 0, n_bad_past = 0;
     int said = 0;
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     if (mc->v2.on) {   // the card's tables against the host's places (a stale map ring entry reads another expert while every expert's bytes are right)
         std::vector<llama_moe_cache_layer_fork *> dirty;
         { std::lock_guard<std::mutex> tl(g_tbl_mtx); dirty = g_tbl_dirty; }
@@ -19317,7 +19322,7 @@ bool llama_moe_cache_pp_short_fork() {
     // entry could not be planned (GGML_ABORT "finds too few blocks"): the hold ends and the graph is built again in the call's entries (the room's estimate was short)
     bool hold_end = false;
     if (mc && g_lm_held.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
             if (l.home_li >= 0 || l.pub.il != g_lm_held_il.load(std::memory_order_relaxed) || l.pcls < 0) { continue; }
             const int64_t nb = pp_blocks(mc, l, true);
@@ -19333,7 +19338,7 @@ bool llama_moe_cache_pp_short_fork() {
     // the stream into the blocks (cstream): its plan needs one ring entry of each layer's class beside the lend, else the late fix aborts mid-graph ("finds too few
     // blocks"; Qwen3.6 16k at 4 GB, 2026-12-14: 202 takeable of 2275, 1111 lent). The decision's own check (cs_fits) ran before this lend.
     if (mc && refused.empty() && g_pp_cstream_call && !g_cs_short.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
             if (l.pub.n_sl == 0 || l.pcls < 0) { continue; }
             const int64_t nb = pp_blocks(mc, l, true), need = cs_unit((int64_t) l.expert_slot.size());
@@ -19349,7 +19354,7 @@ bool llama_moe_cache_pp_short_fork() {
         return hold_end;
     }
     if (refused.empty()) {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
             const int64_t w = std::min<int64_t>((int64_t) l.expert_slot.size(), g_pp_want), own = l.pub.c[0] ? pp_blocks(mc, l) : 0;
             if (l.pub.c[0] && own + (own < w ? chain_grid_blocks(mc, l, w - own) : 0) < w && !moe_opt("pp-off")) {   // --moe pp-off: misses go to the miss device, the chain is not short of blocks
@@ -19503,7 +19508,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
     if (mc->rp_on) {   // this pass's misses into the pool first, no lock of the cache held (the reads take ms): the uploads below are DMAs from its pinned blocks, not from the unpopulated mapping
         std::vector<int32_t> need;
         {
-            std::lock_guard<std::mutex> lock(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lock(mc->mtx);
             for (const auto & l : mc->layers) {
                 if (&l.pub != pub || !l.rp_tab[0]) { continue; }
                 std::vector<uint8_t> seen(l.expert_slot.size(), 0);
@@ -19522,7 +19527,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
         }
     }
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         layer_state * lsp = nullptr;
         for (auto & l : mc->layers) {
             if (&l.pub == pub) { lsp = &l; break; }
@@ -19866,7 +19871,7 @@ double llama_moe_cache_resident_frac_fork(int il, ggml_backend_dev_t dev) {
     if (!mc || !dev) {
         return 0.0;
     }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (const auto & l : mc->layers) {
         if (l.pub.il != il || !l.pub.src[0] || !l.pub.c[0] || !l.pub.c[0]->buffer) {
             continue;
@@ -20480,7 +20485,7 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
     // wait for the uploads still running into either layer
     for (int spin = 0; ; ++spin) {
         {
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             bool busy = false;
             for (const layer_state * l : { &A, &B }) {
                 for (size_t s = 0; s < l->slot_in_flight.size() && !busy; ++s) { busy = l->slot_in_flight[s]; }
@@ -20490,7 +20495,7 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
         if (spin > 20000) { return false; }
         std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     // the cached experts of each layer, hottest first, read to host
     struct moved { int32_t e; std::vector<uint8_t> data[3]; };
     auto take = [&](layer_state & L, size_t li, bool keep) {
@@ -20859,7 +20864,7 @@ static void resdump_step(moe_cache * mc) {
     if (cnt <= 80 && (cnt % 4 == 1)) {   // the uploads still on their way in the first steps: marked placed (heap) or in the tables, not yet landed
         size_t inf = 0, q = 0;
         for (const auto & ls : mc->layers) { for (size_t e = 0; e < ls.slot_in_flight.size(); ++e) { inf += ls.slot_in_flight[e] ? 1 : 0; } }
-        { std::lock_guard<std::mutex> wl(mc->wmtx); q = mc->todo.size(); }
+        { std::lock_guard<llama_checked_mutex> wl(mc->wmtx); q = mc->todo.size(); }
         LLAMA_LOG_WARN("resdump: call %d step %d: %zu experts in flight, %zu jobs queued\n", g_resdump_call, cnt, inf, q);
     }
     if (cnt != 2 && cnt != 40) { return; }
@@ -20999,7 +21004,7 @@ void llama_moe_cache_step_fork() {
     if (g_pp_built && g_prompt_call.load(std::memory_order_relaxed)) {
         // behind a pass of the prompt chain: it uploaded what it missed, there is no swap to plan and no decode step to publish for. What the prompt borrowed still comes back here (a sync
         // point): a prompt that ends on the chain may have no decode step behind it, and its blocks stayed empty into the next prompt.
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         tail_refill_now(mc);
         const size_t n_back = alias_release(mc);
         if (mc->kv_gave_back.exchange(false) || n_back > 0) { g_refill_due = true; }   // refilled by the decode start's pass, not beside the prompt
@@ -21013,7 +21018,7 @@ void llama_moe_cache_step_fork() {
     step_mark(0);
     // 1) publish completed uploads (sync point: no graph is executing)
     {
-        std::unique_lock<std::mutex> wlk(mc->wmtx);
+        std::unique_lock<llama_checked_mutex> wlk(mc->wmtx);
         // queued stream jobs were for the token that just ended: drop them (their slots are freed at publish)
         for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
             if (it->stream) {
@@ -21039,11 +21044,13 @@ void llama_moe_cache_step_fork() {
                 return a.layer_idx != b.layer_idx ? a.layer_idx < b.layer_idx : a.slot < b.slot;
             });
         }
-        std::lock_guard<std::mutex> lk(mc->mtx);
-        for (const auto & j : mc->done) {
+        std::vector<upload_job> fin;   // out of the queue under its lock, published under the state lock after it (the queue's lock is a leaf: moe_cache::mtx)
+        fin.swap(mc->done);
+        wlk.unlock();
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        for (const auto & j : fin) {
             publish_job(mc, j);
         }
-        mc->done.clear();
 
         // prefill preheat: the scheduler's device-to-device copies are done (the decode step syncs
         // the GPU first); publish experts whose up/gate/down all arrived, free the rest
@@ -21082,7 +21089,7 @@ void llama_moe_cache_step_fork() {
     const double frac = knobs().swap_frac;
     int budget_total;
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         const int64_t now = ggml_time_us();
         if (mc->last_step_us && mc->last_prefill && mc->prev_prefill) {
             prefill_split_tune(mc, (double) (now - mc->last_step_us));
@@ -21171,7 +21178,7 @@ void llama_moe_cache_step_fork() {
     mc->last_margin = (int) margin;
     for (int k = 0; k < mc->n_links; ++k) { mc->link_margin[k] = link_margin[k]; }   // every link (a third card's layers read mc->link_margin[2] in the JIT admission)
 
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     mc->n_steps++;
     g_step_us[mc->n_steps & 4095] = ggml_time_us();
     pv2_shadow_check(mc, "at a decode step");
@@ -21405,7 +21412,7 @@ void llama_moe_cache_step_fork() {
             }
         }
         if (!bj.empty()) {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (auto it = bj.rbegin(); it != bj.rend(); ++it) {
                 mc->todo.push_front(*it);
             }
@@ -21678,7 +21685,7 @@ void llama_moe_cache_step_fork() {
                 ls.slot_in_flight[id] = true;
                 ls.queued[id]         = 1;
                 const int64_t tl2 = st_on ? ggml_time_us() : 0;
-                std::lock_guard<std::mutex> wlk(mc->wmtx);
+                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                 if (st_on) { st_v2lock += ggml_time_us() - tl2; }
                 upload_job sj { li, id, id };
                 sj.t_queued = ggml_time_us();
@@ -21770,7 +21777,7 @@ void llama_moe_cache_step_fork() {
             ls.queued[id]           = 1;
 
             const int64_t tl0 = st_on ? ggml_time_us() : 0;
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             if (st_on) { st_lock += ggml_time_us() - tl0; ++st_njob; }
             upload_job sj { li, id, slot };
             if (step_victim_e >= 0) { sj.victim_li = step_victim_li; sj.victim_e = step_victim_e; }
@@ -21810,7 +21817,7 @@ void llama_moe_cache_step_fork() {
         }
         size_t queued;
         {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             queued = mc->todo.size();
         }
         const uint64_t dh = h - ph, dm = m - pm;
@@ -22237,11 +22244,11 @@ void llama_moe_cache_prompt_call_fork(bool on) {
     if (!on && g_cache) { cs_end(g_cache); }
     if (!on && g_cache && g_prompt_call.load(std::memory_order_relaxed)) { g_resdump_arm.store(1); }
     if (!on && g_cache && g_cache->v2.on && g_prompt_call.load(std::memory_order_relaxed)) {   // pool-v2: the switch to decode
-        std::lock_guard<std::mutex> lk(g_cache->mtx);
+        std::lock_guard<llama_checked_mutex> lk(g_cache->mtx);
         pv2_switch(g_cache);
     }
     if (!on && g_cache && g_cache->v2.shadow && g_prompt_call.load(std::memory_order_relaxed)) {   // pool-v2: the shadow's check at the call's end, and the call's line
-        std::lock_guard<std::mutex> lk(g_cache->mtx);
+        std::lock_guard<llama_checked_mutex> lk(g_cache->mtx);
         pv2_shadow_check(g_cache, "at a prompt call's end");
         auto & v = g_cache->v2;
         LLAMA_LOG_WARN("moe-cache: pool-v2 shadow: %llu checks, %llu mismatches with the size classes, %llu places refused, %llu lent or zoned over a shadow expert; heap %zu residents\n",
@@ -22254,7 +22261,7 @@ void llama_moe_cache_prompt_call_fork(bool on) {
         // a prompt call ended: its free blocks are refilled now, whatever freed them. The step's refill ran only when blocks lent to a graph came back
         // (alias_release); MiMo V2.6 12k gives its blocks back through the classes' homes (cls_home) and the ring, so decode started with 1742 of 4748
         // blocks holding an expert and filled them one miss at a time: tokens 1-256 at 68.8 ms against 25.7 steady (2026-11-15)
-        std::lock_guard<std::mutex> lk(g_cache->mtx);
+        std::lock_guard<llama_checked_mutex> lk(g_cache->mtx);
         g_refill_due = true;   // the decode start's refill pass fills them (no refill beside the prompt)
     }
     if (!on) { g_pp_cstream_call = false; }
@@ -22776,7 +22783,7 @@ static double pp_mapped_expert_bytes(const layer_state & l, ggml_backend_buffer_
 static void pp_expert_bytes(moe_cache * mc, ggml_backend_dev_t dev, double & E, double & R, double * Mm = nullptr) {
     E = 0.0; R = 0.0;
     if (Mm) { *Mm = 0.0; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     ggml_backend_buffer_type_t pinned_buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
     for (const auto & l : mc->layers) {
         if (l.pub.n_sl == 0) {
@@ -23230,7 +23237,7 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
 bool llama_moe_cache_lm_hold_ok_fork(int il) {
     moe_cache * mc = g_cache;
     if (!mc || il < 0) { return false; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (auto & l : mc->layers) {
         if (l.home_li >= 0 || l.pub.il != il || l.pcls < 0) { continue; }
         return pp_blocks(mc, l, true) >= (int64_t) l.expert_slot.size() + 2;
@@ -23245,7 +23252,7 @@ double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b) {
     int32_t pcls = -1, E = 0, ring_hi = 0;
     double  B = 0.0;
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (const auto & l : mc->layers) {
             if (l.home_li >= 0 || l.pub.il != il || l.pub.n_sl == 0 || l.pcls < 0 || (size_t) l.pcls >= mc->pool.size()) { continue; }
             if (layer_b) { *layer_b = (double) l.pub.nbytes_sum(); }
@@ -23275,7 +23282,7 @@ double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b) {
 size_t llama_moe_cache_lend_down_fork() {
     moe_cache * mc = g_cache;
     if (!mc) { return 0; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     for (auto & ap : mc->alias) { ap.want_b = std::min(ap.want_b, ap.draft_c + ap.mirror_b); }
     return alias_release(mc);
 }
@@ -23300,7 +23307,7 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
     in.layers.assign(n_layer, lm_layer{});
     for (auto & x : in.layers) { x.card = -1; x.state_b = state_b; }
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (const auto & l : mc->layers) {
             if (l.home_li >= 0 || l.pub.n_sl == 0 || l.pub.il < 0 || (uint32_t) l.pub.il >= n_layer) { continue; }
             const ggml_tensor * c = l.pub.c[0];
@@ -23716,7 +23723,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
             LLAMA_LOG_WARN("moe-cache: prompt counters: %zu of %zu layer experts counted\n", (size_t) std::count(used.begin(), used.end(), (uint8_t) 1), used.size());
         }
         if (counted && !g_preheat_quiet.load(std::memory_order_relaxed)) {   // read to clear; the preheat's token-0 routing is not counted (moe_obs_cb)
-            std::lock_guard<std::mutex> lock(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lock(mc->mtx);
             for (auto & ls : mc->layers) {
                 if (ls.pub.il < 0 || ls.pub.il >= mc->pf_count_layers) {
                     continue;
@@ -23734,7 +23741,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         }
         if (!swaps.empty()) {
             {
-                std::lock_guard<std::mutex> wlk(mc->wmtx);
+                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                 for (const auto & j : swaps) { mc->todo.push_back(j); }
                 mc->n_reheat += swaps.size();
             }
@@ -24068,7 +24075,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                               // experts gets its tensors as plain graph inputs, as the forced cstream rows ran (Qwen3.8 at 8 GiB: 43 of 48 layers in the ring, 915 t/s; with "every"
                               // the stream was off and the 12k prompt ran as the decode chain, 363 t/s, 2026-11-12)
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         // the stream, the mix and the predictions copy whole layers: the link's probed maximum (gbs_link is the per-expert upload average, 10.2 against 21.1 GB/s
         // after a chain pass of Qwen3.8 IQ3_S 2442 tokens, 2026-11-14: the stream's upload priced 2863 ms against 1054 and the router won)
         const double r0 = link_max_gbs(mc, 0) * 1e3;   // bytes / us
@@ -24130,7 +24137,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     bool busy = false;
     double drop_us = 0.0;   // the queued uploads a prompt chain pass would drop, uploaded again later (pp_dropped_upload_us)
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         busy = !mc->todo.empty() || mc->in_flight > 0;
         std::vector<double> qb, qr;
         for (const auto & j : mc->todo) {
@@ -24581,7 +24588,7 @@ uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, doub
     *tc_all = r.path_only ? 0 : r.tc;
     if (r.path_only) {
         {   // the other paths' caps fit graphs that ran, not the refused layout's (need_tok is written under the cache lock, moe_alias)
-            std::lock_guard<std::mutex> lk(g_cache->mtx);
+            std::lock_guard<llama_checked_mutex> lk(g_cache->mtx);
             for (auto & ap : g_cache->alias) { pp_refusal_drop(r, n_tokens, ap.need_tok); }
         }
         std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
@@ -24667,7 +24674,7 @@ std::string llama_moe_cache_map_fork() {
     const double G = 1073741824.0;
     std::string s;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (auto & ap : mc->alias) {
             size_t graph = 0, zone = 0, exp = 0, fr = 0;
             for (const auto & sg : ap.segs) {
@@ -24712,7 +24719,7 @@ std::string llama_moe_cache_map_json_fork() {
     const int64_t now = ggml_time_us();
     std::string s = "\"map\":{\"churn_s\":10,\"cards\":[";
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         bool first = true;
         for (auto & ap : mc->alias) {
             const size_t total = ap.buf ? ggml_backend_buffer_get_size(ap.buf) : 0;
@@ -24803,7 +24810,7 @@ std::string llama_moe_cache_refill_stats_fork() {
 bool llama_moe_cache_refilling_fork() {
     moe_cache * mc = g_cache;
     if (!mc) { return false; }
-    std::lock_guard<std::mutex> lk(mc->wmtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
     return mc->in_flight_stream > 0 || std::any_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.bg; });
 }
 
@@ -24819,7 +24826,7 @@ void llama_moe_cache_fill_fork(uint64_t * filled, uint64_t * total) {
     *filled = *total = 0;
     moe_cache * mc = g_cache;
     if (!mc) { return; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     for (const auto & p : mc->pool) {
         for (int32_t o : p.owner) { *total += o != -4; *filled += o >= 0; }   // -4: another class's bytes (a grid)
     }
@@ -24946,7 +24953,7 @@ void llama_moe_cache_free_fork() {
         mc->pred_thr.join();
     }
     {
-        std::lock_guard<std::mutex> lk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
         mc->stop = true;
     }
     mc->wcv.notify_all();
@@ -26100,7 +26107,7 @@ LLAMA_API void llama_moe_boot_wait_fork() {
     const int64_t t1 = ggml_time_us();
     rp_grow_join(false);
     const int64_t t2 = ggml_time_us();
-    std::unique_lock<std::mutex> wlk(mc->wmtx);
+    std::unique_lock<llama_checked_mutex> wlk(mc->wmtx);
     const size_t n = (size_t) std::count_if(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; });
     mc->dcv.wait(wlk, [mc]() { return mc->stop || (mc->in_flight == 0 && std::none_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; })); });
     // the first request's expected growth (rp_begin_grow) counts the fall of available RAM from here: what the load still charged after the fill (the pool's own
@@ -26139,7 +26146,7 @@ double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) 
     moe_cache * mc = g_cache;
     if (!mc) { return 0.0; }
     const double ssd = pp_ssd_rate_gbs();
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     double slow = 0.0;
     for (const auto & l : mc->layers) {
         if (l.home_li >= 0 || l.pub.n_sl == 0) { continue; }
