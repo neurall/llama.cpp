@@ -1135,6 +1135,7 @@ void llama_moe_prompt_done_fork(uint32_t n_tokens, double ms) {
         e = e > 0 ? 0.5 * e + 0.5 * tps : tps;
     }
 }
+std::string llama_xo_json_fork();   // llama-dsplit-fork.cpp
 int llama_moe_stats_json_fork(char * buf, int cap) {
     char b[512];
     std::string o;
@@ -1161,7 +1162,7 @@ int llama_moe_stats_json_fork(char * buf, int cap) {
         }
         o += "],";
     }
-    o += llama_moe_bw_json_fork() + "," + llama_dsplit_state_json_fork() + "," + llama_moe_cache_map_json_fork() + "}";
+    o += llama_moe_bw_json_fork() + "," + llama_dsplit_state_json_fork() + "," + llama_moe_cache_map_json_fork() + "," + llama_xo_json_fork() + "}";
     const int len = (int) o.size();
     if (cap <= 0) { return len; }
     const int m = std::min(len, cap - 1);

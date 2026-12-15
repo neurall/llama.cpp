@@ -15,6 +15,7 @@
 //
 // Memory: the copies come out of the expert cache pool of the receiving card (the pool is sized from the memory that is free after the model is loaded).
 
+#include <deque>
 #include "llama-dsplit-fork.h"
 #include "llama-kvpad-fork.h"   // llama_kv_block_size_fork
 #include "llama-fork.h"   // fork API
@@ -1987,15 +1988,45 @@ struct xo_call { std::string kind, pick; int64_t tokens; bool forced; double us;
 static std::mutex g_xo_mu;
 static std::vector<xo_call> g_xo;
 static bool xo_on() { static const bool on = llama_moe_get_opt("stats") != nullptr; return on; }   // a -dbg run (run.py passes stats=)
+static std::deque<xo_call> g_xo_ring;   // the last 256 calls, always kept: /moe/stats streams them and the crossovers they show (one record a prompt call)
 void llama_xo_rec_fork(const char * kind, int64_t tokens, const std::string & pick, bool forced, double us) {
-    if (!xo_on()) { return; }
     std::lock_guard<std::mutex> lk(g_xo_mu);
-    g_xo.push_back({ kind, pick, tokens, forced, us });
+    g_xo_ring.push_back({ kind, pick, tokens, forced, us });
+    if (g_xo_ring.size() > 256) { g_xo_ring.pop_front(); }
+    if (xo_on()) { g_xo.push_back({ kind, pick, tokens, forced, us }); }
 }
 void llama_xo_add_us_fork(const char * kind, double us) {
-    if (!xo_on()) { return; }
     std::lock_guard<std::mutex> lk(g_xo_mu);
+    for (auto it = g_xo_ring.rbegin(); it != g_xo_ring.rend(); ++it) { if (it->kind == kind) { it->us += us; break; } }
+    if (!xo_on()) { return; }
     for (auto it = g_xo.rbegin(); it != g_xo.rend(); ++it) { if (it->kind == kind) { it->us += us; return; } }
+}
+// /moe/stats: "calls" (the last 256 prompt calls: kind, tokens, pick, forced, ms per token) and "crossovers" (per kind, the planner's own settled pick per call
+// size and where it changes, numbered from 1, with the ms per token at the switch and at the size before it), the same rule as tools/crossover_db.py
+std::string llama_xo_json_fork() {
+    std::vector<xo_call> v;
+    { std::lock_guard<std::mutex> lk(g_xo_mu); v.assign(g_xo_ring.begin(), g_xo_ring.end()); }
+    auto esc = [](std::string x) { for (char & c : x) { if (c == '"' || c == '\\' || c < ' ') { c = ' '; } } return x; };
+    std::string o = "\"calls\":[";
+    for (size_t i = 0; i < v.size(); ++i) {
+        o += format("%s{\"kind\":\"%s\",\"tokens\":%lld,\"pick\":\"%s\",\"forced\":%d,\"ms_tok\":%.4f}", i ? "," : "", v[i].kind.c_str(), (long long) v[i].tokens,
+                    esc(v[i].pick).c_str(), (int) v[i].forced, v[i].tokens > 0 ? v[i].us / 1e3 / (double) v[i].tokens : 0.0);
+    }
+    o += "],\"crossovers\":[";
+    std::map<std::string, std::map<int64_t, std::pair<std::string, double>>> by;   // kind -> size -> (settled pick, ms per token)
+    for (const auto & c : v) { if (!c.forced && c.us > 0.0 && c.tokens > 0) { by[c.kind][c.tokens] = { c.pick, c.us / 1e3 / (double) c.tokens }; } }
+    bool first = true;
+    for (const auto & [kind, m] : by) {
+        int idx = 0;
+        for (auto a = m.begin(), b = std::next(m.begin()); a != m.end() && b != m.end(); ++a, ++b) {
+            if (a->second.first == b->second.first) { continue; }
+            o += format("%s{\"kind\":\"%s\",\"idx\":%d,\"from\":\"%s\",\"to\":\"%s\",\"pos\":%lld,\"ms_tok\":%.4f,\"pos_before\":%lld,\"ms_tok_before\":%.4f}",
+                        first ? "" : ",", kind.c_str(), ++idx, esc(a->second.first).c_str(), esc(b->second.first).c_str(), (long long) b->first, b->second.second,
+                        (long long) a->first, a->second.second);
+            first = false;
+        }
+    }
+    return o + "]";
 }
 void llama_xo_flush_fork() {
     if (!xo_on()) { return; }

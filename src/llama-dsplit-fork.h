@@ -63,6 +63,7 @@ static inline bool force_window_in(double from, double to, double n) { return (f
 void llama_xo_rec_fork(const char * kind, int64_t tokens, const std::string & pick, bool forced, double us);   // a decision of a call (us 0: added by its passes)
 void llama_xo_add_us_fork(const char * kind, double us);   // a pass of the last call of that kind
 void llama_xo_flush_fork();                                 // the request ended: one XOC line per call to stats.log
+std::string llama_xo_json_fork();                           // /moe/stats: "calls" and "crossovers"
 void llama_force_window_call_fork(int64_t n_tokens);   // the call being decided (llama_context::decode)
 bool llama_force_window_now_fork();                     // the call is inside the window (always, without force-from / force-len)
 // --moe split-f16: how the hidden states and the experts' sums cross between the cards. 0: f32 both ways; 1: f16 both ways; 2 (split-f16=in): f16 to the
