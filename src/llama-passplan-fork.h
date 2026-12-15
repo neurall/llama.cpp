@@ -110,9 +110,9 @@ static inline void ppx_floor_add(ppx_floor & s, double y) {
         return;
     }
     const double e = y - s.m;
-    const bool far = e > s.d;
+    const bool above = e > s.d;   // not "far": a macro on Windows (windef.h)
     s.n += 1.0; s.d += (e - s.d) / s.n;
-    if (!far) { s.run = 0; return; }
+    if (!above) { s.run = 0; return; }
     s.f += 1.0;
     s.run_min = s.run > 0 ? std::min(s.run_min, y) : y;
     s.run++;
