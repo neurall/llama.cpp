@@ -137,16 +137,32 @@ template <class P, class OWN> static const char * kvz_owners_bad(const P & ap, s
     return nullptr;
 }
 
+// The most cells (whole pads, at most cap) a monotone fit admits: fits(c) holds up to some c and fails past it (the lend grows with c, the gap behind it
+// shrinks). Bisection over pads; 0 when not even one pad fits (the caller logs it: a slot limit of 0 refuses every pass, "n_tokens > size = 0").
+template <class F> static size_t kvz_bisect_cells(size_t cap, size_t pad, F fits) {
+    if (pad == 0) { return 0; }
+    size_t lo = 0, hi = cap / pad;   // in pads: lo fits (0 cells), hi is the advertised limit
+    while (lo < hi) {
+        const size_t mid = (lo + hi + 1) / 2;
+        if (fits(mid * pad)) { lo = mid; } else { hi = mid - 1; }
+    }
+    return lo * pad;
+}
+
 // The largest prompt pass (tokens) whose graph still leaves the zone for the whole prompt: the lend is mirror_b (the dense split's copies) + a + b * tokens (graph and
 // scratch), and it ends on the block edge at or after that (poolx_lend_round); the zone is the prompt's rows rounded up to the attention's pad. The potential is a block
-// edge, so a lend ends at or before it exactly when its bytes do: no extra blocks. 64 is the least pass. See pp_cap_to_pool.
+// edge, so a lend ends at or before it exactly when its bytes do: no extra blocks. The least pass: KVZ_LEAST_PASS below. See pp_cap_to_pool.
+// The least prompt pass: the smallest graph the first start's calibration measures (llama-context.cpp, sizes 64..512), so no pass below it has a measured size
+// to stand on. One name for every site that clamps to it (pass cap, kv-tail cap, the floor fallback).
+static constexpr unsigned KVZ_LEAST_PASS = 64;
+
 template <class P> static unsigned kvz_pass_cap(const P & ap, size_t n_prompt, unsigned ub, double a, double b, size_t pad, size_t mirror_b) {
     if (b <= 0.0) { return ub; }
     const size_t rows = kvz_read_cells(std::max<size_t>(n_prompt, ap.kv_h), pad);
     const double room = (double) kvz_lend_potential(ap, rows) - (double) mirror_b;
-    if (room <= a) { return std::min<unsigned>(ub, 64); }
+    if (room <= a) { return std::min<unsigned>(ub, KVZ_LEAST_PASS); }
     const double u = (room - a) / b;
-    const unsigned cap = std::max<unsigned>(64, (unsigned) std::min(u, 4294967000.0) / 32 * 32);
+    const unsigned cap = std::max<unsigned>(KVZ_LEAST_PASS, (unsigned) std::min(u, (double) UINT32_MAX) / 32 * 32);   // open: the 32-token step is not derived yet (todo.md, constants audit)
     return std::min(ub, cap);
 }
 

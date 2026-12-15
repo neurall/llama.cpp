@@ -542,6 +542,22 @@ static void test_missing_rate_not_free() {
     report("an upload at a known rate", std::fabs(ppx_upload_us(12e9, 12.0) - 1e6) < 1e-6);
 }
 
+static void test_bisect_cells() {
+    printf("the slot limit's bisection over cells (kv-tail cap): the most whole pads a monotone fit admits, never more\n");
+    std::mt19937_64 rng(11);
+    int bad = 0; std::string why;
+    for (int it = 0; it < 5000; ++it) {
+        const size_t pad = (size_t) 1 << (rng() % 9), cap = rng() % 300000, lim = rng() % 320000;
+        const auto fits = [&](size_t c) { return c <= lim; };
+        const size_t got = kvz_bisect_cells(cap, pad, fits);
+        const size_t want = std::min(cap, lim) / pad * pad;   // what a linear scan over pads finds (closed form: the test stays fast)
+        if (got != want || got % pad != 0 || got > cap) { ++bad; if (why.empty()) { why = fmt("pad %zu cap %zu lim %zu: got %zu want %zu", pad, cap, lim, got, want); } }
+    }
+    report("equals a scan over pads, in whole pads, never above the cap (5000 random cases)", bad == 0, why);
+    report("nothing fits: 0 (the caller warns)", kvz_bisect_cells(4096, 256, [](size_t) { return false; }) == 0);
+    report("pad 0: 0, no endless loop", kvz_bisect_cells(4096, 0, [](size_t) { return true; }) == 0);
+}
+
 static void test_no_zone_cap() {
     printf("a pool without a KV zone caps the pass too (Inkling 2 Mini PPL, 2026-11-28, --moe log=w)\n");
     // call 1 of the chunk (no outputs) lent 2752 tokens: 1159.4 + 61.7 MiB, 2688 tokens: 1161.1 + 60.2 MiB; the graph holds 1151 KiB per output row (start-up reserve).
@@ -681,6 +697,7 @@ int main(int argc, char ** argv) {
     test_cap_admits_what_ran();
     test_floor_fallback();
     test_missing_rate_not_free();
+    test_bisect_cells();
     test_no_zone_cap();
     test_no_zone_floor();
     test_call_lend_keep();

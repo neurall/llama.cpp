@@ -654,7 +654,16 @@ static void test_split_in() {
     check("split not needed: OLMoE (a layer fits one card)", !lm_split_needed(olmoe(4096), 2));
 }
 
+static void test_missing_link_not_free() {   // bughotspots.md: a card with no measured link rate was priced as a free upload
+    lm_in in = k31(12558, 5814.0, 0.0);   // no drive rate either: the passes then hinge on the links alone
+    const double both = lm_passes_time(in, 4352, 7);
+    in.cards[1].link_gbs = 0.0;           // card 1's rate missing
+    const double miss = lm_passes_time(in, 4352, 7);
+    check("a missing link rate is not a free upload: priced at the other card's (slowest measured) rate", miss >= 0.99 * both, fmt("%.1f s against %.1f s", miss / 1e6, both / 1e6));
+}
+
 int main() {
+    test_missing_link_not_free();
     test_split_in();
     {   // a tie keeps the passes (Qwen4 32k 12-05: 0.565 = 0.565 took the walk, 1186 vs 2084 i/s)
         if (lm_default_take(8.6e9, 0.7e9, 3, 20.2e6, 20.2e6)) { printf("FAIL default: a tie keeps the passes\n"); return 1; }

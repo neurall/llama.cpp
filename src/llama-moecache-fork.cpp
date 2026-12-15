@@ -9147,17 +9147,22 @@ static size_t kvt_pass_cells(moe_cache::alias_pool & ap, uint32_t n_tokens, size
         const size_t lend = kvt_lend_at(ap, n_tokens, c);
         return lend + kvz_zone_bytes(ap, c) <= ap.floor_end && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c in whole pads: the attention reads exactly c rows
     };
-    size_t lo = 0, hi = cap / pad;   // in pads: lo fits (0 cells), hi is the advertised limit
-    while (lo < hi) {
-        const size_t mid = (lo + hi + 1) / 2;
-        if (fits(mid * pad)) { lo = mid; } else { hi = mid - 1; }
+    const size_t c = kvz_bisect_cells(cap, pad, fits);
+    if (c == 0 && cap >= pad) {   // no silent floor: a limit of 0 cells refuses every pass of this size; say what it was judged by, once per size
+        static std::set<uint32_t> said;
+        static std::mutex said_mu;
+        std::lock_guard<std::mutex> lk(said_mu);
+        if (said.insert(n_tokens).second) {
+            LLAMA_LOG_WARN("moe-cache: kv-tail %s: a %u-token pass fits no cells (floor): lend %.1f MiB at %zu cells, the experts' floor at %.1f MiB, zone row %zu B\n",
+                    ggml_backend_dev_name(ap.dev), n_tokens, kvt_lend_at(ap, n_tokens, pad) / 1048576.0, pad, ap.floor_end / 1048576.0, ap.kv_row);
+        }
     }
-    return lo * pad;
+    return c;
 }
 size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
     const size_t cap = llama_moe_cache_kv_tail_cap_fork(owner);
     moe_cache * mc = g_cache;
-    if (!mc || n_tokens < 64) { return cap; }
+    if (!mc || n_tokens < KVZ_LEAST_PASS) { return cap; }
     size_t res = cap;   // the least over the cards, as in cap_fork
     for (auto & ap : mc->alias) {
         for (auto & r : ap.kvt) {
@@ -9165,7 +9170,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
             if (r.fixed || ap.kv_row == 0) { break; }
             if (ap.need_tok.empty()) { break; }
             bool any = false;
-            for (const auto & kv : ap.need_tok) { if (kv.first >= 64) { any = true; } }
+            for (const auto & kv : ap.need_tok) { if (kv.first >= (int32_t) KVZ_LEAST_PASS) { any = true; } }
             if (!any) { break; }
             const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
             size_t pad = 1;
@@ -22642,17 +22647,20 @@ static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prom
         const double m = (double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells_end));
         if (m > a + b * (double) cap) { cap = kvz_pass_cap(ap, cells_end, ub, m - b * (double) cap, b, pad, ap.draft_c + ap.mirror_b); }
     }
-    if (cap <= 64 && ub > 64) {   // on the floor: a pass that ran at these cells contradicts the estimate (ppx_floor_fallback), and the floor never passes silently
+    if (cap <= KVZ_LEAST_PASS && ub > KVZ_LEAST_PASS) {   // on the floor: a pass that ran at these cells contradicts the estimate (ppx_floor_fallback), and the floor never passes silently
         std::vector<ppx_ran> ran;
         for (const auto & kv : ap.need_tok) {
-            if (kv.first < 64 || ap.need_est.count(kv.first)) { continue; }
+            if (kv.first < (int32_t) KVZ_LEAST_PASS || ap.need_est.count(kv.first)) { continue; }
             const auto c = ap.need_cells.find(kv.first); const auto r = ap.need_room.find(kv.first);
             if (c != ap.need_cells.end() && r != ap.need_room.end()) { ran.push_back({ kv.first, c->second, r->second }); }
         }
         const double room_now = (double) kvz_lend_potential(ap, kvz_read_cells(std::max<size_t>(cells_end, ap.kv_h), pad)) - (double) (ap.draft_c + ap.mirror_b);
-        const uint32_t fb = ppx_floor_fallback(cap, 64, ub, ran, cells_end, room_now);
-        static std::atomic<int> said{0};
-        if (said.fetch_add(1) < 8) {
+        const uint32_t fb = ppx_floor_fallback(cap, KVZ_LEAST_PASS, ub, ran, cells_end, room_now);
+        static std::set<std::pair<const void *, uint32_t>> said;   // once per card and pass size: a new size on the floor is news, a repeat is not
+        static std::mutex said_mu;
+        std::unique_lock<std::mutex> lk(said_mu);
+        if (said.insert({ (const void *) ap.dev, ub }).second) {
+            lk.unlock();
             LLAMA_LOG_WARN("moe-cache: pass cap on %s at its floor (%u tokens): %zu sizes, own bytes %.0f MB + %.0f KB per token, room %.0f MB less copies %.0f MB, at %zu cells; %s %u tokens\n",
                     ggml_backend_dev_name(ap.dev), cap, pts.size(), a / 1e6, b / 1e3,
                     (double) kvz_lend_potential(ap, kvz_read_cells(std::max<size_t>(cells_end, ap.kv_h), pad)) / 1e6, (double) (ap.draft_c + ap.mirror_b) / 1e6, cells_end,
@@ -23701,7 +23709,7 @@ uint32_t llama_moe_cache_pp_even_pass_fork(uint32_t n_tokens) {
     }
     if (c_us <= 0.0) { c_us = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]); }
     if (up_us <= 0.0 || c_us <= 0.0) { return 0; }
-    return (uint32_t) std::min<double>((double) n_tokens, std::max(64.0, up_us / c_us));
+    return (uint32_t) std::min<double>((double) n_tokens, std::max<double>(KVZ_LEAST_PASS, up_us / c_us));
 }
 // the pass planner's measured compute of one prompt token on the offload card, all layers, us (0 = not measured yet)
 double llama_moe_cache_compute_us_fork() {

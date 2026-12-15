@@ -205,9 +205,11 @@ static inline double lm_passes_time(const lm_in & in, uint32_t cap, int extra) {
     // 8 GB / 24 GB: the sum gave 4.79 ms a token, measured 2.48, and the default took layer-major at 4.4)
     std::vector<double> up_card(std::max<size_t>(1, in.cards.size()), 0.0);
     double M = 0.0, R = 0.0, Df = 0.0;
+    std::vector<double> links;   // a card whose link has no measured rate uploads at the slowest measured one, never for free (ppx_rate_known, bughotspots.md)
+    for (const auto & c : in.cards) { links.push_back(c.link_gbs); }
     for (const auto & x : in.layers) {
         const bool ok = x.card >= 0 && (size_t) x.card < in.cards.size();
-        const double link = ok ? in.cards[(size_t) x.card].link_gbs * 1e3 : 0.0;
+        const double link = ok ? ppx_rate_known(in.cards[(size_t) x.card].link_gbs, links) * 1e3 : 0.0;
         if (link > 0.0) { up_card[(size_t) x.card] += (x.S + x.D) / link; }   // every pass uploads a spilled layer's dense as well
         M += x.M; R += std::max(0.0, x.S - x.M); Df += x.Df;
     }
