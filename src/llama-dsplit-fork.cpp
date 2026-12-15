@@ -3564,9 +3564,15 @@ bool llama_dsplit_pass_open_fork() { std::lock_guard<llama_checked_mutex> dl(g_d
 void llama_dsplit_pass_abandon_fork() { std::lock_guard<llama_checked_mutex> dl(g_dsf_mu); g_dsf_ps = dsf_pass(); }
 static void dsplit_pass_end_locked();
 static void dsplit_one_report(const dsf_pass & p);
+bool llama_moe_preheat_quiet_get_fork();   // llama-moecache-fork.cpp: the preheat's calls run (token 0 everywhere: their times say nothing of a prompt)
 void llama_dsplit_pass_end_fork() {
     dsf_pass p0;
     { std::lock_guard<llama_checked_mutex> dl(g_dsf_mu); p0 = g_dsf_ps; }
+    if (llama_moe_preheat_quiet_get_fork()) {
+        std::lock_guard<llama_checked_mutex> dl(g_dsf_mu);
+        g_dsf_ps = dsf_pass();
+        return;
+    }
     dsplit_pass_end_locked();
     if (p0.choice == 0) { dsplit_one_report(p0); }   // after the dsf lock is released: the report takes g_plan_mu, the balance step takes them the other way round
 }

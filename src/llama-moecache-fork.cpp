@@ -9732,6 +9732,7 @@ static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t 
 static std::vector<int64_t> g_room_preheat;   // the preheat's shape classes: the tail area shrinks once these are seen (a class first met later, as the 4-token
                                               // call each request makes, gets the room up to the shrunk area at its lend; W10 Qwen3.8: the shrink waited for request 2)
 LLAMA_API void llama_moe_preheat_quiet_fork(bool on) { g_preheat_quiet.store(on); }   // declared where it is used (common.cpp), no header edit
+bool llama_moe_preheat_quiet_get_fork() { return g_preheat_quiet.load(std::memory_order_relaxed); }   // llama-dsplit-fork.cpp: a preheat pass teaches the split nothing
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap) {
     if (!g_cache || g_cache->v2.on || std::none_of(g_cache->alias.begin(), g_cache->alias.end(), [](const moe_cache::alias_pool & ap) { return ap.room_max > 0; })) {
         return 0;
@@ -23468,6 +23469,7 @@ static void pp_trace_pass(uint32_t n, double us) {   // g_pp_mu held
 void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     g_pp_ran.n += n; g_pp_ran.P++; g_pp_ran.ub = std::max(g_pp_ran.ub, n); g_pp_ran.Usum += g_pp_U_us;   // every pass, before the cases that teach nothing
+    if (g_preheat_quiet.load(std::memory_order_relaxed)) { return; }   // the preheat's passes: no trace, no crossover time, nothing learned
     if (pp_trace_on() && g_tr_kept && g_cache && us > 0.0) { pp_trace_pass(n, us); }
     if (us > 0.0) { llama_xo_add_us_fork("prompt_path", us); }
     if (g_chk_on() && us > 0.0) { pp_check_pass_done(n, us, (double) (g_tr_c0 + g_tr_done)); }   // --moe pp-check: the test's pass times (llama_moe_cache_pp_check_pass_fork)   // before the cases that teach nothing: a pipeline pass is traced too (its flag says its time is host time)
@@ -23546,7 +23548,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         if (moe_log_has("k")) {   // zero on a pass that ran: the card's counters saw none of its expert matmuls
             LLAMA_LOG_WARN("moe-cache: prompt counters: %zu of %zu layer experts counted\n", (size_t) std::count(used.begin(), used.end(), (uint8_t) 1), used.size());
         }
-        if (counted) {
+        if (counted && !g_preheat_quiet.load(std::memory_order_relaxed)) {   // read to clear; the preheat's token-0 routing is not counted (moe_obs_cb)
             std::lock_guard<std::mutex> lock(mc->mtx);
             for (auto & ls : mc->layers) {
                 if (ls.pub.il < 0 || ls.pub.il >= mc->pf_count_layers) {
@@ -23589,6 +23591,9 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
     // Without it such a call read as one pass (OLMoE 2761 tokens on the prompt chain: "predicted 197 ms per pass, took 1105"), so neither its time per size nor the router's wait was ever learned
     const int path = g_pp_pass_split > 0 ? PP_DENSE : pp_cur_path();
     g_pp_pass_split = 0;
+    if (g_preheat_quiet.load(std::memory_order_relaxed)) {   // the preheat's calls (token 0 everywhere, few experts) teach no path its time
+        return;
+    }
     const double phi_n = path >= 0 && path < PP_PATHS ? g_pp_phi[path][1] : 0.0;
     const double P = n_tokens == g_pp_n && g_pp_P > 0 ? (double) g_pp_P : phi_n >= 1.0 && (double) n_tokens > phi_n ? std::ceil((double) n_tokens / phi_n) : 1.0;
     if (mc && us > 0 && n_tokens > 0 && path != PP_DENSE && !g_pp_dec_built) {
