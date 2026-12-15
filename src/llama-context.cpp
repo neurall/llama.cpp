@@ -5852,7 +5852,7 @@ static void lm_est_log(const char * rule, const lm_in & in, uint32_t pass_cap, d
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
-    llama_force_window_call_fork((int64_t) batch_inp.tokens.size());   // --moe force-from/force-to: the call the forced options are weighed against
+    llama_force_window_call_fork((int64_t) batch_inp.tokens.size());   // --moe force-from/force-len: the call the forced options are weighed against
     GGML_EV_SCOPE(GGML_EV_DECODE, "llama_decode", (int64_t) batch_inp.tokens.size());   // dev event log: one span a decode call, tokens in a0
     { size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched); if (cparams.moe_cache) { llama_moe_cache_bell_room_fork(sched.get()); } }   // bells short of memory: the RAM pool gives room, graphs drained first (bug-log 37)
     static const bool st_on_d = getenv("LLAMA_STEP_TIME") != nullptr;
@@ -6594,7 +6594,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const bool lm_size_set = llama_moe_get_opt("layer-major") != nullptr;   // per call: /moe-opts may switch it between requests (cut runs)
     // DeepSeek V4.1: off unless --moe layer-major is given (user 2026-12-04): layer-major's true PPL still parts from token-major on 2 of 4 prompts after c21261ab23
     int lm_size = !lm_size_set && model.arch == LLM_ARCH_DEEPSEEK41 ? 0 : lm_size_opt;
-    if (lm_size_set && lm_size_opt != -2 && !llama_force_window_now_fork()) { lm_size = -2; }   // outside --moe force-from/force-to: the planner's layer-major rule
+    if (lm_size_set && lm_size_opt != -2 && !llama_force_window_now_fork()) { lm_size = -2; }   // outside --moe force-from/force-len: the planner's layer-major rule
     {   // --moe lm-check=2: every prompt call of more than one pass takes the next layer-major mode in turn (planner, passes, layer by layer), LMROT names it
         static const bool lm_rot = [] { const char * e = llama_moe_get_opt("lm-check"); return e && atoi(e) == 2; }();
         static int lm_rot_call = 0;

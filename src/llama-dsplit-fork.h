@@ -55,8 +55,8 @@ llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int
 // --moe split-experts: -1 auto (planner + tuner), 0 dense split only (helpers hold no experts), 1 dense split plus experts (link-ratio start + controller)
 int llama_dsplit_experts_mode_fork();
 int llama_dsplit_experts_mode_set_fork();   // the switch as given, the force window not applied
-// --moe force-from=Y,force-to=Z (tokens of the prompt call; 0 = no bound): a forced option (pp-path, dense-split=1, split-experts=1, layer-major) holds only for
-// calls of Y..Z tokens, the planner decides the others. Many options gain only past some call size and lose again past a larger one (user 2026-12-15).
+// --moe force-from=Y,force-len=N (tokens of the prompt call; 0 = no bound): a forced option (pp-path, dense-split=1, split-experts=1, layer-major) holds only for
+// calls of Y..Y+N tokens, the planner decides the others. Many options gain only past some call size and lose again past a larger one (user 2026-12-15).
 static inline bool force_window_in(double from, double to, double n) { return (from <= 0.0 || n >= from) && (to <= 0.0 || n <= to); }
 void llama_force_window_call_fork(int64_t n_tokens);   // the call being decided (llama_context::decode)
 bool llama_force_window_now_fork();                     // the call is inside the window (always, without force-from / force-to)
