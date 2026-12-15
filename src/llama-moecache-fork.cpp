@@ -14999,7 +14999,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 size_t area_b = 0, room_max = 0, room_gran = 0, room_vsz = 0;
                 if (sz_area > 0 && sz_dev == ggml_backend_buft_get_device(buft) && !order.empty() && !split) {
                     const pool_class & lc = pl.cls[order.back()];
-                    area_b = std::min<size_t>((size_t) nblk[order.back()] / 2, (sz_area + sz_pins + lc.B - 1) / lc.B) * lc.B;   // the kernels and the pins still to come
+                    area_b = poolx_tail_area_bytes(sz_area + sz_pins, lc.B, (size_t) nblk[order.back()]);   // the kernels and the pins still to come, plus a block
                 }
                 if (split) {
                     // a class past the limit is split into classes of fewer layers (each a buffer of its own) rather than cut: a layer belongs to one class
