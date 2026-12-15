@@ -7403,12 +7403,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const bool room = own && llama_moe_cache_room_oom_fork(oom_dev);
             // the room at its most (user 2026-11-16: "be robust and efficient", no tail kept beyond the need): the call in smaller passes instead, whose shapes
             // need less of CUDA's own memory, as for an allocation the pool could not make
-            const bool shrink = own && !room && ubatch.n_tokens > k_pass_granule;
             llama_pos cells = 0;
             for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { cells = std::max(cells, ubatch.pos[i] + 1); }
             // the kernel-load guard (fit -2) stopped the call before any card ran a part of it: its cells go back as never computed, as a refused pass's. A DeepSeek V4
             // cache refuses a partial removal otherwise (b16041 gainers 2026-11-20: DSpark's first 2-token step after a 38-token prompt failed with "Compute error")
             const bool guard    = oom_fit <= -2.0;   // the guard's trip: run again also with the room at its most (llama-oomretry-fork.h)
+            const bool shrink   = oom_shrinks_pass_fork(own, room, guard, ubatch.n_tokens > k_pass_granule);
             const bool none_ran = guard && ggml_backend_sched_gpu_ran_fork() == 0;
             bool back = oom_take_back_fork(inst, own, room, shrink, guard, ubatch.n_tokens > k_pass_granule);   // the smallest pass does not fit: an error (see g_oom_tc)
             if (none_ran) { llama_memory_recurrent_no_compute_fork(true); }

@@ -23,6 +23,12 @@ int main() {
     CHECK( back(true,  false, false, false, false, false));   // a CUDA graph that did not fit: again without that CUDA graph
     CHECK( back(false, false, false, false, false, true));    // the pool could not grow, a pass above the smallest: smaller passes
     CHECK(!back(false, false, false, false, false, false));   // ... the smallest pass does not fit: an error
+#ifndef OOMRETRY_TEST_OLD
+    CHECK(!oom_shrinks_pass_fork(true, false, true,  true));    // Qwen3.6 157-token call: a guard trip with the room at its most keeps the pass size
+    CHECK( oom_shrinks_pass_fork(true, false, false, true));    // CUDA's own memory really ran out: smaller passes
+    CHECK(!oom_shrinks_pass_fork(true, true,  false, true));    // the room grew: the same pass again
+    CHECK(!oom_shrinks_pass_fork(true, false, false, false));   // the smallest pass cannot shrink
+#endif
     const size_t M = (size_t) 1 << 20;
     CHECK( ggml_cuda_load_guard_trips(14 * M, 16 * M, 0, 0));    // under the room, nothing of the call ran: stop it, it goes back as never run
     CHECK(!ggml_cuda_load_guard_trips(14 * M, 16 * M, 0, 5));    // Inkling W10 4-token call: splits ran already, stopping it failed the call (HTTP 500)
