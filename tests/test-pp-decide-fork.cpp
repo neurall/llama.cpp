@@ -195,11 +195,11 @@ int main() {
         check("cs short: the planner (no force) stays", pp_force_when_cs_short(nullptr, true) == nullptr);
         check("not short: a forced stream stays", strcmp(pp_force_when_cs_short("stream", false), "stream") == 0);
     }
-    {   // the prompt chain's candidacy while uploads run
-        check("chain: busy on the start's first call: out", !pp_chain_candidate(true, true, true, true));
-        check("chain: busy on a later call (refills): a candidate", pp_chain_candidate(true, false, true, true));
-        check("chain: not busy: a candidate", pp_chain_candidate(false, true, true, true));
-        check("chain: refused size or no fit: out", !pp_chain_candidate(false, false, true, false) && !pp_chain_candidate(false, false, false, true));
+    {   // the uploads a prompt chain pass drops, priced: 2 experts of 8 MiB at 20 GB/s (20000 bytes a us) and one of 4 MiB on a link not measured yet
+        const double b[3] = { 8.0 * 1048576, 8.0 * 1048576, 4.0 * 1048576 }, r[3] = { 20000.0, 20000.0, 0.0 };
+        const double us = pp_dropped_upload_us(b, r, 3);
+        check("chain: dropped uploads priced by bytes over rate", std::fabs(us - 2.0 * 8.0 * 1048576 / 20000.0) < 1e-6);
+        check("chain: nothing queued costs nothing", pp_dropped_upload_us(b, r, 0) == 0.0);
     }
     {   // the logged first call of Inkling-2-Mini (47 tokens, every expert on the card): stream 0, chain 0, decode chain 42 ms, nothing known
         double mu[PP_PATHS] = {}, var[PP_PATHS] = {};

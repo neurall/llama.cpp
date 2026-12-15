@@ -23774,9 +23774,18 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // A chain pass drops the uploads that have not started (pp_settle). Right after a start those are the hot set on its way, the slower link last: the first 2-token call threw away most of what
     // the x4 card was to hold, its blocks stayed reserved and counted as full (Qwen3.8: 17% of the asked experts on the fast card, 31% without the chain, a fifth more bytes per pass).
     bool busy = false;
+    double drop_us = 0.0;   // the queued uploads a prompt chain pass would drop, uploaded again later (pp_dropped_upload_us)
     {
         std::lock_guard<std::mutex> wlk(mc->wmtx);
         busy = !mc->todo.empty() || mc->in_flight > 0;
+        std::vector<double> qb, qr;
+        for (const auto & j : mc->todo) {
+            if (j.layer_idx >= mc->layers.size()) { continue; }
+            const auto & l = mc->layers[j.layer_idx];
+            qb.push_back((double) l.pub.nb2_sum());
+            qr.push_back(mc->gbs_link[l.link] * 1e3);
+        }
+        drop_us = pp_dropped_upload_us(qb.data(), qr.data(), qb.size());
     }
     // --moe pp-path=stream|mix|chain (test rows): every prompt call takes this path, whatever was measured. The planner picks by time, so a path may run once in a long request or
     // never: the prompt mix's first try came on the last call of the second request, and a bug on it looked like a bug of the second request (2026-11-02). fork/runs/paths.csv forces each one.
@@ -23901,8 +23910,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     if (has_slower && pp_mix_opt() && n * (double) mc->n_expert_used >= (double) n_expert) { cand(PP_MIX, estimate_mix_upload_time(pm)); }
     // (the chains at any size are candidates again: the calculated crossover dec_max overruled their learned estimates; an unknown chain is now only a
     // trial whose stake pays, and a known slow one loses on its mean - replay: no pick changed). The prompt chain's uploads wait for the same SSD reads.
-    static uint64_t s_pp_calls = 0;   // prompt calls decided in this start (the first one may run beside the hot set's uploads)
-    if (pp_chain_candidate(busy, s_pp_calls++ == 0, chain_fits, (uint32_t) n < g_pp_chain_refused)) { cand(PP_CHAIN, estimate_moe_miss_ongpu_time(pm)); }
+    if ((uint32_t) n < g_pp_chain_refused && chain_fits) { cand(PP_CHAIN, estimate_moe_miss_ongpu_time(pm) + drop_us); }
     // its calculated time (uploads and CPU side by side, the chunks, the learned ratios), not its uploads alone: the uploads alone priced a 100-token GLM call at 4.8 s, the
     // calculation said 1.6 s, it took 2.1 s, and the stream (3.3 s) won every such call (2026-11-10, two cards)
     if (cpu_known) { cand(PP_DEC, estimate_decodechain_time(pm)); }
