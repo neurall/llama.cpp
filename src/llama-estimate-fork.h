@@ -932,7 +932,7 @@ static inline double pp_r1_crossover(double mb_auto, double dec_max, bool comput
 // slot too, a 9-option rotation gave the big calls only every second option (W10 Inkling: no planner time at 201-5118 tokens, k1/k2/k4 never on a
 // big call). Calls under 8 tokens run the planner's pick and leave the rotation where it is.
 // What the prompt chain's pass costs beyond its own time when uploads are queued: it drops the ones not started (pp_settle), and the experts they were
-// bringing are uploaded again when a later call asks for them. Their bytes over their links' rates. Was a rule: any upload under way kept the chain out
+// bringing are uploaded again when a later call asks for them. Refills after a prompt are left out: they are queued again after the call anyway. Their bytes over their links' rates. Was a rule: any upload under way kept the chain out
 // of every call, so the calls of 34-471 tokens went to the decode chain or a stream (Qwen3.8 303 tokens: chain 1400 ms, the planner's stream, k x1 1792;
 // Qwen-Next 471: 1839 against 2180; Qwen4 67: 164 against 236; 2026-12-15).
 static inline double pp_dropped_upload_us(const double * bytes, const double * bytes_per_us, size_t n) {

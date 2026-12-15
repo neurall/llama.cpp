@@ -23788,7 +23788,8 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         busy = !mc->todo.empty() || mc->in_flight > 0;
         std::vector<double> qb, qr;
         for (const auto & j : mc->todo) {
-            if (j.layer_idx >= mc->layers.size()) { continue; }
+            // a refill after a prompt (reheat_free_blocks) is queued again after this call: dropping it loses nothing this call needs
+            if (j.layer_idx >= mc->layers.size() || j.bg || j.refill) { continue; }
             const auto & l = mc->layers[j.layer_idx];
             qb.push_back((double) l.pub.nb2_sum());
             qr.push_back(mc->gbs_link[l.link] * 1e3);
