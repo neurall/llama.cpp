@@ -3487,8 +3487,9 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     call.blocks = g_xb_a > 0.0 || g_xb_b > 0.0; call.ranges = ranges;
     call.c_one_bench = c_one_bench; call.ratio = split_prior ? ratio * (xmode == 1 ? rx : xmode == 2 ? rl : 1.0) : ratio; call.split_prior = split_prior; call.split = xmode == 1 ? &g_rls_splitx : xmode == 2 ? &g_rls_splitl : &g_rls_split; call.f_mu = f_mu; call.f_v = f_v; call.r_mu = r_mu; call.r_v = r_v; call.seen_before = seen_before;
     const dsf_pick_out pk = dsf_pick(passes, call);
-    g_dsf_fx = pk.choice == 1 && xmode == 1 ? fx : std::vector<double>();
-    g_dsf_xl_K.store(pk.choice == 1 && xmode == 2 ? xl_K : 0);
+    // the split mode stands whatever the arm (a forced dense split runs it too); it is applied only to a split pass
+    g_dsf_fx = xmode == 1 ? fx : std::vector<double>();
+    g_dsf_xl_K.store(xmode == 2 ? xl_K : 0);
     const int choice = pk.choice, np = pk.np;
     const bool trial = pk.trial, upload_bound = pk.upload_bound;
     const double * am = pk.am, * av = pk.av;
@@ -3797,6 +3798,9 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         } else if (!dsplit_opt_auto() && llama_force_window_now_fork()) {
             choice = 1;   // forced on (the graph builder still applies dense-split-min); outside --moe force-from/force-len the planner decides
             why = "forced: dense-split=1";
+            // forcing the dense split fixes only the dense work: which experts go with it (alone / a fraction / whole layers) is still the planner's pick
+            // (2026-12-15: every "auto" cell of the split A/B forced dense-split=1, dsf_plan never ran and the modes never engaged: auto equal to off)
+            if (dsplit_split_model_on() && llama_dsplit_experts_mode_fork() == -1) { (void) dsf_plan(model, n_tokens, g_plan_why); g_plan_why = "forced: dense-split=1 (the planner's pick ignored, its split mode kept); " + g_plan_why; why = g_plan_why.c_str(); }
         } else if (const char * w = llama_dsplit_ctx_refusal_fork(g_ctx_rs_seq.load(std::memory_order_relaxed), g_ctx_loras.load(std::memory_order_relaxed), llama_kv_parts_on_fork())) {
             choice = 0;   // this context's graph takes no ranges: no split to weigh, no fill, no call taken from its one-card path
             why = w;
