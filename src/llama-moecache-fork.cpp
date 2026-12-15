@@ -13445,6 +13445,9 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
                 room_shrink(g_cache, *rap);
             }
         }
+        // with a preheat: once its classes are seen (room_preheat_ready); without: nothing pending and a prompt class seen, as before
+        const bool ready = !g_room_preheat.empty() ? room_preheat_ready(g_room_preheat, g_room_seen)
+                         : g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c >= poolx_room_class(room_least_prompt_n()); });
         // every shape seen (its kernels and CUDA graphs loaded): the tail area to what CUDA uses (room_area_shrink); after a decode call, a prompt shape seen
         if (rap && !prompt && !ready && !g_room_pending.empty() && rap->vol_lo == rap->room_base) {   // the shrink waits for these classes: said once per class set
             static size_t said_n = 0;
@@ -13455,9 +13458,6 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
                 LLAMA_LOG_WARN("moe-cache: tail area on %s waits for shape classes still pending: %s\n", ggml_backend_dev_name(d.dev), pc.c_str());
             }
         }
-        // with a preheat: once its classes are seen (room_preheat_ready); without: nothing pending and a prompt class seen, as before
-        const bool ready = !g_room_preheat.empty() ? room_preheat_ready(g_room_preheat, g_room_seen)
-                         : g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c >= poolx_room_class(room_least_prompt_n()); });
         if (rap && !prompt && ready) {
             cuts.push_back({ rap, (size_t) std::max<int64_t>(0, outside), (size_t) std::max<int64_t>(0, d.grow_max) });
         }
