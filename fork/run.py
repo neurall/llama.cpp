@@ -7184,13 +7184,23 @@ SMOKE_IMAGES = ["rockylinux:8", "ubuntu:20.04", "ubuntu:22.04", "debian:12", "ub
 IMAGES = os.environ.get("PERF_IMAGES") or fcfg.path("images")   # docker save of every image a release was built with: an old build can be redone with the same compiler
 
 
+# the Linux release images: name -> CUDA base image (fork/docker/Dockerfile's CUDA_IMAGE). CUDA 13 dropped Volta (sm70, V100) and Xavier (sm72): their module
+# builds in a CUDA 12.9 image, the last toolkit with them (user 2026-12-16 "make v100 buildable on linux we have docker afterall"); it links libcudart.so.12
+REL_IMAGES = {"llama-rel-el8": "nvidia/cuda:13.4.1-devel-rockylinux8", "llama-rel-el8-cu12": "nvidia/cuda:12.9.1-devel-rockylinux8"}
+
+
+def rel_image(cuda_archs):
+    """the release image of a build: the CUDA 12 one when --cuda-archs names an architecture under 7.5 (CUDA 13 builds 7.5 and up), else the CUDA 13 one"""
+    return "llama-rel-el8-cu12" if any(int(m.group(1)) < 75 for m in re.finditer(r"(?:^|[,;])(\d+)", cuda_archs or "")) else "llama-rel-el8"
+
+
 def _image(name, keep=False):
     """the id of a build image, built from fork/docker/Dockerfile when it is missing; keep: saved once per id to IMAGES (zstd, restore with
     `zstd -dc FILE | docker load`). The ccache is shared and content-addressed (CCACHE_MAXSIZE 100G), so an old commit rebuilt in the same image is fast."""
     insp = lambda: subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", name], capture_output=True, text=True)
     r = insp()
     if r.returncode != 0:
-        subprocess.run(["docker", "build", "-t", name, os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker")], check=True)
+        subprocess.run(["docker", "build", "-t", name] + (["--build-arg", f"CUDA_IMAGE={REL_IMAGES[name]}"] if name in REL_IMAGES else []) + [os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker")], check=True)
         r = insp()
     iid = r.stdout.strip().split(":")[-1][:12]
     f = os.path.join(IMAGES, f"{name}-{iid}.tar.zst")
@@ -7319,13 +7329,13 @@ def _linux_modules(W, log):
 def _package_linux(a, W, binp, log):
     """the release archives of a release build: llama-release-b<build>-<commit>-bin-ubuntu-cuda-<toolkit>-x64.tar.gz (binaries, LICENSE, the libomp.so the clang
     build links dynamically) and the matching cudart archive, smoke-started in SMOKE_IMAGES; DEVBUILDS/NAME = both archives unpacked (what users get)"""
-    uid = f"{os.getuid()}:{os.getgid()}"
+    uid = f"{os.getuid()}:{os.getgid()}"; img = rel_image(getattr(a, "cuda_archs", None))
     dk = lambda *args: subprocess.run(["docker", "run", "--rm", "--user", uid] + list(args), capture_output=True, text=True)
-    vout = dk("-e", "LD_LIBRARY_PATH=/b", "-v", f"{binp}:/b:ro", "llama-rel-el8", "/b/llama-server", "--version")   # the host has neither libomp nor the CUDA 13 runtime
+    vout = dk("-e", "LD_LIBRARY_PATH=/b", "-v", f"{binp}:/b:ro", img, "/b/llama-server", "--version")   # the host has neither libomp nor the CUDA 13 runtime
     v = re.search(r"build (\d+)", vout.stdout + vout.stderr); c = re.search(r"commit ([0-9a-f]+)", vout.stdout + vout.stderr)
     if not v or not c:
         sys.exit(f"release: no version from llama-server --version: {(vout.stdout + vout.stderr)[-300:]}")
-    nv = dk("llama-rel-el8", "nvcc", "--version")   # the toolkit the image really has: the archive name used to say 13.4 whatever built it (b13600 shipped older libraries under that name)
+    nv = dk(img, "nvcc", "--version")   # the toolkit the image really has: the archive name used to say 13.4 whatever built it (b13600 shipped older libraries under that name)
     cv = re.search(r"release (\d+\.\d+)", nv.stdout + nv.stderr)
     if not cv:
         sys.exit(f"release: no CUDA version from nvcc in the image: {(nv.stdout + nv.stderr)[-200:]}")
@@ -7334,8 +7344,8 @@ def _package_linux(a, W, binp, log):
     for d in (N, C):
         shutil.rmtree(os.path.join(REL_OUT, d), ignore_errors=True); os.makedirs(os.path.join(REL_OUT, d))
     shutil.copytree(binp, os.path.join(REL_OUT, N), symlinks=True, dirs_exist_ok=True); shutil.copy2(os.path.join(W, "LICENSE"), os.path.join(REL_OUT, N))
-    dk("-v", f"{REL_OUT}/{N}:/o", "llama-rel-el8", "bash", "-c", "cp -L /usr/lib64/libomp.so /o/libomp.so")
-    dk("-v", f"{REL_OUT}/{C}:/o", "llama-rel-el8", "bash", "-c", "for l in cudart cublas cublasLt; do cp -L /usr/local/cuda/lib64/lib$l.so.13 /o/; done")
+    dk("-v", f"{REL_OUT}/{N}:/o", img, "bash", "-c", "cp -L /usr/lib64/libomp.so /o/libomp.so")
+    dk("-v", f"{REL_OUT}/{C}:/o", img, "bash", "-c", f"for l in cudart cublas cublasLt; do cp -L /usr/local/cuda/lib64/lib$l.so.{cv.group(1).split('.')[0]} /o/; done")   # .13, or .12 for the CUDA 12 image
     for m in _linux_modules(W, log):
         shutil.copy2(m, os.path.join(REL_OUT, N))
     import hotglobal   # the settled hot maps beside the binaries: <exe dir>/hotmaps/<state section>.ini, read at start (user 2026-11-28; b16907-b17220 shipped none)
@@ -7750,7 +7760,7 @@ def cmd_build(a):
              "-DCMAKE_EXE_LINKER_FLAGS=\"$SLD -pthread\" -DCMAKE_SHARED_LINKER_FLAGS=\"$SLD\" -DCMAKE_MODULE_LINKER_FLAGS=\"$SLD\" && "
              + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity test-backend-ops " + " ".join(dict.fromkeys(a.targets + gate_tests))))   # test-backend-ops: built for hand runs, not run here (GPU, many minutes)
     lk = queue_lock(wait=True)   # no build while a benchmark runs (a build takes the CPU the measurements use)
-    iid = _image("llama-rel-el8", keep=a.release)
+    img = rel_image(getattr(a, "cuda_archs", None)); iid = _image(img, keep=a.release)
     idf = os.path.join(B, ".image-id")   # a build dir keeps the absolute toolkit paths of the image that configured it (CUDA 13.2 paths broke a 13.4 release build, 2026-10-22): another image, or a dir from before this check, is configured afresh; the objects come back from ccache
     # a CACHE option keeps the value of the first configure: a default changed in the tree's CMake files since then (GGML_CUDA_FA_QUANTS grew the
     # K8V4 / K4V8 / TBQ3 pairs, a --tree build kept the old list and compiled none of them, 2026-12-09) needs a fresh configure too
@@ -7789,7 +7799,7 @@ def cmd_build(a):
     # machine's slots instead of each taking 2 x CPUs / (threads x split) of its own (64 nvcc x 8 threads ran out of memory once)
     os.makedirs(NVCC_SLOTS_HOST, exist_ok=True)
     docker += ["-v", f"{NVCC_SLOTS_HOST}:/tmp/nvcc-slots"]
-    docker += ["llama-rel-el8", "bash", "-c", inner]
+    docker += [img, "bash", "-c", inner]
     t0 = time.time()
     with open(log, "w") as lf:
         _bp = threading.Event(); build_progress(log, _bp, name)
@@ -7804,7 +7814,7 @@ def cmd_build(a):
             _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
         sys.exit(1)
     if not os.path.exists(os.path.join(binp, "libomp.so")):   # the clang build links the LLVM OpenMP runtime dynamically; the image has it
-        subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{binp}:/o", "llama-rel-el8", "bash", "-c", "cp -L /usr/lib64/libomp.so /o/libomp.so"],
+        subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{binp}:/o", img, "bash", "-c", "cp -L /usr/lib64/libomp.so /o/libomp.so"],
                        capture_output=True)
     if a.release:   # a release build compiles every test: every registered fork test is its gate (bug-log 43, 50: two CUDA tests red for weeks in no gate)
         gate_tests = list(dict.fromkeys(gate_tests + sorted(set(re.findall(r"\b(test-[\w-]*-fork)\b", _tcm)))))
@@ -7910,8 +7920,8 @@ def cuda_module_suffix(archs):
 
 
 BUILD_VIRTUAL_X = 0.65   # a -virtual (PTX) target's build time over a real one's when no machine has past rows of both kinds: the nvcc file stamps of the 2026-12-16 arch builds
-# the per-architecture modules of a release, in build order, per machine (`run build nv`; user 2026-12-16): W10 builds no 121a / 103. AMD targets (HIP per generation) go here too
-BUILD_TARGETS = {"nv": {"pc1": ["86-real", "89-real", "75-virtual", "120a-real", "121a-real", "80-virtual", "90-virtual", "103-real"],
+# the per-architecture modules of a release, in build order, per machine (`run build nv`; user 2026-12-16): W10 builds no 121a / 103 / 70 (70: CUDA 12 image, rel_image). AMD targets (HIP per generation) go here too
+BUILD_TARGETS = {"nv": {"pc1": ["86-real", "89-real", "75-virtual", "120a-real", "121a-real", "80-virtual", "90-virtual", "103-real", "70-real"],
                         "pc3": ["89-real", "86-real", "75-virtual", "120a-real", "80-virtual", "90-virtual"]}}
 
 

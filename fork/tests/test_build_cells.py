@@ -39,10 +39,11 @@ class Expect(unittest.TestCase):
 
 class Targets(unittest.TestCase):
     def test_nv_per_machine_and_skip(self):
-        self.assertEqual(run.build_target_archs("nv", "pc1")[-1], "103-real")
+        self.assertEqual(run.build_target_archs("nv", "pc1")[-2:], ["103-real", "70-real"])
+        self.assertEqual(run.rel_image("70-real"), "llama-rel-el8-cu12"); self.assertEqual(run.rel_image("75-virtual"), "llama-rel-el8")   # CUDA 13 builds 7.5 and up
         self.assertNotIn("103-real", run.build_target_archs("nv", "pc1", "103"))
         self.assertNotIn("103-real", run.build_target_archs("nv", "pc1", "sm103"))
-        self.assertEqual(len(run.build_target_archs("nv", "pc1", "103-real,sm75ptx")), 6)
+        self.assertEqual(len(run.build_target_archs("nv", "pc1", "103-real,sm75ptx")), 7)
         self.assertNotIn("121a-real", run.build_target_archs("nv", "pc3"))
         self.assertNotIn("75-virtual", run.build_target_archs("nv", "pc1", "75"))   # a bare number drops both kinds
 
