@@ -31,10 +31,15 @@ double llama_moe_ram_probe_gbs_fork(void);
 static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 static int g_fails = 0;
-static void check(const std::string & who, const char * what, double probe, double ref) {
-    const bool ok = ref > 0.0 && probe >= 0.9 * ref && probe <= 1.1 * ref;
-    printf("%-8s %-30s probe %7.2f GB/s, reference %7.2f GB/s (%4.0f%%): %s\n", who.c_str(), what, probe, ref, ref > 0.0 ? 100.0 * probe / ref : 0.0,
-           ok ? "ok" : "FAIL");
+// ref2: the reference measured again after the probe (0: once). The probe passes within 10% of either: a machine whose load moves between the two
+// measurements (other builds beside a build's tests: the all-cards upload read 113% of a reference taken a minute earlier, 2026-12-16) moves the
+// reference too, while a probe that measures something else stays outside both
+static void check(const std::string & who, const char * what, double probe, double ref, double ref2 = 0.0) {
+    const double lo = ref2 > 0.0 ? std::min(ref, ref2) : ref, hi = std::max(ref, ref2);
+    const bool ok = lo > 0.0 && probe >= 0.9 * lo && probe <= 1.1 * hi;
+    printf("%-8s %-30s probe %7.2f GB/s, reference %7.2f GB/s", who.c_str(), what, probe, ref);
+    if (ref2 > 0.0) { printf(" then %7.2f", ref2); }
+    printf(" (%4.0f%%): %s\n", ref > 0.0 ? 100.0 * probe / ref : 0.0, ok ? "ok" : "FAIL");
     g_fails += ok ? 0 : 1;
 }
 
@@ -174,12 +179,15 @@ int main() {
         std::vector<ggml_backend_dev_t> probe_devs;
         for (card * c : ok) { probe_devs.push_back(c->dev); }
         const std::vector<llama_gpu_probe_fork_result> probe = llama_gpu_probe_fork(probe_devs);
+        std::vector<double> alone2;   // the references again, after the probes (check: ref2)
+        for (card * c : ok) { alone2.push_back(upload_alone(*c)); }
+        const std::vector<double> together2 = ok.size() > 1 ? upload_together(ok) : alone2;
         for (size_t i = 0; i < ok.size(); ++i) {
             const std::string nm = ggml_backend_dev_name(ok[i]->dev);
-            check(nm, "PCIe upload, link probe", llama_moe_link_gbs_fork(ok[i]->dev), alone[i]);
-            check(nm, "PCIe upload, GPU probe", probe[i].h2d_gbs, alone[i]);
+            check(nm, "PCIe upload, link probe", llama_moe_link_gbs_fork(ok[i]->dev), alone[i], alone2[i]);
+            check(nm, "PCIe upload, GPU probe", probe[i].h2d_gbs, alone[i], alone2[i]);
             if (ok.size() > 1) {
-                check(nm, "PCIe upload, all cards at once", probe[i].h2d_conc_gbs, together[i]);
+                check(nm, "PCIe upload, all cards at once", probe[i].h2d_conc_gbs, together[i], together2[i]);
             }
             check(nm, "VRAM read + write", llama_moe_vram_probe_gbs_fork(ok[i]->dev), vram_reference(ok[i]->dev, ok[i]->be));
             ++gpus;
