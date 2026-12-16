@@ -140,6 +140,10 @@ if (CUDAToolkit_FOUND)
               __cudaUnregisterFatBinary=ggml_kf_unregister_fatbin __cudaRegisterFunction=ggml_kf_register_function __cudaRegisterVar=ggml_kf_register_var)
         target_compile_options(ggml-cuda PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:SHELL:-Xcompiler -D${r}>")
     endforeach()
+    # fork: ccache keys on the preprocessed .cu, which does not contain the generated stub, so objects cached before the renames would come back without them; a namespace of their own keeps the cache
+    if (GGML_CCACHE_VARIANT STREQUAL "ccache")
+        set_property(TARGET ggml-cuda PROPERTY RULE_LAUNCH_COMPILE "ccache namespace=ggml_kf_renames")
+    endif()
 
     # fork: the module's own architecture list for its ggml_backend_score (cuda-score-fork.cu), on that file only: a per-architecture
     # module (libggml-cuda-sm86.so) is picked by the cards it runs natively
