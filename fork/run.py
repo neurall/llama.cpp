@@ -8306,7 +8306,7 @@ def running_build_lines():
         if rows:   # one whole-run line over both machines (user: "whole run the same 21% ?": per machine it repeated W10's single cell)
             d_all, t_all = sum(r_[1] for r_ in rows), sum(r_[3] for r_ in rows)
             wex = build_own_ex(nv_el, None, d_all / t_all if t_all else None)
-            out.append(col(1, "+".join(HW_LABEL.get(r_[0], r_[0]) for r_ in rows)) + " " + col(33, "whole run".ljust(LW)) + f" {run_bar(nv_el, wex, shown=nv_el)}  " + col(33, f"{d_all}/{t_all} kernel files"))
+            out.append(col(1, "all") + " " + col(33, "whole run".ljust(LW)) + f" {run_bar(nv_el, wex, shown=nv_el)}  " + col(33, f"{d_all}/{t_all} kernel files"))
     BUILD_LINES[:] = [time.time(), out]
     return out
 
