@@ -280,7 +280,7 @@ def _lib_runnorm():
     FAMS = [("GLM-5.3-Flash-GSQ-RCO-3.5bit", "GLM 3.5-bit"), ("GLM-5.3-Flash-GSQ-RCO-3.0bit", "GLM 3.0-bit"), ("MiMo", "MiMo IQ3_XXS"), ("Qwen3.8-Flash-Next-UD-IQ4_XS", "Next IQ4_XS"),
             ("Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S", "Next IQ3_S"), ("Qwen3.8-Flash-Next-GSQ-RCO-IQ1_M", "Next IQ1_M"), ("Qwen3.6-35B-A3B-GSQ", "Qwen3.6 Q2_0"), ("qwen36", "Qwen3.6 Q2_0"),
             ("Qwen3.8-27B-IQ4_NL", "27B IQ4_NL"), ("Qwen3.8-27B-GSQ-RCO-IQ3_S", "27B IQ3_S"), ("Qwen3.8-27B-MTP", "27B Q5_K_M MTP"), ("Qwen3.8-27B", "27B"), ("OLMoE", "OLMoE"),
-            ("DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS", "DS4.1 IQ2_XXS")]
+            ("DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Engram-Q3_K", "DS4.1 1214 IQ2_XXS")]
 
 
     def fam(model, args=""):
@@ -938,8 +938,13 @@ consistent best = the highest value that at least two runs agree on within 5% (a
         """called by run.py with every run (a dict by column name); never raises into a run"""
         try:
             con = connect(); ensure(con, cols)
-            con.execute(ins(cols), row_values(d, cols))
-            con.commit(); con.close()
+            rid = con.execute(ins(cols), row_values(d, cols)).lastrowid
+            con.commit()
+            try:   # this request's crossovers into table crossovers at once (tools/crossover_db.py: the engine's XOC records of a -dbg run, else the server log)
+                sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")); import crossover_db
+                crossover_db.ingest(con, [rid])
+            except Exception as e: print("crossovers:", e, file=sys.stderr)
+            con.close()
             if os.environ.get("GGML_EVLOG"):   # dev event log on (-ev): this run's per-token composition into token_times.db
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.after_run(d)
         except Exception as e:
@@ -1736,7 +1741,7 @@ NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 30
 
 
 NIGHT_FLAG = "/p/bw/data/night-now"
-NIGHT_START_H = 23   # user 2026-12-13 "delay night mode to 23:00" (was 22 from 2026-12-10, 20 from 2026-11-28)
+NIGHT_START_H = 22   # user 2026-12-14 "move night mode back to 10pm" (was 23 from 2026-12-13, 22 from 2026-12-10, 20 from 2026-11-28)
 NIGHT_END_H = 9   # user 2026-11-27 "full dayly power enabled from 9am globally" (was 10, before that 07:00)
 
 
@@ -1789,7 +1794,7 @@ def _power_targets_raw(widths, spec=None, maxes=None, loud=None):
 def joe_widths(widths):
     """simjoe with the link cap: CUDA0 is the old box's x4 card, so the schedule gives it that card's power (220 W by day, as every old row); else the widths as read"""
     j = simjoe_cfg() if os.environ.get("RUN_SIMJOE") else None
-    if not (j and j["link"] > 0 and widths): return list(widths)
+    if not (j and j["link"] > 0 and widths) or j["card"] < 0: return list(widths)   # --joe-card -1 (W10 profile): every link lowered, no card is an x4 card
     w = list(widths); i = min(j["card"], len(w) - 1); w[i] = min(w[i], 4)   # the old box's x4 card: CUDA0 (--joe-card N: card N)
     return w
 
@@ -2286,7 +2291,7 @@ SWEEP_MODELS = {"q36": "Qwen3.6-35B-A3B-GSQ-hybrid.gguf", "qwen36-35b-a3b": "Qwe
                 "q4": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf", "qwen38-next-iq4xs": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf",
                 "glm": "GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf", "glm53-flash-3bit": "GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf",
                 "mimo": "MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf", "mimo-v26-flash-3bit": "MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf",
-                "ds": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf", "deepseek-v41-flash": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00001-of-00005.gguf"}
+                "ds": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Engram-Q3_K-00001-of-00007.gguf", "deepseek-v41-flash": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-Engram-Q3_K-00001-of-00007.gguf"}
 # the options and environment of the sweep configs (experiments/pp-path-sweep/README.md); the CSV carries only the config name
 SWEEP_CFG = {
     "upload":    ({"GGML_PF_STATS": "1"}, "--moe max-batch=1,pp-only=1"),
@@ -2624,6 +2629,22 @@ def cell_diag(env, a):
     return env, [f"{k}={env[k]}" + (" (--ledger: pool write ledger, decode about 25% slower)" if k == "PERF_LEDGER" else "") for k in DIAG_ENV if env.get(k) not in (None, "", "0")]
 
 
+def model_mib(path):
+    """all shards of a GGUF set (name -00001-of-0000N.gguf), MiB"""
+    m = re.match(r"(.*)-00001-of-(\d{5})\.gguf$", path or "")
+    paths = [f"{m.group(1)}-{i:05d}-of-{m.group(2)}.gguf" for i in range(1, int(m.group(2)) + 1)] if m else [path]
+    return sum(os.path.getsize(p) for p in paths if p and os.path.exists(p)) / 1048576.0
+
+
+def sim_pct(args, mib):
+    """--moe sim-vram=NN% / sim-ram=NN%: NN percent of the model's size, in MiB (user 2026-12-14: emulated memory as a ratio to the model, not one size for all models)"""
+    return [re.sub(r"(sim-(?:vram|ram))=(\d+(?:\.\d+)?)%", lambda g: f"{g.group(1)}={max(1, int(float(g.group(2)) * mib / 100))}", a) if isinstance(a, str) else a for a in args]
+
+
+assert sim_pct(["-np", "1", "--moe", "pp-check=2,sim-vram=25%,sim-ram=50%"], 4000) == ["-np", "1", "--moe", "pp-check=2,sim-vram=1000,sim-ram=2000"]
+assert sim_pct(["--moe", "sim-vram=750"], 4000) == ["--moe", "sim-vram=750"]
+
+
 def _server_start_once(build, env, args):
     if not build.startswith("stock") and build_has_moe_flag(build, env):   # the fork's research logs and a cold tuner, as --moe settings (older fork builds that do not know a key ignore it; the first releases have no --moe at all)
         # user 2026-11-15: "to have stats and logging cli switches must enable it", "but not gainers which is benchmark and max perf run": the research logs, stats.log (planner events,
@@ -2639,6 +2660,7 @@ def _server_start_once(build, env, args):
         env = {**env, "LLAMA_MOE_STATE": cur_state()}   # the first releases (no --moe flag) read the environment variable
     env, args = drop_moe_flag(build, env, args)
     args = merge_moe(args)
+    if any("%" in str(a) for a in args): args = sim_pct(args, model_mib(MODEL))   # sim-vram=NN% / sim-ram=NN%
     if hot_global() and HOT_TEST["v"] and not build.startswith("stock"):   # before the snapshot: it keeps what this start reads
         import hotglobal
         _hm = hotglobal.before_start(state_paths(args)[0], MODEL, HOT_TEST["v"]); print(_hm, flush=True); runlog(_hm)
@@ -2794,10 +2816,10 @@ def slots_progress():
 
 
 _CPU_LAST = {}
-def stall_dump():
+def stall_dump(why="log silent, GPUs and CPU idle"):
     """a stalled run (log silent, GPUs and CPU idle) keeps its evidence before the server is killed: every thread's state and kernel wait (/proc, no root needed), meminfo and swap, and
     gdb's stacks when ptrace is allowed. Appended to the run's stats.log (user 2026-11-03: stalls and crashes must be diagnosable from that file). 2026-11-03: GLM repeat request hung after `DEC ubatch` with idle GPUs"""
-    out = [f"{time.strftime('%Y-%m-%d %H:%M:%S')}         STALL dump: log silent, GPUs and CPU idle"]
+    out = [f"{time.strftime('%Y-%m-%d %H:%M:%S')}         STALL dump: {why}"]
     for d in glob.glob("/proc/[0-9]*"):
         try:
             if open(d + "/comm").read().strip() != "llama-server": continue
@@ -2861,6 +2883,98 @@ def gpu_busy():
         return True
 
 
+# The progress watchdog (user 2026-12-15: "monitor and log live such runs and restart if deadlock detected"; a TSan cell held PC1 for an hour and looked hung).
+# A host deadlock can leave a GPU kernel spinning on a flag the host never writes (100% GPU) and host threads spinning (CPU busy), so busy GPUs or CPU are no
+# sign of life, and the idle rule below never fires then. Life is what the server reports: a prompt pass done, a decode timing line (n_gen), a stream event.
+# Once a request showed two such marks, a silence longer than STALL_K times the longest gap between its marks so far, and at least STALL_MIN_S, is a stall:
+# the evidence is dumped (stall_dump), the server is killed, and server_run starts the cell once more with a fresh server.
+# STALL_MIN_S: the longest gap between two marks of a live request seen so far is one prompt pass of the biggest models (about 60 s, Kimi K3.1 4192-token passes
+# at 70 i/s); twice that. STALL_K = 4: a pass up to four times longer than the longest one seen before in the same request.
+STALL_K = 4.0
+STALL_MIN_S = float(os.environ.get("PERF_STALL_MIN_S", "120"))
+_PROG_RE = re.compile(rb"prompt pass \d+/\d+|print_timing:.*n_gen =|prompt processing progress|slot +release|slot +launch")
+
+
+class DeadlockSuspected(RuntimeError):
+    pass
+
+
+class _Progress:
+    """the progress marks of one request: in the server log (polled) and in the answer's stream (mark() per event)"""
+    def __init__(self, log):
+        self.log, self.t_last, self.gap, self.n = log, None, 0.0, 0
+        try: self.off = os.path.getsize(log) if log else None   # only what this request writes
+        except OSError: self.off = None
+    def mark(self, now=None):
+        now = time.time() if now is None else now
+        if self.t_last is not None: self.gap = max(self.gap, now - self.t_last)
+        self.t_last = now; self.n += 1
+    def feed_log(self, now=None):
+        if self.log is None or self.off is None: return
+        try:
+            with open(self.log, "rb") as f: f.seek(self.off); new = f.read()
+        except OSError: return
+        self.off += len(new)
+        if _PROG_RE.search(new): self.mark(now)   # one mark per poll that brought news: the gap is measured to the poll's resolution
+    def limit(self): return max(STALL_MIN_S, STALL_K * self.gap)
+    def stalled(self, now=None):
+        now = time.time() if now is None else now
+        if self.n < 2 or now - self.t_last <= self.limit(): return None
+        return (f"no progress for {now - self.t_last:.0f} s (limit {self.limit():.0f} s: at least {STALL_MIN_S:.0f}, {STALL_K:g} x the longest gap {self.gap:.0f} s "
+                f"between its {self.n} progress marks)")
+
+
+_pg = _Progress(None); _pg.mark(0.0)
+assert _pg.stalled(500.0) is None   # one mark: the request has shown no cadence yet (a first prompt pass of any length is waited for)
+_pg.mark(10.0); _pg.mark(40.0)
+assert _pg.limit() == STALL_MIN_S and _pg.stalled(40.0 + STALL_MIN_S) is None and _pg.stalled(41.0 + STALL_MIN_S) is not None
+_pg.mark(400.0)   # a gap of 360 s seen: the limit follows it
+assert _pg.limit() == 4 * 360.0 and _pg.stalled(400.0 + 1440.0) is None and _pg.stalled(401.0 + 1440.0) is not None
+del _pg
+
+
+def _kill_my_servers():
+    """the llama-server processes this run.py started (its descendants) killed: a deadlocked server answers no request and holds the cards"""
+    kids = {}
+    for d in glob.glob("/proc/[0-9]*/stat"):
+        try:
+            st = open(d).read()
+            kids.setdefault(int(st.rsplit(")", 1)[1].split()[1]), []).append((int(d.split("/")[2]), st[st.index("(") + 1:st.rindex(")")]))
+        except (OSError, ValueError, IndexError): continue
+    todo, n = [os.getpid()], 0
+    while todo:
+        for c, comm in kids.get(todo.pop(), []):
+            todo.append(c)
+            if comm == "llama-server":
+                try: os.kill(c, signal.SIGKILL); n += 1
+                except OSError: pass
+    return n
+
+
+def _watchdog_stop(why):
+    """a stalled request: its evidence first (every thread's state, gdb stacks when allowed), then the server is killed"""
+    print(f"WATCHDOG: {why}: deadlock suspected, evidence in the stall dump, server killed", flush=True)
+    stall_dump(why)
+    _kill_my_servers()
+
+
+SAN_NGEN = 64   # a sanitizer build checks code paths, not speed: TSan decoded 0.54-0.73 o/s on Qwen3.6 12k (rows 48848, 48849, 48958; plain builds 140-146 o/s), so 1024 tokens took 25-32 min a request; 64 take about 2 min and run every decode path
+_SAN = {}
+
+
+def san_ngen(build, n):
+    """the answer length of a cell: at most SAN_NGEN when the build's server is a sanitizer build (TSan or ASan runtime named in the binary)"""
+    if build not in _SAN:
+        try:
+            with open(os.path.join(HERE, build, "llama-server"), "rb") as f: blob = f.read()
+            _SAN[build] = b"__tsan_init" in blob or b"__asan_init" in blob
+        except OSError: _SAN[build] = False
+    if _SAN[build] and n > SAN_NGEN:
+        print(f"sanitizer build {build}: the answer is capped at {SAN_NGEN} tokens (asked {n})", flush=True)
+        return SAN_NGEN
+    return n
+
+
 def post(path, body, timeout=3600, every=10, idle_polls=2):
     """POST and wait for the answer. No time limit: every `every` s the server log's growth is printed; the run counts as stopped only when the log did not grow and every GPU was idle
     for `idle_polls` polls in a row (a slow debug run is waited for, a dead one is not). The server is never asked, so bench numbers stay clean. With PERF_WATCH=1 (debug cells) /slots is
@@ -2889,9 +3003,15 @@ def post(path, body, timeout=3600, every=10, idle_polls=2):
         except BaseException as e: box["e"] = e
     th = threading.Thread(target=work, daemon=True); th.start()
     t0 = time.time(); lsz = -1; idle = 0; last = None
+    prog = _Progress(WATCH_LOG)
     while True:
         th.join(every)
         if not th.is_alive(): break
+        prog.feed_log()
+        why = prog.stalled()
+        if why:
+            _watchdog_stop(why)
+            raise DeadlockSuspected(f"run stopped: {why}, the GPUs or the CPU busy or not (after {time.time() - t0:.0f} s)")
         try: sz = os.path.getsize(WATCH_LOG)
         except (OSError, TypeError): sz = -1
         if sz != lsz:   # the log grew (prefill passes, tuner, uploads): alive
@@ -2928,7 +3048,36 @@ def post_loopguard(path, body, timeout=3600, every=128, min_tokens=400, window=1
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", json.dumps({**body, "stream": True, "return_progress": True}).encode(), {"Content-Type": "application/json"})
     resp = urllib.request.urlopen(req, timeout=timeout)
     text, n, last, prog = "", 0, {}, None
+    pw, stop_w, why_box = _Progress(WATCH_LOG), threading.Event(), {}
+    def watch():   # the stream blocks while a deadlocked server sends nothing: a second thread watches the marks and kills the server
+        lsz, idle, n0 = -1, 0, 0
+        while not stop_w.wait(10):
+            pw.feed_log()
+            why = pw.stalled()
+            if not why:   # post()'s idle rule as well (a hang before the request showed two marks): log silent, no stream event, GPUs and CPU idle, two polls
+                try: sz = os.path.getsize(WATCH_LOG)
+                except (OSError, TypeError): sz = -1
+                if sz != lsz or pw.n != n0: lsz, n0, idle = sz, pw.n, 0
+                else:
+                    idle = 0 if (gpu_busy() or server_cpu_busy()) else idle + 1
+                    if idle >= 2: why = "server log silent, no stream event, GPUs and CPU idle for 20 s"
+            if why:
+                why_box["why"] = why; _watchdog_stop(why); return
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        r = _loopguard_read(resp, pw, text, n, last, prog, every, min_tokens, window)
+    except Exception as e:
+        if why_box: raise DeadlockSuspected(f"run stopped: {why_box['why']}") from e
+        raise
+    finally:
+        stop_w.set()
+    if why_box: raise DeadlockSuspected(f"run stopped: {why_box['why']}")   # the killed server can end the stream without an error: its answer is cut, not done
+    return r
+
+
+def _loopguard_read(resp, pw, text, n, last, prog, every, min_tokens, window):
     for raw in resp:
+        pw.mark()
         line = raw.decode().strip()
         if not line.startswith("data:") or line == "data: [DONE]":
             continue
@@ -3628,6 +3777,18 @@ def start_cols_json(text):
 
 
 def server_run(build, env, args, path, body, render=None):
+    """_server_run_once; a run the progress watchdog stopped (DeadlockSuspected) starts once more with a fresh server, a second stall fails the cell"""
+    if isinstance(body, dict):   # a sanitizer build's answer is capped (san_ngen)
+        for k in ("n_predict", "max_tokens"):
+            if k in body and body[k]: body = {**body, k: san_ngen(build, int(body[k]))}
+    try:
+        return _server_run_once(build, env, args, path, body, render)
+    except DeadlockSuspected as e:
+        print(f"WATCHDOG: {e}: the cell runs once more with a fresh server", flush=True)
+        return _server_run_once(build, env, args, path, body, render)
+
+
+def _server_run_once(build, env, args, path, body, render=None):
     PROCSTAT.clear()
     LAST_ASK["v"] = body.get("prompt") if isinstance(body.get("prompt"), str) else str((body.get("messages") or [{}])[-1].get("content") or "")
     PROCSTAT["cache_state"] = model_residency()
@@ -3683,7 +3844,7 @@ def server_run(build, env, args, path, body, render=None):
                 n_tok = len(post("/tokenize", {"content": txt})["tokens"])
                 if n_tok <= n_cl:
                     break
-                txt = txt[:int(len(txt) * n_cl / n_tok * 0.995)]
+                txt = txt[len(txt) - int(len(txt) * n_cl / n_tok * 0.995):]   # keep the tail: the question is at the prompt's end (bug I 2026-12-15: the head cut it off, 1-token answers on Qwen3.8 / Qwen-Next, stock too)
             print(f"clamp: prompt cut to {n_tok} tokens (limit {n_cl})", flush=True)
             if OVR.get("vary") and len(txt) < len(full):   # --vary: every run the next slice of the text (each size its own start), not the same one again
                 o = ((IDX + n_cl) * len(txt)) % len(full)
@@ -3782,6 +3943,20 @@ def server_run(build, env, args, path, body, render=None):
             r0 = post(path, lb)
             PROCSTAT["lead_pp"] = (r0.get("timings") or {}).get("prompt_per_second")
             PROCSTAT["lead_n"] = (r0.get("timings") or {}).get("prompt_n")
+        if OVR.get("grow") and isinstance(body.get("prompt"), str):   # --grow: the prompt arrives in turns that double (32, 64, 128 ... tokens, ~4 characters each) before the
+            # measured request, each turn reusing the cached prefix: every call is a prompt call of the next size at more cells, so one run crosses every crossover
+            # the planner computes by call size (prompt chain / stream, dense split, expert split, layer-major) on its PPTRACE / PPCHECK lines (user 2026-12-14)
+            gb = dict(body); gb["n_predict"] = 1; gb["cache_prompt"] = True
+            steps, sz, prev, src = [], 32, 0, body["prompt"]
+            K = max(1, int(OVR.get("grow_rep") or 1))   # --grow-rep K: each size K times (the engine's --moe pp-check=2 gives each call the next option)
+            while sz * 4 < len(src):
+                for j in range(K):   # repeats 1..K-1 differ only at the start of the new chunk: the cached prefix stops there, each repeat computes the same new tokens
+                    gb["prompt"] = src[: sz * 4] if j == K - 1 else src[:prev] + f"/* {j} */" + src[prev + 7: sz * 4]
+                    r0 = post(path, gb); tm = r0.get("timings") or {}
+                    steps.append((tm.get("prompt_n"), round(tm.get("prompt_ms") or 0.0, 1)))
+                prev, sz = sz * 4, sz * 2
+            PROCSTAT["grow"] = steps
+            print(f"grow: {len(steps)} turns (new tokens, ms): {steps}", flush=True)
         for i_rep in range(rep):
             try:
                 res = (post_loopguard(path, body) if path == "/completion" and not KEEP_LOOPS and int(body.get("n_predict", 0)) >= 800 else post(path, body))
@@ -3797,6 +3972,7 @@ def server_run(build, env, args, path, body, render=None):
         t_req[1] = time.time()
         return res, logf
     except Exception as e:   # the server's own end in the row's note: a silent death showed only "Remote end closed connection" (w8sub p1t k1/k5, 2026-12-05)
+        if isinstance(e, DeadlockSuspected): raise   # the watchdog killed the server: server_run starts the cell once more
         rc = None
         try: rc = p.wait(timeout=5) if isinstance(p, subprocess.Popen) else None
         except Exception: pass
@@ -4091,7 +4267,8 @@ def run_one(build, test, extra_env, plain=False, extra_args=()):
                 _pn = int(_tm.get("prompt_n") or 0)
                 _at = canary_positions(_pf_text, _canary_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_canary_want) * _canary) for i in _miss]
                 _om = canary_omitted(row["output"], _canary_want, _miss)
-                row["note"] = canary_note(_got, _canary_want, _miss, _at, bool(_pn), pass_plan(open(logf, errors="replace").read()), _cut, _om) + " | " + str(row.get("note") or "")
+                # no answer text at all (server gone, connection reset): no record judged, so no "LOST: damage" verdict; the crash is the finding (W10 2026-12-15 20:32)
+                row["note"] = (canary_note(_got, _canary_want, _miss, _at, bool(_pn), pass_plan(open(logf, errors="replace").read()), _cut, _om) if (row["output"] or "").strip() else "canary: NO ANSWER (server crashed or connection lost; read the server log)") + " | " + str(row.get("note") or "")
                 if _got < len(_canary_want):
                     row["ok"] = 0
                     print(col("1;91", f"    CANARY {'CUT' if _cut else 'FAILED'}: {_got} of {len(_canary_want)} record codes right" + (f", {_cut[1]} reached in {_cut[0]} tokens" if _cut else "") + f"; wrong value: records {[i for i in _miss if i not in _om]}, omitted: {_om}, at about tokens {_at}"), flush=True)
@@ -4582,6 +4759,11 @@ def row_layout(logf):
     return (f"pool {'+'.join(f'{float(v):.0f}' for v in pools.values())} MiB margin {'/'.join(margins.values())} paths " + (", ".join(f"{k} {n}" for k, n in paths.most_common()) or "-")
             + (f" | {len(slow)} slow calls, worst {worst.group(1)} tokens {worst.group(2)} {float(worst.group(3)) / 1e3:.1f} s, {worst.group(4)} x" if worst else "")
             + (f" | {top}-token calls read " + ", ".join(f"{c[2]} GB at {c[1]} MB/s" for c in rd) if rd else ""))
+
+
+def answer_key(row, test, build, rec, hw):
+    """the cell a run's answer is compared within (answer_checks): the prompt's newline tweak of a loop retry is part of it"""
+    return (row["model"], test, build, rec.get("args", ""), CAMPAIGN, hw, rec.get("tweak", ""))
 
 
 def answer_checks(row, key):
@@ -5172,6 +5354,10 @@ def store(row, build, test, rec, note, hw, vstr):
             if _du and row.get("ok", 1):   # bug-log 31: a no-draft row whose server picked a draft by itself
                 row["ok"] = 0; row["note"] = ("DRAFT UNASKED: " + _du + " | " + str(row.get("note") or ""))[:400]
                 print(f"DRAFT UNASKED in {build}: {_du[:120]} (the row asked for no draft), row stored as failed", flush=True)
+            _sm = __import__("runcheck").split_missing(" ".join(str(x) for x in (rec.get("args"), row.get("args")) if x), _lt)
+            if _sm and row.get("ok", 1):   # a forced dense split turned off at load: the row measured one card
+                row["ok"] = 0; row["note"] = ("SPLIT OFF: " + _sm + " | " + str(row.get("note") or ""))[:400]
+                print(f"SPLIT OFF in {build}: {_sm[:120]} (the row forced the dense split), row stored as failed", flush=True)
             _rp = __import__("runcheck").refused_pass_ran(_lt)
             if _rp and row.get("ok", 1):   # bug-log 29: a layer-major chunk the KV slot refused ran all the same
                 row["ok"] = 0; row["note"] = ("REFUSED PASS RAN: " + _rp + " | " + str(row.get("note") or ""))[:400]
@@ -5203,7 +5389,9 @@ def store(row, build, test, rec, note, hw, vstr):
     w = save_stats(build, row["ts"], test, hw, row["model"])
     row["uniq4"], row["out_chars"], row["code"] = text_class(row.get("output"))
     row["loop"] = int(bool(row.get("loop_abort")) or is_loop(row.get("output")))
-    answer_checks(row, (row["model"], test, build, rec.get("args", ""), CAMPAIGN, hw))
+    # the loop retry adds newlines to the prompt (rec["tweak"]): its answer is compared with the first answer of that prompt, not of the untouched one (GLM-5.3
+    # 12k dense split, 2026-12-15: every retry after a looping first answer was flagged "repeat parts at char 4" against it)
+    answer_checks(row, answer_key(row, test, build, rec, hw))
     judge_build_line(row)
     judge_local_kick()
     try:   # the generated text (zlib) into runs.db table outputs, keyed by ts + build
@@ -5642,7 +5830,7 @@ def set_overrides(a):
             GREEDY[k] = json.loads(v)   # numbers, true / false
         except ValueError:
             GREEDY[k] = v
-    for k in ("prompt", "tokens", "ctx", "pidx", "repeat", "clamp", "vary", "par", "lead", "chat", "nothink", "gen", "canary", "canary_k", "state_from"):
+    for k in ("prompt", "tokens", "ctx", "pidx", "repeat", "clamp", "vary", "par", "lead", "grow", "grow_rep", "chat", "nothink", "gen", "canary", "canary_k", "state_from"):
         if getattr(a, k, None) is not None:
             OVR[k] = getattr(a, k)
     # reasoning off by default (user 2026-12-08: "force thinking off everywhere ... to stay deterministic, comparing answers"): greedy answers of two
@@ -6382,7 +6570,7 @@ kill $SRV $DMON $SYSM; sleep 2; echo "script done" >> run.log; touch done
             _at = canary_positions(_ctext, _can_want, _miss, _pn) if _pn else [int((i + 0.5) / len(_can_want) * _can) for i in _miss]
             _lgp = os.path.join(QDIR, f"{a.campaign}.remote.server.log")
             _om = canary_omitted(txt, _can_want, _miss)
-            rows[-1]["note"] = canary_note(_got, _can_want, _miss, _at, bool(_pn), pass_plan(open(_lgp, errors="replace").read(), len(rows) - 1) if os.path.exists(_lgp) else "", _cut, _om) + " | " + rows[-1]["note"]
+            rows[-1]["note"] = (canary_note(_got, _can_want, _miss, _at, bool(_pn), pass_plan(open(_lgp, errors="replace").read(), len(rows) - 1) if os.path.exists(_lgp) else "", _cut, _om) if (txt or "").strip() else "canary: NO ANSWER (server crashed or connection lost; read the server log)") + " | " + rows[-1]["note"]
             if _got < len(_can_want): rows[-1]["ok"] = 0
             print(f"request {r}: canary {_got} of {len(_can_want)} record codes right" + (f", CUT: {_cut[1]} records reached in {_cut[0]} tokens" if _cut else "") + (f"; wrong value: records {[i for i in _miss if i not in _om]}, omitted: {_om}, at about tokens {_at}" if _miss else ""), flush=True)
         if err: print(f"request {r}: server error: {err}")
@@ -6643,8 +6831,9 @@ def cmd_bench(a):
     dense_paths = {fcfg.model(k) for k, v in fcfg.models_ini().items() if v.get("dense") == "1"}   # models.ini dense = 1: no experts, so no hot map can settle; the cell is not repeated to learn one
     for model in [fcfg.model(x) for x in a.models.split(",")]:   # an alias of models.ini (q36) or a path
         MODEL = model
-        # -gh on a (model, test) whose map is not settled: the cell learns it first (user 2026-12-13: Ling32 16k was timed on a map still learning, a false -6% prompt regression)
-        hot_settle = hot_settle_all or bool(hot_global() and a.machine == "pc1" and a.test and model not in dense_paths and not __import__("hotglobal").is_settled(model, a.test))
+        # -gh on a (model, test) whose map is not settled: the cell learns it first (not a perplexity cell: its number does not depend on the map, user
+        # 2026-12-16: "if the goal is ppl perf is irrelevant"; GLM 12k PPL ran 8 times, 40 minutes an arm) (user 2026-12-13: Ling32 16k was timed on a map still learning, a false -6% prompt regression)
+        hot_settle = hot_settle_all or bool(hot_global() and a.machine == "pc1" and a.test and model not in dense_paths and not a.test.startswith("ppl") and not __import__("hotglobal").is_settled(model, a.test))
         n = settle_reps(n_base, int(os.environ.get("RUN_HOT_SETTLE_MAX", "8")), hot_settle)
         if hot_settle and not hot_settle_all: print(f"hot map {a.test}: not settled, this cell runs up to {n} times to learn it", flush=True)
         if not m:
@@ -6846,6 +7035,8 @@ def add_overrides(sub):
     sub.add_argument("--state-from", metavar="DIR", help="put a saved learned state back before the server starts (a state_snap path of runs.db: moe-state.ini and the model's globalhot.ini of a best run)")
     sub.add_argument("--nothink", action="store_const", const=True, help="reasoning off (the default now; kept for old list rows): chat_template_kwargs enable_thinking=false and reasoning_effort none")
     sub.add_argument("--think", action="store_true", help="reasoning on (the template's default): only cells that measure the thinking itself")
+    sub.add_argument("--grow-rep", dest="grow_rep", type=int, help="with --grow: each turn size sent N times (the last one the real prompt; the engine's --moe pp-check=2 runs the next option on each call)")
+    sub.add_argument("--grow", action="store_const", const=True, help="before the measured request, the prompt in turns that double (32, 64 ... tokens, cached prefix): one prompt call of every size at growing cells (planner trace)")
     sub.add_argument("--lead", type=int, help="first a request with a prompt of about N tokens to the same server, then the measured one (the KV grows, then shrinks)")
     sub.add_argument("--repeat", type=int, help="send the request this many times to the same server and report the last one (warm: kernels loaded, pinned buffers touched, pages mapped); the first one's speed goes to the note as first_pp")
     sub.add_argument("--par", type=int, help="send N identical requests at once (start the server with -np N too, e.g. --variant 'v=-np 10'); the row is the aggregate: generated tokens of all requests over the wall time, prompt tokens of all over the longest prompt phase; a failed request fails the run")
@@ -7039,6 +7230,8 @@ def build_jobs():
         avail = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable:")) / 2**20
     except Exception:
         avail = 24.0
+    if os.environ.get("PERF_BUILD_JOBS"):   # user 2026-12-16 "do build with half threads": a run beside the build keeps the other half
+        return int(os.environ["PERF_BUILD_JOBS"])
     if is_night():
         return 64   # 2026-12-09 "try 64 t now" (32 was "keep 32 but 3gz"; was "try 32 now"; 16 from "try 16 now"; 8 from "BOOST BUILDS to 8 threads"; 4 from 2026-11-26 20:50 "builds 4t max"; 8 from 2026-11-25 had been too loud)
     return max(4, min(os.cpu_count() or 8, int(avail // 3)))
@@ -7097,7 +7290,7 @@ def _linux_modules(W, log):
     gitc = _git(W, "rev-parse", "--path-format=absolute", "--git-common-dir")
     base = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache",
             "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}", "-v", f"{gitc}:{gitc}:ro",
-            "-v", os.path.dirname(os.path.abspath(__file__)) + "/docker:/s:ro", "-e", f"JOBS={build_jobs()}"]   # the harness's own scripts (the tree's may be older)   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
+            "-v", os.path.dirname(os.path.abspath(__file__)) + "/docker:/s:ro", "-e", f"JOBS={build_jobs()}"] + (["-e", "CCACHE_RECACHE=1"] if os.environ.get("CCACHE_RECACHE") else [])   # CCACHE_RECACHE: recompile and overwrite cache entries (a broken entry, 2026-12-16)   # the harness's own scripts (the tree's may be older)   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
     out = []
     # PERF_REUSE_MODULES=DIR@COMMIT: the Vulkan and HIP modules built from COMMIT (libggml-vulkan.so, libggml-hip.so in DIR) are reused when ggml/ and the build files are
     # byte-identical between COMMIT and this tree's HEAD: the modules hold nothing else (2026-12-02: HIP at night is 1-2 h cold, the fix commit changed one src/ file)
@@ -7344,21 +7537,26 @@ def w10_detached(host, ssh, cmd, lf, tag, poll=20):
             return seen
 
 
+def build_log_frac(log):
+    """(fraction done, object being compiled) of a build from its log: the last "[ 47%]" (make) or "[123/456]" (ninja) line; (None, "") before the first.
+    build_progress and the build cells of a list (run_build_list) read it."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, 2); f.seek(max(0, f.tell() - 65536)); tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None, ""
+    m = re.findall(r"\[\s*(\d+)%\]", tail); n = re.findall(r"\[(\d+)/(\d+)\]", tail)
+    obj = re.findall(r"Building \w+ object (\S+)", tail)
+    f_ = int(m[-1]) / 100 if m else int(n[-1][0]) / max(1, int(n[-1][1])) if n else None
+    return f_, os.path.basename(obj[-1])[:34] if obj else ""
+
+
 def build_progress(log, done, label):
     """A progress bar of a build for the terminal, every 10 s until `done` is set: percent from the last "[ 47%]" (make) or "[123/456]" (ninja) line the build wrote to `log`, the object being compiled, and the
     time left from the progress of the last 3 minutes (the early objects are ccache hits and the CUDA template instances are slow, so the average since the start is a poor guide; it is the fallback).
     On a terminal the line is rewritten, in a file (nohup) every update is a line. (user 2026-11-08: "during builds show live % and est time remaining progressbar in status updated every 10s")"""
     t0 = time.time(); hist = []; tty = sys.stdout.isatty()
-    def frac():
-        try:
-            with open(log, "rb") as f:
-                f.seek(0, 2); f.seek(max(0, f.tell() - 65536)); tail = f.read().decode("utf-8", "replace")
-        except OSError:
-            return None, ""
-        m = re.findall(r"\[\s*(\d+)%\]", tail); n = re.findall(r"\[(\d+)/(\d+)\]", tail)
-        obj = re.findall(r"Building \w+ object (\S+)", tail)
-        f_ = int(m[-1]) / 100 if m else int(n[-1][0]) / max(1, int(n[-1][1])) if n else None
-        return f_, os.path.basename(obj[-1])[:34] if obj else ""
+    frac = lambda: build_log_frac(log)
     def mmss(x):
         return f"{int(x // 60):d}:{int(x % 60):02d}"
     def loop():
@@ -7448,7 +7646,8 @@ def cmd_build(a):
         w10 = fcfg.get("hosts", "w10_root")   # drive/root of the build host, e.g. N:
         ssh = ["ssh", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=120", host]
         with open(log, "w") as lf:
-            cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q origin {ref} && git checkout -q -f {rev} && call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
+            _ca = (f'set "CUDA_ARCHS={a.cuda_archs.replace(",", ";")}"& set "CUDA_SFX={cuda_module_suffix(a.cuda_archs)}"& ') if getattr(a, "cuda_archs", None) else ""   # per-architecture ggml-cuda-<sfx>.dll (winbuild-rel.bat)
+            cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q origin {ref} && git checkout -q -f {rev} && {_ca}call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
                    f" && (if not exist N:\\dev\\fork\\build mkdir N:\\dev\\fork\\build) && (if not exist N:\\dev\\fork\\build\\{name} mkdir N:\\dev\\fork\\build\\{name}) && xcopy /q /y /e N:\\dev\\fork\\build\\rel-cuda134-clang\\* N:\\dev\\fork\\build\\{name}\\"
                    f" & (copy /y N:\\dev\\fork\\build\\admit-pin-b12353-10d6c1e5c\\*140*.dll N:\\dev\\fork\\build\\{name}\\ >nul 2>&1) & echo PKG_OK {short}")   # the VC runtime DLLs of an old build, when it is still there: the release zip takes them from the b11214 zip anyway
             _bp = threading.Event(); build_progress(log, _bp, name + " (pc3)")
@@ -7517,19 +7716,21 @@ def cmd_build(a):
         if tmp: _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
         sys.exit("build: not enough free disk, nothing started (a full / killed a timed list on 11-30): " + "; ".join(short))
     gtd = "--gcc-install-dir=/opt/rh/gcc-toolset-15/root/usr/lib/gcc/x86_64-redhat-linux/15"
+    if getattr(a, "tsan", False): gtd += " -g"   # line tables in a TSan build: its reports name file:line (2026-12-15 tsan_audit: every frame "llama-moecache-fork.cpp:?")
     # the build's gate: the fork's unit tests of the pool code are built with every build and run right after it; a red one fails the build (bug-log 43:
     # test-rampool-fork had 28 failing checks for days, in no gate). Only the ones this tree has. The bug-class lints of 52-54 too (they ran by hand only).
     _tcm = os.path.join(W, "tests", "CMakeLists.txt")
     _tcm = open(_tcm, errors="replace").read() if os.path.exists(_tcm) else ""
     gate_tests = [t for t in ("test-pool-fork", "test-rampool-fork", "test-hooks-fork", "test-cuda-device-fork", "test-scratch-lint-fork", "test-log-drain-fork", "test-kvtier-fork") if t in _tcm and os.path.exists(os.path.join(W, "tests", t + ".cpp"))]
-    inner = ("source /opt/rh/gcc-toolset-13/enable && git config --global --add safe.directory '*' && SLD='-static-libstdc++ -static-libgcc' && "
-             f"cmake -S {W} -B {B} -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS={gtd} -DCMAKE_CXX_FLAGS={gtd} "
+    inner = ("source /opt/rh/gcc-toolset-13/enable && git config --global --add safe.directory '*' && " + ("SLD='' && " if getattr(a, "tsan", False) else "SLD='-static-libstdc++ -static-libgcc' && ") +   # TSan needs the shared runtime
+             f"cmake -S {W} -B {B} -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS='{gtd}' -DCMAKE_CXX_FLAGS='{gtd}' "
              "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache "   # without these the mounted ccache was never used: every new tree compiled all CUDA kernels (24 min)
              "-DCMAKE_CUDA_HOST_COMPILER=/opt/rh/gcc-toolset-13/root/usr/bin/gcc -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DBUILD_SHARED_LIBS=ON "
              "-DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=ON "
-             + ("" if a.release else dev_cuda_archs_flag()) + (f"-DGGML_CUDA_FA_QUANTS='{a.fa_quants.replace(',', ';')}' " if getattr(a, "fa_quants", None) and not a.release else "-UGGML_CUDA_FA_QUANTS ") +   # -U: a reduced list from an earlier --fa-quants must not stay in the cache
+             + (f"-DCMAKE_CUDA_ARCHITECTURES='{a.cuda_archs.replace(',', ';')}' " if getattr(a, "cuda_archs", None) else "" if a.release else dev_cuda_archs_flag()) + (f"-DGGML_CUDA_FA_QUANTS='{a.fa_quants.replace(',', ';')}' " if getattr(a, "fa_quants", None) and not a.release else "-UGGML_CUDA_FA_QUANTS ") +   # -U: a reduced list from an earlier --fa-quants must not stay in the cache
              f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF "
              + ("" if a.release else "-DLLAMA_USE_PREBUILT_UI=OFF ") +   # a dev build needs no UI: an old commit asks for prebuilt assets under its own build number, finds none and the build fails
+             ("-DLLAMA_SANITIZE_THREAD=ON " if getattr(a, "tsan", False) else "") +
              "-DCMAKE_EXE_LINKER_FLAGS=\"$SLD -pthread\" -DCMAKE_SHARED_LINKER_FLAGS=\"$SLD\" -DCMAKE_MODULE_LINKER_FLAGS=\"$SLD\" && "
              + (f"cmake --build {B} -j {build_jobs()}" if a.release else f"cmake --build {B} -j {build_jobs()} --target llama-server llama-cli llama-perplexity test-backend-ops " + " ".join(dict.fromkeys(a.targets + gate_tests))))   # test-backend-ops: built for hand runs, not run here (GPU, many minutes)
     lk = queue_lock(wait=True)   # no build while a benchmark runs (a build takes the CPU the measurements use)
@@ -7568,6 +7769,10 @@ def cmd_build(a):
     hc = "/p/bw/tools/ccache-host"   # the image's ccache 3.7.7 passes every .cu file through uncached ("unsupported source language"); the host's 4.9.1 with its own loader and libs caches nvcc
     if os.path.exists(hc + "/wrap.sh"):
         docker += ["-v", f"{hc}:/hostcc:ro", "-v", f"{hc}/wrap.sh:/usr/bin/ccache:ro"]
+    # wrap.sh's nvcc slot locks in one host directory for every build container: two builds at once (the build cells of a list, run_build_list) share the
+    # machine's slots instead of each taking 2 x CPUs / (threads x split) of its own (64 nvcc x 8 threads ran out of memory once)
+    os.makedirs(NVCC_SLOTS_HOST, exist_ok=True)
+    docker += ["-v", f"{NVCC_SLOTS_HOST}:/tmp/nvcc-slots"]
     docker += ["llama-rel-el8", "bash", "-c", inner]
     t0 = time.time()
     with open(log, "w") as lf:
@@ -7649,6 +7854,8 @@ def cmd_build(a):
         shutil.copytree(binp, dst, symlinks=True)
     with open(os.path.join(dst, "BUILD_INFO"), "w") as f:
         f.write(info)
+    if getattr(a, "cuda_archs", None) and os.path.exists(os.path.join(dst, "libggml-cuda.so")):   # a per-architecture module: the loader picks it by its score
+        os.replace(os.path.join(dst, "libggml-cuda.so"), os.path.join(dst, f"libggml-cuda-{cuda_module_suffix(a.cuda_archs)}.so"))
     # the commit built is the one asked for (bug log: --commit HEAD built a 9-day-old commit of another checkout, twice); a mismatch fails the build
     if a.commit and _git(W, "rev-parse", "HEAD") != rev:
         sys.exit(f"build {name}: built {_git(W, 'rev-parse', '--short', 'HEAD')}, asked for {a.commit} = {rev[:10]} in this run.py's tree")
@@ -7670,6 +7877,263 @@ def cmd_build(a):
         ref = os.path.basename(os.path.realpath(cur)) if os.path.exists(cur) else None
         bi = dict(l.strip().split("=", 1) for l in open(os.path.join(dst, "BUILD_INFO")) if "=" in l)
         sys.exit(regress_list_verdict(csv_load("run-history.csv"), regress_label(dst), ref, dst, 0.97, bi.get("commit") if bi.get("patch", "0") == "0" else None))
+
+
+NVCC_SLOTS_HOST = "/tmp/nvcc-slots-host"   # the host directory cmd_build mounts at /tmp/nvcc-slots in every build container
+
+
+def cuda_module_suffix(archs):
+    """the per-architecture CUDA module's name part (libggml-cuda-<this>.so): "86-real" -> sm86, "75-virtual" -> sm75ptx, "86-real,89-real" -> sm86_sm89
+    (ggml_backend_load_best("cuda") loads every libggml-cuda-*.so and keeps the best ggml_backend_score: ggml/src/ggml-cuda/cuda-score-fork.h)"""
+    out = []
+    for e in archs.replace(";", ",").split(","):
+        m = re.match(r"(\d+[af]?)(-real|-virtual)?$", e.strip())
+        if m: out.append("sm" + m.group(1) + ("ptx" if m.group(2) == "-virtual" else ""))
+    return "_".join(out)
+
+
+BUILD_VIRTUAL_X = 0.65   # a -virtual (PTX) target's build time over a real one's when no machine has past rows of both kinds: the nvcc file stamps of the 2026-12-16 arch builds
+# the per-architecture modules of a release, in build order, per machine (`run build nv`; user 2026-12-16): W10 builds no 121a / 103. AMD targets (HIP per generation) go here too
+BUILD_TARGETS = {"nv": {"pc1": ["86-real", "89-real", "75-virtual", "120a-real", "121a-real", "80-virtual", "90-virtual", "103-real"],
+                        "pc3": ["89-real", "86-real", "75-virtual", "120a-real", "80-virtual", "90-virtual"]}}
+
+
+def build_archs(args):
+    """the --cuda-archs value of a build cell's arguments ("" = the release's default list)"""
+    m = re.search(r"--cuda-archs[= ](\S+)", args or "")
+    return m.group(1) if m else ""
+
+
+def build_target_archs(target, machine, skip=""):
+    """the --cuda-archs of each cell of `run build TARGET [-skip A,B]`: a set of BUILD_TARGETS (nv) for that machine, or one module (sm86, sm75ptx, 86-real);
+    skip drops modules named sm103, 103 or 103-real (a bare number drops both kinds). None for a target it does not know."""
+    def one(t):   # sm86 -> 86-real, sm75ptx -> 75-virtual, 86-real as it is
+        m = re.fullmatch(r"(?:sm)?(\d+[af]?)(ptx|-real|-virtual)?", t.strip().lower())
+        return m and (m.group(1), {"ptx": "-virtual", "-virtual": "-virtual", "-real": "-real"}.get(m.group(2) or ""))
+    if target in BUILD_TARGETS: archs = list(BUILD_TARGETS[target].get(machine, []))
+    elif one(target): n, k = one(target); archs = [n + (k or "-real")]
+    else: return None
+    drop = [one(x) for x in skip.split(",") if x.strip()]
+    if None in drop: sys.exit(f"-skip {skip}: name modules as sm103, 103 or 103-real")
+    return [a for a in archs if not any(a.split("-")[0] == n and (not k or a.endswith(k)) for n, k in drop)]
+
+
+def build_cell_expect(archs, machine, past, done=()):
+    """expected wall seconds of a build cell (user 2026-12-16: "i wanna see time remaining all archs as total est time"): the median of past ok builds
+    with the same --cuda-archs on the same machine; else of past builds of the same kind (real or -virtual) there; else this list's finished builds,
+    each scaled to the asked kind (the virtual/real ratio of machines with past rows of both kinds, else BUILD_VIRTUAL_X); else None. In each step the
+    builds that ran alone count when there are any: one that ran beside another build (overlap seconds) took longer than it would alone.
+    past: (archs, machine, wall_s, overlap_s) of ok build rows; done: (archs, wall_s) of this list's finished ok cells."""
+    virt = lambda a: "virtual" in a
+    alone = lambda xs: [w for w, ov in xs if ov <= 0.05 * w] or [w for w, _ in xs]   # 5%: a few seconds beside another build's last link step is alone
+    for keep in (lambda a, m: a == archs and m == machine, lambda a, m: virt(a) == virt(archs) and m == machine):
+        xs = [(w, ov) for a, m, w, ov in past if keep(a, m)]
+        if xs: return statistics.median(alone(xs))
+    if not done: return None
+    rs = [statistics.median(alone(v)) / statistics.median(alone(r)) for mm in {x[1] for x in past}
+          if (v := [(w, ov) for a, m, w, ov in past if m == mm and virt(a)]) and (r := [(w, ov) for a, m, w, ov in past if m == mm and not virt(a)])]
+    x = statistics.median(rs) if rs else BUILD_VIRTUAL_X
+    f = lambda a: x if virt(a) else 1.0
+    return statistics.median([w / f(a) for a, w in done]) * f(archs)
+
+
+BUILD_TICK_S = 5   # the build list's status and CPU sample period
+BUILD_IDLE_WINDOW_S = 60   # how long the CPU must stay under-used before one more build starts: a new build's configure and ccache hits take about a minute of little CPU, so the next decision waits that long after each start
+BUILD_CPU_BUSY_MAX = 0.85   # under-used = every sample of the window below this busy share of all CPUs: a build in its compile phase keeps 64 CPUs above 90%, its tail (a few slow nvcc files, links, tests) falls far below
+BUILD_JOBS_MEM_GIB = 24   # RAM one more build's compile jobs take beside its tree: 64 clang++ / ptxas jobs at about 0.35 GiB each; nvcc is bounded machine-wide by the shared slots
+
+
+# W10's busy share of all CPUs over 0.5 s, as an -EncodedCommand (no quoting through ssh and cmd): kernel32 GetSystemTimes, because the perf counters
+# (Get-Counter, typeperf) and Win32_Processor.LoadPercentage read nothing on W10 (checked 2026-12-16 during a build: an error, an empty value, 0)
+W10_CPU_PS = __import__("base64").b64encode(("$ProgressPreference='SilentlyContinue'; Add-Type -Name K -Namespace W -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool "
+    "GetSystemTimes(out long i, out long k, out long u);'; $i=0;$k=0;$u=0;$i2=0;$k2=0;$u2=0; [void][W.K]::GetSystemTimes([ref]$i,[ref]$k,[ref]$u); Start-Sleep -m 500; "
+    "[void][W.K]::GetSystemTimes([ref]$i2,[ref]$k2,[ref]$u2); [int](100*(1-($i2-$i)/(($k2-$k)+($u2-$u))))").encode("utf-16-le")).decode()
+CPU_LIVE = {}   # cpu_live: key -> the last sample in %, None before the first one or when it could not be read
+
+
+def cpu_live(key):
+    """live CPU use in % (user 2026-12-16: "let run run show live cpu utilization as yellow % number as well per build and hw"): "pc1" this host's busy share
+    of all CPUs (/proc/stat), "pc3" W10's (W10_CPU_PS over ssh), "build:NAME" one PC1 build container's share of all CPUs (docker stats of label fork-build=NAME).
+    The first call of a key starts its one daemon thread, sampling every BUILD_TICK_S s, so a frame never waits on ssh or docker; None until the first sample."""
+    if key not in CPU_LIVE:
+        CPU_LIVE[key] = None
+        threading.Thread(target=_cpu_sampler, args=(key,), daemon=True).start()
+    return CPU_LIVE[key]
+
+
+def _cpu_sampler(key):
+    prev = None
+    while True:
+        try:
+            if key == "pc1":
+                a = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+                if prev: CPU_LIVE[key] = 100 * (1 - ((a[3] + a[4]) - (prev[3] + prev[4])) / max(sum(a) - sum(prev), 1))   # idle + iowait
+                prev = a
+            elif key == "pc3":
+                out = remote_sh(machine("pc3"), "powershell -NoProfile -EncodedCommand " + W10_CPU_PS, 20).split()
+                CPU_LIVE[key] = float(out[-1]) if out and out[-1].isdigit() else None
+            else:
+                ids = subprocess.run(["docker", "ps", "-q", "--filter", f"label=fork-build={key[6:]}"], capture_output=True, text=True, timeout=20).stdout.split()
+                out = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.CPUPerc}}"] + ids, capture_output=True, text=True, timeout=20).stdout.split() if ids else []
+                CPU_LIVE[key] = sum(float(x.rstrip("%")) for x in out) / os.cpu_count() if out else None   # docker: 100% = one CPU
+        except (OSError, ValueError, subprocess.SubprocessError, SystemExit): CPU_LIVE[key] = None   # SystemExit: machine() without a pc3 entry
+        time.sleep(BUILD_TICK_S)
+
+
+def cpu_txt(key, word="cpu"):
+    """cpu_live as the yellow number of the live frames ("cpu 87%", "cpu ?%" before the first sample)"""
+    v = cpu_live(key)
+    return col(33, f"{word} {'?' if v is None else f'{v:.0f}'}%")
+
+
+def build_more(samples, t_last_start, now, mem_avail, need):
+    """(start one more build cell now?, why): every CPU sample (t, busy share) of the last BUILD_IDLE_WINDOW_S seconds, all after the last start, under
+    BUILD_CPU_BUSY_MAX, and MemAvailable at least what one more build needs (GiB; a 64 nvcc x 8 threads build once ran out of memory)."""
+    w = BUILD_IDLE_WINDOW_S
+    win = [b for t, b in samples if t >= now - w]
+    if now - t_last_start < w or not win: return False, f"the last build started under {w} s ago"
+    if max(win) >= BUILD_CPU_BUSY_MAX: return False, f"CPU busy up to {max(win):.0%} in the last {w} s (saturated at {BUILD_CPU_BUSY_MAX:.0%})"
+    if mem_avail < need: return False, f"CPU busy at most {max(win):.0%}, but MemAvailable {mem_avail:.0f} GiB is under the {need:.0f} GiB one more build needs"
+    return True, f"CPU busy at most {max(win):.0%} over the last {w} s (under {BUILD_CPU_BUSY_MAX:.0%}), MemAvailable {mem_avail:.0f} GiB >= {need:.0f} GiB one more build needs"
+
+
+def build_past_rows():
+    """(archs, machine, wall_s, overlap_s) of every ok build cell in runs.db (the overlap from the row's note)"""
+    import sqlite3
+    try: q = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select args, hw, wall_s, note from runs where test = 'build' and okf = 1 and cast(wall_s as real) > 0").fetchall()
+    except sqlite3.Error: return []
+    return [(build_archs(a), h, float(w), float(m.group(1)) if (m := re.search(r"overlap (\d+) s", nt or "")) else 0.0) for a, h, w, nt in q]
+
+
+BUILD_LINES = [0.0, []]   # running_build_lines: (time, lines) of the last scan, reused for 10 s
+
+
+def running_build_lines():
+    """one line per `run.py build NAME ...` process on this host that is not a cell of a list (those show in their list's frame), also the ones shell chains
+    started (user 2026-12-16: bare `run` said "no detached run is going" while two builds ran): machine (--machine, else pc1), name, --cuda-archs, percent and object
+    from its log (build_log_frac), elapsed since the process started and the time left (build_cell_expect from runs.db, else the build's own rate)"""
+    if time.time() - BUILD_LINES[0] < 10: return BUILD_LINES[1]
+    here = os.path.dirname(os.path.abspath(__file__)); out = []; past = None
+    hms = lambda x: "?" if x is None else f"{int(x // 3600)}:{int(x % 3600 // 60):02d}:{int(x % 60):02d}"
+    for d in os.listdir("/proc"):
+        if not d.isdigit(): continue
+        try:
+            av = [x.decode(errors="replace") for x in open(f"/proc/{d}/cmdline", "rb").read().split(b"\0") if x]
+            ppid = open(f"/proc/{d}/stat").read().rsplit(")", 1)[1].split()[1]
+            pav = open(f"/proc/{ppid}/cmdline", "rb").read().split(b"\0")
+        except OSError: continue
+        i = next((k for k in range(1, min(len(av), 4)) if av[k].endswith("run.py")), None)
+        if i is None or av[i + 1:i + 2] != ["build"] or len(av) < i + 3 or av[i + 2].startswith("-"): continue
+        if b"jobs" in pav[2:4]: continue   # a build cell: its list's frame shows it
+        bn = av[i + 2]; a_ = " ".join(av[i + 3:])
+        m = re.search(r"--machine[= ](\S+)", a_); mach = HW_ALIAS.get(m.group(1), m.group(1)) if m else "pc1"
+        log = os.path.join(here, "bench", "logs", f"build-{bn}" + ("" if mach == "pc1" else f"-{mach}") + ".log")
+        el = time.time() - os.stat(f"/proc/{d}").st_mtime   # /proc/PID's time is the process start
+        f_, obj = build_log_frac(log) if os.path.exists(log) and os.path.getmtime(log) >= time.time() - el else (None, "")
+        if past is None: past = build_past_rows()
+        ex = build_cell_expect(build_archs(a_), mach, past)
+        left = max(ex - el, 0) if ex else (el * (1 - f_) / f_ if f_ else None)
+        out.append(col(1, f"{HW_LABEL.get(mach, mach):<4}") + cpu_txt(mach) + f"  build {bn}  {build_archs(a_) or 'default archs'}  " + (col(1, f"{f_ * 100:3.0f}%") + f" {obj}" if f_ is not None else "configuring")
+                   + f"  {hms(el)} elapsed, {hms(left)} left" + ("  " + cpu_txt("build:" + bn) if mach == "pc1" else "") + col(90, f"  (pid {d}, outside any list)"))
+    BUILD_LINES[:] = [time.time(), out]
+    return out
+
+
+def stop_build_cell(name, machine):
+    """what a stopped build cell leaves running: its docker container (label fork-build=NAME: the docker client's SIGTERM never reaches the bash in it) and, on W10, the build tree there"""
+    cont = subprocess.run(["docker", "ps", "-q", "--filter", f"label=fork-build={name}"], capture_output=True, text=True).stdout.split()
+    if cont: subprocess.run(["docker", "kill"] + cont, capture_output=True); print(f"build {name}: {len(cont)} container(s) stopped", flush=True)
+    if machine == "pc3": stop_w10_builds()
+
+
+def run_build_list(name, o, rows):
+    """a list of build cells (test = build; user 2026-12-16: "i want build runs be stopable measured and logged runs like any other", "the same for pc1 as for w10"):
+    each row runs `run.py build NAME ARGS` (+ --machine with -pc) as the cell, its output in q5h/build-NAME[-pc3].list.log; the live frame shows each running build's
+    percent and object (build_log_frac), its time against the expected one and the time left of all rows (build_cell_expect); each cell is one row of runs.db (test build,
+    wall_s from its own start to end, commit, args, machine, the seconds it ran beside another build in the note). On PC1 one more cell starts beside the running ones
+    while the CPU stays under-used and the RAM has room for it (build_more; user 2026-12-16 "make run build monitor cpu util and let it run parallel archs until it
+    saturates if underutilized for some time"), each start with its reason on a line; the nvcc slots are machine-wide (cmd_build mounts one host directory into
+    every container), so several builds do not oversubscribe the CPU. W10 builds one after another: every
+    winbuild-rel.bat call builds the shared build-rel-cpu tree, two at once would race on it. The list holds the machine's live record (run_list_detached) and, on PC1,
+    /tmp/queue.lock: a timed list waits for it, `run.py run` shows it and `run.py stop -hw pc1|w10` stops the builds with it. -b is not used: a build cell makes its build."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    mach = HW_ALIAS.get(o.machine, o.machine)
+    rows = [r for r in rows if (not o.only or any(x in r["name"] for x in o.only.split(","))) and not (o.skip and any(x in r["name"] for x in o.skip.split(",")))]
+    past = build_past_rows(); done = []; bad = []
+    args_of = lambda r: (r.get("args") or "").strip() + ("" if mach == "pc1" else f" --machine {mach}")
+    exp = lambda r: build_cell_expect(build_archs(r.get("args")), mach, past, done)
+    hms = lambda x: "?" if x is None else f"{int(x // 3600)}:{int(x % 3600 // 60):02d}:{int(x % 60):02d}"
+    bar = lambda f: "[" + col("32;40", "█" * int(f * 20)) + col("2;37;40", "░" * (20 - int(f * 20))) + "] " + col(1, f"{f * 100:3.0f}%")
+    if o.dry or o.status or o.nrts is not None:
+        xs = [exp(r) for r in rows]
+        for r, x in zip(rows, xs): print(f"[{name}] build-{r['name']}: build {r['name']} {args_of(r)}  expected {hms(x)}", flush=True)
+        print(f"[{name}] {len(rows)} builds on {HW_LABEL.get(mach, mach)}, {'more at once while the CPU is under-used (build_more)' if mach == 'pc1' else 'one after another'}, "
+              f"total expected {hms(None if None in xs else sum(xs))} one after another", flush=True)
+        return 0
+    if mach == "pc1" and not os.environ.get("QUEUE_HOLDS_LOCK"):   # a build takes the CPU a timed run measures with: the lock as a local list holds it
+        try: _lk = queue_lock(wait=False)
+        except OSError: print(col(33, "/tmp/queue.lock is held (a build or a timed list): waiting for it ..."), flush=True); _lk = queue_lock(wait=True)
+        os.environ["QUEUE_HOLDS_LOCK"] = "1"   # the build cells run inside the lock this list holds (cmd_build would wait for it)
+    run_ = []; nxt = 0; t_list = time.time(); t_tick = t_list; t_last = 0.0; cpu = []; why_wait = ""
+    cpu_live(mach)   # its sampler starts now: build_more's window and the frame read the same samples
+    def start(r):
+        bn = r["name"]; sfx = "" if mach == "pc1" else f"-{mach}"
+        j = dict(r=r, bn=bn, a=args_of(r), blog=os.path.join(here, "bench", "logs", f"build-{bn}{sfx}.log"), clog=f"{QDIR}/build-{bn}{sfx}.list.log",   # blog: the log cmd_build writes, its [n/m] lines
+                 ex=exp(r), t0=time.time(), ts0=time.strftime("%Y-%m-%d %H:%M:%S"), side=0.0)
+        j["cmd"] = [sys.executable, os.path.abspath(__file__), "build", bn] + shlex.split(j["a"])
+        with open(j["clog"], "w") as out: j["p"] = subprocess.Popen(j["cmd"], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        return j
+    def fresh(j): return os.path.exists(j["blog"]) and os.path.getmtime(j["blog"]) >= j["t0"]   # an older build's log of the same name says nothing
+    def finish(j, rc):
+        el = time.time() - j["t0"]; ok = rc == 0
+        if ok: done.append((build_archs(j["r"].get("args")), el))
+        else: bad.append(j["bn"])
+        c = re.search(r"--commit[= ](\S+)", j["a"]); now = time.strftime("%Y-%m-%d %H:%M:%S")
+        csv_append("run-history.csv", RUN_COLS, {"ts": now, "start_ts": j["ts0"], "end_ts": now, "wall_s": round(el, 1), "commit": (_git(here, "rev-parse", "--short=10", c.group(1), check=False) or c.group(1)) if c else "",
+                                                 "model": "", "args": j["a"], "test": "build", "hw": mach, "ok": int(ok), "build": j["bn"], "campaign": f"{name}-{j['bn']}", "origin": "build",
+                                                 "cmd": shlex.join(j["cmd"][1:]), "note": f"exit {rc}, overlap {j['side']:.0f} s beside another build, log {j['blog']}"})
+        live_clear(); print(col(1, f"build-{j['bn']}") + f" {hms(el)}  " + ("ok" if ok else col(31, f"FAILED (exit {rc}), {j['clog']}")) + col(90, f"  expected {hms(j['ex'])}, {j['side']:.0f} s beside another build"), flush=True)
+        if not ok: print("".join(open(j["clog"], errors="replace").readlines()[-8:]), end="", flush=True)
+    try:
+        while nxt < len(rows) or run_:
+            for j in list(run_):
+                if (rc := j["p"].poll()) is not None: run_.remove(j); finish(j, rc)
+            if bad and not o.keep_going: nxt = len(rows)   # -stop: no new cell after a failed one; the running one ends
+            if nxt < len(rows) and not run_:
+                run_.append(start(rows[nxt])); nxt += 1; t_last = time.time(); cpu.clear()
+                continue
+            if not run_: continue
+            time.sleep(0.5 if time.time() - t_last < 1 else BUILD_TICK_S)
+            now = time.time(); dt = now - t_tick; t_tick = now
+            if mach == "pc1" and (b_ := cpu_live("pc1")) is not None: cpu.append((now, b_ / 100)); cpu[:] = [x for x in cpu if x[0] >= now - 2 * BUILD_IDLE_WINDOW_S]
+            if nxt < len(rows) and mach == "pc1":
+                need = BUILD_JOBS_MEM_GIB + max(_dir_bytes(os.path.join(BUILD_TMP, j["bn"])) for j in run_) / 2**30   # one more build: its compile jobs and its tree (BUILD_TMP is a tmpfs), as big as the biggest running one
+                go, why_wait = build_more(cpu, t_last, now, mem_avail_gib(), need)
+                if go:
+                    live_clear(); print(col(36, f"[{name}] start build-{rows[nxt]['name']} beside {', '.join(j['bn'] for j in run_)}: {why_wait}"), flush=True)
+                    run_.append(start(rows[nxt])); nxt += 1; t_last = now; why_wait = ""
+            if len(run_) > 1:
+                for j in run_: j["side"] += dt
+            lines, lefts = [], []
+            for j in run_:
+                f_, obj = build_log_frac(j["blog"]) if fresh(j) else (None, "")
+                el = now - j["t0"]
+                cl = max(j["ex"] - el, 0) if j["ex"] else (el * (1 - f_) / f_ if f_ else None)   # no history: the build's own rate
+                lefts.append(cl)
+                lines.append(col(1, f"build-{j['bn']}") + f"  {build_archs(j['r'].get('args')) or 'default archs'}  " + (bar(f_) + f"  {obj}" if f_ is not None else "configuring")
+                             + f"  {hms(el)} of {hms(j['ex'])}, {hms(cl)} left" + ("  " + cpu_txt("build:" + j["bn"]) if mach == "pc1" else ""))
+            pend = [exp(r) for r in rows[nxt:]]
+            # the time left of all cells: the longest left of the running ones plus the pending ones' expected times one after another (each next cell
+            # overlaps only the tail of the one before: the tails are not taken off, so it is an upper bound)
+            tl = None if None in lefts + pend else max(lefts) + sum(pend); spent = now - t_list
+            txt = "\n".join(lines) + ("\n" + col(90, "next cell waits: " + why_wait) if why_wait and nxt < len(rows) else "") + "\n" + col(90, f"[{name}] {HW_LABEL.get(mach, mach)} ") + cpu_txt(mach) + col(90, f"  {len(done) + len(bad)} done, {len(run_)} running, {len(rows) - nxt} waiting") + "  all archs " + (bar(spent / (spent + tl)) + " " if tl else "") + f"{hms(spent)} elapsed, {hms(tl)} left, total est {hms(None if tl is None else spent + tl)}"
+            live_clear(); print(("\x1e" if os.environ.get("RUN_DAEMON") else "") + txt, flush=True); LIVE_UP[0] = txt.count("\n") + 1 if live_tty() else 0
+    except KeyboardInterrupt:   # Ctrl-C or the viewer's stop: the builds, their containers and the W10 tree go too
+        live_clear(); print(f"[{name}] Ctrl-C, stopping {', '.join(j['bn'] for j in run_) or 'nothing'} ...", flush=True)
+        for j in run_: kill_tree(j["p"].pid); stop_build_cell(j["bn"], mach)
+        raise
+    print(f"[{name}] {len(rows)} builds, failed: {', '.join(bad) or 'none'}")
+    return 1 if bad else 0
 
 
 def devbuilds_to_prune(entries, new, keep_names=(), link_targets=()):
@@ -8450,6 +8914,14 @@ def cell_status(t0, expect, label, total=None):
             if (ml := map_pos_lines(es["map"]) if isinstance(es.get("map"), dict) else map_lines()): eng += "\n" + ml
             _ut = [fl(x.split(",")[0].strip()) for x in sysi[2].split("\n") if x.count(",") == 5]   # each card's load, from the tick's nvidia-smi query above
             if (sl := strip_lines(t0, _ut, links, rx)): eng += "\n" + sl
+            if es.get("calls"):   # the planner live (GET /moe/stats calls / crossovers, builds from 2026-12-15): the last call's pick and every switch seen so far
+                _c = es["calls"][-1]
+                _x = [x for x in es.get("crossovers") or []]
+                _p = next((x for x in reversed(es["calls"][:-1]) if x["kind"] == _c["kind"]), None)   # the call before of the same kind: a switch now shows as x -> y
+                _sw = f"switching {_p['pick']} -> {_c['pick']}" if _p and _p["pick"] != _c["pick"] else _c["pick"]
+                _live = f"  live {lv['s'] * 1e3 / lv['done']:.3f} ms/tok ({lv['done']}/{lv['tokens']} tok)" if lv.get("done") and lv.get("s") else ""   # the running call's token time
+                eng += "\n" + col(37, "planner ") + col(93 if _p and _p["pick"] != _c["pick"] else 36, f"{_c['kind'].replace('_', ' ')} {_c['tokens']} tok: {_sw}") + col(90, (f" {_c['ms_tok']:.3f} ms/tok" if _c.get("ms_tok") else "") + (" (forced)" if _c.get("forced") else "") + (f" (before: {_p['tokens']} tok {_p['ms_tok']:.3f} ms/tok)" if _p else "")) + col(94, _live)
+                if _x: eng += "\n" + col(37, "switches ") + col(90, "  ".join(f"{x['kind'].replace('_', ' ')} #{x['idx']} {x['from']} -> {x['to']} at {x['pos']} ({x['ms_tok_before']:.3f} -> {x['ms_tok']:.3f})" for x in _x[-4:]))
             if sp.get("why"): eng += "\n" + col(90, sp["why"])   # own line: beside the mode it passed the screen width, the wrapped line broke the redraw (cpu row repeated, user 2026-10-25)
             if CELL_REF[0] and (best := best_ref(*CELL_REF[0])):   # live speeds against the best earlier run of this model, test and power limits (runs.db)
                 bpp, bpb, btg, btb = best
@@ -10064,12 +10536,14 @@ def simjoe_setup(c):
         bw = f", memory read capped at {c['bw']:.0f} GB/s (MBA {u}/8 GB/s on L3 groups {','.join(map(str, c['l3']))})"
     link = ""
     if c["link"] > 0:   # the old box's CUDA0 link: the PCIe generation whose x16 upload is closest, set on its upstream port (both ends of the link obey it)
-        rp, dev = joe_root_port(c["card"])
-        was = joe_link_gen(rp)
-        gen = min(JOE_GEN_GBS, key=lambda g: abs(JOE_GEN_GBS[g] - c["link"]))
-        open(JOE_MARK, "a").write(f"\nlink {rp} {was}")
-        now = joe_link_gen(rp, gen)
-        link = f", CUDA{c['card']} ({dev}) link Gen {now} x16 (about {JOE_GEN_GBS.get(now, 0):.1f} GB/s, was Gen {was})" + ("" if now == gen else f" <-- wanted Gen {gen}")
+        n_gpu = len(subprocess.run([NVSMI, "-L"], capture_output=True, text=True).stdout.strip().splitlines())
+        for k in ([c["card"]] if c["card"] >= 0 else range(n_gpu)):   # --joe-card -1: every card's link (W10 profile: each card on W10's link rate)
+            rp, dev = joe_root_port(k)
+            was = joe_link_gen(rp)
+            gen = min(JOE_GEN_GBS, key=lambda g: abs(JOE_GEN_GBS[g] - c["link"]))
+            open(JOE_MARK, "a").write(f"\nlink {rp} {was}")
+            now = joe_link_gen(rp, gen)
+            link += f", CUDA{k} ({dev}) link Gen {now} x16 (about {JOE_GEN_GBS.get(now, 0):.1f} GB/s, was Gen {was})" + ("" if now == gen else f" <-- wanted Gen {gen}")
     left = mi("MemAvailable") / 2**20
     print(col(33, f"simjoe: CPUs {c['cpus']} ({c['cores']} cores, {c['threads']} threads), RAM available {left:.1f} GiB (held {got * 2 / 1024:.1f} GiB in a 2 MiB hugetlbfs file"
               + ("" if got == pages else f", wanted {pages * 2 / 1024:.1f}: the rest is in use") + f"), {len(down)} other CPUs offline, no huge-page pool, stock -t {c['cores']}{bw}{link}; rows as machine {os.environ.get('PERF_HW')}"), flush=True)
@@ -10265,6 +10739,7 @@ def view_many(runs):
                 fr = [l for l, f in S["lines"] if f]
                 per = max(4, (h - 4) // max(1, len(runs)) - 1)
                 live += [ViewFilter.clip(col(1, f"{HW_LABEL.get(m, m):<4}") + l, w + 5) for l in fr[-per:]] + [""]
+            live += [ViewFilter.clip(l, w + 5) for l in running_build_lines()]   # builds outside any list (shell chains), refreshed every 10 s
             buf = (f"\x1b[{live_rows}A" if live_rows else "") + "\x1b[J" + "".join(l + "\n" for l in out) + "".join(l + "\n" for l in live)
             sys.stdout.write(buf); sys.stdout.flush(); live_rows = len(live)
             time.sleep(2)
@@ -10661,7 +11136,13 @@ def run_list_detached(name, argv, cmd=None, hw=None):
     if name is None and not rec:   # plain `jobs`: attach only; with none going, wait for the next one (user 2026-10-24: wait instead of exiting)
         print("no detached run is going: waiting for one to start (Ctrl-C quits) ...", flush=True)
         try:
+            shown = 0; t_b = 0.0
             while not rec:
+                if time.time() - t_b >= 10:   # the builds that run outside any list, redrawn in place every 10 s
+                    t_b = time.time(); bl = running_build_lines()
+                    if sys.stdout.isatty() and shown: print(f"\033[{shown}A\033[J", end="")
+                    if bl: print("\n".join(bl), flush=True)
+                    shown = len(bl)
                 time.sleep(1); rec = alive()
         except KeyboardInterrupt:
             print(); return 1
@@ -10951,7 +11432,7 @@ def run_list(name, argv):
     ap.add_argument("--joe-link", type=float, metavar="GBS", help="simjoe: CUDA0's PCIe upload rate (default 6: the old box's x4 card, as PCIe Gen 2 x16 on its root port; 0 = untouched)")
     ap.add_argument("--joe-os", type=int, metavar="GIB", help="simjoe: GiB the emulated box's OS and apps held (default 6, measured on the old desktop): the hog leaves joe's MemTotal less this available")
     ap.add_argument("--joe-ref", choices=["old", "joe"], default="old", help="simjoe: the stock and reference rows the gains divide by: old = the old desktop's real rows (PC1 before 2026-11-12, same power; default), joe = simjoe's own rows of this machine name (measure the stock arm with -sc)")
-    ap.add_argument("--joe-card", type=int, default=0, metavar="N", help="simjoe: the card that is the old box's x4 card (link cap and 220 W): CUDA0 (default) or CUDA1; the other is the x16 card at 280 W")
+    ap.add_argument("--joe-card", type=int, default=0, metavar="N", help="simjoe: the card that is the old box's x4 card (link cap and 220 W): CUDA0 (default) or CUDA1; the other is the x16 card. -1: every card gets the --joe-link rate and no card is an x4 card (W10 profile) at 280 W")
     ap.add_argument("--joe-bw", type=float, metavar="GBS", help="simjoe: cap the chiplet's memory reads to GBS (AMD MBA; default: none, the chiplet itself reads 40-42)")
     ap.add_argument("--no-stock-gap", dest="no_stock_gap", action="store_true", help="-nrt: no stock cell for a row that has none yet (the one-pass lists never get them)")
     ap.add_argument("-ns", "--no-stats", dest="no_stats", action="store_true", help="No live stats (the default again is on, user 2026-11-21): nothing samples the machine or polls the server while a cell runs (status probes, nvidia-smi / sys / slots samplers on a remote box); only the clock is shown. For timings the monitor cannot touch")
@@ -11008,6 +11489,10 @@ def run_list(name, argv):
     ap.add_argument("--pcs", "-pcs", dest="slots", nargs="?", const="3", default="", metavar="N[,Gvram][,Gram][,Gcommit]", help="--pcs 3,8vram,28ram[,20commit]: N emulated PCs at once per card, each with that much VRAM / RAM / commit (GiB; omitted: the W10 values below); (user 2026-12-05) N emulated W10 PCs at once per card (not llama.cpp's -np slots) (default 3; both PC1 cards = 6), each a W10-sized box: --moe sim-vram=7065,sim-ram=25190 (the W10's free 6.9 / 24.6 GiB at server start; sim-vram at most a card / N - 1.2 GiB so N fit: 6963 for 3 on a 3090; -sim / -simram set others), GGML_SIM_SHARED=1, its own port, card and whole CPU cores, an empty learned state (-cs) and a private copy of the hot maps; a card starts its next server once the last one listens and the card has sim-vram + 1.2 GiB free. Prompt speed only: the whole prompt with 16 answer tokens (-stl: settle instead). Our build only; rows noted slotrun=, shown only with --pcs")
     o = ap.parse_args([x for x in argv if x not in ("desc", "simjoe")])   # `run gainers desc` works too, and `run gainers simjoe`
     o.argv = list(argv)   # a resume command repeats them (list_stop_now)
+    _rows = list(csv.DictReader(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", name + ".csv"), newline="")))
+    _nb = sum((r.get("test") or "").strip() == "build" for r in _rows)   # build cells (run_build_list): a list of its own, no model machinery
+    if _nb and _nb < len(_rows): sys.exit(f"runs/{name}.csv: build rows and model rows in one list; put the builds in a list of their own")
+    if _nb: return run_build_list(name, o, _rows)
     NOSTATS[0] = bool(o.no_stats); ENGLOG[0] = not o.dbg; NGPU[0] = o.n_gpus   # -dbg: the engine's logs, stats.log and the samplers; the live status needs no switch (-ns: off)
     import resource; _hc = resource.getrlimit(resource.RLIMIT_CORE)[1]
     resource.setrlimit(resource.RLIMIT_CORE, (_hc if o.dbg else 0, _hc))   # user 2026-11-21: core files (2.2-2.5 GB each on the model SSD) only with -dbg; the engine prints its own backtrace
@@ -11029,13 +11514,15 @@ def run_list(name, argv):
             sys.exit("--pcs: PC1 and our build only (stock knows no --moe sim-vram); not with -pc, -s, -sc, simjoe, -rh, --pool or -bst")
         _tot = [int(x) for x in subprocess.run([NVSMI, "--query-gpu=memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=30).stdout.split() if x.isdigit()]
         _fit = min(_tot) // o.slots - SLOT_CTX_MIB if _tot else 7065   # N slots must fit a card with their overhead: 3 x (7065 + 1229) is 24882 MiB, a 3090 has 24576 ("limiting vram pool to fraction so 3 fit")
+        _slot_fit = min(7065, _fit)   # a percent sim-vram (sim_pct) reserves the slot ceiling: each server resolves its own model's share below it
         if not o.hog_gpu: o.hog_gpu = f"{min(7065, _fit)}m"; print(col(90, f"--pcs: sim-vram {min(7065, _fit)} MiB a server (the W10's 7065, at most a card / {o.slots} - {SLOT_CTX_MIB})"), flush=True)
         o.hog_ram = o.hog_ram or "25190m"   # the W10 (8945HS, 4060 8 GiB, 32 GiB) at server start: 6.9 GiB free VRAM, 24.6 GiB free RAM (MiMo W10 log), not the nominal 8 / 32
         o.clean_state = True; o.kill = True   # -cs: no cell learns from another's state; no kept server: a slot gives its card memory back after each cell
         o.no_stock_gap = True   # -nrt adds no stock cells: a slot runs ours only
     for opt, key in ((None if o.real_hold else o.hog_gpu, "sim-vram"), (o.hog_ram, "sim-ram")):   # GiB -> the server's MiB (-rh: the VRAM is held for real below, the server fakes nothing)
         if opt:
-            v = str(opt).lower().rstrip("ib").rstrip("b")   # 16g, 16gb, 16gib, 16384m, 16
+            v = str(opt).lower().rstrip("ib").rstrip("b")   # 16g, 16gb, 16gib, 16384m, 16; 25% = a quarter of each cell's model (sim_pct, at server start)
+            if v.endswith("%"): o.cell_args = (o.cell_args + f" {key}={v}").strip(); continue
             mib = float(v[:-1]) if v.endswith("m") else float(v[:-1] if v.endswith("g") else v) * 1024
             o.cell_args = (o.cell_args + f" {key}={int(mib)}").strip()
     if o.dense_split: o.cell_args = (o.cell_args + " dense-split=" + {"on": "1", "off": "0"}.get(o.dense_split, o.dense_split)).strip()
@@ -11049,6 +11536,7 @@ def run_list(name, argv):
     if o.no_pool is not None: os.environ["RUN_KEEP_POOL"] = "1"   # -nm: the cells never unmount the pool either (pool_sanity); a model bigger than the pool loads without it, the pool stays for the next ones
     if o.dbg: os.environ["RUN_DBG"] = "1"   # the cells and servers of the list see it
     if o.dbg: os.environ.setdefault("GGML_CUDA_FUSE_WHY", "1")   # -dbg only (user 2026-12-14: a diagnostic, off in timed runs): every server logs its fused groups and lone ops once per graph size, about 90 ms each of up to 24 sizes, mostly in request 1; read with run.py fusewhy
+    if o.dbg: os.environ.setdefault("LLAMA_LOCK_CHECK", "1")   # -dbg only: the moe-cache locks check their order (src/llama-lockrank-fork.h); timed runs take the plain mutex
     if getattr(o, "evlog", None): os.environ["GGML_EVLOG"] = o.evlog   # dev event log, only the categories asked for (ggml-evlog-fork.h); servers inherit it, records go to /dev/shm/evlog-<pid>.tsv and GET /evlog
     if getattr(o, "evlog", None) and not o.dry:   # every live server log into stats.db each 60 s, the whole log at each run's end (evlog.archive)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.flusher()
@@ -11383,6 +11871,7 @@ def run_list(name, argv):
             stock = r["_b"].startswith("stock")   # stock has no --moe keys: it gets only the plain flags (-a "-ub 4096 -b 4096"), a tuned stock cell, recorded in the args column
             # "--moe K=V" as on a server line is K=V: the bare --moe word left in broke the server line (-np 1 --moe -lm mmap ..., 2026-10-27)
             words = [w for w in argv_of(o.cell_args) if w != "--moe" and not (stock and re.fullmatch(r"[\w-]+=\S*", w))]
+            words = [w for w in words if not (re.fullmatch(r"[\w-]+=\S*", w) and re.search(r"(^|[\s,])" + re.escape(w.split("=")[0]) + "=", r.get("args") or ""))]   # a key the cell sets itself wins (a per-cell sim-vram under --pcs)
             r["args"] = ((r.get("args") or "") + " " + shlex.join("moe:" + w if not stock and re.fullmatch(r"[\w-]+=\S*", w) else w for w in words)).strip()   # a bare key=value is a --moe key (-a "split-experts=0")
     _nost = [r for r in rows if (r["_b"].startswith("stock") and any(sim_cfg(r.get("args")))) or (not r["_b"].startswith("stock") and r["name"].endswith("-sfull"))]   # stock cannot restrict its memory or switch a fork off (the -off cell is the baseline); a -sfull cell is stock's only
     if _nost:
@@ -11496,7 +11985,7 @@ def run_list(name, argv):
             if not o.dry and not r["_b"].startswith("stock") and not (r.get("args") or "").strip(): learn_bestpp(r["model"], r["test"], tag)
             if not o.dry and not r["_b"].startswith("stock"): learn_att(r["model"], tag)
             done_s += ex or fill
-        if _slotq: bad += run_slots(_slotq, o.slots, int(re.search(r"sim-vram=(\d+)", o.cell_args)[1]), o.keep_going)
+        if _slotq: bad += run_slots(_slotq, o.slots, int(re.search(r"sim-vram=(\d+)", o.cell_args)[1]) if not re.search(r"sim-vram=[\d.]+%", o.cell_args) else _slot_fit, o.keep_going)
     finally:   # the cells' lines, then the pool: it holds its RAM whether a model uses it or not: give it back when the list ends, also on Ctrl-C or an error
         if CELL_LINES and not o.dry:   # the final block, complete for a screenshot: the machine, then every cell with what it measured
             live_clear(); print("\n" + (col(1, hw_line()) + "\n" if any(not x.get("skipped") for x in CELL_REC) else "") + "\n".join(final_table(CELL_REC) or CELL_LINES) + ("\n" + col(90, "repro  " + os.environ["RUNPY_REPRO"]) if os.environ.get("RUNPY_REPRO") else ""), flush=True)   # the command line under the table: copy it to repeat the run; the machine line is at the top already when no cell ran
@@ -11511,6 +12000,11 @@ def run_list(name, argv):
                 print("pool ->0g", flush=True)
             except (SystemExit, subprocess.CalledProcessError) as e: print(f"pool: unmount failed: {e}", flush=True)
     open_n = 0 if o.dry else list_check(rows, run_t0)
+    if not o.dry:   # the planner's crossovers of this list into runs.db (tools/crossover_db.py), each against the best stored one: a planner regression shows at once
+        try:
+            t0s = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run_t0))
+            subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "crossover_db.py"), "check", "--since", t0s], timeout=300)
+        except (OSError, subprocess.SubprocessError) as e: print(f"crossovers: {e}", flush=True)
     print(f"[{name}] {len(rows)} cells, failed: {', '.join(bad) or 'none'}")
     return 1 if bad or open_n else 0
 
@@ -12006,6 +12500,8 @@ def remote_extra_flags(extra):
     if (c := re.search(r"--canary\s+(\S+)", extra)): out += ["--canary", c.group(1)]
     if (k := re.search(r"--canary-k\s+(\d+)", extra)): out += ["--canary-k", k.group(1)]
     if re.search(r"--nothink\b", extra): out += ["--nothink"]
+    if re.search(r"--grow\b", extra):   # --grow [--grow-rep N]: w10cell.py sends the prompt in doubling turns before run 1 (PERF_GROW = N, as bench --grow)
+        g = re.search(r"--grow-rep\s+(\d+)", extra); out += ["--env", f"PERF_GROW={g.group(1) if g else 1}"]
     if re.search(r"--think\b", extra): out += ["--think"]   # reasoning on for this remote cell (off is the default there too)
     return out
 
@@ -12150,7 +12646,7 @@ def cmd_cell(a):
     out = os.path.join(Q5, f"{a.tag}-{a.test}.run.out")
     # no wall-clock timeout on a cell (user 2026-12-14: a 90 min cap killed a stock K3.1 cell near its end); a stuck cell is stopped with run.py stop
     cmd = [sys.executable, os.path.abspath(__file__), "bench", "--models", a.model, "--builds", a.builds, "--variant", "v=" + args, "--variants", "v",
-           "-t", a.test, "-n", str(a.n), "--no-probe", "--campaign", f"{a.tag}-{a.test}"] + (["--keep-loops"] if a.keep_loops else []) + (["--warm"] if a.warm else []) + (["--keep-server"] if a.keep_server else []) + (["--clean-state"] if a.clean_state else []) + (["--wrap", a.wrap] if a.wrap else []) + (["--ctx", str(a.ctx)] if a.ctx else []) + (["--tokens", str(a.tokens)] if a.tokens else []) + (["--lead", str(a.lead)] if a.lead else []) + (["--clamp", str(a.clamp)] if a.clamp else []) + (["--vary"] if getattr(a, "vary", None) else []) + (["--prompt", a.prompt] if getattr(a, "prompt", None) else []) + (["--chat", a.chat] if getattr(a, "chat", None) else []) + (["--nothink"] if getattr(a, "nothink", None) else []) + (["--think"] if getattr(a, "think", False) else []) + (["--canary", str(a.canary)] if getattr(a, "canary", None) else []) + (["--canary-k", str(a.canary_k)] if getattr(a, "canary_k", None) else []) + (["--gen", a.gen] if getattr(a, "gen", None) is not None else []) + (["--state-from", a.state_from] if getattr(a, "state_from", None) else [])
+           "-t", a.test, "-n", str(a.n), "--no-probe", "--campaign", f"{a.tag}-{a.test}"] + (["--keep-loops"] if a.keep_loops else []) + (["--warm"] if a.warm else []) + (["--keep-server"] if a.keep_server else []) + (["--clean-state"] if a.clean_state else []) + (["--wrap", a.wrap] if a.wrap else []) + (["--ctx", str(a.ctx)] if a.ctx else []) + (["--tokens", str(a.tokens)] if a.tokens else []) + (["--lead", str(a.lead)] if a.lead else []) + (["--clamp", str(a.clamp)] if a.clamp else []) + (["--vary"] if getattr(a, "vary", None) else []) + (["--grow"] if getattr(a, "grow", None) else []) + (["--grow-rep", str(a.grow_rep)] if getattr(a, "grow_rep", None) else []) + (["--prompt", a.prompt] if getattr(a, "prompt", None) else []) + (["--chat", a.chat] if getattr(a, "chat", None) else []) + (["--nothink"] if getattr(a, "nothink", None) else []) + (["--think"] if getattr(a, "think", False) else []) + (["--canary", str(a.canary)] if getattr(a, "canary", None) else []) + (["--canary-k", str(a.canary_k)] if getattr(a, "canary_k", None) else []) + (["--gen", a.gen] if getattr(a, "gen", None) is not None else []) + (["--state-from", a.state_from] if getattr(a, "state_from", None) else [])
     env = dict(os.environ, PERF_LD_EXTRA=U, NVIDIA_SMI=SMI, PERF_LOG=LOG_LETTERS)   # r unless the caller set PERF_LOG (PERF_LOG=rp run ...: the periodic cache stats reach the server's --moe log=)
     if os.path.ismount("/mnt/huge1g") and not nomount and not too_big: env["GGML_CUDA_HUGEFS"] = "/mnt/huge1g"   # no pool mounted: the binary pins from ordinary RAM
     if env.get("PERF_WATCH"): env.setdefault("PERF_ANSWER", os.path.join(Q5, f"{a.tag}-{a.test}.answer.txt"))   # debug cells: the text the server streamed, kept even when it crashed or the cell was stopped
@@ -13197,12 +13693,18 @@ def cmd_stop(a):
     # a run a build started (its regression after the build, e.g. w10reg) belongs to the build: left alone unless told (--builds / --match / --pid; user 2026-12-10
     # "adapt stop to not kill builds unless told": stop -hw w10 ended rel_recover_w10's w10reg and the build exited with its code)
     told = bool(getattr(a, "builds", False) or getattr(a, "match", None) or getattr(a, "pid", None))
+    def cell_of_list(q):   # a build that is a cell of a list (run_build_list) is stopped with its list, with all it started (user 2026-12-16: "i want build runs be stopable ... like any other")
+        q = procs[q][1]
+        while q in procs and q > 1:
+            if any(x.endswith("run.py") for x in procs[q][0][1:3]) and "jobs" in procs[q][0][2:4]: return True
+            q = procs[q][1]
+        return False
     def build_of(p):
         q = procs[p][1]
         while q in procs and q > 1:
             av = procs[q][0]
             if any(x.endswith("run.py") for x in av[1:4]) and "build" in av[2:5]:
-                return q
+                return 0 if cell_of_list(q) else q
             q = procs[q][1]
         return 0
     if not told:
@@ -13302,6 +13804,14 @@ def cmd_stop(a):
             break
         time.sleep(2)
     print(f"stop: {len(targets)} processes ended; GPU memory in use {used} MiB" + ("" if used is None or used < 800 else "  <-- NOT free"))
+    # a stopped `run.py build --machine pc3` is only its PC1 controller: the cmake / ninja / nvcc tree on W10 keeps running and holds the build tree's files,
+    # so the next W10 build failed "file in use" (2026-12-16 rel_ptq_w10); stop W10's build tree as stop --builds does
+    if any("build" in procs[p][0] and "pc3" in procs[p][0] for p in targets if procs.get(p)):
+        stop_w10_builds()
+    for p in targets:   # a stopped build cell's docker container runs on without its client: stopped by its label fork-build=NAME
+        av = procs.get(p, ([], 0))[0]
+        k = next((i for i in range(1, min(len(av), 4)) if av[i].endswith("run.py")), None)
+        if k is not None and av[k + 1:k + 2] == ["build"] and len(av) > k + 2 and not av[k + 2].startswith("-"): stop_build_cell(av[k + 2], "pc1")
     simjoe_teardown()   # a simjoe list killed before its own exit: its RAM hold and bandwidth cap go too
     simjoe_sweep()
     if not a.no_power:
@@ -14946,8 +15456,10 @@ def _tool_out():
     a = ap.parse_args()
     con = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); texts = []
     for i in a.ids:
-        r = con.execute("select ts, build, test, model, md5, tps, pp, n_gen, \"loop\", uniq4 from runs where rowid=?", (i,)).fetchone()
+        r = con.execute("select ts, build, test, model, md5, tps, pp, n_gen, \"loop\", uniq4, out_chars from runs where rowid=?", (i,)).fetchone()
         if not r: print(f"{i}: no such run"); texts.append(None); continue
+        if str(r[10]) == "0":   # no answer (server gone): the lookup by build + test + model + time would show another request's text (W10 canary 2026-12-15)
+            print(f"=== run {i}: {r[1]} {r[2]} {os.path.basename(r[3])}: NO ANSWER stored (0 characters)"); texts.append(None); continue
         o = con.execute("select text from outputs where build=? and test=? and model=? and abs(strftime('%s', ts) - strftime('%s', substr(?, 1, 19))) <= 120 order by abs(strftime('%s', ts) - strftime('%s', substr(?, 1, 19))) limit 1", (r[1], r[2], r[3], r[0], r[0])).fetchone() or (con.execute("select text from outputs where md5=? and md5!=''", (r[4],)).fetchone() if r[4] else None)
         t = zlib.decompress(o[0]).decode("utf8", "replace") if o else None; texts.append(t)
         shade = 97 if len(texts) == 1 else 93   # the first answer white, the second yellow
@@ -14957,6 +15469,163 @@ def _tool_out():
         x, y = texts; p = 0
         while p < min(len(x), len(y)) and x[p] == y[p]: p += 1
         print(f"--- agree for {p} characters of {len(x)} / {len(y)}; similarity {difflib.SequenceMatcher(None, x, y, autojunk=False).ratio():.3f}")
+
+
+# loop status (run.py loops)
+_LOOP_FLAGS = ("loop, repeated", "repeats itself", "repeat parts")
+_LOOP_PN = re.compile(r"prompt_n=(\d+)")
+
+
+def _loops_loops_of(loop, uniq4, note, out_chars):
+    """1 looped, 0 not, None nothing to judge (no output read)"""
+    n = note or ""
+    if str(loop) == "1" or any(f in n for f in _LOOP_FLAGS):
+        return 1
+    try:
+        u = float(uniq4)
+    except (TypeError, ValueError):
+        u = None
+    if u is not None and u < 0.5:
+        return 1
+    if u is not None or (out_chars not in (None, "", "0", 0)):
+        return 0
+    return None
+
+
+def _loops_refresh(c):
+    have = [r[1] for r in c.execute("pragma table_info(runs)")]
+    if "loops" not in have:
+        c.execute("ALTER TABLE runs ADD COLUMN loops INTEGER")
+    rows = c.execute("select rowid, loop, uniq4, note, out_chars from runs where loops is null").fetchall()
+    upd = [(_loops_loops_of(l, u, n, o), rid) for rid, l, u, n, o in rows]
+    c.executemany("update runs set loops = ? where rowid = ?", [x for x in upd if x[0] is not None])
+    _loops_mark_stock(c)
+    c.commit()
+    return len(rows), sum(1 for x in upd if x[0] == 1)
+
+
+def _loops_prompt_key(model, test, note):
+    m = _LOOP_PN.search(note or "")
+    return (model, test, int(m[1]) if m else 0)
+
+
+def _loops_stock_verdict(rows):
+    """rows: (build, loops) of one model + prompt; 1 a stock build looped on it, 0 stock ran it and never looped, None no stock run"""
+    st = [int(l) for b, l in rows if b.startswith("stock") and l is not None]
+    return (1 if any(st) else 0) if st else None
+
+
+def _loops_mark_stock(c):
+    """runs.stock_loops on every row: does stock loop on this model + prompt (user 2026-12-16: "if it loops in runs db on stock mark loops")"""
+    if "stock_loops" not in [r[1] for r in c.execute("pragma table_info(runs)")]:
+        c.execute("ALTER TABLE runs ADD COLUMN stock_loops INTEGER")
+    groups = {}
+    for rid, m, t, n, b, l, g in c.execute("select rowid, model, test, note, build, loops, n_gen from runs"):
+        # a stock row judges only with a long answer: a loop shows late, and stock rows of 64 tokens out called Qwen3.6 pf12k clean (2026-12-16)
+        groups.setdefault(_loops_prompt_key(m, t, n), []).append((rid, b or "", l if not (b or "").startswith("stock") or (g or 0) >= 1000 else None))
+    upd = []
+    for rows in groups.values():
+        v = _loops_stock_verdict([(b, l) for _, b, l in rows])
+        upd += [(v, rid) for rid, _, _ in rows]
+    c.executemany("update runs set stock_loops = ? where rowid = ?", upd)
+
+
+def _loops_bugs(c, tree):
+    anc = {}
+    def main(h):
+        if h and h not in anc:
+            anc[h] = subprocess.run(["git", "-C", tree, "merge-base", "--is-ancestor", h, "HEAD"], capture_output=True).returncode == 0
+        return bool(h) and anc[h]
+    g = {}
+    for m, t, b, h, l in c.execute("select model, test, build, `commit`, loops from runs where stock_loops = 0 and build not like 'stock%' and loops is not null"):
+        if main(h):
+            n, lp, bs = g.get((m, t), (0, 0, {}))
+            bs[b] = bs.get(b, 0) + int(l)
+            g[(m, t)] = (n + 1, lp + int(l), bs)
+    print(f"{'model':<42} {'test':<8} {'loops/rows':>10}  builds that looped")
+    for (m, t), (n, lp, bs) in sorted(g.items(), key=lambda x: -x[1][1]):
+        if lp:
+            print(f"{m[:42]:<42} {t:<8} {f'{lp}/{n}':>10}  " + ", ".join(f"{b} {k}" for b, k in sorted(bs.items(), key=lambda x: -x[1]) if k))
+
+
+def _loops_report(c, model, test=None):
+    q = "select build, test, note, loops, ts from runs where model like ? and loops is not null"
+    a = ["%" + model + "%"]
+    if test:
+        q += " and test = ?"; a.append(test)
+    agg = {}
+    for b, t, note, lp, ts in c.execute(q, a):
+        m = _LOOP_PN.search(note or "")
+        k = (t, int(m[1]) if m else 0, b)
+        n, l, last = agg.get(k, (0, 0, ""))
+        agg[k] = (n + 1, l + int(lp), max(last, ts or ""))
+    stock_of = {}
+    for (t, pn, b), (n, l, last) in agg.items():
+        if b.startswith("stock"):
+            stock_of[(t, pn)] = 1 if (l or stock_of.get((t, pn))) else 0
+    print(f"{'test':<10} {'prompt tok':>10}  {'build':<50} {'runs':>4} {'loops':>5} {'rate':>5}  last")
+    for (t, pn, b), (n, l, last) in sorted(agg.items(), key=lambda kv: (kv[0][0] or "", kv[0][1], kv[1][2]), reverse=True):
+        tag = " (stock)" if b.startswith("stock") else ""
+        sv = stock_of.get((t, pn))
+        tag += "" if sv is None else (" [stock loops]" if sv else " [stock clean]")
+        print(f"{t or '?':<10} {pn:>10}  {(b + tag)[:50]:<50} {n:>4} {l:>5} {l / n:>5.0%}  {last[:16]}")
+
+
+def _tool_loops():
+    import sqlite3, subprocess
+    """loop status per model + prompt + build from rows already in runs.db, no reruns (user 2026-12-16). runs.loops: 1 the answer looped or repeated itself
+    (the loop column, uniq4 < 0.5 as is_loop, or the answer checks' flags in the note), 0 not, NULL nothing to judge. runs.stock_loops: 1 a stock build looped
+    on the same model + test + prompt tokens, 0 stock ran it clean (then our loop is our bug: user "if it doesnt loop on stock we have bug"), NULL stock never ran it.
+      run.py loops --refresh            fill both columns (cheap; every other form refreshes first)
+      run.py loops MODEL [TEST]         loop rate per prompt and build, "[stock loops]" / "[stock clean]" per prompt
+      run.py loops --bugs [TREE]        our loops where stock is clean, main-line builds only (commit an ancestor of TREE's HEAD, default /p/bw/build-tmp/k31ds)
+      run.py loops --self-test"""
+    a = sys.argv[1:]
+    if a == ["--self-test"]:
+        assert _loops_loops_of("1", "0.9", "", 100) == 1
+        assert _loops_loops_of("0", "0.127", "short: 512 of 1024 tokens", 3000) == 1, "uniq4 0.13 is a loop (row 49593)"
+        assert _loops_loops_of("0", "0.68", "x !! repeats itself (uniq4 0.68)", 3000) == 1, "the check's flag counts"
+        assert _loops_loops_of("0", "0.945", "prompt_n=1087", 4000) == 0
+        assert _loops_loops_of("", "", "", "") is None, "no output: not judged"
+        assert _loops_stock_verdict([("stock-b13171-official", 1), ("ours", 1)]) == 1
+        assert _loops_stock_verdict([("stock-b13171-official", 0), ("ours", 1)]) == 0
+        assert _loops_stock_verdict([("ours", 1)]) is None, "no stock run: unknown"
+        print("self-test ok"); return
+    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"), timeout=30)
+    n, l = _loops_refresh(c)
+    if not a or a == ["--refresh"]:
+        print(f"loops: {n} rows judged, {l} looped"); return
+    if a[0] == "--bugs":
+        _loops_bugs(c, a[1] if len(a) > 1 else "/p/bw/build-tmp/k31ds"); return
+    _loops_report(c, a[0], a[1] if len(a) > 1 else None)
+
+
+def _tool_buildtimes():
+    """run.py buildtimes [BUILD_DIR_PART] [-n N]: per-file nvcc times from the ccache directory's nvcc-times.log (tools/ccache-host/wrap.sh writes one line per
+    nvcc call: end time UTC, seconds, rc, threads, split, targets, build dir, source). Sums per build dir, the slowest files, the share of the slowest 10%,
+    and for a tree in /p/bw/build-ram the CUDA objects finished in the last 5 minutes from their file stamps (also for builds started before the log existed)."""
+    import argparse, collections
+    ap = argparse.ArgumentParser(prog="run.py buildtimes"); ap.add_argument("part", nargs="?", default=""); ap.add_argument("-n", type=int, default=15)
+    a = ap.parse_args(sys.argv[1:])
+    log = os.path.join(fcfg.path("ccache"), "nvcc-times.log")
+    rows = []
+    if os.path.exists(log):
+        for l in open(log, errors="replace"):
+            f = l.split()
+            if len(f) >= 8 and f[1].isdigit() and a.part in f[6]: rows.append((f[0], int(f[1]), f[2], f[4], f[6], f[7]))
+    by = collections.defaultdict(list)
+    for r in rows: by[r[4].split("/build-")[0]].append(r)
+    for d, rs in by.items():
+        sec = sorted((r[1] for r in rs), reverse=True); tot = sum(sec); top = sum(sec[:max(1, len(sec) // 10)])
+        print(f"{d}: {len(rs)} nvcc calls, {tot / 60:.1f} nvcc-min, slowest 10% = {100 * top / max(tot, 1):.0f}%, {sum(1 for r in rs if r[2] != '0')} failed")
+    for r in sorted(rows, key=lambda r: -r[1])[:a.n]: print(f"  {r[1]:6d} s  rc {r[2]:>3}  split {r[3]}  {r[5]}")
+    if not rows: print(f"no nvcc times in {log}" + (f" for '{a.part}'" if a.part else ""))
+    for t in sorted(glob.glob("/p/bw/build-ram/*" + a.part + "*")):   # file stamps of a running or finished tree
+        objs = [os.path.getmtime(x) for x in glob.glob(t + "/build-*/ggml/src/ggml-cuda/**/*.o", recursive=True)]
+        if not objs: continue
+        srcs = len(glob.glob(t + "/ggml/src/ggml-cuda/**/*.cu", recursive=True)); now = time.time()
+        last5 = sum(1 for m in objs if now - m < 300)
+        print(f"{t}: {len(objs)} of {srcs} CUDA objects, {last5} in the last 5 min" + (f", ~{(srcs - len(objs)) / last5 * 5:.0f} min left at that rate" if last5 else ""))
 
 
 TOOLS = {
@@ -14975,6 +15644,8 @@ TOOLS = {
     'reg-tests': _tool_reg_tests,
     'series': _tool_series,
     'selftest': _tool_selftest,
+    'loops': _tool_loops,
+    'buildtimes': _tool_buildtimes,
     'runlog': lambda: sys.modules['runlog']._cli(),
 }
 
@@ -15149,6 +15820,7 @@ if __name__ == "__main__":
     bd = sp.add_parser("build", help="dev build (default), --release (archives in REL_OUT, DEVBUILDS/NAME = the archives unpacked) or --stock (upstream recipe) of a worktree (--tree) or a commit (--commit), then the regress cell; --machine pc3 builds on the W10 laptop")
     bd.add_argument("name", nargs="?", help="directory under DEVBUILDS (not for --stock)")
     bd.add_argument("--fa-quants", default=None, help="CUDA FA K-V type pairs to compile (GGML_CUDA_FA_QUANTS), e.g. f16-f16,q8_0-q8_0: a dev build iterating on the FA kernel compiles ~2 of 12 pairs (the MMA instances are most of a rebuild); cells on other KV types then lack their kernels. Default: the tree's list")
+    bd.add_argument("--cuda-archs", default=None, help="CMAKE_CUDA_ARCHITECTURES for this build (comma list, e.g. 86-real): the CUDA module is renamed libggml-cuda-<sm86>.so, a per-architecture module the loader picks by the cards (cuda-score-fork.cu)")
     bd.add_argument("--release", action="store_true", help="the release recipe and packaging (was hcf/lrel/build.sh RELEASE=1); with --machine pc3 the Windows zip")
     bd.add_argument("--pack", action="store_true", help="--machine pc3 --release: also the Windows zips (CUDA, then Vulkan + HIP): only for a real release, a dev build keeps the binaries in N:\\NAME")
     bd.add_argument("--stock", action="store_true", help="upstream llama.cpp with upstream's release recipe (was hcf/lrel/stock-build.sh) into <gh_rel>/stock-b<build>-<hash>")
@@ -15161,6 +15833,7 @@ if __name__ == "__main__":
     bd.add_argument("--w10-base", default=None, help="unused since 2026-12-10 (the commit reaches W10 as a pushed branch) (default: the laptop's HEAD when this repository has it, else 6846d4803)")
     bd.add_argument("--no-regress", action="store_true", help="skip the regress cell after the build")
     bd.add_argument("--no-gate-tests", action="store_true", help="install even when a unit test is red (a bisect of old commits); --release ignores it")
+    bd.add_argument("--tsan", action="store_true", help="ThreadSanitizer build (-DLLAMA_SANITIZE_THREAD=ON, no static libstdc++): races in the host code show as WARNING: ThreadSanitizer in the server log (hardening item 6); never for timing")
     bd.add_argument("--cross", default="", help="--release: the dev build whose kept stats.logs the crossover audit (test cross) judges before the build; default: every model's newest")
     bd.add_argument("--no-cross", action="store_true", help="--release: skip the crossover audit")
     bd.add_argument("--no-coverage", action="store_true", help="--release: build even when a model on this machine has no gate cell")
@@ -15239,6 +15912,8 @@ if __name__ == "__main__":
     ce.add_argument("--chat", metavar="INSTR", help="pf tests through the chat template with this instruction in front (instruct models)")
     ce.add_argument("--clamp", type=lambda v: int(float(v[:-1]) * 1000) if v.lower().endswith("k") else int(v), help="cut the prompt to N[k] tokens (pf128k clamped to 48k = a 48k prompt)")
     ce.add_argument("--vary", action="store_const", const=True, help="with --clamp: every run the next slice of the prompt text")
+    ce.add_argument("--grow", action="store_const", const=True, help="the prompt in doubling turns before the measured request (bench --grow)")
+    ce.add_argument("--grow-rep", dest="grow_rep", type=int, help="with --grow: each turn size N times (bench --grow-rep)")
     ce.add_argument("--canary", type=lambda v: int(float(v[:-1]) * 1000) if v.lower().endswith("k") else int(v), help="pf tests: N[k] tokens with 5 hidden record codes, answer checked exactly")
     ce.add_argument("--canary-k", type=int, help="--canary: K records spread over the prompt (default 5)")
     ce.add_argument("--state-from", metavar="DIR", help="bench --state-from: every run of the cell starts from this saved learned state (a state_snap path of runs.db)")
@@ -15319,6 +15994,24 @@ if __name__ == "__main__":
         sys.exit(run_list_detached("bg " + " ".join(sys.argv[2:4]), [], cmd=sys.argv[2:]))
     if len(sys.argv) == 2 and sys.argv[1] == "run": sys.exit(run_list_detached(None, []))
     if len(sys.argv) == 4 and sys.argv[1] == "run" and sys.argv[2] in ("-hw", "-pc"): sys.exit(run_list_detached(None, [], hw=HW_ALIAS.get(sys.argv[3], sys.argv[3])))   # `run -hw w10`: follow that machine's run only   # `jobs` alone: attach to the detached run, if any
+    if len(sys.argv) > 3 and sys.argv[1] == "run" and sys.argv[2] == "build":
+        # `run build TARGET [-skip A,B] [--commit C] [-pc pc3] [-n]` (user 2026-12-16): the per-architecture release modules as a list of build cells (run_build_list),
+        # written as runs/build.csv and run as that list: nv = every NVIDIA module of the machine (BUILD_TARGETS), sm86 / sm75ptx / 86-real = that one module
+        w, tgt, skip, commit, rest, i = sys.argv[3:], None, "", None, [], 0
+        while i < len(w):
+            if w[i] in ("-skip", "--skip-arch") and i + 1 < len(w): skip = w[i + 1]; i += 2
+            elif w[i] == "--commit" and i + 1 < len(w): commit = w[i + 1]; i += 2
+            elif tgt is None and not w[i].startswith("-"): tgt = w[i]; i += 1
+            else: rest.append(w[i]); i += 1
+        mach = machine_of_argv(rest)
+        archs = build_target_archs(tgt or "", mach, skip)
+        if archs is None: sys.exit(f"run build {tgt}: targets are {', '.join(BUILD_TARGETS)} or one module (sm86, sm75ptx, 86-real)")
+        if not archs: sys.exit(f"run build {tgt}: nothing left to build on {mach} after -skip {skip}")
+        rev = _git(os.path.dirname(os.path.realpath(__file__)), "rev-parse", "--short=10", commit or "HEAD")   # the commit every cell builds, fixed now: the tree may move while the list runs
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", "build.csv"), "w", newline="") as f:
+            cw = csv.writer(f); cw.writerow(["name", "model", "n", "test", "tokens", "args", "extra"])
+            for x in archs: cw.writerow([("rel_" if mach == "pc1" else "relw10_") + cuda_module_suffix(x), "", 1, "build", "", f"--commit {rev} --release --cuda-archs {x} --no-regress", ""])
+        sys.argv = sys.argv[:2] + ["build"] + rest
     if len(sys.argv) > 3 and sys.argv[1] == "run" and "-c" in sys.argv[2:-1]:   # `run -c gainers ...` = `run gainers ...`: -c names the campaign list
         i = sys.argv.index("-c", 2); sys.argv[2:i + 2] = [sys.argv[i + 1]] + sys.argv[2:i]
     if len(sys.argv) > 1 and sys.argv[1] in ("sim", "simrec", "runsim"):   # sim replay data (fork/simrec.py): `sim rec` records the truth list's missing rows, `sim [run] MODEL SIZE` replays them from stats.db
