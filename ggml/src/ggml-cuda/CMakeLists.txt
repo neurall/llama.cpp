@@ -134,13 +134,12 @@ if (CUDAToolkit_FOUND)
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
     set_target_properties(ggml-cuda PROPERTIES LINKER_LANGUAGE CUDA)   # fork: kfile-fork.cpp would make it a C++ link (no CUDA library folder on W10)
-    # fork: every .cu file's generated registration calls go to kfile-fork.cpp, which calls the runtime's own (kernels from nv/<arch>/*.fatbin)
-    target_compile_definitions(ggml-cuda PRIVATE
-        $<$<COMPILE_LANGUAGE:CUDA>:__cudaRegisterFatBinary=ggml_kf_register_fatbin>
-        $<$<COMPILE_LANGUAGE:CUDA>:__cudaRegisterFatBinaryEnd=ggml_kf_register_fatbin_end>
-        $<$<COMPILE_LANGUAGE:CUDA>:__cudaUnregisterFatBinary=ggml_kf_unregister_fatbin>
-        $<$<COMPILE_LANGUAGE:CUDA>:__cudaRegisterFunction=ggml_kf_register_function>
-        $<$<COMPILE_LANGUAGE:CUDA>:__cudaRegisterVar=ggml_kf_register_var>)
+    # fork: every .cu file's generated registration calls go to kfile-fork.cpp, which calls the runtime's own (kernels from kernels/nv/<arch>/*.fatbin).
+    # To the host compiler directly: nvcc drops -D of names starting with __cuda
+    foreach(r __cudaRegisterFatBinary=ggml_kf_register_fatbin __cudaRegisterFatBinaryEnd=ggml_kf_register_fatbin_end
+              __cudaUnregisterFatBinary=ggml_kf_unregister_fatbin __cudaRegisterFunction=ggml_kf_register_function __cudaRegisterVar=ggml_kf_register_var)
+        target_compile_options(ggml-cuda PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:SHELL:-Xcompiler -D${r}>")
+    endforeach()
 
     # fork: the module's own architecture list for its ggml_backend_score (cuda-score-fork.cu), on that file only: a per-architecture
     # module (libggml-cuda-sm86.so) is picked by the cards it runs natively

@@ -1,14 +1,15 @@
-// fork: CUDA kernels from per-architecture kernel files beside the module: <module dir>/nv/<arch>/<source>.fatbin (user 2026-12-16).
+// fork: CUDA kernels from per-architecture kernel files beside the module: <module dir>/kernels/nv/<arch>/<source>.fatbin (user 2026-12-16;
+// kernels/amd/ for HIP later).
 //
 // GPU code does not depend on the host OS (the W10 and Linux sm89 modules hold the same SASS under the same kernel names), so the kernels
 // are built once per architecture on one machine and the Linux and Windows host libraries load the same files. Every .cu file's static
 // initializer registers its embedded image with the CUDA runtime: __cudaRegisterFatBinary, __cudaRegisterFunction / __cudaRegisterVar per
 // kernel and variable, __cudaRegisterFatBinaryEnd. The CUDA files are compiled with those names defined to the ggml_kf_* functions here
-// (CMakeLists.txt), which call the runtime's own: no symbol is overridden (W10's cudart.lib defines them in an object member, so a second
+// (CMakeLists.txt, through -Xcompiler: nvcc drops -D of names starting with __cuda), which call the runtime's own: no symbol is overridden (W10's cudart.lib defines them in an object member, so a second
 // definition in the module is a duplicate), and a static runtime works as well.
-// Registration is held until the End call; by then the .cu file's kernel names are known, nv/kernels.idx names the source that holds
-// them, and nv/<arch>/<source>.fatbin of every architecture folder present is registered in place of the embedded image, then the
-// held calls are replayed against the real handle. No nv folder, no index entry or no file: the embedded image, as before.
+// Registration is held until the End call; by then the .cu file's kernel names are known, kernels/nv/kernels.idx names the source that holds
+// them, and kernels/nv/<arch>/<source>.fatbin of every architecture folder present is registered in place of the embedded image, then the
+// held calls are replayed against the real handle. No kernels/nv folder, no index entry or no file: the embedded image, as before.
 // Runs inside the module's static initialization (on Windows under the loader lock): file reads only, no CUDA call.
 
 #include <algorithm>
@@ -85,7 +86,7 @@ struct kfiles {
         if (off && strcmp(off, "0") == 0) {
             return;
         }
-        nv = std::filesystem::path(module_dir()) / "nv";
+        nv = std::filesystem::path(module_dir()) / "kernels" / "nv";
         std::error_code ec;
         if (!std::filesystem::is_directory(nv, ec)) {
             return;
