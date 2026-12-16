@@ -42,8 +42,11 @@
 #include <cuda_runtime_api.h>
 #endif
 
+#if __has_include("kf-stamp.h")
+#include "kf-stamp.h"   // GGML_KF_REV: the device code stamp (kf-stamp-gen.cmake, in the build tree)
+#endif
 #ifndef GGML_KF_REV
-#define GGML_KF_REV ""   // CMakeLists.txt: the last commit that changed the device code
+#define GGML_KF_REV ""
 #endif
 
 #ifndef GGML_USE_HIP

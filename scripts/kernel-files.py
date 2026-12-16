@@ -10,10 +10,13 @@ BUILD_DIR is a configured (cmake) tree with CMAKE_EXPORT_COMPILE_COMMANDS=ON:
 Unpack the folder kernels/ beside the ggml-cuda / ggml-hip / ggml-vulkan module; the loader (ggml-cuda/kfile-fork.cpp) takes a file only when
 kernels.idx names the device code of the module (the "rev" line, kf-stamp.txt of the tree).
 
-A kernel file already in OUT_DIR is kept: one this script compiled is compiled again only when a source or header of the tree is newer
-(its depfile); one without a depfile (unpacked from kernels.zip) is kept while kernels.idx carries this tree's stamp. Missing ones are compiled.
+Which files are compiled: each kernel file has a key (kernels/<kind>/kernels.keys), a hash of what its device code is made of: the contents of
+every in-tree file it includes (its depfile's list, kept in kernels.keys), the compile flags without paths, of the -D flags only the macros
+some of those files name, the architecture and the compiler version. A file is compiled when it is missing or its key changed; an unused -D,
+a commit elsewhere or a fresh checkout's file times change nothing. --reuse DIR hard-links files of equal key from another output folder
+(dev and release builds share their kernels); --trust records keys for the files already there without compiling (a folder built before keys).
 """
-import argparse, glob, json, os, re, shlex, shutil, struct, subprocess, sys, tempfile
+import argparse, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 WIN = os.name == "nt"
@@ -53,21 +56,74 @@ def idx_rev(folder):
         return ""
 
 
-def stale(out, root, same_rev):
-    """compile again: missing; compiled here and older than a source or header of the tree; or not compiled here and of other device code"""
-    if not os.path.exists(out):
-        return True
+_sha = {}
+
+
+def content_sha(path):
+    """the hash of a file's text with Windows line ends normalized, and the text itself (for the -D scan); read once a run"""
+    if path not in _sha:
+        b = open(path, "rb").read().replace(b"\r\n", b"\n")
+        _sha[path] = (hashlib.sha256(b).hexdigest(), b)
+    return _sha[path]
+
+
+def deps_of(dfile, root):
+    """the in-tree files a depfile lists, relative to the source root (system and toolkit headers are covered by the compiler version)"""
     try:
-        text = open(out + ".d", encoding="utf-8", errors="replace").read().replace("\\\n", " ")
+        text = open(dfile, encoding="utf-8", errors="replace").read().replace("\\\n", " ")
     except OSError:
-        return not same_rev
-    t = os.path.getmtime(out)
-    root = os.path.normcase(os.path.abspath(root))
+        return None
+    r, out = os.path.normcase(os.path.abspath(root)), set()
     for d in text.split(": ", 1)[-1].split():   # "target: deps" (": " also with a Windows drive letter in the target)
         p = os.path.normcase(os.path.abspath(d))
-        if p.startswith(root) and os.path.exists(p) and os.path.getmtime(p) > t:
-            return True
-    return False
+        if p.startswith(r + os.sep):
+            out.add(os.path.relpath(os.path.abspath(d), root).replace("\\", "/"))
+    return sorted(out)
+
+
+def file_key(cmd, deps, root, version):
+    """the key of one kernel file: what its device code is made of (see the top of this file); None when a listed file is gone"""
+    texts, parts = [], []
+    for rel in deps:
+        try:
+            h, b = content_sha(os.path.join(root, rel))
+        except OSError:
+            return None
+        parts.append(f"{rel} {h}"); texts.append(b)
+    flags = []
+    for t in cmd:
+        if "/" in t or "\\" in t or t.startswith(("-I", "-isystem")):
+            continue   # paths: other trees and machines build the same code
+        m = re.match(r"-D([A-Za-z_][A-Za-z0-9_]*)", t)
+        if m and not any(m.group(1).encode() in b for b in texts):
+            continue   # a macro none of the included files names cannot change the code
+        flags.append(t)
+    return hashlib.sha256("\n".join([version] + flags + parts).encode()).hexdigest()[:32]
+
+
+def read_keys(top):
+    keys, deps = {}, {}
+    try:
+        for line in open(os.path.join(top, "kernels.keys"), encoding="utf-8"):
+            w = line.split()
+            if len(w) >= 3 and w[0] == "key":
+                keys[w[1]] = w[2]
+            elif len(w) >= 2 and w[0] == "dep":
+                deps[w[1]] = w[2:]
+    except OSError:
+        pass
+    return keys, deps
+
+
+def write_keys(top, keys, deps):
+    with open(os.path.join(top, "kernels.keys.part"), "w", newline="\n") as f:
+        f.write("".join(f"dep {s} {' '.join(d)}\n" for s, d in sorted(deps.items())) + "".join(f"key {k} {v}\n" for k, v in sorted(keys.items())))
+    os.replace(os.path.join(top, "kernels.keys.part"), os.path.join(top, "kernels.keys"))
+
+
+def compiler_version(exe):
+    r = subprocess.run([exe, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    return " ".join(r.stdout.split())
 
 
 def nv_command(cmd, arch, out):
@@ -150,7 +206,7 @@ def write_index(top, folders, names_of, stamp):
     print(f"{top}/kernels.idx: {len(lines)} names, stamp {stamp}", flush=True)
 
 
-def gpu_kernels(build, out, kind, archs, jobs):
+def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=(), trust=False):
     cc = json.load(open(os.path.join(build, "compile_commands.json")))
     ents = [e for e in cc if e["file"].endswith(".cu") and re.search(r"[\\/]ggml-cuda[\\/]", e["file"])]
     stamp = stamp_of(build, kind)
@@ -165,27 +221,53 @@ def gpu_kernels(build, out, kind, archs, jobs):
         sys.exit(f"{build}: no architectures in CMakeCache.txt; give --archs")
     top = os.path.join(out, "kernels", kind)
     root = cache(build, "CMAKE_HOME_DIRECTORY") or os.path.dirname(os.path.abspath(build))
-    same = idx_rev(top) == stamp
-    jobs_list, folders = [], []
+    os.makedirs(top, exist_ok=True)
+    keys, deps = read_keys(top)
+    reuse = [(os.path.join(r, "kernels", kind),) + read_keys(os.path.join(r, "kernels", kind)) for r in reuse_dirs]
+    version = compiler_version(split(ents[0]["command"])[0].strip('"'))
+    jobs_list, folders, linked, kept = [], [], 0, 0
     for a in archs:
-        d = os.path.join(top, f"sm{a}" if kind == "nv" else a)
+        fn = f"sm{a}" if kind == "nv" else a
+        d = os.path.join(top, fn)
         os.makedirs(d, exist_ok=True)
         folders.append(d)
         for e in ents:
-            o = os.path.join(d, os.path.basename(e["file"])[:-3] + (".fatbin" if kind == "nv" else ".hsaco"))
-            if stale(o, root, same):
-                c = nv_command(e["command"], a, o + ".part") if kind == "nv" else amd_command(e["command"], a, o + ".part")
-                jobs_list.append((e["directory"], c, o))
-    print(f"{kind}: {len(jobs_list)} kernel files to compile, {len(ents) * len(archs) - len(jobs_list)} kept ({len(ents)} sources x {len(archs)} architectures)", flush=True)
+            src = os.path.basename(e["file"])[:-3]
+            name = src + (".fatbin" if kind == "nv" else ".hsaco")
+            o = os.path.join(d, name)
+            c = nv_command(e["command"], a, o + ".part") if kind == "nv" else amd_command(e["command"], a, o + ".part")
+            dl = deps.get(src) or deps_of(o + ".d", root) or next((rd[src] for _, _, rd in reuse if src in rd), None)   # a new folder: the reused one's list
+            k = file_key(c, dl, root, version) if dl else None
+            if k and os.path.exists(o) and (keys.get(f"{fn}/{name}") == k or trust):
+                keys[f"{fn}/{name}"] = k; deps[src] = dl; kept += 1
+                continue
+            hit = next((os.path.join(rt, fn, name) for rt, rk, _ in reuse if k and rk.get(f"{fn}/{name}") == k and os.path.exists(os.path.join(rt, fn, name))), None)
+            if hit:
+                if os.path.exists(o):
+                    os.unlink(o)
+                try:
+                    os.link(hit, o)
+                except OSError:
+                    shutil.copyfile(hit, o)   # another file system
+                keys[f"{fn}/{name}"] = k; deps[src] = dl; linked += 1
+                continue
+            jobs_list.append((e["directory"], c, o, src, f"{fn}/{name}"))
+    if linked:
+        print(f"{kind}: {linked} kernel files of equal key linked from {', '.join(reuse_dirs)}", flush=True)
+    print(f"{kind}: {len(jobs_list)} kernel files to compile, {kept} kept ({len(ents)} sources x {len(archs)} architectures)", flush=True)
 
     def run(j):
-        cwd, c, o = j
+        cwd, c, o, src, kk = j
         r = subprocess.run(join(c) if WIN else c, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)   # Python 3.6: the release images
         if r.returncode:
             return f"{o}: {(r.stderr or r.stdout).strip()[-600:]}"
         if os.path.exists(o + ".part.d"):
             os.replace(o + ".part.d", o + ".d")
         os.replace(o + ".part", o)
+        dl = deps_of(o + ".d", root)
+        k = file_key(c, dl, root, version) if dl else None
+        if k:   # the key of what was compiled (a file without a depfile gets none: compiled again next time)
+            keys[kk] = k; deps[src] = dl
         return ""
 
     bad = []
@@ -196,8 +278,14 @@ def gpu_kernels(build, out, kind, archs, jobs):
                 print("FAILED", err, flush=True)
             if (k + 1) % 50 == 0:
                 print(f"{kind}: {k + 1}/{len(jobs_list)}", flush=True)
+    write_keys(top, keys, deps)
     if bad:
         sys.exit(f"{kind}: {len(bad)} files failed; they are compiled again on the next run")
+    if not jobs_list and not linked and idx_rev(top) == stamp:
+        print(f"{top}: nothing changed, kernels.idx kept (stamp {stamp})", flush=True)
+        return
+    # the index covers every architecture folder there (runs of other toolkits, e.g. sm70 with CUDA 12, add their own), this run's first one as the reference
+    folders = folders[:1] + sorted(f for f in glob.glob(os.path.join(top, "*")) if os.path.isdir(f) and not os.path.samefile(f, folders[0]))
     if kind == "nv":
         nvcc = split(ents[0]["command"])[0].strip('"')
         tool = os.path.join(os.path.dirname(nvcc), "cuobjdump" + (".exe" if WIN else ""))
@@ -228,13 +316,15 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--archs", nargs="*", help="CUDA architectures (86, 120a) or gfx targets; default: the tree's own")
     ap.add_argument("--jobs", type=int, default=os.cpu_count())
+    ap.add_argument("--reuse", nargs="*", default=[], help="other output folders: their files of equal key are hard-linked, not compiled")
+    ap.add_argument("--trust", action="store_true", help="record keys for the files already there without compiling them (a folder built before keys, of this very code)")
     a = ap.parse_args()
     b = os.path.abspath(a.build)
     did = False
     if cache(b, "GGML_CUDA") == "ON":
-        gpu_kernels(b, a.out, "nv", a.archs, a.jobs); did = True
+        gpu_kernels(b, a.out, "nv", a.archs, a.jobs, a.reuse, a.trust); did = True
     if cache(b, "GGML_HIP") == "ON":
-        gpu_kernels(b, a.out, "amd", a.archs, a.jobs); did = True
+        gpu_kernels(b, a.out, "amd", a.archs, a.jobs, a.reuse, a.trust); did = True
     if cache(b, "GGML_VULKAN") == "ON" and cache(b, "GGML_VULKAN_KERNEL_FILES") == "ON":
         vk_kernels(b, a.out); did = True
     if not did:
