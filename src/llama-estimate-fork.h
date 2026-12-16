@@ -48,6 +48,11 @@ inline bool call_is_pass(int64_t n_tokens, int64_t n_out, bool ctx_other, int64_
     return n_tokens > granule;
 }
 
+// Whether a prompt call's last pass waits for the cards before its time is read. The wait makes the pass's time real for the expert cache's learned prompt-path
+// means (unsynced, OLMoE 549 tokens read 11 ms of host time against 124 ms of prompt eval). Without the expert cache nothing learns from that time, and the
+// wait only stalls the host: Qwen3.8-27B 2k prompt 247.6 against 270.0 i/s (bisect 2026-12-16, cc00de0ff4).
+inline bool last_pass_waits(bool pass_call, bool last_pass, bool moe_cache) { return pass_call && last_pass && moe_cache; }
+
 // ---- strategy estimators (user 2026-11-10: "all our strategy deciders implemented as properly named functions taking all key metrics and returning new estimated time per token,
 // so planner can combine more strategies working in parallel") ----
 // One function per strategy. In: the measured rates and the byte counts of the call being planned (pp_metrics, filled once in llama_moe_cache_pp_decide_fork). Out: us per prompt

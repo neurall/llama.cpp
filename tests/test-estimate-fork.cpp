@@ -29,6 +29,10 @@ int main() {
                              !call_is_pass(32, 0, true, 32) && call_is_pass(2, 1, false, 32) && call_is_pass(20, 1, false, 32) && call_is_pass(20, 0, false, 32) &&
                              call_is_pass(12000, 1, false, 32) && call_is_pass(12000, 0, true, 32) && call_is_pass(64, 64, false, 32) && call_is_pass(33, 33, false, 32);
         if (!pass_ok) { printf("FAIL call_is_pass: a verify call of a few tokens or a draft's catch-up is booked as a prompt pass\n"); g_fail++; }
+        // last_pass_waits: only the expert cache learns from the last pass's time; a dense model without it (Qwen3.8-27B, moe_cache 0) must not stall on it
+        const bool wait_ok = last_pass_waits(true, true, true) && !last_pass_waits(true, true, false) && !last_pass_waits(true, false, true) &&
+                             !last_pass_waits(false, true, true);
+        if (!wait_ok) { printf("FAIL last_pass_waits: a call without the expert cache waits for the cards, or a middle pass does\n"); g_fail++; }
     }
     // 100 tokens, 10 us compute per token; all times in us, SSD 2 GB/s = 2000 bytes per us
     pp_metrics m;
