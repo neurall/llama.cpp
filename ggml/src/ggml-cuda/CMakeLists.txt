@@ -136,13 +136,17 @@ if (CUDAToolkit_FOUND)
     set_target_properties(ggml-cuda PROPERTIES LINKER_LANGUAGE CUDA)   # fork: kfile-fork.cpp would make it a C++ link (no CUDA library folder on W10)
     # fork: every .cu file's generated registration calls go to kfile-fork.cpp, which calls the runtime's own (kernels from kernels/nv/<arch>/*.fatbin).
     # To the host compiler directly: nvcc drops -D of names starting with __cuda
-    foreach(r __cudaRegisterFatBinary=ggml_kf_register_fatbin __cudaRegisterFatBinaryEnd=ggml_kf_register_fatbin_end
+    set(GGML_KF_RENAMES __cudaRegisterFatBinary=ggml_kf_register_fatbin __cudaRegisterFatBinaryEnd=ggml_kf_register_fatbin_end
               __cudaUnregisterFatBinary=ggml_kf_unregister_fatbin __cudaRegisterFunction=ggml_kf_register_function __cudaRegisterVar=ggml_kf_register_var)
+    foreach(r ${GGML_KF_RENAMES})
         target_compile_options(ggml-cuda PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:SHELL:-Xcompiler -D${r}>")
     endforeach()
-    # fork: ccache keys on the preprocessed .cu, which does not contain the generated stub, so objects cached before the renames would come back without them; a namespace of their own keeps the cache
+    include(kf-stamp.cmake)   # fork: GGML_KF_REV on kfile-fork.cpp, kf-stamp.txt
+    # fork: ccache keys on the preprocessed .cu, which does not contain the generated stub, so objects cached before the renames would come back without them.
+    # The rename list goes into every object's hash as an extra file (CCACHE_EXTRAFILES: ccache 3.x of the release image has no namespace setting, 4.x has both)
     if (GGML_CCACHE_VARIANT STREQUAL "ccache")
-        set_property(TARGET ggml-cuda PROPERTY RULE_LAUNCH_COMPILE "ccache namespace=ggml_kf_renames")
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/kf-renames.txt "${GGML_KF_RENAMES}\n")
+        set_property(TARGET ggml-cuda PROPERTY RULE_LAUNCH_COMPILE "\"${CMAKE_COMMAND}\" -E env CCACHE_EXTRAFILES=${CMAKE_CURRENT_BINARY_DIR}/kf-renames.txt ccache")
     endif()
 
     # fork: the module's own architecture list for its ggml_backend_score (cuda-score-fork.cu), on that file only: a per-architecture

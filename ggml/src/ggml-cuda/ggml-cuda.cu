@@ -489,12 +489,12 @@ static void ggml_cuda_probe_child() {
     std::_Exit(0);
 }
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
 extern "C" void ggml_kf_flush_fork();   // kfile-fork.cpp: registers the .cu files' kernels from the kernel folders of the cards present
 #endif
 
 static ggml_cuda_device_info ggml_cuda_init() {
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#if !defined(GGML_USE_MUSA)
     ggml_kf_flush_fork();
 #endif
     // fork: ggml-base and this backend must agree on the tbq3_0 block (QK_TBQ3_FORK, cmake GGML_TBQ3_QK), else the blocks are read at the wrong size
