@@ -14,6 +14,7 @@
 // Runs inside the module's static initialization (on Windows under the loader lock): file reads only, no CUDA call.
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -125,9 +126,27 @@ struct kfiles {
     // the OS-neutral form of a mangled name: int64_t and size_t are long / unsigned long on Linux (l, m) and long long / unsigned long long on
     // Windows (x, y), the only difference between the two compilers' names of one kernel (sm89 modules of W10 and Linux, 2026-12-16).
     // Replacing every x and y also touches identifiers, the same way on both sides, so equal forms still mean the same kernel
+    // Two build-specific parts are taken out as well: the 8-digit hash nvcc puts in the names of file-local kernels (_GLOBAL__N__<hash>, _INTERNAL_<hash>:
+    // it follows the source path, so it differs between the build trees), and CUB's versioned namespace with the target architecture
+    // (<length>_V_300403_SM_750 in a compute_75 host build, SM_890 in the sm89 file), whose length prefix changes with it.
     static std::string neutral(std::string n) {
         for (char & c : n) {
             c = c == 'x' ? 'l' : c == 'y' ? 'm' : c;
+        }
+        for (const char * tag : { "_GLOBAL__N__", "_INTERNAL_" }) {
+            for (size_t p = n.find(tag); p != std::string::npos; p = n.find(tag, p + 1)) {
+                for (size_t i = p + strlen(tag); i < n.size() && i < p + strlen(tag) + 8 && isxdigit((unsigned char) n[i]); i++) {
+                    n[i] = '0';
+                }
+            }
+        }
+        for (size_t p = n.find("_V_"); p != std::string::npos; p = n.find("_V_", p + 1)) {
+            size_t b = p;
+            while (b > 0 && isdigit((unsigned char) n[b - 1])) b--;
+            const size_t e = b == p ? 0 : p + strtoul(n.c_str() + b, nullptr, 10);   // the namespace ends where its length prefix says
+            if (e == 0 || e > n.size() || n.substr(p, e - p).find("_SM_") == std::string::npos) continue;
+            n.replace(b, e - b, "_V_SM_");
+            p = b;
         }
         return n;
     }
