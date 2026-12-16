@@ -45,7 +45,8 @@ std::string input_filepath = "";
 std::string output_dir = "/tmp";
 std::string target_hpp = "";
 std::string target_cpp = "";
-bool kernel_files = false;   // fork: --kernel-files: the .cpp holds a tag per shader, the SPIR-V ships as kernels/vk/<name>.spv (vk-kfile-fork.cpp)
+bool kernel_files = false;
+std::string spv_dir;   // fork: --spv-dir: shaders already compiled (kernels/vk of the Linux build, the same SPIR-V on every OS) are taken from here, not compiled again   // fork: --kernel-files: the .cpp holds a tag per shader, the SPIR-V ships as kernels/vk/<name>.spv (vk-kfile-fork.cpp)
 
 const std::vector<std::string> type_names = {
     "f32",
@@ -354,6 +355,19 @@ void string_to_spv_func(std::string name, std::string in_path, std::string out_p
     const bool needs_spv16 = name.find("_cm2") != std::string::npos ||
                              name.find("gated_delta_net_f32_cm1") != std::string::npos;
     std::string target_env = needs_spv16 ? "--target-env=vulkan1.3" : "--target-env=vulkan1.2";
+
+    if (!spv_dir.empty()) {   // fork: the shader exists as a kernel file already: its bytes give the tag's hash, glslc is not run (user 2026-12-16 "make it not compile kernels twice for windows")
+        // shortcut: the folder must come from this same tree (run.py builds both from one commit); a stale file would ship with a matching tag
+        const std::string have = spv_dir + "/" + name + ".spv";
+        if (std::ifstream(have, std::ios::binary).good()) {
+            if (dep_file) {
+                write_binary_file(target_cpp + ".d", target_cpp + ": " + in_path + "\n");
+            }
+            std::lock_guard<std::mutex> guard(lock);
+            shader_fnames.push_back(std::make_pair(name, have));
+            return;
+        }
+    }
 
     #ifdef _WIN32
         std::vector<std::string> cmd = {GLSLC, "-fshader-stage=compute", target_env, "\"" + in_path + "\"", "-o", "\"" + out_path + "\""};
@@ -1503,6 +1517,9 @@ int main(int argc, char** argv) {
     }
     if (args.find("--target-cpp") != args.end()) {
         target_cpp = args["--target-cpp"]; // Path to generated cpp file
+    }
+    if (args.find("--spv-dir") != args.end()) {
+        spv_dir = args["--spv-dir"];   // fork
     }
     if (args.find("--kernel-files") != args.end()) {
         kernel_files = true;   // fork: shaders as files beside the module, not embedded

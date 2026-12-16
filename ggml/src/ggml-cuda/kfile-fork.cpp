@@ -219,6 +219,11 @@ struct kfiles {
         }
         // files of other device code: same kernel names, other parameter layouts (wrong results, not an error), so the embedded images
         if (rev != GGML_KF_REV && !(off && strcmp(off, "any") == 0)) {
+#ifdef GGML_KF_HOST_ONLY   // a host-only library (run.py xwin) has no embedded images to fall back to: every launch would fail with an invalid image
+            fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s and has no embedded images: install the kernels of this build "
+                    "(GGML_CUDA_KERNEL_FILES=any loads them anyway)\n", nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
+            abort();
+#endif
             fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s: the embedded images (GGML_CUDA_KERNEL_FILES=any loads them anyway)\n",
                     nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
             return;
