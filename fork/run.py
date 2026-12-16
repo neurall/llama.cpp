@@ -2961,6 +2961,7 @@ def _watchdog_stop(why):
 
 SAN_NGEN = 64   # a sanitizer build checks code paths, not speed: TSan decoded 0.54-0.73 o/s on Qwen3.6 12k (rows 48848, 48849, 48958; plain builds 140-146 o/s), so 1024 tokens took 25-32 min a request; 64 take about 2 min and run every decode path
 _SAN = {}
+SAN_BELL = 4   # bell pool workers in a sanitizer build: still several threads racing on the phases, few enough that TSan's lock is not the whole run
 
 
 def san_ngen(build, n):
@@ -3782,6 +3783,13 @@ def server_run(build, env, args, path, body, render=None):
     if isinstance(body, dict):   # a sanitizer build's answer is capped (san_ngen)
         for k in ("n_predict", "max_tokens"):
             if k in body and body[k]: body = {**body, k: san_ngen(build, int(body[k]))}
+    a_ = list(args)
+    for d_ in (a_[a_.index("-dev") + 1].split(",") if "-dev" in a_[:-1] else []):   # a device of a module the build lacks: the server exits on its usage text (rel_sm75 Vulkan0, 12-16 14:47)
+        m_ = next((m for p_, m in (("Vulkan", "vulkan"), ("ROCm", "hip"), ("CUDA", "cuda")) if d_.startswith(p_)), None)
+        if m_ and not glob.glob(os.path.join(HERE, build, f"libggml-{m_}*.so")):
+            raise RuntimeError(f"build {build} has no libggml-{m_}.so for device {d_}: add the module (relchain.sh) before this cell")
+    if san_ngen(build, 0) == 0 and _SAN.get(build):   # a sanitizer build's CPU expert pool is small: every atomic load of 32 phase-spinning workers takes TSan's
+        args = merge_moe(list(args) + ["--moe", f"bell-pool={SAN_BELL}"])   # own lock, so the pool starved itself past the stall limit (tsan_p42 Qwen3.6 12k, stall dumps 12-16 05:52-06:00)
     try:
         return _server_run_once(build, env, args, path, body, render)
     except DeadlockSuspected as e:
