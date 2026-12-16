@@ -1798,9 +1798,18 @@ static void dsplit_mm_bench(const llama_model & model, const std::vector<ggml_ba
         ggml_tensor * W  = ggml_new_tensor_2d(ctx, big->type, K, N);
         ggml_tensor * X0 = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, T0);
         ggml_tensor * X1 = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, T1);
-        ggml_cgraph * g0 = ggml_new_graph(ctx); ggml_build_forward_expand(g0, ggml_mul_mat(ctx, W, X0));
-        ggml_cgraph * g1 = ggml_new_graph(ctx); ggml_build_forward_expand(g1, ggml_mul_mat(ctx, W, X1));
+        ggml_tensor * M0 = ggml_mul_mat(ctx, W, X0), * M1 = ggml_mul_mat(ctx, W, X1);
+        ggml_cgraph * g0 = ggml_new_graph(ctx); ggml_build_forward_expand(g0, M0);
+        ggml_cgraph * g1 = ggml_new_graph(ctx); ggml_build_forward_expand(g1, M1);
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, be);
+        // a card that cannot run this type's matmul (Vulkan has no PTQ1_0 kernel: Bonsai aborted at load, 2026-12-16) is not timed; the scheduler runs the
+        // model's matmuls of that type elsewhere. Asked with the buffer in place: supports_op reads the tensors' offsets in it
+        const bool runs = buf && ggml_backend_supports_op(be, M0) && ggml_backend_supports_op(be, M1);
+        if (buf && !runs) {
+            BENCH_LOG("split planner: matmul latency on %s not measured: it does not run %s matmuls\n", ggml_backend_dev_name(d), ggml_type_name(big->type));
+            ggml_backend_buffer_free(buf);
+            buf = nullptr;
+        }
         double best[2] = { 1e30, 1e30 };
         if (buf) {
             ggml_backend_buffer_clear(buf, 0);
