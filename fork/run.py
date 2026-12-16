@@ -8289,24 +8289,24 @@ def running_build_lines():
     # kernel files (run.py nvbuild, user 2026-12-16 "i wanna see both builds cells on pc1 and w10", "why it has total progressbars missing"): one cell line and one
     # whole-run line per machine, as the list cells show. PC1's share counts the files its job list names that are newer than the list; W10's the last [n/m]
     # line of its ninja log (read whole: nvcc's warnings push it out of any tail)
-    if nv_el is not None:
+    if nv_el is not None:   # per machine: its kernel files done and the last one finished; one whole-run line over all kernel files (user 2026-12-16:
+        # "make it per kernel file and total for all kernels. simpler"; 80 files compile at once, so the cell names the newest one)
         LW = max(NAMEW[0], 10); rows = []
         lg = os.path.join(here, "bench", "logs", "nvbuild-pc1.log")
         if os.path.exists(lg):
-            t0 = os.path.getmtime(lg); outs = [o for o in open(lg).read().split() if o.startswith("/")]
-            done = sum(1 for o in outs if os.path.exists(o) and os.path.getmtime(o) >= t0)
-            tot = next((int(l.split()[2]) for l in open(lg) if l.startswith("# total ")), len(outs))   # PC1's whole share: every image (sm70 in the CUDA 12 one comes after)
-            rows.append(("pc1", done, len(outs), tot))
+            t0 = os.path.getmtime(lg); txt = open(lg).read().split("\n"); outs = [l for l in txt if l.startswith("/")]
+            fin = sorted((os.path.getmtime(o), o) for o in outs if os.path.exists(o) and os.path.getmtime(o) >= t0)
+            tot = max(len(outs), next((int(l.split()[2]) for l in txt if l.startswith("# total ")), 0))
+            rows.append(("pc1", len(fin), tot, "/".join(fin[-1][1].split("/")[-2:]) if fin else "starting"))
         for wl in sorted(glob.glob(os.path.join(here, "bench", "logs", "nvbuild-w10-*.log")), key=os.path.getmtime)[-1:]:
-            nm = re.findall(r"\[(\d+)/(\d+)\]", open(wl, errors="replace").read())
-            if time.time() - os.path.getmtime(wl) < 300 or nm: rows.append(("pc3", int(nm[-1][0]) if nm else 0, int(nm[-1][1]) if nm else 0, int(nm[-1][1]) if nm else 0))
-        for mach, done, n, tot in rows:
-            f_ = done / n if n else None; ex = build_own_ex(nv_el, None, f_)
-            out.append(col(1, HW_LABEL.get(mach, mach)) + " " + cell_frame("kernels-nv", nv_el, ex, extra=f"  {done}/{n} kernel files  " + cpu_txt(mach)))
-        if rows:   # one whole-run line over both machines (user: "whole run the same 21% ?": per machine it repeated W10's single cell)
-            d_all, t_all = sum(r_[1] for r_ in rows), sum(r_[3] for r_ in rows)
-            wex = build_own_ex(nv_el, None, d_all / t_all if t_all else None)
-            out.append(col(1, "all") + " " + col(33, "whole run".ljust(LW)) + f" {run_bar(nv_el, wex, shown=nv_el)}  " + col(33, f"{d_all}/{t_all} kernel files"))
+            nm = re.findall(r"\[(\d+)/(\d+)\] \S*\\nv\\(sm\w+)\\(\S+)", open(wl, errors="replace").read())
+            if nm or time.time() - os.path.getmtime(wl) < 300:
+                rows.append(("pc3", int(nm[-1][0]) if nm else 0, int(nm[-1][1]) if nm else 0, f"{nm[-1][2]}/{nm[-1][3]}" if nm else "starting"))
+        for mach, done, n, last in rows:
+            out.append(col(1, HW_LABEL.get(mach, mach)) + " " + cell_frame("kernels", nv_el, build_own_ex(nv_el, None, done / n if n else None), extra=f"  {done}/{n}  {last[:60]}"))
+        if rows:
+            d_all, t_all = sum(r_[1] for r_ in rows), sum(r_[2] for r_ in rows)
+            out.append(col(1, "all") + " " + col(33, "whole run".ljust(LW)) + f" {run_bar(nv_el, build_own_ex(nv_el, None, d_all / t_all if t_all else None), shown=nv_el)}  " + col(33, f"{d_all}/{t_all} kernel files"))
     BUILD_LINES[:] = [time.time(), out]
     return out
 
