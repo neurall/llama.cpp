@@ -3,8 +3,9 @@
 // GPU code does not depend on the host OS (the W10 and Linux sm89 modules hold the same SASS under the same kernel names), so the kernels
 // are built once per architecture on one machine and the Linux and Windows host libraries load the same files. Every .cu file's static
 // initializer registers its embedded image with the CUDA runtime: __cudaRegisterFatBinary, __cudaRegisterFunction / __cudaRegisterVar per
-// kernel and variable, __cudaRegisterFatBinaryEnd. This file defines those functions inside the module (they win over cudart's: the
-// module's own definition binds first on Linux, and on Windows the import library is only used for symbols nothing else defines).
+// kernel and variable, __cudaRegisterFatBinaryEnd. The CUDA files are compiled with those names defined to the ggml_kf_* functions here
+// (CMakeLists.txt), which call the runtime's own: no symbol is overridden (W10's cudart.lib defines them in an object member, so a second
+// definition in the module is a duplicate), and a static runtime works as well.
 // Registration is held until the End call; by then the .cu file's kernel names are known, nv/kernels.idx names the source that holds
 // them, and nv/<arch>/<source>.fatbin of every architecture folder present is registered in place of the embedded image, then the
 // held calls are replayed against the real handle. No nv folder, no index entry or no file: the embedded image, as before.
@@ -28,7 +29,15 @@
 #    include <dlfcn.h>
 #endif
 
-#include <cuda_runtime_api.h>   // CUDART_VERSION: the cudart DLL name on Windows
+// the runtime's registration calls (crt/host_runtime.h; the pointer arguments of the launch bounds are opaque here)
+extern "C" {
+void ** __cudaRegisterFatBinary(void * fat_cubin);
+void    __cudaRegisterFatBinaryEnd(void ** h);
+void    __cudaUnregisterFatBinary(void ** h);
+void    __cudaRegisterFunction(void ** h, const char * host_fun, char * device_fun, const char * device_name, int thread_limit, void * tid, void * bid,
+                               void * bdim, void * gdim, int * wsize);
+void    __cudaRegisterVar(void ** h, char * host_var, char * device_address, const char * device_name, int ext, size_t size, int constant, int global);
+}
 
 namespace {
 
@@ -45,28 +54,6 @@ struct tu {                     // one .cu file's registration, held until its E
     fatbin_wrapper       nw{};
     std::vector<char>    img;   // the image the runtime got: it keeps the pointer for lazy loading, so it lives as long as the process
 };
-
-using reg_fb_t  = void ** (*)(void *);
-using reg_end_t = void (*)(void **);
-using unreg_t   = void (*)(void **);
-using reg_fn_t  = void (*)(void **, const char *, char *, const char *, int, void *, void *, void *, void *, int *);
-using reg_var_t = void (*)(void **, char *, char *, const char *, int, size_t, int, int);
-
-void * real_sym(const char * name) {
-#ifdef _WIN32
-    char dll[32];
-    snprintf(dll, sizeof dll, "cudart64_%d.dll", CUDART_VERSION / 1000);
-    HMODULE m = GetModuleHandleA(dll);
-    void * p = m ? (void *) GetProcAddress(m, name) : nullptr;
-#else
-    void * p = dlsym(RTLD_NEXT, name);
-#endif
-    if (!p) {
-        fprintf(stderr, "ggml-cuda: %s not found in the shared CUDA runtime: kernel files need cudart as a shared library\n", name);
-        abort();
-    }
-    return p;
-}
 
 std::string module_dir() {
 #ifdef _WIN32
@@ -191,46 +178,39 @@ kfiles & files() {
 
 extern "C" {
 
-void ** __cudaRegisterFatBinary(void * fat_cubin) {
-    static auto real = (reg_fb_t) real_sym("__cudaRegisterFatBinary");
+void ** ggml_kf_register_fatbin(void * fat_cubin) {
     if (!files().on) {
-        return real(fat_cubin);
+        return __cudaRegisterFatBinary(fat_cubin);
     }
-    tu * t      = new tu;
-    t->wrapper  = fat_cubin;
+    tu * t     = new tu;
+    t->wrapper = fat_cubin;
     return (void **) t;
 }
 
-void __cudaRegisterFunction(void ** h, const char * host_fun, char * device_fun, const char * device_name, int thread_limit, void * tid, void * bid,
-                            void * bdim, void * gdim, int * wsize) {
-    static auto real = (reg_fn_t) real_sym("__cudaRegisterFunction");
+void ggml_kf_register_function(void ** h, const char * host_fun, char * device_fun, const char * device_name, int thread_limit, void * tid, void * bid,
+                               void * bdim, void * gdim, int * wsize) {
     if (!files().on) {
-        real(h, host_fun, device_fun, device_name, thread_limit, tid, bid, bdim, gdim, wsize);
+        __cudaRegisterFunction(h, host_fun, device_fun, device_name, thread_limit, tid, bid, bdim, gdim, wsize);
         return;
     }
     ((tu *) h)->fns.push_back({ host_fun, device_fun, device_name, thread_limit, tid, bid, bdim, gdim, wsize });
 }
 
-void __cudaRegisterVar(void ** h, char * host_var, char * device_address, const char * device_name, int ext, size_t size, int constant, int global) {
-    static auto real = (reg_var_t) real_sym("__cudaRegisterVar");
+void ggml_kf_register_var(void ** h, char * host_var, char * device_address, const char * device_name, int ext, size_t size, int constant, int global) {
     if (!files().on) {
-        real(h, host_var, device_address, device_name, ext, size, constant, global);
+        __cudaRegisterVar(h, host_var, device_address, device_name, ext, size, constant, global);
         return;
     }
     ((tu *) h)->vars.push_back({ host_var, device_address, device_name, ext, size, constant, global });
 }
 
-void __cudaRegisterFatBinaryEnd(void ** h) {
-    static auto real_end = (reg_end_t) real_sym("__cudaRegisterFatBinaryEnd");
+void ggml_kf_register_fatbin_end(void ** h) {
     if (!files().on) {
-        real_end(h);
+        __cudaRegisterFatBinaryEnd(h);
         return;
     }
-    static auto real_reg = (reg_fb_t) real_sym("__cudaRegisterFatBinary");
-    static auto real_fn  = (reg_fn_t) real_sym("__cudaRegisterFunction");
-    static auto real_var = (reg_var_t) real_sym("__cudaRegisterVar");
-    tu *        t        = (tu *) h;
-    void *      w        = t->wrapper;
+    tu *              t   = (tu *) h;
+    void *            w   = t->wrapper;
     const std::string src = files().source_of(*t);
     if (!src.empty()) {
         t->img = files().image(src);
@@ -244,20 +224,18 @@ void __cudaRegisterFatBinaryEnd(void ** h) {
         ++files().embedded;
         fprintf(stderr, "ggml-cuda: no kernel file for %s (%zu kernels): the embedded image\n", t->fns[0].device_name, t->fns.size());
     }
-    t->real = real_reg(w);
+    t->real = __cudaRegisterFatBinary(w);
     for (const fn_reg & f : t->fns) {
-        real_fn(t->real, f.host_fun, f.device_fun, f.device_name, f.thread_limit, f.tid, f.bid, f.bdim, f.gdim, f.wsize);
+        __cudaRegisterFunction(t->real, f.host_fun, f.device_fun, f.device_name, f.thread_limit, f.tid, f.bid, f.bdim, f.gdim, f.wsize);
     }
     for (const var_reg & v : t->vars) {
-        real_var(t->real, v.host_var, v.device_address, v.device_name, v.ext, v.size, v.constant, v.global);
+        __cudaRegisterVar(t->real, v.host_var, v.device_address, v.device_name, v.ext, v.size, v.constant, v.global);
     }
-    real_end(t->real);
+    __cudaRegisterFatBinaryEnd(t->real);
 }
 
-void __cudaUnregisterFatBinary(void ** h) {
-    static auto real = (unreg_t) real_sym("__cudaUnregisterFatBinary");
-    real(files().on ? ((tu *) h)->real : h);
+void ggml_kf_unregister_fatbin(void ** h) {
+    __cudaUnregisterFatBinary(files().on ? ((tu *) h)->real : h);
 }
 
 }  // extern "C"
-
