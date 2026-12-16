@@ -234,7 +234,7 @@ struct kfiles {
     // Windows (x, y), the only difference between the two compilers' names of one kernel (sm89 modules of W10 and Linux, 2026-12-16).
     // Replacing every x and y also touches identifiers, the same way on both sides, so equal forms still mean the same kernel
     // Two build-specific parts are taken out as well: the 8-digit hashes nvcc puts in the names of file-local kernels (_GLOBAL__N__<hash>_<n>_<file>_cu_<hash>,
-    // _INTERNAL_ likewise: they follow the source path and content, so they differ between the build trees), and CUB's versioned namespace with the target architecture
+    // _INTERNAL_ likewise: they follow the source path and content, so they differ between the build trees), and the target architecture in CUB's versioned namespace (the CCCL version stays)
     // (<length>_V_300403_SM_750 in a compute_75 host build, SM_890 in the sm89 file), whose length prefix changes with it.
     static std::string neutral(std::string n) {
         for (char & c : n) {
@@ -255,8 +255,9 @@ struct kfiles {
             size_t b = p;
             while (b > 0 && isdigit((unsigned char) n[b - 1])) b--;
             const size_t e = b == p ? 0 : p + strtoul(n.c_str() + b, nullptr, 10);   // the namespace ends where its length prefix says
-            if (e == 0 || e > n.size() || n.substr(p, e - p).find("_SM_") == std::string::npos) continue;
-            n.replace(b, e - b, "_V_SM_");
+            const size_t sm = e == 0 || e > n.size() ? std::string::npos : n.substr(p, e - p).find("_SM_");
+            if (sm == std::string::npos) continue;
+            n.replace(b, e - b, n.substr(p, sm + 4));   // the CCCL version stays (_V_300403_SM_): another CUB's kernels may share names, not code
             p = b;
         }
         return n;
