@@ -6140,6 +6140,18 @@ def nv_fatbin_stale(out):
         return True
 
 
+def nv_kernels_zip(out):
+    """OUT/kernels-nv-all.zip: every architecture's kernel files and kernels.idx in one release asset, unpacked beside the program (user 2026-12-16: "distribute one
+    all kernels.zip as well"). Stored, not deflated: the fatbins are compressed by nvcc already"""
+    import zipfile
+    z = os.path.join(out, "kernels-nv-all.zip"); tmp = z + ".part"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as f:
+        for p_ in sorted(glob.glob(os.path.join(out, "kernels", "nv", "**", "*"), recursive=True)):
+            if os.path.isfile(p_) and not p_.endswith((".d", ".jobs")): f.write(p_, os.path.relpath(p_, out))
+    os.replace(tmp, z)
+    print(f"{z}: {os.path.getsize(z) >> 20} MiB", flush=True)
+
+
 def cmd_nvbuild(a):
     """`run.py nvbuild [ARCH ...]`: the release kernel files compiled directly, OUT/kernels/nv/sm<arch>/<source>.fatbin, one nvcc per .cu per architecture over all cores,
     no module and no extraction. The commands come from a configured build tree's compile_commands.json; a file is compiled again only when its source or a header changed"""
@@ -6162,6 +6174,7 @@ def cmd_nvbuild(a):
         os.unlink(f.name)
         if rc: sys.exit(f"nvbuild: nvcc failed in {img} (rc {rc}); the failed files are compiled again on the next run")
     nv_kernel_index(nv, os.path.join(nv, f"sm{archs[0]}"))
+    nv_kernels_zip(os.path.abspath(a.out))
 
 
 def elf_symbol_names(blob):
