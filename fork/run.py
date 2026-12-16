@@ -6298,6 +6298,101 @@ def amd_hsaco_command(cmd, gfx, out):
     return o + ["--cuda-device-only", "--no-gpu-bundle-output", f"--offload-arch={gfx}", "-o", out, "-Xclang", "-dependency-file", "-Xclang", out + ".d", "-Xclang", "-MT", "-Xclang", out]   # -MD is ignored device-only
 
 
+XWIN_ROOT = os.environ.get("PERF_XWIN_ROOT", "/m1/xwin")   # Windows headers and import libraries for the cross build, fetched from W10 once
+
+
+def xwin_sysroot(root, tree):
+    """the files of W10 the Windows cross build compiles and links against (MSVC, Windows SDK, CUDA, ROCm SDK, Vulkan SDK), copied once into ROOT by tar over ssh.
+    Versions are W10's newest folders. Linux paths are case sensitive and Windows headers are not: every file and every #include spelling gets a symlink"""
+    ok = os.path.join(root, ".fetched")
+    shutil.copy(os.path.join(tree, "common", "win-app.manifest"), os.path.join(root, "win-app.manifest")) if os.path.isdir(root) else None
+    if os.path.exists(ok): return
+    ssh = fcfg.get("hosts", "w10_ssh"); run = lambda c: subprocess.run(["ssh", ssh, c], capture_output=True, text=True).stdout
+    newest = lambda d: sorted(run(f'dir /b /ad "{d}"').split())[-1]
+    msvc = "N:\\vs\\VC\\Tools\\MSVC\\" + newest("N:\\vs\\VC\\Tools\\MSVC"); sdkv = newest("N:\\Windows Kits\\10\\Include")
+    rocm = "N:\\rocm7\\venv\\Lib\\site-packages\\_rocm_sdk_devel"; vk = "N:\\VulkanSDK\\" + newest("N:\\VulkanSDK")
+    clangv = newest(rocm + "\\lib\\llvm\\lib\\clang")
+    parts = [(msvc, "include lib/x64", "msvc"),
+             ("N:\\Windows Kits\\10\\Include\\" + sdkv, "ucrt um shared", "sdk/Include"),
+             ("N:\\Windows Kits\\10\\Lib\\" + sdkv, "ucrt/x64 um/x64", "sdk/Lib"),
+             ("N:\\nv", "include lib/x64 version.json nvvm/libdevice", "cuda"),
+             (rocm, f"include bin/.hipVersion lib/amdhip64.lib lib/hipblas.lib lib/rocblas.lib lib/llvm/amdgcn lib/llvm/lib/clang/{clangv}/lib/windows/clang_rt.builtins-x86_64.lib", "rocm"),
+             (vk, "Include Lib", "vk")]
+    for src, what, dst in parts:
+        d = os.path.join(root, dst); os.makedirs(d, exist_ok=True)
+        print(f"xwin: fetching {src} ({what}) into {d}", flush=True)
+        p = subprocess.Popen(["ssh", ssh, f'tar -C "{src}" -cf - {what}'], stdout=subprocess.PIPE)
+        subprocess.run(["tar", "xf", "-", "-C", d], stdin=p.stdout, check=True); p.wait()
+    os.makedirs(os.path.join(root, "cuda", "bin"), exist_ok=True)   # clang finds a CUDA installation by its bin folder
+    shutil.copy(os.path.join(root, "rocm", "lib", "llvm", "lib", "clang", clangv, "lib", "windows", "clang_rt.builtins-x86_64.lib"), os.path.join(root, "rocm", "lib"))
+    os.makedirs(os.path.join(root, "rocm", "amdgcn"), exist_ok=True)
+    if not os.path.lexists(os.path.join(root, "rocm", "amdgcn", "bitcode")): os.symlink("../lib/llvm/amdgcn/bitcode", os.path.join(root, "rocm", "amdgcn", "bitcode"))
+    open(os.path.join(root, "empty.fatbin"), "w").write("x")   # the dummy GPU binary of the host-only compiles
+    files = {}
+    for r_, ds, fs in os.walk(root):
+        for f in fs + ds: files.setdefault(r_, {}).setdefault(f.lower(), f)
+    want = set()
+    for r_, ds, fs in os.walk(root):
+        for f in fs:
+            if os.path.islink(os.path.join(r_, f)) or not f.lower().endswith((".h", ".hpp", ".inl", ".idl", "")): continue
+            try: want.update(os.path.basename(m.decode("latin1").replace("\\", "/")) for m in re.findall(rb'#\s*include\s*[<"]([^>"]+)[>"]', open(os.path.join(r_, f), "rb").read()))
+            except OSError: pass
+    n = 0
+    for r_, m in files.items():
+        for name in set(want) | {v.lower() for v in m.values()}:
+            if name.lower() in m and m[name.lower()] != name and not os.path.lexists(os.path.join(r_, name)):
+                os.symlink(m[name.lower()], os.path.join(r_, name)); n += 1
+    shutil.copy(os.path.join(tree, "common", "win-app.manifest"), os.path.join(root, "win-app.manifest"))
+    open(ok, "w").write(f"{msvc}\n{sdkv}\n{vk}\nROCm clang {clangv}\n")
+    print(f"xwin: sysroot ready, {n} case links", flush=True)
+
+
+def cmd_xwin(a):
+    """`run.py xwin [--tree T]`: the Windows x64 binaries built on PC1 (user 2026-12-16 "test try w10 build on pc1"): the exes and CPU/base libraries with clang-cl
+    (CMake), ggml-vulkan.dll (CMake, shaders as kernel files), ggml-cuda.dll and ggml-hip.dll host side only with clang (fork/xwin/hostonly.py: nvcc cannot target
+    Windows from Linux; the GPU code is the kernel files). Result in TREE/build-xwin/bin. Progress: bench/logs/xwin.log"""
+    tree = os.path.abspath(a.tree); here = os.path.dirname(os.path.abspath(__file__)); xw = os.path.join(here, "xwin")
+    log = os.path.join(here, "bench", "logs", "xwin.log"); lf = open(log, "w")
+    say = lambda m: (print(f"xwin: {m}", flush=True), lf.write(f"{time.strftime('%H:%M:%S')} {m}\n"), lf.flush())
+    for img, base_ in (("llama-xwin", "llama-rel-el8"), ("llama-xwin-vk", "llama-rel-el8-vk")):   # the release images plus lld
+        if subprocess.run(["docker", "image", "inspect", img], capture_output=True).returncode:
+            say(f"image {img}"); subprocess.run(["docker", "build", "-q", "-t", img, "--build-arg", f"BASE={base_}", "-f", os.path.join(xw, "Dockerfile"), xw], check=True)
+    xwin_sysroot(XWIN_ROOT, tree)
+    uid = f"{os.getuid()}:{os.getgid()}"
+    dk = lambda img, cmd, *mnt: subprocess.run(["docker", "run", "--rm", "--entrypoint", "bash", "--user", uid, "-e", "HOME=/tmp", "-e", f"XWIN_ROOT={XWIN_ROOT}",
+                                                "-v", "/p/bw:/p/bw", "-v", f"{XWIN_ROOT}:{XWIN_ROOT}", "-v", f"{xw}:{xw}:ro", "-v", f"{os.path.join(here, 'docker')}:/s:ro", *mnt, img,
+                                                "-c", "git config --global --add safe.directory '*'; " + cmd], stdout=lf, stderr=subprocess.STDOUT).returncode
+    tc = f"-G Ninja -DCMAKE_TOOLCHAIN_FILE={xw}/clang-win.cmake"   # ninja: Makefiles kept most cores idle (user 2026-12-16 "low cpu usage no ninja?")
+    common = "-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF"
+    B = os.path.join(tree, "build-xwin"); j = build_jobs()
+    # one tree for the exes, the CPU variants and ggml-vulkan.dll: base libraries compiled once; the shaders come from kernels/vk (same SPIR-V on every OS), not glslc
+    steps = [("exes, CPU and Vulkan libraries", "llama-xwin-vk", f"cmake -S {tree} -B {B} {tc} {common} -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON -DGGML_VULKAN_KERNEL_FILES=ON "
+              f"-DGGML_VULKAN_KERNEL_SPV_DIR=/p/bw/data/relpack/kernels/vk -DVulkan_INCLUDE_DIR={XWIN_ROOT}/vk/Include -DVulkan_LIBRARY={XWIN_ROOT}/vk/Lib/vulkan-1.lib "
+              f"-DVulkan_GLSLC_EXECUTABLE=/s/glslc-host.sh && cmake --build {B} -j {j}", ["-v", "/lib/x86_64-linux-gnu:/hostlib:ro"]),
+             # the per-file defines (the flash attention instances) come from a Linux configure of the same tree: configure only, nothing compiled
+             ("CUDA configure", "llama-rel-el8", f"cmake -S {tree} -B {tree}/build-xwin-cucfg -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON "
+              "-DGGML_NATIVE=OFF -DCMAKE_CUDA_ARCHITECTURES=75-virtual -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF", []),
+             ("ggml-cuda.dll", "llama-xwin", f"python3 {xw}/hostonly.py cuda {tree} {tree}/build-xwin-cucfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
+             ("HIP configure", "llama-rel-el8-hip", f"R=/opt/rocm-10.1; cmake -S {tree} -B {tree}/build-xwin-hipcfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$R/lib/llvm/bin/clang "
+              "-DCMAKE_CXX_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_PREFIX_PATH=$R -DGGML_HIP=ON -DGPU_TARGETS=gfx1103 -DAMDGPU_TARGETS=gfx1103 "
+              "-DGGML_CUDA_FORCE_MMQ=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF",
+              ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"]),
+             ("ggml-hip.dll", "llama-xwin", f"python3 {xw}/hostonly.py hip {tree} {tree}/build-xwin-hipcfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", [])]
+    for d in (B,):   # a tree configured with another toolchain file (or none) cannot be reconfigured in place
+        c = os.path.join(d, "CMakeCache.txt")
+        if os.path.exists(c) and not all(k in open(c).read() for k in (f"CMAKE_TOOLCHAIN_FILE:FILEPATH={xw}/clang-win.cmake", "CMAKE_GENERATOR:INTERNAL=Ninja")):
+            say(f"{d}: configured with another toolchain or generator, starting it again"); shutil.rmtree(d)
+    t0 = time.time()
+    for k, (what, img, cmd, mnt) in enumerate(steps):
+        t1 = time.time(); say(f"[{k + 1}/{len(steps)}] {what}")
+        if dk(img, cmd, *mnt):
+            lf.close(); errs = [l for l in open(log, errors="replace").read().splitlines() if "error" in l.lower() or "FAIL" in l][-8:]
+            sys.exit(f"xwin: {what} FAILED, log {log}" + "".join("\n  " + e[:220] for e in errs))
+        say(f"[{k + 1}/{len(steps)}] {what} done in {time.time() - t1:.0f} s")
+    for f in ("ggml-cuda.dll", "ggml-hip.dll"): shutil.copy(os.path.join(B, f), os.path.join(B, "bin", f))
+    say(f"done in {time.time() - t0:.0f} s: {B}/bin")
+
+
 def cmd_amdbuild(a):
     """`run.py amdbuild [GFX ...] --order HIP_TREE/compile_commands.json`: the release HIP kernel files, OUT/kernels/amd/<gfx>/<source>.hsaco, one clang
     device-only compile per source per target over all cores, then kernels/amd/kernels.idx (stamp of the tree, names from one target's code objects).
@@ -8364,6 +8459,10 @@ def running_build_lines():
         except OSError: continue
         i = next((k for k in range(1, min(len(av), 4)) if av[k].endswith("run.py")), None)
         if i is not None and av[i + 1:i + 2] == ["nvbuild"]: nv_el = time.time() - os.stat(f"/proc/{d}").st_mtime; continue
+        if i is not None and av[i + 1:i + 2] == ["xwin"]:   # the Windows cross build (user 2026-12-16 "why i dont see in run run"): its step from bench/logs/xwin.log
+            xl = os.path.join(here, "bench", "logs", "xwin.log"); last = open(xl).read().splitlines()[-1:] if os.path.exists(xl) else []
+            out.append(f"{col(1, 'xwin')}  Windows binaries on PC1  {hms(time.time() - os.stat(f'/proc/{d}').st_mtime)}  {last[0][9:] if last else 'starting'}  " + cpu_txt("pc1") + col(90, f"  (pid {d})"))
+            continue
         if i is None or av[i + 1:i + 2] != ["build"] or len(av) < i + 3 or av[i + 2].startswith("-"): continue
         if b"jobs" in pav[2:4]: continue   # a build cell: its list's frame shows it
         bn = av[i + 2]; a_ = " ".join(av[i + 3:])
@@ -16163,6 +16262,7 @@ if __name__ == "__main__":
     nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="kept for old command lines: PC1 compiles every file by default")
     nb.add_argument("--w10", action="store_true", help="W10 takes a share by cores; its files carry Windows names (long long as x), so only for a set built wholly on W10")
     nb.add_argument("--w10-stage", help="a W10 share already running in this stage folder (N:\\dev\\fork\\kstage\\<commit>): PC1 skips its sources")
+    xw = sp.add_parser("xwin", help="the Windows x64 binaries built on PC1 with clang (CUDA and HIP host side only: the GPU code is the kernel files)"); xw.add_argument("--tree", default="/p/bw/build-tmp/ptq1")
     ab = sp.add_parser("amdbuild", help="release HIP kernel files: OUT/kernels/amd/<gfx>/<source>.hsaco, one clang device-only compile per source per target")
     ab.add_argument("targets", nargs="*", help="gfx targets (default: the release's 13)"); ab.add_argument("--out", default="/p/bw/data/relpack")
     ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0)
@@ -16455,7 +16555,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "run" and os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", sys.argv[2] + ".csv")):
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
-    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "nvkernels": cmd_nvkernels, "nvbuild": cmd_nvbuild, "amdbuild": cmd_amdbuild, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
+    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "nvkernels": cmd_nvkernels, "nvbuild": cmd_nvbuild, "amdbuild": cmd_amdbuild, "xwin": cmd_xwin, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
      "show": cmd_show, "lmcurve": cmd_lmcurve, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "pickcheck": cmd_pickcheck, "ssd": cmd_ssd, "calib": cmd_calib,
      "exp": lambda a: runexp.run_exp(a.spec, sys.modules[__name__], a.dry, a.only.split(",") if a.only else None, a.rounds)}[a.cmd](a)
     # the command's result is the process's exit code: dropped, a failed cell exited 0 and every list said "failed: none" under FAIL rows (bug log, 4 times)

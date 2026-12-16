@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+# CMake embeds manifests with mt /outputresource, which llvm-mt lacks; lld-link embeds them instead (/manifest:embed /manifestinput: in clang-cl.cmake), so this step does nothing
+import sys
+sys.exit(0)
