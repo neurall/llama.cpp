@@ -34,6 +34,7 @@ class Expect(unittest.TestCase):
         self.assertAlmostEqual(E("89-real", "pc1", [], [("75-virtual", 650)]), 650 / run.BUILD_VIRTUAL_X)
         past = [("86-real", "pc3", 1000, 0), ("75-virtual", "pc3", 500, 0)]   # pc3 measured the ratio: 0.5
         self.assertAlmostEqual(E("75-virtual", "pc1", past, [("89-real", 800)]), 400)
+        self.assertAlmostEqual(E("80-virtual", "pc1", [("86-real", "pc1", 1300, 0), ("89-real", "pc1", 700, 0)]), 1000 * run.BUILD_VIRTUAL_X)   # no PTX build yet: the real ones scaled
 
 
 class Targets(unittest.TestCase):

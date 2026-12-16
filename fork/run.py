@@ -7605,6 +7605,20 @@ def gate_tests_to_run(gate_tests, no_gate, release):
     return list(gate_tests) if release or not no_gate else []
 
 
+BUILD_T0 = [0.0]   # start of this process's cmd_build
+
+
+def build_row_alone(name, a):
+    """one runs row for an ok build run outside a list (user 2026-12-16 "save time arch run build took": shell chains build too), so build_cell_expect
+    has its time: test build, wall seconds, commit, --cuda-archs, machine. A list cell (RUN_BUILD_CELL) is written by its list, with the overlap."""
+    if os.environ.get("RUN_BUILD_CELL"): return
+    now = time.strftime("%Y-%m-%d %H:%M:%S"); el = time.time() - BUILD_T0[0]
+    args = (f"--commit {a.commit} " if a.commit else "") + ("--release " if a.release else "") + (f"--cuda-archs {a.cuda_archs}" if getattr(a, "cuda_archs", None) else "")
+    csv_append("run-history.csv", RUN_COLS, {"ts": now, "start_ts": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(BUILD_T0[0])), "end_ts": now, "wall_s": round(el, 1),
+                                             "commit": a.commit or "", "model": "", "args": args.strip(), "test": "build", "hw": a.machine, "ok": 1, "build": name,
+                                             "campaign": f"build-{name}", "origin": "build", "cmd": "build " + name, "note": "outside any list, overlap unknown"})
+
+
 def cmd_build(a):
     r"""Builds, in containers (pc1) or on the W10 laptop (pc3), with ccache.
     default: dev build (the release container and flags, llama-server / llama-cli / llama-perplexity only) of a worktree as it is (--tree) or of a commit
@@ -7615,6 +7629,7 @@ def cmd_build(a):
     After a pc1 build the regress cell runs (restricted OLMoE, pinned knobs, against the best binary) unless --no-regress.
     --machine pc3: the same commit built on the W10 laptop (pushed to neurall as a branch, fetched there, its release-out\winbuild.bat) into N:\NAME, then the w10reg list on W10 unless --no-regress;
       with --release also the zip (binaries, VC runtime DLLs, LICENSE) in N:\dev\fork\llama.cpp\release-out and a copy in REL_OUT."""
+    BUILD_T0[0] = time.time()   # build_row_alone: the wall time of a build outside a list
     if a.stock:
         return _build_stock(a)
     if not a.name:
@@ -7690,6 +7705,7 @@ def cmd_build(a):
         if ok and a.release:   # N:\dev\fork\rel\latest always points at the newest release build (a junction, no admin rights needed)
             subprocess.run(ssh + [f"if exist N:\\dev\\fork\\rel\\latest rmdir N:\\dev\\fork\\rel\\latest & mklink /J N:\\dev\\fork\\rel\\latest N:\\dev\\fork\\build\\{name}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print(f"build {name} on pc3 ({short}): {'OK, N:\\dev\\fork\\build\\' + name if ok else 'FAILED, see ' + log}", flush=True)
+        if ok: build_row_alone(name, a)
         if ok and not a.no_regress:
             # W10 regression (user 2026-12-05 "do both"): the short Windows list against the last release's W10 build in the same session; a page file change
             # on W10 showed only at the next gate and was first read as a code regression. shortcut: the release build is named here, move it at each release
@@ -7864,6 +7880,7 @@ def cmd_build(a):
     if tmp:
         _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
     print(f"build {name}: OK in {time.time() - t0:.0f} s -> {dst} ({open(os.path.join(dst, 'BUILD_INFO')).read().split()[0]})", flush=True)
+    build_row_alone(name, a)
     if os.path.dirname(os.path.abspath(dst)) == os.path.abspath(DEVBUILDS):   # devbuilds/latest -> this build (atomic): queued cells that name "latest" pick it up without a reschedule
         lnk = os.path.join(DEVBUILDS, ".latest.tmp"); os.path.lexists(lnk) and os.remove(lnk); os.symlink(name, lnk); os.replace(lnk, os.path.join(DEVBUILDS, "latest"))
     if a.tree: set_latest_link(a.tree)
@@ -7921,7 +7938,7 @@ def build_target_archs(target, machine, skip=""):
 def build_cell_expect(archs, machine, past, done=()):
     """expected wall seconds of a build cell (user 2026-12-16: "i wanna see time remaining all archs as total est time"): the median of past ok builds
     with the same --cuda-archs on the same machine; else of past builds of the same kind (real or -virtual) there; else this list's finished builds,
-    each scaled to the asked kind (the virtual/real ratio of machines with past rows of both kinds, else BUILD_VIRTUAL_X); else None. In each step the
+    else the machine's past builds of the other kind; each scaled to the asked kind (the virtual/real ratio of machines with past rows of both kinds, else BUILD_VIRTUAL_X); else None. In each step the
     builds that ran alone count when there are any: one that ran beside another build (overlap seconds) took longer than it would alone.
     past: (archs, machine, wall_s, overlap_s) of ok build rows; done: (archs, wall_s) of this list's finished ok cells."""
     virt = lambda a: "virtual" in a
@@ -7929,6 +7946,7 @@ def build_cell_expect(archs, machine, past, done=()):
     for keep in (lambda a, m: a == archs and m == machine, lambda a, m: virt(a) == virt(archs) and m == machine):
         xs = [(w, ov) for a, m, w, ov in past if keep(a, m)]
         if xs: return statistics.median(alone(xs))
+    done = list(done) or [(a, w) for a, m, w, ov in past if m == machine and w in alone([(w2, ov2) for a2, m2, w2, ov2 in past if m2 == machine and virt(a2) == virt(a)])]   # none of this list yet: the machine's builds of the other kind
     if not done: return None
     rs = [statistics.median(alone(v)) / statistics.median(alone(r)) for mm in {x[1] for x in past}
           if (v := [(w, ov) for a, m, w, ov in past if m == mm and virt(a)]) and (r := [(w, ov) for a, m, w, ov in past if m == mm and not virt(a)])]
@@ -7948,6 +7966,10 @@ BUILD_JOBS_MEM_GIB = 24   # RAM one more build's compile jobs take beside its tr
 W10_CPU_PS = __import__("base64").b64encode(("$ProgressPreference='SilentlyContinue'; Add-Type -Name K -Namespace W -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool "
     "GetSystemTimes(out long i, out long k, out long u);'; $i=0;$k=0;$u=0;$i2=0;$k2=0;$u2=0; [void][W.K]::GetSystemTimes([ref]$i,[ref]$k,[ref]$u); Start-Sleep -m 500; "
     "[void][W.K]::GetSystemTimes([ref]$i2,[ref]$k2,[ref]$u2); [int](100*(1-($i2-$i)/(($k2-$k)+($u2-$u))))").encode("utf-16-le")).decode()
+# winbuild-rel.bat sends cmake and ninja to N:\dev\fork\llama.cpp\build-rel.log (appended over builds), not to the task log cmd_build follows: its [n/m] lines,
+# for the live frames, come from it (cpu_live("pc3log") copies the last ones to W10_BUILD_TAIL every BUILD_TICK_S s)
+W10_TAIL_PS = __import__("base64").b64encode("(Select-String -Path N:\\dev\\fork\\llama.cpp\\build-rel.log -Pattern '^\\[\\d+/\\d+\\]' | Select-Object -Last 3).Line".encode("utf-16-le")).decode()   # nvcc warnings fill the tail: the last ninja [n/m] lines (1 s on its 100 MB)
+W10_BUILD_TAIL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", "w10-build-rel.tail")
 CPU_LIVE = {}   # cpu_live: key -> the last sample in %, None before the first one or when it could not be read
 
 
@@ -7969,6 +7991,9 @@ def _cpu_sampler(key):
                 a = [int(x) for x in open("/proc/stat").readline().split()[1:]]
                 if prev: CPU_LIVE[key] = 100 * (1 - ((a[3] + a[4]) - (prev[3] + prev[4])) / max(sum(a) - sum(prev), 1))   # idle + iowait
                 prev = a
+            elif key == "pc3log":   # W10_BUILD_TAIL: the last lines of W10's build-rel.log, copied here
+                out = remote_sh(machine("pc3"), "powershell -NoProfile -EncodedCommand " + W10_TAIL_PS, 20)
+                if "[" in out: open(W10_BUILD_TAIL, "w").write(out); CPU_LIVE[key] = W10_BUILD_TAIL
             elif key == "pc3":
                 out = remote_sh(machine("pc3"), "powershell -NoProfile -EncodedCommand " + W10_CPU_PS, 20).split()
                 CPU_LIVE[key] = float(out[-1]) if out and out[-1].isdigit() else None
@@ -8029,12 +8054,12 @@ def running_build_lines():
         m = re.search(r"--machine[= ](\S+)", a_); mach = HW_ALIAS.get(m.group(1), m.group(1)) if m else "pc1"
         log = os.path.join(here, "bench", "logs", f"build-{bn}" + ("" if mach == "pc1" else f"-{mach}") + ".log")
         el = time.time() - os.stat(f"/proc/{d}").st_mtime   # /proc/PID's time is the process start
+        if mach == "pc3": log = cpu_live("pc3log") or log
         f_, obj = build_log_frac(log) if os.path.exists(log) and os.path.getmtime(log) >= time.time() - el else (None, "")
         if past is None: past = build_past_rows()
         ex = build_cell_expect(build_archs(a_), mach, past)
-        left = max(ex - el, 0) if ex else (el * (1 - f_) / f_ if f_ else None)
-        out.append(col(1, f"{HW_LABEL.get(mach, mach):<4}") + cpu_txt(mach) + f"  build {bn}  {build_archs(a_) or 'default archs'}  " + (col(1, f"{f_ * 100:3.0f}%") + f" {obj}" if f_ is not None else "configuring")
-                   + f"  {hms(el)} elapsed, {hms(left)} left" + ("  " + cpu_txt("build:" + bn) if mach == "pc1" else "") + col(90, f"  (pid {d}, outside any list)"))
+        out.append(cell_frame("build-" + bn, el, build_own_ex(el, ex, f_), extra=f"  {build_archs(a_) or 'default archs'}  " + (obj if f_ is not None else "configuring")
+                   + "  " + col(1, HW_LABEL.get(mach, mach)) + " " + cpu_txt(mach) + ("  build " + cpu_txt("build:" + bn) if mach == "pc1" else "") + col(90, f"  (pid {d}, outside any list)")))
     BUILD_LINES[:] = [time.time(), out]
     return out
 
@@ -8063,7 +8088,7 @@ def run_build_list(name, o, rows):
     args_of = lambda r: (r.get("args") or "").strip() + ("" if mach == "pc1" else f" --machine {mach}")
     exp = lambda r: build_cell_expect(build_archs(r.get("args")), mach, past, done)
     hms = lambda x: "?" if x is None else f"{int(x // 3600)}:{int(x % 3600 // 60):02d}:{int(x % 60):02d}"
-    bar = lambda f: "[" + col("32;40", "█" * int(f * 20)) + col("2;37;40", "░" * (20 - int(f * 20))) + "] " + col(1, f"{f * 100:3.0f}%")
+    NAMEW[0] = max(NAMEW[0], *(len("build-" + r["name"]) + 1 for r in rows))   # label column of the cell and whole-run lines (cell_frame)
     if o.dry or o.status or o.nrts is not None:
         xs = [exp(r) for r in rows]
         for r, x in zip(rows, xs): print(f"[{name}] build-{r['name']}: build {r['name']} {args_of(r)}  expected {hms(x)}", flush=True)
@@ -8081,9 +8106,10 @@ def run_build_list(name, o, rows):
         j = dict(r=r, bn=bn, a=args_of(r), blog=os.path.join(here, "bench", "logs", f"build-{bn}{sfx}.log"), clog=f"{QDIR}/build-{bn}{sfx}.list.log",   # blog: the log cmd_build writes, its [n/m] lines
                  ex=exp(r), t0=time.time(), ts0=time.strftime("%Y-%m-%d %H:%M:%S"), side=0.0)
         j["cmd"] = [sys.executable, os.path.abspath(__file__), "build", bn] + shlex.split(j["a"])
-        with open(j["clog"], "w") as out: j["p"] = subprocess.Popen(j["cmd"], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        with open(j["clog"], "w") as out: j["p"] = subprocess.Popen(j["cmd"], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, "RUN_BUILD_CELL": "1"})
         return j
-    def fresh(j): return os.path.exists(j["blog"]) and os.path.getmtime(j["blog"]) >= j["t0"]   # an older build's log of the same name says nothing
+    def plog(j): return (cpu_live("pc3log") if mach == "pc3" else None) or j["blog"]   # the [n/m] lines: W10's build-rel.log tail (W10_BUILD_TAIL)
+    def fresh(j): return os.path.exists(plog(j)) and os.path.getmtime(plog(j)) >= j["t0"]   # an older build's log of the same name says nothing
     def finish(j, rc):
         el = time.time() - j["t0"]; ok = rc == 0
         if ok: done.append((build_archs(j["r"].get("args")), el))
@@ -8114,19 +8140,20 @@ def run_build_list(name, o, rows):
                     run_.append(start(rows[nxt])); nxt += 1; t_last = now; why_wait = ""
             if len(run_) > 1:
                 for j in run_: j["side"] += dt
-            lines, lefts = [], []
-            for j in run_:
-                f_, obj = build_log_frac(j["blog"]) if fresh(j) else (None, "")
-                el = now - j["t0"]
-                cl = max(j["ex"] - el, 0) if j["ex"] else (el * (1 - f_) / f_ if f_ else None)   # no history: the build's own rate
-                lefts.append(cl)
-                lines.append(col(1, f"build-{j['bn']}") + f"  {build_archs(j['r'].get('args')) or 'default archs'}  " + (bar(f_) + f"  {obj}" if f_ is not None else "configuring")
-                             + f"  {hms(el)} of {hms(j['ex'])}, {hms(cl)} left" + ("  " + cpu_txt("build:" + j["bn"]) if mach == "pc1" else ""))
-            pend = [exp(r) for r in rows[nxt:]]
-            # the time left of all cells: the longest left of the running ones plus the pending ones' expected times one after another (each next cell
-            # overlaps only the tail of the one before: the tails are not taken off, so it is an upper bound)
-            tl = None if None in lefts + pend else max(lefts) + sum(pend); spent = now - t_list
-            txt = "\n".join(lines) + ("\n" + col(90, "next cell waits: " + why_wait) if why_wait and nxt < len(rows) else "") + "\n" + col(90, f"[{name}] {HW_LABEL.get(mach, mach)} ") + cpu_txt(mach) + col(90, f"  {len(done) + len(bad)} done, {len(run_)} running, {len(rows) - nxt} waiting") + "  all archs " + (bar(spent / (spent + tl)) + " " if tl else "") + f"{hms(spent)} elapsed, {hms(tl)} left, total est {hms(None if tl is None else spent + tl)}"
+            # the frame of a run: each running build's cell line, the last one with the whole-run line under it (cell_frame, as model cells)
+            pend = [exp(r) for r in rows[nxt:]]   # the waiting cells' expected seconds
+            done_s = all_s = sum(w for _, w in done)   # the whole run in expected seconds: finished cells count their real time
+            lines = []
+            for i_, j in enumerate(run_):
+                f_, obj = build_log_frac(plog(j)) if fresh(j) else (None, "")
+                el = now - j["t0"]; ex_ = build_own_ex(el, j["ex"], f_)
+                extra = f"  {build_archs(j['r'].get('args')) or 'default archs'}  " + (obj if f_ is not None else "configuring") + ("  " + cpu_txt("build:" + j["bn"]) if mach == "pc1" else "")
+                if i_ < len(run_) - 1:   # the other running cells: their own line, their part in the whole run
+                    lines.append(cell_frame("build-" + j["bn"], el, ex_, extra=extra))
+                    done_s += min(el, ex_ or 0); all_s += ex_ or 0; continue
+                known = None not in pend and all(build_own_ex(now - o["t0"], o["ex"], None) is not None or o is j for o in run_)
+                lines.append(cell_frame("build-" + j["bn"], el, ex_, (done_s, all_s + sum(pend), t_list, len(done) + len(bad) + len(run_), len(rows)) if known and ex_ else None, extra=extra))
+            txt = "\n".join(lines) + ("\n" + col(90, "next cell waits: " + why_wait) if why_wait and nxt < len(rows) else "") + "\n" + col(90, f"[{name}] {HW_LABEL.get(mach, mach)} ") + cpu_txt(mach)
             live_clear(); print(("\x1e" if os.environ.get("RUN_DAEMON") else "") + txt, flush=True); LIVE_UP[0] = txt.count("\n") + 1 if live_tty() else 0
     except KeyboardInterrupt:   # Ctrl-C or the viewer's stop: the builds, their containers and the W10 tree go too
         live_clear(); print(f"[{name}] Ctrl-C, stopping {', '.join(j['bn'] for j in run_) or 'nothing'} ...", flush=True)
@@ -8814,6 +8841,36 @@ def strip_lines(t0, utils, links, rx):
     return "\n".join(out)
 
 
+def run_bar(done, ex, c=32, shown=None):
+    """the progress bar of the live frames (a cell, the whole run, a build): done and ex in expected seconds: bar, percent, estimated total - elapsed = left
+    (never below 0:00; "+" once past the expectation)"""
+    if not ex: return f"[no history] {int(done // 60)}m"
+    f = min(done / ex, 0.99); r = max(ex - done, 0)
+    mm = lambda x: f"{int(x // 60)}:{int(x % 60):02d}".rjust(5)   # fixed width: the bars of the cell and the whole run line up
+    return f"[{col(f'{c};40', '█' * int(f * 20))}{col('2;37;40', '░' * (20 - int(f * 20)))}] " + col(1, f"{f * 100:3.0f}%") + "  " + col(34, mm(ex)) + col(90, " - ") + col(34, mm(done if shown is None else shown)) + col(90, " = ") + col(94, mm(r)) + (col(31, "+") if done > ex else "")   # estimated total - elapsed = left
+
+
+def cell_frame(label, el, ex, total=None, ex_run=None, ex0=0, c=32, extra=""):
+    """the cell line and the whole-run line of the live frames, one code for model cells (cell_status) and build cells (user 2026-12-16: "the same way as real
+    run cells: cell progressbar and total all cells progressbar"): label, the cell's bar (el of ex expected seconds, colour c), extra after it; total = (expected
+    seconds done, expected seconds of all cells, start of the whole run, cell k, of n): the whole-run bar, where the cell's share ex0 is replaced by ex_run"""
+    LW = max(NAMEW[0], 10)   # label column of the cell and whole-run lines
+    l1 = f"{col(1, f'{label[:LW]:<{LW}}')} {run_bar(el, ex, c)}" + extra
+    if not total: return l1
+    done_s, total_s, run_t0, k, n = total
+    ex_run = ex if ex_run is None else ex_run
+    total_s += (ex_run or 0) - ex0
+    part = done_s + min(el, ex_run or 0)
+    return l1 + "\n" + col(33, "whole run".ljust(LW)) + f" {run_bar(part, total_s, shown=time.time() - run_t0)}  " + col(33, f"cell {k}/{n}")
+
+
+def build_own_ex(el, ex, f_):
+    """a build's expected total seconds the way a cell's bar takes it (cell_status bar own=True): its own progress (build_log_frac) once it has run 10 s,
+    else the history's expectation, grown to 1.2 x the elapsed time once past it"""
+    if f_ and el > 10: return el / f_
+    return el * 1.2 if ex and el > ex else ex
+
+
 def cell_status(t0, expect, label, total=None):
     """One status line: label, elapsed, progress bar against the expected time, CPU %, RAM GiB, pin (anon) and mm (file-backed) GiB of the server, swap MiB, per GPU util % and memory GiB."""
     def cpu():
@@ -8836,14 +8893,6 @@ def cell_status(t0, expect, label, total=None):
         gpu = " ".join(col(36, f"g{i}") + " " + col(97, f"{v[0]}%" if fl(v[0]) or v[0].isdigit() else "-") + " " + col(34, f"{fl(v[1]) / 1024:.0f}/{fl(v[2]) / 1024:.0f}g") + " " + level(fl(v[3]) / max(fl(v[4]), 1), 0.5, 0.9, f"{fl(v[3]):.0f}/{fl(v[4]):.0f}W" if re.fullmatch(r"[\d.]+", v[3]) else "-") + " " + col(97, f"{fl(v[5]):.0f}C") for i, v in enumerate([[y.strip() for y in x.split(",")] for x in g if x.count(",") == 5]))
     el = time.time() - t0
     sf = server_frac()   # the server's own progress, once reliable, replaces the history's estimate for THIS cell; past the estimate with nothing better the estimate grows with the elapsed time
-    def bar(done, ex, own=False, c=32, shown=None):   # done and ex in expected seconds: bar, percent, time left (never below 0:00; "+" once past the expectation)
-        if own and sf and done > 10: ex = done / sf
-        elif own and not ex and done > 10 and (sf2 := server_frac(True)): ex = done / sf2   # no history (-ns too): the server's own progress
-        elif own and ex and done > ex: ex = done * 1.2
-        if not ex: return f"[no history] {int(done // 60)}m"
-        f = min(done / ex, 0.99); r = max(ex - done, 0)
-        mm = lambda x: f"{int(x // 60)}:{int(x % 60):02d}".rjust(5)   # fixed width: the bars of the cell and the whole run line up
-        return f"[{col(f'{c};40', '█' * int(f * 20))}{col('2;37;40', '░' * (20 - int(f * 20)))}] " + col(1, f"{f * 100:3.0f}%") + "  " + col(34, mm(ex)) + col(90, " - ") + col(34, mm(done if shown is None else shown)) + col(90, " = ") + col(94, mm(r)) + (col(31, "+") if done > ex else "")   # estimated total - elapsed = left
     if not NOSTATS[0]:
         pin = mm = 0   # the server's anonymous memory (the pinned weights buffer, KV tail, heap) and its file-backed memory (mmap'd weights), GiB; VmPin stays 0 for cudaHostRegister pages
         for l in sysi[3].split("\n"):   # RssAnon / RssFile lines of every llama-server there
@@ -9098,17 +9147,17 @@ def cell_status(t0, expect, label, total=None):
     ph = 34 if "gen" in PHASE else 32 if ld_end else 33
     tf = lambda x: f"{x:.0f}s" if x < 60 else f"{int(x // 60)}m{int(x % 60):02d}s"
     pt = ([col(33, "l " + tf(ld_s))] if ld_s is not None and ld_s >= 0 else []) + ([col(32, "p " + tf(PHASE.get("gen", now) - ld_end))] if ld_end else []) + ([col(96, "g " + tf(now - PHASE["gen"]))] if "gen" in PHASE else [])
-    LW = max(NAMEW[0], 10)   # label column of the cell and whole-run lines
-    l1 = f"{col(1, f'{label[:LW]:<{LW}}')} {bar(el, expect, True, ph)}" + ("  " + " ".join(pt) if pt else "") + ("  " + col(36, CELL_TEST[0]) if CELL_TEST[0] else "")
+    LW = max(NAMEW[0], 10)
+    extra = ("  " + " ".join(pt) if pt else "") + ("  " + col(36, CELL_TEST[0]) if CELL_TEST[0] else "")
+    if sf and el > 10: ex_c = el / sf   # the cell's bar: the server's own progress replaces the history's estimate
+    elif not expect and el > 10 and (sf2 := server_frac(True)): ex_c = el / sf2   # no history (-ns too): the server's own progress
+    elif expect and el > expect: ex_c = el * 1.2
+    else: ex_c = expect
     ex0 = expect or 0   # the whole-run bar follows the cell's re-estimate
     if sf and el > 10: expect = el / sf
     elif expect and el > expect: expect = el * 1.2
     rp = os.environ.get("RUNPY_REPRO"); rl = (col(90, "repro ".ljust(LW) + " " + rp) + "\n") if rp else ""   # the command line of this run, under every status: copy it to repeat the run
-    if not total: return (st + "\n" if st else "") + rl + l1
-    done_s, total_s, run_t0, k, n = total   # expected seconds done / in all, start of the whole run, cell number k of n
-    total_s += (expect or 0) - ex0
-    tel = time.time() - run_t0; part = done_s + min(el, expect or 0)
-    return (st + "\n" if st else "") + rl + l1 + "\n" + col(33, "whole run".ljust(LW)) + f" {bar(part, total_s, shown=tel)}  " + col(33, f"cell {k}/{n}")
+    return (st + "\n" if st else "") + rl + cell_frame(label, el, ex_c, total, expect, ex0, ph, extra)
 
 
 def cell_results(path, since):
@@ -11139,7 +11188,7 @@ def run_list_detached(name, argv, cmd=None, hw=None):
             shown = 0; t_b = 0.0
             while not rec:
                 if time.time() - t_b >= 10:   # the builds that run outside any list, redrawn in place every 10 s
-                    t_b = time.time(); bl = running_build_lines()
+                    t_b = time.time(); _w = max(20, shutil.get_terminal_size((120, 40)).columns - 1); bl = [ViewFilter.clip(l, _w) for l in running_build_lines()]   # a wrapped line would break the redraw in place
                     if sys.stdout.isatty() and shown: print(f"\033[{shown}A\033[J", end="")
                     if bl: print("\n".join(bl), flush=True)
                     shown = len(bl)
@@ -15996,10 +16045,10 @@ if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "run" and sys.argv[2] in ("-hw", "-pc"): sys.exit(run_list_detached(None, [], hw=HW_ALIAS.get(sys.argv[3], sys.argv[3])))   # `run -hw w10`: follow that machine's run only   # `jobs` alone: attach to the detached run, if any
     if len(sys.argv) > 3 and sys.argv[1] == "run" and sys.argv[2] == "build":
         # `run build TARGET [-skip A,B] [--commit C] [-pc pc3] [-n]` (user 2026-12-16): the per-architecture release modules as a list of build cells (run_build_list),
-        # written as runs/build.csv and run as that list: nv = every NVIDIA module of the machine (BUILD_TARGETS), sm86 / sm75ptx / 86-real = that one module
+        # written as runs/build-archs.csv and run as that list: nv = every NVIDIA module of the machine (BUILD_TARGETS), sm86 / sm75ptx / 86-real = that one module
         w, tgt, skip, commit, rest, i = sys.argv[3:], None, "", None, [], 0
         while i < len(w):
-            if w[i] in ("-skip", "--skip-arch") and i + 1 < len(w): skip = w[i + 1]; i += 2
+            if w[i] in ("-skip", "-skp", "--skip-arch") and i + 1 < len(w): skip = w[i + 1]; i += 2
             elif w[i] == "--commit" and i + 1 < len(w): commit = w[i + 1]; i += 2
             elif tgt is None and not w[i].startswith("-"): tgt = w[i]; i += 1
             else: rest.append(w[i]); i += 1
@@ -16008,10 +16057,10 @@ if __name__ == "__main__":
         if archs is None: sys.exit(f"run build {tgt}: targets are {', '.join(BUILD_TARGETS)} or one module (sm86, sm75ptx, 86-real)")
         if not archs: sys.exit(f"run build {tgt}: nothing left to build on {mach} after -skip {skip}")
         rev = _git(os.path.dirname(os.path.realpath(__file__)), "rev-parse", "--short=10", commit or "HEAD")   # the commit every cell builds, fixed now: the tree may move while the list runs
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", "build.csv"), "w", newline="") as f:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", "build-archs.csv"), "w", newline="") as f:   # not build.csv: the detached list runs `run LIST ...` again, and `run build ...` is this command
             cw = csv.writer(f); cw.writerow(["name", "model", "n", "test", "tokens", "args", "extra"])
             for x in archs: cw.writerow([("rel_" if mach == "pc1" else "relw10_") + cuda_module_suffix(x), "", 1, "build", "", f"--commit {rev} --release --cuda-archs {x} --no-regress", ""])
-        sys.argv = sys.argv[:2] + ["build"] + rest
+        sys.argv = sys.argv[:2] + ["build-archs"] + rest
     if len(sys.argv) > 3 and sys.argv[1] == "run" and "-c" in sys.argv[2:-1]:   # `run -c gainers ...` = `run gainers ...`: -c names the campaign list
         i = sys.argv.index("-c", 2); sys.argv[2:i + 2] = [sys.argv[i + 1]] + sys.argv[2:i]
     if len(sys.argv) > 1 and sys.argv[1] in ("sim", "simrec", "runsim"):   # sim replay data (fork/simrec.py): `sim rec` records the truth list's missing rows, `sim [run] MODEL SIZE` replays them from stats.db
