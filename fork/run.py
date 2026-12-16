@@ -8291,22 +8291,30 @@ def running_build_lines():
     # line of its ninja log (read whole: nvcc's warnings push it out of any tail)
     if nv_el is not None:   # per machine: its kernel files done and the last one finished; one whole-run line over all kernel files (user 2026-12-16:
         # "make it per kernel file and total for all kernels. simpler"; 80 files compile at once, so the cell names the newest one)
-        LW = max(NAMEW[0], 10); rows = []
+        LW = max(NAMEW[0], 10); rows = []; archc = {}   # arch -> [done, of] over both machines
         lg = os.path.join(here, "bench", "logs", "nvbuild-pc1.log")
         if os.path.exists(lg):
             t0 = os.path.getmtime(lg); txt = open(lg).read().split("\n"); outs = [l for l in txt if l.startswith("/")]
             fin = sorted((os.path.getmtime(o), o) for o in outs if os.path.exists(o) and os.path.getmtime(o) >= t0)
             tot = max(len(outs), next((int(l.split()[2]) for l in txt if l.startswith("# total ")), 0))
             rows.append(("pc1", len(fin), tot, "/".join(fin[-1][1].split("/")[-2:]) if fin else "starting"))
+            for o in outs: archc.setdefault(o.split("/")[-2], [0, 0])[1] += 1
+            for _, o in fin: archc[o.split("/")[-2]][0] += 1
+            if tot > len(outs): archc.setdefault("sm70", [0, 0])[1] += tot - len(outs)   # the CUDA 12 image's files, listed when they start
         for wl in sorted(glob.glob(os.path.join(here, "bench", "logs", "nvbuild-w10-*.log")), key=os.path.getmtime)[-1:]:
             nm = re.findall(r"\[(\d+)/(\d+)\] \S*\\nv\\(sm\w+)\\(\S+)", open(wl, errors="replace").read())
             if nm or time.time() - os.path.getmtime(wl) < 300:
                 rows.append(("pc3", int(nm[-1][0]) if nm else 0, int(nm[-1][1]) if nm else 0, f"{nm[-1][2]}/{nm[-1][3]}" if nm else "starting"))
+                wa = sorted({x[2] for x in nm})
+                for x in nm: archc.setdefault(x[2], [0, 0])[0] += 1
+                for a_ in wa: archc[a_][1] += int(nm[-1][1]) // len(wa)   # W10's share is the same sources for each of its architectures
         for mach, done, n, last in rows:
             out.append(col(1, HW_LABEL.get(mach, mach)) + " " + cell_frame("kernels", nv_el, build_own_ex(nv_el, None, done / n if n else None), extra=f"  {done}/{n}  {last[:60]}"))
         if rows:
             d_all, t_all = sum(r_[1] for r_ in rows), sum(r_[2] for r_ in rows)
             out.append(col(1, "all") + " " + col(33, "whole run".ljust(LW)) + f" {run_bar(nv_el, build_own_ex(nv_el, None, d_all / t_all if t_all else None), shown=nv_el)}  " + col(33, f"{d_all}/{t_all} kernel files"))
+            ak = sorted(archc, key=lambda a_: int(re.sub(r"\D", "", a_) or 0))
+            out.append(col(1, "all") + " " + "archs".ljust(LW) + " " + "  ".join(col(32, a_ + " done") if d >= n else f"{a_} {100 * d // max(1, n)}%" for a_ in ak for d, n in [archc[a_]]))
     BUILD_LINES[:] = [time.time(), out]
     return out
 
