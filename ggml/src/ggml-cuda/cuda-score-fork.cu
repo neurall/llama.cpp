@@ -2,6 +2,10 @@
 // CMAKE_CUDA_ARCHITECTURES, set on this file only (CMakeLists.txt), so a new list recompiles nothing else
 #include "cuda-score-fork.h"
 #include "ggml-backend-impl.h"
+#include "../ggml-module-dir-fork.h"
+
+#include <cstdlib>
+#include <filesystem>
 
 #if defined(GGML_USE_HIP)
 #include "vendors/hip.h"
@@ -25,7 +29,17 @@ static int ggml_backend_cuda_score_fork() {
         if (hipGetDeviceProperties(&p, i) != hipSuccess) { (void) hipGetLastError(); return 0; }
         gfx.push_back(p.gcnArchName);
     }
-    return hip_variant_score_fork(GGML_CUDA_ARCHS_FORK, gfx);
+    const int s = hip_variant_score_fork(GGML_CUDA_ARCHS_FORK, gfx);
+    const char * kf = getenv("GGML_CUDA_KERNEL_FILES");   // 0: the embedded images only
+    if (s == 0 && !(kf && std::string(kf) == "0")) {   // a card the module has no code for runs from kernels/amd/<gfx> (kfile-fork.cpp): the lowest score
+        const std::filesystem::path amd = std::filesystem::path(ggml_module_dir_fork()) / "kernels" / "amd";
+        std::error_code ec;
+        for (const std::string & g : gfx) {
+            if (!std::filesystem::is_directory(amd / g.substr(0, g.find(':')), ec)) { return 0; }
+        }
+        return 1;
+    }
+    return s;
 #elif defined(GGML_USE_MUSA)
     return 0;   // no per-architecture MUSA modules: the loader takes the plain one
 #else
