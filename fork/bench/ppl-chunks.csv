@@ -8560,3 +8560,519 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-12-11 04:07:10,merge_rel -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
 2026-12-11 04:09:37,merge_rel -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
 2026-12-11 04:09:37,merge_rel -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 14:51:06,"rel_ling_hotship -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9405
+2026-12-11 14:51:06,"rel_ling_hotship -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9417
+2026-12-11 14:51:22,"rel_ling_hotship -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9403
+2026-12-11 14:51:22,"rel_ling_hotship -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9432
+2026-12-11 14:51:54,rel_ling_hotship -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6644
+2026-12-11 14:51:54,rel_ling_hotship -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5231
+2026-12-11 14:52:20,rel_ling_hotship -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6657
+2026-12-11 14:52:20,rel_ling_hotship -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5247
+2026-12-11 14:53:02,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1275
+2026-12-11 14:53:02,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1106
+2026-12-11 14:53:55,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1265
+2026-12-11 14:53:55,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1105
+2026-12-11 14:55:05,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.368
+2026-12-11 14:55:05,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4198
+2026-12-11 14:56:45,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3589
+2026-12-11 14:56:45,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4092
+2026-12-11 14:58:41,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4545
+2026-12-11 14:58:41,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5749
+2026-12-11 15:00:06,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4609
+2026-12-11 15:00:06,rel_ling_hotship -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5727
+2026-12-11 15:01:48,stock-b13171-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-12-11 15:01:48,stock-b13171-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-12-11 15:02:50,stock-b13171-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-12-11 15:02:50,stock-b13171-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-12-11 15:04:08,rel_ling_hotship -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5644
+2026-12-11 15:04:08,rel_ling_hotship -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4224
+2026-12-11 16:38:04,"ink_causal_cut -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.941
+2026-12-11 16:38:04,"ink_causal_cut -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9408
+2026-12-11 16:38:20,"ink_causal_cut -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9391
+2026-12-11 16:38:20,"ink_causal_cut -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9403
+2026-12-11 16:38:52,ink_causal_cut -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6595
+2026-12-11 16:38:52,ink_causal_cut -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5203
+2026-12-11 16:39:18,ink_causal_cut -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6586
+2026-12-11 16:39:18,ink_causal_cut -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5205
+2026-12-11 16:39:59,ink_causal_cut -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1282
+2026-12-11 16:39:59,ink_causal_cut -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1109
+2026-12-11 16:40:52,ink_causal_cut -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1265
+2026-12-11 16:40:52,ink_causal_cut -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1102
+2026-12-11 16:42:02,ink_causal_cut -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3723
+2026-12-11 16:42:02,ink_causal_cut -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4255
+2026-12-11 18:46:01,stock-latest -np 1 --moe-expert-cache 0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3949
+2026-12-11 18:46:01,stock-latest -np 1 --moe-expert-cache 0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5948
+2026-12-11 18:46:17,stock-latest -np 1 --moe-expert-cache 0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3949
+2026-12-11 18:46:17,stock-latest -np 1 --moe-expert-cache 0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5948
+2026-12-11 18:47:48,stock-latest -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.3968
+2026-12-11 18:47:48,stock-latest -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.598
+2026-12-11 18:48:04,stock-latest -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.3968
+2026-12-11 18:48:04,stock-latest -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.598
+2026-12-11 18:48:45,ink_causal_cut -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 18:48:45,ink_causal_cut -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 18:49:20,ink_causal_cut -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 18:49:20,ink_causal_cut -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 18:50:10,stock-latest -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.396
+2026-12-11 18:50:10,stock-latest -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.5971
+2026-12-11 18:50:44,stock-latest -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.396
+2026-12-11 18:50:44,stock-latest -np 1,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.5971
+2026-12-11 18:51:44,ink_causal_cut -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9402
+2026-12-11 18:51:44,ink_causal_cut -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9408
+2026-12-11 18:51:54,ink_causal_cut -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9402
+2026-12-11 18:51:54,ink_causal_cut -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9408
+2026-12-11 18:52:19,stock-latest -np 1,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9397
+2026-12-11 18:52:19,stock-latest -np 1,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9406
+2026-12-11 18:52:29,stock-latest -np 1,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9397
+2026-12-11 18:52:29,stock-latest -np 1,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9406
+2026-12-11 18:53:08,ink_causal_cut -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6621
+2026-12-11 18:53:08,ink_causal_cut -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 18:53:23,ink_causal_cut -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6621
+2026-12-11 18:53:23,ink_causal_cut -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 18:53:53,stock-latest -np 1,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6646
+2026-12-11 18:53:53,stock-latest -np 1,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5242
+2026-12-11 18:54:12,stock-latest -np 1,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6646
+2026-12-11 18:54:12,stock-latest -np 1,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5242
+2026-12-11 18:56:30,ink_block_join_pairs ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 18:56:30,ink_block_join_pairs ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.608
+2026-12-11 18:57:03,ink_block_join_pairs ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 18:57:03,ink_block_join_pairs ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.608
+2026-12-11 19:06:26,ink_block_join_pairs ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 19:06:55,ink_block_join_pairs ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 19:26:07,rel_ergo_t32_scratchlend ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3991
+2026-12-11 19:26:07,rel_ergo_t32_scratchlend ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6051
+2026-12-11 19:26:39,rel_ergo_t32_scratchlend ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3991
+2026-12-11 19:26:39,rel_ergo_t32_scratchlend ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6051
+2026-12-11 19:27:40,rel17509 ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3991
+2026-12-11 19:27:40,rel17509 ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6051
+2026-12-11 19:28:09,rel17509 ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3991
+2026-12-11 19:28:09,rel17509 ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6051
+2026-12-11 19:35:15,nanbis_premerge ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3991
+2026-12-11 19:35:15,nanbis_premerge ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6051
+2026-12-11 19:35:44,nanbis_premerge ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3991
+2026-12-11 19:35:44,nanbis_premerge ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6051
+2026-12-11 19:44:01,"ink_loop_expert_copy ub=64 -np 1 --moe prefill-d2d=0,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:44:01,"ink_loop_expert_copy ub=64 -np 1 --moe prefill-d2d=0,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:44:30,"ink_loop_expert_copy ub=64 -np 1 --moe prefill-d2d=0,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:44:30,"ink_loop_expert_copy ub=64 -np 1 --moe prefill-d2d=0,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:45:14,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:45:14,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:45:43,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:45:43,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:46:36,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:46:36,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:47:04,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:47:04,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:48:05,ink_loop_expert_copy ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 19:48:05,ink_loop_expert_copy ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.608
+2026-12-11 19:48:37,ink_loop_expert_copy ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 19:48:37,ink_loop_expert_copy ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.608
+2026-12-11 19:49:25,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:49:25,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:49:53,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:49:53,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:50:37,ink_loop_expert_copy ub=128 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:50:37,ink_loop_expert_copy ub=128 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:50:59,ink_loop_expert_copy ub=128 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 19:50:59,ink_loop_expert_copy ub=128 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 19:51:38,"ink_loop_expert_copy -np 1 --moe ink-fa-bias=1,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.399
+2026-12-11 19:51:38,"ink_loop_expert_copy -np 1 --moe ink-fa-bias=1,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.5991
+2026-12-11 19:51:57,"ink_loop_expert_copy -np 1 --moe ink-fa-bias=1,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.399
+2026-12-11 19:51:57,"ink_loop_expert_copy -np 1 --moe ink-fa-bias=1,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.5991
+2026-12-11 19:52:31,"ink_loop_expert_copy -np 1 --moe loop-plain=1,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 19:52:31,"ink_loop_expert_copy -np 1 --moe loop-plain=1,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 19:52:50,"ink_loop_expert_copy -np 1 --moe loop-plain=1,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 19:52:50,"ink_loop_expert_copy -np 1 --moe loop-plain=1,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 19:53:24,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4
+2026-12-11 19:53:24,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.5988
+2026-12-11 19:53:44,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4
+2026-12-11 19:53:44,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.5988
+2026-12-11 19:54:19,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 19:54:36,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 19:55:27,ink_loop_expert_copy -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 19:55:27,ink_loop_expert_copy -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 19:55:43,ink_loop_expert_copy -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 19:55:43,ink_loop_expert_copy -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 19:56:15,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 19:56:15,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 19:56:34,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 19:56:34,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 19:57:09,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 19:57:09,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 19:57:44,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.4059
+2026-12-11 19:57:44,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.6043
+2026-12-11 19:58:34,ink_loop_expert_copy -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9402
+2026-12-11 19:58:34,ink_loop_expert_copy -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9408
+2026-12-11 19:58:44,ink_loop_expert_copy -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9402
+2026-12-11 19:58:44,ink_loop_expert_copy -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9408
+2026-12-11 19:59:11,ink_loop_expert_copy -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6621
+2026-12-11 19:59:11,ink_loop_expert_copy -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 19:59:25,ink_loop_expert_copy -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6621
+2026-12-11 19:59:25,ink_loop_expert_copy -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 20:00:05,"ink_loop_expert_copy ub=64 -np 1 --moe sim-vram=8192,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 20:00:05,"ink_loop_expert_copy ub=64 -np 1 --moe sim-vram=8192,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 20:00:34,"ink_loop_expert_copy ub=64 -np 1 --moe sim-vram=8192,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 20:00:34,"ink_loop_expert_copy ub=64 -np 1 --moe sim-vram=8192,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 20:01:18,"ink_loop_expert_copy -np 1 --moe sim-vram=8192,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 20:01:18,"ink_loop_expert_copy -np 1 --moe sim-vram=8192,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 20:01:37,"ink_loop_expert_copy -np 1 --moe sim-vram=8192,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 20:01:37,"ink_loop_expert_copy -np 1 --moe sim-vram=8192,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 20:02:24,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 20:02:24,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 20:02:52,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 20:02:52,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 20:03:37,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 20:03:37,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 20:04:06,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 20:04:06,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:09:08,ink_loop_expert_copy ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 21:09:08,ink_loop_expert_copy ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.608
+2026-12-11 21:09:46,ink_loop_expert_copy ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 21:09:46,ink_loop_expert_copy ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.608
+2026-12-11 21:10:40,out_prompt_cache ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 21:10:40,out_prompt_cache ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.608
+2026-12-11 21:11:17,out_prompt_cache ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4042
+2026-12-11 21:11:17,out_prompt_cache ub=8 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.608
+2026-12-11 21:12:11,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 21:12:11,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:12:40,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 21:12:40,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:13:27,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 21:13:27,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:13:55,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 21:13:55,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:14:40,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 21:14:40,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 21:15:00,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 21:15:00,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 21:15:37,out_prompt_cache -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 21:15:37,out_prompt_cache -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 21:15:58,out_prompt_cache -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 21:15:58,out_prompt_cache -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 21:16:37,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 21:16:37,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 21:16:55,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 21:16:55,ink_loop_expert_copy -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 21:17:28,out_prompt_cache -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 21:17:28,out_prompt_cache -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 21:17:45,out_prompt_cache -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 21:17:45,out_prompt_cache -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 21:18:18,ink_loop_expert_copy -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 21:18:18,ink_loop_expert_copy -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 21:18:36,ink_loop_expert_copy -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 21:18:36,ink_loop_expert_copy -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 21:19:09,out_prompt_cache -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 21:19:09,out_prompt_cache -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 21:19:26,out_prompt_cache -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3985
+2026-12-11 21:19:26,out_prompt_cache -np 1 --moe-expert-cache 0 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.5958
+2026-12-11 21:20:00,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 21:20:00,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:20:31,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 21:20:31,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:21:19,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 21:21:19,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:21:50,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.4003
+2026-12-11 21:21:50,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6026
+2026-12-11 21:22:36,ink_loop_expert_copy -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9402
+2026-12-11 21:22:36,ink_loop_expert_copy -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9408
+2026-12-11 21:22:46,ink_loop_expert_copy -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9402
+2026-12-11 21:22:46,ink_loop_expert_copy -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9408
+2026-12-11 21:23:12,out_prompt_cache -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9402
+2026-12-11 21:23:12,out_prompt_cache -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9408
+2026-12-11 21:23:22,out_prompt_cache -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,1,1.9402
+2026-12-11 21:23:22,out_prompt_cache -np 1 --moe spec-auto=0,OLMoE-1B-7B-0924-Q4_K_M.gguf,pplb,2,1.9408
+2026-12-11 21:23:49,ink_loop_expert_copy -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6621
+2026-12-11 21:23:49,ink_loop_expert_copy -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 21:24:04,ink_loop_expert_copy -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6621
+2026-12-11 21:24:04,ink_loop_expert_copy -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 21:24:36,out_prompt_cache -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6621
+2026-12-11 21:24:36,out_prompt_cache -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 21:24:51,out_prompt_cache -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6621
+2026-12-11 21:24:51,out_prompt_cache -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 21:25:22,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6623
+2026-12-11 21:25:22,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5207
+2026-12-11 21:25:42,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6623
+2026-12-11 21:25:42,ink_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5207
+2026-12-11 21:26:16,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6702
+2026-12-11 21:26:16,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 21:26:36,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6702
+2026-12-11 21:26:36,out_prompt_cache ub=64 -np 1 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5243
+2026-12-11 21:27:51,"out_prompt_lm -np 1 --moe layer-major=4,spec-auto=0",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplc,1,1.6673
+2026-12-11 21:27:51,"out_prompt_lm -np 1 --moe layer-major=4,spec-auto=0",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplc,2,1.5264
+2026-12-11 21:28:09,"out_prompt_lm -np 1 --moe layer-major=4,spec-auto=0",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplc,1,1.6673
+2026-12-11 21:28:09,"out_prompt_lm -np 1 --moe layer-major=4,spec-auto=0",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplc,2,1.5264
+2026-12-11 21:28:44,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplc,1,1.6673
+2026-12-11 21:28:44,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplc,2,1.5264
+2026-12-11 21:29:02,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplc,1,1.6673
+2026-12-11 21:29:02,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplc,2,1.5264
+2026-12-11 21:29:36,"out_prompt_lm -np 1 --moe layer-major=4,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 21:29:36,"out_prompt_lm -np 1 --moe layer-major=4,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 21:29:58,"out_prompt_lm -np 1 --moe layer-major=4,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 21:29:58,"out_prompt_lm -np 1 --moe layer-major=4,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 21:30:35,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 21:30:35,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 21:30:55,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,1,1.4077
+2026-12-11 21:30:55,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplc,2,1.6074
+2026-12-11 21:31:31,out_prompt_lm -np 1 --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,pplc,1,1.4527
+2026-12-11 21:31:31,out_prompt_lm -np 1 --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,pplc,2,1.5746
+2026-12-11 21:32:50,out_prompt_lm -np 1 --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,pplc,1,1.4527
+2026-12-11 21:32:50,out_prompt_lm -np 1 --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,pplc,2,1.5746
+2026-12-11 21:34:26,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,pplc,1,1.4527
+2026-12-11 21:34:26,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,pplc,2,1.5746
+2026-12-11 21:35:45,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,pplc,1,1.4527
+2026-12-11 21:35:45,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,pplc,2,1.5746
+2026-12-11 21:37:20,out_prompt_lm -np 1 --moe spec-auto=0,Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,pplc,1,1.2627
+2026-12-11 21:39:37,out_prompt_lm -np 1 --moe spec-auto=0,Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,pplc,1,1.2627
+2026-12-11 21:42:07,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,pplc,1,1.2627
+2026-12-11 21:44:38,"out_prompt_lm -np 1 --moe layer-major=0,spec-auto=0",Ergo-IQ2_XXS-onecard-00001-of-00007.gguf,pplc,1,1.2611
+2026-12-11 23:14:48,rel_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3988
+2026-12-11 23:14:48,rel_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6018
+2026-12-11 23:15:26,rel_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,1,1.3988
+2026-12-11 23:15:26,rel_loop_expert_copy ub=64 -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,pplb,2,1.6018
+2026-12-12 04:02:01,rel_loop_expert_copy -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 04:02:01,rel_loop_expert_copy -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 04:03:38,rel_loop_expert_copy -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 04:03:38,rel_loop_expert_copy -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 04:05:34,mmvq_small_k -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 04:05:34,mmvq_small_k -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 04:07:02,mmvq_small_k -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 04:07:02,mmvq_small_k -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 07:51:37,sparse_gate_overlap -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 07:51:37,sparse_gate_overlap -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 07:53:04,sparse_gate_overlap -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 07:53:04,sparse_gate_overlap -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 07:54:51,hc_post_row_blocks_f32x4 -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 07:54:51,hc_post_row_blocks_f32x4 -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 07:56:19,hc_post_row_blocks_f32x4 -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 07:56:19,hc_post_row_blocks_f32x4 -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 08:45:47,sparse_overlap_measured -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 08:45:47,sparse_overlap_measured -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 08:47:15,sparse_overlap_measured -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,1,1.6678
+2026-12-12 08:47:15,sparse_overlap_measured -np 1 --moe spec-auto=0,Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf,ppl,2,1.525
+2026-12-12 10:43:46,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.3997
+2026-12-12 10:43:46,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5014
+2026-12-12 10:44:26,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.3997
+2026-12-12 10:44:26,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5014
+2026-12-12 10:45:22,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.3997
+2026-12-12 10:45:22,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5014
+2026-12-12 10:46:01,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.3997
+2026-12-12 10:46:01,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5014
+2026-12-12 10:46:55,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.5868
+2026-12-12 10:46:55,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5118
+2026-12-12 10:48:02,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.5868
+2026-12-12 10:48:02,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5118
+2026-12-12 10:49:23,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.5868
+2026-12-12 10:49:23,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5118
+2026-12-12 10:50:28,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.5868
+2026-12-12 10:50:28,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5118
+2026-12-12 10:51:48,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.3997
+2026-12-12 10:51:48,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5014
+2026-12-12 10:52:30,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.3997
+2026-12-12 10:52:30,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5014
+2026-12-12 10:53:27,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.3997
+2026-12-12 10:53:27,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5014
+2026-12-12 10:54:09,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.3997
+2026-12-12 10:54:09,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5014
+2026-12-12 10:55:06,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.5868
+2026-12-12 10:55:06,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5118
+2026-12-12 10:56:15,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.5868
+2026-12-12 10:56:15,sparse_overlap_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5118
+2026-12-12 10:57:40,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.5868
+2026-12-12 10:57:40,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5118
+2026-12-12 10:58:48,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,1,1.5868
+2026-12-12 10:58:48,rel_hotmap -np 1 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppll,2,1.5118
+2026-12-13 15:00:39,"autofuser -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9405
+2026-12-13 15:00:39,"autofuser -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9417
+2026-12-13 17:31:04,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9364
+2026-12-13 17:31:04,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9381
+2026-12-13 17:31:20,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9413
+2026-12-13 17:31:20,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9409
+2026-12-13 17:31:35,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9404
+2026-12-13 17:31:35,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9408
+2026-12-13 17:31:51,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9392
+2026-12-13 17:31:51,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9402
+2026-12-13 17:32:07,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.94
+2026-12-13 17:32:07,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.941
+2026-12-13 17:32:22,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9386
+2026-12-13 17:32:22,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9407
+2026-12-13 17:32:38,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9396
+2026-12-13 17:32:38,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9398
+2026-12-13 17:32:54,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,1,1.9376
+2026-12-13 17:32:54,"autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 19 --moe autotune=0,predict=0,admit-boot=0,spec-auto=0",OLMoE-1B-7B-0924-Q4_K_M.gguf,ppl,2,1.9404
+2026-12-13 17:33:27,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6671
+2026-12-13 17:33:27,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5239
+2026-12-13 17:33:53,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6667
+2026-12-13 17:33:53,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5228
+2026-12-13 17:34:20,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6656
+2026-12-13 17:34:20,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5239
+2026-12-13 17:34:46,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6633
+2026-12-13 17:34:46,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5222
+2026-12-13 17:35:14,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6662
+2026-12-13 17:35:14,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.523
+2026-12-13 17:35:40,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6628
+2026-12-13 17:35:40,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5222
+2026-12-13 17:36:06,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6671
+2026-12-13 17:36:06,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.5231
+2026-12-13 17:36:32,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,1,1.6635
+2026-12-13 17:36:32,autofuser_hoistgate_rel -np 1 --cpu-moe --moe-expert-cache 90 --moe spec-auto=0,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,ppl,2,1.525
+2026-12-13 17:37:15,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.131
+2026-12-13 17:37:15,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1105
+2026-12-13 17:38:10,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1287
+2026-12-13 17:38:10,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1107
+2026-12-13 17:39:04,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1356
+2026-12-13 17:39:04,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1138
+2026-12-13 17:39:59,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1354
+2026-12-13 17:39:59,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1138
+2026-12-13 17:40:53,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1354
+2026-12-13 17:40:53,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1138
+2026-12-13 17:41:47,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1354
+2026-12-13 17:41:47,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1139
+2026-12-13 17:42:41,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1354
+2026-12-13 17:42:41,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1139
+2026-12-13 17:43:36,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,1,1.1354
+2026-12-13 17:43:36,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf,ppl,2,1.1139
+2026-12-13 17:44:49,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3635
+2026-12-13 17:44:49,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4232
+2026-12-13 17:46:30,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.366
+2026-12-13 17:46:30,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4237
+2026-12-13 17:48:12,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3766
+2026-12-13 17:48:12,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4236
+2026-12-13 17:49:53,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3728
+2026-12-13 17:49:53,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4336
+2026-12-13 17:51:34,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.371
+2026-12-13 17:51:34,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4316
+2026-12-13 17:53:14,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3712
+2026-12-13 17:53:14,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4244
+2026-12-13 17:54:56,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3671
+2026-12-13 17:54:56,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4199
+2026-12-13 17:56:37,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3686
+2026-12-13 17:56:37,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4291
+2026-12-13 17:58:36,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4551
+2026-12-13 17:58:36,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5768
+2026-12-13 18:00:02,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4584
+2026-12-13 18:00:02,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5712
+2026-12-13 18:01:29,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4579
+2026-12-13 18:01:29,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5751
+2026-12-13 18:02:58,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4502
+2026-12-13 18:02:58,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5732
+2026-12-13 18:04:28,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4653
+2026-12-13 18:04:28,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.575
+2026-12-13 18:05:56,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4512
+2026-12-13 18:05:56,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5671
+2026-12-13 18:07:25,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4642
+2026-12-13 18:07:25,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.575
+2026-12-13 18:08:53,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,1,1.4454
+2026-12-13 18:08:53,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf,ppl,2,1.5764
+2026-12-13 18:10:40,stock-b13171-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-12-13 18:10:40,stock-b13171-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-12-13 18:11:42,stock-b13171-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5654
+2026-12-13 18:11:42,stock-b13171-official -np 1,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4227
+2026-12-13 18:13:00,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5649
+2026-12-13 18:13:00,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4228
+2026-12-13 18:13:59,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5649
+2026-12-13 18:13:59,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4228
+2026-12-13 18:15:00,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5649
+2026-12-13 18:15:00,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4228
+2026-12-13 18:16:01,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5649
+2026-12-13 18:16:01,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4228
+2026-12-13 18:17:03,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5649
+2026-12-13 18:17:03,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4228
+2026-12-13 18:18:05,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5649
+2026-12-13 18:18:05,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4228
+2026-12-13 18:19:08,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5649
+2026-12-13 18:19:08,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4228
+2026-12-13 18:20:11,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,1,1.5649
+2026-12-13 18:20:11,autofuser_hoistgate_rel -np 1 --moe spec-auto=0,Qwen3.8-27B-IQ4_NL.gguf,ppl,2,1.4228
+2026-12-13 18:21:30,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1337
+2026-12-13 18:21:30,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.131
+2026-12-13 18:22:33,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1421
+2026-12-13 18:22:33,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1328
+2026-12-13 18:23:35,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1423
+2026-12-13 18:23:35,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1327
+2026-12-13 18:24:37,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1423
+2026-12-13 18:24:37,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1324
+2026-12-13 18:25:40,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1423
+2026-12-13 18:25:40,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1324
+2026-12-13 18:26:42,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1423
+2026-12-13 18:26:42,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1324
+2026-12-13 18:27:45,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1428
+2026-12-13 18:27:45,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1331
+2026-12-13 18:28:47,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,1,1.1425
+2026-12-13 18:28:47,autofuser_hoistgate_rel -np 1 --cpu-moe --moe spec-auto=0,Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf,ppl,2,1.1329
+2026-12-13 18:30:06,autofuser_hoistgate_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.3893
+2026-12-13 18:30:06,autofuser_hoistgate_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.5935
+2026-12-13 18:30:44,autofuser_hoistgate_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.3893
+2026-12-13 18:30:44,autofuser_hoistgate_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.5935
+2026-12-13 18:31:23,autofuser_hoistgate_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,1,1.3893
+2026-12-13 18:31:23,autofuser_hoistgate_rel -np 1 -ub 512 -b 512 --moe spec-auto=0,Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf,ppl,2,1.5935
+2026-12-15 23:53:47,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5417
+2026-12-15 23:53:47,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7873
+2026-12-15 23:53:47,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7461
+2026-12-15 23:53:47,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6049
+2026-12-15 23:53:47,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6024
+2026-12-15 23:53:47,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6074
+2026-12-15 23:59:16,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-15 23:59:16,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7859
+2026-12-15 23:59:16,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7455
+2026-12-15 23:59:16,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6043
+2026-12-15 23:59:16,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6015
+2026-12-15 23:59:16,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6063
+2026-12-16 00:04:44,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-16 00:04:44,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7862
+2026-12-16 00:04:44,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7459
+2026-12-16 00:04:44,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6032
+2026-12-16 00:04:44,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.601
+2026-12-16 00:04:44,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6052
+2026-12-16 00:10:13,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-16 00:10:13,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.787
+2026-12-16 00:10:13,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7474
+2026-12-16 00:10:13,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.605
+2026-12-16 00:10:13,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6028
+2026-12-16 00:10:13,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6067
+2026-12-16 00:15:42,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-16 00:15:42,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.786
+2026-12-16 00:15:42,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7457
+2026-12-16 00:15:42,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6041
+2026-12-16 00:15:42,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6013
+2026-12-16 00:15:42,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6065
+2026-12-16 00:21:10,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-16 00:21:10,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7841
+2026-12-16 00:21:10,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7442
+2026-12-16 00:21:10,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6034
+2026-12-16 00:21:10,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6016
+2026-12-16 00:21:10,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6064
+2026-12-16 00:26:39,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-16 00:26:39,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7877
+2026-12-16 00:26:39,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7468
+2026-12-16 00:26:39,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6057
+2026-12-16 00:26:39,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6023
+2026-12-16 00:26:39,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.607
+2026-12-16 00:32:07,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-16 00:32:07,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7853
+2026-12-16 00:32:07,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7453
+2026-12-16 00:32:07,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.603
+2026-12-16 00:32:07,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6012
+2026-12-16 00:32:07,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6068
+2026-12-16 00:59:29,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-16 00:59:29,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7896
+2026-12-16 00:59:29,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7483
+2026-12-16 00:59:29,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6051
+2026-12-16 00:59:29,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6028
+2026-12-16 00:59:29,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6074
+2026-12-16 01:04:58,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5414
+2026-12-16 01:04:58,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7899
+2026-12-16 01:04:58,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7478
+2026-12-16 01:04:58,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6059
+2026-12-16 01:04:58,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6035
+2026-12-16 01:04:58,"step_p38 -np 1 --moe dense-split=1,split-experts=0,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6081
+2026-12-16 01:10:48,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5441
+2026-12-16 01:10:48,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.788
+2026-12-16 01:10:48,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7465
+2026-12-16 01:10:48,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.6045
+2026-12-16 01:10:48,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6025
+2026-12-16 01:10:48,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6073
+2026-12-16 01:15:22,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,1,1.5441
+2026-12-16 01:15:22,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,2,1.7892
+2026-12-16 01:15:22,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,3,1.7493
+2026-12-16 01:15:22,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,4,1.607
+2026-12-16 01:15:22,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,5,1.6045
+2026-12-16 01:15:22,"step_p38 -np 1 --moe dense-split=1,split-experts=1,split-experts-share=0.5,spec-auto=0",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppll,6,1.6088

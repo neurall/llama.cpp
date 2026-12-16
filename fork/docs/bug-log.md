@@ -38,6 +38,36 @@ First reading of the first 55 entries (three days, to be redone once the older e
 
 ---
 
+## 2026-12-15 (PC1, autofuser_rw in /p/bw/build-tmp/k31ds), found by the planner crossover runs
+
+- M (2026-12-15, harness): my chain scripts wrote "<build> built" to fixall3.state whatever run.py build returned. planner_ranpath (bug L fix) and planner_xtref never built (llama-dsplit-fork.h used std::string without <string>, from 77a7456f94); the Qwen4 ranpath A/B ran one arm and the ranpath cell failed on "no llama-server". Fixed: the chains check the build's exit code and the binary (fixall10/11); the header includes <string> (6827436539). Bug L's fix is now in planner_xtref2 and planner_ppdi; its A/B is queued (fixall11.sh).
+
+**L. A chain call with nothing to fetch taught the stream arm** (class: planner learning, wrong label). A prompt chain or decode chain call whose layers hold every expert builds no chain graph; pp_cur_path read only the built graphs, traced the pass as "ran stream" and taught the stream arm. Qwen4 16k rotation (row 48437): 19 such passes put the stream at 73 ms for 67 tokens (real stream 320-710 ms), the planner then picked the stream (326 ms against the decode chain's 46). Fix: pp_ran_path on autofuser_rw with a unit test; A/B queued (planner_forcewin vs planner_ranpath). OPEN until the A/B.
+
+**A. Guard trip shrinks every later prompt pass** (class: request-carryover). A kernel-load guard trip lowered the tokens x cells limit (`g_oom_tc`) for the rest of the server's life; every later pass ran at 32-token passes. Repro: `run.py run planner-crossovers-qwen36 -b planner_rotfix -onl prompt-path-rotation`. Source: `src/llama-context.cpp` ~7400, the `shrink` of the OOM retry. Fix a95ce05ff4 (`oom_shrinks_pass_fork`, guard trips do not shrink; test-oomretry-fork). Confirmed: Qwen3.6 475 -> 1332-1348 i/s same session (rows 48356-48359). SOLVED.
+
+**B. Rotation skipped every second option on big calls** (class: harness). A grow turn's 4-token tail call took a rotation slot. Fix 3d76b2b33a (`pp_rot_takes_call`, test-pp-decide-fork). SOLVED (in planner_rotfix).
+
+**C. First-call tie went to stream by index** (class: cold-start). Every mean 0 on Inkling's first call: stream 1173 ms against the chain's 434. Fix d662e30b7f (`pp_pick` ties to the chain, test-pp-decide-fork). In planner_guardpass, not measured alone.
+
+**D. Inkling request 1 fails: CUDA graph executables fill CUDA's room** (class: pool-owner). One cached CUDA graph per shape, kept 10 s after last use; the rotation makes a new shape every few calls: CUDA's memory outside the pool 6 -> 248 MiB in 13 calls, 967 failed instantiations, then `cudaFuncSetAttribute` (mul_mat_q) out of memory, take-back refused, HTTP 500 (rows 48330/48331, 48354/48355, 48421-48423). Repro: `run.py run planner-crossovers-ink2m -b planner_guardpass -onl prompt-path-rotation -cs`. First try (+1 block of room, 529f786c7c) did not help, reverted. Fix f549652adf (`ggml-cuda.cu`, graph-only OOM drops the other shapes' graphs). SOLVED 2026-12-15 09:00: same session, planner_guardpass both requests HTTP 500 (rows 48426/48427), planner_graphdrop both answered (rows 48428/48429: 1053 and 1638 i/s prompt, 91 and 89 o/s, 3.1k chars, no loop; 11 graph drops, free VRAM went down to 1 MiB and recovered). No unit test (CUDA path); the A/B is its check.
+
+**E. Prompt chain never a candidate while uploads run** (class: cold-start). `busy` (todo non-empty or in flight) kept the chain out of every call; after a prompt the refill queue is always busy, so calls of 34-471 tokens went to the decode chain or a stream (Qwen3.8 303: chain 1400 ms vs picked 1792; Qwen-Next 471: 1839 vs 2180; Qwen4 67: 164 vs 236). First fix e02cf8c508 reverted (no pick changed), second f3873371a0 superseded. Fix a61f07b2b9 + refill exclusion (`pp_dropped_upload_us`, test-pp-decide-fork). OPEN until the chain A/B (planner_chainprice3) on Qwen3.8 and Qwen4.
+
+**F. Dense split variant table read with swapped indexes** (class: past-end). `g_pp_took_split` written [variant][size], read [size]: past the third size bucket the read went beyond the table, every split call saw no variant measured, drew mix / layer parallel and ran plain stream. Fix 513aa50bf5 (`pp_split_took`, test-pp-decide-fork). OPEN until the split A/B.
+
+**G. Experts on the dense split's helper never tried** (class: harness / silent-fallback). The auto trial read a helper's idle time as waits before splits flagged as reading another GPU; hand-offs go through host memory, nothing is flagged, idle read 0 ms ("waited at most 0 ms" while GLM's helper stalled 29.8 s of 83.7 s), so split-experts never ran, though split-experts=1 was 17-40% faster on GLM-5.3 pf12k and 30-37% on MiMo pf12k (rows 28262-28293). Fix: `dsplit_idle_ms` = pass - kernels - upload wait (test-crossover-fork). OPEN until the split A/B on Qwen3.6 (planner_splitidle2), then GLM/MiMo.
+
+**H. Expert-share counters declared after use** (class: other, my edit). planner_touch failed to build. Fixed 4382e919a7.
+
+**I. Harness: --clamp cuts the question off** (class: harness). pf12k with --clamp 8192 keeps the head of the prompt, the question at the end is cut: 1-token answers on Qwen-Next and Qwen3.8, on stock too (rows 48401, 48402). OPEN (run.py `clamp_text` ~3693 should keep the tail with the question).
+
+**J. Qwen3.8 loops after a forced layer-major request** (class: request-carryover, suspected). Requests 4 and 5 of the lm-check=2 cell looped right after the forced layer-major request (rows 48394, 48395); plain cells fine. OPEN.
+
+**K. W10 hang after a forced layer-major Inkling cell** (class: other). No route to host 01:30-08:05. OPEN, layer-major cells kept off W10.
+
+---
+
 ## 1. KV arena: no room for the KV, the graph is built over unattached records (abort) , FIXED (refusal)
 
 | | |
@@ -1810,3 +1840,23 @@ Fix: keep = the kept pid and all its descendants (_descendants). Class test: a /
 Recurred 12-12 22:53 (qwen4-engine-kernel-trace on strata-0.2.28): the descendant fix did not cover it. Strata's control process daemonizes (strata_control.runtime
 has ppid 1), so strata-host is not a descendant of the kept wrapper. Fix: the kept-server record stores every GPU holder seen right after the server answers
 (clear_gpu_holders ran before its start, so all of them are its own), and reuse keeps those pids too.
+
+## 2026-12-13 forced dense split dropped silently (class: a forced mode that cannot run falls back without a log line)
+Qwen4 14k canary, MTP draft, `--moe dense-split=1`, 1M context, build split_draft_ranges: the prompt ran on one card (8 passes, mode=one-card), no
+"dense split: graph" line and no reason. llama_dsplit_decide_fork applies a forced split only when the copies are placed with memory on two cards
+(managed); VRAM had 206 MiB free, so it never was. The cell read as a split result (1201 i/s) while it measured one card.
+Fix (split_draft_ranges tree): a forced split that cannot run logs once why (no token-range graph / fewer than two GPUs / no copies / copies without memory).
+Class check still to do: every --moe forced switch (dense-split, split-draft, prefill-split, layer-major) logs when it is not applied.
+
+## 2026-12-13 kernel traces lost under -ev (class: a cleanup that deletes files by pattern it did not create)
+- Seen: per-lever kernel traces (cells with `--env EVKERN_FILE=/dev/shm/evk-<name>.tsv`) were missing or replaced by an older trace when the same run (or any other run) had `-ev` on.
+- Cause: evlog's end-of-run step keeps the biggest process's logs as `/dev/shm/evk-last.tsv` and deletes every other `/dev/shm/evk-*.tsv`, including traces named by a cell, not by a process id.
+- Fix: evlog.after_run takes (stores, deletes) only pid-named logs (`ev(log|k)-<pid>.tsv`); traced lever cells also run without `-ev` and move their file out of /dev/shm at once, a missing file is reported.
+
+| 2026-12-13 | PC1 release build `autofuser` | build froze at 34% for an hour at 3% CPU, then failed (exit 2) | the kernel OOM killer killed `cicc` at 12:01: three builds ran at once and the ccache-host wrapper gave the first nvcc processes up to 8 threads each at `-j 64`; make stopped starting jobs and drained the running ones (1 thread each) | wrapper: one thread a GPU target always; run.py release build: `-j` CPUs / 8 (at most 64 cicc); rerun the build | build tooling: resource limits set per process at start, not for the whole machine |
+| 2026-12-13 | release tree `autofuser_rw` (k31ds) | a clean checkout builds a libggml-cuda without `ggml_cuda_try_fuse_multimove_fork` (Linux: the CUDA backend does not load, test-backend-ops sees only CPU; Windows: link error); k31ds builds worked | commit cf41991aeb put the call into fusion.cu, the defining file `multimove-fork.cu` stayed untracked in the tree | file committed (f3a4a19956); W10 release build (old commit) stopped, rebuild from the new commit | release hygiene: a build from the working tree hides files missing from git; release builds should build from a clean checkout |
+
+2026-12-15 09:45 update, I: fixed in run.py `clamp_text`: the cut now keeps the prompt's tail (the question) and drops the head. Not yet verified: the Qwen3.8 12k prompt-path rotation cell must answer on the next run. Clamped rows from before this change used a different prompt text (the head), so they are not comparable with later clamped rows.
+| 2026-12-15 | split_xshare (autofuser_rw), Qwen3.6-35B squeezed `--moe sim-vram=3516`, pf60k | the second prompt call (33968 tokens, 34k -> 68k cells) runs 531 passes of 64 tokens at 200 t/s; the first call ran 9 passes of 3840 at 4800 t/s. `DECISION pass_count ... WASTE`. Request 2 then runs its FIRST call (0 -> 34k cells) at 64 tokens too (536 passes): the cap sticks. 177-322 s per prompt instead of ~15 s | open: the pool cap (pp_cap_to_pool, the a + b x tokens line through the measured graph sizes at the call's end cells, or the split layout's line) returns 64; the same class as the GLM 96-token and staged 128k 64-token caps in its comments. Next: one cell with `--moe log=w` for the "pass cap:" inputs, after the running list. Also in planner_graphdrop / splitidle2 Qwen3.6 60k cells (WASTE lines) |
+- 2026-12-15 bug N update: request 2's 64-token cap comes from the split layout's graph sizes (need_lay) scaled to 68k cells: fixed part 936-1104 MB against 700-850 MB lend minus mirror, so kvz_pass_cap floors at 64; the 64-token passes then ran fine, so the scaled sizes overstate the need. Fix pending (unit test from the logged points).
+- 2026-12-15 harness: `run.py run paris -pc pc3` (OLMoE not on W10) dies in make_room: the remote `df -B1 --output=avail ... | tail -1` on W10 returns a path ("N:\dev\fork\build."), int() fails. The W10 smoke for passfit_w10 used the regress cell w10reg-ink2m-12k instead (answered, rows 48625/48626). Fix pending: parse the free bytes on Windows (PowerShell Get-PSDrive or the last numeric field).

@@ -219,6 +219,20 @@ def refused_pass_ran(log_text):
     return ""
 
 
+SPLIT_OFF = "dense split needs two GPUs"
+
+def split_missing(args, log_text):
+    """the log line that says a split the row forced (--moe dense-split=1) was turned off at load, or '' (2026-12-16: a probe left CUDA0 out, so every
+    forced GLM split cell ran one card and its off/auto A/B compared one card with one card)"""
+    if not re.search(r"dense-split=1\b", args or "") or not log_text:
+        return ""
+    i = log_text.find(SPLIT_OFF)
+    if i < 0:
+        return ""
+    j = log_text.rfind("\n", 0, i) + 1
+    k = log_text.find("\n", i)
+    return log_text[j:k if k >= 0 else None][:200]
+
 def draft_missing(args, log_text):
     """the log line that says the draft the row asked for is not running, or '' (a row without draft args: '')"""
     if not draft_asked(args) or not log_text:

@@ -272,6 +272,24 @@ try:
                 if isinstance(m_.get("content"), str): m_["content"] = f"(run {r})\n" + m_["content"]
                 elif isinstance(m_.get("content"), list) and m_["content"] and "text" in m_["content"][0]: m_["content"][0]["text"] = f"(run {r})\n" + m_["content"][0]["text"]
                 body_ = json.dumps(j_).encode()
+            if r == 1 and os.environ.get("PERF_GROW") and engine != "strata":   # run.py --grow --grow-rep K: the prompt in doubling turns (32, 64 ... tokens, ~4 characters each, cached
+                # prefix) before run 1, each size K times; repeats differ only at the new chunk's start (run.py's bench --grow, chat content or prompt text)
+                K_ = max(1, int(os.environ["PERF_GROW"])); g_ = json.loads(body_); g_["n_predict"] = 1; g_["max_tokens"] = 1; g_["cache_prompt"] = True
+                m_ = (g_.get("messages") or [None])[-1]
+                chat_ = bool(m_ and isinstance(m_.get("content"), str))
+                src_ = m_["content"] if chat_ else g_.get("prompt") if isinstance(g_.get("prompt"), str) else None
+                steps_, sz_, prev_ = [], 32, 0
+                while src_ and sz_ * 4 < len(src_):
+                    for j_ in range(K_):
+                        t_ = src_[: sz_ * 4] if j_ == K_ - 1 else src_[:prev_] + f"/* {j_} */" + src_[prev_ + 7: sz_ * 4]
+                        if chat_: m_["content"] = t_
+                        else: g_["prompt"] = t_
+                        try: tm_ = json.loads(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(g_).encode(), headers={"Content-Type": "application/json"}), timeout=7200).read()).get("timings") or {}
+                        except Exception as e_: log(f"grow: turn failed ({e_})"); src_ = None; break
+                        steps_.append((tm_.get("prompt_n"), round(tm_.get("prompt_ms") or 0.0, 1)))
+                    prev_, sz_ = sz_ * 4, sz_ * 2
+                log(f"grow: {len(steps_)} turns (new tokens, ms): {steps_}")
+                REQ_POS[0] = os.path.getsize(os.path.join(run, "server.log"))
             cut_end_ = False
             cut_s = float(os.environ.get("PERF_CUT") or 0) if engine != "strata" else 0.0   # run.py --cut-max/--cut-at (user 2026-12-05: "cut runs on w10 too"): as run.py cut_request
             if cut_s:

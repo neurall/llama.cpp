@@ -1,2 +1,2 @@
 name,model,n,test,tokens,args,extra
-qwen4-calibration-2k-prompt,qwen4,1,pf2k1k,64,,
+bonsai27-calibration-2k-prompt,bonsai27,1,pf2k1k,64,,

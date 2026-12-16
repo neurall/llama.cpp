@@ -7732,7 +7732,7 @@ def cmd_build(a):
         ssh = ["ssh", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=120", host]
         with open(log, "w") as lf:
             _ca = (f'set "CUDA_ARCHS={a.cuda_archs.replace(",", ";")}"& set "CUDA_SFX={cuda_module_suffix(a.cuda_archs)}"& ') if getattr(a, "cuda_archs", None) else ""
-            if getattr(a, "kernel_files", False): _ca = 'set "CUDA_ARCHS=75-virtual"& set "CUDA_SFX="& set "CUDA_FLAGS=-Xcicc -O0"& '   # host only: the kernels are files (nv/<arch>/*.fatbin)   # per-architecture ggml-cuda-<sfx>.dll (winbuild-rel.bat)
+            if getattr(a, "kernel_files", False): _ca = 'set "CUDA_ARCHS=75-virtual"& set "CUDA_SFX="& set "CUDA_FLAGS=-Xcicc -O1"& '   # host only: the kernels are files (nv/<arch>/*.fatbin)   # per-architecture ggml-cuda-<sfx>.dll (winbuild-rel.bat)
             cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q origin {ref} && git checkout -q -f {rev} && {_ca}call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
                    f" && (if not exist N:\\dev\\fork\\build mkdir N:\\dev\\fork\\build) && (if not exist N:\\dev\\fork\\build\\{name} mkdir N:\\dev\\fork\\build\\{name}) && xcopy /q /y /e N:\\dev\\fork\\build\\rel-cuda134-clang\\* N:\\dev\\fork\\build\\{name}\\"
                    f" & (copy /y N:\\dev\\fork\\build\\admit-pin-b12353-10d6c1e5c\\*140*.dll N:\\dev\\fork\\build\\{name}\\ >nul 2>&1) & echo PKG_OK {short}")   # the VC runtime DLLs of an old build, when it is still there: the release zip takes them from the b11214 zip anyway
@@ -15951,7 +15951,7 @@ if __name__ == "__main__":
     bd = sp.add_parser("build", help="dev build (default), --release (archives in REL_OUT, DEVBUILDS/NAME = the archives unpacked) or --stock (upstream recipe) of a worktree (--tree) or a commit (--commit), then the regress cell; --machine pc3 builds on the W10 laptop")
     bd.add_argument("name", nargs="?", help="directory under DEVBUILDS (not for --stock)")
     bd.add_argument("--fa-quants", default=None, help="CUDA FA K-V type pairs to compile (GGML_CUDA_FA_QUANTS), e.g. f16-f16,q8_0-q8_0: a dev build iterating on the FA kernel compiles ~2 of 12 pairs (the MMA instances are most of a rebuild); cells on other KV types then lack their kernels. Default: the tree's list")
-    bd.add_argument("--kernel-files", action="store_true", help="host-only CUDA module (ggml-cuda.dll / libggml-cuda.so): device code is compute_75 PTX at -O0, minutes to build; the kernels come from nv/<arch>/*.fatbin beside it (kfile-fork.cpp)")
+    bd.add_argument("--kernel-files", action="store_true", help="host-only CUDA module (ggml-cuda.dll / libggml-cuda.so): device code is compute_75 PTX at -Xcicc -O1 (-O0 breaks __dp4a: "unsupported operation"), about 6x faster than a real architecture; the kernels come from nv/<arch>/*.fatbin beside it (kfile-fork.cpp)")
     bd.add_argument("--cuda-archs", default=None, help="CMAKE_CUDA_ARCHITECTURES for this build (comma list, e.g. 86-real): the CUDA module is renamed libggml-cuda-<sm86>.so, a per-architecture module the loader picks by the cards (cuda-score-fork.cu)")
     bd.add_argument("--release", action="store_true", help="the release recipe and packaging (was hcf/lrel/build.sh RELEASE=1); with --machine pc3 the Windows zip")
     bd.add_argument("--pack", action="store_true", help="--machine pc3 --release: also the Windows zips (CUDA, then Vulkan + HIP): only for a real release, a dev build keeps the binaries in N:\\NAME")

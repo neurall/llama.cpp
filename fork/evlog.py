@@ -262,7 +262,8 @@ def flusher(every=60):
 def after_run(d):
     """run.py calls this with every stored run while the event log is on (-ev): the biggest process's logs (the server; probes leave small ones) go into
     token_times.db; kept as /dev/shm/evlog-last.tsv + evk-last.tsv for --html, every other log of the run deleted (RAM)"""
-    fs = [f for f in glob.glob("/dev/shm/evlog-*.tsv") + glob.glob("/dev/shm/evk-*.tsv") if not f.endswith("-last.tsv")]
+    # only the logs a process wrote under its own pid: a cell's named trace (--env EVKERN_FILE=/dev/shm/evk-<name>.tsv) is not ours to store or delete
+    fs = [f for f in glob.glob("/dev/shm/evlog-*.tsv") + glob.glob("/dev/shm/evk-*.tsv") if re.search(r"/ev(log|k)-\d+\.tsv$", f)]
     if not fs: return
     size = defaultdict(int)
     for f in fs: size[re.search(r"-(\d+)\.tsv$", f).group(1)] += os.path.getsize(f)

@@ -24,8 +24,12 @@ IFS=, read -ra vis <<< "${CUDA_VISIBLE_DEVICES:-0,1}"; gpus=$(seq -s, 0 $((${#vi
 # a model Strata prepared from our GGUF (strata install --gguf-dir) starts by its name: its launch refuses the file path ("not a model size Strata knows")
 case "$(basename "$model")" in
     Qwen4-35B-A3B-UD-IQ4_XS-*) mpick=(--family qwen4-35b-a3b --model ud-iq4_xs) ;;
+    Inkling-2-Mini-GSQ-RCO-IQ3_S*) mpick=(--family inkling-2-mini --model gsq-rco-iq3_s) ;;
+    Qwen3.6-35B-A3B-UD-Q4_K_XL*) mpick=(--family qwen36 --model ud-q4_k_xl) ;;
     *) mpick=(--model-path "$model") ;;
 esac
+# -balanced: Strata on its own Qwen4 pack (strata-engine/Qwen4-35B-A3B-Strata Balanced, .strata + PLE), what a Strata user on a 24 GB card runs; our arm stays on the GGUF
+[[ $arm == *-balanced && $(basename "$model") == Qwen4-35B-A3B-* ]] && mpick=(--family qwen4-35b-a3b --model balanced)
 args=(--yes --no-tui "${mpick[@]}" --gpu "$gpus" --context 32k --parallel 1 --vision off --tune skip --access local --port "$port" --no-api-key --data-dir /p/bw/sh/models)
 case "$arm" in
     *-plain) args+=(--kv fp16 --drafting off --mtp off) ;;
