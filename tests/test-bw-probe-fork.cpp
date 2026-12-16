@@ -6,13 +6,14 @@
 //     (ggml_backend_tensor_set_async + ggml_backend_synchronize, as fork/iobench/uploadbench.cpp); the cards at once start together on a barrier
 //   VRAM, per GPU: the memory-speed probe (llama_moe_vram_probe_gbs_fork) against the faster of a ggml copy kernel and the backend's own
 //     device-to-device copy, 256 MiB, bytes read plus written
-//   RAM read: the machine probe (llama_moe_ram_probe_gbs_fork) against a sequential read of 1 GiB by 1/4, 1/2, 3/4 and all hardware threads, started
-//     together on a barrier, the fastest
+//   RAM read: the engine's probe (llama_moe_ram_probe_gbs_fork) against a second run of the same code (src/llama-ramprobe-fork.h: 1 GiB by 1/4, 1/2,
+//     3/4 and all hardware threads, started on a barrier, the fastest): the exported call measures what the engine measures, and it repeats
 // PC1 2026-11-17 (2x RTX 3090, PCIe 4.0 x16): the Vulkan link probe read 15.0-15.7 GB/s (a synchronous write into BAR-mapped VRAM is a CPU copy), the
 // stream 26.7 on both cards and both queues; CUDA 26.7 both ways.
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "../src/llama-gpu-probe-fork.h"
+#include "../src/llama-ramprobe-fork.h"
 
 #include <algorithm>
 #include <atomic>
@@ -138,41 +139,10 @@ static double vram_reference(ggml_backend_dev_t d, ggml_backend_t be) {
     return std::max(kernel, copy);
 }
 
-// a sequential read of 1 GiB by 1/4, 1/2, 3/4 and all hardware threads, started together on a barrier: the fastest
-static double ram_reference() {
-    const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
-    std::vector<uint64_t> buf(((size_t) 1 << 30) / 8, 1);
-    double best = 0.0;
-    for (unsigned nt : { hw / 4, hw / 2, hw * 3 / 4, hw }) {
-        nt = std::max(1u, nt);
-        for (int pass = 0; pass < 3; ++pass) {
-            std::atomic<unsigned> ready{0};
-            std::atomic<bool> go{false};
-            std::atomic<uint64_t> sink{0};
-            std::vector<std::thread> th;
-            for (unsigned i = 0; i < nt; ++i) {
-                th.emplace_back([&, i] {
-                    const size_t a = buf.size() / nt * i, b = i + 1 == nt ? buf.size() : buf.size() / nt * (i + 1);
-                    ready.fetch_add(1);
-                    while (!go.load(std::memory_order_acquire)) {}
-                    uint64_t x = 0;
-                    for (size_t k = a; k < b; ++k) { x += buf[k]; }
-                    sink += x;
-                });
-            }
-            while (ready.load() < nt) {}
-            const double t0 = now_s();
-            go.store(true, std::memory_order_release);
-            for (auto & t : th) { t.join(); }
-            best = std::max(best, (double) (buf.size() * 8) / (now_s() - t0) / 1e9);
-        }
-    }
-    return best;
-}
 
 int main() {
     ggml_backend_load_all();
-    check("RAM", "read", llama_moe_ram_probe_gbs_fork(), ram_reference());
+    check("RAM", "read", llama_moe_ram_probe_gbs_fork(), ram_read_probe_fork());   // one code (llama-ramprobe-fork.h): the engine's call against a second run
 
     std::vector<std::vector<ggml_backend_dev_t>> by_reg;   // the GPUs of each backend
     std::vector<ggml_backend_reg_t> regs;
