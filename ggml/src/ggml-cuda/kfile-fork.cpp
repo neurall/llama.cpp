@@ -9,7 +9,7 @@
 // definition in the module is a duplicate), and a static runtime works as well.
 // Registration is held until the End call; by then the .cu file's kernel names are known, kernels/nv/kernels.idx (matched in an
 // OS-neutral form: Windows mangles int64_t / size_t as x / y, Linux as l / m) names the source that holds
-// them, and kernels/nv/<arch>/<source>.fatbin of every architecture folder present is registered in place of the embedded image, then the
+// them, and kernels/nv/<arch>/<source>.fatbin of the architectures of the cards present is registered in place of the embedded image (at ggml_kf_flush_fork), then the
 // held calls are replayed against the real handle. No kernels/nv folder, no index entry or no file: the embedded image, as before.
 // Runs inside the module's static initialization (on Windows under the loader lock): file reads only, no CUDA call.
 
@@ -26,6 +26,8 @@
 #include <vector>
 
 #include "../ggml-module-dir-fork.h"
+
+#include <cuda_runtime_api.h>
 
 // the runtime's registration calls (crt/host_runtime.h; the pointer arguments of the launch bounds are opaque here)
 extern "C" {
@@ -93,11 +95,6 @@ struct kfiles {
         if (!on) {
             fprintf(stderr, "ggml-cuda: kernel folder %s unused (%zu architecture folders, %zu names in kernels.idx): the embedded images\n",
                     nv.string().c_str(), archs.size(), names.size());
-        }
-        if (on) {
-            std::string a;
-            for (const std::string & x : archs) { a += (a.empty() ? "" : ",") + x; }
-            fprintf(stderr, "ggml-cuda: kernels from %s (%s; %zu names indexed)\n", nv.string().c_str(), a.c_str(), names.size());
         }
     }
 
@@ -209,6 +206,30 @@ kfiles & files() {
     return k;
 }
 
+// the architecture folder whose cubins run on a card of compute capability major.minor: an arch-specific folder (sm120a) only on its exact
+// capability, a plain one (sm86) on any card of its major with an equal or higher minor (SASS runs forward within a major); the closest wins, "" for none
+std::string pick_arch_folder(const std::vector<std::string> & folders, int major, int minor) {
+    std::string best;
+    int         best_minor = -1;
+    for (const std::string & f : folders) {
+        if (f.size() < 4 || f.compare(0, 2, "sm") != 0) continue;
+        const bool   specific = !isdigit((unsigned char) f.back());
+        const std::string d   = f.substr(2, f.size() - 2 - (specific ? 1 : 0));
+        if (d.size() < 2 || d.find_first_not_of("0123456789") != std::string::npos) continue;
+        const int fmaj = atoi(d.substr(0, d.size() - 1).c_str()), fmin = d.back() - '0';
+        if (fmaj != major || fmin > minor || (specific && fmin != minor)) continue;
+        if (fmin > best_minor || (fmin == best_minor && specific)) { best = f; best_minor = fmin; }
+    }
+    return best;
+}
+
+std::vector<tu *> & pending() {   // .cu files registered at static initialization, waiting for ggml_kf_flush_fork
+    static std::vector<tu *> p;
+    return p;
+}
+
+void finish(tu * t);
+
 }  // namespace
 
 extern "C" {
@@ -244,7 +265,43 @@ void ggml_kf_register_fatbin_end(void ** h) {
         __cudaRegisterFatBinaryEnd(h);
         return;
     }
-    tu *              t   = (tu *) h;
+    pending().push_back((tu *) h);   // registered at ggml_kf_flush_fork, when the cards are known (no CUDA call here: on Windows this runs under the loader lock)
+}
+
+// the cards' architectures pick the kernel folders (only those files are read), then every held .cu file is registered. Called by ggml_cuda_init before
+// any other CUDA use; a module loaded but never initialized registers nothing
+void ggml_kf_flush_fork() {
+    static bool done = false;
+    if (done || !files().on) {
+        return;
+    }
+    done = true;
+    kfiles & k = files();
+    int      n = 0;
+    std::vector<std::string> use;
+    std::string              said;
+    if (cudaGetDeviceCount(&n) == cudaSuccess) {
+        for (int d = 0; d < n; d++) {
+            int maj = 0, min = 0;
+            cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, d);
+            cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, d);
+            const std::string f = pick_arch_folder(k.archs, maj, min);
+            said += (said.empty() ? "" : ", ") + std::string("CUDA") + std::to_string(d) + " " + std::to_string(maj) + "." + std::to_string(min) + ": " + (f.empty() ? "none" : f);
+            if (!f.empty() && std::find(use.begin(), use.end(), f) == use.end()) use.push_back(f);
+        }
+    }
+    k.archs = use;
+    fprintf(stderr, "ggml-cuda: kernels from %s (%s; %zu names indexed)\n", k.nv.string().c_str(), said.c_str(), k.names.size());
+    for (tu * t : pending()) {
+        finish(t);
+    }
+    pending().clear();
+}
+
+}  // extern "C"
+
+namespace {
+void finish(tu * t) {
     void *            w   = t->wrapper;
     const std::string src = files().source_of(*t);
     if (!src.empty()) {
@@ -275,9 +332,14 @@ void ggml_kf_register_fatbin_end(void ** h) {
     }
     __cudaRegisterFatBinaryEnd(t->real);
 }
+}  // namespace
 
+extern "C" {
 void ggml_kf_unregister_fatbin(void ** h) {
-    __cudaUnregisterFatBinary(files().on ? ((tu *) h)->real : h);
+    void ** r = files().on ? ((tu *) h)->real : h;
+    if (r) {   // a .cu file never flushed was never registered
+        __cudaUnregisterFatBinary(r);
+    }
 }
 
 }  // extern "C"
