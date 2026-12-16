@@ -133,7 +133,7 @@ if (CUDAToolkit_FOUND)
                             )
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
-    set_target_properties(ggml-cuda PROPERTIES LINKER_LANGUAGE CUDA)   # fork: kfile-fork.cpp would make it a C++ link, which misses the CUDA library folder (cudart.lib, W10)
+    set_target_properties(ggml-cuda PROPERTIES LINKER_LANGUAGE CUDA CUDA_RUNTIME_LIBRARY Shared)   # fork: kfile-fork.cpp would make it a C++ link (no CUDA library folder on W10); the shared runtime, as kfile-fork.cpp defines the registration calls the static one also holds
 
     # fork: the module's own architecture list for its ggml_backend_score (cuda-score-fork.cu), on that file only: a per-architecture
     # module (libggml-cuda-sm86.so) is picked by the cards it runs natively
