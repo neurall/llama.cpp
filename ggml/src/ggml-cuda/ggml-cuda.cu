@@ -5154,6 +5154,7 @@ struct ggml_cuda_stream_rec_fork {
     std::vector<std::vector<int>> members;
 };
 static std::mutex g_cuda_stream_rec_mtx;
+extern "C" GGML_API bool ggml_backend_dry_fork(void);   // ggml-backend.cpp: the preheat's dry calls (declared where used)
 static std::map<std::pair<int, const void *>, ggml_cuda_stream_rec_fork> g_cuda_stream_recs;
 static std::vector<cudaEvent_t> g_cuda_stream_events[GGML_CUDA_MAX_DEVICES];   // 0: a chunk's start, s: side stream s's join, GGML_STREAMS_MAX + k: behind the chunk's unit k
 static_assert(Q8R_LANES >= GGML_STREAMS_MAX, "a q8 reuse lane per stream of the plan: a slot written on one stream is never read from another");
@@ -5907,7 +5908,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
         int    cur = -1;             // the launch under way, as an index into the plan (-1: none)
     } sp;
     ggml_cuda_stream_rec_fork rec_new;
-    const bool rec_on = ggml_cuda_streams_fork() > 0;
+    const bool rec_on = ggml_cuda_streams_fork() > 0 && !ggml_backend_dry_fork();   // fork: a dry call (the preheat) leaves no stream note behind
     cuda_ctx->curr_stream_no = 0;   // a call that ended in an exception may have left the side stream set
     const auto sp_event = [&](size_t k) -> cudaEvent_t {
         std::vector<cudaEvent_t> & ev = g_cuda_stream_events[cuda_ctx->device];
@@ -6508,8 +6509,52 @@ static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgr
     throw ggml_cuda_oom{device, 0, "room for a kernel loaded on its first use", -2.0};   // -2: nothing of this graph ran (llama_context::decode takes the call back as never run)
 }
 
+// fork: a dry call (the preheat, ggml_backend_dry_fork): the graph is captured on the stream and thrown away. Capture loads every kernel it records and runs
+// none (PC1 CUDA0 2026-12-16, CUDA_MODULE_LOADING=LAZY, 64 big kernels: capture +2 MiB of CUDA's own memory, the same as their real launch; a launch of the
+// captured graph afterwards +0), so the preheat loads exactly the kernels of the run's shapes and leaves no data, no CUDA graph and no stream note behind. A
+// graph with a node that waits on the host (ggml_cuda_graph_check_compability) cannot be captured: it is skipped and counted.
+static std::atomic<int> g_cuda_dry_skipped_fork{0};   // graphs not captured (said once)
+static enum ggml_status ggml_cuda_dry_capture_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph) {
+    if (!ggml_cuda_graph_check_compability(cgraph)) {
+        if (g_cuda_dry_skipped_fork.fetch_add(1) == 0) {
+            GGML_LOG_WARN("%s: CUDA%d: a graph of %d nodes waits on the host, its kernels load at its first real call\n", __func__, cuda_ctx->device, cgraph->n_nodes);
+        }
+        return GGML_STATUS_SUCCESS;
+    }
+    ggml_cuda_kernel_load_guard_fork(cuda_ctx->device, cgraph);
+    {
+        std::lock_guard<std::mutex> lock(ggml_cuda_lock);
+        ggml_cuda_lock_counter.fetch_add(1, std::memory_order_relaxed);
+    }
+    CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
+    bool ok = true;
+    try {
+        ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, false, false, ggml_cuda_graph_get_key(cgraph));
+    } catch (const ggml_cuda_oom &) {
+        ok = false;   // no room for a temporary: the kernels recorded before it are loaded, the rest load at their first real call
+    }
+    cudaGraph_t g = nullptr;
+    (void) cudaStreamEndCapture(cuda_ctx->stream(), &g);   // an invalidated capture returns no graph and an error, cleared below
+    if (g != nullptr) { (void) cudaGraphDestroy(g); }
+    (void) cudaGetLastError();
+    {
+        std::lock_guard<std::mutex> lock(ggml_cuda_lock);
+        if (ggml_cuda_lock_counter.fetch_sub(1, std::memory_order_relaxed) == 1) {
+            ggml_cuda_lock_cv.notify_all();
+        }
+    }
+    if (!ok && g_cuda_dry_skipped_fork.fetch_add(1) == 0) {
+        GGML_LOG_WARN("%s: CUDA%d: a graph of %d nodes found no room for a temporary, its later kernels load at its first real call\n", __func__, cuda_ctx->device, cgraph->n_nodes);
+    }
+    return GGML_STATUS_SUCCESS;
+}
+
 static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    if (ggml_backend_dry_fork()) {
+        ggml_cuda_set_device(cuda_ctx->device);
+        return ggml_cuda_dry_capture_fork(cuda_ctx, cgraph);
+    }
     const uint64_t ev_c0 = GGML_EV_ON(GGML_EV_SCHED) ? ggml_evlog_now() : 0;   // dev (-ev sched): the host time of the check, then of the run/capture/launch
 
     ggml_cuda_set_device(cuda_ctx->device);

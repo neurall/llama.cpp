@@ -1389,9 +1389,19 @@ enum ggml_status ggml_backend_graph_compute(ggml_backend_t backend, struct ggml_
     return err;
 }
 
+// fork: the preheat's dry calls (user 2026-12-16: "preheat exists just so we know what kernels to load"). While on, a GPU backend records its graph's kernels
+// without running them (CUDA: a stream capture loads each kernel it records and is thrown away) and a CPU backend computes nothing, so no data moves and the
+// state after the preheat is the state before it. Set with the expert cache's preheat switch (llama_moe_preheat_quiet_fork); declared where used.
+static std::atomic<bool> g_backend_dry_fork{false};
+extern "C" GGML_API void ggml_backend_dry_set_fork(bool on) { g_backend_dry_fork.store(on); }
+extern "C" GGML_API bool ggml_backend_dry_fork(void) { return g_backend_dry_fork.load(std::memory_order_relaxed); }
+
 enum ggml_status ggml_backend_graph_compute_async(ggml_backend_t backend, struct ggml_cgraph * cgraph) {
     GGML_EV_SCOPE(GGML_EV_GRAPH, "graph_compute_async", cgraph->n_nodes);
     GGML_ASSERT(backend);
+    if (ggml_backend_dry_fork() && backend->device != nullptr && ggml_backend_dev_type(backend->device) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+        return GGML_STATUS_SUCCESS;   // fork: dry call, the CPU's part loads no kernel
+    }
     return backend->iface.graph_compute(backend, cgraph);
 }
 

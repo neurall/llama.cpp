@@ -4601,8 +4601,9 @@ done:
     return res;
 }
 
-// fork: the preheat (user 2026-12-15: "count only used kernels ... we need preheat to find them"): real calls of the shapes the run uses, each twice, before
-// request 1, so their kernels and CUDA graphs load now and the expert pool's tail area for CUDA shrinks to what CUDA then holds (room_area_shrink) instead
+// fork: the preheat (user 2026-12-15: "count only used kernels ... we need preheat to find them"): dry calls of the shapes the run uses before request 1
+// (2026-12-16: the GPU records each graph without running it, the CPU computes nothing, so request 1 finds the state of a run without the preheat; real
+// calls left qni4 12k 37% slower on every later request), so their kernels load now and the expert pool's tail area for CUDA shrinks to what CUDA then holds (room_area_shrink) instead
 // of the startup probe's "every kernel of the build" (W10 Qwen3.8: 961 MiB kept, 38 used). The sizes come from the expert cache (none without its tail area).
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap);   // llama-moecache-fork.cpp (no header edit)
 LLAMA_API void llama_moe_preheat_quiet_fork(bool on);   // llama-moecache-fork.cpp: the calls' token-0 routing is not counted as heat
