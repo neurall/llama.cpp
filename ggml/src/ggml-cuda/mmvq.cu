@@ -496,6 +496,9 @@ static void ggml_cuda_mul_mat_vec_q_impl(
             ne11 >= 1 && ne11 <= PTQ1_0_PT_MAX_COLS && ne00 % QK_PTQ1_0 == 0 &&
             fusion_local.x_scale == nullptr && fusion_local.gate_scale == nullptr &&
             fusion_local.shared_up == nullptr && fusion_local.shared_gate == nullptr && fusion_local.shared_dst == nullptr &&
+            // fork: the kernel applies neither the fused epilogue nor the GLU output's q8_1 copy for the next matvec, and reads one matrix (no multi);
+            // those go the generic path (Bonsai 27B with them taken here: "The capital of France is" -> "an? No, ...", 2026-12-16)
+            (!fusion || (!fusion->epi && !fusion->q8_out && !fusion->q8_cnt)) && !multi &&
             (fusion_local.gate == nullptr || fusion_local.glu_op == GGML_GLU_OP_SWIGLU || fusion_local.glu_op == GGML_GLU_OP_GEGLU) &&
             (ne11 == 1 || (fusion_local.gate == nullptr && fusion_local.x_bias == nullptr && fusion_local.gate_bias == nullptr)) &&
             ptq1_0_pt_smem_bytes(ne00 / QK_PTQ1_0, ne11, ne01, fusion_local.gate != nullptr) <=
