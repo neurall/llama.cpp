@@ -573,6 +573,14 @@ static void test_compute_known() {
     report("none known: -1, not 0", ppx_compute_known(0.0, 0.0, 0.0) == -1.0);
 }
 
+static void test_dec_fixed_known() {
+    printf("the decode chain's fixed part a call is priced with: learned, else the measured graph host time, never a silent 0 before its first call\n");
+    report("learned wins", ppx_dec_fixed_known(30000.0, 120000.0) == 30000.0);
+    report("a learned 0 stays 0 (it was measured)", ppx_dec_fixed_known(0.0, 120000.0) == 0.0);
+    report("not learned yet: the graph host time (Qwen3.8 qn_iq4xs log: graph_us 124501)", ppx_dec_fixed_known(-1.0, 124501.0) == 124501.0);
+    report("neither known: 0", ppx_dec_fixed_known(-1.0, 0.0) == 0.0);
+}
+
 static void test_cap_with_entries() {
     printf("the stream pass cap with further chunk entries: smaller, on the step, and 0 when under the least pass (never a pass the pool was not shown to hold)\n");
     report("no further entries: the pool cap", ppx_cap_with_entries(4096, 1e5, 0, 4096, 64) == 4096);
@@ -753,6 +761,7 @@ int main(int argc, char ** argv) {
     test_missing_rate_not_free();
     test_bisect_cells();
     test_compute_known();
+    test_dec_fixed_known();
     test_cap_with_entries();
     test_refused_pass();
     test_rising_floor();

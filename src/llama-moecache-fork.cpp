@@ -22707,6 +22707,7 @@ static double              g_pp_dec_ratio = 0.0;
 // The time is now three parts, each learned from the calls it dominates (llama_moe_cache_pp_decide_fork): the misses x g_pp_dec_ratio (calls where the misses
 // dominate), the 4-token chunks' weight reads x g_pp_dec_kc (calls where the chunks dominate), and a fixed part per pass g_pp_dec_f (the least any call left over).
 static double              g_pp_dec_kc    = 1.0;    // measured over calculated chunk reads (0.05 to 64)
+double llama_lm_graph_us_fork();   // llama-context.cpp: host time of a prompt graph build + launch (declared where used)
 static double              g_pp_dec_f     = -1.0;   // the decode chain's fixed part per pass (us), -1 = no call measured yet
 static double              g_pp_dec_chunk = 0.0;    // the call being decided: its chunks' calculated weight reads (us)
 static unsigned long long pp_self_read_bytes() {
@@ -24445,7 +24446,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
             }
         }
     }
-    const double dec_r = g_pp_dec_ratio > 0.0 ? g_pp_dec_ratio : 1.0, dec_f = std::max(0.0, g_pp_dec_f);
+    const double dec_r = g_pp_dec_ratio > 0.0 ? g_pp_dec_ratio : 1.0, dec_f = ppx_dec_fixed_known(g_pp_dec_f, llama_lm_graph_us_fork());   // not 0 before the first decode-chain call
     auto de_at = [&](double nn, double d0) { return dec_f + d0 * dec_r + std::max(chunk_at(nn) * g_pp_dec_kc, comp_at(nn)); };
     auto ot_at = [&](double nn) { return std::max(Ts, comp_at(nn)); };
     g_pp_dec_chunk = chunk_at(n);

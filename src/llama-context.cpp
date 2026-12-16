@@ -274,6 +274,7 @@ static thread_local uint32_t g_pass_cap_fork = 0;       // decode() runs the res
 void llama_memory_recurrent_no_compute_fork(bool on);    // llama-memory-recurrent.cpp: the next seq_rm takes back a pass whose graph never ran
 // layer-major's graph_us: a prompt graph's host cost (build, placement, inputs, up to its compute) measured in process_ubatch, a running mean of the last ~8
 static std::atomic<double> g_lm_graph_us{0.0};
+double llama_lm_graph_us_fork() { return g_lm_graph_us.load(std::memory_order_relaxed); }   // llama-moecache-fork.cpp: the decode chain's fixed part before it is learned
 static void lm_graph_us_add(double us) { const double o = g_lm_graph_us.load(std::memory_order_relaxed); g_lm_graph_us.store(o > 0.0 ? o + (us - o) / 8.0 : us, std::memory_order_relaxed); }
 static thread_local bool g_split_sub = false;          // decode() runs one pass of a call sized pass by pass (--moe split-pass=1)
 bool llama_dsplit_in_pass_loop_fork() { return g_split_sub; }   // llama-graph.cpp ds_plan: the pass was sized for all cards by the loop below (graph built on this thread)
