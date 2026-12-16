@@ -7921,8 +7921,11 @@ def cuda_module_suffix(archs):
 
 BUILD_VIRTUAL_X = 0.65   # a -virtual (PTX) target's build time over a real one's when no machine has past rows of both kinds: the nvcc file stamps of the 2026-12-16 arch builds
 # the per-architecture modules of a release, in build order, per machine (`run build nv`; user 2026-12-16): W10 builds no 121a / 103 / 70 (70: CUDA 12 image, rel_image). AMD targets (HIP per generation) go here too
-BUILD_TARGETS = {"nv": {"pc1": ["86-real", "89-real", "75-virtual", "120a-real", "121a-real", "80-virtual", "90-virtual", "103-real", "70-real"],
-                        "pc3": ["89-real", "86-real", "75-virtual", "120a-real", "80-virtual", "90-virtual"]}}
+# real cubins, no PTX: a driver JITs only PTX of its own CUDA version or older ("the provided PTX was compiled with an unsupported toolchain": PC1's
+# 13.0 driver and the 13.4 toolkit's sm75/sm80 PTX, 2026-12-16), and users' drivers lag the toolkit; a cubin runs on any 13.x driver and on newer
+# minors of its major (sm80 on 8.6 / 8.7 / 8.9). B200 (10.0), which sm90 PTX covered, gets its own sm100
+BUILD_TARGETS = {"nv": {"pc1": ["86-real", "89-real", "75-real", "120a-real", "121a-real", "80-real", "90-real", "100-real", "103-real", "70-real"],
+                        "pc3": ["89-real", "86-real", "75-real", "120a-real", "80-real", "90-real", "100-real"]}}
 
 
 def build_archs(args):
@@ -16068,10 +16071,11 @@ if __name__ == "__main__":
         if archs is None: sys.exit(f"run build {tgt}: targets are {', '.join(BUILD_TARGETS)} or one module (sm86, sm75ptx, 86-real)")
         if not archs: sys.exit(f"run build {tgt}: nothing left to build on {mach} after -skip {skip}")
         rev = _git(os.path.dirname(os.path.realpath(__file__)), "rev-parse", "--short=10", commit or "HEAD")   # the commit every cell builds, fixed now: the tree may move while the list runs
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", "build-archs.csv"), "w", newline="") as f:   # not build.csv: the detached list runs `run LIST ...` again, and `run build ...` is this command
+        lname = "build-archs" + ("" if mach == "pc1" else "-" + mach)   # one list per machine: PC1's and W10's run at once
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", lname + ".csv"), "w", newline="") as f:   # not build.csv: the detached list runs `run LIST ...` again, and `run build ...` is this command
             cw = csv.writer(f); cw.writerow(["name", "model", "n", "test", "tokens", "args", "extra"])
             for x in archs: cw.writerow([("rel_" if mach == "pc1" else "relw10_") + cuda_module_suffix(x), "", 1, "build", "", f"--commit {rev} --release --cuda-archs {x} --no-regress", ""])
-        sys.argv = sys.argv[:2] + ["build-archs"] + rest
+        sys.argv = sys.argv[:2] + [lname] + rest
     if len(sys.argv) > 3 and sys.argv[1] == "run" and "-c" in sys.argv[2:-1]:   # `run -c gainers ...` = `run gainers ...`: -c names the campaign list
         i = sys.argv.index("-c", 2); sys.argv[2:i + 2] = [sys.argv[i + 1]] + sys.argv[2:i]
     if len(sys.argv) > 1 and sys.argv[1] in ("sim", "simrec", "runsim"):   # sim replay data (fork/simrec.py): `sim rec` records the truth list's missing rows, `sim [run] MODEL SIZE` replays them from stats.db

@@ -43,9 +43,10 @@ class Targets(unittest.TestCase):
         self.assertEqual(run.rel_image("70-real"), "llama-rel-el8-cu12"); self.assertEqual(run.rel_image("75-virtual"), "llama-rel-el8")   # CUDA 13 builds 7.5 and up
         self.assertNotIn("103-real", run.build_target_archs("nv", "pc1", "103"))
         self.assertNotIn("103-real", run.build_target_archs("nv", "pc1", "sm103"))
-        self.assertEqual(len(run.build_target_archs("nv", "pc1", "103-real,sm75ptx")), 7)
+        self.assertEqual(len(run.build_target_archs("nv", "pc1", "103-real,sm75")), 8)
         self.assertNotIn("121a-real", run.build_target_archs("nv", "pc3"))
-        self.assertNotIn("75-virtual", run.build_target_archs("nv", "pc1", "75"))   # a bare number drops both kinds
+        self.assertNotIn("75-real", run.build_target_archs("nv", "pc1", "75"))   # a bare number drops both kinds
+        self.assertFalse(any("virtual" in a for a in run.build_target_archs("nv", "pc1") + run.build_target_archs("nv", "pc3")))   # no PTX module: drivers JIT only PTX of their own CUDA version
 
     def test_one_module(self):
         self.assertEqual(run.build_target_archs("sm86", "pc1"), ["86-real"])
