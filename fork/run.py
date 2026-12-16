@@ -8309,7 +8309,7 @@ def running_build_lines():
                 for x in nm: archc.setdefault(x[2], [0, 0])[0] += 1
                 for a_ in wa: archc[a_][1] += int(nm[-1][1]) // len(wa)   # W10's share is the same sources for each of its architectures
         for mach, done, n, last in rows:
-            out.append(col(1, HW_LABEL.get(mach, mach)) + " " + cell_frame("kernels", nv_el, build_own_ex(nv_el, None, done / n if n else None), extra=f"  {done}/{n}  {last[:60]}"))
+            out.append(col(1, HW_LABEL.get(mach, mach)) + " " + cell_frame("kernels", nv_el, build_own_ex(nv_el, None, done / n if n else None), extra=f"  {done}/{n}  " + cpu_txt(mach) + f"  {last[:60]}"))
         if rows:
             d_all, t_all = sum(r_[1] for r_ in rows), sum(r_[2] for r_ in rows)
             out.append(col(1, "all") + " " + col(33, "whole run".ljust(LW)) + f" {run_bar(nv_el, build_own_ex(nv_el, None, d_all / t_all if t_all else None), shown=nv_el)}  " + col(33, f"{d_all}/{t_all} kernel files"))
