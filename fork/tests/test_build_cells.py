@@ -62,7 +62,8 @@ class More(unittest.TestCase):
         now = 100 + self.W
         self.assertTrue(run.build_more(idle, 100, now, 200, 30)[0])
         self.assertFalse(run.build_more(idle, now - 10, now, 200, 30)[0])   # the last start is too recent
-        self.assertFalse(run.build_more(idle + [(now, 0.95)], 100, now, 200, 30)[0])   # saturated
+        self.assertFalse(run.build_more([(t, 0.95) for t, _ in idle], 100, now, 200, 30)[0])   # saturated
+        self.assertTrue(run.build_more(idle + [(now, 1.0)], 100, now, 200, 30)[0])   # one busy sample in a quiet window
         go, why = run.build_more(idle, 100, now, 20, 30)
         self.assertFalse(go); self.assertIn("MemAvailable", why)
 

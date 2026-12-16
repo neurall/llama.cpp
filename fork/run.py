@@ -7843,7 +7843,7 @@ def cmd_build(a):
             print(f"build {name}: unit test {t} red side by side (exit {r.returncode}), again alone", flush=True)
             r = _ut(t)[1]
         if r.returncode != 0:
-            bad = [l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l or "failed" in l][:12] or (r.stdout + r.stderr).splitlines()[-3:]   # no check failed: the loader's or the crash's own lines
+            bad = [l for l in (r.stdout + r.stderr).splitlines() if "FAIL" in l or "failed" in l or "error" in l.lower()][:12] or (r.stdout + r.stderr).splitlines()[-3:]   # "error": a CUDA error's own message line (sm75ptx 2026-12-16 lost it)   # no check failed: the loader's or the crash's own lines
             print(f"build {name}: FAILED, unit test {t} is red (exit {r.returncode}), no build is installed" + "".join("\n  " + l[:220] for l in bad), flush=True)
             if tmp:
                 _git(a.repo, "worktree", "remove", "--force", tmp, check=False)
@@ -7957,7 +7957,7 @@ def build_cell_expect(archs, machine, past, done=()):
 
 BUILD_TICK_S = 5   # the build list's status and CPU sample period
 BUILD_IDLE_WINDOW_S = 60   # how long the CPU must stay under-used before one more build starts: a new build's configure and ccache hits take about a minute of little CPU, so the next decision waits that long after each start
-BUILD_CPU_BUSY_MAX = 0.85   # under-used = every sample of the window below this busy share of all CPUs: a build in its compile phase keeps 64 CPUs above 90%, its tail (a few slow nvcc files, links, tests) falls far below
+BUILD_CPU_BUSY_MAX = 0.85   # under-used = the window's mean below this busy share of all CPUs: a build in its compile phase keeps 64 CPUs above 90%, its tail (a few slow nvcc files, links, tests) falls far below
 BUILD_JOBS_MEM_GIB = 24   # RAM one more build's compile jobs take beside its tree: 64 clang++ / ptxas jobs at about 0.35 GiB each; nvcc is bounded machine-wide by the shared slots
 
 
@@ -8012,14 +8012,15 @@ def cpu_txt(key, word="cpu"):
 
 
 def build_more(samples, t_last_start, now, mem_avail, need):
-    """(start one more build cell now?, why): every CPU sample (t, busy share) of the last BUILD_IDLE_WINDOW_S seconds, all after the last start, under
+    """(start one more build cell now?, why): the mean of the CPU samples (t, busy share) of the last BUILD_IDLE_WINDOW_S seconds, all after the last start, under
     BUILD_CPU_BUSY_MAX, and MemAvailable at least what one more build needs (GiB; a 64 nvcc x 8 threads build once ran out of memory)."""
     w = BUILD_IDLE_WINDOW_S
     win = [b for t, b in samples if t >= now - w]
     if now - t_last_start < w or not win: return False, f"the last build started under {w} s ago"
-    if max(win) >= BUILD_CPU_BUSY_MAX: return False, f"CPU busy up to {max(win):.0%} in the last {w} s (saturated at {BUILD_CPU_BUSY_MAX:.0%})"
-    if mem_avail < need: return False, f"CPU busy at most {max(win):.0%}, but MemAvailable {mem_avail:.0f} GiB is under the {need:.0f} GiB one more build needs"
-    return True, f"CPU busy at most {max(win):.0%} over the last {w} s (under {BUILD_CPU_BUSY_MAX:.0%}), MemAvailable {mem_avail:.0f} GiB >= {need:.0f} GiB one more build needs"
+    avg = sum(win) / len(win)   # the window's mean: one busy sample (a link, a burst of short jobs) must not hold the next build back
+    if avg >= BUILD_CPU_BUSY_MAX: return False, f"CPU busy {avg:.0%} on average over the last {w} s (saturated at {BUILD_CPU_BUSY_MAX:.0%})"
+    if mem_avail < need: return False, f"CPU busy {avg:.0%} on average, but MemAvailable {mem_avail:.0f} GiB is under the {need:.0f} GiB one more build needs"
+    return True, f"CPU busy {avg:.0%} on average over the last {w} s (under {BUILD_CPU_BUSY_MAX:.0%}), MemAvailable {mem_avail:.0f} GiB >= {need:.0f} GiB one more build needs"
 
 
 def build_past_rows():
@@ -8865,10 +8866,10 @@ def cell_frame(label, el, ex, total=None, ex_run=None, ex0=0, c=32, extra=""):
 
 
 def build_own_ex(el, ex, f_):
-    """a build's expected total seconds the way a cell's bar takes it (cell_status bar own=True): its own progress (build_log_frac) once it has run 10 s,
-    else the history's expectation, grown to 1.2 x the elapsed time once past it"""
-    if f_ and el > 10: return el / f_
-    return el * 1.2 if ex and el > ex else ex
+    """a build's expected total seconds: the history's expectation, grown to 1.2 x the elapsed time once past it; with no history its own progress
+    (build_log_frac) once it has run 10 s"""
+    if ex: return el * 1.2 if el > ex else ex   # history first: ccache hits make the first objects instant, so the object count runs ahead of the time
+    return el / f_ if f_ and el > 10 else None
 
 
 def cell_status(t0, expect, label, total=None):
