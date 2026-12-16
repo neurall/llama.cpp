@@ -8082,7 +8082,7 @@ def stop_build_cell(name, machine):
     """what a stopped build cell leaves running: its docker container (label fork-build=NAME: the docker client's SIGTERM never reaches the bash in it) and, on W10, the build tree there"""
     cont = subprocess.run(["docker", "ps", "-q", "--filter", f"label=fork-build={name}"], capture_output=True, text=True).stdout.split()
     if cont: subprocess.run(["docker", "kill"] + cont, capture_output=True); print(f"build {name}: {len(cont)} container(s) stopped", flush=True)
-    if machine == "pc3": stop_w10_builds()
+    if machine == "pc3": stop_w10_builds(names=[name])
 
 
 def run_build_list(name, o, rows):
@@ -13607,12 +13607,15 @@ def cmd_dynfill(a):
     kept_kill()   # SIGTERM: the server stores the last request's map as it ends
 
 
-def stop_w10_builds(dry=False):
+def stop_w10_builds(dry=False, names=None):
     """the build on W10: every process tree whose root runs one of the build scripts in N:\\dev\\fork\\llama.cpp\\release-out (winbuild-*.bat, wpkg*.bat:
-    cmake, ninja, clang, nvcc under them), or a cmake --build of a build-rel* tree; taskkill /T per root. Servers and run cells are never matched."""
+    cmake, ninja, clang, nvcc under them), or a cmake --build of a build-rel* tree; taskkill /T per root. Servers and run cells are never matched.
+    names: only the trees of these builds, each under its own scheduled task's script run-build-NAME.bat (w10_detached): stopping one build cell killed
+    every W10 build, another list's relw10_sm86 among them (2026-12-16)"""
     m = machine("pc3")
-    q = ("powershell -NoProfile -c \"Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'release-out\\\\(winbuild|wpkg)[^ ]*\\.bat') "
-         "-or ($_.Name -eq 'cmake.exe' -and $_.CommandLine -match '--build build-rel') } | ForEach-Object { '' + $_.ProcessId + ' ' + $_.ParentProcessId + ' ' + $_.CommandLine }\"")
+    who = ("($_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'run-build-(" + "|".join(re.escape(n) for n in names) + ")\\.bat')") if names else (
+           "($_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'release-out\\\\(winbuild|wpkg)[^ ]*\\.bat') -or ($_.Name -eq 'cmake.exe' -and $_.CommandLine -match '--build build-rel')")
+    q = ("powershell -NoProfile -c \"Get-CimInstance Win32_Process | Where-Object { " + who + " } | ForEach-Object { '' + $_.ProcessId + ' ' + $_.ParentProcessId + ' ' + $_.CommandLine }\"")
     rows = [l.split(None, 2) for l in remote_sh(m, q, 60).splitlines() if l.strip() and l.split()[0].isdigit()]
     pids = {int(r[0]) for r in rows}
     roots = [r for r in rows if int(r[1]) not in pids]   # the outermost match of each tree
@@ -13869,8 +13872,8 @@ def cmd_stop(a):
     print(f"stop: {len(targets)} processes ended; GPU memory in use {used} MiB" + ("" if used is None or used < 800 else "  <-- NOT free"))
     # a stopped `run.py build --machine pc3` is only its PC1 controller: the cmake / ninja / nvcc tree on W10 keeps running and holds the build tree's files,
     # so the next W10 build failed "file in use" (2026-12-16 rel_ptq_w10); stop W10's build tree as stop --builds does
-    if any("build" in procs[p][0] and "pc3" in procs[p][0] for p in targets if procs.get(p)):
-        stop_w10_builds()
+    w10b = [av[av.index("build") + 1] for p in targets if procs.get(p) and "pc3" in (av := procs[p][0]) and "build" in av and av.index("build") + 1 < len(av)]
+    if w10b: stop_w10_builds(names=w10b)   # only these builds' trees: another list's W10 build goes on
     for p in targets:   # a stopped build cell's docker container runs on without its client: stopped by its label fork-build=NAME
         av = procs.get(p, ([], 0))[0]
         k = next((i for i in range(1, min(len(av), 4)) if av[i].endswith("run.py")), None)
