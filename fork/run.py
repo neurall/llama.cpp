@@ -7340,6 +7340,9 @@ def _package_linux(a, W, binp, log):
     if not cv:
         sys.exit(f"release: no CUDA version from nvcc in the image: {(nv.stdout + nv.stderr)[-200:]}")
     N = f"llama-release-b{v.group(1)}-{c.group(1)}-bin-ubuntu-cuda-{cv.group(1)}-x64"; C = "cudart-" + N
+    # a per-arch build packs in its own folder: parallel arch builds of one commit share N, and two finishing together removed each other's files
+    # mid-tar (rel_sm90 beside rel_sm100, 2026-12-16)
+    REL_OUT = os.path.join(globals()["REL_OUT"], a.name) if getattr(a, "cuda_archs", None) else globals()["REL_OUT"]
     os.makedirs(REL_OUT, exist_ok=True)
     for d in (N, C):
         shutil.rmtree(os.path.join(REL_OUT, d), ignore_errors=True); os.makedirs(os.path.join(REL_OUT, d))
@@ -7368,6 +7371,8 @@ def _package_linux(a, W, binp, log):
     for d, arc in ((N, NV), (C, C)):   # the archives, not the build tree: the numbers are the published artifact's
         subprocess.run(["tar", "xzf", os.path.join(REL_OUT, f"{arc}.tar.gz"), "-C", dst, "--strip-components=1"], check=True)
         shutil.rmtree(os.path.join(REL_OUT, d), ignore_errors=True)
+    if REL_OUT != globals()["REL_OUT"]:
+        shutil.rmtree(REL_OUT, ignore_errors=True)   # an arch build's archives are not published: DEVBUILDS/NAME keeps the unpacked files
     _rel_prune()
     return NV, dst
 
