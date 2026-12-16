@@ -1,6 +1,7 @@
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "llama-kv-cache.h"
 #include "llama-fork.h"   // fork API
+#include "llama-kvzone-fork.h"   // KVZ_LEAST_PASS
 #include "ggml-backend-fork.h"   // fork API
 #include "llama-moecache-fork.h"
 #include "../ggml/src/ggml-op-slots-fork.h"   // fork: the cache tags its layer tensors (GGML_FORK_SLOT_KV_ROT)
@@ -1492,7 +1493,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
         const auto & cells = v_cells[seq_to_stream[seq_id]];
         uint32_t csize = kv_tail_cap(cells.size());   // kv-tail: the cells the expert pool can hold (with a floor of experts kept), else all
-        if (kv_tail_on && n_tokens >= 64 && !g_kv_restoring) {   // a prompt ubatch: its pass also needs a prompt graph's lend in front of the KV (llama_moe_cache_kv_tail_cap_n_fork)
+        if (kv_tail_on && n_tokens >= KVZ_LEAST_PASS && !g_kv_restoring) {   // a prompt ubatch (the least prompt pass, llama-kvzone-fork.h): its pass also needs a prompt graph's lend in front of the KV (llama_moe_cache_kv_tail_cap_n_fork)
             csize = (uint32_t) std::min<size_t>(csize, llama_moe_cache_kv_tail_cap_n_fork((void *) this, n_tokens));
         }
 
