@@ -625,6 +625,19 @@ ggml_add_backend(Hexagon)
 ggml_add_backend(ZenDNN)
 ggml_add_backend(OPENVINO)
 
+# fork: `cmake --build BUILD --target ggml-cuda-kernel-files` (or ggml-hip-kernel-files): the kernel files of this tree beside the module
+# (kernels/nv|amd/<arch>/<source> and kernels.idx, as the release ships them; files already there are kept), by scripts/kernel-files.py
+find_package(Python3 COMPONENTS Interpreter QUIET)
+foreach (_ggml_kf_mod ggml-cuda ggml-hip)
+    if (TARGET ${_ggml_kf_mod} AND Python3_Interpreter_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/kernel-files.py)
+        add_custom_target(${_ggml_kf_mod}-kernel-files
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/kernel-files.py ${CMAKE_BINARY_DIR} $<TARGET_FILE_DIR:${_ggml_kf_mod}>
+            DEPENDS ${_ggml_kf_mod}
+            USES_TERMINAL
+            COMMENT "Kernel files of ${_ggml_kf_mod}")
+    endif()
+endforeach()
+
 foreach (target ggml-base ggml)
     target_include_directories(${target} PUBLIC    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include> $<INSTALL_INTERFACE:include>)
     target_compile_features   (${target} PRIVATE c_std_11 cxx_std_17) # don't bump

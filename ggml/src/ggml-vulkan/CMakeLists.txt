@@ -279,6 +279,17 @@ if (Vulkan_FOUND)
         list(APPEND _ggml_vk_generated_shader_files ${_ggml_vk_target_cpp})
     endforeach()
 
+    # fork: the shaders beside the module (kernels/vk), where the loader reads them (vk-kfile-fork.cpp): the build tree runs as the release does
+    if (GGML_VULKAN_KERNEL_FILES)
+        set(_ggml_vk_spv_src ${_ggml_vk_output_dir})
+        if (GGML_VULKAN_KERNEL_SPV_DIR)
+            set(_ggml_vk_spv_src ${GGML_VULKAN_KERNEL_SPV_DIR})
+        endif()
+        add_custom_command(TARGET ggml-vulkan POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory ${_ggml_vk_spv_src} $<TARGET_FILE_DIR:ggml-vulkan>/kernels/vk
+            COMMENT "Vulkan shaders to kernels/vk")
+    endif()
+
     source_group("Vulkan shaders" FILES ${_ggml_vk_shader_files})
     source_group("Generated Vulkan shaders" FILES ${_ggml_vk_generated_shader_files})
 else()
