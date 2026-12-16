@@ -28,6 +28,7 @@ else:
     libs = [f"/libpath:{X}/rocm/lib", "amdhip64.lib", "hipblas.lib", "rocblas.lib", "clang_rt.builtins-x86_64.lib"]
 base += [f"-I{tree}/ggml/src", f"-I{tree}/ggml/include"]
 base += ["-DGGML_KF_HOST_ONLY"]   # kfile-fork.cpp: no embedded images, so kernel files of other device code stop the run with a clear message
+base += [f"-I{os.path.join(os.path.dirname(os.path.abspath(cc)), 'ggml', 'src', 'ggml-cuda' if mode == 'cuda' else 'ggml-hip')}"]   # kf-stamp.h, written by the configure
 
 def one(e):
     o = os.path.join(obj, os.path.basename(e["file"]).rsplit(".", 1)[0] + ".obj")
