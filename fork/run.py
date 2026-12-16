@@ -11021,6 +11021,10 @@ def cmd_calib(a):
         def ask(n):
             if n not in seen: seen[n] = probe(r, n)
             return seen[n]
+        mp_ = config.model(r["model"]); mp_ = sorted(glob.glob(re.sub(r"-\d{5}-of-(\d{5})\.gguf$", r"-*-of-\1.gguf", mp_)) or [mp_])[0]
+        fit, bpt, gib = feasible_ctx(mp_, int(hw_key()[:-1]))
+        pps = [x[0] for x in c.execute("select pp from runs where model=? and test like 'pf%' and cast(ok as integer)=1 and pp is not null order by ts desc limit 20", (os.path.basename(mp_),))]
+        if pps: fit = min(fit, int(statistics.median(pps) * 600))   # time is a resource too: a probe may take 10 minutes of prefill at the speed the model last showed (feedback: no cell over 10-15 min)
         ceil_k = None   # the engine allocates the pass in its pool and knows the free space: its line "this call fits the ceiling N" (tokens of the biggest pass) in the log of a short probe is the one-pass maximum
         y2 = ask(2)
         if y2 and y2[2]:
@@ -11031,12 +11035,10 @@ def cmd_calib(a):
             if cm: ceil_k = max(1, int(int(cm[-1]) / (y2[2] / 2)) )   # nominal k whose prompt has that many tokens (tokens per nominal k from the probe itself)
             if ceil_k: print(col(90, f"{r['model']}: the engine's pass ceiling is {cm[-1]} tokens = {ceil_k}k of this text"), flush=True)
             if ceil_k and not a.nowrite and not a.dry and _eng: ini_set_maxpp(r["model"], int(cm[-1]))   # only the engine's own ceiling line; ubatch / n_ubatch lines of a model that fits the VRAM are the default micro-batch, not a limit   # kept per VRAM next to bestpp
+            if a.ceil and not _eng and not a.nowrite and not a.dry:   # no ceiling line: nothing streams (a dense model, or all experts on the cards), one pass is bounded by memory and prefill time only
+                ini_set_maxpp(r["model"], fit - 2048); print(col(90, f"{r['model']}: no pass ceiling from the engine (nothing streams): {fit - 2048} tokens fit (feasible_ctx minus the answer)"), flush=True)
             if a.ceil: continue   # --ceil: only the engine's ceiling, no search
         elif a.ceil: print(col(31, f"{r['model']}: the probe did not run, no ceiling read")); continue
-        mp_ = config.model(r["model"]); mp_ = sorted(glob.glob(re.sub(r"-\d{5}-of-(\d{5})\.gguf$", r"-*-of-\1.gguf", mp_)) or [mp_])[0]
-        fit, bpt, gib = feasible_ctx(mp_, int(hw_key()[:-1]))
-        pps = [x[0] for x in c.execute("select pp from runs where model=? and test like 'pf%' and cast(ok as integer)=1 and pp is not null order by ts desc limit 20", (os.path.basename(mp_),))]
-        if pps: fit = min(fit, int(statistics.median(pps) * 600))   # time is a resource too: a probe may take 10 minutes of prefill at the speed the model last showed (feedback: no cell over 10-15 min)
         n = ceil_k or max(1, int((fit - 2048) * 0.9 / 1000))   # no static start: the biggest prompt the machine can hold, by arithmetic (feasible_ctx), minus the answer and a margin; ~1.1 tokens per nominal token on the big tokenizers
         print(col(90, f"{r['model']}: KV {bpt} bytes per token, {gib:.0f} GiB for it: {fit} tokens fit (memory, the trained context and 10 minutes of prefill cap it): start at {n}k"), flush=True)
         if ceil_k: n = min(ceil_k, n)   # the engine's pass ceiling is where one pass ends: the search starts there
