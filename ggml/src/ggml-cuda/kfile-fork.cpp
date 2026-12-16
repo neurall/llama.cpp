@@ -167,7 +167,12 @@ struct kfiles {
     bool                                                      on = false;
     std::filesystem::path                                     nv;
     std::vector<std::string>                                  archs;      // the architecture folders present (sm86, sm120a, ...)
-    struct entry { std::string name; std::vector<std::string> srcs; bool ambiguous = false; };   // the name in the files, the sources defining it
+    struct entry {
+        std::string                                  name;              // the name in the files of the index's first folder
+        std::vector<std::string>                     srcs;              // the sources defining it
+        bool                                         ambiguous = false;
+        std::unordered_map<std::string, std::string> in;                // folder -> its own name where it differs (a file built on the other OS: x not l; CUB's _SM_<arch> tag)
+    };
     std::unordered_map<std::string, entry> names;   // keyed by the OS-neutral form (neutral()); two different names with one form: ambiguous
     int                                                       used = 0, embedded = 0;
 
@@ -190,11 +195,17 @@ struct kfiles {
                 archs.push_back(e.path().filename().string());
             }
         }
-        std::ifstream idx(nv / "kernels.idx");   // "rev <commit>": the device code the files are of; then "<source> <symbol name>" per kernel and device variable
+        std::ifstream idx(nv / "kernels.idx");   // "rev <commit>": the device code the files are of; then "<source> <symbol name>" per kernel and device variable,
+                                                 // and "<folder>/<source> <symbol name>" where a folder's file names it otherwise
         std::string   src, name, rev;
         while (idx >> src >> name) {
             if (src == "rev") {
                 rev = name;
+                continue;
+            }
+            const size_t slash = src.find('/');
+            if (slash != std::string::npos) {
+                names[neutral(name)].in[src.substr(0, slash)] = name;
                 continue;
             }
             entry & e = names[neutral(name)];
@@ -506,9 +517,15 @@ void finish(tu * t) {
     }
     t->real = KF_REAL(RegisterFatBinary)(w);
     const bool from_file = w == &t->nw;   // the file's names (Linux mangling) replace this compiler's in every lookup by name
-    auto name_in = [&](const char * n) -> const char * {
+    auto name_in = [&](const char * n) -> const char * {   // the name in the chosen folders' files
         const auto * e = from_file ? files().find(n) : nullptr;
-        return e ? e->name.c_str() : n;
+        if (!e) {
+            return n;
+        }
+        // shortcut: one name per kernel, the first chosen folder's; cards of two folders whose files name a kernel differently (one folder built on
+        // Windows, one on Linux) find it only on the first; build every folder of a source on one OS if such a box shows up
+        const auto it = files().archs.empty() ? e->in.end() : e->in.find(files().archs[0]);
+        return it != e->in.end() ? it->second.c_str() : e->name.c_str();
     };
     for (const fn_reg & f : t->fns) {
         const char * n = name_in(f.device_name);
