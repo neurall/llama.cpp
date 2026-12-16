@@ -89,28 +89,47 @@ static double upload(card & c, int copies) {
 static double upload_alone(card & c) {
     upload(c, 2);   // the first use of the host buffer by this card
     double best = 0.0;
-    for (int r = 0; r < 3; ++r) {
+    for (int r = 0; r < 5; ++r) {   // the best of 5, as the probe
         best = std::max(best, upload(c, 8));
     }
     return best;
 }
 
-// every card of `cards` uploading at once, a thread each, started on a barrier: each card's rate
+// every card of `cards` uploading at once, a thread each: 3 rounds, in each every card uploads copy after copy from a common start until a 100 ms window
+// closes (all cards overlap the whole window); each card's rate in the round with the highest sum, as the probe takes it (other traffic only lowers it)
 static std::vector<double> upload_together(std::vector<card *> & cards) {
-    std::vector<double> rate(cards.size(), 0.0);
-    std::atomic<size_t> ready{0};
-    std::atomic<bool>   go{false};
+    std::vector<double> rate(cards.size(), 0.0), cur(cards.size(), 0.0);
+    std::atomic<size_t> ready{0}, finished{0};
+    std::atomic<int>    round{-1};
+    std::atomic<bool>   stop{false};
+    const int rounds = 3;
     std::vector<std::thread> th;
     for (size_t i = 0; i < cards.size(); ++i) {
         th.emplace_back([&, i] {
             upload(*cards[i], 1);
             ready.fetch_add(1);
-            while (!go.load()) { std::this_thread::yield(); }
-            rate[i] = upload(*cards[i], 16);
+            for (int r = 0; r < rounds; ++r) {
+                while (round.load() < r) { std::this_thread::yield(); }
+                int copies = 0;
+                const double t0 = now_s();
+                while (!stop.load()) { upload(*cards[i], 1); ++copies; }
+                cur[i] = (double) copies * UP_BYTES / (now_s() - t0) / 1e9;
+                finished.fetch_add(1);
+            }
         });
     }
     while (ready.load() < cards.size()) { std::this_thread::yield(); }
-    go.store(true);
+    double best = -1.0;
+    for (int r = 0; r < rounds; ++r) {
+        stop.store(false);
+        round.store(r);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        stop.store(true);
+        while (finished.load() < cards.size() * (size_t) (r + 1)) { std::this_thread::yield(); }
+        double sum = 0.0;
+        for (double x : cur) { sum += x; }
+        if (sum > best) { best = sum; rate = cur; }
+    }
     for (auto & t : th) { t.join(); }
     return rate;
 }

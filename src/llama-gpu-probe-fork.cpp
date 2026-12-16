@@ -255,7 +255,7 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
         ggml_tensor * big   = ggml_new_tensor_1d(c.ctx, GGML_TYPE_I8, (int64_t) PROBE_BYTES);
         ggml_tensor * small = ggml_new_tensor_1d(c.ctx, GGML_TYPE_I8, (int64_t) LAT_BYTES);
         if (c.alloc(gpus[i])) {
-            out[i].h2d_gbs = bulk_gbs(big, h.ptr, 2);
+            out[i].h2d_gbs = bulk_gbs(big, h.ptr, 5);   // the best of 5: another program's traffic only slows a copy down, never speeds it up
             out[i].lat_us  = latency_us(small, h.ptr);
         }
     }
@@ -285,9 +285,14 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
     const size_t n = gpus.size();
     if (conc) { conc->assign((size_t) 1 << n, std::vector<double>(n, 0.0)); }
     for (unsigned mask = 1; mask < ((unsigned) 1 << n); ++mask) {
-        std::vector<double> rate(n, 0.0);
-        std::atomic<bool> go{false};
-        std::atomic<int>  ready{0};   // threads that finished their set-up and warm-up: the start is a real barrier, not a sleep
+        // CONC_ROUNDS rounds; in each, every member uploads copy after copy from a common start until the window closes, so the cards overlap for the whole
+        // window (one timed shot each let a card that finished first leave the others uploading alone, read as their shared rate: 113% of a reference,
+        // 2026-12-16). The round with the highest sum counts: other traffic only lowers it
+        constexpr int CONC_ROUNDS = 3;
+        constexpr int64_t CONC_WINDOW_US = 25000;
+        std::vector<double> rate(n, 0.0), cur(n, 0.0);
+        std::atomic<int>  ready{0}, round{-1}, finished{0};
+        std::atomic<bool> stop{false};
         int               want = 0;
         std::vector<std::thread> th;
         for (size_t i = 0; i < n; ++i) {
@@ -301,17 +306,32 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
                 ggml_backend_t be = ok ? backend_of(big) : nullptr;
                 if (ok) { upload(be, big, h.ptr, PROBE_BYTES); }   // warm-up
                 ready.fetch_add(1);   // (also when the allocation failed, so the barrier cannot hang)
-                if (!ok) { return; }
-                while (!go.load()) { std::this_thread::yield(); }
-                const int reps = 4;
-                const int64_t t0 = ggml_time_us();
-                upload(be, big, h.ptr, PROBE_BYTES, reps);
-                rate[i] = (double) PROBE_BYTES * reps / 1e3 / (double) std::max<int64_t>(1, ggml_time_us() - t0);
+                for (int r = 0; r < CONC_ROUNDS; ++r) {
+                    while (round.load() < r) { std::this_thread::yield(); }
+                    if (ok) {
+                        int64_t copies = 0;
+                        const int64_t t0 = ggml_time_us();
+                        while (!stop.load()) { upload(be, big, h.ptr, PROBE_BYTES); ++copies; }
+                        cur[i] = (double) PROBE_BYTES * (double) copies / 1e3 / (double) std::max<int64_t>(1, ggml_time_us() - t0);
+                    }
+                    finished.fetch_add(1);
+                }
                 if (be) { ggml_backend_free(be); }
             });
         }
         while (ready.load() < want) { std::this_thread::yield(); }
-        go.store(true);
+        double best_sum = -1.0;
+        for (int r = 0; r < CONC_ROUNDS; ++r) {
+            stop.store(false);
+            std::fill(cur.begin(), cur.end(), 0.0);
+            round.store(r);
+            std::this_thread::sleep_for(std::chrono::microseconds(CONC_WINDOW_US));
+            stop.store(true);
+            while (finished.load() < want * (r + 1)) { std::this_thread::yield(); }
+            double sum = 0.0;
+            for (double x : cur) { sum += x; }
+            if (sum > best_sum) { best_sum = sum; rate = cur; }
+        }
         for (auto & t : th) { t.join(); }
         if (conc) { (*conc)[mask] = rate; }
         if (mask == ((unsigned) 1 << n) - 1) { for (size_t i = 0; i < n; ++i) { out[i].h2d_conc_gbs = rate[i]; } }
