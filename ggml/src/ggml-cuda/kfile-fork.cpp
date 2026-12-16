@@ -88,9 +88,13 @@ struct kfiles {
         if (off && strcmp(off, "0") == 0) {
             return;
         }
-        nv = std::filesystem::path(module_dir()) / "kernels" / "nv";
+        const std::string dir = module_dir();
+        nv = std::filesystem::path(dir) / "kernels" / "nv";
         std::error_code ec;
         if (!std::filesystem::is_directory(nv, ec)) {
+            if (std::filesystem::is_directory(std::filesystem::path(dir) / "kernels", ec) || (off && strcmp(off, "debug") == 0)) {
+                fprintf(stderr, "ggml-cuda: no kernel folder %s: the embedded images\n", nv.string().c_str());
+            }
             return;
         }
         for (const auto & e : std::filesystem::directory_iterator(nv, ec)) {
@@ -107,6 +111,10 @@ struct kfiles {
             e.srcs.push_back(src);   // a name in several sources: templates and tables each .cu file compiles for itself
         }
         on = !archs.empty() && !names.empty();
+        if (!on) {
+            fprintf(stderr, "ggml-cuda: kernel folder %s unused (%zu architecture folders, %zu names in kernels.idx): the embedded images\n",
+                    nv.string().c_str(), archs.size(), names.size());
+        }
         if (on) {
             std::string a;
             for (const std::string & x : archs) { a += (a.empty() ? "" : ",") + x; }
