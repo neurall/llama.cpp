@@ -129,6 +129,7 @@ if (CUDAToolkit_FOUND)
     ggml_add_backend_library(ggml-cuda
                              ${GGML_HEADERS_CUDA}
                              ${GGML_SOURCES_CUDA}
+                             kfile-fork.cpp   # fork: kernels from nv/<arch>/<source>.fatbin beside the module
                             )
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
