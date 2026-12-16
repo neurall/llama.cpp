@@ -264,7 +264,8 @@ extern "C" {
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_F8_E4M3 = 43,
         GGML_TYPE_TBQ3_0  = 44, // fork: 3-bit Lloyd-Max KV blocks after TurboQuant (ggml-tbq-fork.h), rotated rows only
-        GGML_TYPE_COUNT   = 45,
+        GGML_TYPE_PTQ1_0  = 143, // ternary, group 128 (PR 29672: the id is in PrismML's GGUF files)
+        GGML_TYPE_COUNT   = 144,
     };
 
     // [TAG_GGML_PREC]
@@ -321,6 +322,7 @@ extern "C" {
         GGML_FTYPE_MOSTLY_Q1_0    = 27, // except 1d tensors
         GGML_FTYPE_MOSTLY_Q2_0    = 28, // except 1d tensors
         GGML_FTYPE_MOSTLY_F8_E4M3 = 29, // except 1d tensors
+        GGML_FTYPE_MOSTLY_PTQ1_0  = 129, // except 1d tensors
     };
 
     // available tensor operations:

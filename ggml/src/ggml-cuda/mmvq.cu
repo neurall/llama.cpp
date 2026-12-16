@@ -1,4 +1,5 @@
 #include "mmvq-impl-fork.cuh"
+#include "mmvq-ptq1_0.cuh"
 
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ1_M);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ1_S);
@@ -13,6 +14,7 @@ extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_MXFP4);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_NVFP4);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q1_0);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q2_0);
+extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_PTQ1_0);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q2_K);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q3_K);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q4_0);
@@ -61,6 +63,12 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
     if (!ggml_is_quantized(type)) {
         return false;
     }
+#if !defined(GGML_USE_HIP)
+    // PTQ1_0 has an MMQ path only with Turing+ MMA, which is faster from 8 columns up.
+    if (type == GGML_TYPE_PTQ1_0 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING) {
+        return ne11 <= 7;
+    }
+#endif // !defined(GGML_USE_HIP)
     // k-quants cost more to decode and mvq redoes that per column, so MMQ wins sooner.
     // Only list quant-types MMQ supports, others would fall back to cuBLAS.
     if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_ADA_LOVELACE) {
@@ -217,6 +225,12 @@ static void mul_mat_vec_q_switch_type(
     switch (type_x) {
         case GGML_TYPE_Q1_0:
             mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_Q1_0>
+                (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
+                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
+                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
+            break;
+        case GGML_TYPE_PTQ1_0:
+            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_PTQ1_0>
                 (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
                  nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
                  nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
@@ -476,6 +490,29 @@ static void ggml_cuda_mul_mat_vec_q_impl(
     }
 
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
+    // PTQ1_0, plain 2D, up to 8 columns: dedicated kernel that decodes each weight block once for all columns
+    // and reads planar-transposed activations (mmvq-ptq1_0.cuh). Only the fusions it implements.
+    if (ptq1_0_pt_enabled() && src0->type == GGML_TYPE_PTQ1_0 && !ids && ne12 == 1 && ne13 == 1 &&
+            ne11 >= 1 && ne11 <= PTQ1_0_PT_MAX_COLS && ne00 % QK_PTQ1_0 == 0 &&
+            fusion_local.x_scale == nullptr && fusion_local.gate_scale == nullptr &&
+            fusion_local.shared_up == nullptr && fusion_local.shared_gate == nullptr && fusion_local.shared_dst == nullptr &&
+            (fusion_local.gate == nullptr || fusion_local.glu_op == GGML_GLU_OP_SWIGLU || fusion_local.glu_op == GGML_GLU_OP_GEGLU) &&
+            (ne11 == 1 || (fusion_local.gate == nullptr && fusion_local.x_bias == nullptr && fusion_local.gate_bias == nullptr)) &&
+            ptq1_0_pt_smem_bytes(ne00 / QK_PTQ1_0, ne11, ne01, fusion_local.gate != nullptr) <=
+                ggml_cuda_info().devices[ggml_cuda_get_device()].smpb) {
+        ggml_cuda_pool_alloc<char> src1_pt(ctx.pool(), ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1);
+        const int64_t s11 = src1->nb[1] / ts_src1;
+        const int64_t s12 = src1->nb[2] / ts_src1;
+        const int64_t s13 = src1->nb[3] / ts_src1;
+        quantize_row_q8_1_ptq1_0_pt_cuda(src1->data, src1->type, src1_pt.get(), ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
+
+        const bool done = mul_mat_vec_ptq1_0_pt_switch(
+            src0->data, src1_pt.get(), fusion_local, dst_d, ne00, ne01, ne11,
+            src0->nb[1] / ts_src0, ne10_padded / QK8_1, dst->nb[1] / ts_dst, 1, 1, stream);
+        GGML_ASSERT(done);
+        return;
+    }
+
     const size_t q8_bytes = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1;
     ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool());
     char * src1_q8 = nullptr;
