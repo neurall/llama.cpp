@@ -6115,7 +6115,7 @@ def cmd_nvkernels(a):
         for s, f in zip(srcs, fbs):
             open(os.path.join(d, os.path.basename(s)[:-3] + ".fatbin"), "wb").write(f)
         print(f"{b}: {len(fbs)} kernel files, {sum(map(len, fbs)) >> 20} MiB in {d}", flush=True)
-    nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d)
+    nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d, nv_kernel_stamp(cc))
     nv_kernels_zip(os.path.abspath(a.out))
 
 
@@ -6254,7 +6254,7 @@ def cmd_nvbuild(a):
         with subprocess.Popen(ssh + [sub], stdout=subprocess.PIPE) as pr:
             subprocess.run(["tar", "-xf", "-", "-C", os.path.dirname(nv)], stdin=pr.stdout, check=True)
         print(f"nvbuild: W10's kernel files copied into {nv}", flush=True)
-    nv_kernel_index(nv, os.path.join(nv, f"sm{next(x for x in archs if rel_image(x) == rel_image(None))}"))   # the index from an architecture both machines built
+    nv_kernel_index(nv, os.path.join(nv, f"sm{next(x for x in archs if rel_image(x) == rel_image(None))}"), nv_kernel_stamp(cc))   # the index from an architecture both machines built
     nv_kernels_zip(os.path.abspath(a.out))
 
 
@@ -6274,9 +6274,17 @@ def elf_symbol_names(blob):
     return out
 
 
-def nv_kernel_index(nv, d):
-    """kernels/nv/kernels.idx, lines "<source> <kernel name>": the loader in ggml-cuda (kfile-fork.cpp) finds a .cu file's kernel file by the names it registers.
+def nv_kernel_stamp(cc):
+    """the device code stamp of the build tree whose compile_commands.json (cc) compiled the kernel files: kf-stamp.txt, written by its configure (ggml-cuda/CMakeLists.txt)"""
+    try: return open(os.path.join(os.path.dirname(os.path.abspath(cc)), "ggml", "src", "ggml-cuda", "kf-stamp.txt")).read().strip()
+    except OSError: return ""
+
+
+def nv_kernel_index(nv, d, stamp):
+    """kernels/nv/kernels.idx: "rev <stamp>" (the loader loads no files of other device code), then lines "<source> <kernel name>": the loader in ggml-cuda
+    (kfile-fork.cpp) finds a .cu file's kernel file by the names it registers.
     Kernel names do not depend on the architecture or the OS; the cubins are unpacked from one architecture folder (cuobjdump in the release image)"""
+    if not stamp: sys.exit(f"kernels.idx: no device code stamp (kf-stamp.txt): configure the build tree again")
     with tempfile.TemporaryDirectory(dir="/p/bw/data") as t:
         subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{d}:/k:ro", "-v", f"{t}:/o", "-w", "/o", rel_image(None), "bash", "-c",
                         "for f in /k/*.fatbin; do cuobjdump -xelf all $f >/dev/null; done"], check=True, capture_output=True)
@@ -6284,7 +6292,7 @@ def nv_kernel_index(nv, d):
         for f in sorted(glob.glob(os.path.join(t, "*.cubin"))):
             src = os.path.basename(f).split(".")[0]
             lines += [f"{src} {k}" for k in sorted(elf_symbol_names(open(f, "rb").read()))]
-    open(os.path.join(nv, "kernels.idx"), "w").write("\n".join(lines) + "\n")
+    open(os.path.join(nv, "kernels.idx"), "w").write(f"rev {stamp}\n" + "\n".join(lines) + "\n")
     print(f"{nv}/kernels.idx: {len(lines)} kernel and variable names", flush=True)
 
 
