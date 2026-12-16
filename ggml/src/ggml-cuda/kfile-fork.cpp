@@ -25,12 +25,7 @@
 #include <unordered_map>
 #include <vector>
 
-#ifdef _WIN32
-#    define WIN32_LEAN_AND_MEAN
-#    include <windows.h>
-#else
-#    include <dlfcn.h>
-#endif
+#include "../ggml-module-dir-fork.h"
 
 // the runtime's registration calls (crt/host_runtime.h; the pointer arguments of the launch bounds are opaque here)
 extern "C" {
@@ -58,23 +53,6 @@ struct tu {                     // one .cu file's registration, held until its E
     std::vector<char>    img;   // the image the runtime got: it keeps the pointer for lazy loading, so it lives as long as the process
 };
 
-std::string module_dir() {
-#ifdef _WIN32
-    HMODULE h = nullptr;
-    char    path[MAX_PATH] = {};
-    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR) &module_dir, &h) ||
-        !GetModuleFileNameA(h, path, MAX_PATH)) {
-        return "";
-    }
-    return std::filesystem::path(path).parent_path().string();
-#else
-    Dl_info info{};
-    if (!dladdr((void *) &module_dir, &info) || !info.dli_fname) {
-        return "";
-    }
-    return std::filesystem::path(info.dli_fname).parent_path().string();
-#endif
-}
 
 struct kfiles {
     bool                                                      on = false;
@@ -89,7 +67,7 @@ struct kfiles {
         if (off && strcmp(off, "0") == 0) {
             return;
         }
-        const std::string dir = module_dir();
+        const std::string dir = ggml_module_dir_fork();
         nv = std::filesystem::path(dir) / "kernels" / "nv";
         std::error_code ec;
         if (!std::filesystem::is_directory(nv, ec)) {
@@ -126,8 +104,8 @@ struct kfiles {
     // the OS-neutral form of a mangled name: int64_t and size_t are long / unsigned long on Linux (l, m) and long long / unsigned long long on
     // Windows (x, y), the only difference between the two compilers' names of one kernel (sm89 modules of W10 and Linux, 2026-12-16).
     // Replacing every x and y also touches identifiers, the same way on both sides, so equal forms still mean the same kernel
-    // Two build-specific parts are taken out as well: the 8-digit hash nvcc puts in the names of file-local kernels (_GLOBAL__N__<hash>, _INTERNAL_<hash>:
-    // it follows the source path, so it differs between the build trees), and CUB's versioned namespace with the target architecture
+    // Two build-specific parts are taken out as well: the 8-digit hashes nvcc puts in the names of file-local kernels (_GLOBAL__N__<hash>_<n>_<file>_cu_<hash>,
+    // _INTERNAL_ likewise: they follow the source path and content, so they differ between the build trees), and CUB's versioned namespace with the target architecture
     // (<length>_V_300403_SM_750 in a compute_75 host build, SM_890 in the sm89 file), whose length prefix changes with it.
     static std::string neutral(std::string n) {
         for (char & c : n) {
@@ -136,6 +114,10 @@ struct kfiles {
         for (const char * tag : { "_GLOBAL__N__", "_INTERNAL_" }) {
             for (size_t p = n.find(tag); p != std::string::npos; p = n.find(tag, p + 1)) {
                 for (size_t i = p + strlen(tag); i < n.size() && i < p + strlen(tag) + 8 && isxdigit((unsigned char) n[i]); i++) {
+                    n[i] = '0';
+                }
+                const size_t c = n.find("_cu_", p);   // <tag><hash>_<length>_<file>_cu_<hash>: the second one follows the file's content
+                for (size_t i = c + 4; c != std::string::npos && c < p + 80 && i < n.size() && i < c + 12 && isxdigit((unsigned char) n[i]); i++) {
                     n[i] = '0';
                 }
             }
