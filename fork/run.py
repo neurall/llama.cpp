@@ -6240,6 +6240,7 @@ def cmd_nvbuild(a):
                 if nv_fatbin_stale(o): jobs.append(f"cd {shlex.quote(e['directory'])} && " + shlex.join(nv_fatbin_command(e["command"], x, o)))
         print(f"nvbuild: {len(jobs)} kernel files to compile in {img} ({len(ents)} sources x {sum(rel_image(x) == img for x in archs)} architectures, {cc})", flush=True)
         if not jobs: continue
+        open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", "nvbuild-pc1.log"), "w").write("\n".join(j.rsplit(" -o ", 1)[1].strip("'") for j in jobs) + "\n")   # the live frame's progress
         with tempfile.NamedTemporaryFile("w", dir=nv, suffix=".jobs", delete=False) as f: f.write("\0".join(jobs) + "\0")
         rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", img, "bash", "-c",
                              f"xargs -0 -P {build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"]).returncode
@@ -8262,6 +8263,7 @@ def running_build_lines():
     if time.time() - BUILD_LINES[0] < 10: return BUILD_LINES[1]
     here = os.path.dirname(os.path.abspath(__file__)); out = []; past = None
     hms = lambda x: "?" if x is None else f"{int(x // 3600)}:{int(x % 3600 // 60):02d}:{int(x % 60):02d}"
+    nv_el = None
     for d in os.listdir("/proc"):
         if not d.isdigit(): continue
         try:
@@ -8270,6 +8272,7 @@ def running_build_lines():
             pav = open(f"/proc/{ppid}/cmdline", "rb").read().split(b"\0")
         except OSError: continue
         i = next((k for k in range(1, min(len(av), 4)) if av[k].endswith("run.py")), None)
+        if i is not None and av[i + 1:i + 2] == ["nvbuild"]: nv_el = time.time() - os.stat(f"/proc/{d}").st_mtime; continue
         if i is None or av[i + 1:i + 2] != ["build"] or len(av) < i + 3 or av[i + 2].startswith("-"): continue
         if b"jobs" in pav[2:4]: continue   # a build cell: its list's frame shows it
         bn = av[i + 2]; a_ = " ".join(av[i + 3:])
@@ -8282,6 +8285,18 @@ def running_build_lines():
         ex = build_cell_expect(build_archs(a_), mach, past)
         out.append(cell_frame("build-" + bn, el, build_own_ex(el, ex, f_), extra=f"  {build_archs(a_) or 'default archs'}  " + (obj if f_ is not None else "configuring")
                    + "  " + col(1, HW_LABEL.get(mach, mach)) + " " + cpu_txt(mach) + ("  build " + cpu_txt("build:" + bn) if mach == "pc1" else "") + col(90, f"  (pid {d}, outside any list)")))
+    # kernel files (run.py nvbuild, user 2026-12-16 "i wanna see both builds cells on pc1 and w10"): PC1's share from the files its job list names that are
+    # newer than the list, W10's from the [n/m] lines of its ninja log (nvbuild-w10-<commit>.log, followed while W10 compiles)
+    lg = os.path.join(here, "bench", "logs", "nvbuild-pc1.log")
+    if nv_el is not None and os.path.exists(lg):
+        t0 = os.path.getmtime(lg); outs = open(lg).read().split()
+        done = sum(1 for o in outs if os.path.exists(o) and os.path.getmtime(o) >= t0)
+        f_ = done / len(outs) if outs else None
+        out.append(cell_frame("kernels-nv", nv_el, build_own_ex(nv_el, None, f_), extra=f"  {done}/{len(outs)} kernel files  " + col(1, HW_LABEL.get("pc1", "pc1")) + " " + cpu_txt("pc1")))
+    for wl in sorted(glob.glob(os.path.join(here, "bench", "logs", "nvbuild-w10-*.log")), key=os.path.getmtime)[-1:]:
+        if time.time() - os.path.getmtime(wl) > 120 or "NVW10_OK" in open(wl, errors="replace").read(): continue
+        f_, obj = build_log_frac(wl); el = time.time() - os.stat(wl).st_ctime
+        out.append(cell_frame("kernels-nv", el, build_own_ex(el, None, f_), extra=f"  {obj if f_ is not None else 'starting'}  " + col(1, HW_LABEL.get("pc3", "pc3")) + " " + cpu_txt("pc3")))
     BUILD_LINES[:] = [time.time(), out]
     return out
 
