@@ -168,10 +168,10 @@ struct kfiles {
     std::filesystem::path                                     nv;
     std::vector<std::string>                                  archs;      // the architecture folders present (sm86, sm120a, ...)
     struct entry {
-        std::string                                  name;              // the name in the files of the index's first folder
-        std::vector<std::string>                     srcs;              // the sources defining it
-        bool                                         ambiguous = false;
-        std::unordered_map<std::string, std::string> in;                // folder -> its own name where it differs (a file built on the other OS: x not l; CUB's _SM_<arch> tag)
+        std::vector<std::string>                     srcs, names;       // the sources defining it and the name in each source's file of the index's first folder
+        bool                                         ambiguous = false; // two names of one form in one source: two kernels, not one
+        std::unordered_map<std::string, std::string> in;                // "<folder>/<source>" -> that file's own name where it differs (built on the other OS:
+                                                                        // x not l; CUB's _SM_<arch> tag)
     };
     std::unordered_map<std::string, entry> names;   // keyed by the OS-neutral form (neutral()); two different names with one form: ambiguous
     int                                                       used = 0, embedded = 0;
@@ -205,13 +205,17 @@ struct kfiles {
             }
             const size_t slash = src.find('/');
             if (slash != std::string::npos) {
-                names[neutral(name)].in[src.substr(0, slash)] = name;
+                names[neutral(name)].in[src] = name;
                 continue;
             }
             entry & e = names[neutral(name)];
-            e.ambiguous |= !e.name.empty() && e.name != name;
-            e.name = name;
-            e.srcs.push_back(src);   // a name in several sources: templates and tables each .cu file compiles for itself
+            const auto it = std::find(e.srcs.begin(), e.srcs.end(), src);
+            if (it != e.srcs.end()) {
+                e.ambiguous |= e.names[it - e.srcs.begin()] != name;
+                continue;
+            }
+            e.srcs.push_back(src);   // a name in several sources: templates and tables each .cu file compiles for itself; sources built on
+            e.names.push_back(name); // different OSes spell it differently (x, l), so each keeps its own
         }
         // files of other device code: same kernel names, other parameter layouts (wrong results, not an error), so the embedded images
         if (rev != GGML_KF_REV && !(off && strcmp(off, "any") == 0)) {
@@ -524,8 +528,12 @@ void finish(tu * t) {
         }
         // shortcut: one name per kernel, the first chosen folder's; cards of two folders whose files name a kernel differently (one folder built on
         // Windows, one on Linux) find it only on the first; build every folder of a source on one OS if such a box shows up
-        const auto it = files().archs.empty() ? e->in.end() : e->in.find(files().archs[0]);
-        return it != e->in.end() ? it->second.c_str() : e->name.c_str();
+        const auto in = e->in.find(files().archs[0] + "/" + src);
+        if (in != e->in.end()) {
+            return in->second.c_str();
+        }
+        const auto it = std::find(e->srcs.begin(), e->srcs.end(), src);
+        return it != e->srcs.end() ? e->names[it - e->srcs.begin()].c_str() : n;
     };
     for (const fn_reg & f : t->fns) {
         const char * n = name_in(f.device_name);
