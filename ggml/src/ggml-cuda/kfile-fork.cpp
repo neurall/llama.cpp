@@ -205,7 +205,7 @@ struct kfiles {
         // files of other device code: same kernel names, other parameter layouts (wrong results, not an error), so the embedded images
         if (rev != GGML_KF_REV && !(off && strcmp(off, "any") == 0)) {
             fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s: the embedded images (GGML_CUDA_KERNEL_FILES=any loads them anyway)\n",
-                    nv.string().c_str(), rev.empty() ? "unknown" : rev.substr(0, 10).c_str(), *GGML_KF_REV ? std::string(GGML_KF_REV).substr(0, 10).c_str() : "unknown");
+                    nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
             return;
         }
         on = !archs.empty() && !names.empty();

@@ -9,6 +9,11 @@ execute_process(COMMAND git rev-parse --path-format=absolute --git-path logs/HEA
 if (EXISTS "${GGML_KF_HEAD}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GGML_KF_HEAD}")
 endif()
+# the options the device code itself reads (#if in the kernels: GGML_CUDA_NO_FA, GGML_HIP_NO_MMQ_MFMA, QK_TBQ3_FORK); the others (FORCE_MMQ, graphs,
+# VMM, peer copy, NCCL) only steer host code, and FA_QUANTS picks sources, which kernels.idx covers
+if (GGML_KF_REV)
+    set(GGML_KF_REV "${GGML_KF_REV}-fa${GGML_CUDA_FA}-mfma${GGML_HIP_MMQ_MFMA}-tbq${GGML_TBQ3_QK}")
+endif()
 if (NOT GGML_KF_REV)
     message(WARNING "${CMAKE_CURRENT_SOURCE_DIR}: no device code stamp (git log failed in ${GGML_KF_ROOT}): kernel files load only with GGML_CUDA_KERNEL_FILES=any")
 endif()
