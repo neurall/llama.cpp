@@ -6116,6 +6116,7 @@ def cmd_nvkernels(a):
             open(os.path.join(d, os.path.basename(s)[:-3] + ".fatbin"), "wb").write(f)
         print(f"{b}: {len(fbs)} kernel files, {sum(map(len, fbs)) >> 20} MiB in {d}", flush=True)
     nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d)
+    nv_kernels_zip(os.path.abspath(a.out))
 
 
 def nv_fatbin_command(cmd, arch, out):
@@ -6144,6 +6145,10 @@ def nv_kernels_zip(out):
     """OUT/kernels-nv-all.zip: every architecture's kernel files and kernels.idx in one release asset, unpacked beside the program (user 2026-12-16: "distribute one
     all kernels.zip as well"). Stored, not deflated: the fatbins are compressed by nvcc already"""
     import zipfile
+    want = [f"sm{re.match(r'[0-9]+[af]?', t).group(0)}" for t in BUILD_TARGETS["nv"]["pc1"]]
+    counts = {w: len(glob.glob(os.path.join(out, "kernels", "nv", w, "*.fatbin"))) for w in want}
+    if len(set(counts.values())) != 1 or not min(counts.values()):   # written once every release architecture is complete (user: "once all is done")
+        print(f"kernels-nv-all.zip: not yet, kernel files per architecture {counts}", flush=True); return
     z = os.path.join(out, "kernels-nv-all.zip"); tmp = z + ".part"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as f:
         for p_ in sorted(glob.glob(os.path.join(out, "kernels", "nv", "**", "*"), recursive=True)):
