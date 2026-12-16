@@ -7448,6 +7448,8 @@ def _linux_modules(W, log):
             sys.exit(f"release: {script} FAILED (exit {rc}), log {log}" + "".join("\n  " + e[:220] for e in errs))
         print(f"release: {os.path.basename(lib)} built in {time.time() - t0:.0f} s", flush=True)
         out.append(os.path.join(W, lib))
+        if script == "build-vk.sh":   # its shaders as kernel files: kernels/vk/<shader>.spv, shared by the Linux and Windows zips
+            kv = os.path.join("/p/bw/data/relpack", "kernels", "vk"); shutil.rmtree(kv, ignore_errors=True); shutil.copytree(os.path.join(W, "build-linux-vk", "kernels-vk"), kv)
     return out
 
 
