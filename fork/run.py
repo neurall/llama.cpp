@@ -6199,7 +6199,7 @@ def nv_w10_start(srcs, archs, rev, jobs):
         subprocess.run(ssh + [f"if not exist {stage}\\nv mkdir {stage}\\nv"], capture_output=True)
         for x in archs: subprocess.run(ssh + [f"if not exist {stage}\\nv\\sm{x} mkdir {stage}\\nv\\sm{x}"], capture_output=True)
         subprocess.run(["scp", "-q", os.path.join(td, "build.ninja"), f"{host}:{stage.replace(chr(92), '/')}/build.ninja"], check=True)
-    cmd = f"call N:\\vs\\VC\\Auxiliary\\Build\\vcvars64.bat >nul 2>&1 && ninja -C {stage} -j {jobs} && echo NVW10_OK"   # a number: w10_detached doubles every %
+    cmd = f"(if not exist N:\\tmp mkdir N:\\tmp) & set TEMP=N:\\tmp& set TMP=N:\\tmp& call N:\\vs\\VC\\Auxiliary\\Build\\vcvars64.bat >nul 2>&1 && ninja -C {stage} -j {jobs} && echo NVW10_OK"   # nvcc's big temp files on N:, not C: (a detached task keeps the user's C: TEMP)   # a number: w10_detached doubles every %
     out = {}
     def go():
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", f"nvbuild-w10-{rev[:10]}.log"), "w") as lf: out["log"] = w10_detached(host, ssh, cmd, lf, f"nvbuild-{rev[:10]}")
