@@ -133,6 +133,11 @@ if (CUDAToolkit_FOUND)
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
 
+    # fork: the module's own architecture list for its ggml_backend_score (cuda-score-fork.cu), on that file only: a per-architecture
+    # module (libggml-cuda-sm86.so) is picked by the cards it runs natively
+    string(REPLACE ";" "," GGML_CUDA_ARCHS_FORK "${CMAKE_CUDA_ARCHITECTURES}")
+    set_source_files_properties(cuda-score-fork.cu PROPERTIES COMPILE_DEFINITIONS "GGML_CUDA_ARCHS_FORK=\"${GGML_CUDA_ARCHS_FORK}\"")
+
     if (GGML_CUDA_GRAPHS)
         add_compile_definitions(GGML_CUDA_USE_GRAPHS)
     endif()
