@@ -8302,9 +8302,11 @@ def running_build_lines():
             if time.time() - os.path.getmtime(wl) < 300 or nm: rows.append(("pc3", int(nm[-1][0]) if nm else 0, int(nm[-1][1]) if nm else 0, int(nm[-1][1]) if nm else 0))
         for mach, done, n, tot in rows:
             f_ = done / n if n else None; ex = build_own_ex(nv_el, None, f_)
-            wex = build_own_ex(nv_el, None, done / tot if tot else None)
             out.append(col(1, HW_LABEL.get(mach, mach)) + " " + cell_frame("kernels-nv", nv_el, ex, extra=f"  {done}/{n} kernel files  " + cpu_txt(mach)))
-            out.append(col(1, HW_LABEL.get(mach, mach)) + " " + col(33, "whole run".ljust(LW)) + f" {run_bar(nv_el, wex, shown=nv_el)}  " + col(33, f"{done}/{tot}"))
+        if rows:   # one whole-run line over both machines (user: "whole run the same 21% ?": per machine it repeated W10's single cell)
+            d_all, t_all = sum(r_[1] for r_ in rows), sum(r_[3] for r_ in rows)
+            wex = build_own_ex(nv_el, None, d_all / t_all if t_all else None)
+            out.append(col(1, "+".join(HW_LABEL.get(r_[0], r_[0]) for r_ in rows)) + " " + col(33, "whole run".ljust(LW)) + f" {run_bar(nv_el, wex, shown=nv_el)}  " + col(33, f"{d_all}/{t_all} kernel files"))
     BUILD_LINES[:] = [time.time(), out]
     return out
 
