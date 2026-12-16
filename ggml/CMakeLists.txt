@@ -229,7 +229,13 @@ option(GGML_VULKAN_DEBUG                    "ggml: enable Vulkan debug output"  
 option(GGML_VULKAN_MEMORY_DEBUG             "ggml: enable Vulkan memory debug output"         OFF)
 option(GGML_VULKAN_SHADER_DEBUG_INFO        "ggml: enable Vulkan shader debug info"           OFF)
 option(GGML_VULKAN_VALIDATE                 "ggml: enable Vulkan validation"                  OFF)
-option(GGML_VULKAN_KERNEL_FILES             "ggml: Vulkan shaders as kernel files (kernels/vk/*.spv beside the module), not embedded" ON)    # fork: the build copies them beside the module
+# fork: kernel files only where a folder beside the module exists (shared Windows/Linux builds); Android, Apple and static builds embed the shaders as upstream
+if ((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND BUILD_SHARED_LIBS)
+    set(GGML_VULKAN_KERNEL_FILES_DEFAULT ON)
+else()
+    set(GGML_VULKAN_KERNEL_FILES_DEFAULT OFF)
+endif()
+option(GGML_VULKAN_KERNEL_FILES             "ggml: Vulkan shaders as kernel files (kernels/vk/*.spv beside the module), not embedded" ${GGML_VULKAN_KERNEL_FILES_DEFAULT})    # fork: the build copies them beside the module
 option(GGML_VULKAN_RUN_TESTS                "ggml: run Vulkan tests"                          OFF)
 set   (GGML_VULKAN_SPIRV_INCLUDE_DIR "" CACHE PATH "ggml: override the SPIRV-Headers include directory")
 option(GGML_WEBGPU                          "ggml: use WebGPU"                                OFF)
