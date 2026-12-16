@@ -119,7 +119,7 @@ static __global__ void cpy_scalar_transpose(const char * cx, char * cdst, const 
         nb12, nb13);
 }
 
-static __device__ void cpy_blck_q8_0_f32(const char * cxi, char * cdsti) {
+__device__ void cpy_blck_q8_0_f32(const char * cxi, char * cdsti) {
     float * cdstf = (float *)(cdsti);
 
 #pragma unroll
@@ -132,7 +132,7 @@ static __device__ void cpy_blck_q8_0_f32(const char * cxi, char * cdsti) {
 }
 
 template<dequantize_kernel_t dequant, int qk>
-static __device__ void cpy_blck_q_f32(const char * cxi, char * cdsti) {
+__device__ void cpy_blck_q_f32(const char * cxi, char * cdsti) {
     float * cdstf = (float *)(cdsti);
 
 #pragma unroll
@@ -305,11 +305,11 @@ static void ggml_cpy_f32_q4_0_cuda(
 }
 
 // fork: TBQ3_0 (ggml-tbq-fork.h): the KV tier conversion in place goes through f32 (llama-moecache-fork.cpp kv_convert_run)
-static __device__ void cpy_blck_f32_tbq3_0(const char * cxi, char * cdsti) {
+__device__ void cpy_blck_f32_tbq3_0(const char * cxi, char * cdsti) {
     quantize_f32_tbq3_0_block((const float *) cxi, (block_tbq3_0 *) cdsti);
 }
 
-static __device__ void cpy_blck_tbq3_0_f32(const char * cxi, char * cdsti) {
+__device__ void cpy_blck_tbq3_0_f32(const char * cxi, char * cdsti) {
     float * cdstf = (float *) cdsti;
 #pragma unroll
     for (int j = 0; j < QK_TBQ3_0; j += 2) {

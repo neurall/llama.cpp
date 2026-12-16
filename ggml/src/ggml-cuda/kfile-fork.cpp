@@ -240,7 +240,20 @@ struct kfiles {
         for (char & c : n) {
             c = c == 'x' ? 'l' : c == 'y' ? 'm' : c;
         }
-        for (const char * tag : { "_GLOBAL__N__", "_INTERNAL_" }) {
+        // an nvcc anonymous namespace (<len>_GLOBAL__N__<hash>_<n>_<file>_cu_<hash>) is clang's 12_GLOBAL__N_1 (the Windows host library is built by clang)
+        for (size_t p = n.find("_GLOBAL__N__"); p != std::string::npos; p = n.find("_GLOBAL__N__", p + 1)) {
+            size_t b = p;
+            while (b > 0 && isdigit((unsigned char) n[b - 1])) b--;
+            const size_t e = b == p ? 0 : p + strtoul(n.c_str() + b, nullptr, 10);
+            if (e == 0 || e > n.size()) continue;
+            n.replace(b, e - b, "12_GLOBAL__N_1");
+            p = b;
+        }
+        // clang marks internal linkage with an L before the length (_ZL10name, ..._mmaL10name), nvcc does not; a literal is L plus a type letter
+        for (size_t p = n.find('L'); p != std::string::npos; p = n.find('L', p)) {
+            if (p + 1 < n.size() && isdigit((unsigned char) n[p + 1])) n.erase(p, 1); else p++;
+        }
+        for (const char * tag : { "_INTERNAL_" }) {
             for (size_t p = n.find(tag); p != std::string::npos; p = n.find(tag, p + 1)) {
                 for (size_t i = p + strlen(tag); i < n.size() && i < p + strlen(tag) + 8 && isxdigit((unsigned char) n[i]); i++) {
                     n[i] = '0';
