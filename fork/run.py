@@ -6264,6 +6264,50 @@ def cmd_nvbuild(a):
     nv_kernels_zip(os.path.abspath(a.out))
 
 
+AMD_TARGETS = "gfx1030 gfx1031 gfx1032 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1200 gfx1201".split()   # docker/build-hip.sh's T
+
+
+def amd_hsaco_command(cmd, gfx, out):
+    """a HIP compile_commands.json clang command made into the device-only compile of one target's code object (kernels/amd/<gfx>/<source>.hsaco):
+    the build's target list, output and --offload-jobs are replaced"""
+    t, o, i = shlex.split(cmd), [], 0
+    while i < len(t):
+        x = t[i]
+        if x.startswith(("--offload-arch=", "--offload-jobs=", "--amdgpu-target=")) or x in ("-MD", "-MMD"): i += 1; continue
+        if x in ("-o", "-MF", "-MT", "--offload-arch"): i += 2; continue
+        o.append(x); i += 1
+    return o + ["--cuda-device-only", f"--offload-arch={gfx}", "-MD", "-MF", out + ".d", "-o", out]
+
+
+def cmd_amdbuild(a):
+    """`run.py amdbuild [GFX ...] --order HIP_TREE/compile_commands.json`: the release HIP kernel files, OUT/kernels/amd/<gfx>/<source>.hsaco, one clang
+    device-only compile per source per target over all cores, then kernels/amd/kernels.idx (stamp of the tree, names from one target's code objects).
+    Loaded by ggml-hip's kfile-fork.cpp on Linux and Windows alike (W10's ROCm 7.13 runs PC1-built code objects, 2026-12-16)"""
+    ents = [e for e in json.load(open(a.order)) if e["file"].endswith(".cu") and "/ggml-cuda/" in e["file"]]
+    gfxs = a.targets or AMD_TARGETS
+    amd = os.path.join(os.path.abspath(a.out), "kernels", "amd")
+    jobs = []
+    for g in gfxs:
+        d = os.path.join(amd, g); os.makedirs(d, exist_ok=True)
+        for e in ents:
+            o = os.path.join(d, os.path.basename(e["file"])[:-3] + ".hsaco")
+            if nv_fatbin_stale(o): jobs.append(f"cd {shlex.quote(e['directory'])} && " + shlex.join(amd_hsaco_command(e["command"], g, o)))
+    print(f"amdbuild: {len(jobs)} kernel files to compile ({len(ents)} sources x {len(gfxs)} targets, {a.order})", flush=True)
+    if jobs:
+        with tempfile.NamedTemporaryFile("w", dir=amd, suffix=".jobs", delete=False) as f: f.write("\0".join(jobs) + "\0")
+        rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", "-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro",
+                             "llama-rel-el8-hip", "bash", "-c", f"nice -n {a.nice} xargs -0 -P {a.jobs or build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"]).returncode
+        os.unlink(f.name)
+        if rc: sys.exit(f"amdbuild: clang failed (rc {rc}); the failed files are compiled again on the next run")
+    stamp = nv_kernel_stamp(a.order)
+    if not stamp: sys.exit("amdbuild: no device code stamp (kf-stamp.txt): configure the HIP tree again")
+    lines = []
+    for f in sorted(glob.glob(os.path.join(amd, gfxs[0], "*.hsaco"))):
+        lines += [f"{os.path.basename(f)[:-6]} {k}" for k in sorted(elf_symbol_names(open(f, "rb").read()))]
+    open(os.path.join(amd, "kernels.idx"), "w").write(f"rev {stamp}\n" + "\n".join(lines) + "\n")
+    print(f"{amd}/kernels.idx: {len(lines)} kernel and variable names", flush=True)
+
+
 def elf_symbol_names(blob):
     """the kernel and device variable names of an ELF cubin: its symbol table's FUNC and OBJECT symbols (the names the CUDA runtime looks up)"""
     shoff, = struct.unpack_from("<Q", blob, 0x28); shentsize, shnum, _ = struct.unpack_from("<HHH", blob, 0x3A)
@@ -6282,8 +6326,10 @@ def elf_symbol_names(blob):
 
 def nv_kernel_stamp(cc):
     """the device code stamp of the build tree whose compile_commands.json (cc) compiled the kernel files: kf-stamp.txt, written by its configure (ggml-cuda/CMakeLists.txt)"""
-    try: return open(os.path.join(os.path.dirname(os.path.abspath(cc)), "ggml", "src", "ggml-cuda", "kf-stamp.txt")).read().strip()
-    except OSError: return ""
+    for b in ("ggml-cuda", "ggml-hip"):
+        try: return open(os.path.join(os.path.dirname(os.path.abspath(cc)), "ggml", "src", b, "kf-stamp.txt")).read().strip()
+        except OSError: pass
+    return ""
 
 
 def nv_kernel_index(nv, d, stamp):
@@ -16085,6 +16131,9 @@ if __name__ == "__main__":
     nb = sp.add_parser("nvbuild", help="release kernel files compiled directly: OUT/kernels/nv/smXX/<source>.fatbin, one nvcc per .cu per architecture (no module)")
     nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default="/p/bw/data/relpack")
     nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="PC1 compiles every file (default: W10 takes a share by cores when no list drives it)")
+    ab = sp.add_parser("amdbuild", help="release HIP kernel files: OUT/kernels/amd/<gfx>/<source>.hsaco, one clang device-only compile per source per target")
+    ab.add_argument("targets", nargs="*", help="gfx targets (default: the release's 13)"); ab.add_argument("--out", default="/p/bw/data/relpack")
+    ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0)
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
     nm.add_argument("-pc", "--machine", default="pc1")
@@ -16374,7 +16423,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "run" and os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", sys.argv[2] + ".csv")):
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
-    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "nvkernels": cmd_nvkernels, "nvbuild": cmd_nvbuild, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
+    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "nvkernels": cmd_nvkernels, "nvbuild": cmd_nvbuild, "amdbuild": cmd_amdbuild, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
      "show": cmd_show, "lmcurve": cmd_lmcurve, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "pickcheck": cmd_pickcheck, "ssd": cmd_ssd, "calib": cmd_calib,
      "exp": lambda a: runexp.run_exp(a.spec, sys.modules[__name__], a.dry, a.only.split(",") if a.only else None, a.rounds)}[a.cmd](a)
     # the command's result is the process's exit code: dropped, a failed cell exited 0 and every list said "failed: none" under FAIL rows (bug log, 4 times)
