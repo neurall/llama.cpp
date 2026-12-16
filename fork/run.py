@@ -6133,10 +6133,12 @@ def nv_fatbin_command(cmd, arch, out):
 
 
 def nv_fatbin_stale(out):
-    """a kernel file to compile again: missing, or older than its source or any header its nvcc depfile lists"""
+    """a kernel file to compile again: missing, or older than its source or any header of the tree its nvcc depfile lists. The image's own headers
+    (/usr/local/cuda, /usr/include) are not on the host or are the host's other CUDA, so every file read as stale (2026-12-16: 225 of 225 fresh files)
+    shortcut: a new build image is not seen, delete the kernel folder after changing it"""
     try:
         t = os.path.getmtime(out); deps = open(out + ".d").read().replace("\\\n", " ").split(":", 1)[1].split()
-        return any(os.path.getmtime(d) > t for d in deps)
+        return any(os.path.getmtime(d) > t for d in deps if d.startswith("/p/bw/"))
     except (OSError, IndexError):
         return True
 
@@ -6253,6 +6255,10 @@ def cmd_nvbuild(a):
         sub = f"tar -cf - -C {stage} nv"
         with subprocess.Popen(ssh + [sub], stdout=subprocess.PIPE) as pr:
             subprocess.run(["tar", "-xf", "-", "-C", os.path.dirname(nv)], stdin=pr.stdout, check=True)
+        for f in glob.glob(os.path.join(nv, "sm*", "*.fatbin")):   # W10 writes no depfiles: the same source's from a folder PC1 built (the tree's headers do not change with the architecture)
+            if not os.path.exists(f + ".d"):
+                d = next(iter(glob.glob(os.path.join(nv, "sm*", os.path.basename(f) + ".d"))), None)
+                if d: shutil.copyfile(d, f + ".d")
         print(f"nvbuild: W10's kernel files copied into {nv}", flush=True)
     nv_kernel_index(nv, os.path.join(nv, f"sm{next(x for x in archs if rel_image(x) == rel_image(None))}"), nv_kernel_stamp(cc))   # the index from an architecture both machines built
     nv_kernels_zip(os.path.abspath(a.out))
