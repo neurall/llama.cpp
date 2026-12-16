@@ -7739,7 +7739,7 @@ def cmd_build(a):
         ssh = ["ssh", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=120", host]
         with open(log, "w") as lf:
             _ca = (f'set "CUDA_ARCHS={a.cuda_archs.replace(",", ";")}"& set "CUDA_SFX={cuda_module_suffix(a.cuda_archs)}"& ') if getattr(a, "cuda_archs", None) else ""
-            if getattr(a, "kernel_files", False): _ca = 'set "CUDA_ARCHS=75-virtual"& set "CUDA_SFX="& set "CUDA_FLAGS=-Xcicc -O1"& set "CCACHE_DISABLE=1"& '   # no ccache: its key is the preprocessed .cu, which misses the registration renames in the generated stub, so it returned objects without them   # host only: the kernels are files (nv/<arch>/*.fatbin)   # per-architecture ggml-cuda-<sfx>.dll (winbuild-rel.bat)
+            if getattr(a, "kernel_files", False): _ca = 'set "CUDA_ARCHS=75-virtual"& set "CUDA_SFX="& set "CUDA_FLAGS=-Xcicc -O1"&'   # host only: the kernels are files (nv/<arch>/*.fatbin)   # per-architecture ggml-cuda-<sfx>.dll (winbuild-rel.bat)
             cmd = (f"cd /d N:\\dev\\fork\\llama.cpp && git fetch -q origin {ref} && git checkout -q -f {rev} && {_ca}call N:\\dev\\fork\\llama.cpp\\release-out\\winbuild-rel.bat"
                    f" && (if not exist N:\\dev\\fork\\build mkdir N:\\dev\\fork\\build) && (if not exist N:\\dev\\fork\\build\\{name} mkdir N:\\dev\\fork\\build\\{name}) && xcopy /q /y /e N:\\dev\\fork\\build\\rel-cuda134-clang\\* N:\\dev\\fork\\build\\{name}\\"
                    f" & (copy /y N:\\dev\\fork\\build\\admit-pin-b12353-10d6c1e5c\\*140*.dll N:\\dev\\fork\\build\\{name}\\ >nul 2>&1) & echo PKG_OK {short}")   # the VC runtime DLLs of an old build, when it is still there: the release zip takes them from the b11214 zip anyway
