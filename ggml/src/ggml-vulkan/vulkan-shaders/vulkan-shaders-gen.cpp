@@ -45,6 +45,7 @@ std::string input_filepath = "";
 std::string output_dir = "/tmp";
 std::string target_hpp = "";
 std::string target_cpp = "";
+bool kernel_files = false;   // fork: --kernel-files: the .cpp holds a tag per shader, the SPIR-V ships as kernels/vk/<name>.spv (vk-kfile-fork.cpp)
 
 const std::vector<std::string> type_names = {
     "f32",
@@ -1343,6 +1344,15 @@ void write_output_files() {
             }
 
             src << "const uint64_t " << name << "_len = " << data.size() << ";\n";
+            if (kernel_files) {   // the tag names the file and its FNV-1a 64 hash: the loader takes only this build's shader (vk-kfile-fork.cpp)
+                uint64_t h = 14695981039346656037ULL;
+                for (unsigned char c : data) {
+                    h = (h ^ c) * 1099511628211ULL;
+                }
+                char hex[17];
+                snprintf(hex, sizeof(hex), "%016llx", (unsigned long long) h);
+                data = "GGMLKF:" + name + ":" + hex + std::string(1, '\0');
+            }
             src << "const unsigned char " << name << "_data[" << data.size() << "] = {\n" << std::hex;
             auto bytes = reinterpret_cast<const uint8_t*>(data.data());
             for (size_t i = 0; i < data.size(); ++i) {
@@ -1493,6 +1503,9 @@ int main(int argc, char** argv) {
     }
     if (args.find("--target-cpp") != args.end()) {
         target_cpp = args["--target-cpp"]; // Path to generated cpp file
+    }
+    if (args.find("--kernel-files") != args.end()) {
+        kernel_files = true;   // fork: shaders as files beside the module, not embedded
     }
 
     if (!directory_exists(output_dir)) {

@@ -682,6 +682,8 @@ static void ggml_vk_init_iq_grids(vk_device & device) {
     ggml_vk_buffer_write(device->iq_grid_buf, 0, grids.get(), sizeof(vk_iq_grids));
 }
 
+bool ggml_vk_kernel_file_fork(const void ** data, size_t * size);   // fork: vk-kfile-fork.cpp (shaders from kernels/vk/<name>.spv)
+
 static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipeline, size_t spv_size, const void* spv_data, const std::string entrypoint,
                                          uint32_t parameter_count, std::array<uint32_t, 3> wg_denoms, std::vector<uint32_t> specialization_constants,
                                          bool disable_robustness, bool require_full_subgroups, uint32_t required_subgroup_size) {
@@ -691,6 +693,9 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
     GGML_ASSERT(parameter_count > 0);
     GGML_ASSERT(parameter_count <= MAX_PARAMETER_COUNT);
     GGML_ASSERT(wg_denoms[0] > 0 && wg_denoms[1] > 0 && wg_denoms[2] > 0); // NOLINT
+    if (!ggml_vk_kernel_file_fork(&spv_data, &spv_size)) {
+        GGML_ABORT("ggml_vulkan: no kernel file for pipeline %s", pipeline->name.c_str());
+    }
 
     vk::ShaderModuleCreateInfo shader_module_create_info({}, spv_size, reinterpret_cast<const uint32_t *>(spv_data));
 
@@ -1162,7 +1167,13 @@ static void ggml_vk_keepalive_init(vk_device & device, uint32_t family, uint32_t
             qi.flags = eInternallySynchronizedKHR;
         }
         ka.queue = device->device.getQueue2(qi);
-        ka.module = device->device.createShaderModule({ {}, keepalive_len, reinterpret_cast<const uint32_t *>(keepalive_data) });
+        const void * ka_spv = keepalive_data;
+        size_t       ka_len = keepalive_len;
+        if (!ggml_vk_kernel_file_fork(&ka_spv, &ka_len)) {
+            GGML_LOG_WARN("ggml_vulkan: %s: keep-alive not available (no kernel file)\n", device->name.c_str());
+            return;
+        }
+        ka.module = device->device.createShaderModule({ {}, ka_len, reinterpret_cast<const uint32_t *>(ka_spv) });
         const vk::DescriptorSetLayoutBinding binding{ 0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute };
         ka.dsl = device->device.createDescriptorSetLayout({ {}, 1, &binding });
         const vk::PushConstantRange pc{ vk::ShaderStageFlagBits::eCompute, 0, sizeof(uint32_t) };

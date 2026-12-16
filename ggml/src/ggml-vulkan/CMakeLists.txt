@@ -71,6 +71,7 @@ if (Vulkan_FOUND)
                              ggml-vulkan-push-constants.h
                              ggml-vulkan-common.h
                              ggml-vulkan-buffers.cpp
+                             vk-kfile-fork.cpp
                              ggml-vulkan-comm.cpp
                              ggml-vulkan-debug.cpp
                             )
@@ -260,6 +261,7 @@ if (Vulkan_FOUND)
                 --output-dir ${_ggml_vk_output_dir}
                 --target-hpp ${_ggml_vk_header}
                 --target-cpp ${_ggml_vk_target_cpp}
+                $<$<BOOL:${GGML_VULKAN_KERNEL_FILES}>:--kernel-files>
             DEPENDS ${file_full}
                     ${_ggml_vk_shaders_gen_sources}
                     vulkan-shaders-gen
