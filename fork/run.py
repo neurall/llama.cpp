@@ -6276,7 +6276,7 @@ def amd_hsaco_command(cmd, gfx, out):
         if x.startswith(("--offload-arch=", "--offload-jobs=", "--amdgpu-target=")) or x in ("-MD", "-MMD"): i += 1; continue
         if x in ("-o", "-MF", "-MT", "--offload-arch"): i += 2; continue
         o.append(x); i += 1
-    return o + ["--cuda-device-only", f"--offload-arch={gfx}", "-MD", "-MF", out + ".d", "-o", out]
+    return o + ["--cuda-device-only", f"--offload-arch={gfx}", "-o", out, "-Xclang", "-dependency-file", "-Xclang", out + ".d", "-Xclang", "-MT", "-Xclang", out]   # -MD is ignored device-only
 
 
 def cmd_amdbuild(a):
