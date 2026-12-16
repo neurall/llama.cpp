@@ -6157,6 +6157,57 @@ def nv_kernels_zip(out):
     print(f"{z}: {os.path.getsize(z) >> 20} MiB", flush=True)
 
 
+def nv_w10_fatbin_command(cmd, arch, out):
+    """a W10 compile_commands.json nvcc command (cmd.exe quoting, backslash paths) made into the direct compile of one kernel file, like nv_fatbin_command"""
+    cmd = re.sub(r'^\S*ccache(\.exe)?\s+', "", cmd)
+    cmd = re.sub(r'\s"?--generate-code=[^\s"]+"?', "", cmd)
+    cmd = re.sub(r'\s-Xcicc\s+-O\d', "", cmd)
+    cmd = re.sub(r'\s-Xcompiler=-Fd\S+', "", cmd)
+    cmd = re.sub(r'\s-o\s+\S+', "", cmd)
+    cmd = re.sub(r'\s-c\s', " ", cmd)
+    return f"{cmd} --fatbin -gencode=arch=compute_{arch},code=sm_{arch} -o {out}"
+
+
+def nv_w10_split(costs, w10_cores, pc1_cores):
+    """the sources W10 compiles: largest first, each to the machine whose load per core is lower after it (W10 has 16 threads against PC1's 64:
+    a fifth of the work, user 2026-12-16 "w10 can build some 1/5 archs kernels in parallel")"""
+    w10, lw, lp = set(), 0.0, 0.0
+    for src, c in sorted(costs.items(), key=lambda kv: -kv[1]):
+        if (lw + c) / w10_cores < (lp + c) / pc1_cores: w10.add(src); lw += c
+        else: lp += c
+    return w10
+
+
+def nv_w10_start(srcs, archs, rev):
+    r"""W10's share of the kernel files: a build.ninja of one nvcc --fatbin per source per architecture from W10's compile_commands.json, run as a detached task;
+    the files land in N:\dev\fork\kstage\<commit>\nv\sm<arch>\. Returns (thread, stage) or None when W10's tree is not at commit rev"""
+    host = fcfg.get("hosts", "w10_ssh"); ssh = ["ssh", "-o", "ServerAliveInterval=30", host]
+    head = subprocess.run(ssh + ["git -C N:\\dev\\fork\\llama.cpp rev-parse HEAD"], capture_output=True, text=True).stdout.strip()
+    if head != rev:
+        print(f"nvbuild: W10's tree is at {head[:10] or '?'}, not {rev[:10]}: PC1 compiles every file", flush=True); return None
+    cc = json.loads(subprocess.run(ssh + ["type N:\\dev\\fork\\llama.cpp\\build-rel-cuda\\compile_commands.json"], capture_output=True, text=True).stdout or "[]")
+    ents = {os.path.basename(e["file"].replace("\\", "/")): e for e in cc if e["file"].replace("\\", "/").endswith(".cu") and "/ggml-cuda/" in e["file"].replace("\\", "/")}
+    stage = f"N:\\dev\\fork\\kstage\\{rev[:10]}"
+    nj = ["rule nv", "  command = cmd /c cd /d $dir && $cmd", "  description = $out", ""]
+    for src in sorted(srcs & set(ents)):
+        for x in archs:
+            o = f"{stage}\\nv\\sm{x}\\{src[:-3]}.fatbin"
+            nj += [f"build {o.replace(':', '$:')}: nv {ents[src]['file'].replace(':', '$:')}", f"  dir = {ents[src]['directory']}",
+                   f"  cmd = {nv_w10_fatbin_command(ents[src]['command'], x, o).replace('$', '$$')}"]
+    with tempfile.TemporaryDirectory() as td:
+        open(os.path.join(td, "build.ninja"), "w", newline="").write("\r\n".join(nj) + "\r\n")
+        subprocess.run(ssh + [f"if not exist {stage}\\nv mkdir {stage}\\nv"], capture_output=True)
+        for x in archs: subprocess.run(ssh + [f"if not exist {stage}\\nv\\sm{x} mkdir {stage}\\nv\\sm{x}"], capture_output=True)
+        subprocess.run(["scp", "-q", os.path.join(td, "build.ninja"), f"{host}:{stage.replace(chr(92), '/')}/build.ninja"], check=True)
+    cmd = f"call N:\\vs\\VC\\Auxiliary\\Build\\vcvars64.bat >nul 2>&1 && ninja -C {stage} -j %NUMBER_OF_PROCESSORS% && echo NVW10_OK"
+    out = {}
+    def go():
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", f"nvbuild-w10-{rev[:10]}.log"), "w") as lf: out["log"] = w10_detached(host, ssh, cmd, lf, f"nvbuild-{rev[:10]}")
+    t = threading.Thread(target=go, daemon=True); t.start()
+    print(f"nvbuild: W10 compiles {len(srcs & set(ents))} sources x {len(archs)} architectures ({stage})", flush=True)
+    return t, stage, out, host, ssh
+
+
 def cmd_nvbuild(a):
     """`run.py nvbuild [ARCH ...]`: the release kernel files compiled directly, OUT/kernels/nv/sm<arch>/<source>.fatbin, one nvcc per .cu per architecture over all cores,
     no module and no extraction. The commands come from a configured build tree's compile_commands.json; a file is compiled again only when its source or a header changed"""
@@ -6164,11 +6215,26 @@ def cmd_nvbuild(a):
     ents = [e for e in json.load(open(cc)) if e["file"].endswith(".cu") and "/ggml-cuda/" in e["file"]]
     archs = a.archs or [re.match(r"\d+[af]?", t).group(0) for t in BUILD_TARGETS["nv"]["pc1"]]
     nv = os.path.join(os.path.abspath(a.out), "kernels", "nv")
+    w10 = None
+    if not a.no_w10 and not w10_run_going():   # W10 helps when no list drives it: a fifth of the sources (by cores), every architecture except sm70 (CUDA 13 there)
+        tree = os.path.dirname(os.path.dirname(os.path.abspath(cc)))
+        rev = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        cost = {}
+        for e in ents:
+            b = os.path.basename(e["file"]); cost[b] = max([os.path.getsize(f) for f in glob.glob(os.path.join(nv, "sm*", b[:-3] + ".fatbin"))] or [1])
+        wa = [x for x in archs if rel_image(x) == rel_image(None)]
+        wsrc = nv_w10_split(cost, int(subprocess.run(["ssh", fcfg.get("hosts", "w10_ssh"), "echo %NUMBER_OF_PROCESSORS%"], capture_output=True, text=True).stdout.strip() or 0) or 1, os.cpu_count())
+        w10 = rev and wa and nv_w10_start(wsrc, wa, rev)
+        if w10:
+            for x in wa:
+                for b in wsrc: [os.unlink(f) for f in glob.glob(os.path.join(nv, f"sm{x}", b[:-3] + ".fatbin*"))]   # stale PC1 copies of W10's share
+    w10src = wsrc if w10 else set()
     for img in sorted({rel_image(x) for x in archs}):
         jobs = []
         for x in [x for x in archs if rel_image(x) == img]:
             d = os.path.join(nv, f"sm{x}"); os.makedirs(d, exist_ok=True)
             for e in ents:
+                if os.path.basename(e["file"]) in w10src and rel_image(x) == rel_image(None): continue   # W10's share (sm70 stays on PC1)
                 o = os.path.join(d, os.path.basename(e["file"])[:-3] + ".fatbin")
                 if nv_fatbin_stale(o): jobs.append(f"cd {shlex.quote(e['directory'])} && " + shlex.join(nv_fatbin_command(e["command"], x, o)))
         print(f"nvbuild: {len(jobs)} kernel files to compile in {img} ({len(ents)} sources x {sum(rel_image(x) == img for x in archs)} architectures, {cc})", flush=True)
@@ -6178,7 +6244,14 @@ def cmd_nvbuild(a):
                              f"xargs -0 -P {build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"]).returncode
         os.unlink(f.name)
         if rc: sys.exit(f"nvbuild: nvcc failed in {img} (rc {rc}); the failed files are compiled again on the next run")
-    nv_kernel_index(nv, os.path.join(nv, f"sm{archs[0]}"))
+    if w10:
+        t, stage, out, host, ssh = w10; t.join()
+        if "NVW10_OK" not in out.get("log", ""): sys.exit(f"nvbuild: W10's share failed (log bench/logs/nvbuild-w10-*.log)")
+        sub = f"tar -cf - -C {stage} nv"
+        with subprocess.Popen(ssh + [sub], stdout=subprocess.PIPE) as pr:
+            subprocess.run(["tar", "-xf", "-", "-C", os.path.dirname(nv)], stdin=pr.stdout, check=True)
+        print(f"nvbuild: W10's kernel files copied into {nv}", flush=True)
+    nv_kernel_index(nv, os.path.join(nv, f"sm{next(x for x in archs if rel_image(x) == rel_image(None))}"))   # the index from an architecture both machines built
     nv_kernels_zip(os.path.abspath(a.out))
 
 
@@ -15963,7 +16036,7 @@ if __name__ == "__main__":
     nk.add_argument("--out", default="/p/bw/data/relpack"); nk.add_argument("--order", help="compile_commands.json of the same CUDA sources (default: the newest build tree's)")
     nb = sp.add_parser("nvbuild", help="release kernel files compiled directly: OUT/kernels/nv/smXX/<source>.fatbin, one nvcc per .cu per architecture (no module)")
     nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default="/p/bw/data/relpack")
-    nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)")
+    nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="PC1 compiles every file (default: W10 takes a share by cores when no list drives it)")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
     nm.add_argument("-pc", "--machine", default="pc1")
