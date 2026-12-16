@@ -20143,7 +20143,7 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
 // (user 2026-11-05: "measure maxssd speed as early as possible, the same for big vram uploads, measure and store achieved ram read bw and pcie achieved bw"). Every later span of stats.log
 // that reads the SSD logs its rate as a share of the SSD maximum, so an inefficient big read stands out.
 //   ssd_max_gbs.<dev>          O_DIRECT 1 MiB reads, best of 1..hardware threads/2 (read_threads_probe), per block device of the model file; measured once, then stored
-//   ram_read_gbs.<threads>     sequential read of 1 GiB by hardware threads/2 threads, best of three passes; measured once, then stored
+//   (RAM read: measured at every start by ram_read_probe, the best thread count; no longer stored)
 //   h2d_gbs.<gpu index>.<name> pinned host to device, 64 MiB copies, the fastest of four (early_link_gbs); measured at every start (0.1 s), stored with the value before
 //   rd_blk_kb/rd_gap_kb/rd_qd.<dev>  the async engine's read shape on the drive (rd_shape_bench); measured once, then stored
 // A GPU's own memory speed: one 256 MiB copy inside its memory (read + write), the fastest of four. Next to the RAM read rate it says whether an expert cache
@@ -20176,32 +20176,44 @@ static double vram_copy_gbs(ggml_backend_dev_t d) {
     ggml_free(ctx);
     return best;
 }
-// RAM read: a sequential read of 1 GiB by nt threads, the fastest of three passes (ram_read_gbs.<threads>)
-static double ram_read_probe(unsigned nt) {
-    const size_t n = (size_t) 1 << 30;
-    std::vector<uint64_t> buf(n / 8, 1);   // touched here, so the passes read resident memory
+// the RAM read rate: 1 GiB read by 1/4, 1/2, 3/4 and all hardware threads, each count 3 times, the fastest; the clock starts when every thread
+// waits on the barrier (timed from before the threads started, the thread start-up counted as reading: PC1 read 106.7 of 120.2 GB/s at a fixed
+// half of the threads, tests/test-bw-probe-fork.cpp failed the release build rel_sm86, 2026-12-16). `nt_best`: the thread count that read fastest
+static double ram_read_probe(unsigned * nt_best = nullptr) {
+    const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
+    std::vector<uint64_t> buf(((size_t) 1 << 30) / 8, 1);   // touched here, so the passes read resident memory
     double best = 0.0;
-    for (int pass = 0; pass < 3; ++pass) {
-        std::vector<std::thread> th;
-        std::atomic<uint64_t> sink{0};
-        const int64_t t1 = ggml_time_us();
-        for (unsigned i = 0; i < nt; ++i) {
-            th.emplace_back([&, i]() {
-                const size_t a = buf.size() / nt * i, b = i + 1 == nt ? buf.size() : buf.size() / nt * (i + 1);
-                uint64_t x = 0;
-                for (size_t k = a; k < b; ++k) { x += buf[k]; }
-                sink += x;
-            });
+    for (unsigned nt : { hw / 4, hw / 2, hw * 3 / 4, hw }) {
+        nt = std::max(1u, nt);
+        for (int pass = 0; pass < 3; ++pass) {
+            std::atomic<unsigned> ready{0};
+            std::atomic<bool> go{false};
+            std::atomic<uint64_t> sink{0};
+            std::vector<std::thread> th;
+            for (unsigned i = 0; i < nt; ++i) {
+                th.emplace_back([&, i]() {
+                    const size_t a = buf.size() / nt * i, b = i + 1 == nt ? buf.size() : buf.size() / nt * (i + 1);
+                    ready.fetch_add(1);
+                    while (!go.load(std::memory_order_acquire)) {}
+                    uint64_t x = 0;
+                    for (size_t k = a; k < b; ++k) { x += buf[k]; }
+                    sink += x;
+                });
+            }
+            while (ready.load() < nt) {}
+            const int64_t t1 = ggml_time_us();
+            go.store(true, std::memory_order_release);
+            for (auto & t : th) { t.join(); }
+            const double g = (double) (buf.size() * 8) / (double) std::max<int64_t>(1, ggml_time_us() - t1) / 1e3;
+            if (g > best) { best = g; if (nt_best) { *nt_best = nt; } }
         }
-        for (auto & t : th) { t.join(); }
-        best = std::max(best, (double) n / (double) std::max<int64_t>(1, ggml_time_us() - t1) / 1e3);
     }
     return best;
 }
 // the probes themselves, measured now (no stored values), for tests/test-bw-probe-fork.cpp
 LLAMA_API double llama_moe_link_gbs_fork(ggml_backend_dev_t d) { return early_link_gbs(d); }
 LLAMA_API double llama_moe_vram_probe_gbs_fork(ggml_backend_dev_t d) { return vram_copy_gbs(d); }
-LLAMA_API double llama_moe_ram_probe_gbs_fork(void) { return ram_read_probe(std::max(2u, std::thread::hardware_concurrency()) / 2); }
+LLAMA_API double llama_moe_ram_probe_gbs_fork(void) { return ram_read_probe(); }
 LLAMA_API double llama_moe_ram_read_gbs_fork(void) { return g_ram_read_gbs; }
 LLAMA_API double llama_moe_vram_gbs_fork(ggml_backend_dev_t d) {
     for (const auto & e : g_vram_gbs) { if (e.first == d) { return e.second; } }
@@ -20255,19 +20267,13 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path) {
     }
 #endif
     {   // RAM read: the pinned weights and the stream ring are read by the CPU and the DMA engines at this rate at most
-        const std::string key = format("ram_read_gbs.%u", hw / 2);
+        // measured at every start, never stored (well under a second; user 2026-12-16: "if cost is low ie few secs on server load and no cost
+        // during run then dont store at all"): a stored value kept one slow first reading for good
         const double s0 = llama_moe_span_now_fork();
-        if (moe_state_get(sec, key, v) && atof(v.c_str()) > 0.0) {
-            g_ram_read_gbs = atof(v.c_str());
-            LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (stored)\n", atof(v.c_str()), hw / 2);
-        } else {
-            const unsigned nt = hw / 2;
-            const double best = ram_read_probe(nt);
-            moe_state_set(sec, {{ key, format("%.3f", best) }});
-            g_ram_read_gbs = best;
-            LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (measured)\n", best, nt);
-            llama_moe_span_fork("machine benchmark: RAM read (1 GiB, all threads)", s0, llama_moe_span_now_fork(), (size_t) 1 << 30, "RAM probe");
-        }
+        unsigned nt = 0;
+        g_ram_read_gbs = ram_read_probe(&nt);
+        LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (measured)\n", g_ram_read_gbs, nt);
+        llama_moe_span_fork("machine benchmark: RAM read (1 GiB, best thread count)", s0, llama_moe_span_now_fork(), (size_t) 1 << 30, "RAM probe");
     }
     {   // PCIe: every card, measured now (the value is also the one the placement and the splits use, see early_link_gbs)
         const double s0 = llama_moe_span_now_fork();
