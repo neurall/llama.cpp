@@ -38,6 +38,7 @@ Tests:
 Compare decode t/s only between runs with the same output md5 (tetris/chat): the text
 decides the cache hit rate. LLAMA_MOE_CACHE_DETERMINISTIC=1 makes a build repeat itself.
 """
+import struct
 import argparse, atexit, math, csv, functools, glob, hashlib, io, json, os, random, re, shlex, shutil, signal, statistics, subprocess, sys, threading, time, urllib.request, urllib.error
 
 import types, collections, tempfile
@@ -6087,6 +6088,35 @@ def dev_asset(b):
     return r.returncode == 0 and f"{b}.tar.gz" in r.stdout.split()
 
 
+def nv_fatbins(blob):
+    """the fatbins nvcc embedded in a DLL or .so, in link order (one per .cu): scanned by magic, as cuobjdump on Linux cannot read a PE file.
+    Header: u32 magic 0xBA55ED50, u16 version 1, u16 header size 16, u64 payload size"""
+    out, i = [], 0
+    while (i := blob.find(struct.pack("<I", 0xBA55ED50), i)) >= 0:
+        ver, hs, sz = struct.unpack_from("<HHQ", blob, i + 4)
+        if ver == 1 and hs == 16 and 0 < sz < len(blob): out.append(blob[i:i + 16 + sz]); i += 16 + sz
+        else: i += 4
+    return out
+
+
+def cmd_nvkernels(a):
+    """the kernels of built CUDA modules as release kernel files: OUT/nv/smXX/<source>.fatbin, one per .cu (user 2026-12-16: kernels are OS-independent, built
+    once on PC1, loaded by the Linux and the Windows host library alike). The file names come from the CUDA source order of a build tree's compile_commands.json
+    (the link order of the fatbins); a module whose fatbin count differs from it stops the command"""
+    cc = a.order or max(glob.glob("/p/bw/build-ram/*/build-linux/compile_commands.json"), key=os.path.getmtime)
+    srcs = [e["file"].split("ggml-cuda/")[1] for e in json.load(open(cc)) if e["file"].endswith(".cu") and "/ggml-cuda/" in e["file"]]
+    for b in a.builds:
+        mods = glob.glob(os.path.join(DEVBUILDS, b, "libggml-cuda-*.so")) or glob.glob(os.path.join(b, "*ggml-cuda-*.dll"))
+        if len(mods) != 1: sys.exit(f"{b}: expected one CUDA module, found {mods}")
+        sfx = re.search(r"ggml-cuda-(\w+)\.(so|dll)$", mods[0]).group(1)
+        fbs = nv_fatbins(open(mods[0], "rb").read())
+        if len(fbs) != len(srcs): sys.exit(f"{mods[0]}: {len(fbs)} fatbins, {cc} lists {len(srcs)} CUDA sources: another source set, give --order")
+        d = os.path.join(a.out, "nv", sfx); os.makedirs(d, exist_ok=True)
+        for s, f in zip(srcs, fbs):
+            open(os.path.join(d, os.path.basename(s)[:-3] + ".fatbin"), "wb").write(f)
+        print(f"{b}: {len(fbs)} kernel files, {sum(map(len, fbs)) >> 20} MiB in {d}", flush=True)
+
+
 def cmd_devpub(a):
     """`run.py devpub BUILD`: publish a dev build as the prerelease dev-BUILD on the fork (not marked latest) for machines to download; the CUDA runtime is not in it (they fetch the one of the last release)"""
     b = a.build; src = os.path.realpath(os.path.join(DEVBUILDS, resolve_build(b)))
@@ -7373,6 +7403,7 @@ def _package_linux(a, W, binp, log):
         shutil.rmtree(os.path.join(REL_OUT, d), ignore_errors=True)
     if REL_OUT != globals()["REL_OUT"]:
         shutil.rmtree(REL_OUT, ignore_errors=True)   # an arch build's archives are not published: DEVBUILDS/NAME keeps the unpacked files
+        cmd_nvkernels(argparse.Namespace(builds=[a.name], out="/p/bw/data/relpack", order=os.path.join(W, "build-linux", "compile_commands.json")))   # its kernel files: nv/smXX/<source>.fatbin
     _rel_prune()
     return NV, dst
 
@@ -15830,6 +15861,8 @@ if __name__ == "__main__":
     pu.add_argument("--skip-check", metavar="REASON", help="publish with today's open rows (run.py check); the reason is printed")
     pu.add_argument("--win-later", action="store_true", help="publish with the Windows CPU+CUDA zip; the vulkan-hip zip is uploaded afterwards")
     pu.add_argument("--local", action="store_true", help="only build the local branch runs-db (runs.db and fork/hotmaps), push nothing")
+    nk = sp.add_parser("nvkernels", help="kernel files of built CUDA modules: OUT/nv/smXX/<source>.fatbin (no rebuild)"); nk.add_argument("builds", nargs="+", help="devbuild names or W10 build folders")
+    nk.add_argument("--out", default="/p/bw/data/relpack"); nk.add_argument("--order", help="compile_commands.json of the same CUDA sources (default: the newest build tree's)")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
     nm.add_argument("-pc", "--machine", default="pc1")
@@ -16118,7 +16151,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "run" and os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", sys.argv[2] + ".csv")):
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
-    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
+    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "nvkernels": cmd_nvkernels, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
      "show": cmd_show, "lmcurve": cmd_lmcurve, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "pickcheck": cmd_pickcheck, "ssd": cmd_ssd, "calib": cmd_calib,
      "exp": lambda a: runexp.run_exp(a.spec, sys.modules[__name__], a.dry, a.only.split(",") if a.only else None, a.rounds)}[a.cmd](a)
     # the command's result is the process's exit code: dropped, a failed cell exited 0 and every list said "failed: none" under FAIL rows (bug log, 4 times)
