@@ -6296,7 +6296,7 @@ def cmd_amdbuild(a):
     if jobs:
         with tempfile.NamedTemporaryFile("w", dir=amd, suffix=".jobs", delete=False) as f: f.write("\0".join(jobs) + "\0")
         rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", "-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro",
-                             "llama-rel-el8-hip", "bash", "-c", f"nice -n {a.nice} xargs -0 -P {a.jobs or build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"]).returncode
+                             "--entrypoint", "bash", "llama-rel-el8-hip", "-c", f"nice -n {a.nice} xargs -0 -P {a.jobs or build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"]).returncode
         os.unlink(f.name)
         if rc: sys.exit(f"amdbuild: clang failed (rc {rc}); the failed files are compiled again on the next run")
     stamp = nv_kernel_stamp(a.order)
