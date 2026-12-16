@@ -18401,3 +18401,6 @@ stock-bprs-prog-bonsai27-io-edit4c,2026-12-16 15:35:58,bench /m2/m/judge/Ternary
 rel_sm86-bonsai27-io-edit4c,2026-12-16 15:36:56,bench /m2/m/judge/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf builds rel_sm86 variants v test edit4c n=2,,
 planner_lmstep-hy4-1k-prompt-path-rotation-pf12k,2026-12-16 15:38:15,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds planner_lmstep variants v test pf12k n=2,,
 planner_splitfloor-hy4-1k-prompt-path-rotation-pf12k,2026-12-16 15:47:26,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds planner_splitfloor variants v test pf12k n=2,,
+planner_cfloor-hy4-1k-prompt-path-rotation-pf12k,2026-12-16 15:58:01,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds planner_cfloor variants v test pf12k n=2,,
+planner_onecard-hy4-1k-prompt-path-rotation-pf12k,2026-12-16 16:05:03,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds planner_onecard variants v test pf12k n=2,,
+planner_touchtook-hy4-1k-prompt-path-rotation-pf12k,2026-12-16 16:13:13,bench /m2/m/h/2/Hy4-flash-IQ2_AH-00001-of-00002.gguf builds planner_touchtook variants v test pf12k n=2,,

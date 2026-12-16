@@ -6100,7 +6100,7 @@ def nv_fatbins(blob):
 
 
 def cmd_nvkernels(a):
-    """the kernels of built CUDA modules as release kernel files: OUT/nv/smXX/<source>.fatbin, one per .cu (user 2026-12-16: kernels are OS-independent, built
+    """the kernels of built CUDA modules as release kernel files: OUT/kernels/nv/smXX/<source>.fatbin, one per .cu (user 2026-12-16: kernels are OS-independent, built
     once on PC1, loaded by the Linux and the Windows host library alike). The file names come from the CUDA source order of a build tree's compile_commands.json
     (the link order of the fatbins); a module whose fatbin count differs from it stops the command"""
     cc = a.order or max(glob.glob("/p/bw/build-ram/*/build-linux/compile_commands.json"), key=os.path.getmtime)
@@ -6111,11 +6111,11 @@ def cmd_nvkernels(a):
         sfx = re.search(r"ggml-cuda-(\w+)\.(so|dll)$", mods[0]).group(1)
         fbs = nv_fatbins(open(mods[0], "rb").read())
         if len(fbs) != len(srcs): sys.exit(f"{mods[0]}: {len(fbs)} fatbins, {cc} lists {len(srcs)} CUDA sources: another source set, give --order")
-        d = os.path.join(a.out, "nv", sfx); os.makedirs(d, exist_ok=True)
+        d = os.path.join(a.out, "kernels", "nv", sfx); os.makedirs(d, exist_ok=True)
         for s, f in zip(srcs, fbs):
             open(os.path.join(d, os.path.basename(s)[:-3] + ".fatbin"), "wb").write(f)
         print(f"{b}: {len(fbs)} kernel files, {sum(map(len, fbs)) >> 20} MiB in {d}", flush=True)
-    nv_kernel_index(os.path.join(a.out, "nv"), d)
+    nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d)
 
 
 def elf_text_names(blob):
@@ -6128,7 +6128,7 @@ def elf_text_names(blob):
 
 
 def nv_kernel_index(nv, d):
-    """nv/kernels.idx, lines "<source> <kernel name>": the loader in ggml-cuda (kfile-fork.cpp) finds a .cu file's kernel file by the names it registers.
+    """kernels/nv/kernels.idx, lines "<source> <kernel name>": the loader in ggml-cuda (kfile-fork.cpp) finds a .cu file's kernel file by the names it registers.
     Kernel names do not depend on the architecture or the OS; the cubins are unpacked from one architecture folder (cuobjdump in the release image)"""
     with tempfile.TemporaryDirectory(dir="/p/bw/data") as t:
         subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{d}:/k:ro", "-v", f"{t}:/o", "-w", "/o", rel_image(None), "bash", "-c",
@@ -15886,7 +15886,7 @@ if __name__ == "__main__":
     pu.add_argument("--skip-check", metavar="REASON", help="publish with today's open rows (run.py check); the reason is printed")
     pu.add_argument("--win-later", action="store_true", help="publish with the Windows CPU+CUDA zip; the vulkan-hip zip is uploaded afterwards")
     pu.add_argument("--local", action="store_true", help="only build the local branch runs-db (runs.db and fork/hotmaps), push nothing")
-    nk = sp.add_parser("nvkernels", help="kernel files of built CUDA modules: OUT/nv/smXX/<source>.fatbin (no rebuild)"); nk.add_argument("builds", nargs="+", help="devbuild names or W10 build folders")
+    nk = sp.add_parser("nvkernels", help="kernel files of built CUDA modules: OUT/kernels/nv/smXX/<source>.fatbin (no rebuild)"); nk.add_argument("builds", nargs="+", help="devbuild names or W10 build folders")
     nk.add_argument("--out", default="/p/bw/data/relpack"); nk.add_argument("--order", help="compile_commands.json of the same CUDA sources (default: the newest build tree's)")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
