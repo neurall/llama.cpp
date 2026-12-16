@@ -205,11 +205,14 @@ int main() {
             const std::string nm = ggml_backend_dev_name(ok[i]->dev);
             check(nm, "PCIe upload, link probe", llama_moe_link_gbs_fork(ok[i]->dev), alone[i], alone2[i]);
             check(nm, "PCIe upload, GPU probe", probe[i].h2d_gbs, alone[i], alone2[i]);
-            if (ok.size() > 1) {
-                check(nm, "PCIe upload, all cards at once", probe[i].h2d_conc_gbs, together[i], together2[i]);
-            }
+
             check(nm, "VRAM read + write", llama_moe_vram_probe_gbs_fork(ok[i]->dev), vram_reference(ok[i]->dev, ok[i]->be));
             ++gpus;
+        }
+        if (ok.size() > 1) {   // the limit the cards share (host RAM, the CPU's PCIe paths): the sum while all upload; how it splits between them moves round to round
+            double p = 0.0, r1 = 0.0, r2 = 0.0;
+            for (size_t i = 0; i < ok.size(); ++i) { p += probe[i].h2d_conc_gbs; r1 += together[i]; r2 += together2[i]; }
+            check("all", "PCIe upload, sum of all cards", p, r1, r2);
         }
     }
     printf("%d GPUs, %d checks failed\n", gpus, g_fails);
