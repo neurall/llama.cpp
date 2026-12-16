@@ -6118,13 +6118,20 @@ def cmd_nvkernels(a):
     nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d)
 
 
-def elf_text_names(blob):
-    """the function names of an ELF cubin: each kernel sits in its own section .text.<mangled name>"""
-    shoff, = struct.unpack_from("<Q", blob, 0x28); shentsize, shnum, shstrndx = struct.unpack_from("<HHH", blob, 0x3A)
+def elf_symbol_names(blob):
+    """the kernel and device variable names of an ELF cubin: its symbol table's FUNC and OBJECT symbols (the names the CUDA runtime looks up)"""
+    shoff, = struct.unpack_from("<Q", blob, 0x28); shentsize, shnum, _ = struct.unpack_from("<HHH", blob, 0x3A)
     sh = [struct.unpack_from("<IIQQQQIIQQ", blob, shoff + k * shentsize) for k in range(shnum)]
-    so = sh[shstrndx][4]
-    name = lambda off: blob[so + off:blob.index(b"\0", so + off)].decode()
-    return {name(x[0])[6:] for x in sh if name(x[0]).startswith(".text.")}
+    out = set()
+    for _n, typ, _f, _a, off, size, link, _i, _al, ent in sh:
+        if typ != 2: continue   # SHT_SYMTAB
+        so = sh[link][4]
+        for k in range(size // 24):
+            nm, info = struct.unpack_from("<IB", blob, off + k * 24)
+            if (info & 15) in (1, 2) and nm:   # STT_OBJECT, STT_FUNC
+                n = blob[so + nm:blob.index(b"\0", so + nm)].decode()
+                if n and n[0] not in ".$": out.add(n)
+    return out
 
 
 def nv_kernel_index(nv, d):
@@ -6136,9 +6143,9 @@ def nv_kernel_index(nv, d):
         lines = []
         for f in sorted(glob.glob(os.path.join(t, "*.cubin"))):
             src = os.path.basename(f).split(".")[0]
-            lines += [f"{src} {k}" for k in sorted(elf_text_names(open(f, "rb").read()))]
+            lines += [f"{src} {k}" for k in sorted(elf_symbol_names(open(f, "rb").read()))]
     open(os.path.join(nv, "kernels.idx"), "w").write("\n".join(lines) + "\n")
-    print(f"{nv}/kernels.idx: {len(lines)} kernel names", flush=True)
+    print(f"{nv}/kernels.idx: {len(lines)} kernel and variable names", flush=True)
 
 
 def cmd_devpub(a):
