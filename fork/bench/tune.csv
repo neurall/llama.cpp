@@ -25563,3 +25563,49 @@ ts,commit,line
 2026-12-16 16:42:13,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
 2026-12-16 16:42:13,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:19.47 3:19.58 -> 3 (not sure: the value in use stays, 8 slices each)"
 2026-12-16 16:42:13,4ba347cb8c,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:19.26 1:21.59 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:44:11,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:44:11,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:19.39 3:18.71 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:44:42,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:44:42,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:19.39 3:18.71 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:44:42,984d49a773,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:19.46 1:21.53 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:45:46,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:45:46,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:5.48 3:5.49 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:45:56,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:45:56,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:5.48 3:5.49 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:45:56,4ba347cb8c,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:5.52 1:5.54 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:46:52,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:46:52,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:5.50 3:5.50 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:47:01,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:47:01,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:5.50 3:5.50 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:47:01,984d49a773,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:5.52 1:5.56 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:48:30,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:48:30,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.83 3:12.09 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:48:30,4ba347cb8c,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:12.07 1:11.94 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:48:50,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:48:50,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.83 3:12.09 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:48:50,4ba347cb8c,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:12.07 1:11.94 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:50:23,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:50:23,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.23 3:12.14 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:50:43,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:50:43,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:12.23 3:12.14 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:50:43,984d49a773,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:12.05 1:13.98 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:52:02,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:52:02,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:5.47 3:5.50 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:52:10,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:52:10,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:5.47 3:5.50 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:52:10,4ba347cb8c,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:5.47 1:17.31 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:53:03,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:53:03,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:5.47 3:5.51 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:53:11,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:53:11,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:5.47 3:5.51 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:53:11,984d49a773,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:5.49 1:17.98 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:56:26,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:56:26,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:31.63 3:31.32 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:56:26,4ba347cb8c,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:31.27 1:30.91 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:58:30,4ba347cb8c,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 16:58:30,4ba347cb8c,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:31.63 3:31.32 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:58:30,4ba347cb8c,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:31.27 1:30.91 -> 1 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 16:58:30,4ba347cb8c,"moe-cache: self-tune: SWAP_LEAD ms/token 0:31.00 -2:30.57 -> 0 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 17:01:57,984d49a773,moe-cache: self-tune: 0 of 4 knobs start at their stored verdicts
+2026-12-16 17:01:57,984d49a773,"moe-cache: self-tune: UPLOAD_WAIT ms/token 0:35.37 3:32.87 -> 3 (not sure: the value in use stays, 8 slices each)"
+2026-12-16 17:01:57,984d49a773,"moe-cache: self-tune: WAIT_SWAPS ms/token 0:30.83 1:31.13 -> 1 (not sure: the value in use stays, 8 slices each)"
