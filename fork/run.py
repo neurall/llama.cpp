@@ -6118,6 +6118,52 @@ def cmd_nvkernels(a):
     nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d)
 
 
+def nv_fatbin_command(cmd, arch, out):
+    """a compile_commands.json nvcc command made into the direct compile of one kernel file: only the device code of arch (sm_<arch> cubin), no host object
+    (user 2026-12-16: "direct to fatbin", "skip module"). The build's own arch list, output, ccache launcher and host-only -Xcicc flag are replaced"""
+    t, out_args, i = shlex.split(cmd), [], 0
+    while i < len(t):
+        x = t[i]
+        if x in ("-c",) or x.startswith(("--generate-code=", "-gencode=", "-arch=")) or x == "ccache": i += 1; continue
+        if x in ("-o", "-gencode", "--generate-code", "-arch", "-Xcicc", "-MF", "-MT"): i += 2; continue
+        if x == "-MD": i += 1; continue
+        out_args.append(x); i += 1
+    return out_args + ["--fatbin", f"-gencode=arch=compute_{arch},code=sm_{arch}", "-MD", "-MF", out + ".d", "-o", out]
+
+
+def nv_fatbin_stale(out):
+    """a kernel file to compile again: missing, or older than its source or any header its nvcc depfile lists"""
+    try:
+        t = os.path.getmtime(out); deps = open(out + ".d").read().replace("\\\n", " ").split(":", 1)[1].split()
+        return any(os.path.getmtime(d) > t for d in deps)
+    except (OSError, IndexError):
+        return True
+
+
+def cmd_nvbuild(a):
+    """`run.py nvbuild [ARCH ...]`: the release kernel files compiled directly, OUT/kernels/nv/sm<arch>/<source>.fatbin, one nvcc per .cu per architecture over all cores,
+    no module and no extraction. The commands come from a configured build tree's compile_commands.json; a file is compiled again only when its source or a header changed"""
+    cc = a.order or max(glob.glob("/p/bw/build-ram/*/build-linux/compile_commands.json"), key=os.path.getmtime)
+    ents = [e for e in json.load(open(cc)) if e["file"].endswith(".cu") and "/ggml-cuda/" in e["file"]]
+    archs = a.archs or [re.match(r"\d+[af]?", t).group(0) for t in BUILD_TARGETS["nv"]["pc1"]]
+    nv = os.path.join(os.path.abspath(a.out), "kernels", "nv")
+    for img in sorted({rel_image(x) for x in archs}):
+        jobs = []
+        for x in [x for x in archs if rel_image(x) == img]:
+            d = os.path.join(nv, f"sm{x}"); os.makedirs(d, exist_ok=True)
+            for e in ents:
+                o = os.path.join(d, os.path.basename(e["file"])[:-3] + ".fatbin")
+                if nv_fatbin_stale(o): jobs.append(f"cd {shlex.quote(e['directory'])} && " + shlex.join(nv_fatbin_command(e["command"], x, o)))
+        print(f"nvbuild: {len(jobs)} kernel files to compile in {img} ({len(ents)} sources x {sum(rel_image(x) == img for x in archs)} architectures, {cc})", flush=True)
+        if not jobs: continue
+        with tempfile.NamedTemporaryFile("w", dir=nv, suffix=".jobs", delete=False) as f: f.write("\0".join(jobs) + "\0")
+        rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", img, "bash", "-c",
+                             f"xargs -0 -P {build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"]).returncode
+        os.unlink(f.name)
+        if rc: sys.exit(f"nvbuild: nvcc failed in {img} (rc {rc}); the failed files are compiled again on the next run")
+    nv_kernel_index(nv, os.path.join(nv, f"sm{archs[0]}"))
+
+
 def elf_symbol_names(blob):
     """the kernel and device variable names of an ELF cubin: its symbol table's FUNC and OBJECT symbols (the names the CUDA runtime looks up)"""
     shoff, = struct.unpack_from("<Q", blob, 0x28); shentsize, shnum, _ = struct.unpack_from("<HHH", blob, 0x3A)
@@ -15895,6 +15941,9 @@ if __name__ == "__main__":
     pu.add_argument("--local", action="store_true", help="only build the local branch runs-db (runs.db and fork/hotmaps), push nothing")
     nk = sp.add_parser("nvkernels", help="kernel files of built CUDA modules: OUT/kernels/nv/smXX/<source>.fatbin (no rebuild)"); nk.add_argument("builds", nargs="+", help="devbuild names or W10 build folders")
     nk.add_argument("--out", default="/p/bw/data/relpack"); nk.add_argument("--order", help="compile_commands.json of the same CUDA sources (default: the newest build tree's)")
+    nb = sp.add_parser("nvbuild", help="release kernel files compiled directly: OUT/kernels/nv/smXX/<source>.fatbin, one nvcc per .cu per architecture (no module)")
+    nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default="/p/bw/data/relpack")
+    nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
     nm.add_argument("-pc", "--machine", default="pc1")
@@ -16184,7 +16233,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "run" and os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", sys.argv[2] + ".csv")):
         sys.exit(run_list_detached(sys.argv[2], sys.argv[3:]))   # `run gainers [--build B] [--only TEXT] [--dry]`: the cells of fork/runs/gainers.csv
     a = ap.parse_args()
-    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "nvkernels": cmd_nvkernels, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
+    rc = {"run": cmd_run, "check": cmd_check, "publish": cmd_publish, "numa": cmd_numa, "devpub": cmd_devpub, "nvkernels": cmd_nvkernels, "nvbuild": cmd_nvbuild, "bench": cmd_bench, "report": cmd_report, "gains": lambda a: [gains_write(c) for c in a.campaigns], "machine": cmd_machine, "remote": cmd_remote, "schedule": lambda a: apply_power_schedule(by_hand=True), "rcell": cmd_rcell, "prompt": cmd_prompt, "ctl": cmd_ctl,
      "show": cmd_show, "lmcurve": cmd_lmcurve, "gen": cmd_gen, "judge": cmd_judge, "stats": cmd_stats, "test": cmd_test, "memwatch": cmd_memwatch, "regress": cmd_regress, "build": cmd_build, "quick": cmd_quick, "hugepool": cmd_hugepool, "stop": cmd_stop, "hotmapmat": cmd_hotmapmat, "hotmapsets": cmd_hotmapsets, "tokpred": cmd_tokpred, "dynfill": cmd_dynfill, "hitlog": cmd_hitlog, "queue": cmd_queue, "cell": cmd_cell, "branches": cmd_branches, "misfires": cmd_misfires, "cells": cmd_cells, "sweep-log": cmd_sweep_log, "experiment": cmd_experiment, "nsys": cmd_nsys, "status": cmd_status, "onepass": cmd_onepass, "pickcheck": cmd_pickcheck, "ssd": cmd_ssd, "calib": cmd_calib,
      "exp": lambda a: runexp.run_exp(a.spec, sys.modules[__name__], a.dry, a.only.split(",") if a.only else None, a.rounds)}[a.cmd](a)
     # the command's result is the process's exit code: dropped, a failed cell exited 0 and every list said "failed: none" under FAIL rows (bug log, 4 times)
