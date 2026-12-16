@@ -6178,7 +6178,7 @@ def nv_w10_split(costs, w10_cores, pc1_cores):
     return w10
 
 
-def nv_w10_start(srcs, archs, rev):
+def nv_w10_start(srcs, archs, rev, jobs):
     r"""W10's share of the kernel files: a build.ninja of one nvcc --fatbin per source per architecture from W10's compile_commands.json, run as a detached task;
     the files land in N:\dev\fork\kstage\<commit>\nv\sm<arch>\. Returns (thread, stage) or None when W10's tree is not at commit rev"""
     host = fcfg.get("hosts", "w10_ssh"); ssh = ["ssh", "-o", "ServerAliveInterval=30", host]
@@ -6199,7 +6199,7 @@ def nv_w10_start(srcs, archs, rev):
         subprocess.run(ssh + [f"if not exist {stage}\\nv mkdir {stage}\\nv"], capture_output=True)
         for x in archs: subprocess.run(ssh + [f"if not exist {stage}\\nv\\sm{x} mkdir {stage}\\nv\\sm{x}"], capture_output=True)
         subprocess.run(["scp", "-q", os.path.join(td, "build.ninja"), f"{host}:{stage.replace(chr(92), '/')}/build.ninja"], check=True)
-    cmd = f"call N:\\vs\\VC\\Auxiliary\\Build\\vcvars64.bat >nul 2>&1 && ninja -C {stage} -j %NUMBER_OF_PROCESSORS% && echo NVW10_OK"
+    cmd = f"call N:\\vs\\VC\\Auxiliary\\Build\\vcvars64.bat >nul 2>&1 && ninja -C {stage} -j {jobs} && echo NVW10_OK"   # a number: w10_detached doubles every %
     out = {}
     def go():
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", f"nvbuild-w10-{rev[:10]}.log"), "w") as lf: out["log"] = w10_detached(host, ssh, cmd, lf, f"nvbuild-{rev[:10]}")
@@ -6223,8 +6223,9 @@ def cmd_nvbuild(a):
         for e in ents:
             b = os.path.basename(e["file"]); cost[b] = max([os.path.getsize(f) for f in glob.glob(os.path.join(nv, "sm*", b[:-3] + ".fatbin"))] or [1])
         wa = [x for x in archs if rel_image(x) == rel_image(None)]
-        wsrc = nv_w10_split(cost, int(subprocess.run(["ssh", fcfg.get("hosts", "w10_ssh"), "echo %NUMBER_OF_PROCESSORS%"], capture_output=True, text=True).stdout.strip() or 0) or 1, os.cpu_count())
-        w10 = rev and wa and nv_w10_start(wsrc, wa, rev)
+        wcores = int(subprocess.run(["ssh", fcfg.get("hosts", "w10_ssh"), "echo %NUMBER_OF_PROCESSORS%"], capture_output=True, text=True).stdout.strip() or 0) or 1
+        wsrc = nv_w10_split(cost, wcores, os.cpu_count())
+        w10 = rev and wa and nv_w10_start(wsrc, wa, rev, wcores)
         if w10:
             for x in wa:
                 for b in wsrc: [os.unlink(f) for f in glob.glob(os.path.join(nv, f"sm{x}", b[:-3] + ".fatbin*"))]   # stale PC1 copies of W10's share
