@@ -6217,8 +6217,12 @@ def cmd_nvbuild(a):
     ents = [e for e in json.load(open(cc)) if e["file"].endswith(".cu") and "/ggml-cuda/" in e["file"]]
     archs = a.archs or [re.match(r"\d+[af]?", t).group(0) for t in BUILD_TARGETS["nv"]["pc1"]]
     nv = os.path.join(os.path.abspath(a.out), "kernels", "nv")
-    w10 = None
-    if not a.no_w10 and not w10_run_going():   # W10 helps when no list drives it: a fifth of the sources (by cores), every architecture except sm70 (CUDA 13 there)
+    w10, wsrc = None, set()
+    if a.w10_stage:   # a W10 share that already runs (an earlier nvbuild stopped): PC1 leaves its sources alone and copies nothing; the stage is fetched by hand
+        nj = subprocess.run(["ssh", fcfg.get("hosts", "w10_ssh"), f"type {a.w10_stage}\\build.ninja"], capture_output=True, text=True).stdout
+        wsrc = {re.split(r"[\\/]", m)[-1] for m in re.findall(r": nv (\S+\.cu)", nj)}
+        if not wsrc: sys.exit(f"nvbuild: no sources in {a.w10_stage}\\build.ninja")
+    elif a.w10 and not w10_run_going():   # off by default: W10's files name int64_t kernels with x, not l, so they do not match kernels.idx (written from a PC1 folder)   # W10 helps when no list drives it: a fifth of the sources (by cores), every architecture except sm70 (CUDA 13 there)
         tree = os.path.dirname(os.path.dirname(os.path.abspath(cc)))
         rev = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         cost = {}
@@ -6231,24 +6235,38 @@ def cmd_nvbuild(a):
         if w10:
             for x in wa:
                 for b in wsrc: [os.unlink(f) for f in glob.glob(os.path.join(nv, f"sm{x}", b[:-3] + ".fatbin*"))]   # stale PC1 copies of W10's share
-    w10src = wsrc if w10 else set()
+    w10src = wsrc if (w10 or a.w10_stage) else set()
     pc1_total = sum(len(ents) if rel_image(x) != rel_image(None) else len([e for e in ents if os.path.basename(e["file"]) not in w10src]) for x in archs)
-    for img in sorted({rel_image(x) for x in archs}):
-        jobs = []
-        for x in [x for x in archs if rel_image(x) == img]:
-            d = os.path.join(nv, f"sm{x}"); os.makedirs(d, exist_ok=True)
-            for e in ents:
-                if os.path.basename(e["file"]) in w10src and rel_image(x) == rel_image(None): continue   # W10's share (sm70 stays on PC1)
-                o = os.path.join(d, os.path.basename(e["file"])[:-3] + ".fatbin")
-                if nv_fatbin_stale(o): jobs.append(f"cd {shlex.quote(e['directory'])} && " + shlex.join(nv_fatbin_command(e["command"], x, o)))
-        print(f"nvbuild: {len(jobs)} kernel files to compile in {img} ({len(ents)} sources x {sum(rel_image(x) == img for x in archs)} architectures, {cc})", flush=True)
-        if not jobs: continue
-        open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", "nvbuild-pc1.log"), "w").write(f"# total {pc1_total}\n" + "\n".join(j.rsplit(" -o ", 1)[1].strip("'") for j in jobs) + "\n")   # the live frame's progress
-        with tempfile.NamedTemporaryFile("w", dir=nv, suffix=".jobs", delete=False) as f: f.write("\0".join(jobs) + "\0")
-        rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", img, "bash", "-c",
-                             f"xargs -0 -P {build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"]).returncode
-        os.unlink(f.name)
-        if rc: sys.exit(f"nvbuild: nvcc failed in {img} (rc {rc}); the failed files are compiled again on the next run")
+    cost = {}
+    for e in ents:   # the slowest compiles first, so the last minutes are not a few long files on idle cores (fatbin size of any built architecture as the time)
+        b = os.path.basename(e["file"]); cost[b] = max([os.path.getsize(f) for f in glob.glob(os.path.join(nv, "sm*", b[:-3] + ".fatbin"))] or [0])
+    heavy = sorted(cost.values())[-max(1, len(cost) // 4)]
+    byimg = {}
+    for x in archs:
+        d = os.path.join(nv, f"sm{x}"); os.makedirs(d, exist_ok=True)
+        for e in ents:
+            b = os.path.basename(e["file"])
+            if b in w10src and rel_image(x) == rel_image(None): continue   # W10's share (sm70 stays on PC1)
+            o = os.path.join(d, b[:-3] + ".fatbin")
+            if not nv_fatbin_stale(o): continue
+            c = nv_fatbin_command(e["command"], x, o + ".part")
+            if cost[b] >= heavy: c.insert(-6, "--split-compile=8")   # the top quarter: nvcc optimizes its functions on 8 threads (user: "idle threads dont cost as much as missing ones")
+            c[c.index("-MF") + 1] = o + ".d"
+            byimg.setdefault(rel_image(x), []).append((-cost[b], f"cd {shlex.quote(e['directory'])} && " + shlex.join(c) + f" && mv {shlex.quote(o + '.part')} {shlex.quote(o)}"))
+    n = sum(map(len, byimg.values()))
+    print(f"nvbuild: {n} kernel files to compile ({', '.join(f'{len(v)} in {k}' for k, v in sorted(byimg.items()))}; {len(ents)} sources, {cc})", flush=True)
+    if n:
+        open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", "nvbuild-pc1.log"), "w").write(f"# total {pc1_total}\n" + "\n".join(j.rsplit(" mv ", 1)[1].split()[-1].strip("'") for v in byimg.values() for _, j in v) + "\n")   # the live frame's progress
+        procs = []
+        for img, v in sorted(byimg.items()):   # every image at once, each with all the threads: an idle thread costs less than a missing one (user 2026-12-16, "64 threads")
+            with tempfile.NamedTemporaryFile("w", dir=nv, suffix=".jobs", delete=False) as f: f.write("\0".join(j for _, j in sorted(v)) + "\0")
+            procs.append((img, f.name, subprocess.Popen(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", img, "bash", "-c",
+                                                        f"xargs -0 -P {build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"])))
+        bad = []
+        for img, fn, pr in procs:
+            if pr.wait(): bad.append(f"{img} (rc {pr.returncode})")
+            os.unlink(fn)
+        if bad: sys.exit(f"nvbuild: nvcc failed in {', '.join(bad)}; the failed files are compiled again on the next run")
     if w10:
         t, stage, out, host, ssh = w10; t.join()
         if "NVW10_OK" not in out.get("log", ""): sys.exit(f"nvbuild: W10's share failed (log bench/logs/nvbuild-w10-*.log)")
@@ -6333,19 +6351,30 @@ def nv_kernel_stamp(cc):
 
 
 def nv_kernel_index(nv, d, stamp):
-    """kernels/nv/kernels.idx: "rev <stamp>" (the loader loads no files of other device code), then lines "<source> <kernel name>": the loader in ggml-cuda
-    (kfile-fork.cpp) finds a .cu file's kernel file by the names it registers.
-    Kernel names do not depend on the architecture or the OS; the cubins are unpacked from one architecture folder (cuobjdump in the release image)"""
+    """kernels/nv/kernels.idx: "rev <stamp>" (the loader loads no files of other device code), then lines "<source> <kernel name>" from folder d: the loader in
+    ggml-cuda (kfile-fork.cpp) finds a .cu file's kernel file by the names it registers. Then "<folder>/<source> <name>" for every other folder's name that
+    differs: a file built on Windows names int64_t long long (x, not l), and CUB's kernels carry the architecture (_SM_860); the loader replays the
+    chosen folder's own name (cubins unpacked with cuobjdump in the release image)"""
     if not stamp: sys.exit(f"kernels.idx: no device code stamp (kf-stamp.txt): configure the build tree again")
-    with tempfile.TemporaryDirectory(dir="/p/bw/data") as t:
-        subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{d}:/k:ro", "-v", f"{t}:/o", "-w", "/o", rel_image(None), "bash", "-c",
-                        "for f in /k/*.fatbin; do cuobjdump -xelf all $f >/dev/null; done"], check=True, capture_output=True)
-        lines = []
-        for f in sorted(glob.glob(os.path.join(t, "*.cubin"))):
-            src = os.path.basename(f).split(".")[0]
-            lines += [f"{src} {k}" for k in sorted(elf_symbol_names(open(f, "rb").read()))]
+    def names_of(folder):
+        with tempfile.TemporaryDirectory(dir="/p/bw/data") as t:
+            subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{folder}:/k:ro", "-v", f"{t}:/o", "-w", "/o", rel_image(None), "bash", "-c",
+                            "for f in /k/*.fatbin; do cuobjdump -xelf all $f >/dev/null; done"], check=True, capture_output=True)
+            out = {}
+            for f in glob.glob(os.path.join(t, "*.cubin")):
+                out.setdefault(os.path.basename(f).split(".")[0], set()).update(elf_symbol_names(open(f, "rb").read()))
+            return out
+    ref = names_of(d)
+    lines = [f"{src} {k}" for src in sorted(ref) for k in sorted(ref[src])]
+    n_other = 0
+    for folder in sorted(glob.glob(os.path.join(nv, "sm*"))):
+        if os.path.samefile(folder, d): continue
+        fn = os.path.basename(folder)
+        for src, ks in sorted(names_of(folder).items()):
+            extra = sorted(ks - ref.get(src, set()))
+            lines += [f"{fn}/{src} {k}" for k in extra]; n_other += len(extra)
     open(os.path.join(nv, "kernels.idx"), "w").write(f"rev {stamp}\n" + "\n".join(lines) + "\n")
-    print(f"{nv}/kernels.idx: {len(lines)} kernel and variable names", flush=True)
+    print(f"{nv}/kernels.idx: {len(lines) - n_other} kernel and variable names, {n_other} other names of other folders", flush=True)
 
 
 def cmd_devpub(a):
@@ -16130,7 +16159,9 @@ if __name__ == "__main__":
     nk.add_argument("--out", default="/p/bw/data/relpack"); nk.add_argument("--order", help="compile_commands.json of the same CUDA sources (default: the newest build tree's)")
     nb = sp.add_parser("nvbuild", help="release kernel files compiled directly: OUT/kernels/nv/smXX/<source>.fatbin, one nvcc per .cu per architecture (no module)")
     nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default="/p/bw/data/relpack")
-    nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="PC1 compiles every file (default: W10 takes a share by cores when no list drives it)")
+    nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="kept for old command lines: PC1 compiles every file by default")
+    nb.add_argument("--w10", action="store_true", help="W10 takes a share by cores; its files carry Windows names (long long as x), so only for a set built wholly on W10")
+    nb.add_argument("--w10-stage", help="a W10 share already running in this stage folder (N:\\dev\\fork\\kstage\\<commit>): PC1 skips its sources")
     ab = sp.add_parser("amdbuild", help="release HIP kernel files: OUT/kernels/amd/<gfx>/<source>.hsaco, one clang device-only compile per source per target")
     ab.add_argument("targets", nargs="*", help="gfx targets (default: the release's 13)"); ab.add_argument("--out", default="/p/bw/data/relpack")
     ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0)

@@ -11,3 +11,5 @@ ENV OPENSSL_ROOT_DIR=/opt/openssl
 # clang for the C/C++ of every CPU variant (measured 2026-10-03: faster than gcc-toolset-13, which has a code generation regression; same compiler as the Windows release). nvcc keeps gcc-toolset-13 as host compiler.
 # clang 21 picks gcc-toolset-15 for headers and static libstdc++/libgcc (newest wins), the build pins it explicitly with --gcc-install-dir
 RUN dnf install -y clang llvm libomp libomp-devel gcc-toolset-15-gcc-c++ && dnf clean all
+# The W10 builder has nvcc 13.4.92 with CCCL 3.4.3. CUB kernel names carry the CCCL version, so both machines must use the same one or the kernel files of one cannot serve the other's host library.
+RUN if rpm -q cuda-nvcc-13-4; then dnf install -y cuda-nvcc-13-4-13.4.92 cuda-crt-13-4-13.4.92 libnvvm-13-4-13.4.92 libnvptxcompiler-13-4-13.4.92 cuda-nvrtc-13-4-13.4.92 cuda-nvrtc-devel-13-4-13.4.92 cuda-cuobjdump-13-4-13.4.92 cccl-13-4-13.3.4.3.1 && dnf clean all; fi
