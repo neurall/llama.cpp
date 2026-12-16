@@ -66,3 +66,33 @@ static inline int cuda_variant_score_fork(const std::string & archs, const std::
     const int n = (int) list.size();
     return lo * 10000 + sum * 100 + (100 - (n < 99 ? n : 99));
 }
+
+// HIP: a code object runs only on its exact gfx (no PTX-like fallback), so a card is covered only when its gfx name is in the module's
+// CMAKE_HIP_ARCHITECTURES ("gfx1100;gfx1101"); feature suffixes (":xnack-", ":sramecc+") are cut on both sides. Same score shape as CUDA:
+// 0 when a card cannot run (the loader then takes the plain libggml-hip.so), else the module with the fewest targets wins
+static inline std::string hip_gfx_base_fork(const std::string & s) {
+    const size_t c = s.find(':');
+    std::string b = c == std::string::npos ? s : s.substr(0, c);
+    while (!b.empty() && (b.back() == ' ' || b.back() == '\n')) { b.pop_back(); }
+    while (!b.empty() && b.front() == ' ') { b.erase(0, 1); }
+    return b;
+}
+static inline int hip_variant_score_fork(const std::string & archs, const std::vector<std::string> & dev_gfx) {
+    std::vector<std::string> list;
+    size_t i = 0;
+    while (i < archs.size()) {
+        size_t j = archs.find_first_of(",;", i);
+        if (j == std::string::npos) { j = archs.size(); }
+        const std::string g = hip_gfx_base_fork(archs.substr(i, j - i));
+        if (!g.empty()) { list.push_back(g); }
+        i = j + 1;
+    }
+    if (list.empty() || dev_gfx.empty()) { return 0; }
+    for (const auto & d : dev_gfx) {
+        bool found = false;
+        for (const auto & g : list) { found = found || g == hip_gfx_base_fork(d); }
+        if (!found) { return 0; }
+    }
+    const int n = (int) list.size();
+    return 3 * 10000 + 3 * (int) dev_gfx.size() * 100 + (100 - (n < 99 ? n : 99));
+}
