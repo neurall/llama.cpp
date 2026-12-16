@@ -7,7 +7,8 @@
 // kernel and variable, __cudaRegisterFatBinaryEnd. The CUDA files are compiled with those names defined to the ggml_kf_* functions here
 // (CMakeLists.txt, through -Xcompiler: nvcc drops -D of names starting with __cuda), which call the runtime's own: no symbol is overridden (W10's cudart.lib defines them in an object member, so a second
 // definition in the module is a duplicate), and a static runtime works as well.
-// Registration is held until the End call; by then the .cu file's kernel names are known, kernels/nv/kernels.idx names the source that holds
+// Registration is held until the End call; by then the .cu file's kernel names are known, kernels/nv/kernels.idx (matched in an
+// OS-neutral form: Windows mangles int64_t / size_t as x / y, Linux as l / m) names the source that holds
 // them, and kernels/nv/<arch>/<source>.fatbin of every architecture folder present is registered in place of the embedded image, then the
 // held calls are replayed against the real handle. No kernels/nv folder, no index entry or no file: the embedded image, as before.
 // Runs inside the module's static initialization (on Windows under the loader lock): file reads only, no CUDA call.
@@ -78,7 +79,8 @@ struct kfiles {
     bool                                                      on = false;
     std::filesystem::path                                     nv;
     std::vector<std::string>                                  archs;      // the architecture folders present (sm86, sm120a, ...)
-    std::unordered_map<std::string, std::vector<std::string>> sources;    // kernel name -> the sources that define it
+    struct entry { std::string name; std::vector<std::string> srcs; bool ambiguous = false; };   // the name in the files, the sources defining it
+    std::unordered_map<std::string, entry> names;   // keyed by the OS-neutral form (neutral()); two different names with one form: ambiguous
     int                                                       used = 0, embedded = 0;
 
     kfiles() {
@@ -96,41 +98,64 @@ struct kfiles {
                 archs.push_back(e.path().filename().string());
             }
         }
-        std::ifstream idx(nv / "kernels.idx");   // lines "<source> <kernel name>"
+        std::ifstream idx(nv / "kernels.idx");   // lines "<source> <symbol name>": kernels and device variables of the files
         std::string   src, name;
         while (idx >> src >> name) {
-            sources[name].push_back(src);
+            entry & e = names[neutral(name)];
+            e.ambiguous |= !e.name.empty() && e.name != name;
+            e.name = name;
+            e.srcs.push_back(src);   // a name in several sources: templates and tables each .cu file compiles for itself
         }
-        on = !archs.empty() && !sources.empty();
+        on = !archs.empty() && !names.empty();
         if (on) {
             std::string a;
             for (const std::string & x : archs) { a += (a.empty() ? "" : ",") + x; }
-            fprintf(stderr, "ggml-cuda: kernels from %s (%s; %zu kernel names indexed)\n", nv.string().c_str(), a.c_str(), sources.size());
+            fprintf(stderr, "ggml-cuda: kernels from %s (%s; %zu names indexed)\n", nv.string().c_str(), a.c_str(), names.size());
         }
     }
 
-    // the source that defines every kernel of this .cu file; empty when the index does not know them or they point at different sources
+    // the OS-neutral form of a mangled name: int64_t and size_t are long / unsigned long on Linux (l, m) and long long / unsigned long long on
+    // Windows (x, y), the only difference between the two compilers' names of one kernel (sm89 modules of W10 and Linux, 2026-12-16).
+    // Replacing every x and y also touches identifiers, the same way on both sides, so equal forms still mean the same kernel
+    static std::string neutral(std::string n) {
+        for (char & c : n) {
+            c = c == 'x' ? 'l' : c == 'y' ? 'm' : c;
+        }
+        return n;
+    }
+
+    // the index entry of a registered name; nullptr when the index does not know it or the name is ambiguous
+    const entry * find(const char * name) const {
+        auto it = names.find(neutral(name));
+        return it == names.end() || it->second.ambiguous ? nullptr : &it->second;
+    }
+
+    // a source that defines every kernel of this .cu file; empty when the index misses one or no source holds them all
     std::string source_of(const tu & t) const {
-        std::string pick;
+        std::vector<std::string> common;
+        bool first = true;
         for (const fn_reg & f : t.fns) {
-            auto it = sources.find(f.device_name);
-            if (it == sources.end()) {
+            const entry * e = find(f.device_name);
+            if (!e) {
                 return "";
             }
-            if (pick.empty() && it->second.size() == 1) {
-                pick = it->second[0];
+            if (first) {
+                common = e->srcs;
+                first  = false;
+            } else {
+                std::vector<std::string> keep;
+                for (const std::string & c : common) {
+                    if (std::find(e->srcs.begin(), e->srcs.end(), c) != e->srcs.end()) {
+                        keep.push_back(c);
+                    }
+                }
+                common.swap(keep);
             }
-        }
-        if (pick.empty()) {
-            return "";
-        }
-        for (const fn_reg & f : t.fns) {
-            const auto & s = sources.find(f.device_name)->second;
-            if (std::find(s.begin(), s.end(), pick) == s.end()) {
+            if (common.empty()) {
                 return "";
             }
         }
-        return pick;
+        return common.empty() ? "" : common[0];
     }
 
     // every architecture's file of this source in one fatbin (the driver takes each card's own cubin); empty when no file exists
@@ -226,11 +251,18 @@ void ggml_kf_register_fatbin_end(void ** h) {
         fprintf(stderr, "ggml-cuda: no kernel file for %s (%zu kernels): the embedded image\n", t->fns[0].device_name, t->fns.size());
     }
     t->real = __cudaRegisterFatBinary(w);
+    const bool from_file = w == &t->nw;   // the file's names (Linux mangling) replace this compiler's in every lookup by name
+    auto name_in = [&](const char * n) -> const char * {
+        const auto * e = from_file ? files().find(n) : nullptr;
+        return e ? e->name.c_str() : n;
+    };
     for (const fn_reg & f : t->fns) {
-        __cudaRegisterFunction(t->real, f.host_fun, f.device_fun, f.device_name, f.thread_limit, f.tid, f.bid, f.bdim, f.gdim, f.wsize);
+        const char * n = name_in(f.device_name);
+        __cudaRegisterFunction(t->real, f.host_fun, (char *) n, n, f.thread_limit, f.tid, f.bid, f.bdim, f.gdim, f.wsize);
     }
     for (const var_reg & v : t->vars) {
-        __cudaRegisterVar(t->real, v.host_var, v.device_address, v.device_name, v.ext, v.size, v.constant, v.global);
+        const char * n = name_in(v.device_name);
+        __cudaRegisterVar(t->real, v.host_var, (char *) n, n, v.ext, v.size, v.constant, v.global);
     }
     __cudaRegisterFatBinaryEnd(t->real);
 }
