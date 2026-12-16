@@ -6124,186 +6124,39 @@ def cmd_nvkernels(a):
             open(os.path.join(d, os.path.basename(s)[:-3] + ".fatbin"), "wb").write(f)
         print(f"{b}: {len(fbs)} kernel files, {sum(map(len, fbs)) >> 20} MiB in {d}", flush=True)
     nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d, nv_kernel_stamp(cc))
-    nv_kernels_zip(os.path.abspath(a.out))
 
 
-def nv_fatbin_command(cmd, arch, out):
-    """a compile_commands.json nvcc command made into the direct compile of one kernel file: only the device code of arch (sm_<arch> cubin), no host object
-    (user 2026-12-16: "direct to fatbin", "skip module"). The build's own arch list, output, ccache launcher and host-only -Xcicc flag are replaced"""
-    t, out_args, i = shlex.split(cmd), [], 0
-    while i < len(t):
-        x = t[i]
-        if x in ("-c",) or x.startswith(("--generate-code=", "-gencode=", "-arch=")) or x == "ccache": i += 1; continue
-        if x in ("-o", "-gencode", "--generate-code", "-arch", "-Xcicc", "-MF", "-MT"): i += 2; continue
-        if x == "-MD": i += 1; continue
-        out_args.append(x); i += 1
-    return out_args + ["--fatbin", f"-gencode=arch=compute_{arch},code=sm_{arch}", "-MD", "-MF", out + ".d", "-o", out]
+def kernel_files_run(img, cc, out, archs, reuse, extra_mounts=()):
+    """scripts/kernel-files.py of the build tree in IMG (the toolkit the tree's commands name): what a clone runs, so our kernel files are decided as theirs are
+    (a file is compiled only when its key changed: the contents of what it includes, its flags, the compiler)"""
+    build = os.path.dirname(os.path.abspath(cc))
+    script = os.path.join(cache_get(build, "CMAKE_HOME_DIRECTORY") or os.path.dirname(build), "scripts", "kernel-files.py")
+    if not os.path.exists(script): sys.exit(f"{script}: missing (a tree older than the kernel keys)")
+    c = f"python3 {shlex.quote(script)} {shlex.quote(build)} {shlex.quote(out)} --archs {' '.join(archs)} --jobs {build_jobs()}" + (f" --reuse {' '.join(map(shlex.quote, reuse))}" if reuse else "")
+    rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", *extra_mounts, "--entrypoint", "bash", img, "-c", c]).returncode
+    if rc: sys.exit(f"kernel-files.py failed in {img} (rc {rc}); the failed files are compiled again on the next run")
 
 
-def nv_fatbin_stale(out):
-    """a kernel file to compile again: missing, or older than its source or any header of the tree its nvcc depfile lists. The image's own headers
-    (/usr/local/cuda, /usr/include) are not on the host or are the host's other CUDA, so every file read as stale (2026-12-16: 225 of 225 fresh files)
-    shortcut: a new build image is not seen, delete the kernel folder after changing it"""
-    try:
-        t = os.path.getmtime(out); deps = open(out + ".d").read().replace("\\\n", " ").split(":", 1)[1].split()
-        return any(os.path.getmtime(d) > t for d in deps if d.startswith("/p/bw/"))
-    except (OSError, IndexError):
-        return True
-
-
-def nv_kernels_zip(out):
-    """OUT/kernels.zip: every kernel file of OUT/kernels (nv with kernels.idx, vk, amd) in one release asset, unpacked beside the program (user 2026-12-16:
-    "distribute one all kernels.zip as well", "i said kernels.zip"). Fatbins stored (nvcc compressed them), the rest deflated: the asset must stay under GitHub's 2 GiB"""
-    import zipfile
-    want = [f"sm{re.match(r'[0-9]+[af]?', t).group(0)}" for t in BUILD_TARGETS["nv"]["pc1"]]
-    counts = {w: len(glob.glob(os.path.join(out, "kernels", "nv", w, "*.fatbin"))) for w in want}
-    if len(set(counts.values())) != 1 or not min(counts.values()):   # written once every release architecture is complete (user: "once all is done")
-        print(f"kernels.zip: not yet, kernel files per architecture {counts}", flush=True); return
-    z = os.path.join(out, "kernels.zip"); tmp = z + ".part"
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as f:
-        for p_ in sorted(glob.glob(os.path.join(out, "kernels", "**", "*"), recursive=True)):
-            if os.path.isfile(p_) and not p_.endswith((".d", ".jobs")):   # fatbins are compressed by nvcc; HIP code objects and SPIR-V are plain and deflate about 4x
-                f.write(p_, os.path.relpath(p_, out), zipfile.ZIP_STORED if p_.endswith(".fatbin") else zipfile.ZIP_DEFLATED)
-    os.replace(tmp, z)
-    print(f"{z}: {os.path.getsize(z) >> 20} MiB", flush=True)
-
-
-def nv_w10_fatbin_command(cmd, arch, out):
-    """a W10 compile_commands.json nvcc command (cmd.exe quoting, backslash paths) made into the direct compile of one kernel file, like nv_fatbin_command"""
-    cmd = re.sub(r'^\S*ccache(\.exe)?\s+', "", cmd)
-    cmd = re.sub(r'\s"?--generate-code=[^\s"]+"?', "", cmd)
-    cmd = re.sub(r'\s-Xcicc\s+-O\d', "", cmd)
-    cmd = re.sub(r'\s-Xcompiler=-Fd\S+', "", cmd)
-    cmd = re.sub(r'\s-o\s+\S+', "", cmd)
-    cmd = re.sub(r'\s-c\s', " ", cmd)
-    return f"{cmd} --fatbin -gencode=arch=compute_{arch},code=sm_{arch} -o {out}"
-
-
-def nv_w10_split(costs, w10_cores, pc1_cores):
-    """the sources W10 compiles: largest first, each to the machine whose load per core is lower after it (W10 has 16 threads against PC1's 64:
-    a fifth of the work, user 2026-12-16 "w10 can build some 1/5 archs kernels in parallel")"""
-    w10, lw, lp = set(), 0.0, 0.0
-    for src, c in sorted(costs.items(), key=lambda kv: -kv[1]):
-        if (lw + c) / w10_cores < (lp + c) / pc1_cores: w10.add(src); lw += c
-        else: lp += c
-    return w10
-
-
-def nv_w10_start(srcs, archs, rev, jobs):
-    r"""W10's share of the kernel files: a build.ninja of one nvcc --fatbin per source per architecture from W10's compile_commands.json, run as a detached task;
-    the files land in N:\dev\fork\kstage\<commit>\nv\sm<arch>\. Returns (thread, stage) or None when W10's tree is not at commit rev"""
-    host = fcfg.get("hosts", "w10_ssh"); ssh = ["ssh", "-o", "ServerAliveInterval=30", host]
-    head = subprocess.run(ssh + ["git -C N:\\dev\\fork\\llama.cpp rev-parse HEAD"], capture_output=True, text=True).stdout.strip()
-    if head != rev:
-        print(f"nvbuild: W10's tree is at {head[:10] or '?'}, not {rev[:10]}: PC1 compiles every file", flush=True); return None
-    cc = json.loads(subprocess.run(ssh + ["type N:\\dev\\fork\\llama.cpp\\build-rel-cuda\\compile_commands.json"], capture_output=True, text=True).stdout or "[]")
-    ents = {os.path.basename(e["file"].replace("\\", "/")): e for e in cc if e["file"].replace("\\", "/").endswith(".cu") and "/ggml-cuda/" in e["file"].replace("\\", "/")}
-    stage = f"N:\\dev\\fork\\kstage\\{rev[:10]}"
-    nj = ["rule nv", "  command = cmd /c cd /d $dir && $cmd", "  description = $out", ""]
-    for src in sorted(srcs & set(ents)):
-        for x in archs:
-            o = f"{stage}\\nv\\sm{x}\\{src[:-3]}.fatbin"
-            nj += [f"build {o.replace(':', '$:')}: nv {ents[src]['file'].replace(':', '$:')}", f"  dir = {ents[src]['directory']}",
-                   f"  cmd = {nv_w10_fatbin_command(ents[src]['command'], x, o).replace('$', '$$')}"]
-    with tempfile.TemporaryDirectory() as td:
-        open(os.path.join(td, "build.ninja"), "w", newline="").write("\r\n".join(nj) + "\r\n")
-        subprocess.run(ssh + [f"if not exist {stage}\\nv mkdir {stage}\\nv"], capture_output=True)
-        for x in archs: subprocess.run(ssh + [f"if not exist {stage}\\nv\\sm{x} mkdir {stage}\\nv\\sm{x}"], capture_output=True)
-        subprocess.run(["scp", "-q", os.path.join(td, "build.ninja"), f"{host}:{stage.replace(chr(92), '/')}/build.ninja"], check=True)
-    cmd = f"(if not exist N:\\tmp mkdir N:\\tmp) & set TEMP=N:\\tmp& set TMP=N:\\tmp& call N:\\vs\\VC\\Auxiliary\\Build\\vcvars64.bat >nul 2>&1 && ninja -C {stage} -j {jobs} && echo NVW10_OK"   # nvcc's big temp files on N:, not C: (a detached task keeps the user's C: TEMP)   # a number: w10_detached doubles every %
-    out = {}
-    def go():
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", f"nvbuild-w10-{rev[:10]}.log"), "w") as lf: out["log"] = w10_detached(host, ssh, cmd, lf, f"nvbuild-{rev[:10]}")
-    t = threading.Thread(target=go, daemon=True); t.start()
-    print(f"nvbuild: W10 compiles {len(srcs & set(ents))} sources x {len(archs)} architectures ({stage})", flush=True)
-    return t, stage, out, host, ssh
+def cache_get(build, key):
+    try: m = re.search(rf"^{key}:[A-Z]+=(.*)$", open(os.path.join(build, "CMakeCache.txt"), errors="replace").read(), re.M)
+    except OSError: return ""
+    return m.group(1).strip() if m else ""
 
 
 def cmd_nvbuild(a):
-    """`run.py nvbuild [ARCH ...]`: the release kernel files compiled directly, OUT/kernels/nv/sm<arch>/<source>.fatbin, one nvcc per .cu per architecture over all cores,
-    no module and no extraction. The commands come from a configured build tree's compile_commands.json; a file is compiled again only when its source or a header changed"""
+    """`run.py nvbuild [ARCH ...]`: the release CUDA kernel files OUT/kernels/nv/sm<arch>/<source>.fatbin and kernels.idx by scripts/kernel-files.py, one run per
+    build image (sm70 needs CUDA 12); they ship inside rocketllama.zip (no separate kernels.zip, user 2026-12-16)"""
     cc = a.order or max(glob.glob("/p/bw/build-ram/*/build-linux/compile_commands.json"), key=os.path.getmtime)
-    ents = [e for e in json.load(open(cc)) if e["file"].endswith(".cu") and "/ggml-cuda/" in e["file"]]
     archs = a.archs or [re.match(r"\d+[af]?", t).group(0) for t in BUILD_TARGETS["nv"]["pc1"]]
-    nv = os.path.join(os.path.abspath(a.out), "kernels", "nv")
-    w10, wsrc = None, set()
-    if a.w10_stage:   # a W10 share that already runs (an earlier nvbuild stopped): PC1 leaves its sources alone and copies nothing; the stage is fetched by hand
-        nj = subprocess.run(["ssh", fcfg.get("hosts", "w10_ssh"), f"type {a.w10_stage}\\build.ninja"], capture_output=True, text=True).stdout
-        wsrc = {re.split(r"[\\/]", m)[-1] for m in re.findall(r": nv (\S+\.cu)", nj)}
-        if not wsrc: sys.exit(f"nvbuild: no sources in {a.w10_stage}\\build.ninja")
-    elif a.w10 and not w10_run_going():   # off by default: W10's files name int64_t kernels with x, not l, so they do not match kernels.idx (written from a PC1 folder)   # W10 helps when no list drives it: a fifth of the sources (by cores), every architecture except sm70 (CUDA 13 there)
-        tree = os.path.dirname(os.path.dirname(os.path.abspath(cc)))
-        rev = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        cost = {}
-        for e in ents:
-            b = os.path.basename(e["file"]); cost[b] = max([os.path.getsize(f) for f in glob.glob(os.path.join(nv, "sm*", b[:-3] + ".fatbin"))] or [1])
-        wa = [x for x in archs if rel_image(x) == rel_image(None)]
-        wcores = int(subprocess.run(["ssh", fcfg.get("hosts", "w10_ssh"), "echo %NUMBER_OF_PROCESSORS%"], capture_output=True, text=True).stdout.strip() or 0) or 1
-        wsrc = nv_w10_split(cost, wcores, os.cpu_count())
-        w10 = rev and wa and nv_w10_start(wsrc, wa, rev, wcores)
-        if w10:
-            for x in wa:
-                for b in wsrc: [os.unlink(f) for f in glob.glob(os.path.join(nv, f"sm{x}", b[:-3] + ".fatbin*"))]   # stale PC1 copies of W10's share
-    w10src = wsrc if (w10 or a.w10_stage) else set()
-    pc1_total = sum(len(ents) if rel_image(x) != rel_image(None) else len([e for e in ents if os.path.basename(e["file"]) not in w10src]) for x in archs)
-    cost = {}
-    for e in ents:   # the slowest compiles first, so the last minutes are not a few long files on idle cores (fatbin size of any built architecture as the time)
-        b = os.path.basename(e["file"]); cost[b] = max([os.path.getsize(f) for f in glob.glob(os.path.join(nv, "sm*", b[:-3] + ".fatbin"))] or [0])
-    heavy = sorted(cost.values())[-max(1, len(cost) // 4)]
-    byimg = {}
-    for x in archs:
-        d = os.path.join(nv, f"sm{x}"); os.makedirs(d, exist_ok=True)
-        for e in ents:
-            b = os.path.basename(e["file"])
-            if b in w10src and rel_image(x) == rel_image(None): continue   # W10's share (sm70 stays on PC1)
-            o = os.path.join(d, b[:-3] + ".fatbin")
-            if not nv_fatbin_stale(o): continue
-            c = nv_fatbin_command(e["command"], x, o + ".part")
-            if cost[b] >= heavy: c.insert(-6, "--split-compile=8")   # the top quarter: nvcc optimizes its functions on 8 threads (user: "idle threads dont cost as much as missing ones")
-            c[c.index("-MF") + 1] = o + ".d"
-            byimg.setdefault(rel_image(x), []).append((-cost[b], f"cd {shlex.quote(e['directory'])} && " + shlex.join(c) + f" && mv {shlex.quote(o + '.part')} {shlex.quote(o)}"))
-    n = sum(map(len, byimg.values()))
-    print(f"nvbuild: {n} kernel files to compile ({', '.join(f'{len(v)} in {k}' for k, v in sorted(byimg.items()))}; {len(ents)} sources, {cc})", flush=True)
-    if n:
-        open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench", "logs", "nvbuild-pc1.log"), "w").write(f"# total {pc1_total}\n" + "\n".join(j.rsplit(" mv ", 1)[1].split()[-1].strip("'") for v in byimg.values() for _, j in v) + "\n")   # the live frame's progress
-        procs = []
-        for img, v in sorted(byimg.items()):   # every image at once, each with all the threads: an idle thread costs less than a missing one (user 2026-12-16, "64 threads")
-            with tempfile.NamedTemporaryFile("w", dir=nv, suffix=".jobs", delete=False) as f: f.write("\0".join(j for _, j in sorted(v)) + "\0")
-            procs.append((img, f.name, subprocess.Popen(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", img, "bash", "-c",
-                                                        f"xargs -0 -P {build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"])))
-        bad = []
-        for img, fn, pr in procs:
-            if pr.wait(): bad.append(f"{img} (rc {pr.returncode})")
-            os.unlink(fn)
-        if bad: sys.exit(f"nvbuild: nvcc failed in {', '.join(bad)}; the failed files are compiled again on the next run")
-    if w10:
-        t, stage, out, host, ssh = w10; t.join()
-        if "NVW10_OK" not in out.get("log", ""): sys.exit(f"nvbuild: W10's share failed (log bench/logs/nvbuild-w10-*.log)")
-        sub = f"tar -cf - -C {stage} nv"
-        with subprocess.Popen(ssh + [sub], stdout=subprocess.PIPE) as pr:
-            subprocess.run(["tar", "-xf", "-", "-C", os.path.dirname(nv)], stdin=pr.stdout, check=True)
-        for f in glob.glob(os.path.join(nv, "sm*", "*.fatbin")):   # W10 writes no depfiles: the same source's from a folder PC1 built (the tree's headers do not change with the architecture)
-            if not os.path.exists(f + ".d"):
-                d = next(iter(glob.glob(os.path.join(nv, "sm*", os.path.basename(f) + ".d"))), None)
-                if d: shutil.copyfile(d, f + ".d")
-        print(f"nvbuild: W10's kernel files copied into {nv}", flush=True)
-    nv_kernel_index(nv, os.path.join(nv, f"sm{next(x for x in archs if rel_image(x) == rel_image(None))}"), nv_kernel_stamp(cc))   # the index from an architecture both machines built
-    nv_kernels_zip(os.path.abspath(a.out))
+    if a.w10 or a.w10_stage: print("nvbuild: --w10 / --w10-stage are gone: PC1 compiles every file (W10's files name int64_t kernels otherwise)", flush=True)
+    out = os.path.abspath(a.out)
+    groups = {}
+    for x in archs: groups.setdefault(rel_image(x), []).append(x)
+    for img, xs in sorted(groups.items(), key=lambda g: g[0] != rel_image(None)):   # the release image first: its first architecture is the index's reference
+        kernel_files_run(img, cc, out, xs, a.reuse)
 
 
 AMD_TARGETS = "gfx1030 gfx1031 gfx1032 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1200 gfx1201".split()   # docker/build-hip.sh's T
-
-
-def amd_hsaco_command(cmd, gfx, out):
-    """a HIP compile_commands.json clang command made into the device-only compile of one target's code object (kernels/amd/<gfx>/<source>.hsaco):
-    the build's target list, output and --offload-jobs are replaced"""
-    t, o, i = shlex.split(cmd), [], 0
-    while i < len(t):
-        x = t[i]
-        if x.startswith(("--offload-arch=", "--offload-jobs=", "--amdgpu-target=")) or x in ("-MD", "-MMD"): i += 1; continue
-        if x in ("-o", "-MF", "-MT", "--offload-arch"): i += 2; continue
-        o.append(x); i += 1
-    return o + ["--cuda-device-only", "--no-gpu-bundle-output", f"--offload-arch={gfx}", "-o", out, "-Xclang", "-dependency-file", "-Xclang", out + ".d", "-Xclang", "-MT", "-Xclang", out]   # -MD is ignored device-only
 
 
 XWIN_ROOT = os.environ.get("PERF_XWIN_ROOT", "/m1/xwin")   # Windows headers and import libraries for the cross build, fetched from W10 once
@@ -6402,32 +6255,9 @@ def cmd_xwin(a):
 
 
 def cmd_amdbuild(a):
-    """`run.py amdbuild [GFX ...] --order HIP_TREE/compile_commands.json`: the release HIP kernel files, OUT/kernels/amd/<gfx>/<source>.hsaco, one clang
-    device-only compile per source per target over all cores, then kernels/amd/kernels.idx (stamp of the tree, names from one target's code objects).
-    Loaded by ggml-hip's kfile-fork.cpp on Linux and Windows alike (W10's ROCm 7.13 runs PC1-built code objects, 2026-12-16)"""
-    ents = [e for e in json.load(open(a.order)) if e["file"].endswith(".cu") and "/ggml-cuda/" in e["file"]]
-    gfxs = a.targets or AMD_TARGETS
-    amd = os.path.join(os.path.abspath(a.out), "kernels", "amd")
-    jobs = []
-    for g in gfxs:
-        d = os.path.join(amd, g); os.makedirs(d, exist_ok=True)
-        for e in ents:
-            o = os.path.join(d, os.path.basename(e["file"])[:-3] + ".hsaco")
-            if nv_fatbin_stale(o): jobs.append(f"cd {shlex.quote(e['directory'])} && " + shlex.join(amd_hsaco_command(e["command"], g, o)))
-    print(f"amdbuild: {len(jobs)} kernel files to compile ({len(ents)} sources x {len(gfxs)} targets, {a.order})", flush=True)
-    if jobs:
-        with tempfile.NamedTemporaryFile("w", dir=amd, suffix=".jobs", delete=False) as f: f.write("\0".join(jobs) + "\0")
-        rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", "-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro",
-                             "--entrypoint", "bash", "llama-rel-el8-hip", "-c", f"nice -n {a.nice} xargs -0 -P {a.jobs or build_jobs()} -I@ bash -c @ < {shlex.quote(f.name)}"]).returncode
-        os.unlink(f.name)
-        if rc: sys.exit(f"amdbuild: clang failed (rc {rc}); the failed files are compiled again on the next run")
-    stamp = nv_kernel_stamp(a.order)
-    if not stamp: sys.exit("amdbuild: no device code stamp (kf-stamp.txt): configure the HIP tree again")
-    lines = []
-    for f in sorted(glob.glob(os.path.join(amd, gfxs[0], "*.hsaco"))):
-        lines += [f"{os.path.basename(f)[:-6]} {k}" for k in sorted(elf_symbol_names(open(f, "rb").read()))]
-    open(os.path.join(amd, "kernels.idx"), "w").write(f"rev {stamp}\n" + "\n".join(lines) + "\n")
-    print(f"{amd}/kernels.idx: {len(lines)} kernel and variable names", flush=True)
+    """`run.py amdbuild [GFX ...] --order HIP_TREE/compile_commands.json`: the release HIP kernel files OUT/kernels/amd/<gfx>/<source>.hsaco and kernels.idx by
+    scripts/kernel-files.py in the HIP image. Loaded by ggml-hip's kfile-fork.cpp on Linux and Windows alike (W10's ROCm 7.13 runs PC1-built code objects, 2026-12-16)"""
+    kernel_files_run("llama-rel-el8-hip", a.order, os.path.abspath(a.out), a.targets or AMD_TARGETS, a.reuse, ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"])
 
 
 def elf_symbol_names(blob):
@@ -16269,11 +16099,11 @@ if __name__ == "__main__":
     nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default="/p/bw/data/relpack")
     nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="kept for old command lines: PC1 compiles every file by default")
     nb.add_argument("--w10", action="store_true", help="W10 takes a share by cores; its files carry Windows names (long long as x), so only for a set built wholly on W10")
-    nb.add_argument("--w10-stage", help="a W10 share already running in this stage folder (N:\\dev\\fork\\kstage\\<commit>): PC1 skips its sources")
+    nb.add_argument("--reuse", nargs="*", default=[], help="other output folders whose kernel files of equal key are hard-linked, not compiled"); nb.add_argument("--w10-stage", help="a W10 share already running in this stage folder (N:\\dev\\fork\\kstage\\<commit>): PC1 skips its sources")
     xw = sp.add_parser("xwin", help="the Windows x64 binaries built on PC1 with clang (CUDA and HIP host side only: the GPU code is the kernel files)"); xw.add_argument("--tree", default="/p/bw/build-tmp/ptq1")
     ab = sp.add_parser("amdbuild", help="release HIP kernel files: OUT/kernels/amd/<gfx>/<source>.hsaco, one clang device-only compile per source per target")
     ab.add_argument("targets", nargs="*", help="gfx targets (default: the release's 13)"); ab.add_argument("--out", default="/p/bw/data/relpack")
-    ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0)
+    ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0); ab.add_argument("--reuse", nargs="*", default=[], help="other output folders whose kernel files of equal key are hard-linked")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
     nm.add_argument("-pc", "--machine", default="pc1")
