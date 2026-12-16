@@ -223,6 +223,15 @@ int main() {
         check("touch: past the size the planner's stream variant stays", pp_touch_pick(PP_K + 1, 300, 100, okp) == PP_K + 1);
         check("touch: under the size a stream pick becomes the chain", pp_touch_pick(PP_K, 60, 100, okp) == PP_CHAIN);
         check("touch: under the size the planner's chain stays", pp_touch_pick(PP_DEC, 60, 100, okp) == PP_DEC);
+        {   // Hy4 1k, 258 tokens after a 555-token call touched 80%: took mix 1661, chain 2114, decode chain 2248, stream 1947 ms (logged 13:08)
+            double took[PP_PATHS] = {};
+            took[PP_MIX] = 1661e3; took[PP_CHAIN] = 2114e3; took[PP_DEC] = 2248e3; took[PP_RING] = 1947e3;
+            check("touch: a chain that ran slower here does not replace the planner's mix", pp_touch_pick(PP_MIX, 258, 555, okp, took) == PP_MIX);
+            took[PP_CHAIN] = 1500e3;
+            check("touch: a chain that ran faster here still replaces it", pp_touch_pick(PP_MIX, 258, 555, okp, took) == PP_CHAIN);
+            double none[PP_PATHS] = {};
+            check("touch: nothing measured here: the size rule as before", pp_touch_pick(PP_MIX, 258, 555, okp, none) == PP_CHAIN);
+        }
         check("touch: no size yet, the planner's pick", pp_touch_pick(PP_K, 60, 0.0, okp) == PP_K);
     }
     {   // the dense split's variant times: a 30k call ran mix, the next 30k call reads it back in the mix slot

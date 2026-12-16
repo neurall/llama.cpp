@@ -24383,7 +24383,9 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         if (touch_share > 0.0 && pk.drawn < 0) {
             double n_at = 0.0;
             { std::lock_guard<std::mutex> tl(g_touch_mu); n_at = pp_touch_call_end(g_touch, touch_share); }   // the last call's layers counted: its share against the trigger
-            const int tp = pp_touch_pick(g_pp_pick, n, n_at, ok);
+            double took[PP_PATHS];
+            for (int p = 0; p < PP_PATHS; ++p) { took[p] = pp_took_us(p, n); }   // what each path took at this size: a slower replacement is not taken
+            const int tp = pp_touch_pick(g_pp_pick, n, n_at, ok, took);
             if (tp != g_pp_pick) {
                 static thread_local std::string tw;
                 tw = format("a call of %.0f tokens touched %.0f%% of each layer's experts: %s from that size (the planner had %s)", n_at, touch_share * 100.0,

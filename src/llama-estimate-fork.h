@@ -1003,12 +1003,18 @@ static inline double pp_touch_call_end(pp_touch_obs & o, double share) {
     return o.n_at;
 }
 // the path by that size: at or past it a stream (the planner's stream variant stays: plain, mix, layer parallel, a predictor rung), under it a chain (the
-// planner's chain stays: prompt or decode chain). n_at 0: the planner's pick as it is.
-static inline int pp_touch_pick(int pick, double n, double n_at, const bool * ok) {
+// planner's chain stays: prompt or decode chain). n_at 0: the planner's pick as it is. took (us per path at this call size, 0: never ran here; nullptr: none):
+// a replacement that ran slower here than the planner's pick does not replace it. Hy4 1k (2026-12-16): a 555-token call touched 80% of the experts, so every
+// 258-263-token call was turned from mix (1661-1704 ms measured) to a chain (1890-2136 ms measured), about 0.4 s lost per call.
+static inline int pp_touch_pick(int pick, double n, double n_at, const bool * ok, const double * took = nullptr) {
     if (n_at <= 0.0 || pick < 0) { return pick; }
+    auto slower = [&](int r) { return took && took[r] > 0.0 && took[pick] > 0.0 && took[r] > took[pick]; };
     const bool streams = pick == PP_RING || pick == PP_MIX || pick == PP_LP || (pick >= PP_K && pick < PP_K + PP_KN);
-    if (n >= n_at) { return !streams && ok[PP_RING] ? PP_RING : pick; }
-    if (streams) { if (ok[PP_CHAIN]) { return PP_CHAIN; } if (ok[PP_DEC]) { return PP_DEC; } }
+    if (n >= n_at) { return !streams && ok[PP_RING] && !slower(PP_RING) ? PP_RING : pick; }
+    if (streams) {
+        const int r = ok[PP_CHAIN] ? PP_CHAIN : ok[PP_DEC] ? PP_DEC : -1;
+        if (r >= 0 && !slower(r)) { return r; }
+    }
     return pick;
 }
 static inline bool pp_rot_takes_call(uint32_t n_tokens) { return n_tokens >= 8; }
