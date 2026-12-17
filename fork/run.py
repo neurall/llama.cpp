@@ -6252,7 +6252,11 @@ def cmd_xwin(a):
               "-DCMAKE_CXX_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_PREFIX_PATH=$R -DGGML_HIP=ON -DGPU_TARGETS=gfx1103 -DAMDGPU_TARGETS=gfx1103 "
               "-DGGML_CUDA_FORCE_MMQ=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF",
               ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"]),
-             ("ggml-hip.dll", "llama-xwin", f"python3 {xw}/hostonly.py hip {tree} {tree}/build-xwin-hipcfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", [])]
+             ("ggml-hip.dll", "llama-xwin", f"python3 {xw}/hostonly.py hip {tree} {tree}/build-xwin-hipcfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
+             # the load check (ggml-kfile-check, as every kernel build runs it): every kernel name of both DLLs in every architecture folder of the
+             # release kernels, from the files alone
+             ("kernel names check", "llama-rel-el8", f"source /opt/rh/gcc-toolset-13/enable && g++ -O1 -std=c++17 {tree}/ggml/src/ggml-cuda/kfile-check-fork.cpp -o {B}/kfile-check "
+              f"&& {B}/kfile-check {B}/ggml-cuda.dll {REL_KERNELS}/nv {B}/ggml-hip.dll {REL_KERNELS}/amd", [])]
     for d in (B,):   # a tree configured with another toolchain file (or none) cannot be reconfigured in place
         c = os.path.join(d, "CMakeCache.txt")
         if os.path.exists(c) and not all(k in open(c).read() for k in (f"CMAKE_TOOLCHAIN_FILE:FILEPATH={xw}/clang-win.cmake", "CMAKE_GENERATOR:INTERNAL=Ninja")):
