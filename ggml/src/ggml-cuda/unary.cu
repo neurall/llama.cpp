@@ -2,116 +2,116 @@
 #include "unary.cuh"
 #include "convert.cuh"
 
-__device__ __forceinline__ float op_abs(float x) {
+static __device__ __forceinline__ float op_abs(float x) {
     return fabsf(x);
 }
 
-__device__ __forceinline__ float op_sgn(float x) {
+static __device__ __forceinline__ float op_sgn(float x) {
     return (x > 0.f ? 1.f : ((x < 0.f ? -1.f : 0.f)));
 }
 
-__device__ __forceinline__ float op_neg(float x) {
+static __device__ __forceinline__ float op_neg(float x) {
     return -x;
 }
 
-__device__ __forceinline__ float op_step(float x) {
+static __device__ __forceinline__ float op_step(float x) {
     return x > 0.0f;
 }
 
-__device__ __forceinline__ float op_gelu(float x) {
+static __device__ __forceinline__ float op_gelu(float x) {
     return ggml_cuda_op_gelu_single(x);
 }
 
-__device__ __forceinline__ float op_gelu_erf(float x) {
+static __device__ __forceinline__ float op_gelu_erf(float x) {
     const float SQRT_2_INV = 0.70710678118654752440084436210484f;
 
     return 0.5f*x*(1.0f + erff(x*SQRT_2_INV));
 }
 
-__device__ __forceinline__ float op_gelu_quick(float x) {
+static __device__ __forceinline__ float op_gelu_quick(float x) {
     const float GELU_QUICK_COEF = -1.702f;
 
     return x * (1.0f / (1.0f + expf(GELU_QUICK_COEF * x)));
 }
 
-__device__ __forceinline__ float op_silu(float x) {
+static __device__ __forceinline__ float op_silu(float x) {
     return ggml_cuda_op_silu_single(x);
 }
 
-__device__ __forceinline__ float op_tanh(float x) {
+static __device__ __forceinline__ float op_tanh(float x) {
     return tanhf(x);
 }
 
-__device__ __forceinline__ float op_relu(float x) {
+static __device__ __forceinline__ float op_relu(float x) {
     return fmaxf(x, 0);
 }
 
-__device__ __forceinline__ float op_sigmoid(float x) {
+static __device__ __forceinline__ float op_sigmoid(float x) {
     return ggml_det_sigmoid(x);
 }
 
-__device__ __forceinline__ float op_hardsigmoid(float x) {
+static __device__ __forceinline__ float op_hardsigmoid(float x) {
     return fminf(1.0f, fmaxf(0.0f, (x + 3.0f) / 6.0f));
 }
 
-__device__ __forceinline__ float op_hardswish(float x) {
+static __device__ __forceinline__ float op_hardswish(float x) {
     return x * fminf(1.0f, fmaxf(0.0f, (x + 3.0f) / 6.0f));
 }
 
-__device__ __forceinline__ float op_exp(float x) {
+static __device__ __forceinline__ float op_exp(float x) {
     return expf(x);
 }
 
-__device__ __forceinline__ float op_sqr(float x) {
+static __device__ __forceinline__ float op_sqr(float x) {
     return x * x;
 }
 
-__device__ __forceinline__ float op_relu_sqr(float x) {
+static __device__ __forceinline__ float op_relu_sqr(float x) {
     const float r = fmaxf(x, 0.0f);
     return r * r;
 }
 
-__device__ __forceinline__ float op_sqrt(float x) {
+static __device__ __forceinline__ float op_sqrt(float x) {
     return sqrtf(x);
 }
 
-__device__ __forceinline__ float op_sin(float x) {
+static __device__ __forceinline__ float op_sin(float x) {
     return sinf(x);
 }
 
-__device__ __forceinline__ float op_cos(float x) {
+static __device__ __forceinline__ float op_cos(float x) {
     return cosf(x);
 }
 
-__device__ __forceinline__ float op_log(float x) {
+static __device__ __forceinline__ float op_log(float x) {
     return logf(x);
 }
 
-__device__ __forceinline__ float op_expm1(float x) {
+static __device__ __forceinline__ float op_expm1(float x) {
     return expm1f(x);
 }
 
-__device__ __forceinline__ float op_softplus(float x) {
+static __device__ __forceinline__ float op_softplus(float x) {
     return ggml_det_softplus(x);
 }
 
-__device__ __forceinline__ float op_elu(float x) {
+static __device__ __forceinline__ float op_elu(float x) {
     return (x > 0.f) ? x : expm1f(x);
 }
 
-__device__ __forceinline__ float op_floor(float x) {
+static __device__ __forceinline__ float op_floor(float x) {
     return floorf(x);
 }
 
-__device__ __forceinline__ float op_ceil(float x) {
+static __device__ __forceinline__ float op_ceil(float x) {
     return ceilf(x);
 }
 
-__device__ __forceinline__ float op_round(float x) {
+static __device__ __forceinline__ float op_round(float x) {
     return roundf(x);
 }
 
-__device__ __forceinline__ float op_trunc(float x) {
+static __device__ __forceinline__ float op_trunc(float x) {
     return trunc(x);
 }
 

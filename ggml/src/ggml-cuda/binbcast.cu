@@ -6,24 +6,24 @@
 template<typename T, size_t>
 using type_for_index = T;
 
-__device__ __forceinline__ float op_repeat(const float a, const float b) {
+static __device__ __forceinline__ float op_repeat(const float a, const float b) {
     return b;
     GGML_UNUSED(a);
 }
 
-__device__ __forceinline__ float op_add(const float a, const float b) {
+static __device__ __forceinline__ float op_add(const float a, const float b) {
     return a + b;
 }
 
-__device__ __forceinline__ float op_sub(const float a, const float b) {
+static __device__ __forceinline__ float op_sub(const float a, const float b) {
     return a - b;
 }
 
-__device__ __forceinline__ float op_mul(const float a, const float b) {
+static __device__ __forceinline__ float op_mul(const float a, const float b) {
     return a * b;
 }
 
-__device__ __forceinline__ float op_div(const float a, const float b) {
+static __device__ __forceinline__ float op_div(const float a, const float b) {
     return __fdiv_rn(a, b);   // IEEE division: the fast-math "/" cannot be reproduced on the CPU
 }
 
