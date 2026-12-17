@@ -47,15 +47,18 @@ def connect(database=DB, **kw):
 
 _WRITE = re.compile(r'\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|ALTER\s+TABLE)\s+("?)(' + "|".join(FROZEN) + r')\b(?!"?\s*\.)', re.I)
 
+_INDEX = re.compile(r'\b(CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?!main\.)("?\w+"?\s+ON\s+"?(?:' + "|".join(FROZEN) + r')\b)', re.I)
+
 
 def qualify(sql):
     """the writes of a growing table go to the live file: INSERT INTO runs -> INSERT INTO main.runs (also on a plain file: main is always there)"""
+    sql = _INDEX.sub(lambda m: f"{m.group(1)}main.{m.group(2)}", sql)   # an index names its schema on the index: CREATE INDEX main.i ON slice
     return _WRITE.sub(lambda m: f"{m.group(1)} main.{m.group(2)}{m.group(3)}", sql)
 
 assert qualify('INSERT OR IGNORE INTO runs (a) VALUES (1); update "outputs" set a=1; DELETE FROM slice WHERE id=?; alter table runs add column x') == \
     'INSERT OR IGNORE INTO main.runs (a) VALUES (1); update main."outputs" set a=1; DELETE FROM main.slice WHERE id=?; alter table main.runs add column x'
-assert qualify("UPDATE runs_old SET a=1; INSERT INTO best VALUES (1); UPDATE main.runs SET a=1; SELECT * FROM runs") == \
-    "UPDATE runs_old SET a=1; INSERT INTO best VALUES (1); UPDATE main.runs SET a=1; SELECT * FROM runs"
+assert qualify("CREATE INDEX IF NOT EXISTS i_slice ON slice (id); CREATE INDEX i_b ON best (id); UPDATE runs_old SET a=1; INSERT INTO best VALUES (1); UPDATE main.runs SET a=1; SELECT * FROM runs") == \
+    "CREATE INDEX IF NOT EXISTS main.i_slice ON slice (id); CREATE INDEX i_b ON best (id); UPDATE runs_old SET a=1; INSERT INTO best VALUES (1); UPDATE main.runs SET a=1; SELECT * FROM runs"
 
 
 class Cursor(sqlite3.Cursor):
