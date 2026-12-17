@@ -8082,7 +8082,8 @@ def cmd_build(a):
     tcwd = os.path.join(B, "tests") if os.path.isdir(os.path.join(B, "tests")) else W
     if getattr(a, "kernel_files", False) and os.path.isdir(os.path.join(REL_KERNELS, "nv")):   # the module holds only a PTX fallback, which a driver older
         for k in ("nv", "amd"):                                                                  # than the toolkit cannot JIT: the tests load the release kernels
-            if os.path.isdir(os.path.join(REL_KERNELS, k)) and not os.path.exists(os.path.join(binp, "kernels", k)):
+            if os.path.isdir(os.path.join(REL_KERNELS, k)):   # in place of the build's own (its sm75 folder of the PTX-only architecture list)
+                shutil.rmtree(os.path.join(binp, "kernels", k), ignore_errors=True)
                 shutil.copytree(os.path.join(REL_KERNELS, k), os.path.join(binp, "kernels", k), copy_function=os.link)
     def _ut(t):
         return t, subprocess.run([os.path.join(binp, t)], cwd=tcwd, capture_output=True, text=True, errors="replace")
