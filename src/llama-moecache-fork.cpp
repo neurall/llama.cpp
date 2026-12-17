@@ -19017,20 +19017,30 @@ struct cs_hook_timer { int64_t t0 = ggml_time_us(); ~cs_hook_timer() { g_cs_hook
 void llama_cut_layer_fork(int il);   // llama-context.cpp: the cut's mark per layer inside a prompt pass
 // fail closed (hardening 13, 2026-12-17): a cstream split whose layer marker does not match the cache (a layer number out of range, a shadow that is not that
 // layer's) cannot tell which uploads its matmuls read, so its compute stream waits for every upload of its card still pending: slower on that split, never a
-// read of a block being written (the 8 GB Qwen3.8 NaN was a skipped wait). Never taken on a matching marker. Cache lock held
-static void cs_wait_all_pending(moe_cache * mc, ggml_backend_t cbe, int il, int shadow, const char * why) {
-    std::vector<ggml_backend_event_t> evs;
+// read of a block being written (the 8 GB Qwen3.8 NaN was a skipped wait). Never taken on a matching marker. Cache lock held on entry; released for the waits
+static void cs_wait_all_pending(moe_cache * mc, ggml_backend_t cbe, int il, int shadow, const char * why, std::unique_lock<llama_checked_mutex> & lock) {
+    struct pend { size_t li; int link; int32_t pos; };
+    std::vector<pend> ps;
     const size_t n = mc->layers.size() + mc->shadows.size();
     for (size_t li = 0; li < n; ++li) {
         const layer_state & ls = csl(mc, li);
-        if (ls.ring_pending && ls.ring_ev && ls.link >= 0 && ls.link < mc->n_links && mc->link_dev[ls.link] == ggml_backend_get_device(cbe)) { evs.push_back(ls.ring_ev); }
+        if (ls.ring_pending && ls.ring_ev && ls.link >= 0 && ls.link < mc->n_links && mc->link_dev[ls.link] == ggml_backend_get_device(cbe)) {
+            ps.push_back({ li, ls.link, li < mc->cs_pos.size() ? mc->cs_pos[li] : -1 });
+        }
     }
-    for (auto * ev : evs) { ggml_backend_event_wait(cbe, ev); }
+    const bool async = cs_async(mc);
+    lock.unlock();   // the upload worker takes the cache lock in its copies: wait for it unlocked
+    // async: a planned entry's copies and ready event may still sit in the worker's queue, and its event then still marks an older upload; wait until the
+    // worker queued them (as the layer's own hook does, cs_wait_issued) before waiting on the event
+    for (const pend & q : ps) {
+        if (async && q.pos >= 0) { cs_wait_issued(mc, q.link, (size_t) q.pos); }
+        ggml_backend_event_wait(cbe, csl(mc, q.li).ring_ev);
+    }
     static std::atomic<int64_t> n_miss{0};
     const int64_t m = ++n_miss;
     if (m == 1 || (m & 1023) == 0) {
         LLAMA_LOG_WARN("moe-cache: cstream: split marker of layer %d shadow %d %s: its compute waits for all %zu pending uploads of %s (%lld times)\n",
-                       il, shadow, why, evs.size(), ggml_backend_name(cbe), (long long) m);
+                       il, shadow, why, ps.size(), ggml_backend_name(cbe), (long long) m);
     }
 }
 
@@ -19045,11 +19055,11 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
         used = cs_used(mc, il, (int64_t) mc->layers[(size_t) mc->cs_li[(size_t) il]].expert_slot.size());
     }
     {
-        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
+        std::unique_lock<llama_checked_mutex> lock(mc->mtx);
         const bool in_map = il >= 0 && (size_t) il < mc->cs_li.size();
         const cs_marker_verdict mv = cs_marker_check(il, mc->cs_li.size(), in_map ? mc->cs_li[(size_t) il] : -1, shadow, mc->shadows.size(),
                                                      shadow >= 0 && (size_t) shadow < mc->shadows.size() ? mc->shadows[(size_t) shadow].pub.il : -1);
-        if (mv == CS_MARKER_MISS) { cs_wait_all_pending(mc, cbe, il, shadow, in_map ? "names no shadow of that layer" : "is out of range"); return; }
+        if (mv == CS_MARKER_MISS) { cs_wait_all_pending(mc, cbe, il, shadow, in_map ? "names no shadow of that layer" : "is out of range", lock); return; }
         if (mv == CS_MARKER_NOT_STREAMED) { return; }
         li = (size_t) mc->cs_li[(size_t) il];
         if (shadow >= 0) {
