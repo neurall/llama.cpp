@@ -6200,7 +6200,7 @@ XWIN_ROOT = fcfg.path("xwin")   # Windows headers and import libraries for the c
 # CUDA 13.4.2 with nvcc 13.4.92 and CCCL 3.4.3, ROCm 7.13.0, Vulkan SDK 1.4.363.0)
 XWIN_TOOL = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz"
 XWIN_MSVC = ["--manifest-version", "17", "--crt-version", "14.51.36231", "--sdk-version", "10.0.26100"]
-XWIN_CUDA = ("https://developer.download.nvidia.com/compute/cuda/redist/", "redistrib_13.4.2.json", ("cuda_cudart", "cuda_crt", "cccl", "cuda_nvcc", "libcublas", "libnvvm"))
+XWIN_CUDA = ("https://developer.download.nvidia.com/compute/cuda/redist/", "redistrib_13.4.2.json", ("cuda_cudart", "cuda_crt", "cccl", "cuda_nvcc", "cuda_nvml_dev", "libcublas", "libnvvm"))
 XWIN_ROCM = "https://repo.amd.com/rocm/whl/gfx110X-all/rocm_sdk_devel-7.13.0-py3-none-win_amd64.whl"
 XWIN_VK = "vulkan-sdk-1.4.363.0"
 
