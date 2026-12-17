@@ -934,6 +934,7 @@ static thread_local std::vector<std::vector<uint8_t>> * t_src_own = nullptr;
 // new heap per layer (W10 r1zd Ergo: three fetch threads threw bad_alloc at request 2's decode start with 3.3 GiB of commit left beside the pool)
 struct bell_arena_t { uint8_t * base = nullptr; size_t cap = 0; std::atomic<size_t> used{0}; };
 static bell_arena_t g_bell_arena;
+static bool g_bell_arena_want = false;   // the bell is on (set where its split callback is installed): the next request's start takes the arena
 // Taken at a request's start (rp_request_begin), once the bell is on: no graph runs then, so the pool heap serves it inside the RAM pool's account. Taken
 // lazily by the first bell (inside a decode graph) it went to glibc whenever the pool's block was being read: 0.25 GiB outside the account for the run, the
 // INV pool-owner check (rg8g-qwen38-14k, 2026-12-17). A bell before it exists keeps the per-group vectors.
@@ -943,7 +944,6 @@ static void bell_arena_alloc() {
     if (void * m = malloc(cap)) { memset(m, 0, cap); g_bell_arena.base = (uint8_t *) m; g_bell_arena.cap = cap; }
     LLAMA_LOG_WARN("moe-cache: bell arena: %s %.0f MiB for the misses' copies (request start)\n", g_bell_arena.base ? "took" : "could not take", cap / 1048576.0);
 }
-static bool bell_is_on();   // below: the bell's split callback is installed
 static uint8_t * bell_arena_take(size_t n) {
     if (!g_bell_arena.base) { return nullptr; }
     const size_t a = (n + 4095) & ~(size_t) 4095;
@@ -11672,7 +11672,7 @@ static void rp_request_measure();         // below: request end, the fall of ava
 void llama_moe_request_begin_fork(const int32_t * prompt, int32_t n_prompt, bool own_text) {
     llama_cut_request_fork();
     rp_request_begin(g_cache);
-    if (bell_is_on()) { bell_arena_alloc(); }   // still no graph: the pool heap (after its request growth) serves it inside the RAM pool's account
+    if (g_bell_arena_want) { bell_arena_alloc(); }   // still no graph: the pool heap (after its request growth) serves it inside the RAM pool's account
     llama_moe_stats_log_fork("REQ", format("begin: %d prompt tokens", n_prompt).c_str());
     llama_moe_stats_log_fork("PHA", format("idle -> prefill: %d prompt tokens", n_prompt).c_str());
     g_req_prompt.assign(prompt, prompt + (prompt != nullptr ? std::max(0, n_prompt) : 0));
@@ -25161,7 +25161,6 @@ static std::unordered_set<const ggml_tensor *> g_bell_nodes;
 static ggml_context *                          g_bell_gctx = nullptr;
 static uint64_t g_bell_n_graphs = 0, g_bell_n_layers = 0, g_bell_n_wait = 0, g_bell_n_miss = 0;
 static bool     g_bell_on = false;   // the scheduler has the callback
-static bool bell_is_on() { return g_bell_on; }
 
 static bool bell_opt() {
     static const bool on = [] { const char * e = moe_opt("bell"); return !e || atoi(e) != 0; }();   // on unless --moe bell=0 (2026-11-19)
@@ -25937,6 +25936,7 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     bl.mem = mem;
     if (!g_bell_on) {
         g_bell_on = true;
+        g_bell_arena_want = true;
         ggml_backend_set_split_bell_callback(bell_split_cb, nullptr);
         ggml_backend_set_split_bell_arm_callback_fork(bell_split_arm);
         LLAMA_LOG_WARN("moe-cache: bell on (--moe bell=1): a decode layer meets the host through %zu bytes of mapped memory (calls of up to %d tokens), a card's layers are one graph\n",
