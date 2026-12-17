@@ -6134,13 +6134,13 @@ def kf_module_archs():
     return ";".join(x for x in BUILD_TARGETS["nv"]["pc1"] if x != "70")
 
 
-def kernel_files_run(img, cc, out, archs, reuse, extra_mounts=(), trust=False):
+def kernel_files_run(img, cc, out, archs, reuse, extra_mounts=()):
     """scripts/kernel-files.py of the build tree in IMG (the toolkit the tree's commands name): what a clone runs, so our kernel files are decided as theirs are
     (a file is compiled only when its key changed: the contents of what it includes, its flags, the compiler)"""
     build = os.path.dirname(os.path.abspath(cc))
     script = os.path.join(cache_get(build, "CMAKE_HOME_DIRECTORY") or os.path.dirname(build), "scripts", "kernel-files.py")
     if not os.path.exists(script): sys.exit(f"{script}: missing (a tree older than the kernel keys)")
-    c = f"python3 {shlex.quote(script)} {shlex.quote(build)} {shlex.quote(out)} --archs {' '.join(archs)} --jobs {build_jobs()}" + (f" --reuse {' '.join(map(shlex.quote, reuse))}" if reuse else "") + (" --trust" if trust else "")
+    c = f"python3 {shlex.quote(script)} {shlex.quote(build)} {shlex.quote(out)} --archs {' '.join(archs)} --jobs {build_jobs()}" + (f" --reuse {' '.join(map(shlex.quote, reuse))}" if reuse else "")
     rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", *extra_mounts, "--entrypoint", "bash", img, "-c", c]).returncode
     if rc: sys.exit(f"kernel-files.py failed in {img} (rc {rc}); the failed files are compiled again on the next run")
 
@@ -6165,7 +6165,7 @@ def cmd_nvbuild(a):
         if img == rel_image(None) and len(groups) > 1:   # an index another image's run wrote names its architecture as the reference: written again here
             try: os.remove(os.path.join(out, "kernels", "nv", "kernels.idx"))
             except FileNotFoundError: pass
-        kernel_files_run(img, cc, out, xs, a.reuse, trust=a.trust)
+        kernel_files_run(img, cc, out, xs, a.reuse)
 
 
 AMD_TARGETS = "gfx1030 gfx1031 gfx1032 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1200 gfx1201".split()   # docker/build-hip.sh's T
@@ -6275,7 +6275,7 @@ def cmd_xwin(a):
 def cmd_amdbuild(a):
     """`run.py amdbuild [GFX ...] --order HIP_TREE/compile_commands.json`: the release HIP kernel files OUT/kernels/amd/<gfx>/<source>.hsaco and kernels.idx by
     scripts/kernel-files.py in the HIP image. Loaded by ggml-hip's kfile-fork.cpp on Linux and Windows alike (W10's ROCm 7.13 runs PC1-built code objects, 2026-12-16)"""
-    kernel_files_run("llama-rel-el8-hip", a.order, os.path.abspath(a.out), a.targets or AMD_TARGETS, a.reuse, ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"], trust=a.trust)
+    kernel_files_run("llama-rel-el8-hip", a.order, os.path.abspath(a.out), a.targets or AMD_TARGETS, a.reuse, ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"])
 
 
 def elf_symbol_names(blob):
@@ -16083,11 +16083,10 @@ if __name__ == "__main__":
     nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default="/p/bw/data/relpack")
     nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="kept for old command lines: PC1 compiles every file by default")
     nb.add_argument("--w10", action="store_true", help="W10 takes a share by cores; its files carry Windows names (long long as x), so only for a set built wholly on W10")
-    nb.add_argument("--trust", action="store_true", help="record the keys of the kernel files already there, compile only missing ones (folders built before kernels.keys)"); nb.add_argument("--reuse", nargs="*", default=[], help="other output folders whose kernel files of equal key are hard-linked, not compiled"); nb.add_argument("--w10-stage", help="a W10 share already running in this stage folder (N:\\dev\\fork\\kstage\\<commit>): PC1 skips its sources")
     xw = sp.add_parser("xwin", help="the Windows x64 binaries built on PC1 with clang (CUDA and HIP host side only: the GPU code is the kernel files)"); xw.add_argument("--tree", default="/p/bw/build-tmp/ptq1")
     ab = sp.add_parser("amdbuild", help="release HIP kernel files: OUT/kernels/amd/<gfx>/<source>.hsaco, one clang device-only compile per source per target")
     ab.add_argument("targets", nargs="*", help="gfx targets (default: the release's 13)"); ab.add_argument("--out", default="/p/bw/data/relpack")
-    ab.add_argument("--trust", action="store_true", help="record the keys of the kernel files already there"); ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0); ab.add_argument("--reuse", nargs="*", default=[], help="other output folders whose kernel files of equal key are hard-linked")
+    ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0); ab.add_argument("--reuse", nargs="*", default=[], help="other output folders whose kernel files of equal key are hard-linked")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
     nm.add_argument("-pc", "--machine", default="pc1")
