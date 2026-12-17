@@ -2834,6 +2834,9 @@ static int ggml_cuda_gather_dataflow_fork(ggml_cgraph * cgraph, const std::vecto
         lo = std::min(lo, idx);
         hi = std::max(hi, idx);
     }
+    if (lo == 0) {   // a split's first node names the split for the scheduler (cstream upload wait, staged expert upload): never moved
+        return -1;
+    }
     std::set<const ggml_tensor *> mem(want.begin(), want.end());
     std::set<const ggml_tensor *> after;   // members and everything in [lo, hi] that reads them
     const auto reads = [](const ggml_tensor * t, const std::set<const ggml_tensor *> & s) {

@@ -7654,7 +7654,10 @@ static void ggml_cuda_hoist_leaf_views_fork(ggml_cgraph * cgraph) {
     for (int i = 0; i < cgraph->n_nodes; ++i) { in_graph.insert(cgraph->nodes[i]); }
     std::vector<ggml_tensor *> front, rest;
     front.reserve(cgraph->n_nodes); rest.reserve(cgraph->n_nodes);
-    for (int i = 0; i < cgraph->n_nodes; ++i) {
+    // the first node stays first: the scheduler names a split by its first node (the cstream upload wait, the staged expert upload of a MUL_MAT_ID split);
+    // a view moved in front of it hid the split, its matmul read blocks still being uploaded (NaN on Qwen3.8 at 8 GB, b18685)
+    if (cgraph->n_nodes > 0) { front.push_back(cgraph->nodes[0]); }
+    for (int i = 1; i < cgraph->n_nodes; ++i) {
         ggml_tensor * t = cgraph->nodes[i];
         bool leafy = t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE;
         for (int s = 0; s < GGML_MAX_SRC && leafy; ++s) {
@@ -7662,7 +7665,7 @@ static void ggml_cuda_hoist_leaf_views_fork(ggml_cgraph * cgraph) {
         }
         if (leafy) { hoisted.insert(t); front.push_back(t); } else { rest.push_back(t); }
     }
-    if (front.empty()) {
+    if (front.size() <= 1) {   // nothing moved
         return;
     }
     int k = 0;
