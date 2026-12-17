@@ -12487,8 +12487,31 @@ def run_list(name, argv):
             t0s = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run_t0))
             subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "crossover_db.py"), "check", "--since", t0s], timeout=300)
         except (OSError, subprocess.SubprocessError) as e: print(f"crossovers: {e}", flush=True)
+    if not o.dry: bugs_list_add(name, run_t0)
     print(f"[{name}] {len(rows)} cells, failed: {', '.join(bad) or 'none'}")
     return 1 if bad or open_n else 0
+
+
+BUGS_HEAD = "## FAILED ROWS (written by run.py at each list end; an entry leaves only with its cause, fix and the row id of a passing rerun of the same cell)"
+
+
+def bugs_list_add(name, t0, path=None):
+    """every failed row of this list goes to the bugs list in todo.md at once, so no fail depends on someone reading the table
+    (user 2026-12-17: 170 failed cells of 12-11..12-16 were never logged, the Qwen3.8 NaN among them). Rows already named there are skipped."""
+    path = path or os.path.join(WORK, "notes", "todo.md")
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0))
+    try:
+        with runsdb.connect() as con:
+            rows = con.execute("select rowid, ts, build, campaign, hw, substr(coalesce(note, ''), 1, 160) from runs where ok = '0' and ts >= ?", (since,)).fetchall()
+        text = open(path).read() if os.path.exists(path) else ""
+        new = [r for r in rows if f"row {r[0]} " not in text]
+        if not new: return
+        with open(path, "a") as f:
+            if BUGS_HEAD not in text: f.write("\n" + BUGS_HEAD + "\n")
+            for rid, ts, b, camp, hw, note in new:
+                f.write(f"- {ts[:16]} list {name}, row {rid} , {hw}, build {b}: {camp} FAILED: {note}\n")
+        print(f"[{name}] {len(new)} failed rows added to the bugs list ({path})", flush=True)
+    except Exception as e: print(f"[{name}] bugs list: {e}", flush=True)   # never lose the list's own result over the note
 
 
 def list_check(rows, t_list):
