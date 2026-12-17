@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The bench data a clone needs (user 2026-12-17: "tokentimes and runs db must be in repo"; a clone on another PC works at once):
-runs.db, token_times.db and the hot maps (hotmaps.tar.gz) are assets of the latest release of neurall/llama.cpp. run.py publish
+runs.db (with the token times) and the hot maps (hotmaps.tar.gz) are assets of the latest release of neurall/llama.cpp. run.py publish
 attaches them to the new release and removes them from the one before ("replace on release only": no history of binary versions,
 nothing uploaded between releases); up to 2 GB a file, so no parts. A clone without them downloads them on first use (ensure()).
   python3 fork/run.py db load     download them from the latest release (replaces the local files)"""
@@ -8,7 +8,7 @@ import io, os, sqlite3, subprocess, sys, tarfile, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = "neurall/llama.cpp"
-DBS = {"runs.db": os.path.join(HERE, "runs.db"), "token_times.db": os.path.join(HERE, "token_times.db")}
+DBS = {"runs.db": os.path.join(HERE, "runs.db")}   # the token times are tables of runs.db (evlog.py)
 HOTMAPS = os.path.join(HERE, "hotmaps")
 ASSETS = list(DBS) + ["hotmaps.tar.gz"]
 

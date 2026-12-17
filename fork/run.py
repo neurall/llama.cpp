@@ -948,7 +948,7 @@ consistent best = the highest value that at least two runs agree on within 5% (a
                 crossover_db.ingest(con, [rid])
             except Exception as e: print("crossovers:", e, file=sys.stderr)
             con.close()
-            if os.environ.get("GGML_EVLOG"):   # dev event log on (-ev): this run's per-token composition into token_times.db
+            if os.environ.get("GGML_EVLOG"):   # dev event log on (-ev): this run's per-token composition into runs.db
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.after_run(d)
         except Exception as e:
             print("runs.db:", e, file=sys.stderr)
@@ -7638,7 +7638,7 @@ def cmd_check(a):
 
 def cmd_publish(a):
     """run.py publish [--tree DIR] [--name NAME --notes FILE [--replace OLDTAG]]: pushes the tree's branch to the fork (remote neurall, explicit refspec, no force), and with --name tags the head
-    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first; runs.db, token_times.db and the hot maps move to the new release (dbsync.py). Never origin."""
+    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first; runs.db and the hot maps move to the new release (dbsync.py). Never origin."""
     tree = os.path.abspath(a.tree); here = os.path.dirname(os.path.abspath(__file__))
     br = _git(tree, "branch", "--show-current")
     for ref in [f"refs/heads/{br}:refs/heads/{br}"]:
@@ -7677,7 +7677,7 @@ def cmd_publish(a):
         os.link(os.path.join(REL_OUT, f), os.path.join(up, pub_name(f)))
     prev = subprocess.run(gh + ["release", "view", "--json", "tagName", "-q", ".tagName"], capture_output=True, text=True).stdout.strip()   # the latest before this one
     subprocess.run(gh + ["release", "create", tag, "--title", f"b{b} {a.name}", "--notes-file", a.notes, "--latest"] + [os.path.join(up, pub_name(f)) for f in arch], check=True)
-    try:   # runs.db, token_times.db and the hot maps move to the new release (dbsync.py): a clone downloads them from the latest
+    try:   # runs.db and the hot maps move to the new release (dbsync.py): a clone downloads them from the latest
         sys.path.insert(0, here); import dbsync
         print("publish: bench data " + ", ".join(dbsync.save(tag, prev, sys.modules["runstats"].refresh)) + f" on {tag}" + (f", off {prev}" if prev else ""), flush=True)
     except subprocess.CalledProcessError as e:   # the release itself does not wait for the bench data

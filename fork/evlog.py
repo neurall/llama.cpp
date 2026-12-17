@@ -60,9 +60,9 @@ def summary(recs):
 
 
 CK = (10, 100, 500, 1000, 4000)   # user 11-24: windows of the prompt and of the answer, tokens (prev, ck]; a prompt files under the largest ck <= its length
-DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "token_times.db")
+DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")   # the token times (tables best, slice, seq) live in runs.db (user 2026-12-17; token_times.db merged in)
 def _ensure_db():
-    import dbsync; dbsync.ensure("token_times.db")   # a fresh clone: the database of the bench-db release
+    import dbsync; dbsync.ensure("runs.db")   # a fresh clone: the database of the release
 CARD_CATS = ("gpu", "kern", "memcpy")   # records whose a1 is the device
 
 
@@ -264,7 +264,7 @@ def flusher(every=60):
 
 def after_run(d):
     """run.py calls this with every stored run while the event log is on (-ev): the biggest process's logs (the server; probes leave small ones) go into
-    token_times.db; kept as /dev/shm/evlog-last.tsv + evk-last.tsv for --html, every other log of the run deleted (RAM)"""
+    runs.db; kept as /dev/shm/evlog-last.tsv + evk-last.tsv for --html, every other log of the run deleted (RAM)"""
     # only the logs a process wrote under its own pid: a cell's named trace (--env EVKERN_FILE=/dev/shm/evk-<name>.tsv) is not ours to store or delete
     fs = [f for f in glob.glob("/dev/shm/evlog-*.tsv") + glob.glob("/dev/shm/evk-*.tsv") if re.search(r"/ev(log|k)-\d+\.tsv$", f)]
     if not fs: return
@@ -382,7 +382,7 @@ const tip=document.getElementById('tip');cv.onmousemove=e=>{const b=cv.getBoundi
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["diff"]:
-        ap = argparse.ArgumentParser(prog="run.py evlog diff", description="per-token composition of two builds (or stock/strata) from token_times.db, biggest changes first")
+        ap = argparse.ArgumentParser(prog="run.py evlog diff", description="per-token composition of two builds (or stock/strata) from runs.db, biggest changes first")
         ap.add_argument("model"); ap.add_argument("a"); ap.add_argument("b"); ap.add_argument("--phase", choices=("in", "out")); ap.add_argument("--top", type=int, default=15); ap.add_argument("--hw")
         x = ap.parse_args(argv[1:]); return diff(x.model, x.a, x.b, phase=x.phase, top=x.top, hw=x.hw)
     if argv[:1] == ["gaps"]:
