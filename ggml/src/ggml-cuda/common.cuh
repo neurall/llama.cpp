@@ -197,7 +197,7 @@ constexpr int ggml_cuda_highest_compiled_arch_impl(const int arch, const int cur
 extern "C" int ggml_kf_file_arch_fork(int cc);
 static int ggml_cuda_highest_compiled_arch(const int arch) {
     const int f = ggml_kf_file_arch_fork(arch);
-    return f > 0 ? f : ggml_cuda_highest_compiled_arch_impl(arch, 0, __CUDA_ARCH_LIST__);
+    return f > 0 ? f : ggml_cuda_highest_compiled_arch_impl(arch, 0, GGML_KF_EMBED_ARCH_LIST);
 }
 #else
 constexpr int ggml_cuda_highest_compiled_arch(const int arch) {

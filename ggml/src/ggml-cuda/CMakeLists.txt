@@ -232,9 +232,28 @@ if (CUDAToolkit_FOUND)
 
     set(CUDA_FLAGS -use_fast_math -extended-lambda)
     if (GGML_SHARED_KERNELS)
-        # the host code picks kernel parameters by ggml_cuda_highest_compiled_arch (common.cuh): with this define it asks the loader for the
-        # architecture of the kernel file serving the card; by the arch list alone it took the PTX's 750 and an sm86 file's mmq ran with Turing tiles
-        list(APPEND CUDA_FLAGS -Xcompiler=-DGGML_KF_HOST_ARCH)   # one token: CMake drops a repeated -Xcompiler, the next host flag would stand alone
+        # the host code sees the architecture list of a build that embeds every kernel-file architecture (a forced include, host compiler only):
+        # CUB's host dispatch accepts only a device code version in __CUDA_ARCH_LIST__ (an sm86 file under the PTX's 750: invalid device function),
+        # and ggml_cuda_highest_compiled_arch tunes launches by it (common.cuh: the embedded list when no kernel file serves the card)
+        set(_kf_list "")
+        foreach (_a ${GGML_CUDA_KF_ARCHS})
+            string(REGEX MATCH "^[0-9]+" _n "${_a}")
+            math(EXPR _n "${_n} * 10")
+            list(APPEND _kf_list ${_n})
+        endforeach()
+        list(REMOVE_DUPLICATES _kf_list)
+        list(SORT _kf_list COMPARE NATURAL)
+        string(REPLACE ";" "," _kf_list "${_kf_list}")
+        string(REGEX MATCHALL "[0-9]+" _kf_embed "${CMAKE_CUDA_ARCHITECTURES}")
+        list(TRANSFORM _kf_embed APPEND 0)
+        string(REPLACE ";" "," _kf_embed "${_kf_embed}")
+        set(_kf_hdr ${CMAKE_CURRENT_BINARY_DIR}/kf-host-archs.h)
+        file(CONFIGURE OUTPUT ${_kf_hdr} CONTENT "// generated (ggml-cuda/CMakeLists.txt, GGML_SHARED_KERNELS): the host pass sees the kernel files' architectures\n#ifndef __CUDA_ARCH__\n#define GGML_KF_HOST_ARCH\n#define GGML_KF_EMBED_ARCH_LIST ${_kf_embed}\n#undef __CUDA_ARCH_LIST__\n#define __CUDA_ARCH_LIST__ ${_kf_list}\n#endif\n")
+        if (MSVC)
+            list(APPEND CUDA_FLAGS -Xcompiler=/FI${_kf_hdr})   # one token: CMake drops a repeated -Xcompiler, the next host flag would stand alone
+        else()
+            list(APPEND CUDA_FLAGS -Xcompiler=-include,${_kf_hdr})
+        endif()
     endif()
     if (GGML_SHARED_KERNELS AND NOT CMAKE_CUDA_FLAGS MATCHES "-Xcicc")   # libnvvm rejects an option given twice
         list(APPEND CUDA_FLAGS -Xcicc -O1)   # fork: the fallback compiles about 6x faster; -O0 breaks __dp4a (unsupported operation)
