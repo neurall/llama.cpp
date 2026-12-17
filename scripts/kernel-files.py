@@ -134,7 +134,7 @@ def nv_command(cmd, arch, out):
         if x in ("-c", "-MD", "ccache", "sccache") or x.startswith(("--generate-code=", "-gencode=", "-arch=")):
             i += 1
             continue
-        if x.startswith(("-Xcompiler=-include,", "-Xcompiler=/FI")) and x.endswith("kf-host-archs.h"):   # the module's host-side list (GGML_SHARED_KERNELS), no part of the device code
+        if x.startswith(("-Xcompiler=-include,", "-Xcompiler=/FI")) and x.endswith("kf-host-archs.h") or x.startswith("-DGGML_KF_HDR="):   # the module's architecture list (GGML_SHARED_KERNELS): no change to a kernel file's code, its names match through the name form
             i += 1
             continue
         if x in ("-o", "-gencode", "--generate-code", "-arch", "-Xcicc", "-MF", "-MT"):

@@ -232,9 +232,11 @@ if (CUDAToolkit_FOUND)
 
     set(CUDA_FLAGS -use_fast_math -extended-lambda)
     if (GGML_SHARED_KERNELS)
-        # the host code sees the architecture list of a build that embeds every kernel-file architecture (a forced include, host compiler only):
+        # the module sees the architecture list of a build that embeds every kernel-file architecture (a forced include):
         # CUB's host dispatch accepts only a device code version in __CUDA_ARCH_LIST__ (an sm86 file under the PTX's 750: invalid device function),
-        # and ggml_cuda_highest_compiled_arch tunes launches by it (common.cuh: the embedded list when no kernel file serves the card)
+        # and ggml_cuda_highest_compiled_arch tunes launches by it (common.cuh: the embedded list when no kernel file serves the card).
+        # The list is redefined in the device pass too: CUB's namespace is named after it, and nvcc's host stub names the device pass's
+        # namespace (host-only list: "'_V_300403_SM_750' is not a member of 'cub'")
         set(_kf_list "")
         foreach (_a ${GGML_CUDA_KF_ARCHS})
             string(REGEX MATCH "^[0-9]+" _n "${_a}")
@@ -248,7 +250,9 @@ if (CUDAToolkit_FOUND)
         list(TRANSFORM _kf_embed APPEND 0)
         string(REPLACE ";" "," _kf_embed "${_kf_embed}")
         set(_kf_hdr ${CMAKE_CURRENT_BINARY_DIR}/kf-host-archs.h)
-        file(CONFIGURE OUTPUT ${_kf_hdr} CONTENT "// generated (ggml-cuda/CMakeLists.txt, GGML_SHARED_KERNELS): the host pass sees the kernel files' architectures\n#ifndef __CUDA_ARCH__\n#define GGML_KF_HOST_ARCH\n#define GGML_KF_EMBED_ARCH_LIST ${_kf_embed}\n#undef __CUDA_ARCH_LIST__\n#define __CUDA_ARCH_LIST__ ${_kf_list}\n#endif\n")
+        file(CONFIGURE OUTPUT ${_kf_hdr} CONTENT "// generated (ggml-cuda/CMakeLists.txt, GGML_SHARED_KERNELS): the module sees the kernel files' architectures\n#ifndef __CUDA_ARCH__\n#define GGML_KF_HOST_ARCH\n#define GGML_KF_EMBED_ARCH_LIST ${_kf_embed}\n#endif\n#undef __CUDA_ARCH_LIST__\n#define __CUDA_ARCH_LIST__ ${_kf_list}\n")
+        file(MD5 ${_kf_hdr} _kf_hdr_md5)
+        list(APPEND CUDA_FLAGS -DGGML_KF_HDR=${_kf_hdr_md5})   # the header's content on the command line: ccache does not see a header forced in through -Xcompiler
         if (MSVC)
             list(APPEND CUDA_FLAGS -Xcompiler=/FI${_kf_hdr})   # one token: CMake drops a repeated -Xcompiler, the next host flag would stand alone
         else()
