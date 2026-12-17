@@ -1712,9 +1712,12 @@ static void ggml_cuda_dma(cudaStream_t stream, int device, const void * dst, siz
                    "CUDA (whoever queued it missed the room's take)", bytes, name ? name : "?", device, at / 1048576.0);
     }
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    if (ggml_backend_dma_hook_fork() != nullptr) {
+    if (const auto hook = ggml_backend_dma_hook_fork()) {
         auto * r = new ggml_cuda_dma_rec{ device, dst, bytes, {} };
         snprintf(r->who, sizeof(r->who), "%.48s queued %lld ptr %p", name ? name : "", (long long) ggml_time_us(), dst);
+        // done 2: the queuing thread itself (the begin and end calls run on CUDA's callback thread): the ledger charges the copy to who queued it, so a graph's own
+        // input copies and fills are told apart from another thread's writes into its bytes (pool_ledger.py --races, 2026-12-17)
+        hook(device, dst, bytes, r->who, 2);
         CUDA_CHECK(cudaLaunchHostFunc(stream, ggml_cuda_dma_begin_cb, r));
         copy();
         CUDA_CHECK(cudaLaunchHostFunc(stream, ggml_cuda_dma_end_cb, r));

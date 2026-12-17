@@ -173,11 +173,15 @@ def graph_windows(full):
 
 
 def races(full):
-    """another thread's write into a graph's bytes inside its window; an upload window overlapping a graph window on the same bytes"""
+    """another thread's write into a graph's bytes inside its window; an upload window overlapping a graph window on the same bytes.
+    A copy (dma-start / dma-done, logged on CUDA's callback thread) is charged to the thread that queued it (its dma-queue line, same who): a graph's own
+    input copies and fills come from the graph's thread and are no race; a copy queued by an upload thread into a lent window is. A copy without a queue
+    line (ledgers before 2026-12-17) stays charged to the callback thread, so it is reported: an unknown writer is never trusted."""
     gw = graph_windows(full)
     by_card = collections.defaultdict(list)
     for g in gw:
         by_card[g[6]].append(g)
+    queued_by = {who: th for t, th, card, kind, rw, st, lo, hi, who in full if kind == "dma-queue" and who}
     bad = []
     up_open = {}
     for t, th, card, kind, rw, st, lo, hi, who in full:
@@ -192,6 +196,8 @@ def races(full):
                     if t0 < g1 and t > g0 and lo < b and hi > a:
                         bad.append((max(t0, g0), card, f"upload {who} ({th0}) running {t0}-{t}", f"graph window {g0}-{g1} [{a}, {b}) {gwho}"))
             continue
+        if kind in ("dma-start", "dma-done"):
+            th = queued_by.get(who, th)
         if rw != "w" or not th:
             continue
         for g0, g1, a, b, gth, gwho, _ in by_card[card]:

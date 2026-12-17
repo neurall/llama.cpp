@@ -3776,7 +3776,7 @@ static void led_kind(const char * kind, const char *& rw, const char *& st) {
         { "cuda-capture", "rw", "once" }, { "cuda-replay", "rw", "once" },
         { "chain-up", "w", "once" }, { "jit-up", "w", "once" }, { "adopt", "w", "once" },
         { "node-w", "w", "once" }, { "node-r", "r", "once" }, { "mix-read", "r", "once" }, { "split-replay", "rw", "once" }, { "verify-bad", "x", "once" },
-        { "dma-start", "w", "start" }, { "dma-done", "w", "done" }, { "table", "w", "once" }, { "ggml-w", "w", "once" },
+        { "dma-queue", "o", "once" }, { "dma-start", "w", "start" }, { "dma-done", "w", "done" }, { "table", "w", "once" }, { "ggml-w", "w", "once" },
     };
     for (const auto & e : t) { if (strcmp(kind, e.kind) == 0) { rw = e.rw; st = e.st; return; } }
     rw = "?"; st = "once";
@@ -4193,7 +4193,7 @@ static void led_dma(int device, const void * dst, size_t bytes, const char * who
         const uint8_t * p    = (const uint8_t *) dst;
         if (p < base || p >= base + ggml_backend_buffer_get_size(ap.buf)) { continue; }
         const size_t lo = (size_t) (p - base);
-        led_line(led_card(ap), done ? "dma-done" : "dma-start", lo, lo + bytes, who);
+        led_line(led_card(ap), done == 2 ? "dma-queue" : done ? "dma-done" : "dma-start", lo, lo + bytes, who);   // 2: on the queuing thread
         return;
     }
 }
@@ -4406,6 +4406,7 @@ static std::mutex g_gdma_mu;
 static std::vector<guard_dma_ent> g_gdma;
 static void guard_dma(int device, const void * dst, size_t bytes, const char * who, int done) {
     if (led_on()) { led_dma(device, dst, bytes, who, done); }
+    if (done == 2) { return; }   // the queuing thread's report: the guard checks at the copy's start and end
     if (done) {
         if (g_cache && who && who[0] != '\0' && who[0] != ' ') { guard_ring_done(g_cache, dst, true); }   // a named copy (the ring's are): unnamed ones (keep-hot, fills) start at blocks too
         std::lock_guard<std::mutex> lk(g_gdma_mu);
