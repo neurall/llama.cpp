@@ -1,0 +1,77 @@
+// fork: the compiler-neutral form of mangled kernel names, shared by the loader (kfile-fork.cpp) and the load check (kfile-check-fork.cpp: ggml-kfile-check)
+#pragma once
+
+#include <cctype>
+#include <cstdlib>
+#include <string>
+
+// the compiler-neutral form of a mangled kernel name: what the host library's compiler (nvcc with gcc or MSVC, clang host-only on Windows)
+// and the kernel files' nvcc may name differently is taken out, the rest kept token by token:
+//  - int64_t / size_t: l / m on Linux, x / y on Windows;
+//  - nvcc puts upstream's static device functions in a per-file namespace (<len>_INTERNAL_<hash>_<n>_<file>_cu_<hash>, the hashes follow the
+//    tree), clang marks them with an L (_ZL10name, ns L10name): both dropped, with the nesting marks N and E and the substitution after an N
+//    (NS0_name: the namespace named again); every other substitution S<n>_ is S_ (the dropped namespace shifts their numbers);
+//  - nvcc's anonymous namespace (_GLOBAL__N__<hash>...) is clang's _GLOBAL__N_1; CUB's versioned namespace keeps its CCCL version, not the
+//    architecture list (_V_300403_SM_750_860 in a host build, SM_860 in an sm86 file).
+// Two kernels of one source with one form would be ambiguous: none in the release index (fork/xwin, 12-17: 11656 clang names, 0 missing)
+static inline std::string ggml_kf_neutral(const std::string & n) {
+    if (n.compare(0, 2, "_Z") != 0) {
+        return n;   // a variable's plain name
+    }
+    auto lm = [](char c) { return c == 'x' ? 'l' : c == 'y' ? 'm' : c; };
+    std::string o;
+    bool        prev_ident = false;
+    for (size_t i = 0; i < n.size();) {
+        const char c   = n[i];
+        const bool was = prev_ident;
+        prev_ident     = false;
+        const bool digit_next = i + 1 < n.size() && isdigit((unsigned char) n[i + 1]);
+        if (c == 'L' && i + 1 < n.size() && (isalpha((unsigned char) n[i + 1]) ||
+                                             (digit_next && !(i >= 2 && n.compare(i - 2, 2, "_Z") == 0) && !(i >= 1 && n[i - 1] == 'N') && !was))) {
+            const size_t e = n.find('E', i);   // a literal L<type><value>E (an enum type is a name)
+            if (e == std::string::npos) break;
+            for (size_t k = i; k <= e; k++) o += lm(n[k]);
+            i = e + 1;
+            continue;
+        }
+        if (isdigit((unsigned char) c)) {
+            size_t j = i;
+            while (j < n.size() && isdigit((unsigned char) n[j])) j++;
+            const size_t len = strtoul(n.c_str() + i, nullptr, 10);
+            std::string  id  = n.substr(j, len);
+            i                = j + len;
+            if (id.compare(0, 10, "_INTERNAL_") == 0) continue;
+            if (id.compare(0, 11, "_GLOBAL__N_") == 0) id = "_GLOBAL__N_";
+            if (id.compare(0, 3, "_V_") == 0) {
+                const size_t sm = id.find("_SM_");
+                if (sm != std::string::npos && id.find_first_not_of("0123456789_", sm + 4) == std::string::npos) id.resize(sm + 4);
+            }
+            o += std::to_string(id.size()) + id;
+            prev_ident = true;
+            continue;
+        }
+        if (c == 'T' && i + 1 < n.size() && (n[i + 1] == '_' || isdigit((unsigned char) n[i + 1]))) {   // a template parameter, not a length
+            const size_t e = n.find('_', i);
+            if (e == std::string::npos) break;
+            o += n.substr(i, e + 1 - i);
+            i = e + 1;
+            continue;
+        }
+        if (c == 'S' && i + 1 < n.size() && (n[i + 1] == '_' || isdigit((unsigned char) n[i + 1]) || isupper((unsigned char) n[i + 1]))) {
+            size_t e = i + 1;
+            while (e < n.size() && (isdigit((unsigned char) n[e]) || isupper((unsigned char) n[e]))) e++;
+            if (e < n.size() && n[e] == '_') {
+                if (!(i >= 1 && n[i - 1] == 'N')) o += "S_";
+                i = e + 1;
+                continue;
+            }
+        }
+        if (c == 'N' || c == 'E' || c == 'L') {
+            i++;
+            continue;
+        }
+        o += lm(c);
+        i++;
+    }
+    return o;
+}

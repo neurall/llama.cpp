@@ -648,9 +648,19 @@ foreach (_ggml_kf_mod ggml-cuda ggml-hip)
             set(_ggml_kf_all "")
             set(_ggml_kf_arg "")
         endif()
+        if (NOT TARGET ggml-kfile-check)   # the load check: every kernel name of the library in every architecture folder (no GPU, under a second)
+            add_executable(ggml-kfile-check ggml-cuda/kfile-check-fork.cpp)
+            target_compile_features(ggml-kfile-check PRIVATE cxx_std_17)
+        endif()
+        if (_ggml_kf_mod STREQUAL "ggml-cuda")
+            set(_ggml_kf_kind nv)
+        else()
+            set(_ggml_kf_kind amd)
+        endif()
         add_custom_target(${_ggml_kf_mod}-kernel-files ${_ggml_kf_all}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/kernel-files.py ${CMAKE_BINARY_DIR} $<TARGET_FILE_DIR:${_ggml_kf_mod}> ${_ggml_kf_arg}
-            DEPENDS ${_ggml_kf_mod}
+            COMMAND $<TARGET_FILE:ggml-kfile-check> $<TARGET_FILE:${_ggml_kf_mod}> $<TARGET_FILE_DIR:${_ggml_kf_mod}>/kernels/${_ggml_kf_kind}
+            DEPENDS ${_ggml_kf_mod} ggml-kfile-check
             USES_TERMINAL
             COMMENT "Kernel files of ${_ggml_kf_mod}")
     endif()

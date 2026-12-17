@@ -5,6 +5,7 @@
 # so kfile-fork.cpp is compiled again only then.
 file(GLOB_RECURSE _f RELATIVE ${ROOT} ${ROOT}/ggml/src/ggml-cuda/*.cu ${ROOT}/ggml/src/ggml-cuda/*.cuh ${ROOT}/ggml/src/ggml-cuda/*.h ${ROOT}/ggml/include/*.h)
 list(APPEND _f ggml/src/ggml-common.h ggml/src/ggml-impl.h)
+list(FILTER _f EXCLUDE REGEX "ggml-cuda/kfile-[^/]*-fork\\.h$")   # the loader's own headers: host code, no kernel includes them
 list(SORT _f)
 set(_all "")
 foreach (x ${_f})
