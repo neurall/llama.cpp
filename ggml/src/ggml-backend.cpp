@@ -3271,7 +3271,18 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
         struct ggml_backend_sched_split * split = &sched->splits[i];
         split->graph = ggml_graph_view(graph, split->i_start, split->i_end);
 
+        // fork: a split is named by its first node (the cstream upload wait, the staged MUL_MAT_ID upload, the pass trace), so a backend's reorder must not
+        // move it: a CUDA view hoist did, and the matmul read expert blocks still being uploaded (NaN, Qwen3.8 at 8 GB, b18685). Put back, said once.
+        ggml_tensor * n0 = split->graph.n_nodes > 0 ? split->graph.nodes[0] : NULL;
         ggml_backend_graph_optimize(sched->backends[split->backend_id], &split->graph, &opt_params);
+        if (n0 != NULL && split->graph.nodes[0] != n0) {
+            static bool said = false;
+            if (!said) { said = true; GGML_LOG_WARN("%s: %s's graph optimize moved split %d's first node %s: put back first\n", __func__, ggml_backend_name(sched->backends[split->backend_id]), i, n0->name); }
+            int k = 1;
+            while (k < split->graph.n_nodes && split->graph.nodes[k] != n0) { ++k; }
+            for (; k > 0 && k < split->graph.n_nodes; --k) { split->graph.nodes[k] = split->graph.nodes[k - 1]; }
+            split->graph.nodes[0] = n0;
+        }
     }
 
     const auto & alloc_deps = opt_state.alloc_deps;
