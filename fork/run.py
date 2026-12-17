@@ -41,7 +41,7 @@ decides the cache hit rate. LLAMA_MOE_CACHE_DETERMINISTIC=1 makes a build repeat
 import struct
 import argparse, atexit, math, csv, functools, glob, hashlib, io, json, os, random, re, shlex, shutil, signal, statistics, subprocess, sys, threading, time, urllib.request, urllib.error
 
-import types, collections, tempfile
+import types, collections, tempfile, tarfile, zipfile
 import runsdb   # runs.db as a chain of files under 100 MB, queried as one (runsdb.py)
 __file__ = os.path.realpath(__file__)   # `run` is a symlink (~/.local/bin/run -> this file): every path beside the script (cfg, prompts, runs, models.ini) is found from its real place
 
@@ -6196,32 +6196,114 @@ AMD_TARGETS = "gfx1030 gfx1031 gfx1032 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 g
 XWIN_ROOT = fcfg.path("xwin")   # Windows headers and import libraries for the cross build, fetched from W10 once
 
 
-def xwin_sysroot(root, tree):
-    """the files of W10 the Windows cross build compiles and links against (MSVC, Windows SDK, CUDA, ROCm SDK, Vulkan SDK), copied once into ROOT by tar over ssh.
-    Versions are W10's newest folders. Linux paths are case sensitive and Windows headers are not: every file and every #include spelling gets a symlink"""
+# the Windows files of the cross build, all public: (part folder, what fills it). Versions equal W10's toolchain (MSVC 14.51, SDK 10.0.26100,
+# CUDA 13.4.2 with nvcc 13.4.92 and CCCL 3.4.3, ROCm 7.13.0, Vulkan SDK 1.4.363.0)
+XWIN_TOOL = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz"
+XWIN_MSVC = ["--manifest-version", "17", "--crt-version", "14.51.36231", "--sdk-version", "10.0.26100"]
+XWIN_CUDA = ("https://developer.download.nvidia.com/compute/cuda/redist/", "redistrib_13.4.2.json", ("cuda_cudart", "cuda_crt", "cccl", "cuda_nvcc", "libcublas", "libnvvm"))
+XWIN_ROCM = "https://repo.amd.com/rocm/whl/gfx110X-all/rocm_sdk_devel-7.13.0-py3-none-win_amd64.whl"
+XWIN_VK = "vulkan-sdk-1.4.363.0"
+
+
+class _HttpFile(io.RawIOBase):
+    """a remote file read by HTTP ranges: a zip's directory and the members wanted, not the whole archive"""
+    def __init__(s, url):
+        s.url, s.pos = url, 0
+        s.size = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60).headers["Content-Length"])
+    def seekable(s): return True
+    def readable(s): return True
+    def tell(s): return s.pos
+    def seek(s, o, w=0): s.pos = (o, s.pos + o, s.size + o)[w]; return s.pos
+    def readinto(s, b):
+        if s.pos >= s.size: return 0
+        d = urllib.request.urlopen(urllib.request.Request(s.url, headers={"Range": f"bytes={s.pos}-{min(s.pos + len(b), s.size) - 1}"}), timeout=300).read()
+        b[:len(d)] = d; s.pos += len(d); return len(d)
+
+
+def _remote_zip(url):
+    return zipfile.ZipFile(io.BufferedReader(_HttpFile(url), 16 << 20))
+
+
+def _xwin_cuda(d):
+    """CUDA headers, import libraries and libdevice from NVIDIA's redist archives (members by HTTP range).
+    shortcut: members are not checksummed (the archive's sha256 needs the whole file), https only; fetch whole archives if that is not enough"""
+    base, js, comps = XWIN_CUDA
+    meta = json.load(urllib.request.urlopen(base + js, timeout=60))
+    for c in comps:
+        z = _remote_zip(base + meta[c]["windows-x86_64"]["relative_path"])
+        for n in z.namelist():
+            rel = n.split("/", 1)[1] if "/" in n else ""
+            if rel.startswith(("include/", "nvvm/libdevice/")) or rel.startswith("lib/x64/") and rel.endswith(".lib"):
+                if n.endswith("/"): continue
+                os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+                with z.open(n) as f, open(os.path.join(d, rel), "wb") as o: shutil.copyfileobj(f, o)
+    json.dump({"cuda": {"name": "CUDA SDK", "version": meta["release_label"]}}, open(os.path.join(d, "version.json"), "w"))   # clang reads the CUDA version here
+    os.makedirs(os.path.join(d, "bin"), exist_ok=True)   # clang finds a CUDA installation by its bin folder
+
+
+def _xwin_rocm(d):
+    """the HIP headers, import libraries, device bitcode and clang builtins of AMD's Windows ROCm SDK wheel. Its files sit in one deflated tar,
+    so the wheel streams through once (4 GB) and only these files are kept"""
+    z = _remote_zip(XWIN_ROCM)
+    keep = lambda r: r.startswith(("include/", "lib/llvm/amdgcn/")) or r in ("bin/.hipVersion", "lib/amdhip64.lib", "lib/hipblas.lib", "lib/rocblas.lib") \
+        or r.startswith("lib/llvm/lib/clang/") and r.endswith("/lib/windows/clang_rt.builtins-x86_64.lib")
+    with z.open([n for n in z.namelist() if n.endswith("_devel.tar")][0]) as f, tarfile.open(fileobj=f, mode="r|") as t:
+        for m in t:
+            r = m.name.split("_rocm_sdk_devel/", 1)[-1]
+            if not keep(r): continue
+            o = os.path.join(d, r); os.makedirs(os.path.dirname(o), exist_ok=True)
+            if m.issym(): os.path.lexists(o) or os.symlink(m.linkname, o)
+            elif m.isfile():
+                with t.extractfile(m) as src, open(o, "wb") as dst: shutil.copyfileobj(src, dst)
+    cr = glob.glob(os.path.join(d, "lib", "llvm", "lib", "clang", "*", "lib", "windows", "clang_rt.builtins-x86_64.lib"))
+    shutil.copy(cr[0], os.path.join(d, "lib"))
+    os.makedirs(os.path.join(d, "amdgcn"), exist_ok=True)
+    if not os.path.lexists(os.path.join(d, "amdgcn", "bitcode")): os.symlink("../lib/llvm/amdgcn/bitcode", os.path.join(d, "amdgcn", "bitcode"))
+
+
+def _xwin_vk(d):
+    """Vulkan headers (Vulkan-Headers) and vulkan-1.lib made from the loader's export list (Vulkan-Loader's vulkan-1.def, llvm-dlltool)"""
+    gh = "https://github.com/KhronosGroup"
+    with tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(f"{gh}/Vulkan-Headers/archive/refs/tags/{XWIN_VK}.tar.gz", timeout=300).read())) as t:
+        for m in t:
+            r = m.name.split("/include/", 1)
+            if len(r) == 2 and m.isfile():
+                o = os.path.join(d, "Include", r[1]); os.makedirs(os.path.dirname(o), exist_ok=True)
+                with t.extractfile(m) as src, open(o, "wb") as dst: shutil.copyfileobj(src, dst)
+    os.makedirs(os.path.join(d, "Lib"), exist_ok=True)
+    urllib.request.urlretrieve(f"https://raw.githubusercontent.com/KhronosGroup/Vulkan-Loader/{XWIN_VK}/loader/vulkan-1.def", os.path.join(d, "Lib", "vulkan-1.def"))
+    image("llama-rel-el8")
+    subprocess.run(docker_run(d) + ["--entrypoint", "bash", "llama-rel-el8", "-c", f"cd {d}/Lib && llvm-dlltool -m i386:x86-64 -d vulkan-1.def -l vulkan-1.lib"], check=True)
+
+
+def _xwin_msvc(root, accept):
+    """MSVC and Windows SDK headers and libraries from Microsoft's package feed (the xwin tool), laid out as the toolchain file reads them"""
+    if not accept:
+        sys.exit("xwin: the MSVC and Windows SDK files come from Microsoft's package feed under Microsoft's license "
+                 "(https://go.microsoft.com/fwlink/?LinkId=2086102): read it, then run again with --accept-msvc-license")
+    t = os.path.join(root, ".xwin-tool"); os.makedirs(t, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(XWIN_TOOL, timeout=300).read())) as z: z.extractall(t)
+    exe = glob.glob(os.path.join(t, "*", "xwin"))[0]; sp = os.path.join(root, ".xwin-splat")
+    subprocess.run([exe, "--accept-license", "--cache-dir", os.path.join(t, "cache"), "--arch", "x86_64", *XWIN_MSVC, "splat", "--output", sp], check=True)
+    for a, b in (("crt/include", "msvc/include"), ("crt/lib/x86_64", "msvc/lib/x64"), ("sdk/include/ucrt", "sdk/Include/ucrt"), ("sdk/include/um", "sdk/Include/um"),
+                 ("sdk/include/shared", "sdk/Include/shared"), ("sdk/lib/ucrt/x86_64", "sdk/Lib/ucrt/x64"), ("sdk/lib/um/x86_64", "sdk/Lib/um/x64")):
+        os.makedirs(os.path.dirname(os.path.join(root, b)), exist_ok=True); shutil.move(os.path.join(sp, a), os.path.join(root, b))
+    shutil.rmtree(sp); shutil.rmtree(t)
+
+
+def xwin_sysroot(root, tree, accept_msvc=False):
+    """the Windows files the cross build compiles and links against, from public sources (XWIN_*): each part folder of ROOT is fetched once, when missing.
+    Linux paths are case sensitive and Windows headers are not: every file and every #include spelling gets a symlink"""
     ok = os.path.join(root, ".fetched")
-    shutil.copy(os.path.join(tree, "common", "win-app.manifest"), os.path.join(root, "win-app.manifest")) if os.path.isdir(root) else None
+    os.makedirs(root, exist_ok=True)
+    shutil.copy(os.path.join(tree, "common", "win-app.manifest"), os.path.join(root, "win-app.manifest"))
     if os.path.exists(ok): return
-    ssh = fcfg.get("hosts", "w10_ssh"); run = lambda c: subprocess.run(["ssh", ssh, c], capture_output=True, text=True).stdout
-    newest = lambda d: sorted(run(f'dir /b /ad "{d}"').split())[-1]
-    msvc = "N:\\vs\\VC\\Tools\\MSVC\\" + newest("N:\\vs\\VC\\Tools\\MSVC"); sdkv = newest("N:\\Windows Kits\\10\\Include")
-    rocm = "N:\\rocm7\\venv\\Lib\\site-packages\\_rocm_sdk_devel"; vk = "N:\\VulkanSDK\\" + newest("N:\\VulkanSDK")
-    clangv = newest(rocm + "\\lib\\llvm\\lib\\clang")
-    parts = [(msvc, "include lib/x64", "msvc"),
-             ("N:\\Windows Kits\\10\\Include\\" + sdkv, "ucrt um shared", "sdk/Include"),
-             ("N:\\Windows Kits\\10\\Lib\\" + sdkv, "ucrt/x64 um/x64", "sdk/Lib"),
-             ("N:\\nv", "include lib/x64 version.json nvvm/libdevice", "cuda"),
-             (rocm, f"include bin/.hipVersion lib/amdhip64.lib lib/hipblas.lib lib/rocblas.lib lib/llvm/amdgcn lib/llvm/lib/clang/{clangv}/lib/windows/clang_rt.builtins-x86_64.lib", "rocm"),
-             (vk, "Include Lib", "vk")]
-    for src, what, dst in parts:
-        d = os.path.join(root, dst); os.makedirs(d, exist_ok=True)
-        print(f"xwin: fetching {src} ({what}) into {d}", flush=True)
-        p = subprocess.Popen(["ssh", ssh, f'tar -C "{src}" -cf - {what}'], stdout=subprocess.PIPE)
-        subprocess.run(["tar", "xf", "-", "-C", d], stdin=p.stdout, check=True); p.wait()
-    os.makedirs(os.path.join(root, "cuda", "bin"), exist_ok=True)   # clang finds a CUDA installation by its bin folder
-    shutil.copy(os.path.join(root, "rocm", "lib", "llvm", "lib", "clang", clangv, "lib", "windows", "clang_rt.builtins-x86_64.lib"), os.path.join(root, "rocm", "lib"))
-    os.makedirs(os.path.join(root, "rocm", "amdgcn"), exist_ok=True)
-    if not os.path.lexists(os.path.join(root, "rocm", "amdgcn", "bitcode")): os.symlink("../lib/llvm/amdgcn/bitcode", os.path.join(root, "rocm", "amdgcn", "bitcode"))
+    for part, fetch in (("msvc", lambda d: _xwin_msvc(root, accept_msvc)), ("cuda", _xwin_cuda), ("rocm", _xwin_rocm), ("vk", _xwin_vk)):
+        d = os.path.join(root, part)
+        if os.path.isdir(d): continue
+        print(f"xwin: fetching {part} into {d}", flush=True)
+        fetch(d + ".part" if part != "msvc" else d)
+        if part != "msvc": os.rename(d + ".part", d)
     open(os.path.join(root, "empty.fatbin"), "w").write("x")   # the dummy GPU binary of the host-only compiles
     files = {}
     for r_, ds, fs in os.walk(root):
@@ -6238,8 +6320,58 @@ def xwin_sysroot(root, tree):
             if name.lower() in m and m[name.lower()] != name and not os.path.lexists(os.path.join(r_, name)):
                 os.symlink(m[name.lower()], os.path.join(r_, name)); n += 1
     shutil.copy(os.path.join(tree, "common", "win-app.manifest"), os.path.join(root, "win-app.manifest"))
-    open(ok, "w").write(f"{msvc}\n{sdkv}\n{vk}\nROCm clang {clangv}\n")
+    open(ok, "w").write("\n".join(map(str, (XWIN_MSVC, XWIN_CUDA[1], XWIN_ROCM, XWIN_VK))) + "\n")
     print(f"xwin: sysroot ready, {n} case links", flush=True)
+
+
+def kf_configure(tree, kind):
+    """the shell command of a configure-only tree of TREE (nothing compiled): its compile_commands.json orders the kernel files and the Windows
+    host-only DLLs; kind cuda: TREE/build-xwin-cucfg (image llama-rel-el8), hip: TREE/build-xwin-hipcfg (image llama-rel-el8-hip)"""
+    if kind == "cuda":
+        return (f"cmake -S {tree} -B {tree}/build-xwin-cucfg -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON "
+              f"-DGGML_NATIVE=OFF -DGGML_SHARED_KERNELS=ON -DCMAKE_CUDA_ARCHITECTURES='{kf_module_archs()}' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF")
+    return (f"R=/opt/rocm-10.1; cmake -S {tree} -B {tree}/build-xwin-hipcfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$R/lib/llvm/bin/clang "
+              "-DCMAKE_CXX_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_PREFIX_PATH=$R -DGGML_HIP=ON -DGPU_TARGETS=gfx1103 -DAMDGPU_TARGETS=gfx1103 "
+              "-DGGML_CUDA_FORCE_MMQ=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF")
+
+
+def fetch_kernels():
+    """REL_KERNELS from the kernels/ folder of the latest release's rocketllama.zip when it has no CUDA kernel files yet (a clone): kernels.zip,
+    else the kernels/ folder of rocketllama.zip, the members only, by HTTP range. False when that release carries none (released before kernel files): then build_kernels compiles them"""
+    if os.path.isdir(os.path.join(REL_KERNELS, "nv")): return True
+    for asset in ("kernels.zip", "rocketllama.zip"):   # the kernel files alone, or the kernels/ folder of the release zip
+        url = f"https://github.com/neurall/llama.cpp/releases/latest/download/{asset}"
+        try: z = _remote_zip(url)
+        except urllib.error.HTTPError as e:
+            print(f"kernels: {url}: {e.code}", flush=True); continue
+        ns = [n for n in z.namelist() if re.match(r"(?:[^/]+/)?kernels/.+[^/]$", n)]
+        if ns: break
+        print(f"kernels: {url} carries no kernels/ folder", flush=True)
+    else:
+        return False
+    print(f"kernels: {len(ns)} files from {url} into {REL_KERNELS}", flush=True)
+    tmp = REL_KERNELS + ".part"; shutil.rmtree(tmp, ignore_errors=True)
+    for n in ns:
+        o = os.path.join(tmp, n.split("kernels/", 1)[1]); os.makedirs(os.path.dirname(o), exist_ok=True)
+        with z.open(n) as f, open(o, "wb") as d: shutil.copyfileobj(f, d)
+    os.makedirs(os.path.dirname(REL_KERNELS), exist_ok=True); os.rename(tmp, REL_KERNELS)
+    return True
+
+
+def build_kernels(tree):
+    """`run.py build kernels [--tree T]`: every release kernel file of tree T into REL_KERNELS, compiled where its key changed (kernel-files.py):
+    CUDA (nvbuild) and HIP (amdbuild) from configure-only trees, Vulkan SPIR-V from the Linux Vulkan module build (docker/build-vk.sh)"""
+    gitc = _git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    for img, kind in (("llama-rel-el8", "cuda"), ("llama-rel-el8-hip", "hip")):
+        image(img)
+        subprocess.run(docker_run(tree, gitc) + ["--entrypoint", "bash", img, "-c", "git config --global --add safe.directory '*'; " + kf_configure(tree, kind)], check=True)
+    out = os.path.dirname(REL_KERNELS)
+    cmd_nvbuild(argparse.Namespace(archs=[], out=out, order=os.path.join(tree, "build-xwin-cucfg", "compile_commands.json"), reuse=[], w10=False, w10_stage=False))
+    cmd_amdbuild(argparse.Namespace(targets=[], out=out, order=os.path.join(tree, "build-xwin-hipcfg", "compile_commands.json"), reuse=[]))
+    image("llama-rel-el8-vk")
+    subprocess.run(docker_run(tree, gitc) + ["-v", os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker") + ":/s:ro", "--entrypoint", "/bin/bash", "llama-rel-el8-vk", "/s/build-vk.sh", tree], check=True)
+    kv = os.path.join(REL_KERNELS, "vk"); shutil.rmtree(kv, ignore_errors=True); shutil.copytree(os.path.join(tree, "build-linux-vk", "kernels-vk"), kv)
+    print(f"kernels: {REL_KERNELS} ready", flush=True)
 
 
 def cmd_xwin(a):
@@ -6250,7 +6382,8 @@ def cmd_xwin(a):
     log = os.path.join(here, "bench", "logs", "xwin.log"); lf = open(log, "w")
     say = lambda m: (print(f"xwin: {m}", flush=True), lf.write(f"{time.strftime('%H:%M:%S')} {m}\n"), lf.flush())
     for img in ("llama-rel-el8", "llama-rel-el8-vk", "llama-rel-el8-hip"): image(img)
-    xwin_sysroot(XWIN_ROOT, tree)
+    xwin_sysroot(XWIN_ROOT, tree, getattr(a, "accept_msvc_license", False))
+    if not fetch_kernels(): build_kernels(tree)
     uid = f"{os.getuid()}:{os.getgid()}"
     dk = lambda img, cmd, *mnt: subprocess.run(docker_run(XWIN_ROOT, xw, tree) + ["--entrypoint", "bash", "-e", f"XWIN_ROOT={XWIN_ROOT}",
                                                 "-v", f"{os.path.join(here, 'docker')}:/s:ro", *mnt, img,
@@ -6265,12 +6398,9 @@ def cmd_xwin(a):
              # ggml-cuda.dll host side only with clang (the GPU code is the kernel files); the per-file defines (flash attention instances) and the host
              # arch list (kf-host-archs.h) come from a Linux configure of the same tree, nothing compiled. Upstream's static device functions get clang's
              # internal-linkage names: the loader's neutral name form matches them (kfile-fork.cpp), no source change
-             ("CUDA configure", "llama-rel-el8", f"cmake -S {tree} -B {tree}/build-xwin-cucfg -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON "
-              f"-DGGML_NATIVE=OFF -DGGML_SHARED_KERNELS=ON -DCMAKE_CUDA_ARCHITECTURES='{kf_module_archs()}' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF", []),
+             ("CUDA configure", "llama-rel-el8", kf_configure(tree, "cuda"), []),
              ("ggml-cuda.dll", "llama-rel-el8", f"python3 {xw}/hostonly.py cuda {tree} {tree}/build-xwin-cucfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
-             ("HIP configure", "llama-rel-el8-hip", f"R=/opt/rocm-10.1; cmake -S {tree} -B {tree}/build-xwin-hipcfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$R/lib/llvm/bin/clang "
-              "-DCMAKE_CXX_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_PREFIX_PATH=$R -DGGML_HIP=ON -DGPU_TARGETS=gfx1103 -DAMDGPU_TARGETS=gfx1103 "
-              "-DGGML_CUDA_FORCE_MMQ=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF", []),
+             ("HIP configure", "llama-rel-el8-hip", kf_configure(tree, "hip"), []),
              ("ggml-hip.dll", "llama-rel-el8", f"python3 {xw}/hostonly.py hip {tree} {tree}/build-xwin-hipcfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
              # the load check (ggml-kfile-check, as every kernel build runs it): every kernel name of both DLLs in every architecture folder of the
              # release kernels, from the files alone
@@ -7879,6 +8009,10 @@ def cmd_build(a):
     BUILD_T0[0] = time.time()   # build_row_alone: the wall time of a build outside a list
     if a.stock:
         return _build_stock(a)
+    if a.name == "kernels":
+        return build_kernels(os.path.abspath(a.tree or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    if getattr(a, "kernel_files", False) and not fetch_kernels():   # a clone: the release's kernel files, else compiled here
+        build_kernels(os.path.abspath(a.tree or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     if not a.name:
         sys.exit("build: NAME is needed (the directory under DEVBUILDS)")
     name = a.name
@@ -16102,7 +16236,7 @@ if __name__ == "__main__":
     nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default=fcfg.path("relpack"))
     nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="kept for old command lines: PC1 compiles every file by default")
     nb.add_argument("--w10", action="store_true", help="W10 takes a share by cores; its files carry Windows names (long long as x), so only for a set built wholly on W10")
-    xw = sp.add_parser("xwin", help="the Windows x64 binaries built on PC1 with clang (CUDA and HIP host side only: the GPU code is the kernel files)"); xw.add_argument("--tree", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    xw = sp.add_parser("xwin", help="the Windows x64 binaries built on PC1 with clang (CUDA and HIP host side only: the GPU code is the kernel files)"); xw.add_argument("--tree", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); xw.add_argument("--accept-msvc-license", action="store_true", help="accept Microsoft's license of the MSVC and Windows SDK files fetched once for the cross build")
     ab = sp.add_parser("amdbuild", help="release HIP kernel files: OUT/kernels/amd/<gfx>/<source>.hsaco, one clang device-only compile per source per target")
     ab.add_argument("targets", nargs="*", help="gfx targets (default: the release's 13)"); ab.add_argument("--out", default=fcfg.path("relpack"))
     ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0); ab.add_argument("--reuse", nargs="*", default=[], help="other output folders whose kernel files of equal key are hard-linked")
