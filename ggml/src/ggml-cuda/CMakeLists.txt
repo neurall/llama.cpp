@@ -232,9 +232,9 @@ if (CUDAToolkit_FOUND)
 
     set(CUDA_FLAGS -use_fast_math -extended-lambda)
     if (GGML_SHARED_KERNELS)
-        # the host code picks kernel parameters by ggml_cuda_highest_compiled_arch (common.cuh); without the arch list it takes the card's own
-        # architecture, which is the kernel file's: with the list it took the PTX fallback's 750 and an sm86 file's mmq ran with Turing tiles
-        list(APPEND CUDA_FLAGS -Xcompiler=-U__CUDA_ARCH_LIST__)   # one token: CMake drops a repeated -Xcompiler, the next host flag would stand alone
+        # the host code picks kernel parameters by ggml_cuda_highest_compiled_arch (common.cuh): with this define it asks the loader for the
+        # architecture of the kernel file serving the card; by the arch list alone it took the PTX's 750 and an sm86 file's mmq ran with Turing tiles
+        list(APPEND CUDA_FLAGS -Xcompiler=-DGGML_KF_HOST_ARCH)   # one token: CMake drops a repeated -Xcompiler, the next host flag would stand alone
     endif()
     if (GGML_SHARED_KERNELS AND NOT CMAKE_CUDA_FLAGS MATCHES "-Xcicc")   # libnvvm rejects an option given twice
         list(APPEND CUDA_FLAGS -Xcicc -O1)   # fork: the fallback compiles about 6x faster; -O0 breaks __dp4a (unsupported operation)

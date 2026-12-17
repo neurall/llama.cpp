@@ -421,6 +421,12 @@ std::vector<tu *> & pending() {   // .cu files registered at static initializati
 
 void finish(tu * t);
 
+// the architecture (860, 1200) of the kernel folder each card capability is served from, filled by ggml_kf_flush_fork when the files serve every card
+std::vector<std::pair<int, int>> & file_archs() {
+    static std::vector<std::pair<int, int>> v;
+    return v;
+}
+
 }  // namespace
 
 #ifdef GGML_USE_HIP
@@ -508,12 +514,14 @@ void ggml_kf_flush_fork() {
             const std::string f = pick_arch_folder(k.archs, maj, min);
             said += (said.empty() ? "" : ", ") + std::string("CUDA") + std::to_string(d) + " " + std::to_string(maj) + "." + std::to_string(min) + ": " + (f.empty() ? "none" : f);
             if (!f.empty() && std::find(use.begin(), use.end(), f) == use.end()) use.push_back(f);
+            if (!f.empty()) file_archs().push_back({ 100 * maj + 10 * min, atoi(f.c_str() + 2) * 10 });   // "sm120a" -> 1200
             all &= !f.empty();
         }
     }
 #endif
     k.archs = use;
     if (!all) {
+        file_archs().clear();
         k.archs.clear();   // finish(): the embedded image for every .cu file
         fprintf(stderr, KF_LOG ": kernel files in %s do not serve every card (%s): the embedded images\n", k.nv.string().c_str(), said.empty() ? "no device" : said.c_str());
     } else {
@@ -523,6 +531,15 @@ void ggml_kf_flush_fork() {
         finish(t);
     }
     pending().clear();
+}
+
+// the compiled architecture the host code tunes kernel launches for (common.cuh, GGML_KF_HOST_ARCH): the kernel folder's of a card of
+// capability cc served by files, 0 for the embedded code's
+int ggml_kf_file_arch_fork(int cc) {
+    for (const auto & [c, a] : file_archs()) {
+        if (c == cc) return a;
+    }
+    return 0;
 }
 
 }  // extern "C"

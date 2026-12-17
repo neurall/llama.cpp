@@ -134,7 +134,7 @@ def nv_command(cmd, arch, out):
         if x in ("-c", "-MD", "ccache", "sccache") or x.startswith(("--generate-code=", "-gencode=", "-arch=")):
             i += 1
             continue
-        if x == "-Xcompiler=-U__CUDA_ARCH_LIST__":   # the module's host-side setting (GGML_SHARED_KERNELS), no part of the device code
+        if x == "-Xcompiler=-DGGML_KF_HOST_ARCH":   # the module's host-side setting (GGML_SHARED_KERNELS), no part of the device code
             i += 1
             continue
         if x in ("-o", "-gencode", "--generate-code", "-arch", "-Xcicc", "-MF", "-MT"):

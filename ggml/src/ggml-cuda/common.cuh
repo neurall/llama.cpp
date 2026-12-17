@@ -192,9 +192,18 @@ constexpr int ggml_cuda_highest_compiled_arch_impl(const int arch, const int cur
     }
 }
 
+#if defined(GGML_KF_HOST_ARCH) && !defined(__CUDA_ARCH__)
+// fork (GGML_SHARED_KERNELS, host code only): a card served by kernel files runs the files' architecture, not the embedded PTX's (kfile-fork.cpp)
+extern "C" int ggml_kf_file_arch_fork(int cc);
+static int ggml_cuda_highest_compiled_arch(const int arch) {
+    const int f = ggml_kf_file_arch_fork(arch);
+    return f > 0 ? f : ggml_cuda_highest_compiled_arch_impl(arch, 0, __CUDA_ARCH_LIST__);
+}
+#else
 constexpr int ggml_cuda_highest_compiled_arch(const int arch) {
     return ggml_cuda_highest_compiled_arch_impl(arch, 0, __CUDA_ARCH_LIST__);
 }
+#endif // GGML_KF_HOST_ARCH
 #else
 static int ggml_cuda_highest_compiled_arch(const int arch) {
     return arch;
