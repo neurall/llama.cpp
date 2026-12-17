@@ -9,6 +9,7 @@
 #include "ggml-fork.h"   // fork API
 #include "llama-kvborder-fork.h"
 #include "llama-misssplit-fork.h"
+#include "../ggml/src/ggml-splithead-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"
 #include <array>
 #include <bitset>
@@ -19112,9 +19113,12 @@ static void cs_release(moe_cache * mc, ggml_backend_t cbe) {
 static void cs_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_id, int n_splits, uint64_t uid) {
     if (g_pp_cstream_built && g_cache && ggml_graph_n_nodes(g) > 0) {
         if (g_cs_k_pass > 0.0) { cs_pio_hook(g_cache, be, g); }   // before the layer's own hook: its ids came back behind the split before
-        const char * nm = ggml_get_name(ggml_graph_node(g, 0));
-        if (strncmp(nm, "ffn_moe_cs_slots-", 17) == 0) { const char * d = strchr(nm + 17, '-'); cs_layer(g_cache, be, atoi(nm + 17), d && d[1] == 's' ? atoi(d + 2) : -1); }   // "-<il>-s<index>": a shadow
-        else if (strncmp(nm, "ffn_moe_cs_rel-", 15) == 0 && g_cs_live.load() && cs_release_on()) { cs_release(g_cache, be); }   // behind an entry's last expert matmul
+        // the split's marker wherever a backend's reorder put it (ggml-splithead-fork.h): read at node 0 only, a moved marker skipped the wait for the layer's
+        // uploads (NaN, Qwen3.8 at 8 GB, b18685)
+        if (const ggml_tensor * m = ggml_split_marker_fork(g, "ffn_moe_cs_slots-")) {
+            const char * nm = ggml_get_name(m); const char * d = strchr(nm + 17, '-');
+            cs_layer(g_cache, be, atoi(nm + 17), d && d[1] == 's' ? atoi(d + 2) : -1);   // "-<il>-s<index>": a shadow
+        } else if (g_cs_live.load() && cs_release_on() && ggml_split_marker_fork(g, "ffn_moe_cs_rel-")) { cs_release(g_cache, be); }   // behind an entry's last expert matmul
     }
     if (g_cs_hook_next) { g_cs_hook_next(be, g, split_id, n_splits, uid); }
 }
