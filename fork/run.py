@@ -7433,7 +7433,7 @@ def _image(name, keep=False):
     if keep and not os.path.exists(f):
         os.makedirs(IMAGES, exist_ok=True)
         print(f"saving build image {name}@{iid} to {f} (once per image)", flush=True)
-        subprocess.run(f"docker save {name} | zstd -q -T0 -3 -o {f}.part && mv {f}.part {f}", shell=True, check=True)
+        subprocess.run(f"docker save {name} | zstd -q -f -T0 -3 -o {f}.part && mv {f}.part {f}", shell=True, check=True)
     return iid
 
 
