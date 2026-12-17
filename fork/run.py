@@ -6152,7 +6152,8 @@ def cmd_nvbuild(a):
     out = os.path.abspath(a.out)
     groups = {}
     for x in archs: groups.setdefault(rel_image(x), []).append(x)
-    for img, xs in sorted(groups.items(), key=lambda g: g[0] != rel_image(None)):   # the release image first: its first architecture is the index's reference
+    for img, xs in sorted(groups.items(), key=lambda g: g[0] == rel_image(None)):   # the release image last: the run that writes kernels.idx makes its first
+                                                                                     # architecture the reference (sm70's CUDA 12 CUB names matched no newer one)
         kernel_files_run(img, cc, out, xs, a.reuse, trust=a.trust)
 
 
