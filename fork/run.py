@@ -6201,7 +6201,8 @@ XWIN_ROOT = fcfg.path("xwin")   # Windows headers and import libraries for the c
 XWIN_TOOL = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz"
 XWIN_MSVC = ["--manifest-version", "17", "--crt-version", "14.51.36231", "--sdk-version", "10.0.26100"]
 XWIN_CUDA = ("https://developer.download.nvidia.com/compute/cuda/redist/", "redistrib_13.4.2.json", ("cuda_cudart", "cuda_crt", "cccl", "cuda_nvcc", "cuda_nvml_dev", "libcublas", "libnvvm"))
-XWIN_ROCM = "https://repo.amd.com/rocm/whl/gfx110X-all/rocm_sdk_devel-7.13.0-py3-none-win_amd64.whl"
+XWIN_ROCM = "https://repo.amd.com/rocm/whl/gfx110X-all/rocm_sdk_devel-7.13.0-py3-none-win_amd64.whl"   # its links point into the core wheel's files:
+XWIN_ROCM_CORE = "https://repo.amd.com/rocm/whl/gfx110X-all/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl"
 XWIN_VK = "vulkan-sdk-1.4.363.0"
 
 
@@ -6242,8 +6243,9 @@ def _xwin_cuda(d):
 
 
 def _xwin_rocm(d):
-    """the HIP headers, import libraries, device bitcode and clang builtins of AMD's Windows ROCm SDK wheel. Its files sit in one deflated tar,
-    so the wheel streams through once (4 GB) and only these files are kept"""
+    """the HIP headers, import libraries, device bitcode and clang builtins of AMD's Windows ROCm SDK wheels. The devel wheel's files sit in one
+    deflated tar, so it streams through once (4 GB) and only these files are kept; its links (Windows paths into the core wheel) are replaced
+    by the core wheel's files, read by HTTP range"""
     z = _remote_zip(XWIN_ROCM)
     keep = lambda r: r.startswith(("include/", "lib/llvm/amdgcn/")) or r in ("bin/.hipVersion", "lib/amdhip64.lib", "lib/hipblas.lib", "lib/rocblas.lib") \
         or r.startswith("lib/llvm/lib/clang/") and r.endswith("/lib/windows/clang_rt.builtins-x86_64.lib")
@@ -6255,6 +6257,17 @@ def _xwin_rocm(d):
             if m.issym(): os.path.lexists(o) or os.symlink(m.linkname, o)
             elif m.isfile():
                 with t.extractfile(m) as src, open(o, "wb") as dst: shutil.copyfileobj(src, dst)
+    core = _remote_zip(XWIN_ROCM_CORE); cn = core.namelist()
+    for r_, ds, fs in os.walk(d):
+        for f in ds + fs:
+            o = os.path.join(r_, f)
+            t = os.readlink(o).replace("\\", "/") if os.path.islink(o) else ""
+            if "_rocm_sdk_core/" not in t: continue
+            m = "_rocm_sdk_core/" + t.split("_rocm_sdk_core/", 1)[1]
+            os.remove(o)
+            for n in (n for n in cn if (n == m or n.startswith(m + "/")) and not n.endswith("/")):   # a file, or a folder's files
+                q = o + n[len(m):]; os.makedirs(os.path.dirname(q), exist_ok=True)
+                with core.open(n) as src, open(q, "wb") as dst: shutil.copyfileobj(src, dst)
     cr = glob.glob(os.path.join(d, "lib", "llvm", "lib", "clang", "*", "lib", "windows", "clang_rt.builtins-x86_64.lib"))
     shutil.copy(cr[0], os.path.join(d, "lib"))
     os.makedirs(os.path.join(d, "amdgcn"), exist_ok=True)
