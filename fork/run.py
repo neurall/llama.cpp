@@ -6134,6 +6134,19 @@ def kf_module_archs():
     return ";".join(x for x in BUILD_TARGETS["nv"]["pc1"] if x != "70")
 
 
+def docker_run(*paths, ccache_tree=None):
+    """docker run as the user, /p/bw and the given host paths at their own place: every build container sees the same files
+    (the release build once lacked /p/bw/data: the kernel reuse found nothing and compiled all 2547 files, 2026-12-17).
+    ccache_tree: the shared ccache, its paths relative to that tree"""
+    c = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw"]
+    for p in dict.fromkeys(os.path.abspath(p) for p in paths if p):
+        if not (p + "/").startswith("/p/bw/"): c += ["-v", f"{p}:{p}"]
+    if ccache_tree:
+        c += ["-e", "CCACHE_DIR=/ccache", "-e", f"CCACHE_BASEDIR={ccache_tree}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache"]
+        if os.environ.get("CCACHE_RECACHE"): c += ["-e", "CCACHE_RECACHE=1"]   # recompile and overwrite cache entries (a broken entry)
+    return c
+
+
 def kernel_files_run(img, cc, out, archs, reuse, extra_mounts=()):
     """scripts/kernel-files.py of the build tree in IMG (the toolkit the tree's commands name): what a clone runs, so our kernel files are decided as theirs are
     (a file is compiled only when its key changed: the contents of what it includes, its flags, the compiler)"""
@@ -6141,7 +6154,7 @@ def kernel_files_run(img, cc, out, archs, reuse, extra_mounts=()):
     script = os.path.join(cache_get(build, "CMAKE_HOME_DIRECTORY") or os.path.dirname(build), "scripts", "kernel-files.py")
     if not os.path.exists(script): sys.exit(f"{script}: missing (a tree older than the kernel keys)")
     c = f"python3 {shlex.quote(script)} {shlex.quote(build)} {shlex.quote(out)} --archs {' '.join(archs)} --jobs {build_jobs()}" + (f" --reuse {' '.join(map(shlex.quote, reuse))}" if reuse else "")
-    rc = subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw", *extra_mounts, "--entrypoint", "bash", img, "-c", c]).returncode
+    rc = subprocess.run(docker_run(build, out, *reuse) + [*extra_mounts, "--entrypoint", "bash", img, "-c", c]).returncode
     if rc: sys.exit(f"kernel-files.py failed in {img} (rc {rc}); the failed files are compiled again on the next run")
 
 
@@ -6232,8 +6245,8 @@ def cmd_xwin(a):
             say(f"image {img}"); subprocess.run(["docker", "build", "-q", "-t", img, "--build-arg", f"BASE={base_}", "-f", os.path.join(xw, "Dockerfile"), xw], check=True)
     xwin_sysroot(XWIN_ROOT, tree)
     uid = f"{os.getuid()}:{os.getgid()}"
-    dk = lambda img, cmd, *mnt: subprocess.run(["docker", "run", "--rm", "--entrypoint", "bash", "--user", uid, "-e", "HOME=/tmp", "-e", f"XWIN_ROOT={XWIN_ROOT}",
-                                                "-v", "/p/bw:/p/bw", "-v", f"{XWIN_ROOT}:{XWIN_ROOT}", "-v", f"{xw}:{xw}:ro", "-v", f"{os.path.join(here, 'docker')}:/s:ro", *mnt, img,
+    dk = lambda img, cmd, *mnt: subprocess.run(docker_run(XWIN_ROOT, xw, tree) + ["--entrypoint", "bash", "-e", f"XWIN_ROOT={XWIN_ROOT}",
+                                                "-v", f"{os.path.join(here, 'docker')}:/s:ro", *mnt, img,
                                                 "-c", "git config --global --add safe.directory '*'; " + cmd], stdout=lf, stderr=subprocess.STDOUT).returncode
     tc = f"-G Ninja -DCMAKE_TOOLCHAIN_FILE={xw}/clang-win.cmake"   # ninja: Makefiles kept most cores idle (user 2026-12-16 "low cpu usage no ninja?")
     common = "-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF"   # tests: W10 runs test-backend-ops and test-scratch-fork against the kernel files (a host/file arch mismatch passed Paris, 12-17); test-*.exe stay out of the zip
@@ -7540,9 +7553,7 @@ def _linux_modules(W, log):
     """libggml-vulkan.so and libggml-hip.so of tree W for the release tarball (fork/docker/build-vk.sh, build-hip.sh in their images), the CUDA build's commit;
     every published release since b15065 carries both (user 2026-11-20: b16038 went out CUDA-only, 210 MB)"""
     gitc = _git(W, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    base = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache",
-            "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}", "-v", f"{gitc}:{gitc}:ro",
-            "-v", os.path.dirname(os.path.abspath(__file__)) + "/docker:/s:ro", "-e", f"JOBS={build_jobs()}"] + (["-e", "CCACHE_RECACHE=1"] if os.environ.get("CCACHE_RECACHE") else [])   # CCACHE_RECACHE: recompile and overwrite cache entries (a broken entry, 2026-12-16)   # the harness's own scripts (the tree's may be older)   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
+    base = docker_run(W, gitc, ccache_tree=W) + ["-v", os.path.dirname(os.path.abspath(__file__)) + "/docker:/s:ro", "-e", f"JOBS={build_jobs()}"]   # CCACHE_RECACHE: recompile and overwrite cache entries (a broken entry, 2026-12-16)   # the harness's own scripts (the tree's may be older)   # JOBS: 4 at night (user 2026-11-24, fans); older trees' scripts use nproc
     out = []
     # PERF_REUSE_MODULES=DIR@COMMIT: the Vulkan and HIP modules built from COMMIT (libggml-vulkan.so, libggml-hip.so in DIR) are reused when ggml/ and the build files are
     # byte-identical between COMMIT and this tree's HEAD: the modules hold nothing else (2026-12-02: HIP at night is 1-2 h cold, the fix commit changed one src/ file)
@@ -7998,9 +8009,7 @@ def cmd_build(a):
     if old:
         print(f"build: stopping {len(old)} earlier build container(s) of {name}", flush=True)
         subprocess.run(["docker", "rm", "-f"] + old, capture_output=True)
-    docker = ([] if a.release else ["nice", "-n", "19"]) + ["docker", "run", "--rm", "--label", f"fork-build={name}", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "CCACHE_DIR=/ccache",
-              "-e", f"CCACHE_BASEDIR={W}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache", "-v", f"{W}:{W}",
-              "-v", f"{gitc}:{gitc}:ro"]
+    docker = ([] if a.release else ["nice", "-n", "19"]) + docker_run(W, gitc, ccache_tree=W) + ["--label", f"fork-build={name}"]
     hc = "/p/bw/tools/ccache-host"   # the image's ccache 3.7.7 passes every .cu file through uncached ("unsupported source language"); the host's 4.9.1 with its own loader and libs caches nvcc
     if os.path.exists(hc + "/wrap.sh"):
         docker += ["-v", f"{hc}:/hostcc:ro", "-v", f"{hc}/wrap.sh:/usr/bin/ccache:ro"]
@@ -8008,8 +8017,6 @@ def cmd_build(a):
     # machine's slots instead of each taking 2 x CPUs / (threads x split) of its own (64 nvcc x 8 threads ran out of memory once)
     os.makedirs(NVCC_SLOTS_HOST, exist_ok=True)
     docker += ["-v", f"{NVCC_SLOTS_HOST}:/tmp/nvcc-slots"]
-    if getattr(a, "kernel_files", False) and os.path.isdir(os.path.dirname(REL_KERNELS)):   # GGML_SHARED_KERNELS_REUSE: the unpacked release's kernel files seen in the container
-        docker += ["-v", f"{os.path.dirname(REL_KERNELS)}:{os.path.dirname(REL_KERNELS)}:ro"]   # (unmounted, the reuse found nothing and compiled all 2547 files, 2026-12-17)
     docker += [img, "bash", "-c", inner]
     t0 = time.time()
     with open(log, "w") as lf:
