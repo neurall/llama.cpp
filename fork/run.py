@@ -6231,7 +6231,7 @@ def cmd_xwin(a):
                                                 "-v", "/p/bw:/p/bw", "-v", f"{XWIN_ROOT}:{XWIN_ROOT}", "-v", f"{xw}:{xw}:ro", "-v", f"{os.path.join(here, 'docker')}:/s:ro", *mnt, img,
                                                 "-c", "git config --global --add safe.directory '*'; " + cmd], stdout=lf, stderr=subprocess.STDOUT).returncode
     tc = f"-G Ninja -DCMAKE_TOOLCHAIN_FILE={xw}/clang-win.cmake"   # ninja: Makefiles kept most cores idle (user 2026-12-16 "low cpu usage no ninja?")
-    common = "-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF"
+    common = "-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF"   # tests: W10 runs test-backend-ops and test-scratch-fork against the kernel files (a host/file arch mismatch passed Paris, 12-17); test-*.exe stay out of the zip
     B = os.path.join(tree, "build-xwin"); j = build_jobs()
     # one tree for the exes, the CPU variants and ggml-vulkan.dll: base libraries compiled once; the shaders come from kernels/vk (same SPIR-V on every OS), not glslc
     steps = [("exes, CPU and Vulkan libraries", "llama-xwin-vk", f"cmake -S {tree} -B {B} {tc} {common} -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON -DGGML_SHARED_KERNELS=ON "
