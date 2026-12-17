@@ -1,5 +1,5 @@
 // fork: Vulkan shaders from kernel files beside the module: <module dir>/kernels/vk/<shader>.spv (user 2026-12-16: the kernels of every backend
-// are files built once on PC1 and shared by the Linux and Windows host libraries). A module built with GGML_VULKAN_KERNEL_FILES embeds per shader
+// are files built once on PC1 and shared by the Linux and Windows host libraries). A module built with GGML_SHARED_KERNELS embeds per shader
 // only the tag "GGMLKF:<shader name>" (vulkan-shaders-gen --kernel-files) and its real size; the file is read at the first pipeline that uses it.
 // Its own file: ggml-vulkan.cpp cannot include windows.h.
 

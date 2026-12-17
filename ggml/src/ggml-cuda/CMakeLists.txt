@@ -111,6 +111,12 @@ if (CUDAToolkit_FOUND)
         set(CMAKE_CUDA_ARCHITECTURES ${CMAKE_CUDA_ARCHITECTURES_NATIVE})
     endif()
     message(STATUS "Using CMAKE_CUDA_ARCHITECTURES=${CMAKE_CUDA_ARCHITECTURES} CMAKE_CUDA_ARCHITECTURES_NATIVE=${CMAKE_CUDA_ARCHITECTURES_NATIVE}")
+    if (GGML_SHARED_KERNELS)   # fork: the architectures become kernel files (ggml-cuda-kernel-files); the module itself gets the small fallback only
+        string(REGEX REPLACE "-(real|virtual)" "" GGML_CUDA_KF_ARCHS "${CMAKE_CUDA_ARCHITECTURES}")
+        set(GGML_KF_ARCHS_nv "${GGML_CUDA_KF_ARCHS}" CACHE INTERNAL "the CUDA architectures of the kernel files (scripts/kernel-files.py)")
+        set(CMAKE_CUDA_ARCHITECTURES 75-virtual)
+        message(STATUS "Kernel files for ${GGML_CUDA_KF_ARCHS}; the module embeds compute_75 PTX at -O1 as the fallback")
+    endif()
 
     file(GLOB   GGML_HEADERS_CUDA "*.cuh")
     list(APPEND GGML_HEADERS_CUDA "../../include/ggml-cuda.h")
@@ -141,6 +147,9 @@ if (CUDAToolkit_FOUND)
     foreach(r ${GGML_KF_RENAMES})
         target_compile_options(ggml-cuda PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:SHELL:-Xcompiler -D${r}>")
     endforeach()
+    if (GGML_SHARED_KERNELS)
+        set_target_properties(ggml-cuda PROPERTIES GGML_KF_ARCHS "${GGML_CUDA_KF_ARCHS}")   # fork: read by ggml-cuda-kernel-files (ggml/src/CMakeLists.txt)
+    endif()
     include(kf-stamp.cmake)   # fork: GGML_KF_REV on kfile-fork.cpp, kf-stamp.txt
     # fork: ccache keys on the preprocessed .cu, which does not contain the generated stub, so objects cached before the renames would come back without them.
     # The rename list goes into every object's hash as an extra file (CCACHE_EXTRAFILES: ccache 3.x of the release image has no namespace setting, 4.x has both)
@@ -216,6 +225,9 @@ if (CUDAToolkit_FOUND)
     set(CUDA_CXX_FLAGS "")
 
     set(CUDA_FLAGS -use_fast_math -extended-lambda)
+    if (GGML_SHARED_KERNELS)
+        list(APPEND CUDA_FLAGS -Xcicc -O1)   # fork: the fallback compiles about 6x faster; -O0 breaks __dp4a (unsupported operation)
+    endif()
 
     if (GGML_CUDA_DEBUG)
         list(APPEND CUDA_FLAGS -lineinfo)

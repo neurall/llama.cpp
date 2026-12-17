@@ -251,7 +251,7 @@ if (Vulkan_FOUND)
     # fork: shaders compiled already (kernels/vk of the Linux build) are read from this folder, not compiled again (the Windows cross build, run.py xwin)
     set(GGML_VULKAN_KERNEL_SPV_DIR "" CACHE PATH "ggml: folder of compiled shaders (<name>.spv) the kernel-file build takes instead of running glslc")
     set(_ggml_vk_spv_args "")
-    if (GGML_VULKAN_KERNEL_FILES AND GGML_VULKAN_KERNEL_SPV_DIR)
+    if (GGML_SHARED_KERNELS AND GGML_VULKAN_KERNEL_SPV_DIR)
         set(_ggml_vk_spv_args --spv-dir ${GGML_VULKAN_KERNEL_SPV_DIR})
     endif()
 
@@ -268,7 +268,7 @@ if (Vulkan_FOUND)
                 --output-dir ${_ggml_vk_output_dir}
                 --target-hpp ${_ggml_vk_header}
                 --target-cpp ${_ggml_vk_target_cpp}
-                $<$<BOOL:${GGML_VULKAN_KERNEL_FILES}>:--kernel-files>
+                $<$<BOOL:${GGML_SHARED_KERNELS}>:--kernel-files>
                 ${_ggml_vk_spv_args}
             DEPENDS ${file_full}
                     ${_ggml_vk_shaders_gen_sources}
@@ -280,7 +280,7 @@ if (Vulkan_FOUND)
     endforeach()
 
     # fork: the shaders beside the module (kernels/vk), where the loader reads them (vk-kfile-fork.cpp): the build tree runs as the release does
-    if (GGML_VULKAN_KERNEL_FILES)
+    if (GGML_SHARED_KERNELS)
         set(_ggml_vk_spv_src ${_ggml_vk_output_dir})
         if (GGML_VULKAN_KERNEL_SPV_DIR)
             set(_ggml_vk_spv_src ${GGML_VULKAN_KERNEL_SPV_DIR})

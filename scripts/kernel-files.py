@@ -6,7 +6,7 @@
 BUILD_DIR is a configured (cmake) tree with CMAKE_EXPORT_COMPILE_COMMANDS=ON:
   - CUDA (GGML_CUDA=ON):     OUT_DIR/kernels/nv/sm<arch>/<source>.fatbin and kernels/nv/kernels.idx (nvcc, cuobjdump)
   - HIP  (GGML_HIP=ON):      OUT_DIR/kernels/amd/<gfx>/<source>.hsaco and kernels/amd/kernels.idx (the tree's clang)
-  - Vulkan (GGML_VULKAN_KERNEL_FILES=ON, built): OUT_DIR/kernels/vk/<shader>.spv, copied from the tree
+  - Vulkan (GGML_SHARED_KERNELS=ON, built): OUT_DIR/kernels/vk/<shader>.spv, copied from the tree
 Unpack the folder kernels/ beside the ggml-cuda / ggml-hip / ggml-vulkan module; the loader (ggml-cuda/kfile-fork.cpp) takes a file only when
 kernels.idx names the device code of the module (the "rev" line, kf-stamp.txt of the tree).
 
@@ -214,7 +214,7 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=(), trust=False):
         sys.exit(f"{build}: no ggml-cuda sources in compile_commands.json or no kf-stamp.txt (configure with CMAKE_EXPORT_COMPILE_COMMANDS=ON)")
     if not archs:
         if kind == "nv":
-            archs = [re.match(r"\d+[af]?", a).group(0) for a in re.split(r"[;,]", cache(build, "CMAKE_CUDA_ARCHITECTURES")) if re.match(r"\d", a)]
+            archs = [re.match(r"\d+[af]?", a).group(0) for a in re.split(r"[;,]", cache(build, "GGML_KF_ARCHS_nv") or cache(build, "CMAKE_CUDA_ARCHITECTURES")) if re.match(r"\d", a)]   # GGML_SHARED_KERNELS: the module itself is compute_75 only
         else:
             archs = [a for a in re.split(r"[;,]", cache(build, "GPU_TARGETS") or cache(build, "CMAKE_HIP_ARCHITECTURES")) if a]
     if not archs:
@@ -298,7 +298,7 @@ def vk_kernels(build, out):
     src = os.path.join(build, "ggml", "src", "ggml-vulkan", "vulkan-shaders.spv")
     files = glob.glob(os.path.join(src, "*.spv"))
     if not files:
-        sys.exit(f"{src}: no shaders (build the tree with GGML_VULKAN_KERNEL_FILES=ON first)")
+        sys.exit(f"{src}: no shaders (build the tree with GGML_SHARED_KERNELS=ON first)")
     d = os.path.join(out, "kernels", "vk")
     os.makedirs(d, exist_ok=True)
     n = 0
@@ -325,10 +325,10 @@ def main():
         gpu_kernels(b, a.out, "nv", a.archs, a.jobs, a.reuse, a.trust); did = True
     if cache(b, "GGML_HIP") == "ON":
         gpu_kernels(b, a.out, "amd", a.archs, a.jobs, a.reuse, a.trust); did = True
-    if cache(b, "GGML_VULKAN") == "ON" and cache(b, "GGML_VULKAN_KERNEL_FILES") == "ON":
+    if cache(b, "GGML_VULKAN") == "ON" and cache(b, "GGML_SHARED_KERNELS") == "ON":
         vk_kernels(b, a.out); did = True
     if not did:
-        sys.exit(f"{b}: neither GGML_CUDA, GGML_HIP nor GGML_VULKAN_KERNEL_FILES is ON in CMakeCache.txt")
+        sys.exit(f"{b}: neither GGML_CUDA, GGML_HIP nor GGML_SHARED_KERNELS is ON in CMakeCache.txt")
 
 
 if __name__ == "__main__":

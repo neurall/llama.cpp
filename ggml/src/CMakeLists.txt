@@ -626,12 +626,26 @@ ggml_add_backend(ZenDNN)
 ggml_add_backend(OPENVINO)
 
 # fork: `cmake --build BUILD --target ggml-cuda-kernel-files` (or ggml-hip-kernel-files): the kernel files of this tree beside the module
-# (kernels/nv|amd/<arch>/<source> and kernels.idx, as the release ships them; files already there are kept), by scripts/kernel-files.py
-find_package(Python3 COMPONENTS Interpreter QUIET)
+# (kernels/nv|amd/<arch>/<source>, kernels.idx and kernels.keys, as the release ships them; only files whose key changed are compiled), by scripts/kernel-files.py.
+# With GGML_SHARED_KERNELS ON they are part of every build, for the module's architectures; the module loads them when present
+# (and of its own device code), else its embedded code
+if (GGML_SHARED_KERNELS AND (GGML_CUDA OR GGML_HIP))
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+else()
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+endif()
 foreach (_ggml_kf_mod ggml-cuda ggml-hip)
     if (TARGET ${_ggml_kf_mod} AND Python3_Interpreter_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/kernel-files.py)
-        add_custom_target(${_ggml_kf_mod}-kernel-files
-            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/kernel-files.py ${CMAKE_BINARY_DIR} $<TARGET_FILE_DIR:${_ggml_kf_mod}>
+        get_target_property(_ggml_kf_archs ${_ggml_kf_mod} GGML_KF_ARCHS)
+        if (_ggml_kf_archs)
+            set(_ggml_kf_all ALL)
+            set(_ggml_kf_arg --archs ${_ggml_kf_archs})
+        else()
+            set(_ggml_kf_all "")
+            set(_ggml_kf_arg "")
+        endif()
+        add_custom_target(${_ggml_kf_mod}-kernel-files ${_ggml_kf_all}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/kernel-files.py ${CMAKE_BINARY_DIR} $<TARGET_FILE_DIR:${_ggml_kf_mod}> ${_ggml_kf_arg}
             DEPENDS ${_ggml_kf_mod}
             USES_TERMINAL
             COMMENT "Kernel files of ${_ggml_kf_mod}")
