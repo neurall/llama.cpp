@@ -49,14 +49,18 @@ _WRITE = re.compile(r'\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DE
 
 _INDEX = re.compile(r'\b(CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?!main\.)("?\w+"?\s+ON\s+"?(?:' + "|".join(FROZEN) + r')\b)', re.I)
 
+_DROPVIEW = re.compile(r'\b(DROP\s+VIEW\s+(?:IF\s+EXISTS\s+)?)(?!main\.|temp\.|IF\b)("?\w+"?)', re.I)
+
 
 def qualify(sql):
     """the writes of a growing table go to the live file: INSERT INTO runs -> INSERT INTO main.runs (also on a plain file: main is always there)"""
+    sql = _DROPVIEW.sub(lambda m: f"{m.group(1)}main.{m.group(2)}", sql)   # a stored view, not its temp copy (views() remakes that)
     sql = _INDEX.sub(lambda m: f"{m.group(1)}main.{m.group(2)}", sql)   # an index names its schema on the index: CREATE INDEX main.i ON slice
     return _WRITE.sub(lambda m: f"{m.group(1)} main.{m.group(2)}{m.group(3)}", sql)
 
 assert qualify('INSERT OR IGNORE INTO runs (a) VALUES (1); update "outputs" set a=1; DELETE FROM slice WHERE id=?; alter table runs add column x') == \
     'INSERT OR IGNORE INTO main.runs (a) VALUES (1); update main."outputs" set a=1; DELETE FROM main.slice WHERE id=?; alter table main.runs add column x'
+assert qualify('DROP VIEW IF EXISTS cells; drop view main.x; DROP VIEW IF EXISTS temp."runs"') == 'DROP VIEW IF EXISTS main.cells; drop view main.x; DROP VIEW IF EXISTS temp."runs"'
 assert qualify("CREATE INDEX IF NOT EXISTS i_slice ON slice (id); CREATE INDEX i_b ON best (id); UPDATE runs_old SET a=1; INSERT INTO best VALUES (1); UPDATE main.runs SET a=1; SELECT * FROM runs") == \
     "CREATE INDEX IF NOT EXISTS main.i_slice ON slice (id); CREATE INDEX i_b ON best (id); UPDATE runs_old SET a=1; INSERT INTO best VALUES (1); UPDATE main.runs SET a=1; SELECT * FROM runs"
 
@@ -64,7 +68,7 @@ assert qualify("CREATE INDEX IF NOT EXISTS i_slice ON slice (id); CREATE INDEX i
 class Cursor(sqlite3.Cursor):
     def execute(self, sql, *a):
         r = super().execute(qualify(sql), *a)
-        if re.match(r"\s*ALTER\s+TABLE", sql, re.I): views(self.connection)
+        if re.match(r"\s*(ALTER\s+TABLE|CREATE\s+VIEW)", sql, re.I): views(self.connection)
         return r
 
     def executemany(self, sql, *a):
@@ -72,7 +76,7 @@ class Cursor(sqlite3.Cursor):
 
     def executescript(self, sql):
         r = super().executescript(qualify(sql))
-        if re.search(r"\bALTER\s+TABLE", sql, re.I): views(self.connection)
+        if re.search(r"\b(ALTER\s+TABLE|CREATE\s+VIEW)", sql, re.I): views(self.connection)
         return r
 
 
@@ -127,6 +131,11 @@ def views(con, older=None):
         sel.append(f'SELECT {", ".join(map(q, names))}, rowid FROM main."{t}"')
         con.execute(f'DROP VIEW IF EXISTS temp."{t}"')
         con.execute(f'CREATE TEMP VIEW "{t}" AS ' + " UNION ALL ".join(sel))
+    grow = re.compile(r"\b(" + "|".join(FROZEN) + r")\b")
+    for name, sql in con.execute("SELECT name, sql FROM main.sqlite_master WHERE type='view'").fetchall():   # a stored view (cells) reads its own file only:
+        if grow.search(sql):                                                                                 # its temp copy reads the chain
+            con.execute(f'DROP VIEW IF EXISTS temp."{name}"')
+            con.execute(re.sub(r"^\s*CREATE\s+VIEW\s+(IF\s+NOT\s+EXISTS\s+)?", "CREATE TEMP VIEW ", sql, flags=re.I))
 
 
 def roll(last):
