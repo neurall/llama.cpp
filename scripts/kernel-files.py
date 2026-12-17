@@ -226,6 +226,9 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=(), trust=False):
     root = cache(build, "CMAKE_HOME_DIRECTORY") or os.path.dirname(os.path.abspath(build))
     os.makedirs(top, exist_ok=True)
     keys, deps = read_keys(top)
+    missing = [r for r in reuse_dirs if not os.path.isdir(os.path.join(r, "kernels", kind))]
+    if missing:   # a reuse folder that cannot be read would compile every file in silence (a build container without the folder mounted: 90 min, 2026-12-17)
+        sys.exit(f"{kind}: --reuse folder without kernels/{kind}: {', '.join(missing)}")
     reuse = [(os.path.join(r, "kernels", kind),) + read_keys(os.path.join(r, "kernels", kind)) for r in reuse_dirs]
     version = compiler_version(split(ents[0]["command"])[0].strip('"'))
     jobs_list, folders, linked, kept = [], [], 0, 0
