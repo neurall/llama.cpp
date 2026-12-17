@@ -297,6 +297,9 @@ struct kfiles {
         for (const fn_reg & f : t.fns) {
             const entry * e = find(f.device_name);
             if (!e) {
+                if (const char * d = getenv("GGML_CUDA_KERNEL_FILES"); d && strcmp(d, "debug") == 0) {   // the name no index entry matches (neutral form)
+                    fprintf(stderr, KF_LOG ": not in kernels.idx: %s (neutral %s)\n", f.device_name, neutral(f.device_name).c_str());
+                }
                 return "";
             }
             if (first) {
