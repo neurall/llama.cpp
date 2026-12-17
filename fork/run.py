@@ -12487,31 +12487,28 @@ def run_list(name, argv):
             t0s = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run_t0))
             subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "crossover_db.py"), "check", "--since", t0s], timeout=300)
         except (OSError, subprocess.SubprocessError) as e: print(f"crossovers: {e}", flush=True)
-    if not o.dry: bugs_list_add(name, run_t0)
+    if not o.dry and (_open := open_fails(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(run_t0 - 30 * 86400)), tuple(r["name"] + "-" for r in rows))):
+        print(f"[{name}] open failed cells of this list (run.py fails lists all):", flush=True); print_open_fails(_open)
     print(f"[{name}] {len(rows)} cells, failed: {', '.join(bad) or 'none'}")
     return 1 if bad or open_n else 0
 
 
-BUGS_HEAD = "## FAILED ROWS (written by run.py at each list end; an entry leaves only with its cause, fix and the row id of a passing rerun of the same cell)"
+def open_fails(since="2026-12-11", cells=None):
+    """the bugs list, computed from runs.db (it holds every run, failed ones with their error): a cell is open while no row of it passed after its last failed row.
+    A cell is the campaign without its build prefix. User 2026-12-17: 170 failed cells of 12-11..12-16 were never looked at, the Qwen3.8 8 GB NaN among them."""
+    last = {}
+    with runsdb.connect() as con:
+        for rid, ts, b, camp, hw, ok, note in con.execute("select rowid, ts, build, campaign, hw, ok, substr(coalesce(note, ''), 1, 140) from runs where ts >= ? order by rowid", (since,)):
+            cell = camp[len(b) + 1:] if camp and b and camp.startswith(b + "-") else camp
+            if not cell or (cells is not None and not cell.startswith(cells)): continue   # cells: the list rows' names; the campaign adds the test and size
+            e = last.setdefault((hw, cell), {"n": 0})
+            if ok == "1": e.clear(); e["n"] = 0
+            else: e.update(n=e["n"] + 1, row=rid, ts=ts, build=b, note=note)
+    return sorted(((hw, c, e) for (hw, c), e in last.items() if e["n"]), key=lambda x: x[2]["ts"])
 
 
-def bugs_list_add(name, t0, path=None):
-    """every failed row of this list goes to the bugs list in todo.md at once, so no fail depends on someone reading the table
-    (user 2026-12-17: 170 failed cells of 12-11..12-16 were never logged, the Qwen3.8 NaN among them). Rows already named there are skipped."""
-    path = path or os.path.join(WORK, "notes", "todo.md")
-    since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0))
-    try:
-        with runsdb.connect() as con:
-            rows = con.execute("select rowid, ts, build, campaign, hw, substr(coalesce(note, ''), 1, 160) from runs where ok = '0' and ts >= ?", (since,)).fetchall()
-        text = open(path).read() if os.path.exists(path) else ""
-        new = [r for r in rows if f"row {r[0]} " not in text]
-        if not new: return
-        with open(path, "a") as f:
-            if BUGS_HEAD not in text: f.write("\n" + BUGS_HEAD + "\n")
-            for rid, ts, b, camp, hw, note in new:
-                f.write(f"- {ts[:16]} list {name}, row {rid} , {hw}, build {b}: {camp} FAILED: {note}\n")
-        print(f"[{name}] {len(new)} failed rows added to the bugs list ({path})", flush=True)
-    except Exception as e: print(f"[{name}] bugs list: {e}", flush=True)   # never lose the list's own result over the note
+def print_open_fails(rows):
+    for hw, c, e in rows: print(f"  OPEN {e['ts'][:16]} {hw} {c}: {e['n']} failed rows, last row {e['row']} on {e['build']}: {e['note']}")
 
 
 def list_check(rows, t_list):
@@ -16180,6 +16177,8 @@ if __name__ == "__main__":
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.main(sys.argv[2:]); sys.exit(0)
     if sys.argv[1:3] == ["db", "split"]:   # the one-time change of runs.db into its chain of files under 100 MB (runsdb.switch)
         print("db split: " + ", ".join(f"{os.path.basename(p)} {os.path.getsize(p) >> 20} MB" for p in runsdb.switch(RUNS_DB))); sys.exit(0)
+    if sys.argv[1:2] == ["fails"]:   # the bugs list from runs.db: cells whose last failed row has no passing row after it; run.py fails [SINCE]
+        _o = open_fails(sys.argv[2] if len(sys.argv) > 2 else "2026-12-11"); print_open_fails(_o); print(f"{len(_o)} open failed cells"); sys.exit(1 if _o else 0)
     if sys.argv[1:2] == ["fusewhy"]:   # the unfused gaps per model from the servers' fuse-why log (fusewhy.py)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fusewhy; fusewhy.main(sys.argv[2:]); sys.exit(0)
     _shared_state()
