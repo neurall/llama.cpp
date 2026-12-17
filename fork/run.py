@@ -99,6 +99,10 @@ and per setting with the environment variable FORK_<SECTION>_<KEY> (upper case),
             "rels": _BASE + "/rels", "gh_rel": _BASE + "/stock", "devbuilds": _BASE + "/rels/devbuilds", "release_out": _BASE + "/rels/release-out",
             "images": _BASE + "/rels/images", "best": _BASE + "/rels/best", "ccache": _BASE + "/ccache", "ccache_stock": _BASE + "/ccache-stock",
             "build_repo": os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build_tmp": _BASE + "/build-tmp", "work": _BASE + "/work", "agent": "", "state": "",
+            "relpack": _BASE + "/relpack",   # the release kernel files (kernels/nv, amd, vk) every build reuses
+            "latest": _BASE + "/latest",   # symlink to the tree of the newest build
+            "release_tree": os.path.dirname(os.path.dirname(os.path.abspath(__file__))),   # the tree run.py publish packs
+            "xwin": _BASE + "/xwin",   # Windows headers and import libraries of the cross build (run.py xwin)
         },
         "models": {
             "olmoe": _BASE + "/models/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf",
@@ -1743,7 +1747,7 @@ POWER_DAY, POWER_NIGHT = (280, 280), (100, 100)   # W per GPU (narrower link, wi
 NIGHT_LOUD_W, LOUD_SUBSYS = 100, ("1028",)   # user 2026-11-25: only the Dell 3090 (bottom slot, 350 W max) is loud at night: "keep loud card ... on 100w" (PCI subsystem vendor)
 
 
-NIGHT_FLAG = "/p/bw/data/night-now"
+NIGHT_FLAG = os.path.join(fcfg.path("work"), "night-now")
 NIGHT_START_H = 22   # user 2026-12-14 "move night mode back to 10pm" (was 23 from 2026-12-13, 22 from 2026-12-10, 20 from 2026-11-28)
 NIGHT_END_H = 9   # user 2026-11-27 "full dayly power enabled from 9am globally" (was 10, before that 07:00)
 
@@ -6111,7 +6115,7 @@ def cmd_nvkernels(a):
     """the kernels of built CUDA modules as release kernel files: OUT/kernels/nv/smXX/<source>.fatbin, one per .cu (user 2026-12-16: kernels are OS-independent, built
     once on PC1, loaded by the Linux and the Windows host library alike). The file names come from the CUDA source order of a build tree's compile_commands.json
     (the link order of the fatbins); a module whose fatbin count differs from it stops the command"""
-    cc = a.order or max(glob.glob("/p/bw/build-ram/*/build-linux/compile_commands.json"), key=os.path.getmtime)
+    cc = a.order or max(glob.glob(os.path.join(fcfg.path("build_tmp"), "*", "build-linux", "compile_commands.json")), key=os.path.getmtime)
     srcs = [e["file"].split("ggml-cuda/")[1] for e in json.load(open(cc)) if e["file"].endswith(".cu") and "/ggml-cuda/" in e["file"]]
     for b in a.builds:
         mods = glob.glob(os.path.join(DEVBUILDS, b, "libggml-cuda-*.so")) or glob.glob(os.path.join(b, "*ggml-cuda-*.dll"))
@@ -6126,7 +6130,7 @@ def cmd_nvkernels(a):
     nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d, nv_kernel_stamp(cc))
 
 
-REL_KERNELS = "/p/bw/data/relpack/kernels"   # the release kernel files (nvbuild, amdbuild): kernels/nv, kernels/amd, kernels/vk
+REL_KERNELS = os.path.join(fcfg.path("relpack"), "kernels")   # the release kernel files (nvbuild, amdbuild): kernels/nv, kernels/amd, kernels/vk
 def kf_module_archs():
     """the release kernel architectures the module's host code is built for (CMAKE_CUDA_ARCHITECTURES with GGML_SHARED_KERNELS: the module embeds
     the PTX fallback only, the host side gets this list as a build embedding them would); 70 is left out: CUDA 13 cannot compile it (its folder
@@ -6135,12 +6139,16 @@ def kf_module_archs():
 
 
 def docker_run(*paths, ccache_tree=None):
-    """docker run as the user, /p/bw and the given host paths at their own place: every build container sees the same files
-    (the release build once lacked /p/bw/data: the kernel reuse found nothing and compiled all 2547 files, 2026-12-17).
+    """docker run as the user, every folder of the config's [paths] and the given host paths at their own place: every build container sees the
+    same files (the release build once lacked the kernel reuse folder: it found nothing and compiled all 2547 files, 2026-12-17).
     ccache_tree: the shared ccache, its paths relative to that tree"""
-    c = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", "/p/bw:/p/bw"]
-    for p in dict.fromkeys(os.path.abspath(p) for p in paths if p):
-        if not (p + "/").startswith("/p/bw/"): c += ["-v", f"{p}:{p}"]
+    # the nvcc slot locks of ccache-wrap.sh in one host directory for every build container: two builds at once (the build cells of a list,
+    # run_build_list) share the machine's slots instead of each taking 2 x CPUs / (threads x split) of its own (64 nvcc x 8 threads ran out of memory once)
+    os.makedirs(NVCC_SLOTS_HOST, exist_ok=True)
+    c = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", f"{NVCC_SLOTS_HOST}:/tmp/nvcc-slots"]
+    ps = sorted({os.path.realpath(p) for p in [*paths, *(fcfg.path(k) for k in fcfg.DEFAULTS["paths"])] if p and os.path.isdir(p)})
+    for p in ps:
+        if not any((p + "/").startswith(q + "/") for q in ps if q != p): c += ["-v", f"{p}:{p}"]   # a folder inside another mounted one comes with it
     if ccache_tree:
         c += ["-e", "CCACHE_DIR=/ccache", "-e", f"CCACHE_BASEDIR={ccache_tree}", "-e", "CCACHE_NOHASHDIR=1", "-v", fcfg.path("ccache") + ":/ccache"]
         if os.environ.get("CCACHE_RECACHE"): c += ["-e", "CCACHE_RECACHE=1"]   # recompile and overwrite cache entries (a broken entry)
@@ -6154,6 +6162,7 @@ def kernel_files_run(img, cc, out, archs, reuse, extra_mounts=()):
     script = os.path.join(cache_get(build, "CMAKE_HOME_DIRECTORY") or os.path.dirname(build), "scripts", "kernel-files.py")
     if not os.path.exists(script): sys.exit(f"{script}: missing (a tree older than the kernel keys)")
     c = f"python3 {shlex.quote(script)} {shlex.quote(build)} {shlex.quote(out)} --archs {' '.join(archs)} --jobs {build_jobs()}" + (f" --reuse {' '.join(map(shlex.quote, reuse))}" if reuse else "")
+    image(img)
     rc = subprocess.run(docker_run(build, out, *reuse) + [*extra_mounts, "--entrypoint", "bash", img, "-c", c]).returncode
     if rc: sys.exit(f"kernel-files.py failed in {img} (rc {rc}); the failed files are compiled again on the next run")
 
@@ -6167,7 +6176,7 @@ def cache_get(build, key):
 def cmd_nvbuild(a):
     """`run.py nvbuild [ARCH ...]`: the release CUDA kernel files OUT/kernels/nv/sm<arch>/<source>.fatbin and kernels.idx by scripts/kernel-files.py, one run per
     build image (sm70 needs CUDA 12); they ship inside rocketllama.zip (no separate kernels.zip, user 2026-12-16)"""
-    cc = a.order or max(glob.glob("/p/bw/build-ram/*/build-linux/compile_commands.json"), key=os.path.getmtime)
+    cc = a.order or max(glob.glob(os.path.join(fcfg.path("build_tmp"), "*", "build-linux", "compile_commands.json")), key=os.path.getmtime)
     archs = a.archs or [re.match(r"\d+[af]?", t).group(0) for t in BUILD_TARGETS["nv"]["pc1"]]
     if a.w10 or a.w10_stage: print("nvbuild: --w10 / --w10-stage are gone: PC1 compiles every file (W10's files name int64_t kernels otherwise)", flush=True)
     out = os.path.abspath(a.out)
@@ -6184,7 +6193,7 @@ def cmd_nvbuild(a):
 AMD_TARGETS = "gfx1030 gfx1031 gfx1032 gfx1035 gfx1036 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1200 gfx1201".split()   # docker/build-hip.sh's T
 
 
-XWIN_ROOT = os.environ.get("PERF_XWIN_ROOT", "/m1/xwin")   # Windows headers and import libraries for the cross build, fetched from W10 once
+XWIN_ROOT = fcfg.path("xwin")   # Windows headers and import libraries for the cross build, fetched from W10 once
 
 
 def xwin_sysroot(root, tree):
@@ -6240,9 +6249,7 @@ def cmd_xwin(a):
     tree = os.path.abspath(a.tree); here = os.path.dirname(os.path.abspath(__file__)); xw = os.path.join(here, "xwin")
     log = os.path.join(here, "bench", "logs", "xwin.log"); lf = open(log, "w")
     say = lambda m: (print(f"xwin: {m}", flush=True), lf.write(f"{time.strftime('%H:%M:%S')} {m}\n"), lf.flush())
-    for img, base_ in (("llama-xwin", "llama-rel-el8"), ("llama-xwin-vk", "llama-rel-el8-vk")):   # the release images plus lld
-        if subprocess.run(["docker", "image", "inspect", img], capture_output=True).returncode:
-            say(f"image {img}"); subprocess.run(["docker", "build", "-q", "-t", img, "--build-arg", f"BASE={base_}", "-f", os.path.join(xw, "Dockerfile"), xw], check=True)
+    for img in ("llama-rel-el8", "llama-rel-el8-vk", "llama-rel-el8-hip"): image(img)
     xwin_sysroot(XWIN_ROOT, tree)
     uid = f"{os.getuid()}:{os.getgid()}"
     dk = lambda img, cmd, *mnt: subprocess.run(docker_run(XWIN_ROOT, xw, tree) + ["--entrypoint", "bash", "-e", f"XWIN_ROOT={XWIN_ROOT}",
@@ -6252,20 +6259,19 @@ def cmd_xwin(a):
     common = "-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF"   # tests: W10 runs test-backend-ops and test-scratch-fork against the kernel files (a host/file arch mismatch passed Paris, 12-17); test-*.exe stay out of the zip
     B = os.path.join(tree, "build-xwin"); j = build_jobs()
     # one tree for the exes, the CPU variants and ggml-vulkan.dll: base libraries compiled once; the shaders come from kernels/vk (same SPIR-V on every OS), not glslc
-    steps = [("exes, CPU and Vulkan libraries", "llama-xwin-vk", f"cmake -S {tree} -B {B} {tc} {common} -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON -DGGML_SHARED_KERNELS=ON "
-              f"-DGGML_VULKAN_KERNEL_SPV_DIR=/p/bw/data/relpack/kernels/vk -DVulkan_INCLUDE_DIR={XWIN_ROOT}/vk/Include -DVulkan_LIBRARY={XWIN_ROOT}/vk/Lib/vulkan-1.lib "
-              f"-DVulkan_GLSLC_EXECUTABLE=/s/glslc-host.sh && cmake --build {B} -j {j}", ["-v", "/lib/x86_64-linux-gnu:/hostlib:ro"]),
+    steps = [("exes, CPU and Vulkan libraries", "llama-rel-el8-vk", f"cmake -S {tree} -B {B} {tc} {common} -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON -DGGML_SHARED_KERNELS=ON "
+              f"-DGGML_VULKAN_KERNEL_SPV_DIR={REL_KERNELS}/vk -DVulkan_INCLUDE_DIR={XWIN_ROOT}/vk/Include -DVulkan_LIBRARY={XWIN_ROOT}/vk/Lib/vulkan-1.lib "
+              f"&& cmake --build {B} -j {j}", []),
              # ggml-cuda.dll host side only with clang (the GPU code is the kernel files); the per-file defines (flash attention instances) and the host
              # arch list (kf-host-archs.h) come from a Linux configure of the same tree, nothing compiled. Upstream's static device functions get clang's
              # internal-linkage names: the loader's neutral name form matches them (kfile-fork.cpp), no source change
              ("CUDA configure", "llama-rel-el8", f"cmake -S {tree} -B {tree}/build-xwin-cucfg -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON "
               f"-DGGML_NATIVE=OFF -DGGML_SHARED_KERNELS=ON -DCMAKE_CUDA_ARCHITECTURES='{kf_module_archs()}' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF", []),
-             ("ggml-cuda.dll", "llama-xwin", f"python3 {xw}/hostonly.py cuda {tree} {tree}/build-xwin-cucfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
+             ("ggml-cuda.dll", "llama-rel-el8", f"python3 {xw}/hostonly.py cuda {tree} {tree}/build-xwin-cucfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
              ("HIP configure", "llama-rel-el8-hip", f"R=/opt/rocm-10.1; cmake -S {tree} -B {tree}/build-xwin-hipcfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$R/lib/llvm/bin/clang "
               "-DCMAKE_CXX_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_PREFIX_PATH=$R -DGGML_HIP=ON -DGPU_TARGETS=gfx1103 -DAMDGPU_TARGETS=gfx1103 "
-              "-DGGML_CUDA_FORCE_MMQ=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF",
-              ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"]),
-             ("ggml-hip.dll", "llama-xwin", f"python3 {xw}/hostonly.py hip {tree} {tree}/build-xwin-hipcfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
+              "-DGGML_CUDA_FORCE_MMQ=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF", []),
+             ("ggml-hip.dll", "llama-rel-el8", f"python3 {xw}/hostonly.py hip {tree} {tree}/build-xwin-hipcfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
              # the load check (ggml-kfile-check, as every kernel build runs it): every kernel name of both DLLs in every architecture folder of the
              # release kernels, from the files alone
              ("kernel names check", "llama-rel-el8", f"source /opt/rh/gcc-toolset-13/enable && g++ -O1 -std=c++17 {tree}/ggml/src/ggml-cuda/kfile-check-fork.cpp -o {B}/kfile-check "
@@ -6288,7 +6294,7 @@ def cmd_xwin(a):
 def cmd_amdbuild(a):
     """`run.py amdbuild [GFX ...] --order HIP_TREE/compile_commands.json`: the release HIP kernel files OUT/kernels/amd/<gfx>/<source>.hsaco and kernels.idx by
     scripts/kernel-files.py in the HIP image. Loaded by ggml-hip's kfile-fork.cpp on Linux and Windows alike (W10's ROCm 7.13 runs PC1-built code objects, 2026-12-16)"""
-    kernel_files_run("llama-rel-el8-hip", a.order, os.path.abspath(a.out), a.targets or AMD_TARGETS, a.reuse, ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro"])
+    kernel_files_run("llama-rel-el8-hip", a.order, os.path.abspath(a.out), a.targets or AMD_TARGETS, a.reuse)
 
 
 def elf_symbol_names(blob):
@@ -6322,7 +6328,7 @@ def nv_kernel_index(nv, d, stamp):
     chosen folder's own name (cubins unpacked with cuobjdump in the release image)"""
     if not stamp: sys.exit(f"kernels.idx: no device code stamp (kf-stamp.txt): configure the build tree again")
     def names_of(folder):
-        with tempfile.TemporaryDirectory(dir="/p/bw/data") as t:
+        with tempfile.TemporaryDirectory(dir=fcfg.path("work")) as t:
             subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{folder}:/k:ro", "-v", f"{t}:/o", "-w", "/o", rel_image(None), "bash", "-c",
                             "for f in /k/*.fatbin; do cuobjdump -xelf all $f >/dev/null; done"], check=True, capture_output=True)
             out = {}
@@ -7441,7 +7447,11 @@ IMAGES = os.environ.get("PERF_IMAGES") or fcfg.path("images")   # docker save of
 
 # the Linux release images: name -> CUDA base image (fork/docker/Dockerfile's CUDA_IMAGE). CUDA 13 dropped Volta (sm70, V100) and Xavier (sm72): their module
 # builds in a CUDA 12.9 image, the last toolkit with them (user 2026-12-16 "make v100 buildable on linux we have docker afterall"); it links libcudart.so.12
-REL_IMAGES = {"llama-rel-el8": "nvidia/cuda:13.4.1-devel-rockylinux8", "llama-rel-el8-cu12": "nvidia/cuda:12.9.1-devel-rockylinux8"}
+# every build image: name -> (its Dockerfile in fork/docker, build args, the image it starts FROM). image() rebuilds one when its recipe changed.
+IMAGE_RECIPES = {"llama-rel-el8": ("Dockerfile", {"CUDA_IMAGE": "nvidia/cuda:13.4.1-devel-rockylinux8"}, None),
+                 "llama-rel-el8-cu12": ("Dockerfile", {"CUDA_IMAGE": "nvidia/cuda:12.9.1-devel-rockylinux8"}, None),
+                 "llama-rel-el8-vk": ("Dockerfile.vulkan", {}, "llama-rel-el8"),
+                 "llama-rel-el8-hip": ("Dockerfile.hip", {}, "llama-rel-el8")}
 
 
 def rel_image(cuda_archs):
@@ -7449,15 +7459,25 @@ def rel_image(cuda_archs):
     return "llama-rel-el8-cu12" if any(int(m.group(1)) < 75 for m in re.finditer(r"(?:^|[,;])(\d+)", cuda_archs or "")) else "llama-rel-el8"
 
 
+def image(name):
+    """the full id of build image NAME, built from its recipe (IMAGE_RECIPES) when missing or when the recipe changed since: its Dockerfile, the
+    wrapper it copies, its build args, its base image's id. Patch the Dockerfile in the repo, the next build uses it (no hand-built images)"""
+    f, args, base = IMAGE_RECIPES[name]
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker")
+    h = hashlib.sha1(json.dumps([open(os.path.join(d, f)).read(), open(os.path.join(d, "ccache-wrap.sh")).read(), args, image(base) if base else ""]).encode()).hexdigest()
+    insp = lambda: subprocess.run(["docker", "image", "inspect", "-f", '{{.Id}} {{index .Config.Labels "fork.recipe"}}', name], capture_output=True, text=True).stdout.split()
+    r = insp()
+    if r[1:] != [h]:
+        print(f"image {name}: {'recipe changed, ' if r else ''}building from fork/docker/{f}", flush=True)
+        subprocess.run(["docker", "build", "-t", name, "--label", f"fork.recipe={h}", "-f", os.path.join(d, f)] + [x for k, v in args.items() for x in ("--build-arg", f"{k}={v}")] + [d], check=True)
+        r = insp()
+    return r[0].split(":")[-1]
+
+
 def _image(name, keep=False):
     """the id of a build image, built from fork/docker/Dockerfile when it is missing; keep: saved once per id to IMAGES (zstd, restore with
     `zstd -dc FILE | docker load`). The ccache is shared and content-addressed (CCACHE_MAXSIZE 100G), so an old commit rebuilt in the same image is fast."""
-    insp = lambda: subprocess.run(["docker", "image", "inspect", "-f", "{{.Id}}", name], capture_output=True, text=True)
-    r = insp()
-    if r.returncode != 0:
-        subprocess.run(["docker", "build", "-t", name] + (["--build-arg", f"CUDA_IMAGE={REL_IMAGES[name]}"] if name in REL_IMAGES else []) + [os.path.join(os.path.dirname(os.path.abspath(__file__)), "docker")], check=True)
-        r = insp()
-    iid = r.stdout.strip().split(":")[-1][:12]
+    iid = image(name)[:12]
     f = os.path.join(IMAGES, f"{name}-{iid}.tar.zst")
     if keep and not os.path.exists(f):
         os.makedirs(IMAGES, exist_ok=True)
@@ -7490,7 +7510,7 @@ def _rel_prune(keep=int(os.environ.get("KEEP_BUILDS", "2"))):
 
 
 def build_jobs():
-    """Compile jobs (nvcc runs one thread a GPU target and at most CPUs / targets of them at once: tools/ccache-host/wrap.sh) for a dev build: every CPU, held to MemAvailable / 3 GiB (a CUDA kernel file's nvcc takes up to ~3 GiB; was a fixed -j 8)."""
+    """Compile jobs (nvcc runs one thread a GPU target and at most CPUs / targets of them at once: fork/docker/ccache-wrap.sh) for a dev build: every CPU, held to MemAvailable / 3 GiB (a CUDA kernel file's nvcc takes up to ~3 GiB; was a fixed -j 8)."""
     try:
         avail = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable:")) / 2**20
     except Exception:
@@ -7545,8 +7565,6 @@ def _build_stock(a):
     print(f"stock build: OK -> {D} (also {lnk})", flush=True)
 
 
-CCACHE_NEW = os.environ.get("PERF_CCACHE_NEW", "/p/bw/tools/ccache-4.9.1")   # ccache 4.9.1 (static enough for el8): the image's 3.7.7 does not know HIP sources ("Unsupported source language": every HIP file compiled in full, 2026-12-02)
-ROCM_LINUX = os.environ.get("PERF_ROCM_LINUX", "/p/bw/tools/rocm-10.1/install")   # TheRock ROCm 10.1 gfx110X-all tarball tree: the HIP module of the Linux release is built against it
 
 
 def _linux_modules(W, log):
@@ -7566,9 +7584,9 @@ def _linux_modules(W, log):
             sys.exit(f"release: PERF_REUSE_MODULES={ru}: ggml/ differs from that commit or a module is missing: no reuse")
         print(f"release: Vulkan and HIP modules reused from {rc_[:10]} (ggml/ identical)", flush=True)
         return mods
-    for img, mnt, script, lib in (("llama-rel-el8-vk", ["-v", "/lib/x86_64-linux-gnu:/hostlib:ro"], "build-vk.sh", "build-linux-vk/bin/libggml-vulkan.so"),
-                                  ("llama-rel-el8-hip", ["-v", f"{ROCM_LINUX}:/opt/rocm-10.1:ro", "-v", f"{CCACHE_NEW}:/opt/ccache:ro"], "build-hip.sh", "build-linux-hip/bin/libggml-hip.so")):
-        t0 = time.time()
+    for img, mnt, script, lib in (("llama-rel-el8-vk", [], "build-vk.sh", "build-linux-vk/bin/libggml-vulkan.so"),
+                                  ("llama-rel-el8-hip", [], "build-hip.sh", "build-linux-hip/bin/libggml-hip.so")):
+        t0 = time.time(); image(img)
         with open(log, "a") as lf:
             rc = subprocess.run(base + mnt + ["--entrypoint", "/bin/bash", img, f"/s/{script}", W], stdout=lf, stderr=subprocess.STDOUT).returncode
         if rc != 0 or not os.path.exists(os.path.join(W, lib)):
@@ -7577,7 +7595,7 @@ def _linux_modules(W, log):
         print(f"release: {os.path.basename(lib)} built in {time.time() - t0:.0f} s", flush=True)
         out.append(os.path.join(W, lib))
         if script == "build-vk.sh":   # its shaders as kernel files: kernels/vk/<shader>.spv, shared by the Linux and Windows zips
-            kv = os.path.join("/p/bw/data/relpack", "kernels", "vk"); shutil.rmtree(kv, ignore_errors=True); shutil.copytree(os.path.join(W, "build-linux-vk", "kernels-vk"), kv)
+            kv = os.path.join(REL_KERNELS, "vk"); shutil.rmtree(kv, ignore_errors=True); shutil.copytree(os.path.join(W, "build-linux-vk", "kernels-vk"), kv)
     return out
 
 
@@ -7628,7 +7646,7 @@ def _package_linux(a, W, binp, log):
         shutil.rmtree(os.path.join(REL_OUT, d), ignore_errors=True)
     if REL_OUT != globals()["REL_OUT"]:
         shutil.rmtree(REL_OUT, ignore_errors=True)   # an arch build's archives are not published: DEVBUILDS/NAME keeps the unpacked files
-        cmd_nvkernels(argparse.Namespace(builds=[a.name], out="/p/bw/data/relpack", order=os.path.join(W, "build-linux", "compile_commands.json")))   # its kernel files: nv/smXX/<source>.fatbin
+        cmd_nvkernels(argparse.Namespace(builds=[a.name], out=fcfg.path("relpack"), order=os.path.join(W, "build-linux", "compile_commands.json")))   # its kernel files: nv/smXX/<source>.fatbin
     _rel_prune()
     return NV, dst
 
@@ -7709,12 +7727,13 @@ assert pub_name("cudart-llama-bin-win-cuda-13.4-x64.zip") == "cudart-rocketllama
 assert pub_name("cudart-llama-release-b1-a-bin-ubuntu-cuda-13.4-x64.tar.gz") == "cudart-rocketllama-release-b1-a-bin-ubuntu-cuda-13.4-x64.tar.gz"
 
 
-def set_latest_link(tree, link="/p/bw/latest"):
+def set_latest_link(tree, link=None):
     """/p/bw/latest -> the tree this build came from (atomic), so the commands given to the user (`sudo /p/bw/latest/resident_pin.sh ...`) never carry a per-build path.
     The scripts live in fork/; each gets a root symlink in the tree (untracked, excluded from git status) so `/p/bw/latest/<script>` works whatever the tree's layout."""
     tree = os.path.abspath(tree)
-    if os.path.realpath(link) == os.path.realpath("/p/bw/wt-mb") and os.path.realpath(tree) != os.path.realpath("/p/bw/wt-mb"):   # the alias `run` is python3 /p/bw/latest/fork/run.py: a side tree's older run.py must not replace the main tree's (2026-11-25: `run run -hw w10` printed help)
-        print(f"latest link kept: {link} -> /p/bw/wt-mb", flush=True); return
+    link = link or fcfg.path("latest"); main = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.path.realpath(link) == os.path.realpath(main) and os.path.realpath(tree) != os.path.realpath(main):   # the alias `run` is python3 /p/bw/latest/fork/run.py: a side tree's older run.py must not replace the main tree's (2026-11-25: `run run -hw w10` printed help)
+        print(f"latest link kept: {link} -> {main}", flush=True); return
     fk = os.path.join(tree, "fork")
     try:
         excl = subprocess.run(["git", "-C", tree, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True).stdout.strip()
@@ -8010,13 +8029,6 @@ def cmd_build(a):
         print(f"build: stopping {len(old)} earlier build container(s) of {name}", flush=True)
         subprocess.run(["docker", "rm", "-f"] + old, capture_output=True)
     docker = ([] if a.release else ["nice", "-n", "19"]) + docker_run(W, gitc, ccache_tree=W) + ["--label", f"fork-build={name}"]
-    hc = "/p/bw/tools/ccache-host"   # the image's ccache 3.7.7 passes every .cu file through uncached ("unsupported source language"); the host's 4.9.1 with its own loader and libs caches nvcc
-    if os.path.exists(hc + "/wrap.sh"):
-        docker += ["-v", f"{hc}:/hostcc:ro", "-v", f"{hc}/wrap.sh:/usr/bin/ccache:ro"]
-    # wrap.sh's nvcc slot locks in one host directory for every build container: two builds at once (the build cells of a list, run_build_list) share the
-    # machine's slots instead of each taking 2 x CPUs / (threads x split) of its own (64 nvcc x 8 threads ran out of memory once)
-    os.makedirs(NVCC_SLOTS_HOST, exist_ok=True)
-    docker += ["-v", f"{NVCC_SLOTS_HOST}:/tmp/nvcc-slots"]
     docker += [img, "bash", "-c", inner]
     t0 = time.time()
     with open(log, "w") as lf:
@@ -13909,7 +13921,7 @@ def stop_builds(dry=False, grace=10.0):
     for p in sorted(kids): print(f"pc1 (this machine): build {'would stop' if dry else 'stop'} {p} {' '.join(procs[p][1])[:120]}", flush=True)
     for c in cont: print(f"pc1 (this machine): build container {'would stop' if dry else 'stop'} {c}", flush=True)
     names = [av[av.index("build") + 1] for p, (_, av) in procs.items() if p in roots and av.index("build") + 1 < len(av) and not av[av.index("build") + 1].startswith("-")]
-    trees = [os.path.join("/p/bw/build-ram", n) for n in names if os.path.isdir(os.path.join("/p/bw/build-ram", n))]   # a stopped build's tree in tmpfs holds RAM
+    trees = [os.path.join(fcfg.path("build_tmp"), n) for n in names if os.path.isdir(os.path.join(fcfg.path("build_tmp"), n))]   # a stopped build's tree in tmpfs holds RAM
     for t in trees: print(f"pc1 (this machine): build tree {'would remove' if dry else 'remove'} {t}", flush=True)
     w10 = any("pc3" in procs[p][1] for p in roots)
     if dry or not (kids or cont):
@@ -15904,7 +15916,7 @@ def _tool_loops():
     on the same model + test + prompt tokens, 0 stock ran it clean (then our loop is our bug: user "if it doesnt loop on stock we have bug"), NULL stock never ran it.
       run.py loops --refresh            fill both columns (cheap; every other form refreshes first)
       run.py loops MODEL [TEST]         loop rate per prompt and build, "[stock loops]" / "[stock clean]" per prompt
-      run.py loops --bugs [TREE]        our loops where stock is clean, main-line builds only (commit an ancestor of TREE's HEAD, default /p/bw/build-tmp/k31ds)
+      run.py loops --bugs [TREE]        our loops where stock is clean, main-line builds only (commit an ancestor of TREE's HEAD, default this repository)
       run.py loops --self-test"""
     a = sys.argv[1:]
     if a == ["--self-test"]:
@@ -15922,14 +15934,14 @@ def _tool_loops():
     if not a or a == ["--refresh"]:
         print(f"loops: {n} rows judged, {l} looped"); return
     if a[0] == "--bugs":
-        _loops_bugs(c, a[1] if len(a) > 1 else "/p/bw/build-tmp/k31ds"); return
+        _loops_bugs(c, a[1] if len(a) > 1 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); return
     _loops_report(c, a[0], a[1] if len(a) > 1 else None)
 
 
 def _tool_buildtimes():
-    """run.py buildtimes [BUILD_DIR_PART] [-n N]: per-file nvcc times from the ccache directory's nvcc-times.log (tools/ccache-host/wrap.sh writes one line per
+    """run.py buildtimes [BUILD_DIR_PART] [-n N]: per-file nvcc times from the ccache directory's nvcc-times.log (fork/docker/ccache-wrap.sh writes one line per
     nvcc call: end time UTC, seconds, rc, threads, split, targets, build dir, source). Sums per build dir, the slowest files, the share of the slowest 10%,
-    and for a tree in /p/bw/build-ram the CUDA objects finished in the last 5 minutes from their file stamps (also for builds started before the log existed)."""
+    and for a tree in build_tmp the CUDA objects finished in the last 5 minutes from their file stamps (also for builds started before the log existed)."""
     import argparse, collections
     ap = argparse.ArgumentParser(prog="run.py buildtimes"); ap.add_argument("part", nargs="?", default=""); ap.add_argument("-n", type=int, default=15)
     a = ap.parse_args(sys.argv[1:])
@@ -15946,7 +15958,7 @@ def _tool_buildtimes():
         print(f"{d}: {len(rs)} nvcc calls, {tot / 60:.1f} nvcc-min, slowest 10% = {100 * top / max(tot, 1):.0f}%, {sum(1 for r in rs if r[2] != '0')} failed")
     for r in sorted(rows, key=lambda r: -r[1])[:a.n]: print(f"  {r[1]:6d} s  rc {r[2]:>3}  split {r[3]}  {r[5]}")
     if not rows: print(f"no nvcc times in {log}" + (f" for '{a.part}'" if a.part else ""))
-    for t in sorted(glob.glob("/p/bw/build-ram/*" + a.part + "*")):   # file stamps of a running or finished tree
+    for t in sorted(glob.glob(os.path.join(fcfg.path("build_tmp"), "*" + a.part + "*"))):   # file stamps of a running or finished tree
         objs = [os.path.getmtime(x) for x in glob.glob(t + "/build-*/ggml/src/ggml-cuda/**/*.o", recursive=True)]
         if not objs: continue
         srcs = len(glob.glob(t + "/ggml/src/ggml-cuda/**/*.cu", recursive=True)); now = time.time()
@@ -16080,19 +16092,19 @@ if __name__ == "__main__":
     ck.add_argument("--cause", default="")
     ck.set_defaults(fn=cmd_check)
     pu = sp.add_parser("publish", help="push the tree's branch to the fork (neurall) + runs.db; with --name the tag and the GitHub release from the REL_OUT archives")
-    pu.add_argument("--tree", default="/p/bw/wt-rel"); pu.add_argument("--name"); pu.add_argument("--notes"); pu.add_argument("--replace", help="old release tag to delete first"); pu.add_argument("--no-vulkan", action="store_true", help="publish the -hip- archives without the Vulkan backend (user 2026-12-01: Vulkan broke on this build)")
+    pu.add_argument("--tree", default=fcfg.path("release_tree")); pu.add_argument("--name"); pu.add_argument("--notes"); pu.add_argument("--replace", help="old release tag to delete first"); pu.add_argument("--no-vulkan", action="store_true", help="publish the -hip- archives without the Vulkan backend (user 2026-12-01: Vulkan broke on this build)")
     pu.add_argument("--skip-judge", metavar="REASON", help="publish while today's answers are unread by the judge; the reason is printed (the rows are not this build's)")
     pu.add_argument("--skip-check", metavar="REASON", help="publish with today's open rows (run.py check); the reason is printed")
     pu.add_argument("--win-later", action="store_true", help="publish with the Windows CPU+CUDA zip; the vulkan-hip zip is uploaded afterwards")
     nk = sp.add_parser("nvkernels", help="kernel files of built CUDA modules: OUT/kernels/nv/smXX/<source>.fatbin (no rebuild)"); nk.add_argument("builds", nargs="+", help="devbuild names or W10 build folders")
-    nk.add_argument("--out", default="/p/bw/data/relpack"); nk.add_argument("--order", help="compile_commands.json of the same CUDA sources (default: the newest build tree's)")
+    nk.add_argument("--out", default=fcfg.path("relpack")); nk.add_argument("--order", help="compile_commands.json of the same CUDA sources (default: the newest build tree's)")
     nb = sp.add_parser("nvbuild", help="release kernel files compiled directly: OUT/kernels/nv/smXX/<source>.fatbin, one nvcc per .cu per architecture (no module)")
-    nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default="/p/bw/data/relpack")
+    nb.add_argument("archs", nargs="*", help="architectures (86, 120a ...; default: the release list)"); nb.add_argument("--out", default=fcfg.path("relpack"))
     nb.add_argument("--order", help="compile_commands.json of a configured build tree (default: the newest one)"); nb.add_argument("--no-w10", action="store_true", help="kept for old command lines: PC1 compiles every file by default")
     nb.add_argument("--w10", action="store_true", help="W10 takes a share by cores; its files carry Windows names (long long as x), so only for a set built wholly on W10")
-    xw = sp.add_parser("xwin", help="the Windows x64 binaries built on PC1 with clang (CUDA and HIP host side only: the GPU code is the kernel files)"); xw.add_argument("--tree", default="/p/bw/build-tmp/ptq1")
+    xw = sp.add_parser("xwin", help="the Windows x64 binaries built on PC1 with clang (CUDA and HIP host side only: the GPU code is the kernel files)"); xw.add_argument("--tree", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     ab = sp.add_parser("amdbuild", help="release HIP kernel files: OUT/kernels/amd/<gfx>/<source>.hsaco, one clang device-only compile per source per target")
-    ab.add_argument("targets", nargs="*", help="gfx targets (default: the release's 13)"); ab.add_argument("--out", default="/p/bw/data/relpack")
+    ab.add_argument("targets", nargs="*", help="gfx targets (default: the release's 13)"); ab.add_argument("--out", default=fcfg.path("relpack"))
     ab.add_argument("--order", required=True, help="compile_commands.json of a configured HIP build tree"); ab.add_argument("--jobs", type=int, default=0); ab.add_argument("--nice", type=int, default=0); ab.add_argument("--reuse", nargs="*", default=[], help="other output folders whose kernel files of equal key are hard-linked")
     dp = sp.add_parser("devpub", help="publish a dev build as the prerelease dev-BUILD on the fork (not latest) so remote machines download it instead of receiving a push"); dp.add_argument("build")
     nm = sp.add_parser("numa", help="NUMA map and node x node RAM read-rate table of a machine (-pc ID for a remote one), no model needed")
