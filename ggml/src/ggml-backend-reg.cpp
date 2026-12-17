@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "ggml-backend-impl.h"
 #include "ggml-backend.h"
 #include "ggml-backend-dl.h"
@@ -379,7 +380,7 @@ static std::string g_deferred_dir_fork;
 
 static ggml_backend_reg_t ggml_backend_load_best(const char * name, bool silent, const char * user_search_path);
 
-extern "C" GGML_API void ggml_backend_load_deferred_fork(void);   // common/arg.cpp declares it too (no header edits)
+GGML_FORK_API void ggml_backend_load_deferred_fork(void);   // common/arg.cpp declares it too (no header edits)
 void ggml_backend_load_deferred_fork(void) {
     if (!g_deferred_fork) {
         return;

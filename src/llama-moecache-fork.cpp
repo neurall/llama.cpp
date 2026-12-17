@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #if defined(__linux__)
 #include <malloc.h>
 #endif
@@ -907,7 +908,7 @@ static int64_t cs_li_of(const moe_cache * mc, int32_t o) { return o >= 0 ? (int6
 
 // A gate or up half of a fused gate_up the cache took as views with no host bytes (gate_up_split_layer, user 2026-11-30: no mmap reads, no pinned copy):
 // its expert e is the file's bytes at off + e*stride, nb[2] bytes long. The loader's map knows only the fused tensor.
-extern "C" GGML_API void ggml_rampool_add_stride_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t fst, size_t pad, int32_t kind);   // ggml-rampool-fork.cpp
+GGML_FORK_API void ggml_rampool_add_stride_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t fst, size_t pad, int32_t kind);   // ggml-rampool-fork.cpp
 struct split_loc { int fd = -1; size_t off = 0, stride = 0; };
 static std::mutex g_split_loc_mu;
 static std::unordered_map<const ggml_tensor *, split_loc> g_split_loc;
@@ -980,12 +981,12 @@ static const char * src_expert_file(const ggml_tensor * t, int32_t e) {
 // reads a pool block after the call returns, so the block is held until the event sealed behind the copies has passed (every eviction, shrink, lend and
 // free checks holds). rp_async_src: the held block (nullptr: not in RAM). The event behind the copies: rp_async_seal(be) on a stream no graph runs on (the
 // ring, after its job's copies); on a compute stream the scheduler's flush after each graph (ggml_backend_sched_graph_compute_async) covers every hook's copies on be.
-extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
-extern "C" GGML_API void ggml_rampool_async_seal_fork(ggml_backend_t backend);
-extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait);
-extern "C" GGML_API void ggml_rampool_async_head_fork(char * buf, size_t n);   // the head-of-line diagnostic
-extern "C" GGML_API void ggml_rampool_async_stats_fork(uint64_t * out5);
-extern "C" GGML_API const char * ggml_rampool_hold_fork(const void * key, int64_t e);   // held when in RAM (no read started), nullptr: not in RAM; ggml_rampool_drop_fork ends it
+GGML_FORK_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
+GGML_FORK_API void ggml_rampool_async_seal_fork(ggml_backend_t backend);
+GGML_FORK_API void ggml_rampool_async_reap_fork(bool wait);
+GGML_FORK_API void ggml_rampool_async_head_fork(char * buf, size_t n);   // the head-of-line diagnostic
+GGML_FORK_API void ggml_rampool_async_stats_fork(uint64_t * out5);
+GGML_FORK_API const char * ggml_rampool_hold_fork(const void * key, int64_t e);   // held when in RAM (no read started), nullptr: not in RAM; ggml_rampool_drop_fork ends it
 static const char * rp_async_src(const ggml_tensor * t, int32_t e, ggml_backend_t be) { return ggml_rampool_async_src_fork(t, e, be, true); }
 static void rp_async_seal(ggml_backend_t be) { if (be) { ggml_rampool_async_seal_fork(be); } }
 // The door's blocking side: a pool block one blocking copy (or a worker job, until its sync) reads is held for that time. Another thread may otherwise
@@ -1049,7 +1050,7 @@ static size_t sim_ram_held() {
     return h ? (size_t) strtoull(h, nullptr, 10) : 0;
 }
 
-extern "C" GGML_API size_t ggml_sim_commit_left_fork(void);
+GGML_FORK_API size_t ggml_sim_commit_left_fork(void);
 static size_t mem_available_bytes() {
     hot_slow("mem_available_bytes");   // Linux: a /proc/meminfo parse (llama-hotpath-fork.h)
     size_t b = 0;
@@ -1143,7 +1144,7 @@ static std::atomic<size_t> g_ram_low{SIZE_MAX};
 static std::atomic<size_t> g_req_low{SIZE_MAX};   // the least RAM available since this request began (rp_request_begin): its fall sizes the next start's give-back
 static std::atomic<size_t> g_req_avail0{0};   // RAM available when the request began (after its give-back); the sampler thread reads it for a log line (atomic: the request start writes it while the sampler may be in its report)
 static std::atomic<bool> g_req_under_said{true};   // the under-floor line of this request is out (rp_request_begin clears it)
-extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
+GGML_FORK_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
 // a request took the available RAM under the system's floor: what this process holds, once per request (bug-log 30: K3.1 32k fell 5.0 to 0.6 GiB in its prompt, nothing logged)
 static void ram_under_floor_report(size_t a) {
     size_t anon = 0, lck = 0;
@@ -1195,7 +1196,7 @@ static void ram_watch_start() {
 // a pinned chunk of the RAM pool itself (its fill, a piece, its growth at repay): inside the pool's account, so the outside ledger does not count it (bug-log 30:
 // the repay's regrowth of 7 GiB was reported as pinned memory outside the pool, and INV pool-owner fired on the pool's own chunks). Every pool chunk is pinned here
 // (fork/tests/test_pool_own_alloc_lint.py).
-extern "C" GGML_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-fork.cpp, declared here: no header edit
+GGML_FORK_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-fork.cpp, declared here: no header edit
 static ggml_backend_buffer_t rp_pin_buffer(moe_cache * mc, size_t bytes) {
     ggml_pheap_lent_fork(true);
     ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, bytes);
@@ -2023,7 +2024,7 @@ static void ovl_set(moe_cache * mc) {
     static int said = 0;
     if (said++ < 4) { LLAMA_LOG_WARN("moe-cache: overlap hot set: %zu experts over %zu layers, %.2f GiB (the RAM pool keeps them through the prompt)\n", n_set, n_lay, gib); }
 }
-extern "C" GGML_API bool ggml_rampool_has_fork(const void * key, int64_t e);   // ggml-rampool-fork.cpp
+GGML_FORK_API bool ggml_rampool_has_fork(const void * key, int64_t e);   // ggml-rampool-fork.cpp
 // the decode start: where the overlap hot set is now (card, RAM, neither) in GiB: the line proves the arm ran, and with overlap=0 it is the ceiling of what it can save
 static void ovl_where_log(moe_cache * mc) {
     double c = 0, r = 0, x = 0;
@@ -3939,8 +3940,8 @@ static bool pool_gate(const moe_cache::alias_pool & ap, size_t lo, size_t hi, co
 // Our own writers (uploads, keep-hot, zone moves, zero restores, poison) pass unnamed temporary tensors and have their own checks (pool_gate, the ledger).
 // Found by it: 2026-11-10, CUDA's init_tensor zeroed the padding behind graph tensors placed through the pool buffer before the lend (f6dbde5665).
 extern "C" void ggml_backend_fork_set_pool_access(void (*fn)(const struct ggml_tensor *, const void *, size_t, const char *));   // ggml-backend.cpp (no header edit)
-extern "C" GGML_API void ggml_backend_vram_guard_fork(int mode);                          // ggml-backend.cpp: device buffers outside the block pool, named or aborted
-extern "C" GGML_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes);
+GGML_FORK_API void ggml_backend_vram_guard_fork(int mode);                          // ggml-backend.cpp: device buffers outside the block pool, named or aborted
+GGML_FORK_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes);
 static int guard_level() {
     static const int v = [] { const char * e = moe_opt("guard"); return e ? std::max(0, atoi(e)) : 0; }();
     return v;
@@ -5638,9 +5639,9 @@ void l3pf_loop(moe_cache * mc, int side, int n_dom, int cpu) {
     }
 }
 
-extern "C" GGML_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const int32_t * ids, int n, bool upto = false);   // ggml-rampool-fork.cpp, no header edit; returns the elements refused
-extern "C" GGML_API void ggml_rampool_done_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // their copies landed: their blocks may go now
-extern "C" GGML_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used, bool reset);
+GGML_FORK_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const int32_t * ids, int n, bool upto = false);   // ggml-rampool-fork.cpp, no header edit; returns the elements refused
+GGML_FORK_API void ggml_rampool_done_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // their copies landed: their blocks may go now
+GGML_FORK_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used, bool reset);
 // the reads ahead each source started (user 2026-12-04: layer-major decode read 188k ahead against 17k token-major): 0 predictor, 1 map fill, 2 layer-major walk,
 // 3 cstream, 4 prediction bell; said with the decode traffic line, counted from the decode start
 static std::atomic<uint64_t> g_ra_src[5];
@@ -5652,7 +5653,7 @@ static int ra_src(int src, const void * const * keys, const int32_t * ids, int n
     g_ra_src[src] += a1 >= a0 ? a1 - a0 : 0;
     return r;
 }
-extern "C" GGML_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
+GGML_FORK_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
 extern "C" { GGML_API void ggml_backend_tensor_set_batch_begin_fork(void); GGML_API void ggml_backend_tensor_set_batch_end_fork(void); }   // ggml-backend.cpp: small tensor sets of this thread as one transfer
 void pred_loop(moe_cache * mc) {
     unpin_helper();
@@ -11673,11 +11674,11 @@ static std::atomic<size_t> g_rp_avail_filled{0};   // RAM available right after 
 static std::atomic<bool> g_rp_ready{false};   // the RAM pool is open and filled: the host-room hook may shrink it (during its open it crashed in ggml_rampool_shrink_fork, W10 r1t_w10)
 static constexpr size_t RP_PIECE = (size_t) 1 << 30;   // the pool's chunk ceiling (ggml_rampool_open_fork) and the prepin's piece: 1 GiB takes the CUDA host allocator's fast pin
 // The pool's raw chunks lie in ONE reserved address range after the pool heap (ggml-malloc-track-fork.cpp: the heap grows into the lowest blocks)
-extern "C" GGML_API void * ggml_pheap_chunk_map_fork(size_t bytes);
-extern "C" GGML_API bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes);
-extern "C" GGML_API void ggml_rampool_heap_on_fork(void);
-extern "C" GGML_API uint64_t ggml_rampool_heap_bytes_fork(void);
-extern "C" GGML_API void ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b);
+GGML_FORK_API void * ggml_pheap_chunk_map_fork(size_t bytes);
+GGML_FORK_API bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes);
+GGML_FORK_API void ggml_rampool_heap_on_fork(void);
+GGML_FORK_API uint64_t ggml_rampool_heap_bytes_fork(void);
+GGML_FORK_API void ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b);
 static void * rp_va_map(size_t bytes) { return ggml_pheap_chunk_map_fork(bytes); }
 static void rp_va_unmap(void * p, size_t bytes) { (void) ggml_pheap_chunk_unmap_fork(p, bytes); }   // refused (stays mapped) where the heap holds part of it
 static void * rp_alloc(size_t bytes, void * ud) {
@@ -11813,12 +11814,12 @@ static void rp_pre_free(moe_cache * mc) {   // pieces the pool did not take go b
 // registration (nv_register_user_pages -> kvmalloc), and from 2 MiB on the kernel backs that array with huge pages, compacting and reclaiming for them. A 1 GiB
 // chunk's 14 MiB array drove PC1 into swap at 13 GiB free under the pin (Ergo rel_q4zb 2026-12-05: every stall's stack in nvos_create_alloc). Whole blocks: no
 // expert lies across two registrations (a copy across two would be staged).
-extern "C" GGML_API size_t ggml_rampool_block_of_fork(const void * chunk);
+GGML_FORK_API size_t ggml_rampool_block_of_fork(const void * chunk);
 static std::mutex g_rp_piece_mu;
 static std::unordered_map<char *, size_t> g_rp_piece;   // chunk -> its piece size
-extern "C" GGML_API void ggml_pheap_limit_fork(void * lim);
-extern "C" GGML_API void * ggml_pheap_fence_fork(void);
-extern "C" GGML_API bool ggml_pheap_on_fork(void);
+GGML_FORK_API void ggml_pheap_limit_fork(void * lim);
+GGML_FORK_API void * ggml_pheap_fence_fork(void);
+GGML_FORK_API bool ggml_pheap_on_fork(void);
 // The pool heap's room inside the pool: the lowest chunks (the coldest experts) up to --moe heap-room=MiB (default 8192) stay unpinned, the heap grows only there.
 // A malloc'd buffer inside pinned pieces could lie across two registrations and a CUDA copy into it fails (ids_host in mul_mat_id, Ergo rel_q4zd 2026-12-05).
 static std::atomic<char *> g_heap_room_end{nullptr};
@@ -11866,20 +11867,20 @@ static void rp_raw_free(moe_cache * mc) {   // after ggml_rampool_close_fork: no
     mc->rp_raw.clear();
     mc->rp_raw_bytes = 0;
 }
-extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud));   // ggml-rampool-fork.cpp, declared here: no header edit
-extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
-extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
-extern "C" GGML_API size_t ggml_rampool_resize_give_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the resize's give-back: ends the pressure window
-extern "C" GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
-extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t));   // ggml-backend.cpp
-extern "C" GGML_API void ggml_backend_host_pin_hook_fork(size_t (*f)(size_t));
-extern "C" GGML_API void ggml_backend_host_over_floor_hook_fork(size_t (*f)(void));   // ggml-backend.cpp: RAM over the floor for self-sizing pins (xstage)    // ggml-backend.cpp: pins outside any buffer (CUDA staging) ask the pool first
-extern "C" GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
-extern "C" GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
-extern "C" GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void));
-extern "C" GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
-extern "C" GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
-extern "C" GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
+GGML_FORK_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud));   // ggml-rampool-fork.cpp, declared here: no header edit
+GGML_FORK_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
+GGML_FORK_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+GGML_FORK_API size_t ggml_rampool_resize_give_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the resize's give-back: ends the pressure window
+GGML_FORK_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+GGML_FORK_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t));   // ggml-backend.cpp
+GGML_FORK_API void ggml_backend_host_pin_hook_fork(size_t (*f)(size_t));
+GGML_FORK_API void ggml_backend_host_over_floor_hook_fork(size_t (*f)(void));   // ggml-backend.cpp: RAM over the floor for self-sizing pins (xstage)    // ggml-backend.cpp: pins outside any buffer (CUDA staging) ask the pool first
+GGML_FORK_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+GGML_FORK_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
+GGML_FORK_API void ggml_rampool_wait_hook_fork(void (*f)(void));
+GGML_FORK_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
+GGML_FORK_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
+GGML_FORK_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
 // a chunk rp_resize adds between requests: pinned at once (no fill read lands in it, misses fill it)
 static void * rp_grow_alloc(size_t bytes, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
@@ -11910,7 +11911,7 @@ static void rp_chunk_free(void * chunk, void * ud) {
     }
 #endif
 }
-extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
+GGML_FORK_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
 // ---- The RAM pool's size: one owner (user 2026-12-15: "single global function that maintains track of who owns what"; was flags between threads) ----
 // Every change of the pool's size (a grow, a repay, a prompt pass's loan, the resize's give, every shrink and trim) runs in rp_size_change, holding g_rp_own.mu.
 // Before, a grow pinned on its own thread behind a flag (g_rp_growing) that the give spun on, the repay skipped on, two hooks checked and then shrank (a grow
@@ -11920,8 +11921,8 @@ extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_al
 static rp_owner g_rp_own;   // llama-room-fork.h: the lock, the grow thread's want, whether one runs
 static thread_local bool t_rp_in_change = false;   // this thread is inside rp_size_change (it holds the lock): a host hook its allocation calls gives nothing
 enum rp_change_kind { RP_GROW_STEP, RP_GROW_END, RP_REPAY, RP_LEND, RP_RESIZE_GIVE, RP_SHRINK, RP_SHRINK_NOW, RP_TRIM_IDLE };
-extern "C" GGML_API size_t ggml_rampool_grow_step_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint8_t * done, size_t n_done);   // ggml-rampool-fork.cpp
-extern "C" GGML_API void ggml_rampool_grow_end_fork(void);
+GGML_FORK_API size_t ggml_rampool_grow_step_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint8_t * done, size_t n_done);   // ggml-rampool-fork.cpp
+GGML_FORK_API void ggml_rampool_grow_end_fork(void);
 // the one door of the pool's size; held: the caller's lock of g_rp_own.mu (asserted). queued: the repay's refill reads; done: a grow's classes grown so far
 static size_t rp_size_change(const std::unique_lock<std::mutex> & held, rp_change_kind k, size_t bytes, uint64_t * queued = nullptr, std::vector<uint8_t> * done = nullptr) {
     GGML_ASSERT(held.owns_lock() && held.mutex() == &g_rp_own.mu && "moe-cache: the RAM pool's size changed without its owner's lock");
@@ -12334,11 +12335,11 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     llama_moe_decision_fork("stage", "rampool fill", "");
 }
 // stats.log RPL and the log: what the pool served since the last line (per request, at exit). RAM share = asked found in the pool; SSD = read into the pool now + refused (old path)
-extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
+GGML_FORK_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
 static void mt_line(const char * l) { LLAMA_LOG_WARN("%s\n", l); }
-extern "C" GGML_API void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b);   // ggml-malloc-track-fork.cpp
-extern "C" GGML_API void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request);
-extern "C" GGML_API size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp
+GGML_FORK_API void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b);   // ggml-malloc-track-fork.cpp
+GGML_FORK_API void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request);
+GGML_FORK_API size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp
 static void rp_log(const char * when) {
     ggml_malloc_track_report_fork(mt_line);
     {   // memory outside the RAM pool's account (ggml-outside-fork.h, bug-log 30): the callers, and a failed engine check while some of it is still live at a request's end
@@ -12398,7 +12399,7 @@ static void rp_log(const char * when) {
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }
 
-extern "C" GGML_API uint64_t ggml_rampool_key_read_fork(const void * key, bool reset);   // ggml-rampool-fork.cpp, no header edit
+GGML_FORK_API uint64_t ggml_rampool_key_read_fork(const void * key, bool reset);   // ggml-rampool-fork.cpp, no header edit
 // bytes read from the SSD per layer since the last line (the RAM pool's reads of the layer's tensors and this cache's own O_DIRECT reads), per request and at exit:
 // a mode that reads each layer's experts once a prompt (layer-major) should show its layers' bytes drop by the passes it saves
 static void ssd_layer_log(const char * when) {
@@ -12468,9 +12469,9 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 
 // decode stats (user 2026-12-03: the cache size and hit rates at decode start, per request into runs.db, run.py DECISION_COLS dec_*): a snapshot at the first decode
 // step after a prompt, the line at the request's end. The shares are of all expert asks of the decode steps: on the card, else in the RAM pool, else from the SSD
-extern "C" GGML_API void ggml_rampool_ahead_nores_fork(bool on);
-extern "C" GGML_API void ggml_rampool_ahead_qcap_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-ahead-q=1
-extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
+GGML_FORK_API void ggml_rampool_ahead_nores_fork(bool on);
+GGML_FORK_API void ggml_rampool_ahead_qcap_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-ahead-q=1
+GGML_FORK_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
 struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
 static dec_snap g_ds;
 static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
@@ -13265,9 +13266,9 @@ static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
 static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less), or a give cancels the grow
     for (int i = 0; gen != 0 && g_room_gen.load() < gen && g_rp_own.want.load() > 0 && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 }
-extern "C" GGML_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: cross-card staging counters
-extern "C" GGML_API void ggml_xstage_trace_set_fork(int on);
-extern "C" GGML_API size_t ggml_pheap_request_fork(size_t * step);   // ggml-malloc-track-fork.cpp
+GGML_FORK_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: cross-card staging counters
+GGML_FORK_API void ggml_xstage_trace_set_fork(int on);
+GGML_FORK_API size_t ggml_pheap_request_fork(size_t * step);   // ggml-malloc-track-fork.cpp
 static size_t g_req_gave = 0;     // what this request's start gave back from the pool (rp_request_measure compares it with the fall inside the request)
 static size_t g_rp_drop_max = 0;  // the most RAM one request of this process held for a while (measured, never stored)
 static bool g_rp_req_seen = false;   // a request ended and measured it
@@ -14168,7 +14169,7 @@ bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub) {
     return true;
 }
 
-extern "C" GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp
+GGML_FORK_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp
 static double pp_ssd_rate_gbs();   // below: the drive's measured read rate
 // fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
 // is cut only by what is still missing. Before, the pool kept what it grew in request 1, and request 2's pass was cut from 5568 to 2112 and 1344 tokens:
@@ -14237,11 +14238,11 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
 // fork: a loan of the prompt passes waits for decode (llama-context.cpp asks on every decode call: one atomic load)
 bool llama_moe_cache_rp_owed_fork() { return g_rp_pre.load(std::memory_order_relaxed) != 0; }
 
-extern "C" GGML_API size_t ggml_rampool_ahead_drop_fork(void);
-extern "C" GGML_API void ggml_rampool_dec_ahead_set_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-dec-ahead=0
-extern "C" GGML_API void ggml_rampool_phase_fork(bool decode);   // ggml-rampool-fork.cpp: the reads-ahead cap holds during decode   // ggml-rampool-fork.cpp: drop the queued reads ahead
-extern "C" GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp: the decode refill pass waits for the re-hot reads
-extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
+GGML_FORK_API size_t ggml_rampool_ahead_drop_fork(void);
+GGML_FORK_API void ggml_rampool_dec_ahead_set_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-dec-ahead=0
+GGML_FORK_API void ggml_rampool_phase_fork(bool decode);   // ggml-rampool-fork.cpp: the reads-ahead cap holds during decode   // ggml-rampool-fork.cpp: drop the queued reads ahead
+GGML_FORK_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp: the decode refill pass waits for the re-hot reads
+GGML_FORK_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
 // (declared above, at the RAM pool size owner)
 // fork: decode's first call after prompt passes that borrowed from the RAM pool (rp_give). The caller has released the passes' host buffer (released bytes); the
 // pool takes its loan back now, before the first decode step, not after the request: decode misses are served from this pool. With the loan kept into decode the
@@ -25684,7 +25685,7 @@ static void pred_poll() {
 }
 
 // ggml_bell_host_wait, reading the prediction bells while it spins, and with the way out of a launch that failed (llama-bellwait-fork.h): -1
-extern "C" GGML_API void ggml_backend_set_split_bell_arm_callback_fork(ggml_backend_split_bell_cb_t cb);   // ggml-backend.cpp: called before the launch of a split with bells
+GGML_FORK_API void ggml_backend_set_split_bell_arm_callback_fork(ggml_backend_split_bell_cb_t cb);   // ggml-backend.cpp: called before the launch of a split with bells
 extern "C" int ggml_backend_sched_bell_cancelled_fork(void);   // ggml-backend.cpp: the split's launch failed and what it had launched has ended
 static int bell_wait_polling(const ggml_bell * b, uint32_t seen, int64_t timeout_us) {
     const bool pred = !g_pred_armed.empty();
@@ -25833,8 +25834,8 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
 // a bell's mapped memory, pinned by its backend: the RAM pool gives its bytes first and the mapping counts inside the pool's account, as every kept pinned host
 // allocation (bug-log 40: 14 bells of 2 MiB were the last 27 MiB the INV pool-owner found outside the account on Qwen4 8 GB, t28). Every bell is allocated here
 // (fork/tests/test_host_alloc_one_door_lint.py)
-extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: floor-aware ask, marks the thread when it returns true
-extern "C" GGML_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory a driver maps: marked whatever the size
+GGML_FORK_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: floor-aware ask, marks the thread when it returns true
+GGML_FORK_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory a driver maps: marked whatever the size
 static void * bell_pin_alloc(void * (*alloc)(ggml_backend_dev_t, size_t), ggml_backend_dev_t dev, size_t bytes) {
     // the pool gives only what the RAM over the floor does not cover (bug-log 47); marked whatever the size: the driver maps at least 2 MiB for any bell
     const bool asked = ggml_backend_host_ask_pinned_fork(bytes, nullptr);

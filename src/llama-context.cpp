@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "../ggml/src/ggml-sim-fork.h"
 #include "llama-fork.h"   // fork API
 #include "ggml-backend-fork.h"   // fork API
@@ -258,7 +259,7 @@ extern "C" void ggml_backend_sched_upload_runs_fork(ggml_backend_sched_t sched, 
 extern "C" bool ggml_backend_sched_batch_reads_fork(void);   // ggml-backend.cpp: --moe batch-reads is on (SSD streaming only)
 extern "C" int ggml_backend_sched_gpu_ran_fork(void);    // ggml-backend.cpp: the non-CPU splits of the running compute that were issued (a failed call before any: never run)
 extern "C" void llama_moe_fallback_decode_cpu_fork(const char * node);
-extern "C" GGML_API void ggml_backend_sched_splits_desc_fork(ggml_backend_sched_t sched, char * out, size_t cap);   // ggml-backend.cpp
+GGML_FORK_API void ggml_backend_sched_splits_desc_fork(ggml_backend_sched_t sched, char * out, size_t cap);   // ggml-backend.cpp
 extern "C" void ggml_backend_sched_link_add_fork(ggml_backend_dev_t dst, ggml_backend_dev_t src, uint64_t n);   // the same for any input: src NULL = host memory
 bool     llama_kv_parts_on_fork();   // llama-kv-cache.cpp: the attention runs on several cards now (--moe attn-split)
 bool     llama_moe_cache_kv_parts_fork(ggml_backend_sched_t sched, bool on, char * note, size_t note_size);   // llama-moecache-fork.cpp: the KV rows move
@@ -4515,7 +4516,7 @@ extern void llama_dsplit_veto_fork(int n_tokens);   // llama-dsplit-fork.cpp (de
 // that no shared header changes
 bool llama_dsplit_prev_split_fork();
 void llama_dsplit_pass_done_fork();
-extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched);   // ggml-backend.cpp (bug-log 29)
+GGML_FORK_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched);   // ggml-backend.cpp (bug-log 29)
 // bug-log 29b class: a reused graph whose view still points at its source's old place (the source moved and no epoch told the reuse check). Every view in the
 // graph must sit at view_src->data + view_offs now; the first that does not is named and the graph is built again. One pass over the nodes and their sources.
 static const ggml_tensor * llama_graph_stale_view_fork(ggml_cgraph * gf) {
@@ -4531,9 +4532,9 @@ static const ggml_tensor * llama_graph_stale_view_fork(ggml_cgraph * gf) {
     return nullptr;
 }
 static std::atomic<int64_t> g_stale_view_n{0};
-extern "C" GGML_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset);   // the settles that waited and their microseconds
-extern "C" GGML_API void ggml_backend_host_touch_stats_fork(int64_t out[2], int reset);   // the host hazard map: every host touch that waited for a copy in flight
-extern "C" GGML_API int64_t ggml_backend_host_map_peak_fork(void);                         // the most copies in the map at once
+GGML_FORK_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset);   // the settles that waited and their microseconds
+GGML_FORK_API void ggml_backend_host_touch_stats_fork(int64_t out[2], int reset);   // the host hazard map: every host touch that waited for a copy in flight
+GGML_FORK_API int64_t ggml_backend_host_map_peak_fork(void);                         // the most copies in the map at once
 bool llama_dsplit_drop_experts_fork(int64_t n_tokens);
 
 // fork: --moe idx-check=1 (debug, slow: the card is drained and every index input read back before each graph). Before a graph runs, in every context (the

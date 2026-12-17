@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #if defined(__linux__)
 #ifdef __linux__
 #include <execinfo.h>
@@ -2877,11 +2878,11 @@ static void * ggml_cuda_heap_pinned(size_t size) {
 #endif
 }
 // ggml-malloc-track-fork.cpp (no header edit): the ledger of memory outside the RAM pool (ggml-outside-fork.h) is told what no hook sees
-extern "C" GGML_API void ggml_pheap_outside_note_fork(void * p, size_t bytes);   // the driver's pinned pages; bytes 0: freed
-extern "C" GGML_API void ggml_pheap_lent_fork(bool on);                          // this thread's next allocations were asked of the RAM pool first
-extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);               // ggml-backend.cpp: the RAM pool gives a kept allocation's bytes first
-extern "C" GGML_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory the driver maps (marked whatever the size)
-extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
+GGML_FORK_API void ggml_pheap_outside_note_fork(void * p, size_t bytes);   // the driver's pinned pages; bytes 0: freed
+GGML_FORK_API void ggml_pheap_lent_fork(bool on);                          // this thread's next allocations were asked of the RAM pool first
+GGML_FORK_API bool ggml_backend_host_ask_fork(size_t size);               // ggml-backend.cpp: the RAM pool gives a kept allocation's bytes first
+GGML_FORK_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory the driver maps (marked whatever the size)
+GGML_FORK_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
 // fork: mapped pinned host memory outside any buffer (a bell, a ring, a request slot, a staging block): the one place cudaHostAlloc is called for it. The RAM
 // pool is asked for its bytes first (the part the RAM over the floor does not cover) and the driver's mapping counts inside the pool's account whatever its
 // size (bug-log 40: each such site had a reason of its own to pass the pool by, "small" or "fixed by the cards", and the driver maps 2 MiB for a record of
@@ -5688,7 +5689,7 @@ static bool ggml_cuda_xstage_on() {
     return on;
 }
 
-extern "C" GGML_API void ggml_backend_xstage_pin_add_fork(uint64_t us);   // ggml-backend.cpp (no header edit): pin time, read by moe_mirror_fill
+GGML_FORK_API void ggml_backend_xstage_pin_add_fork(uint64_t us);   // ggml-backend.cpp (no header edit): pin time, read by moe_mirror_fill
 
 // one piece through one ring slot; false: no pinned memory for the block
 static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
@@ -5815,9 +5816,9 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
 // fork: a big tensor crosses in pieces through the ring when a new pin would take more than the RAM allows (bug-log #470; the rule and its reasons:
 // xstage-piece-fork.h). Each slot waits only for its own previous piece, so a piece's upload overlaps the next one's download.
 #include "xstage-piece-fork.h"
-extern "C" GGML_API size_t ggml_rampool_block_max_fork(void);   // ggml-rampool-fork.cpp: the RAM pool's largest block (0: no pool)
-extern "C" GGML_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok);   // ggml-backend.cpp: per-request counters
-extern "C" GGML_API int  ggml_xstage_trace_fork(void);                                                    // ggml-backend.cpp: -dbg trace (log letter h)
+GGML_FORK_API size_t ggml_rampool_block_max_fork(void);   // ggml-rampool-fork.cpp: the RAM pool's largest block (0: no pool)
+GGML_FORK_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok);   // ggml-backend.cpp: per-request counters
+GGML_FORK_API int  ggml_xstage_trace_fork(void);                                                    // ggml-backend.cpp: -dbg trace (log letter h)
 // false: a piece found no pinned memory (the caller falls back to the peer copy of the whole tensor)
 static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
     size_t piece = n;

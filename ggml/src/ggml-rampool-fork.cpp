@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 // The RAM pool (--moe rampool=1): expert slices in pinned host memory chosen by heat, read straight from the SSD, no mmap read and no page cache.
 //
 // Why. A model that does not fit pinned RAM used to be pinned in tensor order: the first tensors pinned, the rest mapped. So cold experts of the first layers held RAM while hot
@@ -494,8 +495,8 @@ static void rp_bw_roll(rp_pool * p) {
 // the drive's rate at its best read shape (the machine probe, ggml_rampool_drive_gbs_fork), GB/s
 static std::atomic<double> g_rp_drive_gbs{0.0};
 static double rp_ahead_total(const rp_pool * p) { return std::max(p->bw_total, g_rp_drive_gbs.load(std::memory_order_relaxed)); }
-extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: the RAM pool's door for a kept host allocation
-extern "C" GGML_API void ggml_pheap_lent_fork(bool on);            // ggml-malloc-track-fork.cpp
+GGML_FORK_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: the RAM pool's door for a kept host allocation
+GGML_FORK_API void ggml_pheap_lent_fork(bool on);            // ggml-malloc-track-fork.cpp
 void rp_reader(rp_pool * p) {
     rp_thread_setup();
     const size_t bn = std::max<size_t>(p->rq, RP_SECTOR);
@@ -738,7 +739,7 @@ bool ggml_rampool_open_fork(size_t bytes, ggml_rampool_alloc_t alloc, ggml_rampo
 // the owner's hook for a chunk whose last fill read landed (on that reader's thread): it pins the chunk then, under the rest of the fill. Declared where it is set
 // (llama-moecache-fork.cpp), no header edit. A chunk no fill read touches gets no call.
 static void (*g_rp_chunk_done)(void * chunk, void * ud) = nullptr;
-extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud)) { g_rp_chunk_done = cb; }
+GGML_FORK_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud)) { g_rp_chunk_done = cb; }
 
 // The first fill: the elements expected back soonest of each class (none a card holds), laid out in file order, read in jobs of one full queue of the async engine
 // (sr_blk x sr_qd: 8 MiB) on n_threads threads, the jobs in spaced order (the even ones, then the odd ones: neighbours in the file are never in flight together,
@@ -1278,7 +1279,7 @@ void ggml_rampool_drop_fork(const void * key, int64_t e) {
 
 // a blocking reader's hold on an element already in RAM (no read started, unlike take_fork): nullptr when it is not in; ggml_rampool_drop_fork ends it.
 // Stamped like a use (the block was just wanted: as the demand a get_fork miss went through), not promoted, not counted.
-extern "C" GGML_API const char * ggml_rampool_hold_fork(const void * key, int64_t e) {
+GGML_FORK_API const char * ggml_rampool_hold_fork(const void * key, int64_t e) {
     rp_pool * p = g_rp;
     rp_tensor * t = p ? rp_find(key) : nullptr;
     if (t == nullptr || e < 0 || e >= t->n) { return nullptr; }
@@ -1367,7 +1368,7 @@ void rp_async_seal_els(ggml_backend_t backend, std::vector<std::pair<rp_tensor *
 } // namespace
 
 // use: a use (promoted, stamped, counted as use_fork); else a hold of a block already asked for (as get_fork after a demand: stamped, not promoted, not counted)
-extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use) {
+GGML_FORK_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use) {
     rp_pool * p = g_rp;
     rp_tensor * t = p ? rp_find(key) : nullptr;
     if (t == nullptr || e < 0 || e >= t->n || backend == nullptr) { return nullptr; }
@@ -1397,7 +1398,7 @@ extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, i
 }
 
 // after the caller queued the copies of its held elements on backend: one event behind them (a stream no graph runs on: the ring)
-extern "C" GGML_API void ggml_rampool_async_seal_fork(ggml_backend_t backend) {
+GGML_FORK_API void ggml_rampool_async_seal_fork(ggml_backend_t backend) {
     for (auto & x : t_rp_async_pend) {
         if (x.first != backend || x.second.empty()) { continue; }
         std::vector<std::pair<rp_tensor *, int64_t>> els;
@@ -1408,7 +1409,7 @@ extern "C" GGML_API void ggml_rampool_async_seal_fork(ggml_backend_t backend) {
 }
 
 // every backend this thread queued held copies on: one event each (the scheduler, after each graph: behind everything its hooks queued)
-extern "C" GGML_API void ggml_rampool_async_flush_fork(void) {
+GGML_FORK_API void ggml_rampool_async_flush_fork(void) {
     for (auto & x : t_rp_async_pend) {
         if (x.second.empty()) { continue; }
         std::vector<std::pair<rp_tensor *, int64_t>> els;
@@ -1419,7 +1420,7 @@ extern "C" GGML_API void ggml_rampool_async_flush_fork(void) {
 
 // the holds of every passed event go (wait: every event synchronized first: a request's end, nothing queued any more). This thread's unsealed holds get
 // their event first. Called at each graph launch, layer boundary and step (no wait), and before the pool shrinks or lends (wait).
-extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait) {
+GGML_FORK_API void ggml_rampool_async_reap_fork(bool wait) {
     if (!g_rp) { return; }
     // no wait (each graph launch and layer boundary): only what is sealed is asked. Sealing here would put an event on the compute stream at every layer
     // boundary of a graph whose hooks upload (one record and one query a layer, a card: about 0.2 ms of a 10 ms token); the scheduler seals once per graph.
@@ -1464,7 +1465,7 @@ extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait) {
 
 // the head-of-line diagnostic (bug-log 44): per backend with sealed records in flight, its oldest one: device, query hook present, the query's answer now,
 // reaps it stayed through, records and reads behind it; plus the reaps that asked since start and the holds not sealed yet (all threads). One line, no wait.
-extern "C" GGML_API void ggml_rampool_async_head_fork(char * buf, size_t n) {
+GGML_FORK_API void ggml_rampool_async_head_fork(char * buf, size_t n) {
     if (!buf || n == 0) { return; }
     buf[0] = 0;
     std::lock_guard<std::mutex> lk(g_rp_async_mu);
@@ -1483,7 +1484,7 @@ extern "C" GGML_API void ggml_rampool_async_head_fork(char * buf, size_t n) {
 }
 
 // out: [0] reads held, [1] reads the old rule would have let go under a DMA, [2] events recorded, [3] events reaped, [4] reads still held (sealed or not)
-extern "C" GGML_API void ggml_rampool_async_stats_fork(uint64_t * out5) {
+GGML_FORK_API void ggml_rampool_async_stats_fork(uint64_t * out5) {
     out5[0] = g_rp_async_n.load(); out5[1] = g_rp_async_saved.load(); out5[2] = g_rp_async_ev.load(); out5[3] = g_rp_async_reaped.load();
     std::lock_guard<std::mutex> lk(g_rp_async_mu);
     uint64_t live = g_rp_async_pend_n.load();
@@ -1903,7 +1904,7 @@ GGML_API size_t ggml_rampool_block_of_fork(const void * chunk) {   // the block 
     return 0;
 }
 static std::atomic<size_t> g_rp_block_min{0};   // ggml_rampool_block_min_fork
-extern "C" GGML_API void ggml_pheap_outside_on_fork(size_t min_bytes);   // ggml-malloc-track-fork.cpp: the ledger of memory outside the pool counts from here
+GGML_FORK_API void ggml_pheap_outside_on_fork(size_t min_bytes);   // ggml-malloc-track-fork.cpp: the ledger of memory outside the pool counts from here
 GGML_API void ggml_rampool_heap_on_fork(void) {   // after the fill: the heap may take blocks; allocations of a block or more that it does not serve are kept outside
     ggml_pheap_take_fn_fork(rp_heap_take);
     size_t mn = 0;
@@ -1934,7 +1935,7 @@ uint64_t ggml_rampool_wait_us_fork(void) {
 }
 
 // the live map (run.py): bytes of blocks holding the element that came in first and never left (the hot set the pool keeps), and of blocks on probation
-extern "C" GGML_API void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob) {
+GGML_FORK_API void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob) {
     *kept = *prob = 0;
     rp_pool * p = g_rp;
     if (p == nullptr) { return; }
@@ -1951,7 +1952,7 @@ extern "C" GGML_API void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob)
 // the live map (GET /moe/stats, user 2026-11-11: "rampool how many are being swapped frequently and how many stick around longer"): the pool's blocks class by
 // class as n cells, each the kind of most of its bytes: K kept (the element that came in first, never left), E there churn_us or longer, e newer (the churn),
 // p probation, f free. parts: bytes of K E e p f and the pool; rd: bytes served since open by source (kept hits, all hits, file reads, prompt misses to the SSD path).
-extern "C" GGML_API void ggml_rampool_live_fork(char * cells, int n, uint64_t * parts, uint64_t * rd, int64_t churn_us) {
+GGML_FORK_API void ggml_rampool_live_fork(char * cells, int n, uint64_t * parts, uint64_t * rd, int64_t churn_us) {
     for (int i = 0; i < 6; ++i) { parts[i] = 0; }
     for (int i = 0; i < 4; ++i) { rd[i] = 0; }
     for (int i = 0; i < n; ++i) { cells[i] = 'f'; }
@@ -2243,14 +2244,14 @@ GGML_API void ggml_rampool_rows_stats_fork(const void * key, uint64_t * v, doubl
 void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole) { g_sr_blk = blk; g_sr_gap = gap; g_sr_qd = qd; g_sr_hole = hole; }
 void ggml_rampool_drive_gbs_fork(double gbs) { g_rp_drive_gbs.store(gbs, std::memory_order_relaxed); }
 
-extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) { rp_take_stats(out8, reset); }   // declared where it is used, no header edit (outside the anonymous namespace: dllexport)
-extern "C" GGML_API void ggml_rampool_ahead_nores_fork(bool on) { g_ahead_nores.store(on, std::memory_order_relaxed); }
+GGML_FORK_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) { rp_take_stats(out8, reset); }   // declared where it is used, no header edit (outside the anonymous namespace: dllexport)
+GGML_FORK_API void ggml_rampool_ahead_nores_fork(bool on) { g_ahead_nores.store(on, std::memory_order_relaxed); }
 // expert e of the tensor `key` is in RAM now (the overlap hot set's decode-start line, llama-moecache-fork.cpp)
-extern "C" GGML_API bool ggml_rampool_has_fork(const void * key, int64_t e) {
+GGML_FORK_API bool ggml_rampool_has_fork(const void * key, int64_t e) {
     rp_pool * p = g_rp;
     rp_tensor * t = p ? rp_find(key) : nullptr;
     if (t == nullptr || e < 0 || e >= t->n) { return false; }
     std::lock_guard<std::mutex> lk(p->mu);
     return t->rec[e].state == RP_IN;
 }
-extern "C" GGML_API void ggml_rampool_ahead_qcap_fork(bool on) { g_ahead_qcap.store(on, std::memory_order_relaxed); }
+GGML_FORK_API void ggml_rampool_ahead_qcap_fork(bool on) { g_ahead_qcap.store(on, std::memory_order_relaxed); }

@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "arg.h"
 #include "llama-fork.h"   // fork API
 
@@ -230,7 +231,7 @@ std::vector<std::string> common_arg::get_env() const {
 }
 
 // fork: ggml-backend-reg.cpp, loads the HIP and Vulkan backends left out beside CUDA (declared here, no header edits)
-extern "C" GGML_API void ggml_backend_load_deferred_fork(void);
+GGML_FORK_API void ggml_backend_load_deferred_fork(void);
 
 //
 // utils
