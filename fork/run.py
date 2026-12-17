@@ -6126,6 +6126,9 @@ def cmd_nvkernels(a):
     nv_kernel_index(os.path.join(a.out, "kernels", "nv"), d, nv_kernel_stamp(cc))
 
 
+REL_KERNELS = "/p/bw/data/relpack/kernels"   # the release kernel files (nvbuild, amdbuild): kernels/nv, kernels/amd, kernels/vk
+
+
 def kernel_files_run(img, cc, out, archs, reuse, extra_mounts=(), trust=False):
     """scripts/kernel-files.py of the build tree in IMG (the toolkit the tree's commands name): what a clone runs, so our kernel files are decided as theirs are
     (a file is compiled only when its key changed: the contents of what it includes, its flags, the compiler)"""
@@ -8077,6 +8080,10 @@ def cmd_build(a):
     # user 2026-12-13 "waiting on 14% cpu use for hours is stupid"); a test red side by side runs again alone (GPU tests share the cards and
     # test-bw-probe-fork times a copy), and only a test red alone stops the build
     tcwd = os.path.join(B, "tests") if os.path.isdir(os.path.join(B, "tests")) else W
+    if getattr(a, "kernel_files", False) and os.path.isdir(os.path.join(REL_KERNELS, "nv")):   # the module holds only a PTX fallback, which a driver older
+        for k in ("nv", "amd"):                                                                  # than the toolkit cannot JIT: the tests load the release kernels
+            if os.path.isdir(os.path.join(REL_KERNELS, k)) and not os.path.exists(os.path.join(binp, "kernels", k)):
+                shutil.copytree(os.path.join(REL_KERNELS, k), os.path.join(binp, "kernels", k), copy_function=os.link)
     def _ut(t):
         return t, subprocess.run([os.path.join(binp, t)], cwd=tcwd, capture_output=True, text=True, errors="replace")
     _todo = [t for t in gate_tests if os.path.exists(os.path.join(binp, t))]
