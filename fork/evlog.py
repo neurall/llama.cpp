@@ -62,7 +62,7 @@ def summary(recs):
 CK = (10, 100, 500, 1000, 4000)   # user 11-24: windows of the prompt and of the answer, tokens (prev, ck]; a prompt files under the largest ck <= its length
 DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")   # the token times (tables best, slice, seq) live in runs.db (user 2026-12-17; token_times.db merged in)
 def _ensure_db():
-    import dbsync; dbsync.ensure("runs.db")   # a fresh clone: the database of the release
+    import dbsync; dbsync.ensure("runs.db")   # a fresh clone: runs.db from fork/runs.db.xz
 CARD_CATS = ("gpu", "kern", "memcpy")   # records whose a1 is the device
 
 

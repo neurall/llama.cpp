@@ -896,7 +896,7 @@ consistent best = the highest value that at least two runs agree on within 5% (a
             return statistics.median(xs)
     def connect():
         if not os.environ.get("FORK_NO_RUNS_DB"):
-            sys.path.insert(0, HERE); import dbsync; dbsync.ensure("runs.db")   # a fresh clone: the database of the bench-db release
+            sys.path.insert(0, HERE); import dbsync; dbsync.ensure("runs.db")   # a fresh clone: runs.db from fork/runs.db.xz
         con = sqlite3.connect(":memory:" if os.environ.get("FORK_NO_RUNS_DB") else DB)   # run.py quick without --record: nothing of the run reaches the database file
         con.create_aggregate("consistent", 1, Consistent)
         return con
@@ -2615,7 +2615,7 @@ def merge_moe(args):
 assert merge_moe(["-np", "1", "--moe", "layer-major=0", "-lm", "pin", "--moe", "sim-vram=7065,sim-ram=25190"]) == ["-np", "1", "-lm", "pin", "--moe", "layer-major=0,sim-vram=7065,sim-ram=25190"]   # --pcs: the sim keys join a row's own --moe, one argument
 
 
-HOTMAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hotmaps")   # fork/hotmaps: one hot-map file per model (git-ignored, published as an asset of the latest release, dbsync.py)
+HOTMAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hotmaps")   # fork/hotmaps: one hot-map file per model (git-ignored, not published)
 DIAG_ENV = ("POOL_LIVE", "PERF_LEDGER", "GGML_CUDA_SCRATCH_CHECK")   # diagnostics recorded in a row's env (see cmd_cell's rec): ~10% decode for the scratch check on MiMo
 
 
@@ -7638,9 +7638,14 @@ def cmd_check(a):
 
 def cmd_publish(a):
     """run.py publish [--tree DIR] [--name NAME --notes FILE [--replace OLDTAG]]: pushes the tree's branch to the fork (remote neurall, explicit refspec, no force), and with --name tags the head
-    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first; runs.db and the hot maps move to the new release (dbsync.py). Never origin."""
+    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first: runs.db goes with the branch as fork/runs.db.xz (dbsync.py). Never origin."""
     tree = os.path.abspath(a.tree); here = os.path.dirname(os.path.abspath(__file__))
     br = _git(tree, "branch", "--show-current")
+    sys.path.insert(0, here); import dbsync   # runs.db goes with the branch (fork/runs.db.xz, replaced on every publish): a clone has it at once
+    dbsync.pack(os.path.join(tree, "fork"), sys.modules["runstats"].refresh)
+    subprocess.run(["git", "-C", tree, "add", "fork/runs.db.xz"], check=True)
+    if subprocess.run(["git", "-C", tree, "diff", "--cached", "--quiet"]).returncode:
+        subprocess.run(["git", "-C", tree, "commit", "-q", "-m", f"runs.db as of {time.strftime('%F %H:%M')} (fork/runs.db.xz, replaced on every publish)", "--", "fork/runs.db.xz"], check=True)
     for ref in [f"refs/heads/{br}:refs/heads/{br}"]:
         subprocess.run(["git", "-C", tree, "push", "neurall", ref], check=True)
     if not a.name:
@@ -7675,13 +7680,7 @@ def cmd_publish(a):
     up = tempfile.mkdtemp(prefix="pub-", dir=REL_OUT)   # the archives under their public names (hard links: no copy of 1.4 GB)
     for f in arch:
         os.link(os.path.join(REL_OUT, f), os.path.join(up, pub_name(f)))
-    prev = subprocess.run(gh + ["release", "view", "--json", "tagName", "-q", ".tagName"], capture_output=True, text=True).stdout.strip()   # the latest before this one
     subprocess.run(gh + ["release", "create", tag, "--title", f"b{b} {a.name}", "--notes-file", a.notes, "--latest"] + [os.path.join(up, pub_name(f)) for f in arch], check=True)
-    try:   # runs.db and the hot maps move to the new release (dbsync.py): a clone downloads them from the latest
-        sys.path.insert(0, here); import dbsync
-        print("publish: bench data " + ", ".join(dbsync.save(tag, prev, sys.modules["runstats"].refresh)) + f" on {tag}" + (f", off {prev}" if prev else ""), flush=True)
-    except subprocess.CalledProcessError as e:   # the release itself does not wait for the bench data
-        print(f"publish: the bench data upload FAILED ({e.stderr.strip()[:200] if e.stderr else e}); the release stands", flush=True)
     shutil.rmtree(up, ignore_errors=True)
     arch = [pub_name(f) for f in arch]
     # every published release is the default (user 2026-11-08: "make it default too. change publish code to do so always"): GitHub latest (above) and the
@@ -15990,7 +15989,7 @@ def _shared_state():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["evlog"]:   # its own argparse (evlog.py): options go through untouched
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.main(sys.argv[2:]); sys.exit(0)
-    if sys.argv[1:2] == ["db"]:   # the bench databases as assets of the bench-db pre-release (dbsync.py)
+    if sys.argv[1:2] == ["db"]:   # runs.db from fork/runs.db.xz (dbsync.py)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import dbsync; dbsync.main(sys.argv[2:]); sys.exit(0)
     if sys.argv[1:2] == ["fusewhy"]:   # the unfused gaps per model from the servers' fuse-why log (fusewhy.py)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fusewhy; fusewhy.main(sys.argv[2:]); sys.exit(0)
