@@ -859,7 +859,7 @@ static void test_range_async() {
                                    "ggml_rampool_shrink_fork(", "ggml_rampool_shrink_now_fork(", "ggml_rampool_trim_idle_fork(" }) {
             for (size_t at = mc.find(call); at != std::string::npos; at = mc.find(call, at + 1)) {
                 const size_t ls = mc.rfind('\n', at) + 1;
-                if (mc.compare(ls, 10, "extern \"C\"") == 0) { continue; }   // its declaration
+                if (mc.compare(ls, 10, "extern \"C\"") == 0 || mc.compare(ls, 13, "GGML_FORK_API") == 0) { continue; }   // its declaration
                 n_rp++;
                 const std::string f = fn_at(mc, at, body);
                 if (f != "rp_size_change") { bad += std::string(" ") + call + " in " + f; }
