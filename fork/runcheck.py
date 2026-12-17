@@ -1,6 +1,7 @@
 """The rows nobody may pass over (2026-11-30: 11 rows with no answer stayed ok, the quality judge had written no verdict, and the answers went unread).
 flags() says why a row needs a look; report() prints every row of a list with the end of its answer; a flagged row stays open until `run.py check --ack ID --cause ..`
 records why, and `run.py publish --name` refuses while a row of the day is open."""
+import runsdb   # runs.db as a chain of files under 100 MB (runsdb.py)
 import os, re, sqlite3, time
 
 LOOP_UNIQ4 = 0.7   # below it an answer repeats itself (this day's good rows: 0.8-1.0, its loops: 0.58-0.67)
@@ -46,7 +47,7 @@ def answer_end(outdir, rid, width=150):
 
 
 def _open(db):
-    con = sqlite3.connect(db, timeout=30)
+    con = runsdb.connect(db, timeout=30)
     con.execute("create table if not exists review(run_id integer primary key, cause text, ts text)")
     con.row_factory = sqlite3.Row
     return con

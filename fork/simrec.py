@@ -7,6 +7,7 @@
 #       teaches the auto row what it measured.
 #   run.py sim MODEL SIZE [-b BUILD]   (also `sim run MODEL SIZE`) replays them from stats.db alone (no model, no card)
 #   python3 -I fork/simrec.py test        the verdict rules' self-check
+import runsdb   # runs.db as a chain of files under 100 MB (runsdb.py)
 import collections, csv, json, os, re, sqlite3, statistics as st, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -79,7 +80,7 @@ def simrec_cmd(argv, resolve_build, run_list_detached):
     rows, bad = select(list_rows(), words)
     if bad:
         sys.exit(f"sim rec: {', '.join(bad)} names no model or size of {LIST}")
-    con = sqlite3.connect(f'file:{DB}?mode=ro', uri=True)
+    con = runsdb.connect(f'file:{DB}?mode=ro', uri=True)
     done, part = complete_cells(con, build, rows)
     con.close()
     print(f"sim rec on {build}: {len(rows)} rows, {len(done)} complete in stats.db, {len(part)} to run")
@@ -156,7 +157,7 @@ def runsim_cmd(argv):
     if bad or len(ms) != 1 or len(zs) != 1:
         sys.exit(f"usage: run.py sim MODEL SIZE [-b BUILD]  (one model of {sorted({r['m'] for r in list_rows()})}, one size of {sorted({r['size'] for r in list_rows()})})")
     m, z = ms.pop(), zs.pop()
-    con = sqlite3.connect(f'file:{DB}?mode=ro', uri=True)
+    con = runsdb.connect(f'file:{DB}?mode=ro', uri=True)
     if not build:   # the newest recording of this model and size
         r = con.execute("SELECT build FROM stats WHERE tag LIKE ? ORDER BY rowid DESC LIMIT 1", (f'%-sr-{m}-auto-{z}',)).fetchone()
         if not r:
@@ -183,7 +184,7 @@ def runsim_cmd(argv):
     # the power limit each row ran under (runs.db pl, set by run.py): busy draw is no proof, a link-bound path draws less under the same cap
     pls = {}
     try:
-        rcon = sqlite3.connect(RUNS_DB)
+        rcon = runsdb.connect(RUNS_DB)
         for r in rows:
             if r['name'] in done:
                 pls[r['strat']] = sorted({p for (p,) in rcon.execute("SELECT DISTINCT pl FROM runs WHERE campaign LIKE ?", (f"{build}-{r['name']}-%",)) if p})

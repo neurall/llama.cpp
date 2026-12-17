@@ -42,6 +42,7 @@ import struct
 import argparse, atexit, math, csv, functools, glob, hashlib, io, json, os, random, re, shlex, shutil, signal, statistics, subprocess, sys, threading, time, urllib.request, urllib.error
 
 import types, collections, tempfile
+import runsdb   # runs.db as a chain of files under 100 MB, queried as one (runsdb.py)
 __file__ = os.path.realpath(__file__)   # `run` is a symlink (~/.local/bin/run -> this file): every path beside the script (cfg, prompts, runs, models.ini) is found from its real place
 
 
@@ -895,9 +896,7 @@ consistent best = the highest value that at least two runs agree on within 5% (a
                 if sum(1 for y in xs if y >= 0.95 * x) >= 2: return x
             return statistics.median(xs)
     def connect():
-        if not os.environ.get("FORK_NO_RUNS_DB"):
-            sys.path.insert(0, HERE); import dbsync; dbsync.ensure("runs.db")   # a fresh clone: runs.db from fork/runs.db.xz
-        con = sqlite3.connect(":memory:" if os.environ.get("FORK_NO_RUNS_DB") else DB)   # run.py quick without --record: nothing of the run reaches the database file
+        con = runsdb.connect(":memory:" if os.environ.get("FORK_NO_RUNS_DB") else DB)   # run.py quick without --record: nothing of the run reaches the database file
         con.create_aggregate("consistent", 1, Consistent)
         return con
     NUMERIC = {"p_met", "p_unmet", "p_pending", "p_admit_free", "p_admit_evict", "p_d_admit", "p_d_margin", "p_d_budget", "p_d_victim", "p_d_big", "p_d_dup", "p_regret", "p_ev_unpaid", "p_ev_zero", "n_cell", "tps_min", "tps_med", "tps_max", "pp_min", "pp_med", "pp_max", "tps", "pp", "hit", "ppl", "spp", "n_gen", "bno", "rep", "seed", "ready_s", "load_s", "wall_s", "prompt_s", "gen_s", "ev_mean_hits_fast", "ev_mean_hits_slow", "ev_zero_pct_fast", "ev_zero_pct_slow", "ev_ge4_pct_fast", "ev_ge4_pct_slow", "life_fast", "life_slow", "ddr_util", "up_overlap_pct", "cpu_slow_pct", "lead_end0", "lead_end1", "up_ms_fast", "up_ms_slow", "up_gbs_fast", "up_gbs_slow", "link_gbs_cuda0", "link_gbs_cuda1", "up_fast", "up_slow", "mib_fast", "mib_slow", "busy_fast_ms", "busy_slow_ms", "up_ms_expert", "up_gbs_eff", "pcie_h2d_gb", "pcie_h2d_peak_gbs", "pcie_h2d_avg_gbs", "pcie_d2h_gb", "vram_mib", "pm_queue", "pm_copy", "pm_d1", "pm_d2", "pm_d3", "pm_d4p", "pred_n", "pred_mib", "swap_mib", "pred_busy_ms", "swap_busy_ms", "admit_end", "rss_kb", "major_faults", "uploads", "evictions", "up_mib", "ddr_gbs", "pcie_gbs",
@@ -968,7 +967,7 @@ consistent best = the highest value that at least two runs agree on within 5% (a
         if not text: return
         import zlib
         bi = build_info(build)
-        con = sqlite3.connect(":memory:" if os.environ.get("FORK_NO_RUNS_DB") else STATS_DB)
+        con = runsdb.connect(":memory:" if os.environ.get("FORK_NO_RUNS_DB") else STATS_DB)
         con.execute("CREATE TABLE IF NOT EXISTS stats (ts TEXT, hw TEXT, build TEXT, [commit] TEXT, branch TEXT, patch TEXT, test TEXT, tag TEXT, args TEXT, log BLOB)")
         con.execute("CREATE TABLE IF NOT EXISTS sources (commit_ TEXT, patch TEXT, diff BLOB, PRIMARY KEY (commit_, patch))")
         cur = con.execute("INSERT INTO stats VALUES (?,?,?,?,?,?,?,?,?,?)", (ts, hw, build, bi.get("commit", ""), bi.get("branch", ""), bi.get("patch", ""), test, tag, args, zlib.compress(text.encode(), 9)))
@@ -1015,8 +1014,9 @@ consistent best = the highest value that at least two runs agree on within 5% (a
         return cols, rows
     def load():
         keep = {}   # tables the CSV does not hold (stats logs and the sources of their builds) survive the rebuild
+        if runsdb.parts(DB): sys.exit("runlog load: runs.db is a chain of files (runsdb.py); a rebuild from the CSV would duplicate the older files' rows")
         if os.path.exists(DB):
-            old = sqlite3.connect(DB)
+            old = runsdb.connect(DB)
             for t in ("stats", "sources"):
                 if old.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (t,)).fetchone():
                     keep[t] = (old.execute(f"SELECT sql FROM sqlite_master WHERE name = '{t}'").fetchone()[0], old.execute(f"SELECT * FROM {t}").fetchall())
@@ -1079,7 +1079,7 @@ consistent best = the highest value that at least two runs agree on within 5% (a
             print("  ".join(str("" if v is None else v).ljust(w[i]) for i, v in enumerate(r)))
     def import_old(path, apply=False):
         """one-shot: runs of the old perf.db (fork/bench/archive/perf-2026-09-30.db, the database before the CSV) that the CSV does not have yet are appended to the CSV (campaign 'perf-db'); the old tune_log lines and campaign notes go into tables of runs.db"""
-        old = sqlite3.connect(path); old.row_factory = sqlite3.Row
+        old = runsdb.connect(path); old.row_factory = sqlite3.Row
         with open(CSV, newline="") as f:
             rd = csv.DictReader(f); cols = rd.fieldnames; have = list(rd)
         def key(ts, b, t, tps):
@@ -1100,7 +1100,7 @@ consistent best = the highest value that at least two runs agree on within 5% (a
         return out
 
     def attach_old(con, path):
-        old = sqlite3.connect(path)
+        old = runsdb.connect(path)
         con.execute("DROP TABLE IF EXISTS tune_log"); con.execute("CREATE TABLE tune_log (run_ts TEXT, run_build TEXT, tag TEXT, line TEXT)")
         for run_id, tag, line in old.execute("SELECT run_id, tag, line FROM tune_log"):
             r = old.execute("SELECT ts, build FROM runs WHERE id = ?", (run_id,)).fetchone() or (None, None)
@@ -2095,7 +2095,7 @@ _PF_POS = {}   # server log -> how much of it the previous row already read (pro
 def store_cell_time(build, model, test, hw, since, el, prompt_s=None, gen_s=None):
     """the cell's real time as the screen showed it (start of the cell to its end: server start, load, the requests, the teardown) into wall_s of its rows, so -nrt and later tables show the same time (the rows hold what the cell process knew: load + requests)"""
     import sqlite3
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
     if prompt_s is not None and "prompt_s" not in [r[1] for r in c.execute("pragma table_info(runs)")]:
         for k in ("prompt_s", "gen_s"): c.execute(f"ALTER TABLE runs ADD COLUMN {k} REAL")
     c.execute("UPDATE runs SET wall_s=?" + (", prompt_s=?, gen_s=?" if prompt_s is not None else "") + " WHERE hw=? AND build=? AND model=? AND test=? AND ts>=?", (round(el, 1), *((round(prompt_s, 1), round(gen_s, 1)) if prompt_s is not None else ()), hw, build, os.path.basename(model), test, time.strftime("%F %T", time.localtime(since - 5))))
@@ -2112,7 +2112,7 @@ def store_gains(rec, build, model, test, hw, since):
     else: st = rec.get("st")
     if not st or not t: return
     gt = t / st["t"] if st.get("t") else None; gp = p / st["p"] if p and st.get("p") else None
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
     c.execute("UPDATE runs SET gain_t=?, gain_pp=?, stock_id=?, stock_bno=? WHERE hw=? AND build=? AND model=? AND test=? AND ts>=?",
               (gt, gp, str(st.get("sid") or ""), str(st.get("sb") or ""), hw, build, os.path.basename(model), test, time.strftime("%F %T", time.localtime(since - 5))))
     c.commit(); c.close()
@@ -2241,7 +2241,7 @@ def cmd_nsys(a):
     db = re.sub(r"\.nsys-rep$", "", rep) + ".sqlite"
     if not os.path.exists(db) or os.path.getmtime(db) < os.path.getmtime(rep):
         subprocess.run(["nsys", "export", "--type", "sqlite", "--force-overwrite", "true", "-o", db, rep], check=True, stdout=subprocess.DEVNULL)
-    c = sqlite3.connect(db)
+    c = runsdb.connect(db)
     names = dict(c.execute("select id, value from StringIds"))
     K = c.execute("select start, end, deviceId, streamId, shortName from CUPTI_ACTIVITY_KIND_KERNEL order by start").fetchall()
     M = c.execute("select start, end, deviceId, streamId, copyKind, bytes from CUPTI_ACTIVITY_KIND_MEMCPY order by start").fetchall()
@@ -2547,7 +2547,7 @@ def best_state_snap(model, test, name):
     import sqlite3
     """(snapshot dir, campaign, decode t/s, date) of the fastest stored run whose snapshot still exists: this cell's own runs first, then any of the model with the same prompt test"""
     try:
-        c = sqlite3.connect(f"file:{RUNS_DB}?mode=ro", uri=True)
+        c = runsdb.connect(f"file:{RUNS_DB}?mode=ro", uri=True)
         q = "SELECT state_snap, campaign, tps, substr(ts,1,16) FROM runs WHERE state_snap IS NOT NULL AND tps > 0 AND ok = '1' AND CAST(n_gen AS INTEGER) >= 512 AND model LIKE ?" + OURS_SQL.replace("%", "%%") + " %s ORDER BY tps DESC"   # our passed rows only: a strata row's state or a failed run's is not a gainer start
         mb = "%" + os.path.basename(model)
         for extra, args in ((" AND campaign LIKE ?", (mb, f"%-{test}")),):   # the model's fastest with this prompt, any cell name (user 2026-12-09 "best learned hotmaps per model": mimo-i took its own 45.7 state over cell mimo's 47.9)
@@ -2575,7 +2575,7 @@ def state_snapshot(args, build):
         st, dirs = state_paths(args)
     base = os.path.join(SNAP_DIR, os.path.basename(MODEL).split(".gguf")[0])
     try:
-        used = {r[0] for r in sqlite3.connect(RUNS_DB).execute("SELECT DISTINCT state_snap FROM runs WHERE state_snap IS NOT NULL")}
+        used = {r[0] for r in runsdb.connect(RUNS_DB).execute("SELECT DISTINCT state_snap FROM runs WHERE state_snap IS NOT NULL")}
         for d in glob.glob(os.path.join(base, "*")):
             if d not in used: shutil.rmtree(d, ignore_errors=True)
     except sqlite3.Error:
@@ -2594,7 +2594,7 @@ def snap_if_best(model, test, args, hw, tps):
     import sqlite3
     if not STATE_SNAP["v"] or not tps: return None
     try:
-        r = sqlite3.connect(RUNS_DB).execute("SELECT max(tps) FROM runs WHERE model=? AND test=? AND args=? AND hw=?", (model, test, args, hw)).fetchone()
+        r = runsdb.connect(RUNS_DB).execute("SELECT max(tps) FROM runs WHERE model=? AND test=? AND args=? AND hw=?", (model, test, args, hw)).fetchone()
     except sqlite3.Error:
         return STATE_SNAP["v"]
     return STATE_SNAP["v"] if r[0] is None or float(tps) > float(r[0]) else None
@@ -4837,7 +4837,7 @@ def judge_build_line(row):
     """what is known about this build, said at each of its rows: rows called nonsense, and no long prompt answer judged good yet (the gather mask of 2026-11-01 broke only answers above the sparse gate, short rows looked fine)"""
     if str(row.get("build")).startswith("stock"): return
     import sqlite3
-    con = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"), timeout=60)
+    con = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"), timeout=60)
     try:
         v = con.execute("select judge, note from runs where build=? and judge is not null", (row.get("build"),)).fetchall()
     except sqlite3.Error:
@@ -4884,9 +4884,7 @@ def judge_sync(con):
     here = os.path.dirname(os.path.abspath(__file__))
     remote = f"{host}:/{root.replace(chr(92), '/')}/judge"   # scp wants N:/dev/fork; cmd below wants backslashes
     with tempfile.TemporaryDirectory() as d:
-        snap = sqlite3.connect(os.path.join(d, "runs.db.tmp"))
-        con.backup(snap)
-        snap.close()
+        runsdb.backup(con, os.path.join(d, "runs.db.tmp"))   # the whole chain as one file
         def scp(*a):   # W10 under a build accepts the connection and then stalls: a run list waited 11 minutes here (2026-12-10)
             try:
                 return subprocess.run(["scp", "-q", "-o", "ConnectTimeout=5", *a], capture_output=True, text=True, timeout=60)
@@ -5136,7 +5134,7 @@ def judge_start_free():
         judge_local_start(auto=False)
         if not w10_run_going():
             import sqlite3
-            con = sqlite3.connect(RUNS_DB, timeout=60); judge_sync(con); con.commit(); con.close()   # the new rows and judge_w10.py to W10 first
+            con = runsdb.connect(RUNS_DB, timeout=60); judge_sync(con); con.commit(); con.close()   # the new rows and judge_w10.py to W10 first
     except (Exception, SystemExit) as e:
         print(f"judge: not started: {str(e)[:200]}", flush=True)
 
@@ -5200,7 +5198,7 @@ def judge_local_loop(a):
                     time.sleep(3)
                 say("server up" if judge_w10.server_up(url) else "server did not come up")
                 continue
-            con = sqlite3.connect(db, timeout=60)
+            con = runsdb.connect(db, timeout=60)
             done = seen | {r[0] for r in con.execute("select rowid from runs where judge is not null" + (" and judge not like 'nonsense%no second opinion%'" if second else ""))}   # a lone "nonsense" gets its second reading here
             todo = judge_w10.queue(con, done, readme)
             say(f"{len(todo)} rows to read")
@@ -5247,7 +5245,7 @@ def cmd_judge(a):
         return
     import sqlite3
     db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")
-    con = sqlite3.connect(db, timeout=60)
+    con = runsdb.connect(db, timeout=60)
     if "judge" not in [r[1] for r in con.execute("PRAGMA table_info(runs)")]: con.execute('ALTER TABLE runs ADD COLUMN "judge" TEXT')
     if a.sync: judge_sync(con); judge_w10_start()
     q = "select rowid, ts, build, test, model, tps, pp from runs where "
@@ -5279,7 +5277,7 @@ def history_line(row, test, hw):
         db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")
         if os.environ.get("FORK_NO_RUNS_DB") or not os.path.exists(db):
             return   # no run log on this machine (or run.py quick): no comparison line, and no empty database file created by a read
-        con = sqlite3.connect(db, timeout=10)
+        con = runsdb.connect(db, timeout=10)
         stem = re.sub(r"-0000\d-of-0000\d", "", model_name().split(" ")[0]).removesuffix(".gguf")
         q = "SELECT tps, n_gen, out_chars FROM runs WHERE stem = ? AND test = ? AND hw = ? AND ok = 1 AND COALESCE(loop, 0) = 0 AND tps > 0 AND ts < ?"
         rows = con.execute(q, (stem, test, hw, row["ts"])).fetchall()
@@ -5452,7 +5450,7 @@ def save_output_file(ts, build, test, model, rid=None):
     that cites the id; returns the path or None (no stored answer). rid given: that row, else the row of ts + build + test + model."""
     import sqlite3
     try:
-        con = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        con = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         q = "select rowid, ts, build, test, model, tps, pp, n_gen, args, pl, start_ts from runs where "
         r = con.execute(q + "rowid=?", (rid,)).fetchone() if rid else con.execute(q + "ts=? and build=? and test=? and model=? order by rowid desc limit 1", (ts, build, test, model)).fetchone()
         if not r: return None
@@ -7638,14 +7636,14 @@ def cmd_check(a):
 
 def cmd_publish(a):
     """run.py publish [--tree DIR] [--name NAME --notes FILE [--replace OLDTAG]]: pushes the tree's branch to the fork (remote neurall, explicit refspec, no force), and with --name tags the head
-    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first: runs.db goes with the branch as fork/runs.db.xz (dbsync.py). Never origin."""
+    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first: runs.db goes with the branch as its chain of files (runsdb.py). Never origin."""
     tree = os.path.abspath(a.tree); here = os.path.dirname(os.path.abspath(__file__))
     br = _git(tree, "branch", "--show-current")
-    sys.path.insert(0, here); import dbsync   # runs.db goes with the branch (fork/runs.db.xz, replaced on every publish): a clone has it at once
-    dbsync.pack(os.path.join(tree, "fork"), sys.modules["runstats"].refresh)
-    subprocess.run(["git", "-C", tree, "add", "fork/runs.db.xz"], check=True)
-    if subprocess.run(["git", "-C", tree, "diff", "--cached", "--quiet"]).returncode:
-        subprocess.run(["git", "-C", tree, "commit", "-q", "-m", f"runs.db as of {time.strftime('%F %H:%M')} (fork/runs.db.xz, replaced on every publish)", "--", "fork/runs.db.xz"], check=True)
+    c = runsdb.connect(RUNS_DB, timeout=60); sys.modules["runstats"].refresh(c); c.commit(); c.close()   # the statistics of new records current in the published files
+    ch = runsdb.publish(os.path.join(tree, "fork"))   # runs.db goes with the branch as its chain of files under 100 MB: only new or changed files
+    if ch:
+        subprocess.run(["git", "-C", tree, "add", "-A", "--", *[f"fork/{n}" for n in ch]], check=True)
+        subprocess.run(["git", "-C", tree, "commit", "-q", "-m", f"runs.db as of {time.strftime('%F %H:%M')}: {', '.join(ch)} (runsdb.py chain)", "--", *[f"fork/{n}" for n in ch]], check=True)
     for ref in [f"refs/heads/{br}:refs/heads/{br}"]:
         subprocess.run(["git", "-C", tree, "push", "neurall", ref], check=True)
     if not a.name:
@@ -8255,7 +8253,7 @@ def build_more(samples, t_last_start, now, mem_avail, need):
 def build_past_rows():
     """(archs, machine, wall_s, overlap_s) of every ok build cell in runs.db (the overlap from the row's note)"""
     import sqlite3
-    try: q = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select args, hw, wall_s, note from runs where test = 'build' and okf = 1 and cast(wall_s as real) > 0").fetchall()
+    try: q = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select args, hw, wall_s, note from runs where test = 'build' and okf = 1 and cast(wall_s as real) > 0").fetchall()
     except sqlite3.Error: return []
     return [(build_archs(a), h, float(w), float(m.group(1)) if (m := re.search(r"overlap (\d+) s", nt or "")) else 0.0) for a, h, w, nt in q]
 
@@ -8496,7 +8494,7 @@ def devbuilds_prune(new):
     try:   # builds with a run in the last 24 h stay: the pin_views build removed rel_ernie7 (newest rel_ was the release package rel_ernie7_rel), and the
         # gate that followed failed 5 cells on a missing llama-server (2026-11-30)
         import sqlite3
-        con = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        con = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         kb += [r[0] for r in con.execute("select distinct build from runs where ts > datetime('now', 'localtime', '-1 day')")]
     except Exception: pass
     kb += [n for n, mt, isd, _ in ents if isd and time.time() - mt < 6 * 3600]   # built in the last 6 h: its list may still wait in a queue (2026-11-30: each queued build removed the one before it, 6 lists ran nothing)
@@ -8798,7 +8796,7 @@ def cell_rows(campaign, t0, outfile=None):
     """(ok, loop) of every row the cell stored in runs.db since t0, and the note of its first failed row"""
     import sqlite3
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         rs = c.execute("select ok, loop, note from runs where campaign=? and ts>=? order by ts, rowid", (campaign, time.strftime("%F %T", time.localtime(t0 - 2)))).fetchall()
     except sqlite3.Error: return [], ""
     out = ""
@@ -8829,7 +8827,7 @@ def cell_expect_1(model, test, n, build, warm=True):
     try:
         import sqlite3
         from datetime import datetime
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); n = int(n or 1)
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); n = int(n or 1)
         gen = ALIAS_TOKENS.get(test); test = ALIASES.get(test, test)   # an alias (pf12k1k) is stored under its test (pf12k); only runs with about its answer length count
         gq = " and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else ""
         f = lambda t: datetime.strptime(t, "%Y-%m-%d %H:%M:%S").timestamp()
@@ -9465,7 +9463,7 @@ def gen_expect(model, test):
     """(median generated tokens, median prompt tokens) of this model's and test's earlier runs in runs.db, None for what has no history."""
     try:
         import sqlite3
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         gen = ALIAS_TOKENS.get(test); test = ALIASES.get(test, test)
         q = "select n_gen, note from runs where model=? and test=? and ok=1 and n_gen>0%s order by start_ts desc limit 20"
         rows = c.execute(q % (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else ""), (os.path.basename(model), test)).fetchall() or c.execute(q % "", (os.path.basename(model), test)).fetchall()
@@ -9492,7 +9490,7 @@ def dec_rate(model, test):
     try:
         import sqlite3
         gen = ALIAS_TOKENS.get(test); test = ALIASES.get(test, test)
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         q = "select tps from runs where model=? and test=? and ok=1 and tps>0%s order by start_ts desc limit 20"
         rows = c.execute(q % (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else ""), (os.path.basename(model), test)).fetchall() or c.execute(q % "", (os.path.basename(model), test)).fetchall()
         return statistics.median(r[0] for r in rows) if rows else None
@@ -9749,7 +9747,7 @@ def best_ref(model, test):
     if key not in _BEST_REF:
         try:
             import sqlite3
-            c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+            c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
             q = "select coalesce(%s_max, %s), build from runs where model=? and test=? and ok=1 and coalesce(loop,'0') in ('0','') and coalesce(%s_max, %s)>0" + (" and pl=?" if pl else "") + " order by 1 desc limit 1"
             a = (model, ALIASES.get(test, test)) + ((pl,) if pl else "")
             pp = c.execute(q % (("pp",) * 4), a).fetchone(); tg = c.execute(q % (("tps",) * 4), a).fetchone()
@@ -9887,7 +9885,7 @@ def older_gainers(model, test, cur_bno, st, gm, limit=2, min_bno=None, gen=None,
     import sqlite3
     if not model or not test or not st or not str(cur_bno).isdigit(): return []
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         rows = c.execute("select coalesce(nullif(\"commit\",''), build), bno, tps, pp, start_ts, rowid from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + pair_sql(c, st.get("sid")) + " and bno<? and bno>=? and coalesce(env,'') not like '%warmpass%' and n_gen between ? and ?",
                          (os.path.basename(model), ALIASES.get(test, test), int(cur_bno), OLDER_MIN_BNO if min_bno is None else min_bno, (gen or ALIAS_TOKENS.get(test) or 0) // 2, (gen or ALIAS_TOKENS.get(test) or 10**9) * 2)).fetchall()
     except sqlite3.Error: return []
@@ -9914,7 +9912,7 @@ def older_gainers(model, test, cur_bno, st, gm, limit=2, min_bno=None, gen=None,
 def hw_label(rid):
     """the RAM of the machine that made runs.db row rid, from its hardware line (`[256g ddr4 ...`): "256"; "" when the row has none"""
     import sqlite3
-    try: r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select hwline from runs where rowid=?", (rid,)).fetchone()
+    try: r = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select hwline from runs where rowid=?", (rid,)).fetchone()
     except sqlite3.Error: r = None
     m = re.match(r"\[(\d+)g", (r[0] or "") if r else "")
     return m.group(1) if m else ""
@@ -9956,7 +9954,7 @@ def best_gainer(model, test, all_hw=True, gen=None, args=None, gpus=None, min_bn
 def era_label(hf):
     """the RAM of a hardware state (a row filter of best_gainer) from the newest row of it that has a hardware line: "128"; "" when none has"""
     import sqlite3
-    try: r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select hwline from runs where coalesce(hwline,'') like '[%'" + hf + " order by ts desc limit 1").fetchone()
+    try: r = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select hwline from runs where coalesce(hwline,'') like '[%'" + hf + " order by ts desc limit 1").fetchone()
     except sqlite3.Error: r = None
     m = re.match(r"\[(\d+)g", r[0] if r else "")
     return m.group(1) if m else ""
@@ -9969,7 +9967,7 @@ def passes_save(model, test, build):
     rows = [r[1] for r in SPLIT_PASSES.get("rows", []) if r[1].get("cards")]
     if not rows or not model or str(build).startswith("stock"): return
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         c.execute("create table if not exists passes (ts text, hw text, model text, test text, build text, k int, tokens int, expert_tokens int, us_tok real, wait_pct real)")
         hw = (HWF[0].split("'")[1] if "'" in HWF[0] else "")
         for k, b in enumerate(rows, 1):
@@ -9998,7 +9996,7 @@ def prompt_passes_save(model, test, build):
         rows.append((call, int(k), int(n), int(tok), float(sec), int(tps), None if hit is None else int(hit), None if ask is None else int(ask), None if fnd is None else int(fnd), None if wr is None else int(wr)))
     if not rows: return
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         c.execute("create table if not exists prompt_passes (ts text, hw text, model text, test text, build text, call int, k int, n int, tokens int, secs real, tps int, hit_pct int, asked int, found int, other_card_pct int)")
         hw = (HWF[0].split("'")[1] if "'" in HWF[0] else "")
         ts = time.strftime("%F %T")
@@ -10011,7 +10009,7 @@ def pass_best_us(model, test, build, tokens):
     """best (smallest) time per token among the 5 earlier passes of this model and test on this machine, other builds of ours, closest to `tokens` in pass size (no size window to guess); None without history"""
     import sqlite3
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         r = c.execute("select min(us_tok) from (select us_tok from passes where model=? and test=? and build!=?" + HWF[0] + " order by abs(tokens - ?) limit 5)", (os.path.basename(model), ALIASES.get(test, test), str(build), int(tokens))).fetchone()
         return r[0] if r and r[0] else None
     except sqlite3.Error: return None
@@ -10028,7 +10026,7 @@ def pass_curves(model, build):
     if key in PASS_CURVES: return PASS_CURVES[key]
     out = []
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         runs, last = {}, {}
         for b, test, k, tok, us in c.execute("select build, test, k, tokens, us_tok from passes where model=? and build!=? and build not like 'stock%' and build not like 'strata%'" + HWF[0] + " order by rowid", key[:2]):
             if (b, test) not in runs or k <= last[(b, test)]: runs[(b, test, len(runs))] = runs.pop((b, test), None) or []   # k restarts at 1: the next run of the cell
@@ -10062,7 +10060,7 @@ def run_tokens(rid):
     """(prompt tokens, answer tokens, power limits) of one runs.db row, (None, None, "") when it has none"""
     import sqlite3
     try:
-        r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select note, n_gen, pl from runs where rowid=?", (rid,)).fetchone()
+        r = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select note, n_gen, pl from runs where rowid=?", (rid,)).fetchone()
     except sqlite3.Error: return None, None, ""
     if not r: return None, None, ""
     m = re.search(r"prompt_n=(\d+)", r[0] or "")
@@ -10075,7 +10073,7 @@ def best_by_time(model, build, mix=None, args=None, like_rid=None):
     import sqlite3
     if not model or not build: return None
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         rows = c.execute("select tps, pp, build, n_gen, note, pl, bno, rowid, args from runs where model=? and build not like 'stock%' and build not like 'strata%' and build!=? and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null and pp is not null and note like '%prompt_n=%'" + HWF[0] + " and coalesce(env,'') not like '%warmpass%'"
                          " and not (coalesce(out_chars,'') != '' and coalesce(n_gen,0) > 0 and cast(out_chars as integer) * 2 < n_gen)", (os.path.basename(model), str(build))).fetchall()
     except sqlite3.Error: return None
@@ -10119,7 +10117,7 @@ def best_prev(model, test, build, asked=0):
     import sqlite3
     if not model or not test or not build: return None
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         gen = asked or ALIAS_TOKENS.get(test) or 0   # the answer length the cell asked for (pf60k1k cells ask 64), else the alias's
         # every earlier run of the prompt: its prompt speed does not depend on the answer length (MiMo's only 60k rows asked 1024 tokens: "vs best pp" stayed empty
         # for a 64-token cell); the decode speed is compared only within about the same answer length (a longer answer decodes at a longer context)
@@ -10179,7 +10177,7 @@ def pair_sql(c, rowid=None, model=None, test=None, build=None):
 
 def _pair_sql_check():
     import sqlite3
-    c = sqlite3.connect(":memory:"); c.execute("create table runs(model, test, build, ts, hw, pl, gpu_log, args, env, repro)")
+    c = runsdb.connect(":memory:"); c.execute("create table runs(model, test, build, ts, hw, pl, gpu_log, args, env, repro)")
     two, one = "gpu0: util_avg=50% | gpu1: util_avg=51% | cpu: x", "gpu0: util_avg=91% | cpu: x"
     rows = [("ref", "pc1", "280+280", two, ""), ("same", "pc1", "280+280", two, "-np 1"), ("night", "pc1", "100+100", two, ""), ("onecard", "pc1", "280+280", one, ""),
             ("dev0", "pc1", "280+280", two, "-np 1 -dev CUDA0"), ("w10", "pc3", "280+280", two, ""), ("nolog", "pc1", "280+280", "", "")]
@@ -10205,7 +10203,7 @@ def ours_reference(model, test, stock_build=None, name=None, extra="", args=""):
     """our newest run (build of ours with the newest run of this model and test, about the same answer length): {t, p, id, bno, date} best runs (the result lines show the best run of a cell, not the median) and the id of its last run; None when there is none.
     Only full-machine runs (OURS_REF_PLAIN) at the power limits of stock_build's newest row of the model and test (2026-12-14: stock qwen36-i at 280 W showed ours as the 8 GB simulated cell at 100 W night, 0.17x)"""
     import sqlite3
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); mo = os.path.basename(model); t = ALIASES.get(test, test); gen = ALIAS_TOKENS.get(test)
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); mo = os.path.basename(model); t = ALIASES.get(test, test); gen = ALIAS_TOKENS.get(test)
     w0 = (" and n_gen between %d and %d" % (gen // 2, gen * 2) if gen else "") + pair_sql(c, model=model, test=test, build=stock_build)
     own, fb = cell_rows_sql(name, test, extra, args)
     o = None
@@ -10221,7 +10219,7 @@ def ours_reference(model, test, stock_build=None, name=None, extra="", args=""):
 def known_gain(model, test):
     """overall gain (geometric mean of decode and prompt gain) of the newest build of ours over the newest official stock row, both from runs.db; 0 when either is missing"""
     import sqlite3
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); mo = os.path.basename(model); t = ALIASES.get(test, test); gen = ALIAS_TOKENS.get(test)
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); mo = os.path.basename(model); t = ALIASES.get(test, test); gen = ALIAS_TOKENS.get(test)
     st = c.execute("select tps, pp, rowid from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + stock_arm_sql() + HWF[0] + stock_gen_sql(gen) + " order by ts desc limit 1", (mo, t)).fetchone()
     PLK = pair_sql(c, st[2]) if st else ''   # ours on the stock row's machine, power limits and card count
     ours = c.execute("select build, max(ts) from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1" + cut_rows_sql() + " and tps is not null" + HWF[0] + PLK + " group by build order by max(ts) desc limit 1", (mo, t)).fetchone()
@@ -10241,7 +10239,7 @@ def ppl_pair(model, bno):
     if key in _PPL_CACHE: return _PPL_CACHE[key]
     res = ""
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         def newest(where, args):
             r = c.execute(f"select start_ts, build from ppl_chunks where model=? and {where} order by start_ts desc limit 1", (key[0],) + args).fetchone()
             return r and [v for _, v in c.execute("select chunk, cum_ppl from ppl_chunks where model=? and start_ts=? and build=? order by chunk", (key[0], r[0], r[1]))]
@@ -10259,9 +10257,9 @@ def run_times(rid):
     """(seconds the run took, `l 44s` load text) of runs.db row rid, from its wall_s and load_s; (None, "") when not recorded"""
     import sqlite3
     try:
-        r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select wall_s, load_s, prompt_s, gen_s from runs where rowid=?", (rid,)).fetchone()
+        r = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select wall_s, load_s, prompt_s, gen_s from runs where rowid=?", (rid,)).fetchone()
     except sqlite3.Error:
-        try: r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select wall_s, load_s, null, null from runs where rowid=?", (rid,)).fetchone()   # a db from before the prompt_s / gen_s columns
+        try: r = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select wall_s, load_s, null, null from runs where rowid=?", (rid,)).fetchone()   # a db from before the prompt_s / gen_s columns
         except sqlite3.Error: r = None
     if not r or not r[0]: return None, ""
     def fnum(v):   # 95 rows (19567-20272) hold prompt_s / gen_s as text: written before the two were numeric columns of runlog
@@ -10270,7 +10268,7 @@ def run_times(rid):
     lv, ps, gs = fnum(r[1]), fnum(r[2]), fnum(r[3])
     if not lv:   # a repeat on a kept server loads nothing: show the load of the cell's first run (same build, model and test, started before it)
         try:
-            q = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute(
+            q = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute(
                 "select b.load_s from runs a join runs b on b.build=a.build and b.model=a.model and b.test=a.test and b.rowid<a.rowid and b.load_s>0 "
                 "and b.rowid>=a.rowid-3 where a.rowid=? order by b.rowid desc limit 1", (rid,)).fetchone()
             if q: lv = fnum(q[0])
@@ -10283,7 +10281,7 @@ def stock_flag(rid):
     """True when the stored run `rid` fell back to stock placement (note starts with 'STOCK:'): the table shows a yellow STOCK (user 2026-12-05: not a failure, a gap)"""
     import sqlite3
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         r = c.execute("select note from runs where rowid=?", (rid,)).fetchone() if rid else None
         return bool(r and str(r[0] or "").startswith("STOCK:"))
     except sqlite3.Error:
@@ -10294,7 +10292,7 @@ def loop_flag(rid):
     """True when the stored run `rid` (runs.db rowid) has a detected repetition loop (loop=1): the table shows LOOP next to FAIL, and its numbers are not comparable"""
     import sqlite3
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         r = c.execute("select loop from runs where rowid=?", (rid,)).fetchone() if rid else None
         return bool(r and str(r[0]) == "1")
     except sqlite3.Error:
@@ -10305,7 +10303,7 @@ def cut_tag(*ids):
     """-stl / -cut / "" on a table's cell name when its shown numbers come from a cut run (runcheck.cut_suffix, from the stored notes: old rows too); display only"""
     import sqlite3
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         notes = [(c.execute("select note from runs where rowid=?", (i,)).fetchone() or [None])[0] for i in ids if i]
     except sqlite3.Error: return ""
     return __import__("runcheck").cut_suffix_of(notes)
@@ -10314,7 +10312,7 @@ def cut_tag(*ids):
 def out_len(ours_id, stock_id):
     """`843/345`: tokens of the answer of our run / of the stock run (runs.db n_gen); the asked length is in the prompt column"""
     import sqlite3
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
     def n(i):
         try: r = c.execute("select n_gen from runs where rowid=?", (i,)).fetchone() if i else None
         except sqlite3.Error: r = None
@@ -10337,7 +10335,7 @@ def gpus_used(i):
     import sqlite3
     if not i: return ""
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         have = {x[1] for x in c.execute("pragma table_info(runs)")}
         r = c.execute(f"select pf_all, pf_gpus, cmd{', par_gpus' if 'par_gpus' in have else ''} from runs where rowid=?", (i,)).fetchone()
     except sqlite3.Error: r = None
@@ -10349,7 +10347,7 @@ def run_id(campaign):
     """runs.db rowid of the newest ok run of a campaign (the id of `run out ID`), None when there is none"""
     import sqlite3
     try:
-        r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select rowid from runs where campaign=? and cast(ok as integer)=1" + cut_rows_sql() + " order by ts desc, rowid desc limit 1", (campaign,)).fetchone()
+        r = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select rowid from runs where campaign=? and cast(ok as integer)=1" + cut_rows_sql() + " order by ts desc, rowid desc limit 1", (campaign,)).fetchone()
         return r[0] if r else None
     except sqlite3.Error: return None
 
@@ -10413,7 +10411,7 @@ def final_table(recs, live=False, hdr_out=None, headers=True):
         if x.get("stfmt") and not x["t"] and not x.get("old") and r_.get("model") and r_.get("test"):
             try:
                 import sqlite3
-                b_ = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select tps, pp, bno, start_ts, rowid from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + (SAME_PL if x.get("sid") else "") + " order by tps desc limit 1", (os.path.basename(r_["model"]), ALIASES.get(r_["test"], r_["test"])) + ((x["sid"],) if x.get("sid") else ())).fetchone()
+                b_ = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select tps, pp, bno, start_ts, rowid from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + HWF[0] + (SAME_PL if x.get("sid") else "") + " order by tps desc limit 1", (os.path.basename(r_["model"]), ALIASES.get(r_["test"], r_["test"])) + ((x["sid"],) if x.get("sid") else ())).fetchone()
             except sqlite3.Error: b_ = None
             if b_: x.update(t=f(b_[0], 2), p=f(b_[1], 1) if b_[1] else "", bt=f"b{int(b_[2]) if b_[2] else '?'} {str(b_[3])[5:10]}", bts=f"b{int(b_[2]) if b_[2] else '?'}", id=str(b_[4]), g=gpus_used(b_[4]), keeptail=True)
             if b_ and not x.get("ppl"):   # a perplexity row with no stock pair: its own PPL (user 2026-12-06: "ppl is missing")
@@ -10574,7 +10572,7 @@ def stock_row(peek, res, build=None, args=None, rid=None):
     r = None
     try:   # rows are stored under the test the alias resolves to (pf12k1k is pf12k with a 1024-token answer): the newest stock row with about that answer length; a stock run with a short answer (64 tokens) is not a comparison for a 1k answer, so there is none then
         gen = ALIAS_TOKENS.get(peek[1]); tst = ALIASES.get(peek[1], peek[1])
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         PLF = pair_sql(c, rid) if rid else pair_sql(c, model=peek[0], test=peek[1], build=build) if build else ""   # the cell's own row (rid) decides machine, power limits and card count: the build's newest row may be another cell (its 1-card 8 GB cell)
         q = "select tps, pp, build, bno, start_ts, rowid from runs where model=? and test=? and (build like 'stock-b%-official' or build like 'stock-b%-prog') and cast(ok as integer)=1 and tps is not null" + HWF[0] + PLF + " and coalesce(env,'') not like '%warmpass%'{G}" + cut_rows_sql() + " order by start_ts desc limit 12"
         qa = (os.path.basename(peek[0]), tst)
@@ -10698,7 +10696,7 @@ def resolve_build(name):
     import sqlite3
     num = int(name.lstrip("b")); st_dir = os.path.join(DEVBUILDS, f"stock-b{num}-official")
     if os.path.isdir(st_dir): return os.path.basename(st_dir)
-    for (bn,) in sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select build from runs where bno=? and build not like 'stock%' and build not like 'strata%' order by ts desc", (num,)):
+    for (bn,) in runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select build from runs where bno=? and build not like 'stock%' and build not like 'strata%' order by ts desc", (num,)):
         if os.path.isdir(os.path.join(DEVBUILDS, bn)): return bn
     sys.exit(f"build {name}: no build directory in {DEVBUILDS} was measured under that number (a build name works, e.g. um3d)")
 
@@ -11070,7 +11068,7 @@ def last_run_rec(r, HW):
     stock = r["_b"].startswith("stock")
     gen = int(r["tokens"]) if r.get("tokens") else None
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         top = None
         own, fb = cell_rows_sql(r.get("name"), r.get("test"), r.get("extra") or "", r.get("args") or "")   # this cell's own rows first; a plain cell then plain rows of the model and test; a restricted cell (8g, draft, one card) nothing else
         for cell_w, use_gen, use_hw in [(w_, g_, h_) for w_ in ([own] if own else []) + ([fb] if fb is not None else []) for g_, h_ in ((True, True), (False, True)) + (() if HW_TEXT[0] else ((False, False),))]:   # -hw: never another hardware line
@@ -11148,7 +11146,7 @@ def cmd_pickcheck(a):
     passes / lm / lm-expsplit / lm+dsplit / lm+dsplit+exp / dsplit / planner; the planner fails when its prompt speed is under a.tol of the best arm's"""
     import sqlite3, statistics
     arms = ["lm+dsplit+exp", "lm-expsplit", "lm+dsplit", "dsplit", "passes", "planner", "lm"]
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
     groups, picks = {}, {}
     unmatched, failed = 0, {}
     for camp, test, pp, mode, ok in c.execute("select campaign, test, pp, lm_mode, ok from runs where build=?", (a.build,)):
@@ -11183,7 +11181,7 @@ def cmd_onepass(a):
     runs of 64 answer tokens each; the first run is cold, the last warm and decides). Per model: the sizes that ran in ONE pass (pf_passes = 1 in the last run), the biggest of them whose prompt
     speed is within 3% of the best one-pass size is the pick. --write puts it in models.ini as best_prompt.<N>gpu (N = the cards seen now; run.py reads it for the test pfbest1k)."""
     import sqlite3
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
     b = resolve_build(a.build) if a.build != "latest" else a.build
     rows = c.execute("select campaign, model, test, pf_passes, pf_pass, pp, note, ts, tps, n_gen, pl from runs where campaign like ? and cast(ok as integer)=1 and pp is not null order by ts", (f"{b}-%-p%-pf%k1k",)).fetchall()
     cells = {}
@@ -11233,7 +11231,7 @@ def cmd_calib(a):
     rows = [r for r in src if not want or r["model"] in want]
     rows += [dict(name=f"{m}-p12", model=m, n="2", test="pf12k1k", tokens="64", args="", extra="") for m in want if not any(r["model"] == m for r in rows)]   # a model onepass.csv does not list (k31) gets the same probe row: no "go and edit the list"
     if not rows: sys.exit(f"calib: no models match {want}")
-    sizes = [4, 5, 6, 7, 8, 9, 10, 11, 12]; c = sqlite3.connect(os.path.join(here, "runs.db")); picks = {}
+    sizes = [4, 5, 6, 7, 8, 9, 10, 11, 12]; c = runsdb.connect(os.path.join(here, "runs.db")); picks = {}
     def probe(r, n):
         """one request of n k: (passes, pass tokens, prompt tokens, prompt t/s) of its row; None when it did not run"""
         base = r["model"] + "-calibration"; name = f"{base}-{n}k-prompt"   # plain words (user: no -p<n> abbreviations in cell names)
@@ -11357,7 +11355,7 @@ def cmd_status(a):
         except (OSError, ValueError): cs = None
         if cs:
             import sqlite3
-            db = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+            db = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
             rows = db.execute("select campaign, pf_passes, note, pp, tps, ts from runs where campaign like ? and cast(ok as integer)=1 and pp is not null order by ts", (f"{cs['build']}-{cs['base']}-p%-pf%k1k",)).fetchall()
             print(col(1, f"calib {cs['model']} on {cs['build']}: probes done"), flush=True)
             last = {}
@@ -11997,7 +11995,7 @@ def run_list(name, argv):
         gen = int(r["tokens"]) if r.get("tokens") else None
         try:
             q = stock_cell_sql(gen)
-            c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); a = (os.path.basename(r["model"]), ALIASES.get(r["test"], r["test"]))
+            c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); a = (os.path.basename(r["model"]), ALIASES.get(r["test"], r["test"]))
             for tb in ("runs", "bad_runs"):   # failed runs are moved to bad_runs (run.py bad-runs)
                 try:
                     if c.execute(f"select 1 from {tb} where model=? and test=? and build like 'stock%' and cast(ok as integer)=0 and note like '%exceeds the available context%' limit 1", a).fetchone(): return False   # stock cannot run this prompt at all (a model trained on 4k context: stock caps its slot at that): trying again changes nothing
@@ -12080,7 +12078,7 @@ def run_list(name, argv):
             return n
         cur = {n for n in map(_bno, BUILDS) if n}   # the build numbers under test (one per -b build)
         try:
-            for c, t, p, bn, nt in sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute(
+            for c, t, p, bn, nt in runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute(
                     "select campaign, tps, pp, bno, note from runs where cast(ok as integer)=1" + ("" if os.environ.get("PERF_CUT") else cut_rows_sql()) + " and tps is not null and date(coalesce(start_ts, ts))>=date('now','localtime','-%d days') and coalesce(env,'') not like '%%warmpass%%'" % (o.not_today - 1) + (HWF[0] if HW_TEXT[0] or o.gaps else " and hw='%s'" % (row_hw() if os.environ.get("RUN_SIMJOE") else HW)) + " order by ts"):   # -hw: the rows of that hardware line; --gaps: of the current hardware   # simjoe rows are stored under pc1joe...: -nrt must look there
                 if cur and not o.gaps and not str(c).startswith("stock") and int(bn or 0) not in cur: continue   # --gaps: a run of any build fills the cell
                 done.setdefault(c, []).append((float(t), float(p or 0))); donepn.setdefault(c, []).append((re.search(r"bp2=(\S+)", nt or "") or [None, None])[1])
@@ -12097,7 +12095,7 @@ def run_list(name, argv):
             Without it the line showed the newest run: a night (100 W) or one-card run against the day stock (2026-12-14: qwen36-i-8g 0.17x, ink2m-i 0.42x, mimo-i no stock)"""
             own, _ = cell_rows_sql(r["name"], r["test"])
             q = "select rowid, tps, pp from runs where model=? and test=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and tps is not null" + cut_rows_sql() + HWF[0] + own + " and coalesce(env,'') not like '%warmpass%'{W} order by ts desc limit 300"
-            db = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); qa = (os.path.basename(r["model"]), ALIASES.get(r["test"], r["test"]))
+            db = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); qa = (os.path.basename(r["model"]), ALIASES.get(r["test"], r["test"]))
             newest = None
             for w in ("",):
                 cand = db.execute(q.replace("{W}", w), qa).fetchall(); newest = newest or (cand[0] if cand else None); best = None
@@ -12122,7 +12120,7 @@ def run_list(name, argv):
             except Exception as e: gain = f"  | gain: {e}"
             _el, _lt = run_times(_rid)   # -b latest: the rows carry the build the link pointed to
             if STOCK_REC[0] and _rid:   # the label is the build that made the run, not the one `latest` points to now
-                _b = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select bno, start_ts from runs where rowid=?", (_rid,)).fetchone()
+                _b = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select bno, start_ts from runs where rowid=?", (_rid,)).fetchone()
                 if _b and _b[0]: STOCK_REC[0]["ob"] = int(_b[0]); STOCK_REC[0]["od"] = str(_b[1])[:10]
             CELL_REC.append(dict(skipped=True, args=r.get("args") or "", tag=f"{r['_b']}-{r['name']}", asked=int(r["tokens"]) if r.get("tokens") else 0, ref=ours_reference(r["model"], r["test"], r["_b"], name=r.get("name"), extra=r.get("extra") or "", args=r.get("args") or "") if r["_b"].startswith("stock") else None, sbno=own_build_no(r["_b"]), xfer="" if r["_b"].startswith("stock") else xfer_of(own_build_no(r["_b"]), r.get("args") or ""), sdate=time.strftime("%F", time.localtime(os.path.getmtime(os.path.join(DEVBUILDS, r["_b"], "llama-server")))) if os.path.exists(os.path.join(DEVBUILDS, r["_b"], "llama-server")) else "", rid=_rid, build=r["_b"], prompt=best_prompt_cell_label(r) or prompt_txt(r["test"], r.get("tokens")), model=r["model"], test=r["test"], name=stock_prefix(r) + r["name"], el=_el, lt=_lt, rc=0, res=res, st=STOCK_REC[0], stock_row=r["_b"].startswith("stock")))
             CELL_LINES.append(col(1, f"{stock_prefix(r) + r['name']:<{NAMEW[0]}}") + "  " + "  ".join(speed_txt(t, p) for t, p, *_ in res) + gain + (f"  [{col(36, CELL_TEST[0])}]" if CELL_TEST[0] else ""))
@@ -12140,7 +12138,7 @@ def run_list(name, argv):
         if (_mb := re.fullmatch(r"b?(\d+)", str(getattr(o, "build", "") or ""))): STATUS_MIN_BNO[0] = int(_mb[1])
         else:
             import sqlite3
-            try: STATUS_MIN_BNO[0] = int(sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select max(bno) from runs where build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and bno is not null").fetchone()[0] or 0)
+            try: STATUS_MIN_BNO[0] = int(runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select max(bno) from runs where build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and bno is not null").fetchone()[0] or 0)
             except Exception: STATUS_MIN_BNO[0] = 0; rows = [r for r in rows if not re.search(r"-(off|sfull)$", r["name"])]
         run_tag, run_since = running_cell()
         for rec in CELL_REC: rec["section"] = "running" if rec.get("tag") == run_tag else "done"
@@ -12473,7 +12471,7 @@ def learn_bestpp(model, test, tag):
     if not m or not sec: return
     try:
         import sqlite3
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         x = c.execute("select pp, tps, note, pf_passes, n_gen from runs where campaign like ? and cast(ok as integer)=1 and pp is not null and tps is not null order by ts desc limit 1", (f"{tag}-%",)).fetchone()
         pn = re.search(r"prompt_n=(\d+)", (x[2] if x else "") or "")
         if not x or not pn: return   # any pass count counts: one pass is not always the best
@@ -12527,7 +12525,7 @@ def stock_rates(model):
     """(prompt t/s, decode t/s) of the newest official stock run of this model with both numbers in runs.db, else None"""
     import sqlite3
     try:
-        r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select pp, tps from runs where model=? and build like 'stock%' and cast(ok as integer)=1 and pp is not null and tps is not null order by ts desc limit 1", (os.path.basename(model),)).fetchone()
+        r = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select pp, tps from runs where model=? and build like 'stock%' and cast(ok as integer)=1 and pp is not null and tps is not null order by ts desc limit 1", (os.path.basename(model),)).fetchone()
         return (float(r[0]), float(r[1])) if r else None
     except sqlite3.Error: return None
 
@@ -12537,7 +12535,7 @@ def ours_rates_any(model):
     its first-token latency: K3.1 tetrisc 1.4 t/s), any test; None without one"""
     import sqlite3
     try:
-        r = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select pp, tps from runs where model=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and pp > 0 and tps > 0"
+        r = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")).execute("select pp, tps from runs where model=? and build not like 'stock%' and build not like 'strata%' and cast(ok as integer)=1 and pp > 0 and tps > 0"
             " and cast(substr(note, instr(note, 'prompt_n=') + 9) as integer) >= 1000" + HWF[0] + " order by ts desc limit 1", (os.path.basename(model),)).fetchone()
         return (float(r[0]), float(r[1])) if r else None
     except sqlite3.Error: return None
@@ -12630,7 +12628,7 @@ def latest_pass_cap(model_path, machine="pc1"):
     import sqlite3
     try:
         g = int(hw_key()[:-1])
-        con = sqlite3.connect(f"file:{RUNS_DB}?mode=ro", uri=True)
+        con = runsdb.connect(f"file:{RUNS_DB}?mode=ro", uri=True)
         # a prompt that ran in several passes shows the size the engine really cut (pf_pass); ubatch_max alone follows each request's context (Kimi K3.1 tetrisc
         # under -c 1024: 992, its 13k prompt: 4224 a pass)
         for um, vm, ps, pt in con.execute("select ubatch_max, vram_mib, pf_passes, pf_pass from runs where model = ? and hw = ? and ubatch_max > 0 and vram_mib > 0 order by ts desc limit 50",
@@ -13780,7 +13778,7 @@ def cmd_hitlog(a):
     is the one named by its end time, and its request is the last one in it."""
     import datetime, sqlite3
     fork = os.path.dirname(os.path.abspath(__file__))   # runs.db and bench/logs sit beside run.py (HERE is the builds directory)
-    db = sqlite3.connect(os.path.join(fork, "runs.db"))
+    db = runsdb.connect(os.path.join(fork, "runs.db"))
     rows = db.execute("select campaign, end_ts, tps, pp, build, test from runs where campaign like ? order by rowid", (a.prefix + "%",)).fetchall()
     if not rows:
         sys.exit(f"no runs.db rows whose campaign starts with {a.prefix}")
@@ -13843,7 +13841,7 @@ def cmd_dynfill(a):
             subprocess.run([sys.executable, os.path.abspath(__file__), "cell", a.tag, model, build, "1", test, args, "--keep-server"] + (["--tokens", str(a.tokens)] if a.tokens else []),
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             n += 1
-            row = sqlite3.connect(os.path.join(fork, "runs.db")).execute("select prompt_s, gen_s, start_ts from runs where campaign = ? order by rowid desc limit 1", (f"{a.tag}-{test}",)).fetchone()
+            row = runsdb.connect(os.path.join(fork, "runs.db")).execute("select prompt_s, gen_s, start_ts from runs where campaign = ? order by rowid desc limit 1", (f"{a.tag}-{test}",)).fetchone()
             req_s = ((fnum(row[0]) or 0.0) + (fnum(row[1]) or 0.0)) if row else 0.0
             spent += req_s if req_s > 0 else time.time() - t0   # the request's own time (prompt + answer), not the load of the first one
             hit = None
@@ -14414,7 +14412,7 @@ Views:
 
     def read_db(path, src):
         try:
-            c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            c = runsdb.connect(f"file:{path}?mode=ro", uri=True)
             cols = [x[1] for x in c.execute("pragma table_info(runs)")]
             if not cols:
                 return
@@ -14442,7 +14440,7 @@ Views:
                 t.write(blob); t.flush(); read_db(t.name, "db")
     n_db = len(rows) - n_csv - n_git
 
-    con = sqlite3.connect(a.db)
+    con = runsdb.connect(a.db)
     con.execute("DROP TABLE IF EXISTS all_runs")
     con.execute("""CREATE TABLE all_runs (src TEXT, ts TEXT, hw TEXT, fam TEXT, tgroup TEXT, test TEXT, build TEXT, bno INTEGER, side TEXT, tps REAL, pp REAL, hit REAL, ok INTEGER, args TEXT, note TEXT, prompt TEXT, bseq INTEGER)""")
     con.executemany("INSERT INTO all_runs (src,ts,hw,fam,tgroup,test,build,bno,side,tps,pp,hit,ok,args,note,prompt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
@@ -14536,7 +14534,7 @@ Default: one line per build (--sort oldest|newest|best), min / median / max of t
     ap.add_argument("--regress", action="store_true")
     ap.add_argument("--best", action="store_true")
     a = ap.parse_args()
-    con = sqlite3.connect(a.db, timeout=60)
+    con = runsdb.connect(a.db, timeout=60)
     new = runstats.refresh(con)   # records added since the last query: only their cells are recomputed
     if new < 0:
         sys.exit("no statistics yet: run  python3 fork/run.py runlog-all  once (a few minutes: it also reads the git history and the old db files)")
@@ -15575,7 +15573,7 @@ def _tool_bad_runs():
     ap.add_argument("--apply", action="store_true", help="move the rows (default: only count them)")
     a = ap.parse_args()
     here = os.path.dirname(os.path.abspath(__file__)); dbp = os.path.join(here, "runs.db"); csvp = os.path.join(DATA, "run-history.csv"); badp = os.path.join(DATA, "bad_runs.csv")
-    con = sqlite3.connect(dbp)
+    con = runsdb.connect(dbp)
     bang = set()   # runs whose stored answer has '!!!!': by (ts, build, test, model) and by the answer's md5
     for ts, b, t, m, md5, blob in con.execute("select ts, build, test, model, md5, text from outputs"):
         try:
@@ -15651,7 +15649,7 @@ def ppl_chunks_store(start_ts, build, model, test, log):
         if f.tell() == 0: w.writerow(["start_ts", "build", "model", "test", "chunk", "cum_ppl"])
         for k, v in sorted(ch.items()): w.writerow([start_ts, build, mo, test, k, v])
     try:
-        c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+        c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
         c.execute("create table if not exists ppl_chunks(start_ts text, build text, model text, test text, chunk integer, cum_ppl real, primary key(start_ts, build, model, chunk))")
         c.executemany("insert or replace into ppl_chunks values(?,?,?,?,?,?)", [(start_ts, build, mo, test, k, v) for k, v in sorted(ch.items())]); c.commit(); c.close()
     except sqlite3.Error as e: print(f"ppl_chunks: {e}", flush=True)
@@ -15686,7 +15684,7 @@ def _tool_ppl():
     models.sort(key=lambda m: sum(os.path.getsize(f) for f in glob.glob(re.sub(r"-\d{5}-of-(\d{5})\.gguf$", r"-*-of-\1.gguf", m))))
     ours = os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, resolve_build(a.build))))
     stock = os.path.basename(os.path.realpath(os.path.join(DEVBUILDS, "stock-latest")))
-    con = sqlite3.connect(os.path.join(here, "runs.db"))
+    con = runsdb.connect(os.path.join(here, "runs.db"))
     def done(m, build, v):
         if not a.nrt: return False
         try: return bool(con.execute("select 1 from ppl_chunks where model=? and build=? and test='%s' and date(start_ts)>=date('now','localtime','-%d days') limit 1" % (a.test, a.nrt - 1,), (os.path.basename(m), build + (" --moe " + ",".join(PPL_VARIANTS[v].replace("moe:", "").split()) if PPL_VARIANTS[v] else ""))).fetchone())
@@ -15720,7 +15718,7 @@ def _tool_ppl_table():
     ap.add_argument("--test", default="pplb", help="which perplexity test to tabulate: pplb (1024-token passes, default), ppl (one token per call, the decode path), pplc")
     ap.add_argument("--ref", default="stock", help="the build the others are compared with (name starts with this; default the newest official stock)")
     a = ap.parse_args()
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"))
     runs = {}   # (model, test, start_ts, build) -> [cum ppl per chunk]
     try:
         for ts, b, m, t, k, v in c.execute("select start_ts, build, model, test, chunk, cum_ppl from ppl_chunks where model like ? and test=? order by start_ts, chunk", (f"%{a.model}%", a.test)): runs.setdefault((m, t, ts, b), []).append(v)
@@ -15773,7 +15771,7 @@ def _tool_out():
     ap.add_argument("ids", nargs="+", type=lambda v: int(v.rstrip("sS")), help="run id; the s suffix of a stock file name is accepted")
     ap.add_argument("-n", type=int, default=0, help="only the first N characters of each answer")
     a = ap.parse_args()
-    con = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); texts = []
+    con = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")); texts = []
     for i in a.ids:
         r = con.execute("select ts, build, test, model, md5, tps, pp, n_gen, \"loop\", uniq4, out_chars from runs where rowid=?", (i,)).fetchone()
         if not r: print(f"{i}: no such run"); texts.append(None); continue
@@ -15910,7 +15908,7 @@ def _tool_loops():
         assert _loops_stock_verdict([("stock-b13171-official", 0), ("ours", 1)]) == 0
         assert _loops_stock_verdict([("ours", 1)]) is None, "no stock run: unknown"
         print("self-test ok"); return
-    c = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"), timeout=30)
+    c = runsdb.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db"), timeout=30)
     n, l = _loops_refresh(c)
     if not a or a == ["--refresh"]:
         print(f"loops: {n} rows judged, {l} looped"); return
@@ -15989,8 +15987,8 @@ def _shared_state():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["evlog"]:   # its own argparse (evlog.py): options go through untouched
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.main(sys.argv[2:]); sys.exit(0)
-    if sys.argv[1:2] == ["db"]:   # runs.db from fork/runs.db.xz (dbsync.py)
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import dbsync; dbsync.main(sys.argv[2:]); sys.exit(0)
+    if sys.argv[1:3] == ["db", "split"]:   # the one-time change of runs.db into its chain of files under 100 MB (runsdb.switch)
+        print("db split: " + ", ".join(f"{os.path.basename(p)} {os.path.getsize(p) >> 20} MB" for p in runsdb.switch(RUNS_DB))); sys.exit(0)
     if sys.argv[1:2] == ["fusewhy"]:   # the unfused gaps per model from the servers' fuse-why log (fusewhy.py)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fusewhy; fusewhy.main(sys.argv[2:]); sys.exit(0)
     _shared_state()

@@ -4,6 +4,7 @@
 # simulator read it instead of the text logs (fork/replay_score.py).
 #   python3 -I fork/ppev.py load        every stats row of stats.db not in ppev yet (the model from the cell's server log, else from table runs)
 #   python3 -I fork/ppev.py reload      all of them again (after a parser change)
+import runsdb   # runs.db as a chain of files under 100 MB (runsdb.py)
 import json, os, re, sqlite3, sys, zlib
 
 DB = '/p/bw/data/stats.db'   # next to runs.db, local only (run.py runlog STATS_DB)
@@ -171,14 +172,14 @@ def model_of(con, tag, build, test, ts):
                     return m.group(1)
                 if i > 400:
                     break
-    runs = sqlite3.connect(os.path.join(os.path.dirname(os.path.realpath(DB)), 'runs.db'))   # stats.db has no runs table
+    runs = runsdb.connect(os.path.join(os.path.dirname(os.path.realpath(DB)), 'runs.db'))   # stats.db has no runs table
     r = runs.execute('SELECT model FROM runs WHERE build = ? AND test = ? AND ts >= ? ORDER BY ts LIMIT 1', (build, test, ts)).fetchone()
     runs.close()
     return os.path.basename(r[0]) if r and r[0] else ''
 
 
 def load(db=DB):
-    con = sqlite3.connect(db)
+    con = runsdb.connect(db)
     con.execute(SCHEMA)
     con.execute('DELETE FROM ppev WHERE stat_id NOT IN (SELECT stat_id FROM ppev WHERE ev = \'CEL\')')   # parsed before the CEL row existed: parse again
     done = {r[0] for r in con.execute('SELECT DISTINCT stat_id FROM ppev')}
@@ -195,7 +196,7 @@ if __name__ == '__main__':
     if sys.argv[1:2] in (['load'], ['reload']):
         db = sys.argv[2] if len(sys.argv) > 2 else DB
         if sys.argv[1] == 'reload':   # every cell parsed again (after a parser change)
-            c = sqlite3.connect(db); c.execute('DROP TABLE IF EXISTS ppev'); c.commit(); c.close()
+            c = runsdb.connect(db); c.execute('DROP TABLE IF EXISTS ppev'); c.commit(); c.close()
         load(db)
     else:
         print(__doc__ if __doc__ else 'usage: ppev.py load [db]')

@@ -2,6 +2,7 @@
 # Reader of the dev event log (ggml/src/ggml-evlog-fork.h): a file (/dev/shm/evlog-<pid>.tsv) or a live server (GET /evlog).
 #   summary: per (category, name): count, total ms, p50/p99 us, share of the wall window; per card: busy share, idle gaps
 #   --html OUT: per-token map, one row per decode call (token), one lane per card ('gpu graph' spans) and per host thread, colored by name
+import runsdb   # runs.db as a chain of files under 100 MB (runsdb.py)
 import argparse, glob, html, json, os, re, sys, urllib.request
 from collections import defaultdict
 
@@ -61,8 +62,6 @@ def summary(recs):
 
 CK = (10, 100, 500, 1000, 4000)   # user 11-24: windows of the prompt and of the answer, tokens (prev, ck]; a prompt files under the largest ck <= its length
 DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs.db")   # the token times (tables best, slice, seq) live in runs.db (user 2026-12-17; token_times.db merged in)
-def _ensure_db():
-    import dbsync; dbsync.ensure("runs.db")   # a fresh clone: runs.db from fork/runs.db.xz
 CARD_CATS = ("gpu", "kern", "memcpy")   # records whose a1 is the device
 
 
@@ -183,8 +182,7 @@ def comp(recs, n_prompt=0, n_gen=0, pp=0):
 
 def connect(db=DB):
     import sqlite3
-    if db == DB: _ensure_db()
-    con = sqlite3.connect(db)
+    con = runsdb.connect(db)
     con.executescript("""
       CREATE TABLE IF NOT EXISTS best (id INTEGER PRIMARY KEY, hw TEXT, model TEXT, build TEXT, test TEXT, cats TEXT, phase TEXT, ck INTEGER, ts TEXT, args TEXT,
                                        tokens INTEGER, period_us REAL, commit_ TEXT, improved_ts TEXT, prev_us REAL, arm TEXT DEFAULT '', UNIQUE (hw, model, build, test, arm, cats, phase, ck));
@@ -238,7 +236,7 @@ def archive(pid, meta=None, final=False, db=STATS_DB):
     fs = (f"/dev/shm/evlog-{pid}.tsv",) + ((f"/dev/shm/evk-{pid}.tsv",) if final else ())   # live flush: the event log only (~16 MB); the CUPTI kernel log (~250 MB) at the end, not while the run is timed
     txt = "".join(open(f, errors="replace").read() for f in fs if os.path.exists(f))
     if not txt: return
-    con = sqlite3.connect(db, timeout=30)
+    con = runsdb.connect(db, timeout=30)
     con.execute("CREATE TABLE IF NOT EXISTS evlog (pid INTEGER, t0 TEXT, ts TEXT, final INTEGER, meta TEXT, bytes INTEGER, log BLOB)")
     con.execute("CREATE INDEX IF NOT EXISTS i_evlog_pid ON evlog (pid, t0)")
     t0 = txt.split("\n", 1)[0]   # header line (clock pair): a reused pid is another row

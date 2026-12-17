@@ -5,6 +5,7 @@ Two lines on one axis (both are "x over stock"): prompt speed and decode speed. 
 (campaigns <build>-<model>-<N>k1k-pf<N>k). Per size the second (warm) request counts; a run whose answer looped does not; ours = the automatic arm (no forced dense-split).
 Stock is measured at fewer sizes than ours: between its sizes it is interpolated (it is flat), the point is drawn hollow and the table marks it with *.
 usage: readme_chart.py [--model mimo] [--title TEXT] [--ours rc5] [--stock stock-b11866-official] [--hw TEXT] [--db PATH] [--out PATH]"""
+import runsdb   # runs.db as a chain of files under 100 MB (runsdb.py)
 import argparse, math, os, re, sqlite3, sys
 here = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
@@ -21,7 +22,7 @@ o = ap.parse_args()
 
 def cells(build):
     """{prompt size in k: (prompt t/s, decode t/s)} of the last good run of each sweep cell of this build"""
-    rows = sqlite3.connect(o.db).execute(
+    rows = runsdb.connect(o.db).execute(
         "select campaign, pp, tps, coalesce(loop, 0), coalesce(args, '') from runs where build=? and campaign glob ? and cast(ok as integer)=1 and pp is not null and tps > 0 order by ts",
         (build, f"{build}-{o.model}-[0-9]*k1k-pf[0-9]*k")).fetchall()
     out = {}
