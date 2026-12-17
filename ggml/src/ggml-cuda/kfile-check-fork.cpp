@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -69,7 +70,10 @@ static int check(const fs::path & lib, const fs::path & dir) {
     auto say = [&](const std::string & m) { if (bad++ < 12) fprintf(stderr, "  %s\n", m.c_str()); };
     if (rev.empty() || b.find(rev) == std::string::npos) say("the library is not of the kernels' device code (kernels.idx rev " + rev + ")");
     size_t matched = 0;
-    for (const std::string & h : host) {
+    for (auto h_it = host.begin(); h_it != host.end(); ++h_it) {
+        const std::string & h = *h_it;
+        const auto nx = std::next(h_it);
+        if (nx != host.end() && nx->compare(0, h.size(), h) == 0) continue;   // a name prefix the host code matches by (_Z15flash_attn_tileI), not a kernel
         const auto it = srcs.find(ggml_kf_neutral(h));
         if (it == srcs.end()) { say("not in kernels.idx: " + h.substr(0, 160)); continue; }
         matched++;
