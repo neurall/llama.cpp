@@ -9,6 +9,7 @@
 #include "ggml-fork.h"   // fork API
 #include "llama-kvborder-fork.h"
 #include "llama-misssplit-fork.h"
+#include "llama-csmarker-fork.h"
 #include "../ggml/src/ggml-splithead-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"
 #include <array>
@@ -19003,6 +19004,25 @@ static std::atomic<int64_t> g_cs_hook_us{0}, g_cs_hook_n{0}, g_cs_plan_us{0};   
 void llama_moe_cache_hook_stats_fork(int64_t out[3], bool reset) { out[0] = g_cs_hook_n.load(); out[1] = g_cs_hook_us.load(); out[2] = g_cs_plan_us.load(); if (reset) { g_cs_hook_n = 0; g_cs_hook_us = 0; g_cs_plan_us = 0; } }
 struct cs_hook_timer { int64_t t0 = ggml_time_us(); ~cs_hook_timer() { g_cs_hook_us += ggml_time_us() - t0; g_cs_hook_n++; } };
 void llama_cut_layer_fork(int il);   // llama-context.cpp: the cut's mark per layer inside a prompt pass
+// fail closed (hardening 13, 2026-12-17): a cstream split whose layer marker does not match the cache (a layer number out of range, a shadow that is not that
+// layer's) cannot tell which uploads its matmuls read, so its compute stream waits for every upload of its card still pending: slower on that split, never a
+// read of a block being written (the 8 GB Qwen3.8 NaN was a skipped wait). Never taken on a matching marker. Cache lock held
+static void cs_wait_all_pending(moe_cache * mc, ggml_backend_t cbe, int il, int shadow, const char * why) {
+    std::vector<ggml_backend_event_t> evs;
+    const size_t n = mc->layers.size() + mc->shadows.size();
+    for (size_t li = 0; li < n; ++li) {
+        const layer_state & ls = csl(mc, li);
+        if (ls.ring_pending && ls.ring_ev && ls.link >= 0 && ls.link < mc->n_links && mc->link_dev[ls.link] == ggml_backend_get_device(cbe)) { evs.push_back(ls.ring_ev); }
+    }
+    for (auto * ev : evs) { ggml_backend_event_wait(cbe, ev); }
+    static std::atomic<int64_t> n_miss{0};
+    const int64_t m = ++n_miss;
+    if (m == 1 || (m & 1023) == 0) {
+        LLAMA_LOG_WARN("moe-cache: cstream: split marker of layer %d shadow %d %s: its compute waits for all %zu pending uploads of %s (%lld times)\n",
+                       il, shadow, why, evs.size(), ggml_backend_name(cbe), (long long) m);
+    }
+}
+
 static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
     if (shadow < 0) { llama_cut_layer_fork(il); }   // shadow: -1 the layer itself, else the index of its shadow (another card's part of an expert split, a further chunk)
     cs_hook_timer hook_t;
@@ -19015,10 +19035,13 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
     }
     {
         std::lock_guard<llama_checked_mutex> lock(mc->mtx);
-        if (il < 0 || (size_t) il >= mc->cs_li.size() || mc->cs_li[(size_t) il] < 0) { return; }
+        const bool in_map = il >= 0 && (size_t) il < mc->cs_li.size();
+        const cs_marker_verdict mv = cs_marker_check(il, mc->cs_li.size(), in_map ? mc->cs_li[(size_t) il] : -1, shadow, mc->shadows.size(),
+                                                     shadow >= 0 && (size_t) shadow < mc->shadows.size() ? mc->shadows[(size_t) shadow].pub.il : -1);
+        if (mv == CS_MARKER_MISS) { cs_wait_all_pending(mc, cbe, il, shadow, in_map ? "names no shadow of that layer" : "is out of range"); return; }
+        if (mv == CS_MARKER_NOT_STREAMED) { return; }
         li = (size_t) mc->cs_li[(size_t) il];
         if (shadow >= 0) {
-            if ((size_t) shadow >= mc->shadows.size() || mc->shadows[(size_t) shadow].pub.il != il) { return; }
             li = mc->layers.size() + (size_t) shadow;
         } else if (mc->layers[li].pub.il != il) {   // a later run of a looped layer with no shadow (the graph's own chain, not built into this graph): never the layer's entry
             return;

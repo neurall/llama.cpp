@@ -6,7 +6,8 @@
 //  2. a node that is gone: keep_head reports it and changes nothing.
 //  3. source check: no scheduler or hook code names a split by its graph's first node again.
 #include "../ggml/src/ggml-splithead-fork.h"
-#include "../ggml/src/ggml-impl.h"   // struct ggml_cgraph: the test reorders nodes as a backend does
+#include "../ggml/src/ggml-impl.h"
+#include "../src/llama-csmarker-fork.h"   // struct ggml_cgraph: the test reorders nodes as a backend does
 
 #include "ggml.h"
 
@@ -147,8 +148,20 @@ static void test_source() {
     }
 }
 
+// the cstream marker verdict: a marker that matches no layer or no shadow of it is a miss (wait for everything pending), never a skipped wait
+static void test_marker_verdict() {
+    CHECK(cs_marker_check(7, 48, 3, -1, 0, -1)  == CS_MARKER_LAYER, "own layer");
+    CHECK(cs_marker_check(7, 48, 3, 2, 4, 7)    == CS_MARKER_SHADOW, "its shadow");
+    CHECK(cs_marker_check(7, 48, -1, -1, 0, -1) == CS_MARKER_NOT_STREAMED, "a layer the stream does not serve");
+    CHECK(cs_marker_check(48, 48, 0, -1, 0, -1) == CS_MARKER_MISS, "layer past the map");
+    CHECK(cs_marker_check(-1, 48, 0, -1, 0, -1) == CS_MARKER_MISS, "negative layer (a name that did not parse)");
+    CHECK(cs_marker_check(7, 48, 3, 5, 4, -1)   == CS_MARKER_MISS, "shadow index past the shadows built");
+    CHECK(cs_marker_check(7, 48, 3, 2, 4, 9)    == CS_MARKER_MISS, "a shadow of another layer");
+}
+
 int main() {
     test_fuzz();
+    test_marker_verdict();
     test_source();
     if (g_fail) { fprintf(stderr, "test-splithead-fork: %d failed\n", g_fail); return 1; }
     printf("test-splithead-fork: OK\n");
