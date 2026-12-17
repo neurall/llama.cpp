@@ -12500,15 +12500,19 @@ def open_fails(since="2026-12-11", cells=None):
     with runsdb.connect() as con:
         for rid, ts, b, camp, hw, ok, note in con.execute("select rowid, ts, build, campaign, hw, ok, substr(coalesce(note, ''), 1, 140) from runs where ts >= ? order by rowid", (since,)):
             cell = camp[len(b) + 1:] if camp and b and camp.startswith(b + "-") else camp
-            if not cell or (cells is not None and not cell.startswith(cells)): continue   # cells: the list rows' names; the campaign adds the test and size
-            e = last.setdefault((hw, cell), {"n": 0})
-            if ok == "1": e.clear(); e["n"] = 0
-            else: e.update(n=e["n"] + 1, row=rid, ts=ts, build=b, note=note)
+            if not cell or (cells is not None and not any(cell.startswith(c) and '-' not in cell[len(c):] for c in cells)): continue   # cells: the list rows' names + '-'; the campaign adds only the test and size (one more part), so a longer cell of the same prefix is another cell
+            e = last.setdefault((hw, cell), {"n": 0, "ok": None})
+            if ok == "1": e.clear(); e.update(n=0, ok=(ts, b, rid))   # the last pass: with the first fail after it, the window the cell broke in
+            else:
+                if not e["n"]: e["first"] = (ts, b, rid)
+                e.update(n=e["n"] + 1, row=rid, ts=ts, build=b, note=note)
     return sorted(((hw, c, e) for (hw, c), e in last.items() if e["n"]), key=lambda x: x[2]["ts"])
 
 
 def print_open_fails(rows):
-    for hw, c, e in rows: print(f"  OPEN {e['ts'][:16]} {hw} {c}: {e['n']} failed rows, last row {e['row']} on {e['build']}: {e['note']}")
+    for hw, c, e in rows:
+        ok = f"last pass {e['ok'][0][:16]} {e['ok'][1]} (row {e['ok'][2]})" if e["ok"] else "no pass since the start date"
+        print(f"  OPEN {hw} {c}: {e['n']} failed rows; {ok}; first fail {e['first'][0][:16]} {e['first'][1]} (row {e['first'][2]}); last fail {e['ts'][:16]} {e['build']} (row {e['row']}): {e['note']}")
 
 
 def list_check(rows, t_list):
