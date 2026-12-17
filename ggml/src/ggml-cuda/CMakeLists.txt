@@ -231,7 +231,7 @@ if (CUDAToolkit_FOUND)
     set(CUDA_CXX_FLAGS "")
 
     set(CUDA_FLAGS -use_fast_math -extended-lambda)
-    if (GGML_SHARED_KERNELS)
+    if (GGML_SHARED_KERNELS AND NOT CMAKE_CUDA_FLAGS MATCHES "-Xcicc")   # libnvvm rejects an option given twice
         list(APPEND CUDA_FLAGS -Xcicc -O1)   # fork: the fallback compiles about 6x faster; -O0 breaks __dp4a (unsupported operation)
     endif()
 
