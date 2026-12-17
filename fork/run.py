@@ -6154,6 +6154,9 @@ def cmd_nvbuild(a):
     for x in archs: groups.setdefault(rel_image(x), []).append(x)
     for img, xs in sorted(groups.items(), key=lambda g: g[0] == rel_image(None)):   # the release image last: the run that writes kernels.idx makes its first
                                                                                      # architecture the reference (sm70's CUDA 12 CUB names matched no newer one)
+        if img == rel_image(None) and len(groups) > 1:   # an index another image's run wrote names its architecture as the reference: written again here
+            try: os.remove(os.path.join(out, "kernels", "nv", "kernels.idx"))
+            except FileNotFoundError: pass
         kernel_files_run(img, cc, out, xs, a.reuse, trust=a.trust)
 
 
