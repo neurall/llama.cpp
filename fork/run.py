@@ -6210,8 +6210,8 @@ def xwin_sysroot(root, tree):
 
 def cmd_xwin(a):
     """`run.py xwin [--tree T]`: the Windows x64 binaries built on PC1 (user 2026-12-16 "test try w10 build on pc1"): the exes and CPU/base libraries with clang-cl
-    (CMake), ggml-vulkan.dll (CMake, shaders as kernel files), ggml-cuda.dll and ggml-hip.dll host side only with clang (fork/xwin/hostonly.py: nvcc cannot target
-    Windows from Linux; the GPU code is the kernel files). Result in TREE/build-xwin/bin. Progress: bench/logs/xwin.log"""
+    (CMake), ggml-vulkan.dll (CMake, shaders as kernel files) and ggml-hip.dll host side only with clang (fork/xwin/hostonly.py; the GPU code is the kernel files).
+    ggml-cuda.dll comes from W10's nvcc (see the steps). Result in TREE/build-xwin/bin. Progress: bench/logs/xwin.log"""
     tree = os.path.abspath(a.tree); here = os.path.dirname(os.path.abspath(__file__)); xw = os.path.join(here, "xwin")
     log = os.path.join(here, "bench", "logs", "xwin.log"); lf = open(log, "w")
     say = lambda m: (print(f"xwin: {m}", flush=True), lf.write(f"{time.strftime('%H:%M:%S')} {m}\n"), lf.flush())
@@ -6227,13 +6227,11 @@ def cmd_xwin(a):
     common = "-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_UI=OFF"
     B = os.path.join(tree, "build-xwin"); j = build_jobs()
     # one tree for the exes, the CPU variants and ggml-vulkan.dll: base libraries compiled once; the shaders come from kernels/vk (same SPIR-V on every OS), not glslc
-    steps = [("exes, CPU and Vulkan libraries", "llama-xwin-vk", f"cmake -S {tree} -B {B} {tc} {common} -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON -DGGML_VULKAN_KERNEL_FILES=ON "
+    steps = [("exes, CPU and Vulkan libraries", "llama-xwin-vk", f"cmake -S {tree} -B {B} {tc} {common} -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON -DGGML_SHARED_KERNELS=ON "
               f"-DGGML_VULKAN_KERNEL_SPV_DIR=/p/bw/data/relpack/kernels/vk -DVulkan_INCLUDE_DIR={XWIN_ROOT}/vk/Include -DVulkan_LIBRARY={XWIN_ROOT}/vk/Lib/vulkan-1.lib "
               f"-DVulkan_GLSLC_EXECUTABLE=/s/glslc-host.sh && cmake --build {B} -j {j}", ["-v", "/lib/x86_64-linux-gnu:/hostlib:ro"]),
-             # the per-file defines (the flash attention instances) come from a Linux configure of the same tree: configure only, nothing compiled
-             ("CUDA configure", "llama-rel-el8", f"cmake -S {tree} -B {tree}/build-xwin-cucfg -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON "
-              "-DGGML_NATIVE=OFF -DCMAKE_CUDA_ARCHITECTURES=75-virtual -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF", []),
-             ("ggml-cuda.dll", "llama-xwin", f"python3 {xw}/hostonly.py cuda {tree} {tree}/build-xwin-cucfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
+             # no ggml-cuda.dll here: clang's host names differ from nvcc's for upstream's static device functions (user 2026-12-17: upstream code stays
+             # as it is), so the Windows CUDA DLL is built on W10 by nvcc, host side only: run.py build NAME --machine pc3 --release --kernel-files
              ("HIP configure", "llama-rel-el8-hip", f"R=/opt/rocm-10.1; cmake -S {tree} -B {tree}/build-xwin-hipcfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$R/lib/llvm/bin/clang "
               "-DCMAKE_CXX_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_PREFIX_PATH=$R -DGGML_HIP=ON -DGPU_TARGETS=gfx1103 -DAMDGPU_TARGETS=gfx1103 "
               "-DGGML_CUDA_FORCE_MMQ=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF",
@@ -6250,7 +6248,7 @@ def cmd_xwin(a):
             lf.close(); errs = [l for l in open(log, errors="replace").read().splitlines() if "error" in l.lower() or "FAIL" in l][-8:]
             sys.exit(f"xwin: {what} FAILED, log {log}" + "".join("\n  " + e[:220] for e in errs))
         say(f"[{k + 1}/{len(steps)}] {what} done in {time.time() - t1:.0f} s")
-    for f in ("ggml-cuda.dll", "ggml-hip.dll"): shutil.copy(os.path.join(B, f), os.path.join(B, "bin", f))
+    shutil.copy(os.path.join(B, "ggml-hip.dll"), os.path.join(B, "bin", "ggml-hip.dll"))
     say(f"done in {time.time() - t0:.0f} s: {B}/bin")
 
 
@@ -7986,8 +7984,8 @@ def cmd_build(a):
              "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache "   # without these the mounted ccache was never used: every new tree compiled all CUDA kernels (24 min)
              "-DCMAKE_CUDA_HOST_COMPILER=/opt/rh/gcc-toolset-13/root/usr/bin/gcc -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DBUILD_SHARED_LIBS=ON "
              "-DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=ON "
-             + ("-DCMAKE_CUDA_ARCHITECTURES=75-virtual -DCMAKE_CUDA_FLAGS='-Xcicc -O1' " if getattr(a, "kernel_files", False) else   # plain CMake: only a small PTX fallback inside, the kernels are kernels/nv files (nvbuild); -O0 breaks __dp4a
-                (f"-DCMAKE_CUDA_ARCHITECTURES='{a.cuda_archs.replace(',', ';')}' " if getattr(a, "cuda_archs", None) else "" if a.release else dev_cuda_archs_flag()) + "-DCMAKE_CUDA_FLAGS= ") + (f"-DGGML_CUDA_FA_QUANTS='{a.fa_quants.replace(',', ';')}' " if getattr(a, "fa_quants", None) and not a.release else "-UGGML_CUDA_FA_QUANTS ") +   # -U: a reduced list from an earlier --fa-quants must not stay in the cache
+             + ("-DGGML_SHARED_KERNELS=ON -DCMAKE_CUDA_ARCHITECTURES=75-virtual -DCMAKE_CUDA_FLAGS= " if getattr(a, "kernel_files", False) else   # the module gets the PTX fallback only; the release kernel files come from nvbuild (all architectures, both images). Dev builds: kernels embedded (ccache)
+                (f"-DCMAKE_CUDA_ARCHITECTURES='{a.cuda_archs.replace(',', ';')}' " if getattr(a, "cuda_archs", None) else "" if a.release else dev_cuda_archs_flag()) + "-DGGML_SHARED_KERNELS=OFF -DCMAKE_CUDA_FLAGS= ") + (f"-DGGML_CUDA_FA_QUANTS='{a.fa_quants.replace(',', ';')}' " if getattr(a, "fa_quants", None) and not a.release else "-UGGML_CUDA_FA_QUANTS ") +   # -U: a reduced list from an earlier --fa-quants must not stay in the cache
              f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF "
              + ("" if a.release else "-DLLAMA_USE_PREBUILT_UI=OFF ") +   # a dev build needs no UI: an old commit asks for prebuilt assets under its own build number, finds none and the build fails
              ("-DLLAMA_SANITIZE_THREAD=ON " if getattr(a, "tsan", False) else "") +
@@ -8158,8 +8156,8 @@ BUILD_VIRTUAL_X = 0.65   # a -virtual (PTX) target's build time over a real one'
 # real cubins, no PTX: a driver JITs only PTX of its own CUDA version or older ("the provided PTX was compiled with an unsupported toolchain": PC1's
 # 13.0 driver and the 13.4 toolkit's sm75/sm80 PTX, 2026-12-16), and users' drivers lag the toolkit; a cubin runs on any 13.x driver and on newer
 # minors of its major (sm80 on 8.6 / 8.7 / 8.9). B200 (10.0), which sm90 PTX covered, gets its own sm100
-BUILD_TARGETS = {"nv": {"pc1": ["86-real", "89-real", "75-real", "120a-real", "121a-real", "80-real", "90-real", "100-real", "103-real", "70-real"],
-                        "pc3": ["89-real", "86-real", "75-real", "120a-real", "80-real", "90-real", "100-real"]}}
+BUILD_TARGETS = {"nv": {"pc1": ["86", "89", "75", "120a", "121a", "80", "90", "100", "103", "70"],   # plain numbers: kernel files take them as they are,
+                        "pc3": ["89", "86", "75", "120a", "80", "90", "100"]}}                         # a per-architecture module build adds -real
 
 
 def build_archs(args):
@@ -8174,7 +8172,7 @@ def build_target_archs(target, machine, skip=""):
     def one(t):   # sm86 -> 86-real, sm75ptx -> 75-virtual, 86-real as it is
         m = re.fullmatch(r"(?:sm)?(\d+[af]?)(ptx|-real|-virtual)?", t.strip().lower())
         return m and (m.group(1), {"ptx": "-virtual", "-virtual": "-virtual", "-real": "-real"}.get(m.group(2) or ""))
-    if target in BUILD_TARGETS: archs = list(BUILD_TARGETS[target].get(machine, []))
+    if target in BUILD_TARGETS: archs = [a + "-real" for a in BUILD_TARGETS[target].get(machine, [])]
     elif one(target): n, k = one(target); archs = [n + (k or "-real")]
     else: return None
     drop = [one(x) for x in skip.split(",") if x.strip()]
