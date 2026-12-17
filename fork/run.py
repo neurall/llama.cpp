@@ -8008,6 +8008,8 @@ def cmd_build(a):
     # machine's slots instead of each taking 2 x CPUs / (threads x split) of its own (64 nvcc x 8 threads ran out of memory once)
     os.makedirs(NVCC_SLOTS_HOST, exist_ok=True)
     docker += ["-v", f"{NVCC_SLOTS_HOST}:/tmp/nvcc-slots"]
+    if getattr(a, "kernel_files", False) and os.path.isdir(os.path.dirname(REL_KERNELS)):   # GGML_SHARED_KERNELS_REUSE: the unpacked release's kernel files seen in the container
+        docker += ["-v", f"{os.path.dirname(REL_KERNELS)}:{os.path.dirname(REL_KERNELS)}:ro"]   # (unmounted, the reuse found nothing and compiled all 2547 files, 2026-12-17)
     docker += [img, "bash", "-c", inner]
     t0 = time.time()
     with open(log, "w") as lf:
