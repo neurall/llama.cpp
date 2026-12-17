@@ -14,7 +14,7 @@ Which files are compiled: each kernel file has a key (kernels/<kind>/kernels.key
 every in-tree file it includes (its depfile's list, kept in kernels.keys), the compile flags without paths, of the -D flags only the macros
 some of those files name, the architecture and the compiler version. A file is compiled when it is missing or its key changed; an unused -D,
 a commit elsewhere or a fresh checkout's file times change nothing. --reuse DIR hard-links files of equal key from another output folder
-(dev and release builds share their kernels); --trust records keys for the files already there without compiling (a folder built before keys).
+(dev and release builds share their kernels).
 """
 import argparse, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -209,7 +209,7 @@ def write_index(top, folders, names_of, stamp):
     print(f"{top}/kernels.idx: {len(lines)} names, stamp {stamp}", flush=True)
 
 
-def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=(), trust=False):
+def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=()):
     cc = json.load(open(os.path.join(build, "compile_commands.json")))
     ents = [e for e in cc if e["file"].endswith(".cu") and re.search(r"[\\/]ggml-cuda[\\/]", e["file"])]
     stamp = stamp_of(build, kind)
@@ -244,7 +244,7 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=(), trust=False):
             c = nv_command(e["command"], a, o + ".part") if kind == "nv" else amd_command(e["command"], a, o + ".part")
             dl = deps.get(src) or deps_of(o + ".d", root) or next((rd[src] for _, _, rd in reuse if src in rd), None)   # a new folder: the reused one's list
             k = file_key(c, dl, root, version) if dl else None
-            if k and os.path.exists(o) and (keys.get(f"{fn}/{name}") == k or trust):
+            if k and os.path.exists(o) and keys.get(f"{fn}/{name}") == k:
                 keys[f"{fn}/{name}"] = k; deps[src] = dl; kept += 1
                 continue
             hit = next((os.path.join(rt, fn, name) for rt, rk, _ in reuse if k and rk.get(f"{fn}/{name}") == k and os.path.exists(os.path.join(rt, fn, name))), None)
@@ -323,14 +323,13 @@ def main():
     ap.add_argument("--archs", nargs="*", help="CUDA architectures (86, 120a) or gfx targets; default: the tree's own")
     ap.add_argument("--jobs", type=int, default=os.cpu_count())
     ap.add_argument("--reuse", nargs="*", default=[], help="other output folders: their files of equal key are hard-linked, not compiled")
-    ap.add_argument("--trust", action="store_true", help="record keys for the files already there without compiling them (a folder built before keys, of this very code)")
     a = ap.parse_args()
     b = os.path.abspath(a.build)
     did = False
     if cache(b, "GGML_CUDA") == "ON":
-        gpu_kernels(b, a.out, "nv", a.archs, a.jobs, a.reuse, a.trust); did = True
+        gpu_kernels(b, a.out, "nv", a.archs, a.jobs, a.reuse); did = True
     if cache(b, "GGML_HIP") == "ON":
-        gpu_kernels(b, a.out, "amd", a.archs, a.jobs, a.reuse, a.trust); did = True
+        gpu_kernels(b, a.out, "amd", a.archs, a.jobs, a.reuse); did = True
     if cache(b, "GGML_VULKAN") == "ON" and cache(b, "GGML_SHARED_KERNELS") == "ON":
         vk_kernels(b, a.out); did = True
     if not did:
