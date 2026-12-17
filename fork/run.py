@@ -6127,6 +6127,11 @@ def cmd_nvkernels(a):
 
 
 REL_KERNELS = "/p/bw/data/relpack/kernels"   # the release kernel files (nvbuild, amdbuild): kernels/nv, kernels/amd, kernels/vk
+def kf_module_archs():
+    """the release kernel architectures the module's host code is built for (CMAKE_CUDA_ARCHITECTURES with GGML_SHARED_KERNELS: the module embeds
+    the PTX fallback only, the host side gets this list as a build embedding them would); 70 is left out: CUDA 13 cannot compile it (its folder
+    comes from the CUDA 12 image), and its CUB kernels are CUDA 12's, which this host code does not call"""
+    return ";".join(x for x in BUILD_TARGETS["nv"]["pc1"] if x != "70")
 
 
 def kernel_files_run(img, cc, out, archs, reuse, extra_mounts=(), trust=False):
@@ -6237,8 +6242,12 @@ def cmd_xwin(a):
     steps = [("exes, CPU and Vulkan libraries", "llama-xwin-vk", f"cmake -S {tree} -B {B} {tc} {common} -DGGML_CPU_ALL_VARIANTS=ON -DGGML_VULKAN=ON -DGGML_SHARED_KERNELS=ON "
               f"-DGGML_VULKAN_KERNEL_SPV_DIR=/p/bw/data/relpack/kernels/vk -DVulkan_INCLUDE_DIR={XWIN_ROOT}/vk/Include -DVulkan_LIBRARY={XWIN_ROOT}/vk/Lib/vulkan-1.lib "
               f"-DVulkan_GLSLC_EXECUTABLE=/s/glslc-host.sh && cmake --build {B} -j {j}", ["-v", "/lib/x86_64-linux-gnu:/hostlib:ro"]),
-             # no ggml-cuda.dll here: clang's host names differ from nvcc's for upstream's static device functions (user 2026-12-17: upstream code stays
-             # as it is), so the Windows CUDA DLL is built on W10 by nvcc, host side only: run.py build NAME --machine pc3 --release --kernel-files
+             # ggml-cuda.dll host side only with clang (the GPU code is the kernel files); the per-file defines (flash attention instances) and the host
+             # arch list (kf-host-archs.h) come from a Linux configure of the same tree, nothing compiled. Upstream's static device functions get clang's
+             # internal-linkage names: the loader's neutral name form matches them (kfile-fork.cpp), no source change
+             ("CUDA configure", "llama-rel-el8", f"cmake -S {tree} -B {tree}/build-xwin-cucfg -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON "
+              f"-DGGML_NATIVE=OFF -DGGML_SHARED_KERNELS=ON -DCMAKE_CUDA_ARCHITECTURES='{kf_module_archs()}' -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF", []),
+             ("ggml-cuda.dll", "llama-xwin", f"python3 {xw}/hostonly.py cuda {tree} {tree}/build-xwin-cucfg/compile_commands.json {B} {B}/ggml/src/ggml-base.lib", []),
              ("HIP configure", "llama-rel-el8-hip", f"R=/opt/rocm-10.1; cmake -S {tree} -B {tree}/build-xwin-hipcfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$R/lib/llvm/bin/clang "
               "-DCMAKE_CXX_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER=$R/lib/llvm/bin/clang++ -DCMAKE_PREFIX_PATH=$R -DGGML_HIP=ON -DGPU_TARGETS=gfx1103 -DAMDGPU_TARGETS=gfx1103 "
               "-DGGML_CUDA_FORCE_MMQ=ON -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DBUILD_SHARED_LIBS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF",
@@ -6255,7 +6264,7 @@ def cmd_xwin(a):
             lf.close(); errs = [l for l in open(log, errors="replace").read().splitlines() if "error" in l.lower() or "FAIL" in l][-8:]
             sys.exit(f"xwin: {what} FAILED, log {log}" + "".join("\n  " + e[:220] for e in errs))
         say(f"[{k + 1}/{len(steps)}] {what} done in {time.time() - t1:.0f} s")
-    shutil.copy(os.path.join(B, "ggml-hip.dll"), os.path.join(B, "bin", "ggml-hip.dll"))
+    for f in ("ggml-cuda.dll", "ggml-hip.dll"): shutil.copy(os.path.join(B, f), os.path.join(B, "bin", f))
     say(f"done in {time.time() - t0:.0f} s: {B}/bin")
 
 
@@ -7991,7 +8000,7 @@ def cmd_build(a):
              "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache "   # without these the mounted ccache was never used: every new tree compiled all CUDA kernels (24 min)
              "-DCMAKE_CUDA_HOST_COMPILER=/opt/rh/gcc-toolset-13/root/usr/bin/gcc -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DBUILD_SHARED_LIBS=ON "
              "-DGGML_BACKEND_DL=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=ON "
-             + ("-DGGML_SHARED_KERNELS=ON -DCMAKE_CUDA_ARCHITECTURES=75-virtual -DCMAKE_CUDA_FLAGS= " if getattr(a, "kernel_files", False) else   # the module gets the PTX fallback only; the release kernel files come from nvbuild (all architectures, both images). Dev builds: kernels embedded (ccache)
+             + (f"-DGGML_SHARED_KERNELS=ON -DCMAKE_CUDA_ARCHITECTURES='{kf_module_archs()}' -DGGML_SHARED_KERNELS_REUSE={os.path.dirname(REL_KERNELS)} -DCMAKE_CUDA_FLAGS= " if getattr(a, "kernel_files", False) else   # the module gets the PTX fallback only; the release kernel files come from nvbuild (all architectures, both images). Dev builds: kernels embedded (ccache)
                 (f"-DCMAKE_CUDA_ARCHITECTURES='{a.cuda_archs.replace(',', ';')}' " if getattr(a, "cuda_archs", None) else "" if a.release else dev_cuda_archs_flag()) + "-DGGML_SHARED_KERNELS=OFF -DCMAKE_CUDA_FLAGS= ") + (f"-DGGML_CUDA_FA_QUANTS='{a.fa_quants.replace(',', ';')}' " if getattr(a, "fa_quants", None) and not a.release else "-UGGML_CUDA_FA_QUANTS ") +   # -U: a reduced list from an earlier --fa-quants must not stay in the cache
              f"-DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR=/opt/openssl -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_UI=OFF "
              + ("" if a.release else "-DLLAMA_USE_PREBUILT_UI=OFF ") +   # a dev build needs no UI: an old commit asks for prebuilt assets under its own build number, finds none and the build fails

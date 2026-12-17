@@ -14,7 +14,7 @@ if mode == "cuda":
     # clang-cl; -fclang-abi-compat=17: clang 18+ mangles template parameter types (Tn...), nvcc (the kernel files) does not
     base = ["clang-cl", "--target=x86_64-pc-windows-msvc", "/EHsc", "/std:c++17", "/O2", "/MD", "-w", "-DNOMINMAX", "-DNDEBUG", f"-I{X}/cuda/include/cccl", f"-I{X}/cuda/include"]
     base += [y for d in sysinc for y in ("/imsvc", f"{X}/{d}")]
-    gpu = ["-x", "cuda", "--cuda-host-only", f"--cuda-path={X}/cuda", "--cuda-gpu-arch=sm_75", "-Wno-unknown-cuda-version", "-D__CUDA_ARCH_LIST__=750",
+    gpu = ["-x", "cuda", "--cuda-host-only", f"--cuda-path={X}/cuda", "--cuda-gpu-arch=sm_75", "-Wno-unknown-cuda-version",
            "-Xclang", "-fcuda-include-gpubinary", "-Xclang", dummy, "-Xclang", "-fclang-abi-compat=17"]
     oflag = lambda src, o: ["/c", src, f"/Fo{o}"]
     libs = [f"/libpath:{X}/cuda/lib/x64", "cudart.lib", "cublas.lib", "cublasLt.lib", "cuda.lib"]
@@ -27,6 +27,8 @@ else:
     oflag = lambda src, o: ["-c", src, "-o", o]
     libs = [f"/libpath:{X}/rocm/lib", "amdhip64.lib", "hipblas.lib", "rocblas.lib", "clang_rt.builtins-x86_64.lib"]
 base += [f"-I{tree}/ggml/src", f"-I{tree}/ggml/include"]
+if mode == "cuda":   # the host arch list of the kernel files (CUB's dispatch, ggml's launch tuning), written by the configure
+    base += ["/FI" + os.path.join(os.path.dirname(os.path.abspath(cc)), "ggml", "src", "ggml-cuda", "kf-host-archs.h")]
 base += ["-DGGML_KF_HOST_ONLY"]   # kfile-fork.cpp: no embedded images, so kernel files of other device code stop the run with a clear message
 base += [f"-I{os.path.join(os.path.dirname(os.path.abspath(cc)), 'ggml', 'src', 'ggml-cuda' if mode == 'cuda' else 'ggml-hip')}"]   # kf-stamp.h, written by the configure
 
