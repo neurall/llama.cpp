@@ -895,6 +895,8 @@ consistent best = the highest value that at least two runs agree on within 5% (a
                 if sum(1 for y in xs if y >= 0.95 * x) >= 2: return x
             return statistics.median(xs)
     def connect():
+        if not os.environ.get("FORK_NO_RUNS_DB"):
+            sys.path.insert(0, HERE); import dbsync; dbsync.ensure("runs.db")   # a fresh clone: the database of the bench-db release
         con = sqlite3.connect(":memory:" if os.environ.get("FORK_NO_RUNS_DB") else DB)   # run.py quick without --record: nothing of the run reaches the database file
         con.create_aggregate("consistent", 1, Consistent)
         return con
@@ -2613,7 +2615,7 @@ def merge_moe(args):
 assert merge_moe(["-np", "1", "--moe", "layer-major=0", "-lm", "pin", "--moe", "sim-vram=7065,sim-ram=25190"]) == ["-np", "1", "-lm", "pin", "--moe", "layer-major=0,sim-vram=7065,sim-ram=25190"]   # --pcs: the sim keys join a row's own --moe, one argument
 
 
-HOTMAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hotmaps")   # fork/hotmaps: one hot-map file per model (git-ignored, published on branch runs-db)
+HOTMAPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hotmaps")   # fork/hotmaps: one hot-map file per model (git-ignored, published as an asset of the latest release, dbsync.py)
 DIAG_ENV = ("POOL_LIVE", "PERF_LEDGER", "GGML_CUDA_SCRATCH_CHECK")   # diagnostics recorded in a row's env (see cmd_cell's rec): ~10% decode for the scratch check on MiMo
 
 
@@ -7622,48 +7624,6 @@ def _package_linux(a, W, binp, log):
     return NV, dst
 
 
-RUNS_DB_PART = 95 << 20   # GitHub refuses a file over 100 MB: the packed runs.db goes up as numbered parts below that
-
-def db_parts(data, limit=RUNS_DB_PART):
-    """the packed runs.db cut into numbered parts of at most `limit` bytes: [(runs.db.gz.001, bytes), ...]; joined in name order they are the archive again"""
-    return [(f"runs.db.gz.{k + 1:03d}", data[i:i + limit]) for k, i in enumerate(range(0, len(data), limit))]
-
-assert [(n, len(d)) for n, d in db_parts(b"x" * 25, 10)] == [("runs.db.gz.001", 10), ("runs.db.gz.002", 10), ("runs.db.gz.003", 5)]
-assert b"".join(d for _, d in db_parts(bytes(range(256)), 7)) == bytes(range(256))
-assert RUNS_DB_PART <= 100 * 1000 * 1000
-
-
-def _publish_db(here, push=True):
-    """fork/runs.db and fork/hotmaps/*.hotmap (the hot maps per topic of each model, --moe dynhot) as the ONLY commit of branch runs-db (no parent: the history
-    of the binaries never accumulates), force-with-lease to the fork, that branch only. push=False builds the local branch only.
-    runs.db is gzipped and split into numbered parts below GitHub's 100 MB file limit (db_parts).
-    Get them: git fetch neurall runs-db && git archive FETCH_HEAD | tar -x -C fork && cat fork/runs.db.gz.* | gunzip > fork/runs.db"""
-    import sqlite3, tempfile, gzip
-    R = _git(here, "rev-parse", "--show-toplevel"); out = os.path.join(tempfile.mkdtemp(), "runs.db")
-    c = sqlite3.connect(os.path.join(here, "runs.db"), timeout=60)
-    sys.modules["runstats"].refresh(c)   # the statistics of records added since the last query are current in the published file
-    c.execute("VACUUM INTO ?", (out,)); c.close()
-    o = sqlite3.connect(out); [o.execute(f"DROP TABLE IF EXISTS {t}") for t in ("stats", "sources", "ppev")]; o.commit(); o.execute("VACUUM"); o.close()   # the kept stats logs (47 MB on 2026-11-08 alone) stay local: with them the file passed GitHub's 100 MB limit
-    n = sqlite3.connect(out).execute("select count(*) from runs").fetchone()[0]
-    parts = db_parts(gzip.compress(open(out, "rb").read(), 6, mtime=0))
-    blobs = []
-    for name, data in parts:
-        pf = os.path.join(os.path.dirname(out), name)
-        with open(pf, "wb") as f: f.write(data)
-        blobs.append((name, _git(R, "hash-object", "-w", pf)))
-    mktree = lambda text: subprocess.run(["git", "-C", R, "mktree"], input=text, capture_output=True, text=True, check=True).stdout.strip()
-    entries = "".join(f"100644 blob {blob}\t{name}\n" for name, blob in blobs)
-    hm = sorted(f for f in os.listdir(HOTMAPS) if f.endswith(".hotmap")) if os.path.isdir(HOTMAPS) else []
-    if hm:   # the hot maps beside it: hotmaps/<model>.hotmap
-        entries += f"040000 tree {mktree(''.join(f'100644 blob {_git(R, chr(104) + 'ash-object', '-w', os.path.join(HOTMAPS, f))}\t{f}\n' for f in hm))}\thotmaps\n"
-    tree = mktree(entries)
-    com = _git(R, "commit-tree", tree, "-m", f"runs.db: {n} runs, hotmaps: {len(hm)} models, {time.strftime('%F %H:%M')} (only commit of this branch, replaced on every publish); runs.db = cat runs.db.gz.* | gunzip")
-    _git(R, "update-ref", "refs/heads/runs-db", com)
-    subprocess.run(["git", "-C", R, "reflog", "expire", "--expire=now", "refs/heads/runs-db"], capture_output=True)
-    if push:
-        subprocess.run(["git", "-C", R, "push", "--force-with-lease=refs/heads/runs-db", "neurall", "refs/heads/runs-db:refs/heads/runs-db"], check=True)
-    print(f"runs-db = {com[:9]} ({n} runs in {len(parts)} part(s) of {', '.join(f'{len(d) / 1e6:.0f}' for _, d in parts)} MB, hot maps of {len(hm)} models){'' if push else ' (local only, not pushed)'}", flush=True)
-
 def cmd_check(a):
     import runcheck
     if a.ack:
@@ -7677,18 +7637,12 @@ def cmd_check(a):
 
 
 def cmd_publish(a):
-    """run.py publish [--tree DIR] [--name NAME --notes FILE [--replace OLDTAG]]: pushes the tree's branch to the fork (remote neurall, explicit refspec, no force), replaces runs.db there (branch runs-db), and with --name tags the head
-    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first. Never origin."""
+    """run.py publish [--tree DIR] [--name NAME --notes FILE [--replace OLDTAG]]: pushes the tree's branch to the fork (remote neurall, explicit refspec, no force), and with --name tags the head
+    release-b<build>-<hash>-<name> and makes the GitHub release (neurall/llama.cpp) from the archives of that build in REL_OUT; --replace OLDTAG deletes that release and its tag first; runs.db, token_times.db and the hot maps move to the new release (dbsync.py). Never origin."""
     tree = os.path.abspath(a.tree); here = os.path.dirname(os.path.abspath(__file__))
-    if getattr(a, "local", False):   # the runs-db commit (runs.db and the hot maps) built locally, nothing pushed
-        return _publish_db(here, push=False)
     br = _git(tree, "branch", "--show-current")
     for ref in [f"refs/heads/{br}:refs/heads/{br}"]:
         subprocess.run(["git", "-C", tree, "push", "neurall", ref], check=True)
-    try:
-        _publish_db(here)
-    except subprocess.CalledProcessError:   # the release itself does not wait for the history
-        print("publish: the runs-db push FAILED; continuing with the release", flush=True)
     if not a.name:
         return
     import runcheck   # no release while a row of the day, any machine, is flagged and has no recorded cause
@@ -7721,7 +7675,13 @@ def cmd_publish(a):
     up = tempfile.mkdtemp(prefix="pub-", dir=REL_OUT)   # the archives under their public names (hard links: no copy of 1.4 GB)
     for f in arch:
         os.link(os.path.join(REL_OUT, f), os.path.join(up, pub_name(f)))
+    prev = subprocess.run(gh + ["release", "view", "--json", "tagName", "-q", ".tagName"], capture_output=True, text=True).stdout.strip()   # the latest before this one
     subprocess.run(gh + ["release", "create", tag, "--title", f"b{b} {a.name}", "--notes-file", a.notes, "--latest"] + [os.path.join(up, pub_name(f)) for f in arch], check=True)
+    try:   # runs.db, token_times.db and the hot maps move to the new release (dbsync.py): a clone downloads them from the latest
+        sys.path.insert(0, here); import dbsync
+        print("publish: bench data " + ", ".join(dbsync.save(tag, prev, sys.modules["runstats"].refresh)) + f" on {tag}" + (f", off {prev}" if prev else ""), flush=True)
+    except subprocess.CalledProcessError as e:   # the release itself does not wait for the bench data
+        print(f"publish: the bench data upload FAILED ({e.stderr.strip()[:200] if e.stderr else e}); the release stands", flush=True)
     shutil.rmtree(up, ignore_errors=True)
     arch = [pub_name(f) for f in arch]
     # every published release is the default (user 2026-11-08: "make it default too. change publish code to do so always"): GitHub latest (above) and the
@@ -16030,6 +15990,8 @@ def _shared_state():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["evlog"]:   # its own argparse (evlog.py): options go through untouched
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import evlog; evlog.main(sys.argv[2:]); sys.exit(0)
+    if sys.argv[1:2] == ["db"]:   # the bench databases as assets of the bench-db pre-release (dbsync.py)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import dbsync; dbsync.main(sys.argv[2:]); sys.exit(0)
     if sys.argv[1:2] == ["fusewhy"]:   # the unfused gaps per model from the servers' fuse-why log (fusewhy.py)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fusewhy; fusewhy.main(sys.argv[2:]); sys.exit(0)
     _shared_state()
@@ -16116,7 +16078,6 @@ if __name__ == "__main__":
     pu.add_argument("--skip-judge", metavar="REASON", help="publish while today's answers are unread by the judge; the reason is printed (the rows are not this build's)")
     pu.add_argument("--skip-check", metavar="REASON", help="publish with today's open rows (run.py check); the reason is printed")
     pu.add_argument("--win-later", action="store_true", help="publish with the Windows CPU+CUDA zip; the vulkan-hip zip is uploaded afterwards")
-    pu.add_argument("--local", action="store_true", help="only build the local branch runs-db (runs.db and fork/hotmaps), push nothing")
     nk = sp.add_parser("nvkernels", help="kernel files of built CUDA modules: OUT/kernels/nv/smXX/<source>.fatbin (no rebuild)"); nk.add_argument("builds", nargs="+", help="devbuild names or W10 build folders")
     nk.add_argument("--out", default="/p/bw/data/relpack"); nk.add_argument("--order", help="compile_commands.json of the same CUDA sources (default: the newest build tree's)")
     nb = sp.add_parser("nvbuild", help="release kernel files compiled directly: OUT/kernels/nv/smXX/<source>.fatbin, one nvcc per .cu per architecture (no module)")

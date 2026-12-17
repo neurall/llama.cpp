@@ -61,6 +61,8 @@ def summary(recs):
 
 CK = (10, 100, 500, 1000, 4000)   # user 11-24: windows of the prompt and of the answer, tokens (prev, ck]; a prompt files under the largest ck <= its length
 DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "token_times.db")
+def _ensure_db():
+    import dbsync; dbsync.ensure("token_times.db")   # a fresh clone: the database of the bench-db release
 CARD_CATS = ("gpu", "kern", "memcpy")   # records whose a1 is the device
 
 
@@ -181,6 +183,7 @@ def comp(recs, n_prompt=0, n_gen=0, pp=0):
 
 def connect(db=DB):
     import sqlite3
+    if db == DB: _ensure_db()
     con = sqlite3.connect(db)
     con.executescript("""
       CREATE TABLE IF NOT EXISTS best (id INTEGER PRIMARY KEY, hw TEXT, model TEXT, build TEXT, test TEXT, cats TEXT, phase TEXT, ck INTEGER, ts TEXT, args TEXT,
