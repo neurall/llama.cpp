@@ -26,12 +26,38 @@ static inline int ggml_split_keep_head_fork(struct ggml_tensor ** nodes, int n_n
     return 1;
 }
 
-// The first node of a split whose name starts with `prefix`, wherever it sits in the split; NULL when none. The cstream hook finds its layer marker with it.
-static inline struct ggml_tensor * ggml_split_marker_fork(struct ggml_cgraph * g, const char * prefix) {
+// A marker name is `prefix` then "<n>" or "<n>-s<m>" and nothing else: a node derived from a marker ("... (view)", "... (reshaped)") may sit in another split
+// and must not make that split look like the marker's.
+static inline bool ggml_split_marker_name_fork(const char * name, const char * prefix) {
     const size_t n = strlen(prefix);
+    if (strncmp(name, prefix, n) != 0) {
+        return false;
+    }
+    const char * p = name + n;
+    for (int part = 0; part < 2; ++part) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        while (*p >= '0' && *p <= '9') {
+            ++p;
+        }
+        if (*p == '\0') {
+            return true;
+        }
+        if (part == 1 || p[0] != '-' || p[1] != 's') {
+            return false;
+        }
+        p += 2;
+    }
+    return false;
+}
+
+// The first node of a split named as a marker of `prefix` (ggml_split_marker_name_fork), wherever it sits in the split; NULL when none. The cstream hook
+// finds its layer marker with it.
+static inline struct ggml_tensor * ggml_split_marker_fork(struct ggml_cgraph * g, const char * prefix) {
     for (int i = 0; i < ggml_graph_n_nodes(g); ++i) {
         struct ggml_tensor * t = ggml_graph_node(g, i);
-        if (strncmp(ggml_get_name(t), prefix, n) == 0) {
+        if (ggml_split_marker_name_fork(ggml_get_name(t), prefix)) {
             return t;
         }
     }

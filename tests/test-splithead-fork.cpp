@@ -123,6 +123,22 @@ static void test_fuzz() {
     CHECK(g->nodes[1] == orig[1], "a missing head changed the order");
     CHECK(ggml_split_keep_head_fork(g->nodes, n, nullptr) == 0, "no head");
     CHECK(ggml_split_marker_fork(g, "ffn_moe_cs_rel-") == nullptr, "a marker that is not there");
+    // exact names only: a node derived from a marker in another split is no marker (a prefix match took it)
+    {
+        struct nm { const char * name; bool ok; };
+        const nm cases[] = {
+            { "ffn_moe_cs_slots-7", true }, { "ffn_moe_cs_slots-12-s3", true }, { "ffn_moe_cs_slots-7 (view)", false },
+            { "ffn_moe_cs_slots-7 (reshaped)", false }, { "ffn_moe_cs_slots-", false }, { "ffn_moe_cs_slots-7-s", false },
+            { "ffn_moe_cs_slots-7-x2", false }, { "ffn_moe_cs_slots-7-s3-s4", false }, { "ffn_moe_cs_rel-7", false },
+        };
+        for (const nm & c : cases) {
+            CHECK(ggml_split_marker_name_fork(c.name, "ffn_moe_cs_slots-") == c.ok, "marker name %s", c.name);
+        }
+        for (int i = 0; i < n; ++i) { g->nodes[i] = orig[(size_t) i]; }
+        ggml_set_name(slots, "ffn_moe_cs_slots-7 (view)");
+        CHECK(ggml_split_marker_fork(g, "ffn_moe_cs_slots-") == nullptr, "a derived name was taken for the marker");
+        ggml_set_name(slots, "ffn_moe_cs_slots-7");
+    }
     ggml_free(ctx);
 }
 
