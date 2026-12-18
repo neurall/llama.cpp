@@ -25713,6 +25713,37 @@ static bool bell_obs_first() { static const bool on = [] { const char * e = moe_
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
 #include <cpuid.h>
 #endif
+// a measurement's runs per kernel (0: the dots, variant + 1) and the pick from them: lut_pick_margin over the quartile ranges, rounds repeated until
+// lut_pick_settled or the budget's rounds (then the dots: an unsettled timing proves nothing)
+// shortcut: 2 s a shape is the start's budget as ram_read_probe_fork's, not derived; upgrade when the start has a measured time budget
+static const double LUT_PICK_BUDGET_NS = 2e9;
+struct lut_runs {
+    std::vector<double> t[LUT_N_KERN];
+    double lo[LUT_N_KERN] = {}, med[LUT_N_KERN] = {}, hi[LUT_N_KERN] = {};
+    int pick = LUT_PICK_DOTS, rounds = 0;
+    bool settled = false;
+    bool round() {   // after a round of runs; true: settled
+        double l0[LUT_N_KERN], h0[LUT_N_KERN];
+        const int p0 = pick;
+        const bool had = rounds >= LUT_PICK_MIN_RUNS;
+        for (int k = 0; k < LUT_N_KERN; ++k) {
+            l0[k] = lo[k]; h0[k] = hi[k];
+            std::vector<double> a = t[k];
+            lut_runs_range(a.data(), (int) a.size(), &lo[k], &med[k], &hi[k]);
+            if ((int) a.size() < LUT_PICK_MIN_RUNS) { lo[k] = med[k] = hi[k] = 0.0; }
+        }
+        rounds++;
+        pick = med[0] > 0 ? lut_pick_margin(lo, med, hi) : LUT_PICK_DOTS;
+        settled = had && med[0] > 0 && lut_pick_settled(p0, pick, l0, h0, med);
+        return settled;
+    }
+    int use() const { return settled ? pick : LUT_PICK_DOTS; }
+    std::string text() const {   // us: median (range) per measured kernel
+        std::string s;
+        for (int k = 1; k <= LUT_N_KERN; ++k) { const int i = k % LUT_N_KERN; if (med[i] > 0) { s += format("%s%s %.1f (%.1f-%.1f)", s.empty() ? "" : ", ", lut_var_name(i - 1), med[i] / 1e3, lo[i] / 1e3, hi[i] / 1e3); } }
+        return s;
+    }
+};
 struct bell_pick { int nn = 0; int n[8] = {}; int var[8] = {}; double saved_ns[8] = {}; };   // per picks a call: the variant, and the ns a matrix's use saves against its dots
 static std::mutex g_bell_pick_mtx;
 static std::map<std::tuple<int, int, int, int>, bell_pick> g_bell_picks;   // by up type, gate type, row length, rows
@@ -25805,7 +25836,6 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
     const size_t need_u = (size_t) (n_ff / 32) * nb * lu.w_block, need_g = has_g ? (size_t) (n_ff / 32) * nb * lg.w_block : 0;
     const size_t w_bytes = (size_t) n_ff * (L.up.w_row + (c.act != 2 ? L.gate.w_row : 0));
     // the experts walked: enough that a run's set returns only after 7 other runs, within the copies' RAM (LLAMA_BELL_LUT_MB, as the pool's own copies)
-    int reps = 7;
     const size_t cap = (size_t) (getenv("LLAMA_BELL_LUT_MB") ? std::max(0, atoi(getenv("LLAMA_BELL_LUT_MB"))) : 512) << 20;
     const int E = (int) std::max<size_t>(n_top, std::min<size_t>({ (size_t) n_exp, (size_t) n_top * 8, cap / std::max<size_t>(1, need_u + need_g) }));
     if (E > n_exp) { return; }
@@ -25896,8 +25926,10 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
     for (int bi = 0; bi < nn; ++bi) {
         const int n = ns[bi], sets = E / n;
         L.n = n;
-        std::vector<double> t[LUT_N_VAR + 1];
-        for (int rep = -1; rep < reps; ++rep, ++turn) {   // rep -1: not counted (first touch, sleeping workers)
+        lut_runs R;
+        int max_rounds = LUT_PICK_MIN_RUNS + 1;
+        for (int rep = -1; rep < max_rounds; ++rep, ++turn) {   // rep -1: not counted (first touch, sleeping workers)
+            const int64_t t_round = bellpool::now_ns();
             for (int v = LUT_PICK_DOTS; v < LUT_N_VAR; ++v, ++turn) {
                 llama_bell_lut ku, kg;
                 if (v >= 0 && (!llama_bell_lut_var_fork((int) tu, v, &ku) || n_ff % ku.rows != 0)) { continue; }
@@ -25912,36 +25944,36 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
                     L.p_up[i] = v < 0 ? nullptr : tile ? pu[e] : cu[e].data(); L.p_gate[i] = !gv ? nullptr : tile ? pg[e] : cg[e].data();
                 }
                 pool->run(L);
-                if (rep >= 0) { t[v + 1].push_back((double) pool->upg_ns); }
+                if (rep >= 0) { R.t[v + 1].push_back((double) pool->upg_ns); }
                 if (bi == 0 && rep == 0) { first_ns += (double) pool->upg_ns; }
             }
             if (bi == 0 && rep == 0) {   // the cost of the runs, from the first counted round (a call of n picks takes about n times one pick's)
                 double picks = 0; for (int k = 0; k < nn; ++k) { picks += ns[k]; }
-                const double cost_ms = first_ns * picks * (reps + 1) / 1e6;
-                LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s: timing %d variants and the dots at %d pick counts, %d runs each: about %.0f ms, plus %.0f ms for %d experts' table copies (once a machine and build)\n",
-                        name.c_str(), LUT_N_VAR, nn, reps, cost_ms, repack_ns * E * (has_g ? 2 : 1) / 1e6, E);
+                const double cost_ms = first_ns * picks * (LUT_PICK_MIN_RUNS + 2) / 1e6;
+                LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s: timing %d variants and the dots at %d pick counts, %d runs each or more until settled (at most %.0f ms a count): about %.0f ms, plus %.0f ms for %d experts' table copies (once a machine and build)\n",
+                        name.c_str(), LUT_N_VAR, nn, LUT_PICK_MIN_RUNS + 1, LUT_PICK_BUDGET_NS / nn / 1e6, cost_ms, repack_ns * E * (has_g ? 2 : 1) / 1e6, E);
             }
+            if (rep == 0) { max_rounds = lut_pick_max_rounds((double) (bellpool::now_ns() - t_round), LUT_PICK_BUDGET_NS / nn); }
+            if (rep >= 0 && R.round()) { break; }
         }
         double med[LUT_N_VAR] = {}, tc[LUT_N_VAR], est[LUT_N_VAR + 1];
-        auto median = [](std::vector<double> & a) { if (a.empty()) { return 0.0; } std::sort(a.begin(), a.end()); return a[a.size() / 2]; };
-        const double dots = median(t[0]);
-        for (int v = 0; v < LUT_N_VAR; ++v) { med[v] = median(t[v + 1]); tc[v] = comp[v] * n * mats; }
-        const int got = lut_pick_measured(med, dots);
+        const double dots = R.med[0];
+        for (int v = 0; v < LUT_N_VAR; ++v) { med[v] = R.med[v + 1]; tc[v] = comp[v] * n * mats; }
+        const int got = R.use();   // a variant only when its runs' range lies below the dots' and the rounds settled
         const int est_v = lut_pick_estimated(tc, comp_dots * n * mats, serial * (has_g && lg.tables != lu.tables ? 2 : 1), (double) n * (need_u + need_g), (double) n * w_bytes,
                                              pool->n_workers, bw1, bw_all, 0.0, 0.0, est);
         const bool force = forced == LUT_PICK_DOTS || (forced >= 0 && med[forced] > 0);
         const int use = force ? forced : !strcmp(mode, "est") ? est_v : got;
         // forced: its copy is due at the first use whatever it saves (1e12 ns: more than any repack queue)
         P.n[P.nn] = n; P.var[P.nn] = use; P.saved_ns[P.nn] = use < 0 ? 0.0 : force ? 1e12 : (dots - med[use]) / (n * mats); P.nn++;
-        std::string ms;
-        for (int v = 0; v < LUT_N_VAR; ++v) { if (med[v] > 0) { ms += format("%s %.1f, ", lut_var_name(v), med[v] / 1e3); } }
         const double t_est = est_v >= 0 ? med[est_v] : dots, t_got = got >= 0 ? med[got] : dots;
         const std::string verdict = est_v == got ? "estimate right" : est_v >= 0 && got >= 0 ? format("estimate right on tables; it cannot rank variants from RAM: measured, its %s takes %.1f us", lut_var_name(est_v), med[est_v] / 1e3) : format("estimate off by %.0f%%: its pick takes %.1f us", t_got > 0 ? 100.0 * (t_est - t_got) / t_got : 0.0, t_est / 1e3);
         LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d picks, %d threads: estimated %s (%s %.1f us, dots %.1f; RAM %.1f GB/s a thread, %.1f all)\n",
                 name.c_str(), n, pool->n_workers, lut_var_name(est_v), est_v >= 0 ? lut_var_name(est_v) : "best tables", (est_v >= 0 ? est[est_v] : [&] { double b = 0; for (int v = 0; v < LUT_N_VAR; ++v) { if (est[v] > 0 && (b == 0 || est[v] < b)) { b = est[v]; } } return b; }()) / 1e3,
                 est[LUT_N_VAR] / 1e3, bw1, bw_all);
-        LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d picks, %d threads: measured us a call (up + gate phase, median of %d): %sdots %.1f -> %s (%s)%s\n",
-                name.c_str(), n, pool->n_workers, reps, ms.c_str(), dots / 1e3, lut_var_name(got), verdict.c_str(), force ? format("; LLAMA_BELL_LUT_VAR: %s is used", lut_var_name(use)).c_str() : use != got ? "; LLAMA_BELL_PICK=est: the estimate is used" : "");
+        LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d picks, %d threads: measured us a call (up + gate phase, median and quartile range of %d runs, %s): %s -> %s (%s; %s)%s\n",
+                name.c_str(), n, pool->n_workers, R.rounds, R.settled ? "settled" : "NOT settled in the budget: the dots", R.text().c_str(), lut_var_name(got),
+                got >= 0 ? "its range lies below the dots'" : R.pick >= 0 ? "not settled" : "no variant's range lies below the dots'", verdict.c_str(), force ? format("; LLAMA_BELL_LUT_VAR: %s is used", lut_var_name(use)).c_str() : use != got ? "; LLAMA_BELL_PICK=est: the estimate is used" : "");
     }
     pool->time_upg = false;
     LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s: took %.0f ms (one thread, in cache: dots %.1f us a matrix, tables %.1f us + %.1f us table build; repack %.2f ms a matrix)\n",

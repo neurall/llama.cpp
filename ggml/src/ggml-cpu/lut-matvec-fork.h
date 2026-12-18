@@ -44,6 +44,36 @@ static inline int lut_pick_measured(const double * tab_ns, double dots_ns) {
     for (int v = 0; v < LUT_N_VAR; ++v) { if (tab_ns[v] > 0 && tab_ns[v] < t) { t = tab_ns[v]; best = v; } }
     return best;
 }
+// The pick from repeated runs. A kernel's runs spread (other work, the clock's steps, which experts a run got): its range is the lower to the upper
+// quartile of its runs (one preempted run does not widen it), and the tables are picked only when a variant's whole range lies below the dots'
+// (hi[v] < lo[dots]: the margin exceeds the runs' spread); among those the lowest median. Otherwise the dots (the stock path needs no proof).
+// Model check that asked for it: PC1 OLMoE iq1_m, t2pf 40.5 us against dots 40.8 was picked and the model ran 6% slower.
+// Index k = variant + 1, k = 0: the dots. med[k] <= 0: not measured.
+#define LUT_N_KERN (LUT_N_VAR + 1)
+#define LUT_PICK_MIN_RUNS 5   // the fewest runs whose quartiles are not their extremes (sorted runs 1 and 3 of 0..4)
+static inline void lut_runs_range(double * runs /* sorted here */, int n, double * lo, double * med, double * hi) {
+    for (int i = 1; i < n; ++i) { const double x = runs[i]; int j = i; for (; j > 0 && runs[j - 1] > x; --j) { runs[j] = runs[j - 1]; } runs[j] = x; }
+    *lo = n > 0 ? runs[n / 4] : 0.0; *med = n > 0 ? runs[n / 2] : 0.0; *hi = n > 0 ? runs[n - 1 - n / 4] : 0.0;
+}
+static inline int lut_pick_margin(const double * lo, const double * med, const double * hi) {
+    int best = LUT_PICK_DOTS;
+    for (int v = 0; v < LUT_N_VAR; ++v) {
+        if (med[v + 1] > 0 && hi[v + 1] < lo[0] && (best < 0 || med[v + 1] < med[best + 1])) { best = v; }
+    }
+    return best;
+}
+// One more round of runs is worth it while it still changes the answer: the pick differs from the one before the round, or a kernel's median left
+// the range it had before the round (a drift: the clock rising, pages still coming in). As ram_probe_settled_fork for the RAM rate.
+static inline bool lut_pick_settled(int pick_before, int pick_after, const double * lo_before, const double * hi_before, const double * med_after) {
+    if (pick_before != pick_after) { return false; }
+    for (int k = 0; k < LUT_N_KERN; ++k) { if (med_after[k] > 0 && (med_after[k] < lo_before[k] || med_after[k] > hi_before[k])) { return false; } }
+    return true;
+}
+// The rounds a measurement may take when it does not settle: what fits the time budget at the measured cost of a round, never under the fewest runs.
+static inline int lut_pick_max_rounds(double round_ns, double budget_ns) {
+    const double r = round_ns > 0 ? budget_ns / round_ns : (double) LUT_PICK_MIN_RUNS;
+    return r < LUT_PICK_MIN_RUNS + 1 ? LUT_PICK_MIN_RUNS + 1 : r > 1e6 ? 1000000 : (int) r;
+}
 // The estimate, for one layer call (or one matrix on one thread), ns. Memory rate of `workers` threads: each streams bw1 bytes/ns alone, all together
 // at most bw_all (both measured on this machine at start: PC1 reads 110 GB/s with 32 threads, W10 (dual channel) 47.5 with 8).
 static inline double lut_est_bw(int workers, double bw1, double bw_all) {

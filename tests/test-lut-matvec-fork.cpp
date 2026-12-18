@@ -739,6 +739,25 @@ int main(int argc, char ** argv) {
         ok &= lut_pick_measured(none, 10.0) == LUT_PICK_DOTS && lut_pick_measured(one, 10.0) == 4 && lut_pick_measured(one, 4.0) == LUT_PICK_DOTS
            && lut_var_rows(0) == 32 && lut_var_rows(3) == 64 && lut_var_rows(5) == 128 && lut_var_pf(3) && !lut_var_pf(4)
            && lut_var_tile(6) && !lut_var_tile(5) && lut_var_rows(6) == 32 && lut_var_rows(8) == 128 && !lut_var_pf(7) && !strcmp(lut_var_name(8), "tile4");
+        {   // the pick from repeated runs: quartile ranges, the margin rule, the settle rule
+            double r[9] = { 9, 1, 5, 3, 7, 2, 8, 4, 100 }, lo, med, hi;   // one preempted run (100) stays outside the range
+            lut_runs_range(r, 9, &lo, &med, &hi);
+            ok &= lo == 3 && med == 5 && hi == 8;
+            double r5[5] = { 5, 4, 3, 2, 1 };
+            lut_runs_range(r5, 5, &lo, &med, &hi);
+            ok &= lo == 2 && med == 3 && hi == 4;
+            // dots 40.5..41.2; t2pf 40.1..40.9 (medians 40.5 against 40.8, PC1 OLMoE iq1_m: ranges touch, dots), t1 30..35 (clear), t4 28..41 (lowest median, range touches: not it)
+            double l[LUT_N_KERN] = { 40.5, 30, 0, 0, 40.1, 28 }, m[LUT_N_KERN] = { 40.8, 33, 0, 0, 40.5, 29 }, h[LUT_N_KERN] = { 41.2, 35, 0, 0, 40.9, 41 };
+            ok &= lut_pick_margin(l, m, h) == 0;
+            m[1] = 0;   // t1 not measured: nothing clears the dots
+            ok &= lut_pick_margin(l, m, h) == LUT_PICK_DOTS;
+            m[1] = 33; l[2] = 20; m[2] = 22; h[2] = 24;   // two clear variants: the lower median
+            ok &= lut_pick_margin(l, m, h) == 1;
+            const double in[LUT_N_KERN] = { 41.0, 34, 23 }, drift[LUT_N_KERN] = { 41.0, 36, 23 };
+            ok &= lut_pick_settled(1, 1, l, h, in) && !lut_pick_settled(0, 1, l, h, in) && !lut_pick_settled(1, 1, l, h, drift);
+            ok &= lut_pick_max_rounds(1e6, 2e9) == 2000 && lut_pick_max_rounds(1e9, 2e9) == LUT_PICK_MIN_RUNS + 1 && lut_pick_max_rounds(0, 2e9) == LUT_PICK_MIN_RUNS + 1;
+            if (!ok) { printf("kernel pick margin / settle rules FAILED\n"); }
+        }
         {   // tile in the estimate: it pays the weights' bytes, not the copy's, and no repack share: a slower tile (60 us against 40 in cache) wins where
             // the copy is twice the weights at 10 GB/s (1 MB against 0.5 MB: 40 + 100 against 60 + 50 us); in cache (no bytes) the copy wins
             llama_bell_lut tl;
