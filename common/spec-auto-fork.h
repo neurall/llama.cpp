@@ -53,8 +53,14 @@ static inline spec_auto_rec spec_auto_rec_add(spec_auto_rec r, double ms_tok) {
     return r;
 }
 
-// the pick: index into names. recs[i]: the record of names[i] (n == 0: never measured)
-static inline size_t spec_auto_pick(const std::vector<std::string> & names, const std::vector<spec_auto_rec> & recs) {
+// the pick: index into names. recs[i]: the record of names[i] (n == 0: never measured). free[i]: names[i] adds no bytes (the target's own MTP layers).
+// A free draft never measured is picked before an unmeasured "none" (names[0]): its start drafts per request (spec_req_*), the first request runs without
+// it and is recorded as none, the second with it. Was: none first, so a first start never drafted (W10 Qwen4 harness 2026-12-18: two requests 57.3 o/s
+// each, the hand-run pair with a stored none record 63 o/s on request 2)
+static inline size_t spec_auto_pick(const std::vector<std::string> & names, const std::vector<spec_auto_rec> & recs, const std::vector<bool> & free = {}) {
+    if (!recs.empty() && recs[0].n == 0) {
+        for (size_t i = 1; i < names.size() && i < recs.size() && i < free.size(); ++i) { if (free[i] && recs[i].n == 0) { return i; } }
+    }
     for (size_t i = 0; i < names.size() && i < recs.size(); ++i) { if (recs[i].n == 0) { return i; } }
     size_t best = 0;
     for (size_t i = 1; i < names.size() && i < recs.size(); ++i) { if (recs[i].ms_tok < recs[best].ms_tok) { best = i; } }
@@ -85,8 +91,9 @@ static inline uint64_t spec_auto_room_lost(const spec_auto_cap & none, uint64_t 
 // true: the draft fits. With it the KV at q4_0 still holds every request the cards hold at f16 without it (capped at the model's context): the draft may
 // cost a long request a KV precision tier, never a request served at full precision. Not judged against the model maximum (user 2026-12-07: Inkling 2
 // Mini on 8 GB lost DSpark's +15% decode for 37k of 428k tokens under "no loss up to 1M"; Qwen3.8's 1.8 GiB head on 8 GB, 130816 -> 10650, stays out).
-// none measured: false (the start without a draft measures first)
+// none not measured: false for a draft with bytes (the start without a draft measures first)
 static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_bytes, int64_t n_ctx_train) {
+    if (draft_bytes == 0) { return true; }   // the target's own MTP layers: nothing to measure, the room is the same with them
     if (none.k4 == UINT64_MAX) { return true; }
     const uint64_t lost = spec_auto_room_lost(none, draft_bytes);
     if (lost == UINT64_MAX) { return false; }

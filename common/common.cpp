@@ -1619,6 +1619,7 @@ static bool spec_types_none(const common_params & params) {
 }
 static std::pair<std::string, std::string> g_spec_auto_key;   // where this start's request times go (empty: no pick made)
 static bool g_spec_auto_picked = false;                        // a draft this start runs because of the pick: common_spec_auto keeps it (no size guess)
+static std::string g_spec_auto_none;                           // the "none" key of this start: a request the picked free draft sat out is recorded there
 std::pair<std::string, std::string> common_spec_auto_key_fork() { return g_spec_auto_key; }
 
 static spec_auto_meta spec_auto_read_meta(const std::string & path) {
@@ -1713,9 +1714,12 @@ void common_spec_auto_pick_fork(common_params & params) {
         }
         names = n2; paths = p2; types = t2; recs = r2;
     }
-    const size_t k = spec_auto_pick(names, recs);
+    std::vector<bool> free(names.size());
+    for (size_t i = 0; i < names.size(); ++i) { free[i] = names[i] == "mtp"; }   // the target's own MTP layers: no file beside it
+    const size_t k = spec_auto_pick(names, recs, free);
     g_spec_auto_key = { sect, names[k] + "." + gpus };
     g_spec_auto_picked = names[k] != "none";
+    g_spec_auto_none = free[k] ? "none." + gpus : std::string();
     params.speculative.types = types[k];
     if (!paths[k].empty()) { params.speculative.draft.mparams.path = paths[k]; }
     LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
@@ -1747,16 +1751,20 @@ void common_spec_req_done_fork(bool drafted, uint32_t n_in, uint32_t n_out_asked
             kind == 0 ? "a pace sample" : kind == 1 ? "a winning decision" : kind == -1 ? "a losing decision" : "not judged (no pace yet)", g_spec_req.win.size(), g_spec_req.lose.size());
 }
 
-void common_spec_auto_record_fork(double ms_tok) {
+void common_spec_auto_record_fork(double ms_tok, bool drafted) {
     if (g_spec_auto_key.first.empty() || !(ms_tok > 0)) { return; }
+    // a request without the draft: "none" (this start's own key when it picked none; the none key when the picked draft adds no bytes, else not recorded:
+    // a file draft's weights sit in the pool and the request is not a none measurement)
+    const std::string key = drafted || !g_spec_auto_picked ? g_spec_auto_key.second : g_spec_auto_none;
+    if (key.empty()) { return; }
     char b[64] = {0};
-    spec_auto_rec r = llama_state_get(g_spec_auto_key.first.c_str(), g_spec_auto_key.second.c_str(), b, sizeof b) ? spec_auto_rec_parse(b) : spec_auto_rec{};
+    spec_auto_rec r = llama_state_get(g_spec_auto_key.first.c_str(), key.c_str(), b, sizeof b) ? spec_auto_rec_parse(b) : spec_auto_rec{};
     r = spec_auto_rec_add(r, ms_tok);
-    llama_state_set(g_spec_auto_key.first.c_str(), g_spec_auto_key.second.c_str(), spec_auto_rec_str(r).c_str());
+    llama_state_set(g_spec_auto_key.first.c_str(), key.c_str(), spec_auto_rec_str(r).c_str());
     // the start without a draft: the KV capacity the engine measured at its first prompt (kv-caps, llama-moecache-fork.cpp), the room a draft must leave
-    if (!g_spec_auto_picked) {
+    if (!drafted || !g_spec_auto_picked) {
         const char * c = llama_moe_get_opt("kv-caps");
-        llama_state_set(g_spec_auto_key.first.c_str(), (g_spec_auto_key.second + ".cap").c_str(), c ? c : "nopool");
+        llama_state_set(g_spec_auto_key.first.c_str(), (key + ".cap").c_str(), c ? c : "nopool");
     }
 }
 

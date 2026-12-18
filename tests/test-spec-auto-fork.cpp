@@ -35,6 +35,13 @@ int main() {
     // all measured: the lowest time per token (a draft slower than none loses)
     CHECK(spec_auto_pick(names, { { 10.0, 2 }, { 12.0, 1 }, { 9.0, 3 } }) == 2);
     CHECK(spec_auto_pick(names, { { 8.0, 2 }, { 12.0, 1 }, { 9.0, 3 } }) == 0);
+    // a free draft (the target's own MTP layers) before an unmeasured none: the start drafts per request, request 1 measures none
+    const std::vector<std::string> nm = { "none", "head.gguf", "mtp" };
+    CHECK(spec_auto_pick(nm, { {}, {}, {} }, { false, false, true }) == 2);
+    CHECK(spec_auto_pick(nm, { {}, {}, {} }, { false, false, false }) == 0);           // no free draft: none first, as before
+    CHECK(spec_auto_pick(nm, { {}, {}, {} }) == 0);
+    CHECK(spec_auto_pick(nm, { { 18.0, 1 }, {}, { 15.9, 1 } }, { false, false, true }) == 1);   // none measured: the file draft's turn
+    CHECK(spec_auto_pick(nm, { { 18.0, 1 }, { 19.0, 1 }, { 15.9, 1 } }, { false, false, true }) == 2);
 
     // records
     spec_auto_rec r = spec_auto_rec_parse("10.5 3");
@@ -59,6 +66,7 @@ int main() {
     CHECK(!spec_auto_room_ok(q38w, (uint64_t) (120166.0 * q38w.row_f16 * (double) q38w.f16 / (double) q38w.k4), 262144));
     CHECK(spec_auto_room_ok(pc1, 0, 0));                              // the target's own MTP layers: no extra bytes
     CHECK(!spec_auto_room_ok(spec_auto_cap{}, 1, 262144));             // none never measured: no draft yet
+    CHECK(spec_auto_room_ok(spec_auto_cap{}, 0, 262144));              // the target's own MTP layers: no measurement needed
     CHECK(spec_auto_cap_parse(spec_auto_cap_str(pc1).c_str()).k4 == 900000);
     CHECK(spec_auto_room_ok(spec_auto_cap_parse("nopool"), 1808ull << 20, 262144));   // no expert pool: the load's fit decides
     CHECK(spec_auto_room_lost(q38, 1808ull << 20) > 50000);
