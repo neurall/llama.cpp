@@ -3073,11 +3073,17 @@ static void evict_drain() {
     g_fence_n.store(0, std::memory_order_release);
 }
 static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, ggml_backend_t be);   // below, by the range map
+// card evictions by what became of the expert's bytes (logged per request with the one-tier line): W10 Inkling sim-ram 12000 request 1 read 5.4 GiB from the
+// SSD with the RAM pool at 3.5 of 8.4 GiB while 1035 evictions copied back (2026-12-18): which branch drops the copy
+enum { EVR_CALLS, EVR_NO_RP, EVR_DEFER, EVR_NOT_ON_CARD, EVR_NOT_READY, EVR_COPIED, EVR_REFUSED, EVR_N };
+static std::atomic<uint64_t> g_evr[EVR_N];
+static std::atomic<uint64_t> g_evr_other[6];   // 0 the worker swap's refused slices, 1 stream pick, 2 urgent upload, 3 adopt, 4 stream promote, 5 batch upload: evictions with no copy to RAM
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
-    if (!mc->rp_on || !lo.pub.host_table) { return; }
-    if (t_swap_defer) { t_swap_victim = v; return; }   // the upload into this slot copies it out first (swap_out_victim)
+    g_evr[EVR_CALLS].fetch_add(1, std::memory_order_relaxed);
+    if (!mc->rp_on || !lo.pub.host_table) { g_evr[EVR_NO_RP].fetch_add(1, std::memory_order_relaxed); return; }
+    if (t_swap_defer) { t_swap_victim = v; g_evr[EVR_DEFER].fetch_add(1, std::memory_order_relaxed); return; }   // the upload into this slot copies it out first (swap_out_victim)
     const int32_t tv = ((const int32_t *) lo.pub.host_table->data)[v];
-    if (tv < 0 || tv == lo.pub.n_slots || tv == lo.pub.n_slots + 1) { return; }   // on the CPU / in the JIT pool: no card copy
+    if (tv < 0 || tv == lo.pub.n_slots || tv == lo.pub.n_slots + 1) { g_evr[EVR_NOT_ON_CARD].fetch_add(1, std::memory_order_relaxed); return; }   // on the CPU / in the JIT pool: no card copy
     ggml_backend_t wbe = nullptr;   // the block's card's evict stream (events: its copies wait on the GPU for the uploads still landing in the block)
     for (int k = 0; k < lo.pub.n_sl && !wbe; ++k) {
         const ggml_tensor * c = lo.pub.c[k];
@@ -3087,13 +3093,14 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
         if (evict_events(dev)) { wbe = evict_be(dev); }
         break;
     }
-    if (!copy_out_ready(mc, lo, b, wbe)) { return; }   // the bytes are not the expert's yet (bug-log 41)
+    if (!copy_out_ready(mc, lo, b, wbe)) { g_evr[EVR_NOT_READY].fetch_add(1, std::memory_order_relaxed); return; }   // the bytes are not the expert's yet (bug-log 41)
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
         ggml_tensor * c = lo.pub.c[k];
         if (!src || !c || !c->buffer) { continue; }
         char * dst = ggml_rampool_put_begin_fork(src, v);   // only experts not in RAM copy
-        if (!dst) { continue; }
+        if (!dst) { g_evr[EVR_REFUSED].fetch_add(1, std::memory_order_relaxed); continue; }
+        g_evr[EVR_COPIED].fetch_add(1, std::memory_order_relaxed);
         const size_t off = slot_off(c, lo, b), n = src->nb[2];
         ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer));
         std::lock_guard<std::mutex> lk(g_ev_mtx);
@@ -3123,7 +3130,7 @@ static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) 
         ggml_tensor * c = lo.pub.c[k];
         if (!src || !c || !c->buffer) { continue; }
         char * dst = ggml_rampool_put_begin_fork(src, e);
-        if (!dst) { continue; }
+        if (!dst) { g_evr_other[0].fetch_add(1, std::memory_order_relaxed); continue; }   // slot 0: the swap's refused slices
         ggml_backend_tensor_get(c, dst, slot_off(c, lo, slot), src->nb[2]);
         ggml_rampool_put_end_fork(src, e, true);
     }
@@ -5880,6 +5887,7 @@ void pred_loop(moe_cache * mc) {
                         if (victim >= 0) {
                             ls.expert_slot[victim] = -1;
                             ls.slot_expert[slot]   = -1;
+                            g_evr_other[1].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
                             set_table_entry(ls.pub, victim, ls.pub.n_slots);
                             ls.cached_since[victim] = 0;
                             ls.prefetched[victim]   = 0;
@@ -5916,6 +5924,7 @@ void pred_loop(moe_cache * mc) {
                     if (victim >= 0) {
                         ls.expert_slot[victim] = -1;
                         ls.slot_expert[slot]   = -1;
+                        g_evr_other[2].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
                         set_table_entry(ls.pub, victim, ls.pub.n_slots);
                         note_evict(mc, ls, victim);
                         ls.cached_since[victim] = 0;
@@ -6027,6 +6036,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
             const int32_t victim = lo.slot_expert[slot];
             lo.expert_slot[victim] = -1; // no later batch reads the slot as the victim
             lo.slot_expert[slot]   = -1;
+            g_evr_other[3].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
             lo.adopt_victims.push_back(victim);   // its table entry is reset at the next step
         }
         pool_take(mc, ali, slot);
@@ -12400,6 +12410,15 @@ static void rp_log(const char * when) {
         const uint64_t fr = ggml_rampool_on_card_freed_fork(true);
         const uint64_t fc = ggml_rampool_from_card_fork(true);
         LLAMA_LOG_WARN("rampool: %s: %llu blocks given back after their expert went to a card, %llu experts' slices moved card -> RAM on eviction\n", when, (unsigned long long) fr, (unsigned long long) fc);
+        uint64_t e[EVR_N];
+        for (int i = 0; i < EVR_N; ++i) { e[i] = g_evr[i].exchange(0); }
+        LLAMA_LOG_WARN("rampool: %s: card evictions through evict_to_ram %llu: no RAM pool %llu, deferred to the swap %llu, not on a card %llu, bytes not ready %llu; slices copied %llu, refused by the pool %llu (in RAM already or no block)\n",
+                when, (unsigned long long) e[EVR_CALLS], (unsigned long long) e[EVR_NO_RP], (unsigned long long) e[EVR_DEFER], (unsigned long long) e[EVR_NOT_ON_CARD],
+                (unsigned long long) e[EVR_NOT_READY], (unsigned long long) e[EVR_COPIED], (unsigned long long) e[EVR_REFUSED]);
+        uint64_t o[6];
+        for (int i = 0; i < 6; ++i) { o[i] = g_evr_other[i].exchange(0); }
+        LLAMA_LOG_WARN("rampool: %s: card evictions without a copy here (the worker's swap copies the upload victims: it refused %llu slices): stream pick %llu, urgent upload %llu, adopt %llu, stream promote %llu, batch upload %llu\n", when, (unsigned long long) o[0],
+                (unsigned long long) o[1], (unsigned long long) o[2], (unsigned long long) o[3], (unsigned long long) o[4], (unsigned long long) o[5]);
     }
     {   // the measuring line of the async-reader door (G2): "still in flight where the old rule let the block go" > 0 = refills under a DMA it prevented
         uint64_t as[5] = {};
@@ -21353,6 +21372,7 @@ void llama_moe_cache_step_fork() {
             if (v >= 0) {
                 ls.expert_slot[v]     = -1;
                 ls.slot_expert[s_vic] = -1;
+                g_evr_other[4].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
                 set_table_entry(ls.pub, v, ls.pub.n_slots);
                 note_evict(mc, ls, v);
                 ls.cached_since[v] = 0;
@@ -21431,6 +21451,7 @@ void llama_moe_cache_step_fork() {
                 if (victim >= 0) {
                     ls.expert_slot[victim] = -1;
                     ls.slot_expert[slot]   = -1;
+                    g_evr_other[5].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
                     set_table_entry(ls.pub, victim, ls.pub.n_slots);
                     ls.cached_since[victim] = 0;
                     ls.prefetched[victim]   = 0;
