@@ -784,6 +784,10 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         const bool ds_rot_qsa = inp_kpool != nullptr && std::any_of(ia->self_k_rot.begin(), ia->self_k_rot.end(), [](ggml_tensor * t) { return t != nullptr; });
         bool ds_ok = !lm_win && cparams.flash_attn && !ds_rot_qsa &&
                      std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
+        // the replay layout (rollback for a draft, cparams.rs_replay) runs in ranges only for a pass that commits all its tokens: one sequence, more tokens
+        // than a rollback can take back (rs_replay_keep in delta-net-base.cpp); a short verify pass keeps its inputs pending and runs on one card
+        const bool ds_rep = cparams.rs_replay;
+        if (ds_rep) { ds_ok = ds_ok && ubatch.n_seqs == 1 && (int64_t) ubatch.n_seq_tokens > (int64_t) cparams.n_rs_seq + 1; }
         if (ds_ok && ds_plan(64)) {
             const size_t NR = ds_r.size();
             auto * inp_rs = inp->get_recr();
@@ -817,6 +821,37 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                 return it->second;
             };
             const auto row_off = [&](ggml_tensor * states_all) { return (size_t) kv_head * ggml_row_size(states_all->type, states_all->ne[0]); };
+            // replay layout (ds_rep): a conv row is [window | pending] with the channels first (build_conv_state_replay). The first range starts from the
+            // window behind the kept pending tokens (rep_cols), time first as the chain reads it; the last range commits its last cols columns as the window
+            const auto rep_window = [&](ggml_tensor * rows, int64_t cols, int64_t channels) {
+                ggml_tensor * win_cols = cols == inp_rs->rep_cols_r->ne[0] ? inp_rs->rep_cols_r : inp_rs->rep_cols_p;
+                GGML_ASSERT(win_cols && win_cols->ne[0] == cols && rows->ne[0] == channels * (cols + (int64_t) cparams.n_rs_seq + 1));
+                ggml_tensor * hist = ggml_reshape_3d(ctx0, rows, channels, cols + (int64_t) cparams.n_rs_seq + 1, 1);
+                return ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, hist, win_cols), channels, cols))), cols, channels, 1);
+            };
+            const auto rep_commit = [&](ggml_tensor * in, int64_t nr, int64_t cols, int64_t channels, ggml_tensor * states_all) {
+                ggml_tensor * w = ggml_transpose(ctx0, ggml_view_2d(ctx0, in, cols, channels, in->nb[1], (size_t) nr * in->nb[0]));   // [channels, cols]
+                return ggml_cpy(ctx0, w, ggml_view_2d(ctx0, states_all, channels, cols, ggml_row_size(states_all->type, channels), row_off(states_all)));
+            };
+            const auto conv_chain = [&](ggml_tensor * rows, ggml_tensor * states_all, const std::vector<ggml_tensor *> & xs, int64_t cols, int64_t channels) {
+                if (!ds_rep) { return ds_conv_chain(rows, states_all, row_off(states_all), xs, cols, channels); }
+                std::vector<ggml_tensor *> out(NR);
+                ds_skip();
+                ggml_tensor * tail = rep_window(rows, cols, channels);
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();
+                    ggml_tensor * in = ggml_concat(ctx0, tail, ggml_transpose(ctx0, xs[r]), 0);
+                    out[r] = in;
+                    ds_pin(ds_r[r].b);
+                    if (r + 1 == NR) {
+                        ggml_build_forward_expand(gf, rep_commit(in, n_of(r), cols, channels, states_all));
+                        ds_skip();   // the write runs where the memory is
+                    } else {
+                        tail = ggml_cont(ctx0, ggml_view_3d(ctx0, in, cols, channels, 1, in->nb[1], in->nb[2], (size_t) n_of(r) * in->nb[0]));
+                    }
+                }
+                return out;
+            };
             // LLAMA_DS_JOIN=bits (debug): a part of the layer runs for all tokens on the layer's own card with the builder the one-card path uses, the
             // ranges gathered there and cut again behind it. 1 the PLE block, 2 linear attention, 4 attention, 8 the feed-forward block. A wrong result
             // that turns right with one bit set names the part whose range path is wrong.
@@ -881,7 +916,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                         ds_pin(ds_r[r].b);
                     }
                     ggml_tensor * p_all = mctx_rs->get_p_l(il);
-                    const auto padded = ds_conv_chain(hist_rows(p_all), p_all, row_off(p_all), norm3, hist, hc_dim);
+                    const auto padded = conv_chain(hist_rows(p_all), p_all, norm3, hist, hc_dim);
                     for (size_t r = 0; r < NR; ++r) {
                         const int64_t nr = n_of(r);
                         ds_skip();
@@ -956,7 +991,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     {
                         ggml_tensor * rows = hist_rows(conv_all);
                         ds_skip();
-                        ggml_tensor * tail = ggml_reshape_3d(ctx0, rows, k_conv - 1, channels, 1);   // the stored history, where the memory is
+                        ggml_tensor * tail = ds_rep ? rep_window(rows, k_conv - 1, channels) : ggml_reshape_3d(ctx0, rows, k_conv - 1, channels, 1);   // the stored history, where the memory is
                         for (size_t r = 0; r < NR; ++r) {
                             ds_skip();
                             ggml_tensor * in  = ggml_concat(ctx0, tail, ggml_transpose(ctx0, qkv[r]), 0);
@@ -966,7 +1001,8 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                             if (r + 1 == NR) {
                                 // the store copies the strided view itself (no CONT): CPY(VIEW(concat), VIEW(state)) is the conv state fuser's pattern
                                 // (a CONT in between left CONCAT and CPY alone in every delta-net layer, Qwen4 decode fuse-why 2026-12-12)
-                                put(late, ggml_cpy(ctx0, wv, ggml_view_2d(ctx0, conv_all, (k_conv - 1) * channels, 1, conv_all->nb[1], row_off(conv_all))));
+                                put(late, ds_rep ? rep_commit(in, n_of(r), k_conv - 1, channels, conv_all)
+                                                 : ggml_cpy(ctx0, wv, ggml_view_2d(ctx0, conv_all, (k_conv - 1) * channels, 1, conv_all->nb[1], row_off(conv_all))));
                                 ds_skip();   // the write runs where the memory is
                             } else {
                                 tail = ggml_cont(ctx0, wv);
@@ -984,6 +1020,17 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     }
                     ds_skip();
                     ggml_tensor * state = ggml_reshape_4d(ctx0, build_rs(inp_rs, ssm_all, hparams.n_embd_s(), 1, llama_rs_inplace_getter_fork(inp_rs, ubatch, cparams.n_rs_seq)), head_v_dim, head_v_dim, num_v_heads, 1);
+                    // replay layout: the pending inputs the rollback kept (k, v, gates then betas), read as copies like build_recurrent_attn_replay
+                    ggml_tensor * pk = nullptr, * pv = nullptr, * pgb = nullptr;
+                    if (ds_rep) {
+                        const int64_t n_pend = (int64_t) cparams.n_rs_seq + 1;
+                        const auto pend = [&](ggml_tensor * rows, int64_t a, int64_t h, int64_t n) {
+                            return ggml_reshape_4d(ctx0, build_rs(inp_rs, rows, rows->ne[0], 1, nullptr, true), a, h, n, 1);
+                        };
+                        pk  = pend(mctx_rs->get_spk_l(il),  head_k_dim, num_k_heads, n_pend);
+                        pv  = pend(mctx_rs->get_spv_l(il),  head_v_dim, num_v_heads, n_pend);
+                        pgb = pend(mctx_rs->get_spgb_l(il), 1,          num_v_heads, 2 * n_pend);
+                    }
                     ds_skip();   // the memory read runs where the memory is
                     for (size_t r = 0; r < NR; ++r) {
                         const int64_t nr = n_of(r);
@@ -1001,7 +1048,17 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                             qc = ggml_repeat_4d(ctx0, qc, head_k_dim, num_v_heads, nr, 1);
                             kc = ggml_repeat_4d(ctx0, kc, head_k_dim, num_v_heads, nr, 1);
                         }
-                        auto os = build_delta_net(qc, kc, vc, gate[r], beta[r], state);
+                        std::pair<ggml_tensor *, ggml_tensor *> os;
+                        if (!(ds_rep && r == 0)) {
+                            os = build_delta_net(qc, kc, vc, gate[r], beta[r], state);
+                        } else {   // the first range replays the kept tokens first, as the one-card op does (keep off: all tokens commit)
+                            ggml_tensor * res = ggml_gated_delta_net_ext(ctx0, qc, kc, vc, gate[r], beta[r], state, pk, pv, pgb, inp_rs->rep_n, false);
+                            os.first  = ggml_view_4d(ctx0, res, head_v_dim, num_v_heads, nr, 1, ggml_row_size(res->type, head_v_dim),
+                                                     ggml_row_size(res->type, head_v_dim * num_v_heads), ggml_row_size(res->type, head_v_dim * num_v_heads * nr), 0);
+                            os.second = ggml_view_4d(ctx0, res, head_v_dim, head_v_dim, num_v_heads, 1, ggml_row_size(res->type, head_v_dim),
+                                                     ggml_row_size(res->type, head_v_dim * head_v_dim), ggml_row_size(res->type, head_v_dim * head_v_dim * num_v_heads),
+                                                     ggml_row_size(res->type, head_v_dim * num_v_heads * nr));
+                        }
                         if (r + 1 == NR) {   // with pieces issued at the end of the layer, like the conv write
                             put(late, ggml_cpy(ctx0, os.second, ggml_view_2d(ctx0, ssm_all, hparams.n_embd_s(), 1, ssm_all->nb[1],
                                     (size_t) kv_head * hparams.n_embd_s() * ggml_element_size(ssm_all))));
