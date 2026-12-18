@@ -216,10 +216,12 @@ void ggml_print_backtrace(void) {
             (char *) "sh", (char *) "-c",
             (char *) "read -r x <&3; exec 3<&-; "
                      "if command -v gdb >/dev/null 2>&1; then "
-                     "exec gdb --batch -ex 'set style enabled on' -ex \"attach $1\" -ex 'bt -frame-info source-and-location' -ex detach -ex quit; fi; "
+                     "exec gdb --batch -ex 'set style enabled on' -ex \"attach $1\" -ex \"$2\" -ex detach -ex quit; fi; "
                      "if command -v lldb >/dev/null 2>&1; then exec lldb --batch -o bt -o quit -p \"$1\"; fi; "
                      "exit 127",
-            (char *) "sh", pid_s, NULL };
+            (char *) "sh", pid_s,
+            // fork: GGML_BACKTRACE_ALL=1: every thread's stack (a hang: where the other threads wait), set by the bell's "never rang" abort
+            (char *) (getenv("GGML_BACKTRACE_ALL") ? "thread apply all bt" : "bt -frame-info source-and-location"), NULL };
         posix_spawn_file_actions_t fa;
         posix_spawn_file_actions_init(&fa);
         posix_spawn_file_actions_adddup2(&fa, lock[0], 3);

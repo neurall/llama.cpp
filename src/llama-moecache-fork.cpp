@@ -26657,6 +26657,7 @@ static bool bell_serve(bell_chain & c) {
             fprintf(stderr, "moe-cache: bell: layer %d: seq %u (served %u), flag %u, missing %d, rows step over for seq %d%s\n", o.pub->il, (unsigned) o.b->seq, (unsigned) ol.cnt.seen,
                     (unsigned) o.b->flag, (int) o.b->n_miss, (int) o.b->rows_seq, (uint32_t) o.b->rows_seq != o.b->seq ? "  <- the card is in or before this layer's rows step" : "");
         }
+        setenv("GGML_BACKTRACE_ALL", "1", 1);   // the hang is in another thread (the launching scheduler, a card stream wait): every stack goes to the log
         GGML_ABORT("moe-cache: bell: a layer never rang");
     }
     if (!bell_count_take(bl.cnt, b->seq)) { return true; }   // an earlier node of the split served the card's newest ring: the ones between had no misses
